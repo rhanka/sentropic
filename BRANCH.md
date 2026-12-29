@@ -106,6 +106,7 @@
   - [x] C11c wiring: starts after the import check in the background, stops with the server, store header names by `deserialize`
   - [x] C11c tests: one page per case, totals, stop, one read at a time, seeded text and values never reported (`page-survey.test.ts`)
   - [x] C11a: full read through `pacedBody` shared by waiting callers, 24 h success, 1 min wrong content, 20 000 files in memory
+  - [x] C11a tests (1): 24 h boundary with the mark, one shared read, a sole visitor who leaves
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI
