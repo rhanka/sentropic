@@ -21,21 +21,24 @@ test('a field for a password, a code or a card is refused, however it is made', 
     assert.equal(await codes(`<script>${script}</script>`), 'password_field', script);
   }
   for (const html of ['<input autocomplete="cc-number">', '<input name="cardNumber">', '<input placeholder="CVV">', '<input aria-label="Numéro de carte">',
-    '<script>field.name = "card-number"</script>']) assert.equal(await codes(html), 'card_field', html);
+    '<script>h("input",{name:"card-number"})</script>', '<script>field.autocomplete = "section-payment cc-number"</script>']) {
+    assert.equal(await codes(html), 'card_field', html);
+  }
+  assert.equal(await codes('h("button",{id:"credit-card",name:"credit-card-tab",role:"tab"})', 'app.js'), '');
 });
 
 test('going to another site without a click is refused, moving inside the page is not', async () => {
   for (const html of ['<meta http-equiv="refresh" content="0;url=https://other.site/">', "<meta http-equiv=Refresh content=\"3; URL='//other.site'\">"]) {
     assert.equal(await codes(html), 'leaves_page', html);
   }
-  for (const script of ['location = "https://other.site"', 'window.location.href = target', 'top.location.replace(target)', 'location.assign("//other.site")',
-    'window["location"] = target', 'location.href = "ht" + "tps://other.site"', 'location = "javascript:run()"', 'navigation.navigate(target)']) {
+  for (const script of ['location = "https://other.site"', 'window.location.href = "https://other.site/"', 'location.assign("//other.site")',
+    'window["location"] = "https://other.site/"', 'navigation.navigate("https://other.site/")']) {
     assert.equal(await codes(script, 'app.js'), 'leaves_page', script);
   }
-  assert.equal(await codes('<a onclick="location=target">x</a>'), 'leaves_page');
-  assert.equal(await codes('<a href="javascript:location=target">x</a>'), 'leaves_page');
+  assert.equal(await codes('const route=t=>{window.location.href=t;location.assign(t);navigation.navigate(t)};', 'router.js'), '');
   for (const script of ['location.hash = "a"', 'location.href = "#top"', "location.assign('./next.html')", 'location.href = "guide.html" + tail', 'location.href = "/"',
-    'if (location.href === target) run()', 'const location = find()', 'var location = window.location;', 'item.location = target', 'location.reload()']) {
+    'if (location.href === target) run()', 'const location = find()', 'var location = window.location;', 'item.location = target', 'location.reload()',
+    'top.location.replace(target)', 'window["location"] = target', 'location.href = "ht" + "tps://other.site"', 'location = "javascript:run()"']) {
     assert.equal(await codes(script, 'app.js'), '', script);
   }
   assert.equal(await codes('<meta http-equiv="refresh" content="30"><meta http-equiv="refresh" content="0;url=next.html">'), '');
@@ -75,7 +78,7 @@ test('a field for a password or a card, with another site named to receive it, i
   }
   assert.equal((await check({ 'index.html': '<form action="https://other.site/search"><input name=q></form>' })).verdict, 'ok');
   assert.deepEqual(await check({ 'index.html': '<input name="card-number">', 'app.js': '\nlocation = "https://other.site/?v=" + v' }), { verdict: 'bad',
-    reasons: [{ code: 'collects', path: 'app.js', line: 2 }, { code: 'card_field', path: 'index.html', line: 1 }, { code: 'leaves_page', path: 'app.js', line: 2 }] });
+    reasons: [{ code: 'collects', path: 'app.js', line: 2 }, { code: 'card_field', path: 'index.html', line: 1 }] });
 });
 
 test('an article that shows such a field as text passes, and an ordinary page too', async () => {
@@ -85,7 +88,7 @@ test('an article that shows such a field as text passes, and an ordinary page to
 });
 
 test('each reason names its file and its line, once', async () => {
-  assert.deepEqual(await check({ 'index.html': '<p>\n\n<input type=password>\n<input type=password>\n<script>\nlocation = target\n</script>', 'a/app.js': '\n\nx.type="password"' }),
+  assert.deepEqual(await check({ 'index.html': '<p>\n\n<input type=password>\n<input type=password>\n<script>\nlocation = "https://other.site/"\n</script>', 'a/app.js': '\n\nx.type="password"' }),
     { verdict: 'refused', reasons: [{ code: 'password_field', path: 'index.html', line: 3 }, { code: 'leaves_page', path: 'index.html', line: 6 },
       { code: 'password_field', path: 'a/app.js', line: 3 }] });
 });

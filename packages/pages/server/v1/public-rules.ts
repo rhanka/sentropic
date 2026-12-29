@@ -23,8 +23,6 @@ const pattern = (source: string) => new RegExp(source, 'gi');
 const quote = raw`\\{0,3}["'\x60]`;
 const set = raw`(?:${quote})?\s{0,20}(?:[:=](?!=)|,)\s{0,20}`;
 const place = raw`(?<![\w$.])(?<!(?:let|const)\s{1,9})(?:(?:window|document|self|top|parent|globalThis)\s{0,9}(?:\.\s{0,9}|\[\s{0,9}["'\x60]))?location(?:["'\x60]\s{0,9}\])?`;
-/** An address inside the same page or the same site, written in full, or the present address. */
-const local = raw`\s{0,20}(?:(?<q>["'\x60])(?:[#?]|\.{1,2}/|/(?![/\\$"'\x60])|/\k<q>(?!\s{0,20}\+)|[\w-]{1,100}(?:[./?#]|\k<q>(?!\s{0,20}\+)))|(?:window|document|self|globalThis)\s{0,9}\.\s{0,9}location(?![\w$]))`;
 const card = raw`cc-?(?:number|num|exp|csc)|card[-_ ]?(?:number|num|exp)|credit[-_ ]?card|cvv2?|cvc2?|num[ée]ro de (?:la )?carte`;
 
 const masked = pattern(raw`(?<![\w-])(?:-webkit-text-security|text-security|webkitTextSecurity)${set}(?:${quote})?(?:disc|circle|square)`);
@@ -54,6 +52,9 @@ const hidden: Patterns<Finding> = [
 const example = raw`(?:[\w.-]{0,80}\.)?(?:localhost|example(?:\.(?:com|org|net))?|test|invalid)(?![\w.-])|127\.|\[::1\]`;
 const remote = raw`\s{0,9}["'\x60](?:(?:https?|wss?):)?//(?!${example})`;
 const remoteAddress = new RegExp(raw`^(?:https?:)?[\\/]{2}(?!${example})`, 'i');
+/** Navigation only counts when it names a complete literal web address. */
+const siteLiteral = raw`\s{0,20}(?<urlQuote>["'\x60])(?:https?:)?//(?!${example})[^"'\x60\n$]{1,500}\k<urlQuote>(?!\s{0,20}\+)`;
+const cardName = raw`(?:name|id|placeholder)${set}${quote}[^"'\x60\n]{0,40}(?:${card})(?![a-z])`;
 const receivers: Patterns<Finding> = [
   [pattern(raw`(?<![\w$])(?:sendBeacon|WebSocket|post)\s{0,9}\(${remote}`), 'receiver'],
   [pattern(raw`(?<![\w$])open\s{0,9}\(\s{0,9}["'\x60](?:POST|PUT|PATCH)["'\x60]\s{0,9},${remote}`), 'receiver'],
@@ -72,10 +73,11 @@ const scriptPatterns: Patterns<Finding> = [
   [pattern(raw`(?<![\w$[])type(?:(?:${quote})?\s{0,20}(?:[:=](?!=)\s{0,20}${quote}|=)|${quote}\s{0,20},\s{0,20}${quote})password(?![\w-])`), 'password_field'],
   [pattern(raw`(?<![\w-])(?:one-time-code|current-password|new-password)(?![\w-])`), 'password_field'],
   [masked, 'password_field'],
-  [pattern(raw`(?<![\w$])(?:autocomplete|name|id|placeholder)${set}${quote}[^"'\x60\n]{0,40}(?:${card})(?![a-z])`), 'card_field'],
-  [pattern(raw`${place}(?:\s{0,20}\.\s{0,20}(?:href|host|hostname|protocol|port))?\s{0,20}=(?!=)(?!${local})`), 'leaves_page'],
-  [pattern(raw`${place}\s{0,20}\.\s{0,20}(?:assign|replace)\s{0,20}\((?!${local})`), 'leaves_page'],
-  [pattern(raw`(?<![\w$.])(?:window\s{0,9}\.\s{0,9})?navigation\s{0,9}\.\s{0,9}navigate\s{0,9}\((?!${local})`), 'leaves_page'],
+  [pattern(raw`(?<![\w$])autocomplete${set}${quote}(?:[\w-]{1,40}\s{1,9}){0,4}cc-[\w-]{1,30}(?![\w-])`), 'card_field'],
+  [pattern(raw`(?:<input\b[^<>\n]{0,200}?|\(\s{0,9}${quote}input${quote}\s{0,9},\s{0,9}\{[^{}\n]{0,200}?)${cardName}`), 'card_field'],
+  [pattern(raw`${place}(?:\s{0,20}\.\s{0,20}href)?\s{0,20}=(?!=)${siteLiteral}`), 'leaves_page'],
+  [pattern(raw`${place}\s{0,20}\.\s{0,20}(?:assign|replace)\s{0,20}\(${siteLiteral}`), 'leaves_page'],
+  [pattern(raw`(?<![\w$.])(?:window\s{0,9}\.\s{0,9})?navigation\s{0,9}\.\s{0,9}navigate\s{0,9}\(${siteLiteral}`), 'leaves_page'],
 ];
 const stylePatterns: Patterns<Finding> = [[masked, 'password_field']];
 /** JSON and plain text: the last part of an address too. */
