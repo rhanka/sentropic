@@ -1,0 +1,53 @@
+name: remote-dry-trial
+
+# Throwaway branch, never merged: the dry start of the trial site of Remote, with made-up data only.
+# It publishes nothing, deploys nothing and reads no secret.
+on:
+  push:
+    branches: ['trial/remote-dry-*']
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: remote-dry-trial
+  cancel-in-progress: true
+
+jobs:
+  dry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SITE_RUN: '52474660927'
+      TRIAL_DIR: ${{ github.workspace }}/.trial
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Name the engine as the scripts do and fetch the two base images
+        run: |
+          docker context create kiri --docker host=unix:///var/run/docker.sock
+          for image in $(sed -n 's/^REMOTE_\(PG\|BROWSER\)_IMAGE ?= //p' packages/remote/lab/trial/Makefile); do docker pull -q "$image"; done
+          mkdir -p "$TRIAL_DIR"
+          df -h /
+          free -m
+      - name: Unpack the published program that asks for an approval
+        run: |
+          target="$RUNNER_TEMP/h2a/node_modules/@sentropic/cluster-mesh"
+          mkdir -p "$target" "$RUNNER_TEMP/pack"
+          npm pack --silent --pack-destination "$RUNNER_TEMP/pack" @sentropic/cluster-mesh@0.55.10
+          tar -xzf "$RUNNER_TEMP"/pack/*.tgz -C "$target" --strip-components=1
+      - name: Dry start
+        run: make -f packages/remote/lab/trial/Makefile trial-dry RUN="$SITE_RUN" TRIAL_H2A="$RUNNER_TEMP/h2a" ENV=test-remote-trial
+      - name: Log of the dry start
+        if: always()
+        run: tail -n 250 "$TRIAL_DIR"/out/dry-*.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: remote-dry-trial
+          path: .trial/out
+          include-hidden-files: true
+          retention-days: 2

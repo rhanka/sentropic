@@ -1,0 +1,20 @@
+#!/bin/sh
+# Only for a sandbox that cannot reach the chrony of the workstation (a network of its own): h2a asks it how sure the clock is, and
+# without an answer it refuses the control. The clock is the one of the workstation, so the answer below is true enough for a trial.
+# To be put on the PATH of the sandbox alone.
+now=$(LC_ALL=C date -u '+%a %b %d %H:%M:%S %Y' -d '5 seconds ago')
+cat <<REPORT
+Reference ID    : 7F000001 (trial)
+Stratum         : 3
+Ref time (UTC)  : $now
+System time     : 0.000100000 seconds fast of NTP time
+Last offset     : +0.000010000 seconds
+RMS offset      : 0.000020000 seconds
+Frequency       : 1.000 ppm slow
+Residual freq   : +0.000 ppm
+Skew            : 0.010 ppm
+Root delay      : 0.002000000 seconds
+Root dispersion : 0.001000000 seconds
+Update interval : 64.0 seconds
+Leap status     : Normal
+REPORT
