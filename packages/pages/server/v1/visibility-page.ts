@@ -1,11 +1,10 @@
 import { pageIdPattern } from '../../shell/svelte/host.ts';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../request-error.ts';
-import { failurePage, formPage, plainLine, quotedTitle, readOnlyPage, type Say, sayFor, signedInAs } from './form-page.ts';
-import { plainScreen, type PlainAction } from './plain-screens.ts';
-import { defaultProtection, type NextSuspension, type Refusal } from './public-checks.ts';
+import { plainScreen, reportUrl, type PlainAction } from './plain-screens.ts';
+import type { Refusal } from './public-checks.ts';
 import { AccountRefused, CheckRefused, type PublicPages, type Visibility, windowState } from './public-pages.ts';
-import type { Reason, ReasonCode } from './public-rules.ts';
+import { isReasonCode, type Reason } from './public-rules.ts';
 
 export const visibilityPath = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visibility$/;
 export const visibilityUrl = (site: string, artifactId: string, to: Visibility) => `${site}/p/${artifactId}/visibility?to=${to}`;
@@ -37,64 +36,19 @@ async function visibilityJson(pages: PublicPages, artifactId: string, actor: Sit
   }, { headers: jsonHeaders });
 }
 
-const reasonWords: Record<ReasonCode, (say: Say, maxMiB?: number) => string> = {
-  password_field: (say) => say('Elle demande un mot de passe ou un code.', 'It asks for a password or a code.'),
-  card_field: (say) => say('Elle demande un numéro de carte.', 'It asks for a card number.'),
-  program_link: (say) => say('Elle propose un programme à installer ou une commande à coller.', 'It offers a program to install or a command to paste.'),
-  leaves_page: (say) => say('Elle envoie le visiteur vers un autre site sans clic.', 'It sends the visitor to another site without a click.'),
-  hidden_code: (say) => say('Une partie de son code est cachée. Le code compressé par un outil habituel est accepté ; un code encodé pour ne pas être lu ne l’est pas.',
-    'Some of its code is hidden. Code compressed by a standard tool is accepted. Code encoded to keep it from being read is refused.'),
-  secret: (say) => say('Elle contient une clé secrète.', 'It contains a secret key.'),
-  too_large: (say, n = defaultProtection.check.maxTextMiB) => say(`Elle est trop grande pour être vérifiée : ${n} Mo de texte au plus.`, `It is too large to check. The limit is ${n} MB of text.`),
-  collects: (say) => say("La page demande un mot de passe ou un numéro de carte et l'envoie vers un autre site.", 'The page asks for a password or card number and sends it to another site.'),
-  administrator: (say) => say("Un administrateur l'a refusée.", 'An administrator refused it.'),
-  not_checked: (say) => say("Elle n'a pas pu être vérifiée.", 'It could not be checked.'),
-};
 const refusalReasons = (refusal: Refusal): Reason[] => refusal.reasons.flatMap(({ code, path, line, maxMiB, detail }) =>
-  Object.hasOwn(reasonWords, code) ? [{ code: code as ReasonCode,
+  isReasonCode(code) ? [{ code,
     ...(typeof path === 'string' && { path }), ...(typeof line === 'number' && { line }),
     ...(typeof maxMiB === 'number' && { maxMiB }), ...(detail === 'markup_limit' && { detail }) }] : []);
 const refusalDetails = ({ code, retryAt, retryAfterSeconds, limit }: Refusal) => ({ code, retryAt, retryAfterSeconds, ...(limit && { limit }) });
-/** One reason, then its file and its line. The path is written as it was published: HTML needs it escaped. */
-export const reasonText = (say: Say, { code, path, line, maxMiB, detail }: Reason, plain = (text: string) => text) =>
-  (detail === 'markup_limit' ? say('Une partie du balisage est trop grande pour être vérifiée.', 'Part of the markup is too large to check.')
-    : reasonWords[code](say, maxMiB)) + (path === undefined ? ''
-  : line === undefined ? say(` Fichier ${plain(path)}.`, ` File ${plain(path)}.`) : say(` Fichier ${plain(path)}, ligne ${line}.`, ` File ${plain(path)}, line ${line}.`));
-export const reopenedByAdministrator = (say: Say, contact?: string) => contact
-  ? say(`Seul un administrateur peut rouvrir : écrivez à ${contact} avec le lien de la page.`, `Only an administrator can reopen: write to ${contact} with the link of the page.`)
-  : say('Seul un administrateur peut rouvrir.', 'Only an administrator can reopen.');
 
-const button = (to: Visibility | 'block' | 'unblock' | 'lift', label: string) => `<form method="post" action="?to=${to}"><button>${label}</button></form>`;
-const paragraphs = (...texts: string[]) => texts.map((text) => `<p>${text}</p>`).join('');
-const reportUrl = (contact: string, artifactId: string) => `mailto:${encodeURIComponent(contact)}?subject=${encodeURIComponent(`[Signalement Pages] ${artifactId}`)}`;
-const reportLink = (say: Say, artifactId: string, contact?: string) => {
-  if (!contact) return '';
-  const address = `<a href="${reportUrl(contact, artifactId)}">${plainLine(contact)}</a>`;
-  return paragraphs(say(`Un problème avec une page ? Écrivez à ${address} en collant son lien.`,
-    `A problem with a page? Write to ${address} and include its link.`));
-};
-
-/** A title, then what to do. */
-function refusal(say: Say, code: string, actor: SiteActor, maxOpenPages: number): [heading: string, text: string] {
-  switch (code) {
-    case 'email_not_verified': return [say("L'adresse e-mail de votre compte n'est pas vérifiée", 'The email address of your account is not verified'),
-      say('Vérifiez-la, puis réessayez.', 'Verify it, then try again.')];
-    case 'not_published': return [say("Cette page n'a encore aucune version publiée", 'This page has no published version yet'),
-      say("Publiez-la d'abord, puis réessayez.", 'Publish it first, then try again.')];
-    case 'limit_exceeded': return [say(`Vous avez déjà ${maxOpenPages} pages ouvertes à tous, c'est le maximum`,
-      `You already have ${maxOpenPages} pages open to everyone, which is the maximum`),
-    say('Refermez-en une, puis réessayez.', 'Close one, then try again.')];
-    case 'own_account': return [say("C'est votre propre compte", 'This is your own account'),
-      say('Un autre administrateur doit le faire.', 'Another administrator must do this.')];
-    default: return [say("Cette page n'est pas accessible avec ce compte", 'This page is not available with this account'),
-      signedInAs(say, actor)];
-  }
-}
-
+type Decision = 'accept' | 'refuse';
+type Review = NonNullable<Awaited<ReturnType<PublicPages['look']>>['review']>;
 const decisionTarget = (to: Decision, releaseId: string) => `?${new URLSearchParams({ to, version: releaseId })}`;
+const refusedVersion = ({ verdict }: Review) => verdict === 'refused' || verdict === 'bad';
 const cancel: PlainAction = { code: 'cancel', href: '?to=private' };
 const close: PlainAction = { code: 'close', post: '?to=private' };
-const refreshScreen = (to: Visibility): PlainAction => ({ code: 'refresh', href: `?to=${to}` });
+const refresh = (to: Visibility): PlainAction => ({ code: 'refresh', href: `?to=${to}` });
 const view = (href: string): PlainAction => ({ code: 'view', href });
 
 /** For an administrator: blocks or unblocks the account that owns the page. */
@@ -102,59 +56,6 @@ async function accountPage(language: string | undefined, pages: PublicPages, art
   const { title, blocked } = await pages.lookAtOwner(artifactId, actor);
   return plainScreen(language, blocked ? 'blocked' : 'block', { title, fallbackTitle: artifactId,
     actions: blocked ? [{ code: 'unblock', post: '?to=unblock' }] : [{ code: 'block', post: '?to=block' }, cancel] });
-}
-
-const cannotOpen = (say: Say) => say('Cette version ne peut pas être ouverte à tout le monde', 'This version cannot be opened to everyone');
-const refresh = (say: Say, to: Visibility) => paragraphs(`<a href="?to=${to}">${say('Actualiser', 'Refresh')}</a>`);
-const previous = (say: Say) => say('Les visiteurs voient encore la version précédente.', 'Visitors can still see the previous version.');
-const closeButton = (say: Say) => button('private', say('Refermer la page', 'Close the page'));
-const addressLink = (address: string) => paragraphs(`<a href="${address}">${address}</a>`);
-const duration = (say: Say, seconds: number) => {
-  if (seconds < 60) return `${seconds} s`;
-  if (seconds < 3600) return `${Math.ceil(seconds / 60)} min`;
-  if (seconds < 86400) return `${Math.ceil(seconds / 3600)} h`;
-  return say(`${Math.ceil(seconds / 86400)} j`, `${Math.ceil(seconds / 86400)} d`);
-};
-const nextWarning = (say: Say, next: NextSuspension) => 'minutes' in next
-  ? say(`Si une page envoie un mot de passe ou un numéro de carte vers un autre site, l'ouverture sera suspendue pendant ${duration(say, next.minutes * 60)}.`,
-    `If a page sends a password or card number to another site, opening will be suspended for ${duration(say, next.minutes * 60)}.`)
-  : say("Si une page envoie un mot de passe ou un numéro de carte vers un autre site, l'ouverture sera suspendue jusqu'à la réponse d'un administrateur.",
-    'If a page sends a password or card number to another site, opening will be suspended until an administrator responds.');
-const suspendedTitle = (say: Say) => say("L'ouverture à tous est suspendue", 'Opening to everyone is suspended');
-const liftLabel = (say: Say) => say('Lever la suspension', 'Lift suspension');
-const until = (say: Say, next: NextSuspension) => 'minutes' in next
-  ? say(`pendant ${duration(say, next.minutes * 60)}`, `for ${duration(say, next.minutes * 60)}`)
-  : say("jusqu'à la réponse d'un administrateur", 'until an administrator responds');
-function suspensionText(say: Say, refusal: Refusal, next?: NextSuspension, contact?: string) {
-  const wait = refusal.retryAfterSeconds;
-  return paragraphs(...refusalReasons(refusal).map((reason) => reasonText(say, reason, plainLine)),
-    wait === null ? reopenedByAdministrator(say, contact && plainLine(contact))
-      : say(`Réessayez dans ${duration(say, wait)}.`, `Try again in ${duration(say, wait)}.`),
-    say('Vos pages privées restent disponibles.', 'Your private pages remain available.'),
-    ...(next ? [nextWarning(say, next)] : []));
-}
-/** Why, then what to do. */
-const explained = (say: Say, reasons: readonly Reason[], contact?: string, next?: NextSuspension) => paragraphs(...reasons.map((reason) => reasonText(say, reason, plainLine)),
-  reasons.some(({ code }) => code === 'administrator') ? reopenedByAdministrator(say, contact && plainLine(contact))
-    : say('Corrigez-la, publiez une nouvelle version, puis réessayez.', 'Fix it, publish a new version, then try again.'),
-  ...(next && reasons.some(({ code }) => code === 'password_field' || code === 'card_field') ? [nextWarning(say, next)] : []));
-
-type Decision = 'accept' | 'refuse';
-type Review = NonNullable<Awaited<ReturnType<PublicPages['look']>>['review']>;
-const decisionLabel = (say: Say, to: Decision) => to === 'accept'
-  ? say('Accepter cette version (fausse alerte)', 'Accept this version (false alarm)')
-  : say('Refuser cette version', 'Refuse this version');
-const decisionLink = (to: Decision, releaseId: string) => `?to=${to}&amp;version=${releaseId}`;
-const refusedVersion = ({ verdict }: Review) => verdict === 'refused' || verdict === 'bad';
-
-/** For an administrator, on the present version. */
-function decisions(say: Say, review: Review, isOpen: boolean) {
-  if (!review.verdict) return '';
-  const { releaseId, reasons } = review;
-  const link = (to: Decision) => paragraphs(`<a href="${decisionLink(to, releaseId)}">${decisionLabel(say, to)}</a>`);
-  const closed = refusedVersion(review);
-  return (closed && !isOpen ? paragraphs(...reasons.map((reason) => reasonText(say, reason, plainLine))) : '') +
-    (closed ? link('accept') : isOpen ? link('refuse') : '');
 }
 
 async function decisionPage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor, to: Decision, version: string) {
@@ -194,7 +95,7 @@ async function statePage(language: string | undefined, pages: PublicPages, artif
   const reviewReason = review && !isOpen && refusedVersion(review) ? review.reasons[0] : undefined;
   if (account?.suspension) {
     const { suspension } = account;
-    const actions = [...releases, refreshScreen(to), ...(isOpen ? [close] : []), ...moderation];
+    const actions = [...releases, refresh(to), ...(isOpen ? [close] : []), ...moderation];
     if (actor.admin && actor.emailVerified) actions.push(suspension.code === 'administrator_required'
       ? { code: 'lift', href: '?to=lift' } : { code: 'lift', post: '?to=lift' });
     return plainScreen(language, 'suspended', { ...page, address, previous, actions,
@@ -204,7 +105,7 @@ async function statePage(language: string | undefined, pages: PublicPages, artif
   if (visibility === 'private' && (currentCheck?.verdict === 'bad' || currentCheck?.verdict === 'refused')) {
     return plainScreen(language, 'refused', { ...page, reason: currentCheck.reasons[0] ?? reviewReason,
       administratorRequired: currentCheck.reasons.some(({ code }) => code === 'administrator'),
-      actions: [refreshScreen(to), ...moderation] });
+      actions: [refresh(to), ...moderation] });
   }
   if (visibility !== 'private') {
     if (state?.publicState !== 'open') {
@@ -212,7 +113,7 @@ async function statePage(language: string | undefined, pages: PublicPages, artif
       return plainScreen(language, refused ? 'refused' : 'checking', { ...page, previous, address,
         reason: refused ? state.reasons[0] : undefined,
         administratorRequired: refused && state.reasons.some(({ code }) => code === 'administrator'),
-        actions: [...releases, refreshScreen(to), close, ...moderation] });
+        actions: [...releases, refresh(to), close, ...moderation] });
     }
     const publicUrl = address ?? pages.publicUrl(artifactId, visibility);
     return plainScreen(language, 'open', { ...page, address: publicUrl, actions: [view(publicUrl), close, ...moderation] });
@@ -283,7 +184,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
         return plainScreen(language, 'rate_limited', { retryAfterSeconds: refusal.retryAfterSeconds }, cause.status);
       }
       return plainScreen(language, 'suspended', { reason: refusalReasons(refusal)[0], retryAfterSeconds: refusal.retryAfterSeconds,
-        administratorRequired: refusal.retryAfterSeconds === null, actions: [refreshScreen('private')] }, cause.status);
+        administratorRequired: refusal.retryAfterSeconds === null, actions: [refresh('private')] }, cause.status);
     }
     if ((cause.code === 'provider_unavailable' && method === 'POST' && to === 'neutral') || cause instanceof CheckRefused) {
       const page = await pages.look(artifactId, actor, 'private').catch(() => undefined);
@@ -295,7 +196,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
       }
       if (cause instanceof CheckRefused) return plainScreen(language, 'refused', { ...values, reason: cause.reasons[0],
         administratorRequired: cause.reasons.some(({ code }) => code === 'administrator'),
-        actions: [...visible, refreshScreen('private')] }, cause.status);
+        actions: [...visible, refresh('private')] }, cause.status);
     }
     switch (cause.code) {
       case 'provider_unavailable': return failed();
