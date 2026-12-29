@@ -80,12 +80,8 @@ export const createDomainRegister = (options: DomainRegisterOptions): DomainRegi
     const same = live.find((record) => record.name === name);
     if (same && (same.scope !== scope || same.target !== input.target)) throw new DomainError('domain_on_other_target', same);
     if (same) return { status: 'unchanged' as const, domain: shown(same, now) };
-    const inScope = live.filter((record) => record.scope === scope);
-    const inTheWay = inScope.find((record) => record.target === input.target);
+    const inTheWay = live.find((record) => record.scope === scope && record.target === input.target);
     if (inTheWay) throw new DomainError('target_has_domain', inTheWay);
-    if (inScope.length >= maxDomains || (await store.countAsked(scope, input.accountId, iso(now - REQUESTS_TIME))) >= maxRequests) {
-      throw new DomainError('limit_exceeded');
-    }
     const before = known.find((record) => record.scope === scope && record.name === name);
     const record: DomainRecord = {
       id: randomUUID(), scope, name, accountId: input.accountId, target: input.target,
@@ -93,7 +89,8 @@ export const createDomainRegister = (options: DomainRegisterOptions): DomainRegi
       state: 'waiting_dns', problem: 'records_missing', seen: [], certificateUntil: null, provedAt: null, checkedAt: null,
       nextCheckAt: iso(now + 30 * MINUTE), problemSince: null, createdAt: iso(now), endedAt: null, endReason: null,
     };
-    return (await store.insert(record)) ? { status: 'added' as const, domain: shown(record, now) } : null;
+    const result = await store.insert(record, { maxDomains, maxRequests, since: iso(now - REQUESTS_TIME) });
+    return result === 'added' ? { status: result, domain: shown(record, now) } : result;
   };
 
   return Object.freeze<DomainRegister>({
@@ -101,9 +98,10 @@ export const createDomainRegister = (options: DomainRegisterOptions): DomainRegi
       const name = requireDomainName(input.name);
       if (isDomainWithin(name, refused)) throw new DomainError('domain_not_allowed');
       // A second try reads what another call wrote meanwhile.
-      const result = (await tryAsk(input, name)) ?? (await tryAsk(input, name));
-      // Only a name of another account on the same target is left.
-      if (!result) throw new DomainError('target_has_domain');
+      let result = await tryAsk(input, name);
+      if (typeof result === 'string') result = await tryAsk(input, name);
+      // Only a limit, or a name of another account on the same target, is left.
+      if (typeof result === 'string') throw new DomainError(result === 'in_the_way' ? 'target_has_domain' : result);
       return result;
     },
 

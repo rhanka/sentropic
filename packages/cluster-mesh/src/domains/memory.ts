@@ -15,11 +15,14 @@ export const createMemoryDomainsStore = (): DomainsStore => {
     put({ ...record, state: 'ended', nextCheckAt: null, endedAt: now, endReason: reason });
 
   return Object.freeze<DomainsStore>({
-    async insert(record) {
+    async insert(record, { maxDomains, maxRequests, since }) {
+      const asked = [...records.values()].filter((other) => other.scope === record.scope && other.accountId === record.accountId);
+      if (asked.filter((other) => other.endedAt === null).length >= maxDomains
+        || asked.filter((other) => other.createdAt > since).length >= maxRequests) return 'limit_exceeded';
       if (live().some((other) => (other.name === record.name && other.accountId === record.accountId)
-        || (other.scope === record.scope && other.target === record.target))) return false;
+        || (other.scope === record.scope && other.target === record.target))) return 'in_the_way';
       put(record);
-      return true;
+      return 'added';
     },
     get: async (id) => records.get(id) ?? null,
     async listAccount(accountId, endedAfter) {
@@ -32,8 +35,6 @@ export const createMemoryDomainsStore = (): DomainsStore => {
       }
       return [...last.values()].sort(byName);
     },
-    countAsked: async (scope, accountId, since) => [...records.values()]
-      .filter((record) => record.scope === scope && record.accountId === accountId && record.createdAt > since).length,
     listDue: async (scope, now, limit) => live()
       .filter((record) => record.scope === scope && record.nextCheckAt !== null && record.nextCheckAt <= now)
       .sort((a, b) => (a.nextCheckAt! < b.nextCheckAt! ? -1 : 1)).slice(0, limit),

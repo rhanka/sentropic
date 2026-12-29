@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import type { DomainRecord } from '../src/domains/contract.js';
 import { createWorld, DAY, HOUR, MINUTE, NAME, nothing, OTHER, right } from './fixtures/domains.js';
 import { onEachStore } from './fixtures/domains-stores.js';
 
@@ -71,6 +72,17 @@ onEachStore('two accounts and one domain', (make) => {
     world.sight = right(domain.label);
     expect(await preprod.check(domain.id)).toMatchObject({ state: 'waiting_certificate' });
     expect(await world.register.check(alice.id)).toMatchObject({ state: 'ended', endReason: 'moved' });
+  });
+
+  it('has one holder when two scopes prove the name at the same moment', async () => {
+    const world = createWorld(make());
+    const alice = await world.ask('alice');
+    const preprod = world.registerFor('preprod');
+    const { domain: bob } = await preprod.ask({ accountId: 'bob', target: 'page:1', name: NAME });
+    const proved = (record: DomainRecord): DomainRecord => ({ ...record, state: 'waiting_certificate', provedAt: record.createdAt });
+    const records = await Promise.all([alice.id, bob.id].map(async (id) => (await world.store.get(id))!));
+    await Promise.all(records.map((record) => world.store.save(record, proved(record))));
+    expect([...await world.register.held(), ...await preprod.held()]).toHaveLength(1);
   });
 
   it('does not move the name when the new account removed its request meanwhile', async () => {

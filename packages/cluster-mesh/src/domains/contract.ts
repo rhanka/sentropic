@@ -71,13 +71,18 @@ export interface DomainLookup {
 
 /** Records are never deleted. A "live" record is one that has not ended. */
 export interface DomainsStore {
-  /** False when a live record has the same name and account, or the same scope and target. */
-  insert(record: DomainRecord): Promise<boolean>;
+  /**
+   * Counts the records of the account in this scope and adds this one, in one transaction and one account at a time:
+   * requests made together never pass a limit. `maxDomains` counts the live records, `maxRequests` those created
+   * after `since`, ended ones included. `in_the_way`: a live record has the same name and account, or the same scope and target.
+   */
+  insert(
+    record: DomainRecord,
+    limits: { readonly maxDomains: number; readonly maxRequests: number; readonly since: string },
+  ): Promise<'added' | 'in_the_way' | 'limit_exceeded'>;
   get(id: string): Promise<DomainRecord | null>;
   /** The last record of each scope and name of the account: live, or ended after `endedAfter`. */
   listAccount(accountId: string, endedAfter: string): Promise<readonly DomainRecord[]>;
-  /** How many requests the account made after `since`, ended ones included. */
-  countAsked(scope: string, accountId: string, since: string): Promise<number>;
   /** Live records whose next check is due, oldest first. */
   listDue(scope: string, now: string, limit: number): Promise<readonly DomainRecord[]>;
   /** Live records whose account holds the name. */

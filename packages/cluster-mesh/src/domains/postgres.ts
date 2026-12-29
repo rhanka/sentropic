@@ -2,7 +2,7 @@ import type { DomainRecord, DomainsStore } from './contract.js';
 
 type Value = string | number | boolean | null;
 
-/** The slice of the host PostgreSQL session the store needs. Each call commits by itself. */
+/** The slice of the host PostgreSQL session the store needs. Each call commits by itself, in READ COMMITTED (the default of PostgreSQL). */
 export interface DomainsPgExecutor {
   execute(statement: { readonly text: string; readonly values: readonly Value[] }): Promise<{
     readonly rows: readonly Readonly<Record<string, unknown>>[];
@@ -65,19 +65,24 @@ export const createPostgresDomainsStore = ({ executor, schema }: DomainsPostgres
     ' FROM me WHERE d.id = me.id AND (SELECT count(*) FROM gone) >= 0 RETURNING d.*';
 
   return Object.freeze<DomainsStore>({
-    insert: async (record) => (await run(
-      `INSERT INTO ${table} (${COLUMNS.map(([name]) => name).join(', ')})` +
-      ` VALUES (${COLUMNS.map(([, type], index) => `$${index + 1}::${type}`).join(', ')}) ON CONFLICT DO NOTHING RETURNING *`,
-      [...changing(record), record.id, record.scope, record.name, record.accountId, record.target, record.label, record.createdAt])).length === 1,
+    // `domains_has_room` locks the account until this statement commits, then counts.
+    async insert(record, { maxDomains, maxRequests, since }) {
+      const { rows } = await executor.execute({
+        text: `WITH room AS MATERIALIZED (SELECT ${schema}.domains_has_room($12, $14, $18::timestamptz, $19::integer, $20::integer) AS free),` +
+          ` added AS (INSERT INTO ${table} (${COLUMNS.map(([name]) => name).join(', ')})` +
+          ` SELECT ${COLUMNS.map(([, type], index) => `$${index + 1}::${type}`).join(', ')} FROM room WHERE free` +
+          ' ON CONFLICT DO NOTHING RETURNING id) SELECT free, EXISTS (SELECT FROM added) AS added FROM room',
+        values: [...changing(record), record.id, record.scope, record.name, record.accountId, record.target, record.label,
+          record.createdAt, since, maxDomains, maxRequests],
+      });
+      if (!rows[0]!.free) return 'limit_exceeded';
+      return rows[0]!.added ? 'added' : 'in_the_way';
+    },
     get: async (id) => (await run(`SELECT * FROM ${table} WHERE id = $1::uuid`, [id]))[0] ?? null,
     listAccount: (accountId, endedAfter) => run(
       `SELECT * FROM (SELECT DISTINCT ON (scope, name) * FROM ${table}` +
       ' WHERE account_id = $1 AND (ended_at IS NULL OR ended_at > $2::timestamptz)' +
       ' ORDER BY scope, name, ended_at DESC NULLS FIRST) last ORDER BY name COLLATE "C"', [accountId, endedAfter]),
-    countAsked: async (scope, accountId, since) => Number((await executor.execute({
-      text: `SELECT count(*) AS asked FROM ${table} WHERE scope = $1 AND account_id = $2 AND created_at > $3::timestamptz`,
-      values: [scope, accountId, since],
-    })).rows[0]!.asked),
     listDue: (scope, now, limit) => run(
       `SELECT * FROM ${table} WHERE scope = $1 AND ended_at IS NULL AND next_check_at <= $2::timestamptz` +
       ' ORDER BY next_check_at LIMIT $3', [scope, now, limit]),

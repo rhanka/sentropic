@@ -71,6 +71,17 @@ onEachStore('asking for a domain', (make) => {
     await world.ask('alice', 'page:3', 'three.example.test');
   });
 
+  it.each([[{}, 10], [{ maxDomains: 3 }, 3], [{ maxRequests: 4 }, 4]])('keeps its limits %j when all requests come at the same moment', async (limits, added) => {
+    const store = make();
+    const register = createDomainRegister({ store, dns: { look: async () => nothing }, scope: 'prod', refused: [], reservedEndings: [], ...limits });
+    const ask = (accountId: string, n: number) => register.ask({ accountId, target: `${accountId}:${n}`, name: `n${n}.example.test` });
+    const [other, ...answers] = await Promise.allSettled([ask('bob', 0), ...Array.from({ length: 15 }, (_, n) => ask('alice', n))]);
+    expect(other!.status).toBe('fulfilled');
+    expect(answers.filter(({ status }) => status === 'fulfilled')).toHaveLength(added);
+    for (const answer of answers) if (answer.status === 'rejected') expect(answer.reason).toMatchObject({ code: 'limit_exceeded' });
+    expect(await register.list('alice')).toHaveLength(added);
+  });
+
   it('takes both limits from its options', async () => {
     const world = createWorld(make());
     const ask = (limits: object, n: number) => createDomainRegister({
