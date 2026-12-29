@@ -11,8 +11,8 @@ export type ReasonCode = 'password_field' | 'card_field' | 'program_link' | 'lea
 export type Reason = { code: ReasonCode; path?: string; line?: number; maxMiB?: number };
 export type VersionFile = { path: string; mimeType: string; size: number; read(): Promise<Uint8Array> };
 
-/** `clipboard` and `command` are refused together, in the scripts of one file. */
-type Finding = ReasonCode | 'clipboard' | 'command';
+/** `clipboard` and `command` are refused together, in the scripts of one file. `receiver`: another site named to receive data. */
+type Finding = ReasonCode | 'clipboard' | 'command' | 'receiver';
 const maxReasons = 20;
 /** A text inside a text inside a text. Deeper, nobody can tell what the browser shows. */
 const maxDepth = 3;
@@ -39,7 +39,31 @@ const encoded: Patterns<Finding> = [
   [pattern(raw`(?<![\w-])base64\s{1,9}(?:-d|--decode)(?![\w-])[^\n|]{0,120}${shell}`), 'program_link'],
 ];
 
+const decoder = raw`(?<![\w$])(?:atob|unescape|decodeURIComponent|fromCharCode|fromCodePoint)(?![\w$])`;
+/** What turns a text into page or script: by a call, or by an assignment. */
+const calls = raw`(?<![\w$])(?:eval|Function|setTimeout|setInterval|import|document\s{0,9}\.\s{0,9}write(?:ln)?|insertAdjacentHTML|createContextualFragment)\s{0,9}\(`;
+const assigns = raw`(?:\.\s{0,9}(?:innerHTML|outerHTML|srcdoc)|${place}(?:\s{0,9}\.\s{0,9}href)?)\s{0,9}\+?=(?!=)`;
+const hidden: Patterns<Finding> = [
+  [pattern(raw`${calls}[^;\n{}>]{0,120}?${decoder}`), 'hidden_code'],
+  [pattern(raw`${assigns}[^;,\n{}]{0,120}?${decoder}`), 'hidden_code'],
+  // By a variable, just after.
+  [pattern(raw`(?<![\w$.])(?<held>[\w$]{1,60})\s{0,9}=\s{0,9}(?:(?:window|String)\s{0,9}\.\s{0,9})?${decoder}[^\0]{0,200}?(?:${calls}[^;\n{}]{0,60}?|${assigns}\s{0,9})(?<![\w$])\k<held>(?![\w$])`), 'hidden_code'],
+];
+
+/** An address of another site, written in full. The names kept for examples receive nothing. */
+const example = raw`(?:[\w.-]{0,80}\.)?(?:localhost|example(?:\.(?:com|org|net))?|test|invalid)(?![\w.-])|127\.|\[::1\]`;
+const remote = raw`\s{0,9}["'\x60](?:(?:https?|wss?):)?//(?!${example})`;
+const remoteAddress = new RegExp(raw`^(?:https?:)?[\\/]{2}(?!${example})`, 'i');
+const receivers: Patterns<Finding> = [
+  [pattern(raw`(?<![\w$])(?:sendBeacon|WebSocket|post)\s{0,9}\(${remote}`), 'receiver'],
+  [pattern(raw`(?<![\w$])open\s{0,9}\(\s{0,9}["'\x60](?:POST|PUT|PATCH)["'\x60]\s{0,9},${remote}`), 'receiver'],
+  [pattern(raw`(?<![\w$])fetch\s{0,9}\(${remote}[^;\0]{0,400}?(?<![\w$])(?:body\s{0,9}[:,}]|method["']?\s{0,9}:\s{0,9}["'\x60](?:POST|PUT|PATCH))`), 'receiver'],
+  [pattern(raw`(?<![\w$])(?:form)?action(?:\s{0,9}=(?!=)|["'\x60]\s{0,9},)${remote}`), 'receiver'],
+  [pattern(raw`${place}(?:\s{0,9}\.\s{0,9}href\s{0,9}=|\s{0,9}=|\s{0,9}\.\s{0,9}(?:assign|replace)\s{0,9}\()${remote}[^"'\x60\n$]{0,200}(?:["'\x60]\s{0,9}\+|\$\{)`), 'receiver'],
+];
+
 const scriptPatterns: Patterns<Finding> = [
+  ...hidden, ...receivers,
   ...encoded,
   [pattern(raw`(?<![\w.%-])[\w.%-]{1,200}${program}(?=["'\x60?#])`), 'program_link'],
   [pattern(raw`(?<![\w$])(?:clipboard\s{0,9}\??\.\s{0,9}write(?:Text)?|clipboardData\s{0,9}\??\.\s{0,9}setData|execCommand\s{0,9}\(\s{0,9}["'\x60]copy)(?![\w$])`), 'clipboard'],
@@ -78,6 +102,7 @@ function tagFindings(name: string, attributes: ReadonlyMap<string, string>, note
     if (['name', 'id', 'placeholder', 'aria-label', 'autocomplete'].some((attribute) => cardWords.test(of(attribute)))) note('card_field');
   }
   if (['href', 'xlink:href', 'src', 'data', 'action', 'formaction', 'download'].some((attribute) => programAddress.test(address(of(attribute))))) note('program_link');
+  if ((name === 'form' && remoteAddress.test(address(of('action')))) || remoteAddress.test(address(of('formaction')))) note('receiver');
   if (name === 'meta' && of('http-equiv').trim().toLowerCase() === 'refresh' &&
       anotherSite(of('content').replace(/^[\s\d.]*[;,\s]*(?:url\s*=\s*)?["']?/i, ''))) note('leaves_page');
 }
@@ -133,6 +158,9 @@ export async function checkVersion(files: readonly VersionFile[], { maxTextMiB }
   const add = (code: ReasonCode, path: string, more: Omit<Reason, 'code' | 'path'> = {}) => {
     reasons.set(`${code} ${path}`, { code, path, ...more });
   };
+  // Kept apart from the reasons, whose number is limited: the field and the address may be in two files.
+  let asks = false;
+  let receiver: Pick<Reason, 'path' | 'line'> | undefined;
   const findings: Findings = { file: (path) => {
     const copied: { clipboard?: number; command?: number } = {};
     return function note(finding, line) {
@@ -142,6 +170,11 @@ export async function checkVersion(files: readonly VersionFile[], { maxTextMiB }
         if (copied.clipboard && copied.command) note('program_link', copied.command);
         return;
       }
+      if (finding === 'receiver') {
+        receiver ??= { path, line: at() };
+        return;
+      }
+      if (finding === 'password_field' || finding === 'card_field') asks = true;
       // The first of each kind in a file. Its line is only looked for when it is kept.
       if (reasons.size < maxReasons && !reasons.has(`${finding} ${path}`)) add(finding, path, { line: at() });
     };
@@ -160,5 +193,6 @@ export async function checkVersion(files: readonly VersionFile[], { maxTextMiB }
       add('too_large', file.path, { line: cause.line, maxMiB: maxTextMiB });
     }
   }
-  return { verdict: reasons.size ? 'refused' : 'ok', reasons: [...reasons.values()] };
+  if (asks && receiver) return { verdict: 'bad', reasons: [{ code: 'collects', ...receiver }, ...reasons.values()].slice(0, maxReasons) };
+  return { verdict: reasons.size ?'refused' : 'ok', reasons: [...reasons.values()] };
 }
