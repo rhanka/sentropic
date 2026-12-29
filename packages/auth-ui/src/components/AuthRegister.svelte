@@ -3,6 +3,7 @@
   import { Alert, Button, Input, Typography } from '@sentropic/design-system-svelte';
   import {
     createDefaultAuthUiLabels,
+    formatRateLimitedRetry,
     normalizeAuthEmail,
     type AuthUiError,
     type AuthUiFederationProvider,
@@ -103,7 +104,11 @@
   }
 
   function reportError(err: AuthUiError, fallback: string): void {
-    error = err.message || fallback;
+    // A 429 keeps the current step and its proof (verified code, email) untouched:
+    // only the localized wait replaces the raw status.
+    error = err.code === 'rate_limited'
+      ? formatRateLimitedRetry(resolvedLabels.registerErrorRateLimited, err.retryAfterSeconds)
+      : err.message || fallback;
     onError?.(err);
   }
 
@@ -182,8 +187,10 @@
     loading = false;
     if (!result.ok) {
       reportError(result.error, result.error.message);
-      codeDigits = ['', '', '', '', '', ''];
-      await focusCodeInput(0);
+      if (result.error.code !== 'rate_limited') {
+        codeDigits = ['', '', '', '', '', ''];
+        await focusCodeInput(0);
+      }
       return;
     }
     verificationToken = result.value.verificationToken;

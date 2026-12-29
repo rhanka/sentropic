@@ -80,6 +80,25 @@ const extractErrorMessage = (payload: unknown, fallback: string): string => {
   return fallback;
 };
 
+/** Wait before retrying: `Retry-After` header (seconds or HTTP date), then the 429 body's field. */
+const parseRetryAfterSeconds = (response: Response, payload: unknown): number | undefined => {
+  const header = response.headers.get('retry-after')?.trim();
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds)) return Math.max(1, Math.ceil(seconds));
+    const date = Date.parse(header);
+    if (Number.isFinite(date)) return Math.max(1, Math.ceil((date - Date.now()) / 1000));
+  }
+  if (payload && typeof payload === 'object') {
+    const nested = (payload as Record<string, unknown>).error;
+    const value = nested && typeof nested === 'object'
+      ? (nested as Record<string, unknown>).retryAfterSeconds
+      : undefined;
+    if (typeof value === 'number' && Number.isFinite(value)) return Math.max(1, Math.ceil(value));
+  }
+  return undefined;
+};
+
 export const createDefaultFetchTransport = (
   options: CreateDefaultFetchTransportOptions,
 ): AuthUiTransport => {
@@ -128,6 +147,16 @@ export const createDefaultFetchTransport = (
 
     if (!response.ok) {
       const message = extractErrorMessage(payload, `Request failed with status ${response.status}`);
+      if (response.status === 429) {
+        return {
+          ok: false,
+          error: createAuthUiError('rate_limited', message, {
+            retryable: true,
+            retryAfterSeconds: parseRetryAfterSeconds(response, payload),
+            cause: payload,
+          }),
+        };
+      }
       return {
         ok: false,
         error: createAuthUiError('transport_error', message, {
