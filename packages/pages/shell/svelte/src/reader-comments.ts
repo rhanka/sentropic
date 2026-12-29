@@ -1,6 +1,6 @@
 import { encodePin, type ReviewAnchor } from '../../../core/src/review/anchor.ts';
 import type { CommentRevisionRecord } from '@sentropic/comments';
-export type ReaderRow = ReviewComment & { reviewAnchor?: ReviewAnchor };
+export type ReaderRow = ReviewComment & { reviewAnchor?: ReviewAnchor } & ReaderOriginMetadata;
 export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnchor };
 // Reader-side comments client for a published page (CP3b/CP4).
 // `list()` is the production caller of the server assembler: it performs the
@@ -10,15 +10,13 @@ export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnch
 // three-post sequence (annotation, thread, comment), reply pins the listing
 // heads, and close/reopen drive the thread lifecycle endpoint.
 import { get } from 'svelte/store';
-import {
-  resolveAuthorshipFromFallback, type Comment, type CommentState, type ReviewComment as SharedReviewComment,
-} from '@sentropic/design-system-review-core';
+import { resolveAuthorshipFromFallback, type Comment, type CommentState, type ReviewComment } from '@sentropic/design-system-review-core';
 import type { CommentLayerCreatePayload } from '@sentropic/design-system-svelte';
 import { fetchThreads, type AssembledThread, type ListingPage, type ListingReader } from '../../../server/comments/assemble.ts';
 import { approvalOf, originOf, type CommentApproval, type CommentOrigin } from '../../../core/src/review/origin.ts';
 import { translate } from './locale.ts';
 
-type ReviewComment = SharedReviewComment & {
+type ReaderOriginMetadata = {
   revision?: string;
   origin?: CommentOrigin;
   approval?: CommentApproval | null;
