@@ -107,21 +107,24 @@ test('a failed renewal recovers by itself instead of leaving a dead error screen
     assert.equal(await heading(page).count(), 1);
   });
 
-for (const [status, body, message] of [
-  [401, { code: 'unauthorized' }, 'Votre session a expiré. Reconnectez-vous.'],
-  [403, { code: 'forbidden' }, renewalMessage],
-  [404, { code: 'page_not_found' }, 'Cette page est introuvable ou n’est plus partagée.'],
+for (const [status, body, action] of [
+  [401, { code: 'unauthorized' }, 'Se connecter'],
+  [403, { code: 'forbidden' }, 'Changer de compte'],
+  [404, { code: 'page_not_found' }, 'Changer de compte'],
 ] as const) {
   test(`a renewal refused with ${status} ends the reading`,
     { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
-      const { page, log } = await openReader(t, `pages_reader_renewal_refused_${status}`);
+      const { page } = await openReader(t, `pages_reader_renewal_refused_${status}`);
       let refusedCalls = 0;
       await page.route('**/reader-gate?*', (route) => {
         refusedCalls += 1;
         return route.fulfill({ status, json: body });
       });
       await page.clock.fastForward(40_000);
-      await assertRenewalAlert(page, log, message);
+      const refused = page.getByRole('heading', { name: 'Page introuvable ou non partagée avec vous' });
+      await refused.waitFor();
+      assert.equal(await refused.evaluate((heading) => heading === document.activeElement), true);
+      await page.locator('main').getByRole('button', { name: action }).waitFor();
       assert.equal(await page.locator('iframe.published-page').count(), 0);
       assert.equal(refusedCalls, 1);
       await page.clock.fastForward(120_000);
