@@ -22,7 +22,7 @@
     "integrity": "sha512-pDYuW62mwMdRpsgDCbS27eKfP+4YV3AgplUgdEboqqlUoLliWpgpgYPnnyW0aaPCZgiuDM/uwGQ2iELeIIFDcw==",
     "fileListSha256": "cd30501f29c188e15434e435287cc198c359cc9c8b14ae2efe2a34f62b9f7898"
   },
-  "p3ManifestSha256": "1c96bada2a749155f29aae763fa73ea6379c385d619f70614110f59b6b10b730",
+  "p3ManifestSha256": "dfed19ebea1a11e2f3899ae13149dca293cf609b82d32366befdf29ba7f6d659",
   "qualificationImage": "sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6",
   "tupleCoverage": "full",
   "postgres": {
@@ -94,31 +94,31 @@
     {
       "name": "atomic-units-v1",
       "version": "1",
-      "digest": "sha256:507fd5a8f5d68a8c2b99c05bee5a23c0ded47d79532ca5edf34ea08c1919958a",
+      "digest": "sha256:b693758035bee0eb761fc66ba67a236f2aa54eaf59039ef6bf8ffd0bb2f5308a",
       "status": "declared"
     },
     {
       "name": "immutable-chains-v1",
       "version": "1",
-      "digest": "sha256:927777f8470be49c968a15cb9bbf2560efdd63bd329d763bfeeb1c166759a3bc",
+      "digest": "sha256:f350fedc006fdc88b52cae455d1cc444d4093f00530a8a5b0c3cfc0438ce21c7",
       "status": "declared"
     },
     {
       "name": "immutable-boundaries-v1",
       "version": "1",
-      "digest": "sha256:47ee879a5552868ec7cee15f9984cb44f5a72b64aa2b02556232cd0c9037c80f",
+      "digest": "sha256:e29e434809bbec10d4985f6dedfe40ff10982c3007e11a0f4f25fdb0ece478a2",
       "status": "declared"
     },
     {
       "name": "scope-outbox-v1",
       "version": "1",
-      "digest": "sha256:d4f1e16890c9541fada3e71e4ba7ba2016da5b07e26383979e29e42b7916b1ed",
+      "digest": "sha256:cb3217cabdac9a70312840988e8cbe2bd9a8d0c715facf9d97bd93f829e3078b",
       "status": "declared"
     },
     {
       "name": "fenced-writers-v1",
       "version": "1",
-      "digest": "sha256:48cfb030a1a9c614de6170588116d1afe3d7c94acda79b4322b6b6d7d5156900",
+      "digest": "sha256:5a283271de303a77028e0f16f220a58238526122774adfb36f6926aaa9f4dbee",
       "status": "declared"
     }
   ],

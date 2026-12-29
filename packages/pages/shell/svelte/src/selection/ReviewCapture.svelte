@@ -95,6 +95,12 @@
       const path = anchors.get(id)?.elements[0].table?.path;
       const target = path && items[tableIndex(items,path)];
       const edge = target ? target.box.left + target.box.width : box.left + box.width;
+      // Phones have no gutter. Without room beside the block, the pin marks its upper-right corner.
+      if (edge + 8 > size.width - 38 && matchMedia('(max-width:47.999rem)').matches) return {
+        left: Math.max(0, Math.min(size.width - 32, edge - 16)),
+        top: Math.max(0, Math.min(size.height - 34, box.top - 16)),
+        width: 32, placement: 'outside',
+      };
       return {
         left: Math.max(0, Math.min(size.width - 38, edge + 8)),
         top: Math.max(0, Math.min(size.height - 34, box.top + Math.min(12, box.height / 2 - 16))),
@@ -218,9 +224,9 @@
     <Overlay items={draftItems} hover={selectedId ? undefined : hover} {pick} {active} widen={() => editor?.step(1)}/>
   {/if}
 {/snippet}
-<!-- Reserve the pin gutter before measuring the very first selection too. -->
+<!-- Reserve the desktop pin gutter before measuring the very first selection too. -->
 <div class="reader-review" use:submitTouch class:marked={threads.length > 0 || !!tool} class:choosing={!!pick}
-  class:writable={canWrite} data-anchor-survey={anchors.size ? pending ? 'pending' : 'settled' : undefined}>
+  data-anchor-survey={anchors.size ? pending ? 'pending' : 'settled' : undefined}>
   {#if pageOnly && panelOpen}
     <Toolbar tool={undefined} loading={source?.getPhase() === 'idle'} {change} invalid={false} limited={false} drafting={false}/>
   {:else if tool}

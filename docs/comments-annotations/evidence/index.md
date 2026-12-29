@@ -12,7 +12,7 @@ The [convergence receipt](convergence.md) resolves the complete predecessor/resu
 | [Two-lane plan](../plan/PLAN_COMMENTS_ANNOTATIONS.md) | `be9d8263eeded6131ff042c754fcae7bd4d7219eda0c25743d2dd6b0dfd3a386` |
 | [Model template](../plan/BRANCH_P1_TEMPLATE.md) | `ac5ce92b64379a9b6ca4b2890b24094e6d67f056097aead9cf103140400ac34c` |
 | [Plan handoff](../plan/PLAN_HANDOFF.md) | `c69ab3014f5c5b10d97ed205a1f7d16f0d69ddade66a64d3c94c1019787dcad8` |
-| [owner-decisions](owner-decisions.md) | `d2c37f82e82f2e39aa36d9e1359898a71e15128a240fd60f840132282b14dff2` |
+| [owner-decisions](owner-decisions.md) | `4aaed8f4c10906d27c6eb6756458d8600362892a7880b317e9464dcb72f5f15c` |
 | [author-metadata](author-metadata.md) | `4c16c5f4ce86be137f227a8a9be2cadfa6863b5edccff884af7914e33c924450` |
 | [interface-errata](interface-errata.md) | `37a0faa1e8b4ff8b467f1e6f2916c61592d20da7f75fbf4be29ee09853ae4a1b` |
 | [review-history](review-history.md) | `9cf6559953745bb1f707799125dce0b59d6be268049c03ac91c259ef57ee9967` |
