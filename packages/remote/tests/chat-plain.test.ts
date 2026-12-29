@@ -4,7 +4,8 @@ import type { TestContext } from 'node:test';
 import type { SessionRow } from '../src/ui/catalogue/naming.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { address, button, work } from './fixtures/ui/browser.ts';
-import { conversation } from './fixtures/ui/conversation.ts';
+import { LONGEST_MS } from '../src/ui/chat/feed.ts';
+import { conversation, readOnly } from './fixtures/ui/conversation.ts';
 import { tape } from './fixtures/ui/tape.ts';
 
 const says = (key: keyof typeof messages) => messages[key].fr;
@@ -74,6 +75,35 @@ test('only Claude has a stop: the others say that they work', async (t) => {
   f.write('La suite');
   assert.deepEqual([f.main().getAttribute('aria-label') ?? f.main().title, f.main().disabled, f.hint()], [says('chat.send'), true, says('chat.busy')]);
   assert.equal(f.root.querySelector('.chat-composer-stop-button'), null);
+});
+
+test('while the former turns still come the button stays closed, then it opens once and its press leaves', async (t) => {
+  const turns = ['un', 'deux', 'trois'].map((id) => { const turn = tape(id); turn.user('Question ' + id); turn.words('Réponse'); turn.done(); return turn.events; });
+  const says0 = { ...readOnly, liveBoundary: 1 + turns.flat().length };
+  for (const cliHost of ['codex', 'claude']) {
+    await t.test(cliHost, async (t) => {
+      const f = await session(t, { cliHost }, { says: says0, story: turns[0] });
+      assert.match(f.root.textContent!, /Question un/, 'the first ones are on screen');
+      f.write('La suite');
+      for (const event of turns.slice(1).flat()) {
+        assert.deepEqual([f.main().disabled, f.root.querySelector('.chat-composer-stop-button')], [true, null], event.type);
+        await f.site.tell([event]);
+        await f.wait();
+      }
+      assert.deepEqual([f.main().disabled, f.hint(), f.typed()], [false, '', []]);
+      f.main().click();
+      f.grant();
+      await f.wait();
+      assert.deepEqual(f.typed(), ['La suite']);
+    });
+  }
+  await t.test('a source that tells no more', async (t) => {
+    const f = await session(t, undefined, { says: says0, story: turns[0] });
+    f.write('La suite');
+    assert.deepEqual([f.main().disabled, f.hint()], [true, says('chat.unread.connecting')]);
+    await f.wait(LONGEST_MS);
+    assert.deepEqual([f.main().disabled, f.hint()], [false, '']);
+  });
 });
 
 test('a text that the workstation refuses keeps its place and the control, and says why', async (t) => {

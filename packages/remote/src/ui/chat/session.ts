@@ -72,8 +72,11 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   const actions = commands(sid, fetcher, terminal, draft, () => {
     const turn = current(feed.messages.at(-1));
     // Nobody answers what the screen does not show yet.
-    const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
-    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place, doing: can().state };
+    const now = stateNow(!feed.messages.length);
+    // The field opens once, when all of it is there: a button that closes under a finger drops its press.
+    const late = feed.catchingUp && now === 'live';
+    const state = feed.unseen || late ? 'connecting' : now;
+    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn: late ? undefined : turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place, doing: can().state };
   }, draw, () => log.latest());
   const panel = controls(parent, actions, agent);
 

@@ -57,6 +57,10 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
   let incoming: Projection | undefined;
   let quiet: ReturnType<typeof setTimeout> | undefined;
   let limit: ReturnType<typeof setTimeout> | undefined;
+  // How many events, written before the workstation began to tell, are still to come. Each of these turns opens and ends again on its way.
+  let owed = 0;
+  let begun = false;
+  let overdue: ReturnType<typeof setTimeout> | undefined;
 
   // Above the live turns: the older pages of this view, and above them what was read before it.
   let earlier: ReturnType<typeof above> = { messages: [], near: true, shown: [] };
@@ -124,6 +128,13 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     limit ??= setTimeout(() => { limit = undefined; replace(true); }, messages().length ? LONGEST_MS : FIRST_MS);
   }
 
+  /** Without one more of them for this long, nobody waits for the others. */
+  function owe(count: number) {
+    clearTimeout(overdue);
+    owed = count;
+    if (owed) overdue = setTimeout(() => { owed = 0; changed(); }, LONGEST_MS);
+  }
+
   function apply(event: ChatEvent) {
     const { state, approvalId } = event.type === 'status' ? event.data : {};
     if (state === 'approval_offers') {
@@ -140,6 +151,14 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     if (state === 'approval_required' && typeof approvalId === 'string') handles.add(approvalId);
     // What was told to a former view, and is told again to this one, counts from now on.
     if (!(incoming ?? live).apply(event)) { if (state) changed(); return; }
+    // The first word of a new reading gives their number. A later one comes behind them.
+    if (state === 'capabilities') {
+      owe(begun ? 0 : Math.max(0, Number(event.data.liveBoundary ?? 1) - 1));
+      begun = true;
+    } else if (!event.streamId.startsWith('view:')) {
+      begun = true;
+      if (owed) owe(owed - 1);
+    }
     if (event.type === 'status') receipt(event.data);
     if (incoming) settle(); else changed();
   }
@@ -154,6 +173,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
   function erase() {
     clearTimeout(closing);
     clearTimers();
+    owe(0);
+    begun = false;
     forgetPages();
     forgetWord();
     earlier = { messages: [], near: true, shown: [] };
@@ -182,7 +203,11 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
       keepPages();
       if (!continued) {
         // The same turns told again, and nothing else: the thread does not move.
-        if (live.continues(events)) { clearTimers(); incoming = undefined; } else incoming = projection(truncated && events.length > 0);
+        if (live.continues(events)) { clearTimers(); incoming = undefined; } else {
+          incoming = projection(truncated && events.length > 0);
+          owe(0);
+          begun = false;
+        }
       }
       for (const event of events) apply(event);
       if (incoming) settle();
@@ -283,6 +308,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     get coming() { return limit !== undefined; },
     /** Some of them have come, and the screen does not show them yet. */
     get unseen() { return incoming !== undefined && incoming.messages.length > 0; },
+    /** What was written before still comes, also when a part of it is on screen: its last turn is not the one of now. */
+    get catchingUp() { return owed > 0; },
     /** Before the first word of the source, `connecting`. */
     get state(): FeedState {
       const { capabilities } = this;
