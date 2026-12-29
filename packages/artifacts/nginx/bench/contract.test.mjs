@@ -13,7 +13,11 @@ for (const vector of CONTRACT.vectors) {
     // The reason of the rule on public names: what nginx kept is shown, and nothing else may differ from the refusal.
     const forbidden = vector.id.startsWith('bad-public-') && Object.keys(vector.set)[0].toLowerCase();
     const without = (lines) => lines.filter((line) => !forbidden || !line.startsWith(`${forbidden}:`));
-    if (forbidden) assert.deepEqual(got.lines.filter((line) => line.startsWith(`${forbidden}:`)), [`${forbidden}: ${Object.values(vector.set)[0]}`], vector.id);
+    if (forbidden) {
+      const value = Object.values(vector.set)[0];
+      const kept = { 'content-type': ['content-type: application/json; charset=utf-8'], 'cache-control': ['cache-control: no-store', `cache-control: ${value}`] }[forbidden];
+      assert.deepEqual(got.lines.filter((line) => line.startsWith(`${forbidden}:`)), kept ?? [`${forbidden}: ${value}`], vector.id);
+    }
     return same({ ...got, lines: without(got.lines) }, { ...REFUSAL, lines: without(REFUSAL.lines) });
   });
 }

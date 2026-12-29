@@ -49,7 +49,10 @@ retire() { docker logs "$P-nginx" >>"$STATE/nginx.log" 2>&1; docker rm -f "$P-ng
 
 measure() { # what the kernel counted for nginx since its start; a peak above 200 MiB fails the bench (T8)
   local group peak; group=/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' "$P-nginx" 2>/dev/null).scope
-  [ -r "$group/memory.peak" ] || return 0
+  if [ ! -r "$group/memory.peak" ]; then
+    if [ "$BENCH_PHASE" = ceilings ]; then echo "FAIL $BENCH_PHASE memory.peak unreadable"; failed=1; fi
+    return 0
+  fi
   peak=$(( $(cat "$group/memory.peak") >> 20 ))
   echo "MEASURE $BENCH_PHASE $*: memory peak $peak MiB, $(grep -h -E '^(oom_kill|usage_usec|throttled_usec) ' "$group/memory.events" "$group/cpu.stat" | tr '\n' ' ')"
   if [ "$peak" -gt 200 ]; then echo "FAIL $BENCH_PHASE memory peak $peak MiB above 200 MiB"; failed=1; fi
