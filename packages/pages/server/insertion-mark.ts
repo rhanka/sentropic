@@ -1,0 +1,63 @@
+/**
+ * Private files through nginx (contract `private-files/1`) — the insertion mark of a page.
+ *
+ * The place stays `readerAgentInsertion`: an offset N from the first 64 KiB.
+ * The mark mirrors the proven bench text (DESIGN section 6): the longest
+ * usable text of at most 64 bytes ending at N, else the longest usable text
+ * starting at N, when its first occurrence in the page is at that place; a
+ * shorter text than a failed candidate appears at least as early, so the
+ * search moves to the other side instead of shrinking. Usable means 1 to 64
+ * bytes, no control character, no space at either end. Comparison folds
+ * ASCII letters only, as nginx `sub_filter` does. A UTF-8 byte order mark
+ * is skipped; UTF-16 pages are refused by their first bytes (their caller
+ * answers 422 and counts them, C17). No usable text means undefined: the
+ * page is never sent without the scripts.
+ */
+import { readerAgentInsertion } from './router.ts';
+
+export interface InsertionMark { offset: number; find: Buffer; }
+
+const MAX_FIND = 64;
+
+function foldAscii(bytes: Buffer): Buffer {
+  const folded = Buffer.from(bytes);
+  for (let i = 0; i < folded.length; i++) {
+    const byte = folded[i];
+    if (byte >= 0x41 && byte <= 0x5a) folded[i] = byte + 0x20;
+  }
+  return folded;
+}
+
+function usable(bytes: Buffer, start: number, end: number): boolean {
+  if (end <= start || bytes[start] === 0x20 || bytes[end - 1] === 0x20) return false;
+  for (let i = start; i < end; i++) if (bytes[i] < 0x20 || bytes[i] === 0x7f) return false;
+  return true;
+}
+
+/** Mark at a known byte offset, by the bench text rule above. */
+export function findInsertionMark(bytes: Buffer, offset: number): InsertionMark | undefined {
+  if (offset < 0 || offset > bytes.length) return undefined;
+  const folded = foldAscii(bytes);
+  for (const after of [false, true]) {
+    for (let size = MAX_FIND; size >= 1; size--) {
+      const start = after ? offset : offset - size;
+      const from = Math.max(0, start);
+      const to = Math.min(bytes.length, start + size);
+      if (to - from < size || !usable(bytes, from, to)) continue;
+      if (folded.indexOf(folded.subarray(from, to)) === start) {
+        return { offset, find: Buffer.from(bytes.subarray(from, to)) };
+      }
+      break; // a shorter text appears at least as early
+    }
+  }
+  return undefined;
+}
+
+/** Mark of a page prefix; UTF-16 refused by its first bytes, UTF-8 BOM skipped. */
+export function insertionMark(bytes: Buffer): InsertionMark | undefined {
+  const prefix = bytes.subarray(0, 3).toString('hex');
+  if (prefix.startsWith('fffe') || prefix.startsWith('feff')) return undefined;
+  const bom = prefix === 'efbbbf' ? 3 : 0;
+  const mark = findInsertionMark(bytes.subarray(bom), readerAgentInsertion(bytes).offset - bom);
+  return mark === undefined ? undefined : { offset: mark.offset + bom, find: mark.find };
+}
