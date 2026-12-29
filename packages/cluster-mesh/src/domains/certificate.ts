@@ -19,7 +19,9 @@ export function readCertificateEnd(domain: string, { host, port, ca }: Certifica
     const socket = connect({ host, port, servername: domain, ...(ca ? { ca } : {}) });
     const timer = setTimeout(() => socket.destroy(new Error('timeout')), TIMEOUT_MS);
     socket.once('secureConnect', () => {
-      resolve(new Date(socket.getPeerCertificate().valid_to).toISOString());
+      // An error thrown here would stop the process: Node can give an empty certificate.
+      const end = Date.parse(socket.getPeerCertificate()?.valid_to);
+      resolve(Number.isNaN(end) ? null : new Date(end).toISOString());
       socket.destroy();
     });
     socket.once('error', () => {
