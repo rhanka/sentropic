@@ -1,7 +1,6 @@
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import { titled } from '../catalogue/naming.ts';
 import type { SessionRow } from '../catalogue/naming.ts';
-import { openable } from '../catalogue/rows.ts';
 
 /** A text that left, or that waits for control: until its end is known the field holds it alone, and nobody changes it. */
 export interface Sent {
@@ -57,7 +56,8 @@ export function draftBook(lose: (text: string, from: Kept) => void = () => {}) {
     prune(nodeId: string, find: (sid: string) => CatalogueRow | undefined, whole: boolean) {
       for (const one of [...kept.values()].filter((entry) => entry.nodeId === nodeId)) {
         const row = find(one.row.sid);
-        if (row && openable(row) && runOf(row) === runOf(one.row)) follow(one, row);
+        // It can be closed for a moment only: its text waits in its own field.
+        if (row && runOf(row) === runOf(one.row)) follow(one, row);
         else if (row || whole) this.forget(nodeId, one.row.sid);
       }
     },

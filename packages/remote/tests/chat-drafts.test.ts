@@ -201,6 +201,16 @@ test('a session that is not open and leaves the list for good gives its text bac
     f.sockets[0].emit(snapshotEnd(6, 'desk', 'c'));
     assert.deepEqual(said(f.root), ['Text written for “Build review”'], 'and then none');
   });
+  await t.test('it cannot be opened for a moment', async (t) => {
+    const f = await written(t);
+    f.change([], [{ ...work, operable: false }]);
+    assert.deepEqual(said(f.root), []);
+    f.change([], [work]);
+    assert.deepEqual([said(f.root), f.open(), f.open(other)], [[], ['for the build'], ['for the report']]);
+    f.change([], [{ ...work, operable: false }]);
+    f.change([work.sid]);
+    assert.deepEqual(said(f.root), ['Text written for “Build review”'], 'and it is given back once the session is gone');
+  });
   await t.test('a later row without its title', async (t) => {
     const f = await page(t);
     const titled = { ...work, name: undefined, summary: { name: 'Menu review' } } as typeof work;
