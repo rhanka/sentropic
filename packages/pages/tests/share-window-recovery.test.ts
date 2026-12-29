@@ -81,6 +81,28 @@ for (const failure of ['missing-access', 'lost-answer', 'missing-page', 'retaine
   });
 }
 
+for (const moderation of [false, true]) {
+  test(`an expired session during removal is reported to the ${moderation ? 'administrator' : 'member'}`, async (t) => {
+    const browser = await chromium.launch(await browserOptions(t));
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(2000);
+    const { dialog } = await openShareWindow(page, 'en', moderation);
+    const requests: string[] = [];
+    await page.route(/\/api\/artifacts_(set|list)_access\b/, (route) => {
+      requests.push(route.request().method());
+      return route.fulfill({ status: 401 });
+    });
+    await dialog.getByRole('button', { name: `Remove ${longAddress}`, exact: true }).click();
+    await dialog.getByRole('button', { name: 'Remove access', exact: true }).click();
+    const alert = dialog.getByRole('alert');
+    await alert.waitFor();
+    assert.match(await alert.innerText(), /Votre session a expiré\. Reconnectez-vous\./);
+    assert.deepEqual(requests, ['POST', 'GET']);
+    assert.equal(await dialog.getByText(longAddress, { exact: true }).isVisible(), true);
+  });
+}
+
 for (const result of ['gone', 'saved', 'unchanged'] as const) {
   test(`a failed role change reports what the refreshed list shows when the access is ${result}`, async (t) => {
     const browser = await chromium.launch(await browserOptions(t));

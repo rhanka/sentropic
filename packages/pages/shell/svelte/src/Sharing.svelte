@@ -3,7 +3,7 @@
   import { Alert, Avatar, Button, Combobox, Modal, Select, Tag, type ComboboxOption } from '@sentropic/design-system-svelte';
   import { normalizeEmail } from '../../../core/src/email.ts';
   import type { PageAccessChange, PageAccessEntry, SharePerson, ShareRole } from '../../../core/src/ports/pages.ts';
-  import { pageError, requestCode, sharing } from './api.ts';
+  import { pageError, requestCode, requestStatus, sharing } from './api.ts';
   import { locale, translate } from './locale.ts';
 
   // These props extend the pinned Combobox at build time.
@@ -183,7 +183,7 @@
             : $translate('Rôle actuel : Commentateur.', 'Current role: Commenter.');
         } else {
           status = refreshed && !grantId ? shareStatus(name, address, undefined) ?? '' : '';
-          if (!status) error = !refreshed && revoking
+          if (!status) error = !refreshed && revoking && requestStatus(cause) !== 401
             ? $translate("Le retrait n'a pas pu être confirmé. Réessayez.", 'The removal could not be confirmed. Try again.')
             : requestCode(cause) === 'page_not_found' ? failure : lookupMessage(cause, failure);
         }
