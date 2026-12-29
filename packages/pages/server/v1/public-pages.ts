@@ -154,9 +154,8 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   async function setAccepted(artifactId: string, releaseId: string, actor: SiteActor, accepted: boolean) {
     await transaction(pool, async (client) => {
       const tx = finalizeClient(client);
-      const { principal } = await admit(tx, artifactId, actor, 'private', 'site', true);
-      const { rowCount } = await tx.query('SELECT 1 FROM artifacts.releases WHERE id=$1 AND artifact_id=$2', [releaseId, artifactId]);
-      if (!rowCount || !actor.admin || !actor.emailVerified) throw missing();
+      const { principal, present, visibility } = await admit(tx, artifactId, actor, 'private', 'site', true);
+      if (!actor.admin || !actor.emailVerified || releaseId !== present.releaseId || (!accepted && visibility === 'private')) throw missing();
       await decide(tx, { artifactId, releaseId }, principal, accepted);
       await auditAccess(tx, artifactId, principal, accepted ? 'accept' : 'refuse');
     });

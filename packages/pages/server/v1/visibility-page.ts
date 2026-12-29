@@ -72,13 +72,38 @@ const explained = (say: Say, reasons: readonly Reason[], contact?: string) => pa
   reasons.some(({ code }) => code === 'administrator') ? reopenedByAdministrator(say, contact && plainLine(contact))
     : say('Corrigez-la, publiez une nouvelle version, puis réessayez.', 'Correct it, publish a new version, then try again.'));
 
-/** For an administrator, on the present version. A page that nobody opened and nothing refused has nothing to decide. */
-function decisions(say: Say, { releaseId, verdict, reasons, byPerson }: NonNullable<Awaited<ReturnType<PublicPages['look']>>['review']>, isOpen: boolean) {
-  const form = (to: 'accept' | 'refuse', label: string) => `<form method="post" action="?to=${to}&amp;version=${releaseId}"><button>${label}</button></form>`;
-  const closed = verdict === 'refused' || verdict === 'bad';
+type Decision = 'accept' | 'refuse';
+type Review = NonNullable<Awaited<ReturnType<PublicPages['look']>>['review']>;
+const decisionLabel = (say: Say, to: Decision) => to === 'accept'
+  ? say('Accepter cette version (fausse alerte)', 'Accept this version (false alarm)')
+  : say('Refuser cette version', 'Refuse this version');
+const decisionLink = (to: Decision, releaseId: string) => `?to=${to}&amp;version=${releaseId}`;
+const refusedVersion = ({ verdict }: Review) => verdict === 'refused' || verdict === 'bad';
+
+/** For an administrator, on the present version. */
+function decisions(say: Say, review: Review, isOpen: boolean) {
+  const { releaseId, reasons } = review;
+  const link = (to: Decision) => paragraphs(`<a href="${decisionLink(to, releaseId)}">${decisionLabel(say, to)}</a>`);
+  const closed = refusedVersion(review);
   return (closed && !isOpen ? paragraphs(...reasons.map((reason) => reasonText(say, reason, plainLine))) : '') +
-    (closed ? form('accept', say('Accepter cette version (fausse alerte)', 'Accept this version (false alarm)')) : '') +
-    (isOpen && !(closed && byPerson) ? form('refuse', say('Refuser cette version', 'Refuse this version')) : '');
+    (closed ? link('accept') : isOpen ? link('refuse') : '');
+}
+
+async function decisionPage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor, to: Decision, version: string) {
+  const { title, visibility, blocked, review } = await pages.look(artifactId, actor, 'private');
+  if (blocked || review?.releaseId !== version || (to === 'refuse' && (visibility === 'private' || refusedVersion(review)))) {
+    throw new RequestError(404, 'page_not_found');
+  }
+  const accepting = to === 'accept';
+  const heading = accepting ? say('Accepter cette version malgré les alertes ?', 'Accept this version despite the alerts?')
+    : say('Confirmer le refus par un administrateur ?', 'Confirm refusal by an administrator?');
+  const result = !accepting ? say('Cette version sera refusée.', 'This version will be refused.')
+    : visibility === 'private' ? say("Le propriétaire pourra l'ouvrir.", 'The owner will be able to open it.')
+    : say('Les visiteurs verront cette version aussitôt.', 'Visitors will see this version immediately.');
+  return formPage(say, heading, paragraphs(quotedTitle(say, title, artifactId), say(`Version ${version}`, `Version ${version}`),
+    ...review.reasons.map((reason) => reasonText(say, reason, plainLine)), result) +
+    `<form method="post" action="${decisionLink(to, version)}"><button>${decisionLabel(say, to)}</button></form>` +
+    paragraphs(`<a href="?to=private">${say('Annuler', 'Cancel')}</a>`));
 }
 
 /** The page follows the state read from the database. `to` only matters while the page is private. */
@@ -139,7 +164,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
   const decision = actor?.admin === true && (to === 'accept' || to === 'refuse') && pageIdPattern.test(version);
   const account = actor?.admin === true && (to === 'block' || to === 'unblock');
   const known = (decision && search.size === 2) || ((account || to === 'private' || to === 'neutral') && search.size === 1);
-  if (!known || (method !== 'GET' && method !== 'POST') || (decision && method === 'GET')) {
+  if (!known || (method !== 'GET' && method !== 'POST')) {
     return formPage(say, say('Ce lien est incomplet ou incorrect', 'This link is incomplete or incorrect'),
       paragraphs(say("Rien n'a changé.", 'Nothing has changed.')), known ? 405 : 400);
   }
@@ -156,6 +181,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
       // The page that follows reads the state again.
       return go(here);
     }
+    if (to === 'accept' || to === 'refuse') return await decisionPage(say, pages, artifactId, actor, to, version);
     return to === 'block' || to === 'unblock' ? await accountPage(say, pages, artifactId, actor)
       : await statePage(say, pages, artifactId, actor, to === 'neutral' ? to : 'private');
   } catch (cause) {

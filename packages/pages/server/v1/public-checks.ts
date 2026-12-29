@@ -51,22 +51,27 @@ const answered = <T>(work: Promise<T>) => work.catch((cause: unknown) => {
 /** Shows the present version of a page if it was accepted. Any other one, even a later answer, stays hidden. */
 export const showAccepted = (tx: FinalizeTxClient, artifactId: string) => tx.query(`UPDATE pages_app.public_pages v
   SET release_id=c.release_id FROM artifacts.artifact_current c JOIN pages_app.public_checks k ON k.release_id=c.release_id AND k.verdict='ok'
-  WHERE v.artifact_id=$1 AND c.artifact_id=$1 AND v.release_id IS DISTINCT FROM c.release_id`, [artifactId]);
+  WHERE v.artifact_id=$1 AND c.artifact_id=$1 AND v.release_id IS DISTINCT FROM c.release_id
+    AND 'bad' IS DISTINCT FROM (SELECT verdict FROM pages_app.public_checks WHERE artifact_id=$1 AND decided_by IS NOT NULL
+      ORDER BY checked_at DESC LIMIT 1)`, [artifactId]);
 
 const administrator: Reason = { code: 'administrator' };
 /**
  * The decision of a person on a version, inside the change of the page. It holds whatever the rules say later. After a refusal
  * the other versions of the page stay closed too, else the same files would come back at once: until a person accepts one.
+ * The caller holds the artifact management lock.
  */
-/** The caller holds the artifact management lock. */
 export async function decide(tx: FinalizeTxClient, { artifactId, releaseId }: Omit<Version, 'ownerId'>, by: string, accepted: boolean) {
   await tx.query(`INSERT INTO pages_app.public_checks (release_id, artifact_id, verdict, reasons, decided_by) VALUES ($1,$2,$3,$4,$5)
     ON CONFLICT (release_id) DO UPDATE SET verdict=excluded.verdict, reasons=excluded.reasons, decided_by=excluded.decided_by, tries=0, checked_at=clock_timestamp()`,
   [releaseId, artifactId, accepted ? 'ok' : 'bad', JSON.stringify(accepted ? [] : [administrator]), by]);
   if (accepted) await tx.query(`UPDATE pages_app.public_checks SET verdict=NULL, reasons='[]' WHERE artifact_id=$1 AND decided_by IS NULL AND reasons @> $2`,
     [artifactId, JSON.stringify([administrator])]);
-  else await tx.query(`UPDATE pages_app.public_checks SET verdict='refused', reasons=$2 WHERE artifact_id=$1 AND decided_by IS NULL AND verdict='ok'`,
-    [artifactId, JSON.stringify([administrator])]);
+  else {
+    await tx.query(`UPDATE pages_app.public_checks SET verdict='refused', reasons=$2 WHERE artifact_id=$1 AND decided_by IS NULL AND verdict='ok'`,
+      [artifactId, JSON.stringify([administrator])]);
+    await tx.query('UPDATE pages_app.public_pages SET release_id=NULL WHERE artifact_id=$1', [artifactId]);
+  }
   await showAccepted(tx, artifactId);
 }
 

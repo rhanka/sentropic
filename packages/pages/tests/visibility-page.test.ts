@@ -133,17 +133,27 @@ test('an administrator refuses the present version, then accepts it', async (t) 
   const [admin, owner] = [await sign('admin'), await sign('owner')];
   const send = (to: string, Cookie = admin, method = 'POST') => call(path(to), { method, headers: { ...sameOrigin(site), Cookie } });
   const show = async (Cookie = admin) => (await call(path('private'), { headers: { Cookie } })).body;
+  const link = (to: string, label: string) => `<a href="?to=${to}&amp;version=${version}">${label}</a>`;
   const form = (to: string, label: string) => `<form method="post" action="?to=${to}&amp;version=${version}"><button>${label}</button></form>`;
-  const [accept, refuse] = [form('accept', 'Accepter cette version (fausse alerte)'), form('refuse', 'Refuser cette version')];
+  const accept = 'Accepter cette version (fausse alerte)';
+  const refuse = 'Refuser cette version';
   let body = await show();
-  assert.deepEqual([body.includes(accept), body.includes(refuse)], [false, true]);
+  assert.deepEqual([body.includes(accept), body.includes(link('refuse', refuse))], [false, true]);
   assert.doesNotMatch(await show(owner), /version=/, 'the owner decides nothing');
+  const confirmation = await send(`refuse&version=${version}`, admin, 'GET');
+  assert.equal(confirmation.status, 200);
+  assert.ok(confirmation.body.includes(form('refuse', refuse)));
+  assert.equal(state.verdict, 'ok');
   const { status, headers } = await send(`refuse&version=${version}`);
   assert.deepEqual([status, headers.location, state.verdict], [303, path('private'), 'refused']);
   state.visibility = 'private';
   body = await show();
-  assert.deepEqual([body.includes(accept), body.includes(refuse), body.includes('Fichier index.html, ligne 42.')], [true, false, true]);
-  for (const [to, Cookie, method, expected] of [[`accept&version=${version}`, owner, 'POST', 400], [`accept&version=${version}`, admin, 'GET', 405],
+  assert.deepEqual([body.includes(link('accept', accept)), body.includes(refuse), body.includes('Fichier index.html, ligne 42.')], [true, false, true]);
+  const acceptance = await send(`accept&version=${version}`, admin, 'GET');
+  assert.match(acceptance.body, /Fichier index.html, ligne 42\./);
+  assert.ok(acceptance.body.includes(form('accept', accept)));
+  assert.equal(state.verdict, 'refused');
+  for (const [to, Cookie, method, expected] of [[`accept&version=${version}`, owner, 'POST', 400], [`refuse&version=${version}`, admin, 'GET', 404],
     ['accept', admin, 'POST', 400], ['accept&version=other', admin, 'POST', 400], [`accept&version=${version}&more=1`, admin, 'POST', 400]] as const) {
     assert.equal((await send(to, Cookie, method)).status, expected, to);
   }
