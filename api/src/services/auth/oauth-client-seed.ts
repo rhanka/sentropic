@@ -82,7 +82,7 @@ export const seedOAuthClients = async (): Promise<SeededOAuthClient[]> => {
     },
     // The owner's `stp` session-turn CLI. A public client (no secret to distribute or leak), so
     // PKCE is the only proof; `refresh_token` is what makes the refresh grant offerable at all
-    // (`offline_access` is refused to a client that cannot refresh). Its single RFC 8707 audience
+    // (`offline_access` is ignored for a client that cannot refresh). Its single RFC 8707 audience
     // is the turn resource, which is also the only audience the turn authorizer accepts: a `pages`
     // or MCP token cannot reach the turn routes, and this token cannot reach theirs.
     {

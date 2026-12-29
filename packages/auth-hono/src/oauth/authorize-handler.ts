@@ -393,10 +393,10 @@ const validateScope = (
   baseUrl: string,
   issuer: string
 ): string | Response => {
-  const requestedScopes = scope.split(/\s+/).filter(Boolean);
-  if (requestedScopes.includes('offline_access') && !isRefreshEligibleClient(client)) {
-    return redirectWithOAuthError(redirectUri, 'invalid_scope', state, baseUrl, issuer);
-  }
+  // RFC 6749 §3.3: `offline_access` is ignored for a client that may not renew, and the token answer
+  // states the scope actually granted. Every other scope outside the allowlist stays refused.
+  const requestedScopes = scope.split(/\s+/).filter(Boolean)
+    .filter((requestedScope) => requestedScope !== 'offline_access' || isRefreshEligibleClient(client));
   if (requestedScopes.some((requestedScope) => !client.allowedScopes.includes(requestedScope))) {
     return redirectWithOAuthError(redirectUri, 'invalid_scope', state, baseUrl, issuer);
   }

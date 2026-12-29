@@ -76,7 +76,10 @@ export const createWellKnownRouter = (options: CreateWellKnownRouterOptions): Ho
   const discover = async (c: import('hono').Context) => {
     const clientId = c.req.query('client_id');
     const client = clientId ? await options.ports.oauthStateStore.findClient(clientId) : null;
-    const eligible = Boolean(options.ports.oauthRefresh && client && isRefreshEligibleClient(client));
+    // Without `client_id` the document states what this server supports (RFC 8414); with one, what
+    // that client may use. An unknown client is never told that it may renew.
+    const eligible = Boolean(options.ports.oauthRefresh) &&
+      (clientId === undefined || Boolean(client && isRefreshEligibleClient(client)));
     return c.json({ ...metadata,
       grant_types_supported: [...(metadata.grant_types_supported as string[]).filter((grant) => grant !== 'refresh_token'),
         ...(eligible ? ['refresh_token'] : [])],

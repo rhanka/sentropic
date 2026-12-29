@@ -28,7 +28,9 @@ describe('OAuth well-known routes', () => {
       'authorization_code',
       'client_credentials',
       'urn:ietf:params:oauth:grant-type:token-exchange',
+      'refresh_token',
     ]);
+    expect(payload.scopes_supported).toContain('offline_access');
     expect(payload.code_challenge_methods_supported).toEqual(['S256']);
     expect(payload.prompt_values_supported).toEqual([
       'none',
