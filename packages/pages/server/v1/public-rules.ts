@@ -8,7 +8,7 @@ export const rulesRevision = 2;
 export type Verdict = 'ok' | 'refused' | 'bad';
 export type ReasonCode = 'password_field' | 'card_field' | 'program_link' | 'leaves_page' | 'hidden_code' | 'secret' | 'too_large' |
   'collects' | 'administrator' | 'not_checked';
-export type Reason = { code: ReasonCode; path?: string; line?: number; maxMiB?: number };
+export type Reason = { code: ReasonCode; path?: string; line?: number; maxMiB?: number; detail?: 'markup_limit' };
 export type VersionFile = { path: string; mimeType: string; size: number; read(): Promise<Uint8Array> };
 
 /** A receiver is another site named to receive data. */
@@ -16,6 +16,8 @@ type Finding = ReasonCode | 'receiver';
 const maxReasons = 20;
 /** A text inside a text inside a text. Deeper, nobody can tell what the browser shows. */
 const maxDepth = 3;
+const maxParts = 2048;
+const maxPartText = 256 * 1024;
 
 // The parts of the patterns. Each repetition has a limit, and each pattern starts only at the beginning of a run of characters.
 const raw = String.raw;
@@ -140,25 +142,53 @@ async function checkText(path: string, type: TextType, text: string, findings: F
   if (type === 'script' || type === 'style' || type === 'text') await readText(text, scans[type]);
   // What an attribute or a text holds is read after the file that holds it, in pieces too.
   type Part = { kind: 'html' | 'script' | 'style'; text: string; line: number; depth: number };
-  const parts: Part[] = markup ? [{ kind: 'html', text, line: 1, depth: 0 }] : [];
+  const parts: (Part | undefined)[] = markup ? [{ kind: 'html', text, line: 1, depth: 0 }] : [];
+  let queued = text.length;
   let read = 0;
-  for (const part of parts) {
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index]!;
+    parts[index] = undefined;
+    queued -= part.text.length;
     const { depth } = part;
     // Many small parts are read in one turn, a long one pauses by itself.
     if ((read += part.text.length) > 64 * 1024) { read = 0; await nextTurn(); }
     const later = (kind: Part['kind'], held: string, line: number) => {
-      if (depth < maxDepth) parts.push({ kind, text: held, line, depth: depth + 1 });
-      else note('hidden_code', line);
+      if (depth >= maxDepth) note('hidden_code', line);
+      else {
+        queued += held.length;
+        if (parts.length >= maxParts || queued > maxPartText) throw new OversizedTagError(line);
+        parts.push({ kind, text: held, line, depth: depth + 1 });
+      }
     };
     if (part.kind !== 'html') {
       await readText(part.text, scans[part.kind], part.line);
       scans[part.kind].separate();
       continue;
     }
+    let baseSeen = false;
+    let outsideBase = false;
+    let relativeForm: number | undefined;
     await readMarkup(part.text, {
       tag(name, attributes, line) {
+        if (name === 'base' && !baseSeen && attributes.has('href')) {
+          baseSeen = true;
+          outsideBase = remoteAddress.test(address(attributes.get('href')!));
+        }
         for (const [key, value] of attributes) {
-          const kind = key.startsWith('on') || /^javascript:/i.test(address(value)) ? 'script' : key === 'style' ? key : undefined;
+          const url = address(value);
+          const source = name === 'script' && (key === 'src' || key === 'href' || key === 'xlink:href');
+          if (source && /^(?:data|blob):/i.test(url)) {
+            note('hidden_code', line);
+            const comma = url.indexOf(',');
+            if (/^data:/i.test(url) && comma !== -1 && !/;base64$/i.test(url.slice(0, comma))) {
+              const body = url.slice(comma + 1);
+              let decoded = body;
+              try { decoded = decodeURIComponent(body); } catch { /* An invalid escape still leaves a hidden-code reason. */ }
+              later('script', decoded, line);
+            }
+          }
+          if ((key === 'formaction' || (name === 'form' && key === 'action')) && url && !anotherSite(url)) relativeForm ??= line;
+          const kind = key.startsWith('on') || /^javascript:/i.test(url) ? 'script' : key === 'style' ? key : undefined;
           if (kind && value.length > 4096) later(kind, value, line);
           else if (kind) { scans[kind].add(value, line); scans[kind].separate(); }
           else if (key === 'srcdoc') later('html', value, line);
@@ -170,6 +200,7 @@ async function checkText(path: string, type: TextType, text: string, findings: F
       again: (html, line) => { if (/<[a-z]/i.test(html)) later('html', html, line); },
       unclear: (line) => note('hidden_code', line),
     }, { xml: type === 'xml' && depth === 0, line: part.line });
+    if (outsideBase && relativeForm !== undefined) note('receiver', relativeForm);
   }
   for (const scan of Object.values(scans)) scan.end();
 }
@@ -210,7 +241,7 @@ export async function checkVersion(files: readonly VersionFile[], { maxTextMiB }
       for (const type of types) await checkText(file.path, type, text, findings);
     } catch (cause) {
       if (!(cause instanceof OversizedTagError)) throw cause;
-      add('too_large', file.path, { line: cause.line, maxMiB: maxTextMiB });
+      add('too_large', file.path, { line: cause.line, detail: 'markup_limit' });
     }
   }
   if (asks && receiver) return { verdict: 'bad', reasons: [{ code: 'collects', ...receiver }, ...reasons.values()].slice(0, maxReasons) };

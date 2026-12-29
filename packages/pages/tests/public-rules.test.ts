@@ -109,7 +109,7 @@ test('text is selected by media type or file name, including conflicting declara
   const files = [
     { ...file('INDEX.HTML', '<input type=password>'), mimeType: 'application/octet-stream' },
     { ...file('app.mjs', 'field.autocomplete = "cc-number"'), mimeType: 'text/html' },
-    { ...file('drawing', '<svg><desc><input type=password/></desc></svg>'), mimeType: 'image/svg+xml' },
+    { ...file('drawing', '<svg><desc><input type="password"/></desc></svg>'), mimeType: 'image/svg+xml' },
     file('setup.exe', ''),
   ];
   assert.deepEqual((await checkVersion(files, { maxTextMiB: 4 })).reasons, [
@@ -118,10 +118,26 @@ test('text is selected by media type or file name, including conflicting declara
   ]);
 });
 
+test('an explicitly relative form action uses the first base address', async () => {
+  const origin = 'https://www.iana.org/';
+  const form = '\n<form action="/help"><input autocomplete="cc-name"></form>';
+  assert.deepEqual((await check({ 'index.html': `<base href="${origin}">${form}` })).reasons[0],
+    { code: 'collects', path: 'index.html', line: 2 });
+  assert.equal((await check({ 'index.html': `<base href="/"><base href="${origin}">${form}` })).verdict, 'refused');
+});
+
+test('embedded script sources are classified on each script address attribute', async () => {
+  for (const attr of ['src', 'href', 'xlink:href']) {
+    const svg = `<svg>\n<script ${attr}="data:text/javascript,void 0"></script></svg>`;
+    assert.deepEqual((await check({ 'icon.svg': svg })).reasons, [{ code: 'hidden_code', path: 'icon.svg', line: 2 }]);
+  }
+});
+
 test('a version with too much text, or a tag with too many attributes, is refused', async () => {
   assert.deepEqual(await check({ 'a.html': ' '.repeat(600_000), 'b.js': ' '.repeat(600_000) }, 1), { verdict: 'refused', reasons: [{ code: 'too_large', maxMiB: 1 }] });
   assert.equal((await check({ 'a.html': ' '.repeat(600_000), 'b.png': ' '.repeat(600_000) }, 1)).verdict, 'ok');
-  assert.deepEqual((await check({ 'a.html': `\n<p ${'a '.repeat(1001)}>` })).reasons, [{ code: 'too_large', path: 'a.html', line: 2, maxMiB: 4 }]);
+  assert.deepEqual((await check({ 'a.html': `\n<p ${'a '.repeat(1001)}>` })).reasons,
+    [{ code: 'too_large', path: 'a.html', line: 2, detail: 'markup_limit' }]);
 });
 
 test('a file that cannot be read gives no verdict', async () => {

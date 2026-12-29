@@ -22,7 +22,9 @@ const reasonWords: Record<ReasonCode, (say: Say, maxMiB?: number) => string> = {
   not_checked: (say) => say("Elle n'a pas pu être vérifiée.", 'It could not be checked.'),
 };
 /** One reason, then its file and its line. The path is written as it was published: HTML needs it escaped. */
-export const reasonText = (say: Say, { code, path, line, maxMiB }: Reason, plain = (text: string) => text) => reasonWords[code](say, maxMiB) + (path === undefined ? ''
+export const reasonText = (say: Say, { code, path, line, maxMiB, detail }: Reason, plain = (text: string) => text) =>
+  (detail === 'markup_limit' ? say('Une partie du balisage est trop grande pour être vérifiée.', 'Part of the markup is too large to check.')
+    : reasonWords[code](say, maxMiB)) + (path === undefined ? ''
   : line === undefined ? say(` Fichier ${plain(path)}.`, ` File ${plain(path)}.`) : say(` Fichier ${plain(path)}, ligne ${line}.`, ` File ${plain(path)}, line ${line}.`));
 export const reopenedByAdministrator = (say: Say, contact?: string) => contact
   ? say(`Seul un administrateur peut rouvrir : écrivez à ${contact} avec le lien de la page.`, `Only an administrator can reopen: write to ${contact} with the link of the page.`)

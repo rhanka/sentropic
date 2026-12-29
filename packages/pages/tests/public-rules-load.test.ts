@@ -20,6 +20,7 @@ const files: [name: string, mimeType: string, text: string, verdict: 'ok' | 'ref
   ['many texts after foreign markup', 'text/html', fill('<style>a<b</style>', '<svg></svg><math></math>'), 'ok'],
   ['one long foreign comment', 'text/html', fill('x', '<svg><!--', '--></svg>'), 'refused'],
   ['long text in a foreign element', 'text/html', fill('a ', '<svg><style>', '</style></svg>'), 'refused'],
+  ['many attributes holding markup', 'text/html', fill('<iframe srcdoc="&lt;p&gt;x"></iframe>'), 'refused'],
   ['many small scripts', 'text/html', fill('<b onclick="a()">'), 'ok'],
   ['one long line', 'text/javascript', fill('x'), 'ok'],
   ['new lines', 'text/javascript', fill('\n'), 'ok'],
