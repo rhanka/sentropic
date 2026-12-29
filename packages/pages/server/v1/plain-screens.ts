@@ -127,3 +127,81 @@ const headings = {
   visitor_closed: ['Page indisponible', 'Page unavailable', 'lock'],
   public_root: ['Sentropic Pages', 'Sentropic Pages', 'open'],
 } satisfies Record<string, Label>;
+
+const controls = {
+  publish: ['Rendre publique', 'Make public', 'open'],
+  close: ['Rendre privée', 'Make private', 'lock'],
+  cancel: ['Annuler', 'Cancel', 'cancel'],
+  view: ['Voir', 'View', 'view'],
+  retry: ['Réessayer', 'Try again', 'refresh'],
+  refresh: ['Actualiser', 'Refresh', 'refresh'],
+  block: ['Bloquer', 'Block', 'lock'],
+  unblock: ['Débloquer', 'Unblock', 'open'],
+  accept: ['Accepter', 'Accept', 'accept'],
+  refuse: ['Refuser', 'Refuse', 'cancel'],
+  lift: ['Lever', 'Lift', 'accept'],
+  switch: ['Autre compte', 'Other account', 'account'],
+  my_pages: ['Mes pages', 'My pages', 'back'],
+  sign_in: ['Connexion', 'Sign in', 'account'],
+  delete: ['Supprimer', 'Delete', 'cancel'],
+} satisfies Record<string, Label>;
+
+const reasonLabels = {
+  password_field: ['Champ de mot de passe', 'Password field'],
+  card_field: ['Champ de carte bancaire', 'Card number field'],
+  program_link: ['Programme ou commande à lancer', 'Program or command to run'],
+  leaves_page: ['Redirection automatique vers un site', 'Automatic redirect to another site'],
+  hidden_code: ['Code caché', 'Hidden code'],
+  secret: ['Clé secrète', 'Secret key'],
+  too_large: ['Page trop volumineuse', 'Page too large'],
+  collects: ['Données sensibles envoyées ailleurs', 'Sensitive data sent elsewhere'],
+  administrator: ['Refus par un administrateur', 'Refused by an administrator'],
+  not_checked: ['Vérification impossible', 'Unable to check'],
+  markup_limit: ['Balisage trop volumineux', 'Markup too large'],
+} satisfies Record<Reason['code'] | NonNullable<Reason['detail']>, [string, string]>;
+
+export type PlainScreen = keyof typeof headings;
+export type PlainAction = { code: keyof typeof controls } & ({ href: string } | { post: string | null });
+type Values = {
+  title?: string | null;
+  fallbackTitle?: string;
+  artifactId?: string;
+  address?: string;
+  previous?: boolean;
+  reason?: Reason;
+  administratorRequired?: boolean;
+  retryAfterSeconds?: number | null;
+  maxOpenPages?: number;
+  publicAcceptance?: boolean;
+  refusalSuspends?: boolean;
+  contact?: string;
+  actions?: readonly PlainAction[];
+};
+
+const escaped = (text: string) => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+const attribute = (text: string) => escaped(text).replaceAll('&#38;', '&amp;');
+const plainLine = (text: string) => text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+  .replace(/[\s\p{Cc}]+/gu, ' ').trim();
+const paragraph = (text: string) => `<p>${text}</p>`;
+const codeBox = (text: string) =>
+  `<code class="plain-value" tabindex="0" title="${attribute(text)}">${escaped(text)}</code>`;
+
+function locale(acceptLanguage: string | null | undefined) {
+  for (const language of (acceptLanguage ?? '').toLowerCase().split(',')) {
+    const primary = language.trim().split(/[-;]/, 1)[0];
+    if (primary === 'en') return 'en';
+    if (primary === 'fr') break;
+  }
+  return 'fr';
+}
+type Say = (fr: string, en: string) => string;
+
+function retry(say: Say, seconds: number) {
+  const wait = seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.ceil(seconds / 60)} min`
+    : seconds < 86400 ? `${Math.ceil(seconds / 3600)} h` : say(`${Math.ceil(seconds / 86400)} j`, `${Math.ceil(seconds / 86400)} d`);
+  return say(`Réessayez dans ${wait}.`, `Try again in ${wait}.`);
+}
+
+const reportSubject = (id: string) => `[Signalement Pages] ${id}`;
+export const reportUrl = (contact: string, id: string) =>
+  `mailto:${encodeURIComponent(contact)}?subject=${encodeURIComponent(reportSubject(id))}`;
