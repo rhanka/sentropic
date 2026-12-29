@@ -229,6 +229,7 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
     const confirm = (method: string) => route(new Request(managementUrl, { method, headers: sameOrigin(site) }), async (take) => take({}, () => {}));
     assert.equal((await confirm('GET'))?.status, 200);
     assert.equal((await confirm('POST'))?.status, 204);
+    assert.match(await (await confirm('GET'))!.text(), /<h1>Suppression confirmée/);
     const deleted = await rpc('delete', { ...deleteArgs, confirmationRef });
     assert.equal(deleted.isError, false, JSON.stringify(deleted));
     assert.equal(deleted.structuredContent.output.terminal, true);

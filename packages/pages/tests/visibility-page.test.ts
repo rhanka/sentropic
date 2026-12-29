@@ -119,6 +119,24 @@ test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
   assert.equal(state.approved, 1, 'the result can be read again without a second click');
 });
 
+test('the deletion page tells what to do when the link, the session or the database is missing', async (t) => {
+  const { state, call, sign } = await fixture(t);
+  const [owner, other] = [await sign('owner'), await sign('other')];
+  const open = (Cookie?: string, method = 'GET', dest = 'document') => call(deleteConfirmationPath + ref, { method,
+    headers: { ...sameOrigin(site), 'Sec-Fetch-Dest': dest, 'Accept-Language': 'fr', ...(Cookie && { Cookie }) } });
+  for (const [answer, status, text] of [[await open(), 401, 'Se connecter'], [await open(other), 404, 'Tu es connecté avec other@example.test'],
+    [await open(other, 'POST'), 404, "n'est plus valable"], [await open(owner), 200, 'Supprimer cette page ?']] as const) {
+    assert.equal(answer.status, status, text);
+    assert.ok(answer.body.includes(text), answer.body);
+  }
+  const fromSite = await open(owner, 'POST', 'empty');
+  assert.deepEqual([fromSite.status, fromSite.body], [204, ''], 'the site reads the status');
+  state.refusal = 'lost';
+  const lost = await open(owner);
+  assert.equal(lost.status, 503);
+  assert.match(lost.body, /L'état actuel n'a pas pu être lu/);
+});
+
 test('only the signed-in owner, from the site itself, makes the change', async (t) => {
   const { state, call, sign, idp } = await fixture(t);
   const [owner, other] = [await sign('owner'), await sign('other')];
