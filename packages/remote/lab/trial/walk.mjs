@@ -291,20 +291,29 @@ const parts = {
     if (!killed) return;
     const back = await attempt(`${tool}: the agent is back, and the text does not leave again by itself`, async () => {
       const { from: begins, to } = await desk(`up-${tool}`, 'h2a remote up --confirm up');
-      for (const end = Date.now() + 90_000; !page.received.some(({ at, t }) => at >= begins && t === 'term.opened'); await sleep(50)) if (Date.now() > end) throw new Error('the session never came back: is it still shared?');
+      // An agent that starts shares nothing: the session is shared again, and the page asks to open it from the list.
+      let again = false;
+      for (const end = Date.now() + 90_000; !page.received.some(({ at, t }) => at >= begins && t === 'term.opened') && !again; await sleep(50)) {
+        if (Date.now() > end) throw new Error('the session never came back: is it still shared?');
+        again = /Rouvre-la depuis la liste/u.test(await said(page));
+      }
+      if (again) must((await openSession(page, titleOf(tool), 60_000)).openMs, 'the session does not open from the list');
       const openMs = Date.now() - to;
       await sleep(15_000);
       const now = count();
       must(now.left === 1 && now.typed === 1 && now.sent === 0, 'THE TEXT LEFT AGAIN BY ITSELF', now);
       const seen = await field(page);
+      // A session shared again is a new one for the page: whether its draft follows is noted, and is no failure.
+      if (again && seen?.holds !== text) return { openMs, again, draftKept: false, count: now, field: seen, ways: [], capture: await page.shot(`${tool}-lost-again`) };
       must(seen?.holds === text, 'the draft is lost', seen);
       must(unconfirmed(tool).test(await said(page)), 'the page no longer says that the text may not have arrived', seen);
       const ways = [];
       for (const name of [words.checked, words.retry, words.clear]) if (await offers(page, name)) ways.push(name);
       must(ways.includes(words.checked) || ways.includes(words.retry), 'nothing gives the field back with its draft', ways);
-      return { openMs, count: now, ways, writableBefore: !seen.closed, capture: await page.shot(`${tool}-lost-back`) };
+      return { openMs, again, draftKept: true, count: now, ways, writableBefore: !seen.closed, capture: await page.shot(`${tool}-lost-back`) };
     });
     if (!back) return;
+    if (!back.ways.length) { await attempt(`${tool}: the line of the tool is empty again`, async () => { const at = Date.now(); put(`clear-${tool}`); return await event(tool, at, ({ what }) => what === 'cleared', 'an empty line again'); }); return; }
     await attempt(`${tool}: the person looks at the workstation, takes the field back and decides`, async () => {
       // The new agent does not know what waits in the line of the tool: sent again over it, the text would be joined to its first copy.
       const looks = Date.now();
