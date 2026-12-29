@@ -29,6 +29,15 @@ export function markTool(target: HTMLElement, agent?: string) {
   else delete target.dataset.tool;
 }
 
+/** What this browser keeps of the list: the identifiers of the open portfolios, never a name nor a session. */
+const KEPT = 'sentropic.remote.pane.view';
+function kept(doc: Document): { open: string[]; inactive: boolean } {
+  try {
+    const { open, inactive } = JSON.parse(doc.defaultView?.localStorage.getItem(KEPT) ?? '{}');
+    return { open: Array.isArray(open) ? open.filter((id) => typeof id === 'string') : [], inactive: inactive !== false };
+  } catch { return { open: [], inactive: true }; }
+}
+
 /** Case and accents never hide a session from the person who types its name on a phone. */
 const fold = (text: string) => text.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
 /** What a group says of its folded sessions: first the one that waits for the person, then the ones that are held up. */
@@ -48,7 +57,6 @@ function markRow(button: HTMLButtonElement, mark: ChatSession['mark']) {
     button.append(node);
   }
   if (node.textContent !== mark.text) node.textContent = mark.text;
-  if (mark.alone) button.title = mark.text;
   const said = button.getAttribute('aria-describedby') ?? '';
   if (!said.split(' ').includes(node.id)) button.setAttribute('aria-describedby', (said + ' ' + node.id).trim());
 }
@@ -82,7 +90,16 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
     return true;
   }
   let query = '';
-  let inactive = true;
+  let { open: wanted, inactive } = kept(doc);
+  /** The portfolio of each line that has one. */
+  let folios = new Map<string, string>();
+  function keep() {
+    // A portfolio that is not in the list now keeps its place.
+    const now = new Set(folios.values());
+    const open = [...folios].filter(([key]) => !folded.has(key)).map(([, id]) => id);
+    wanted = [...new Set([...wanted.filter(id => !now.has(id)), ...open])];
+    try { doc.defaultView?.localStorage.setItem(KEPT, JSON.stringify({ open: wanted, inactive })); } catch { /* it lasts as long as this page */ }
+  }
   const searchFolded = new Set<string>();
   const collapsed = () => query ? searchFolded : folded;
   const expanded = () => [...labels.keys()].filter(key => !collapsed().has(key));
@@ -95,7 +112,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       const left = missing.filter(word => !said.includes(word));
       const found = !left.length;
       const children = filter(node.children, left);
-      if (node.kind === 'agent' && found && (inactive || !hidden.has(node.key))) return [{ ...node, children }];
+      if (node.kind === 'agent' && found && (inactive || node.key === active || !hidden.has(node.key))) return [{ ...node, children }];
       return children.length ? [{ ...node, children }] : [];
     });
   }
@@ -106,7 +123,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       const selectedKey = shown(nodes);
       shell.setPane({ ...props, nodes, expanded: expanded(), showInactive: inactive, selectedKey,
         scopeLabel: selectedKey && labels.get(selectedKey) || '',
-        emptyLabel: !nodes.length && props.nodes.length ? t(doc, 'pane.noMatch') : props.emptyLabel }, props.nodes);
+        emptyLabel: !nodes.length && props.nodes.length ? t(doc, inactive ? 'pane.noMatch' : 'pane.noActive') : props.emptyLabel }, props.nodes);
     },
   };
   let props: PortfolioPaneProps = {
@@ -118,13 +135,15 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
     decisions: [], tracking: [], sourceState: 'unavailable',
     onToggle(key, show) {
       if (show) collapsed().delete(key); else collapsed().add(key);
+      keep();
       pane.update({ expanded: expanded() });
     },
     onSearch(value) { searchFolded.clear(); query = value.trim(); pane.update({}); },
-    onInactive(value) { inactive = value; pane.update({}); },
+    onInactive(value) { inactive = value; keep(); pane.update({}); },
     onExpandAll(show) {
       collapsed().clear();
       if (!show) for (const key of labels.keys()) collapsed().add(key);
+      keep();
       pane.update({});
     },
     // A line that is tapped folds or opens. Only the open session is highlighted.
@@ -160,6 +179,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       const focused = doc.activeElement?.closest<HTMLElement>('[data-session-id]')?.dataset.sessionId;
       labels = new Map();
       hidden.clear();
+      folios = new Map();
       function group(parent: PaneItem[], kind: 'shared' | 'portfolio' | 'workspace', identity: string, label: string) {
         const known = groups.get(identity);
         if (known) return known;
@@ -182,6 +202,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
             JSON.stringify([row.stationId, 'portfolio', row.portfolioId ?? row.id]), row.portfolioName)
             : group(nodes, 'shared', JSON.stringify([row.stationId]),
             [t(doc, placed.has(row.stationId) ? 'pane.outside' : 'pane.shared'), row.stationName].filter(Boolean).join(' · '));
+          if (row.portfolioName && row.portfolioId) folios.set(station.key, row.portfolioId);
           const published = typeof row.workspaceId === 'string' && row.workspaceId.trim() ? row.workspaceId : undefined;
           // The verified workspace, else the repository that the workstation names by its identifier, else this share alone.
           // Never use a path or the label as an identity.
@@ -190,7 +211,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
             JSON.stringify([station.key, 'workspace', published, own]), row.workspaceName) : station;
           const session = item('agent', row.id, row.title);
           session.role = row.role ?? null;
-          if (row.status === 'finished' || row.status === 'idle') hidden.add(row.id);
+          if (row.status === 'finished' || row.status === 'idle' || row.unshared) hidden.add(row.id);
           const held = placed.has(row.stationId) && (row.status === 'blocked' || row.status === 'stuck');
           session.own = row.status === 'waiting' ? 'awaiting' : held ? 'blocking' : null;
           const least = (known: Map<PaneItem, number>, node: PaneItem, value = 1000) => known.set(node, Math.min(value, known.get(node) ?? value));
@@ -203,7 +224,12 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
             // The same words are not read twice.
             paint(button, { ...row, agent: undefined, ...(row.mark?.text === row.note && { note: undefined }) }, props);
             markRow(button, row.mark);
-            button.setAttribute('aria-label', [row.role, row.title].filter(Boolean).join(' · '));
+            // The row cuts a long name: it is whole here, then what its sign says.
+            const name = [row.role, row.title].filter(Boolean).join(' · ');
+            const state = row.mark?.alone ? row.mark.text : props.statusLabels[row.status ?? ''] ?? row.status;
+            if (placed.has(row.stationId)) button.title = [name, state].filter(Boolean).join('\n');
+            else if (row.mark?.alone) button.title = row.mark.text;
+            button.setAttribute('aria-label', name);
             markTool(button, row.agent);
             // A folded conductor keeps its own sign, and says in front of it what waits below.
             const below = collapsed().has(row.id) ? strongest(session.children.map(({ decision }) => decision)) : null;
@@ -245,7 +271,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       // Nine portfolios open at once are a hundred lines and more: only the one in use begins open.
       const known = new Set(aliases.values());
       const fresh = nodes.filter(({ kind }) => kind === 'portfolio').length > 1 ? nodes.filter(({ key }) => !known.has(key)) : [];
-      for (const { key } of fresh) folded.add(key);
+      for (const { key } of fresh) if (!wanted.includes(folios.get(key) ?? '')) folded.add(key);
       aliases = next;
       for (const set of [folded, searchFolded]) for (const key of set) if (!labels.has(key)) set.delete(key);
       const { activeId } = props;

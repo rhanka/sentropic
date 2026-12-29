@@ -9,8 +9,9 @@ import { fleet } from './fixtures/ui/fleet.ts';
 
 const says = (key: keyof typeof messages) => messages[key].fr;
 
-function page(t: TestContext, rows: readonly SessionRow[]) {
+function page(t: TestContext, rows: readonly SessionRow[], view?: string) {
   const f = browserFixture();
+  if (view) f.window.localStorage.setItem('sentropic.remote.pane.view', view);
   f.root.ownerDocument.documentElement.lang = 'fr';
   const app = mountRemote(f.root, f);
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
@@ -114,7 +115,7 @@ test('a session that is not shared keeps its place, says so, and neither opens n
   const f = page(t, [at('a', 0, 1), at('b', 0, 1, { operable: false, excluded: true, workStatus: 'waiting', summary: { activity: 'waiting_human' } })]);
   assert.deepEqual(f.sessions(), ['Session a', 'Session b']);
   const row = button(f.root, 'Session b');
-  assert.deepEqual([row.title, row.querySelector('.remote-mark')!.textContent], ['Non partagée', 'Non partagée']);
+  assert.deepEqual([row.title.split('\n')[1], row.querySelector('.remote-mark')!.textContent], ['Non partagée', 'Non partagée']);
   row.click();
   f.line('Portefeuille 0').click();
   assert.equal(f.root.querySelector('.groupLine .st-paneSign'), null);
@@ -149,6 +150,37 @@ test('the open session stays in sight when portfolios arrive, and once a search 
   button(f.root, 'Session c').click();
   await f.search('');
   assert.ok(f.sessions().includes('Session c'));
+});
+
+test('a reload keeps the open portfolios and « Inactifs », by their identifiers alone', async (t) => {
+  const rows = [at('a', 0, 1, { summary: { activity: 'idle' } }), at('b', 1, 1), at('c', 2, 1)];
+  const f = page(t, rows);
+  f.line('Portefeuille 1').click();
+  f.root.querySelector<HTMLInputElement>('.inactive input, .inactive [role=switch]')!.click();
+  const stored = f.window.localStorage.getItem('sentropic.remote.pane.view')!;
+  assert.deepEqual(JSON.parse(stored), { open: ['P1'], inactive: false });
+  const again = page(t, rows, stored);
+  assert.deepEqual(again.sessions(), ['Session b']);
+  assert.deepEqual(again.portfolios(), ['Portefeuille 1', 'Portefeuille 2']);
+  assert.deepEqual(page(t, rows, 'broken').sessions(), []);
+});
+
+test('« Inactifs » off keeps the open session and the idle parent of one that works, and hides what is not shared', async (t) => {
+  const f = page(t, [at('a', 0, 1, { summary: { activity: 'idle' } }), at('b', 0, 1, { parentSid: 'a' }), at('c', 0, 1, { summary: { activity: 'idle' } }),
+    at('d', 0, 1, { summary: { activity: 'idle' } }), at('e', 0, 1, { operable: false, excluded: true, workStatus: 'unknown' })]);
+  button(f.root, 'Session c').click();
+  f.root.querySelector<HTMLInputElement>('.inactive input, .inactive [role=switch]')!.click();
+  assert.deepEqual(f.sessions(), ['Session a', 'Session b', 'Session c']);
+  await f.search('introuvable');
+  assert.ok(f.root.textContent!.includes(says('pane.noActive')));
+});
+
+test('a request, an open session and its title say where they are on the workstation', async (t) => {
+  const f = page(t, [at('a', 0, 1, { canRead: false, canSend: false, summary: { activity: 'waiting_human' } }), at('b', 1, 1)]);
+  const request = f.root.querySelector<HTMLButtonElement>('.remote-request')!;
+  assert.equal(request.querySelector('small')!.textContent, 'Portefeuille 0 › depot-1');
+  request.click();
+  assert.equal(f.root.querySelector<HTMLElement>('.remote-name')!.title, 'Session a\nPortefeuille 0 › depot-1');
 });
 
 test('without a portfolio the list keeps the order and the heading of today', (t) => {

@@ -144,6 +144,10 @@ export function nameOf(doc: Document, { row, named }: Pick<Entry, 'row' | 'named
  */
 export function sessionGroups(doc: Document, entries: readonly Entry[], omitted: number, held: readonly ChatSessionGroup[] = []): ChatSessionGroup[] {
   const localIds = new Map(entries.map(({ nodeId, row, id }) => [JSON.stringify([nodeId, row.sid]), id]));
+  // The site lists by identifier when it connects: a session that comes later takes the same place at once.
+  const ranks = new Map([...entries].sort((left, right) =>
+    Number(left.nodeId > right.nodeId) - Number(left.nodeId < right.nodeId) || Number(left.row.sid > right.row.sid) - Number(left.row.sid < right.row.sid))
+    .map(({ id }, index) => [id, index]));
   const titles = entries.map((entry) => nameOf(doc, entry));
   const stations = new Set(entries.map(({ nodeId }) => nodeId)).size > 1;
   const places = new Map(held.flatMap((group) => group.sessions.map(({ id }, index) => [id, { group: group.id, index }] as const)));
@@ -167,7 +171,7 @@ export function sessionGroups(doc: Document, entries: readonly Entry[], omitted:
       portfolioName: readable(row.portfolioName, row.portfolioId) || undefined,
       portfolioId: typeof row.portfolioId === 'string' && row.portfolioId.trim() ? row.portfolioId : undefined,
       portfolioOrder: row.portfolioOrder, repoId: readable(row.workspaceLabel, row.repoId) ? row.repoId : undefined, repoOrder: row.repoOrder,
-      received: index, mark: markOf(doc, entry, status),
+      received: ranks.get(id), unshared: row.excluded || undefined, mark: markOf(doc, entry, status),
       // A repository label is specific to this share, even when a personal workspace ID is shared.
       workspaceId: workspace ? row.workspaceId : undefined, workspaceName: workspace || readable(row.workspaceLabel, row.workspaceId),
       id, title, agent: agentOf(row) || undefined, status, note: noteOf(doc, entry, status) || undefined, disabled: closed(entry),
