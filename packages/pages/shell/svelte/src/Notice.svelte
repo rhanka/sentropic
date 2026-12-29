@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Button, Card } from '@sentropic/design-system-svelte';
+  import { OAUTH_CALLBACK_PATH } from '../../../server/ports.ts';
   import { logout } from './api.ts';
   import { translate } from './locale.ts';
 
@@ -19,7 +20,9 @@
   async function act() {
     if (busy) return;
     if (!changeAccount) {
-      location.assign(expired ? '/' : '/auth/login');
+      if (expired) location.assign('/');
+      else if (location.pathname === OAUTH_CALLBACK_PATH) location.assign('/auth/login');
+      else location.reload();
       return;
     }
     busy = true;
@@ -27,6 +30,7 @@
       await logout();
     } catch {
       failed = true;
+    } finally {
       busy = false;
     }
   }

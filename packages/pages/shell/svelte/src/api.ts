@@ -69,7 +69,8 @@ export async function logout() {
   if (typeof url !== 'string' || !url.trim()) throw new Error('Missing sign-out destination');
   // The same-origin endpoint supplies the configured provider's end-session URL.
   const target = new URL(url, location.origin);
-  if (target.protocol !== 'https:' && !(target.protocol === 'http:' && target.origin === location.origin)) {
+  const loopback = target.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname);
+  if (target.protocol !== 'https:' && !loopback) {
     throw new Error('Invalid sign-out destination');
   }
   location.assign(target.href);
