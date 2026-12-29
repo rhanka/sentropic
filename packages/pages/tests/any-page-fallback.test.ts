@@ -453,6 +453,12 @@ test('after a failed listing following an edit, a new comment asks again and the
   assert.equal(store.writes.length,5);
 });
 
+async function publishedFrame(page: import('playwright-core').Page) {
+  const frame = page.frame({url: raw + '/index.html'});
+  if (frame) return frame;
+  return page.waitForEvent('framenavigated', navigated => navigated.url() === raw + '/index.html');
+}
+
 async function postBlockNote(page: import('playwright-core').Page, text: string) {
   const draft = page.locator('.review-draft');
   await draft.getByRole('textbox').fill(text);
@@ -779,13 +785,14 @@ test('a lost write is not forgotten by a listing that started before it', async 
   await page.locator('.reply textarea').fill('Corrected reply');
   await page.getByRole('button',{name:'Répondre',exact:true}).click();
   await page.getByText('Lost reply original',{exact:true}).waitFor();
+  await page.locator('.st-review-panel').getByText('Corrected reply',{exact:true}).waitFor();
   for (let i=0;i<40;i++) {
-    if (await page.evaluate(() => (window as unknown as {all:number}).all) > listsBefore) break;
+    if (await page.evaluate(() => (window as unknown as {all:number}).all) >= listsBefore + 2) break;
     await page.waitForTimeout(25);
   }
   assert.equal(await page.locator('.st-review-panel').getByText('Lost reply original',{exact:true}).count(),1);
   assert.equal(await page.locator('.st-review-panel').getByText('Corrected reply',{exact:true}).count(),1);
-  assert.ok(await page.evaluate(() => (window as unknown as {all:number}).all) > listsBefore,
+  assert.ok(await page.evaluate(() => (window as unknown as {all:number}).all) >= listsBefore + 2,
     'the corrected reply asked for a listing again');
   assert.equal(store.writes.length,6);
 });
@@ -888,7 +895,7 @@ test('close, escape, a page tap and a pin tap do not drop a reply being sent', a
   await page.evaluate(()=>Object.assign(window,{holdPost:true}));
   await page.locator('.reply textarea').fill('Sending reply');
   await page.getByRole('button',{name:'Répondre',exact:true}).click();
-  const close = page.locator('.st-review-panel header').getByRole('button',{name:'Fermer',exact:true});
+  const close = page.locator('.st-review-panel header').getByRole('button',{name:/^Fermer/});
   for (let i=0;i<40;i++) {
     if (await close.isDisabled().catch(()=>false)) break;
     await page.waitForTimeout(25);
@@ -919,9 +926,9 @@ test('a replaced MutationObserver does not stop block picks', async t => {
   page.setDefaultTimeout(1800);
   const html = '<p>Morning observations</p>' +
     '<iframe title="Forecast" width="270" height="126" srcdoc="<p>Nested forecast</p><script>addEventListener(\'click\',()=>document.body.setAttribute(\'data-clicked\',\'1\'))</script>"></iframe>' +
-    '<script>window.MutationObserver = class { constructor() { throw new Error("replaced"); } };</script>';
+    '<script>document.addEventListener(\'DOMContentLoaded\',()=>{window.MutationObserver=class{constructor(){throw new Error("replaced");}};});</script>';
   const store = await serveReader(page,'fragment',{html});
-  const frame = page.frame({url:raw+'/index.html'})!;
+  const frame = await publishedFrame(page);
   await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
   await page.getByRole('button',{name:/^Commentaires/}).click();
   await page.locator('.review-tools [aria-pressed=true]').waitFor();
@@ -953,7 +960,7 @@ test('a style rewrite on a routed frame keeps text taps routed', async t => {
   const html = '<p>Morning observations</p>' +
     '<iframe title="Forecast" width="270" height="126" srcdoc="<p>Nested forecast</p><script>addEventListener(\'click\',()=>document.body.setAttribute(\'data-clicked\',\'1\'))</script>"></iframe>';
   await serveReader(page,'fragment',{html});
-  const frame = page.frame({url:raw+'/index.html'})!;
+  const frame = await publishedFrame(page);
   await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
   await page.getByRole('button',{name:/^Commentaires/}).click();
   const tools = page.locator('.review-tools');
@@ -970,7 +977,7 @@ test('a style rewrite on a routed frame keeps text taps routed', async t => {
     document.body.appendChild(clone);
   });
   await frame.evaluate(()=>new Promise((resolve)=>setTimeout(resolve,50)));
-  await page.locator('.st-review-panel header').getByRole('button',{name:'Fermer',exact:true}).click();
+  await page.locator('.st-review-panel header').getByRole('button',{name:/^Fermer/}).click();
   for (let i=0;i<40;i++) {
     if (await frame.evaluate(()=>document.querySelector('iframe')?.style.pointerEvents ?? 'x') === '') break;
     await page.waitForTimeout(25);
@@ -999,7 +1006,7 @@ test('a frame in an open shadow root is routed when the tool arms', async t => {
     '<script>document.getElementById("host").attachShadow({mode:"open"}).innerHTML=' +
     '"<iframe title=\'Nested\' width=\'240\' height=\'95\' srcdoc=\'<p>Shadow nested</p><script>addEventListener(String.fromCharCode(99,108,105,99,107),()=>{document.body.dataset.clicked=String.fromCharCode(49)})<\\/script>\'></iframe>";</script>';
   await serveReader(page,'fragment',{html});
-  const frame = page.frame({url:raw+'/index.html'})!;
+  const frame = await publishedFrame(page);
   await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
   await page.getByRole('button',{name:/^Commentaires/}).click();
   const tools = page.locator('.review-tools');
@@ -1014,7 +1021,7 @@ test('a frame in an open shadow root is routed when the tool arms', async t => {
   assert.ok(shell);
   await page.mouse.click(shell.x+point.x,shell.y+point.y);
   await tools.getByText('Sélectionnez une zone plus précise.').waitFor();
-  await page.locator('.st-review-panel header').getByRole('button',{name:'Fermer',exact:true}).click();
+  await page.locator('.st-review-panel header').getByRole('button',{name:/^Fermer/}).click();
   for (let i=0;i<40;i++) {
     if (await frame.evaluate(()=>document.getElementById('host')!.shadowRoot!.querySelector('iframe')!.style.pointerEvents ?? 'x') === '') break;
     await page.waitForTimeout(25);
@@ -1043,7 +1050,7 @@ test('an invisible frame added later does not block a text tap behind it', async
   const page = await browser.newPage({viewport:{width:1440,height:900}});
   page.setDefaultTimeout(1800);
   await serveReader(page,'fragment');
-  const frame = page.frame({url:raw+'/index.html'})!;
+  const frame = await publishedFrame(page);
   await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
   await page.getByRole('button',{name:/^Commentaires/}).click();
   const tools = page.locator('.review-tools');
@@ -1063,7 +1070,7 @@ test('an invisible frame added later does not block a text tap behind it', async
   await page.locator('.review-draft').waitFor();
   assert.equal(await tools.getByText('Sélectionnez une zone plus précise.').count(),0);
   await page.locator('.review-draft').getByRole('button',{name:'Fermer',exact:true}).click();
-  await page.locator('.st-review-panel header').getByRole('button',{name:'Fermer',exact:true}).click();
+  await page.locator('.st-review-panel header').getByRole('button',{name:/^Fermer/}).click();
   for (let i=0;i<40;i++) {
     if (await frame.evaluate(()=>document.querySelector('iframe')?.style.pointerEvents ?? 'x') === '') break;
     await page.waitForTimeout(25);
@@ -1496,7 +1503,7 @@ test('a frame the page moves keeps its own pointer-events after the tool closes'
   const html = '<p>Morning observations</p>' +
     '<iframe title="Forecast" width="270" height="126" srcdoc="<p>Nested forecast</p><script>addEventListener(\'click\',()=>document.body.setAttribute(\'data-clicked\',\'1\'))</script>"></iframe>';
   await serveReader(page,'fragment',{html});
-  const frame = page.frame({url:raw+'/index.html'})!;
+  const frame = await publishedFrame(page);
   await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
   await page.getByRole('button',{name:/^Commentaires/}).click();
   await page.locator('.review-tools [aria-pressed=true]').waitFor();
@@ -1518,7 +1525,7 @@ test('a frame the page moves keeps its own pointer-events after the tool closes'
   }
   await frame.evaluate(()=>document.querySelector('iframe')!.style.setProperty('pointer-events','all'));
   await frame.evaluate(()=>new Promise((resolve)=>setTimeout(resolve,50)));
-  await page.locator('.st-review-panel header').getByRole('button',{name:'Fermer',exact:true}).click();
+  await page.locator('.st-review-panel header').getByRole('button',{name:/^Fermer/}).click();
   for (let i=0;i<16;i++) await page.waitForTimeout(25);
   assert.equal(await frame.evaluate(()=>document.querySelector('iframe')!.style.pointerEvents),'all',
     'closing restored the value the page last chose, not our correction');
