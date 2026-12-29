@@ -5,9 +5,13 @@ export const commentOriginContext = Symbol('comment-origin');
 export type CommentOriginView = (id: string) => ReaderRow | undefined;
 export type ApproveComment = (id: string, revision: string, body: string) => Promise<'approved' | 'changed'>;
 export const approveCommentContext = Symbol('approve-comment');
+export const hiddenCharactersMessage = {
+  fr: 'Ce texte contient des caractères invisibles. Réécrivez-le pour le valider.',
+  en: 'This text contains invisible characters. Rewrite it to approve it.',
+};
 
 export function commentApprovalLabels(language: 'fr' | 'en', createdAt: string) {
-  const { day, time } = commentDate(createdAt, language);
+  const { day, time } = commentDate(createdAt, language, true);
   return language === 'fr' ? {
     button: 'Valider',
     name: `Valider le commentaire du ${day} à ${time}`,
@@ -15,6 +19,7 @@ export function commentApprovalLabels(language: 'fr' | 'en', createdAt: string) 
     approved: 'Texte validé.',
     changed: 'Ce texte a changé entre-temps. Relisez-le, puis validez-le.',
     failed: 'Ce texte n’a pas pu être validé. Réessayez.',
+    hiddenCharacters: hiddenCharactersMessage.fr,
   } : {
     button: 'Approve',
     name: `Approve the comment of ${day} at ${time}`,
@@ -22,14 +27,15 @@ export function commentApprovalLabels(language: 'fr' | 'en', createdAt: string) 
     approved: 'Text approved.',
     changed: 'This text changed in the meantime. Read it again, then approve it.',
     failed: 'This text could not be approved. Try again.',
+    hiddenCharacters: hiddenCharactersMessage.en,
   };
 }
 
-export function commentDate(at: string, language: 'fr' | 'en') {
+export function commentDate(at: string, language: 'fr' | 'en', seconds = false) {
   const date = new Date(at);
   const day = new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' }).format(date);
   const time = new Intl.DateTimeFormat(language, {
-    hour: language === 'fr' ? '2-digit' : 'numeric', minute: '2-digit',
+    hour: language === 'fr' ? '2-digit' : 'numeric', minute: '2-digit', second: seconds ? '2-digit' : undefined,
   }).format(date);
   return { day, time };
 }

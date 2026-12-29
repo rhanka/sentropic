@@ -12,7 +12,7 @@ export const AI_APPROVED_SAME_TEXT_ATTRIBUTION = { variant: 'ai', assertionClass
 export const AI_APPROVED_NEW_TEXT_ATTRIBUTION = { variant: 'ai', assertionClass: 'human-approved', evidence: 'site-session-new-text' } as const;
 
 export function sameCommentText(first: string, second: string): boolean {
-  return first.replace(/\r\n/g, '\n') === second.replace(/\r\n/g, '\n');
+  return first.replace(/\r\n?/g, '\n') === second.replace(/\r\n?/g, '\n');
 }
 
 function exact(attribution: unknown, value: Record<string, string>): boolean {

@@ -625,7 +625,7 @@ export function openPagesComments<Actor>(
               if (!basis) return Response.json({ code: 'denied' }, { status: 403 });
               if (basis.expectedText === null) return Response.json({ code: 'conflict' }, { status: 409 });
               const text = envelope.content.body.text as string;
-              if (hasHiddenChars(text)) return invalid();
+              if (hasHiddenChars(text)) return Response.json({ code: 'hidden_characters' }, { status: 400 });
               const sameText = sameCommentText(text, basis.expectedText) &&
                 (originOf(basis.expectedAttribution) === 'ai' ||
                   isDeepStrictEqual(basis.expectedAttribution, AI_APPROVED_SAME_TEXT_ATTRIBUTION));

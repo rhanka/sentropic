@@ -4,7 +4,7 @@
   import { get } from 'svelte/store';
   import { Alert, Button, REVIEW_LABELS_FR, CommentComposer, CommentLayer, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
   import { readerAnchorLabel } from './reader-anchor-label.ts';
-  import { approveCommentContext, type ApproveComment } from './comment-labels.ts';
+  import { approveCommentContext, hiddenCharactersMessage, type ApproveComment } from './comment-labels.ts';
   import { sameCommentText } from '../../../core/src/review/origin.ts';
   import type { Account, ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
@@ -638,6 +638,7 @@
     const t = get(translate);
     if (kind === 'edit' || kind === 'delete') {
       const { status, code } = cause instanceof CommentsRequestError ? cause : { status: 0, code: '' };
+      if (code === 'hidden_characters') return hiddenCharactersMessage[get(locale)];
       if (code === 'thread_closed') return t('Ce fil est fermé. Rouvrez-le d’abord.', 'This thread is closed. Reopen it first.');
       if (code === 'not_author') return t('Ce commentaire n’est pas le vôtre.', 'This comment is not yours.');
       if (status === 401) return t('Reconnectez-vous, puis réessayez.', 'Sign in again, then retry.');

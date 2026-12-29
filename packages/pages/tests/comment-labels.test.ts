@@ -43,6 +43,11 @@ test('origin labels distinguish people, unknown origin and approvals in both lan
   assert.deepEqual(label('ai_approved', approval, 'Maya', 'guest', 'en', true), {
     text: 'Written by an AI, approved',
   });
-  const morning = new Date(2026, 11, 28, 9, 14).toISOString();
-  assert.equal(commentApprovalLabels('fr', morning).name, 'Valider le commentaire du 28 déc. à 09:14');
+  const morning = new Date(2026, 11, 28, 9, 14, 27).toISOString();
+  const fr = commentApprovalLabels('fr', morning);
+  const en = commentApprovalLabels('en', morning);
+  assert.equal(fr.name, 'Valider le commentaire du 28 déc. à 09:14:27');
+  assert.equal(en.name, 'Approve the comment of Dec 28 at 9:14:27 AM');
+  assert.equal(fr.hiddenCharacters, 'Ce texte contient des caractères invisibles. Réécrivez-le pour le valider.');
+  assert.equal(en.hiddenCharacters, 'This text contains invisible characters. Rewrite it to approve it.');
 });

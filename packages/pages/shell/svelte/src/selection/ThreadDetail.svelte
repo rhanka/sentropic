@@ -5,6 +5,7 @@
   import { ArrowLeft, CheckCheck, CircleAlert, CircleCheck, Pencil, Trash, Undo2, X } from '@lucide/svelte';
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import { locale, translate } from '../locale.ts';
+  import { CommentsRequestError } from '../reader-comments.ts';
   import { describeItem, limitedLabel } from './labels.ts';
   import { cycle } from './focus.ts';
   import Byline from './Byline.svelte';
@@ -40,7 +41,7 @@
   let editing = $state<string>();
   let deleting = $state<string>();
   let approving = $state<string>();
-  let approvalAlert = $state<{ id: string; outcome: 'changed' | 'failed' }>();
+  let approvalAlert = $state<{ id: string; outcome: 'changed' | 'failed' | 'hiddenCharacters' }>();
 
   async function approve(id: string, revision: string, body: string, createdAt: string, button: HTMLElement) {
     const submit = approvalAction?.();
@@ -55,8 +56,9 @@
       outcome = await submit(id, revision, body);
       if (outcome === 'approved') notice = commentApprovalLabels($locale, createdAt).approved;
       else approvalAlert = { id, outcome };
-    } catch {
-      approvalAlert = { id, outcome: 'failed' };
+    } catch (cause) {
+      approvalAlert = { id, outcome: cause instanceof CommentsRequestError && cause.code === 'hidden_characters'
+        ? 'hiddenCharacters' : 'failed' };
       return;
     } finally {
       busy = false;
