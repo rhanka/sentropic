@@ -5,14 +5,17 @@
 <script lang="ts">
   import { onDestroy, tick, type Snippet } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
-  import { Button } from '@sentropic/design-system-svelte';
+  import { Button, Notification } from '@sentropic/design-system-svelte';
   import { matchesToggleShortcut, TOGGLE_SHORTCUT } from '../../../core/src/header-contract.ts';
-  import { translate } from './locale.ts';
+  import { locale, translate } from './locale.ts';
 
-  let { pinned, shown, enabled, onShow, onClose, onShortcut, focusFrame, children }: {
+  let { pinned, shown, enabled, tipSeen, shortcut, onTip, onShow, onClose, onShortcut, focusFrame, children }: {
     pinned: boolean;
     shown: PeekMode | null;
     enabled: boolean;
+    tipSeen: boolean;
+    shortcut: string;
+    onTip: () => void;
     onShow: (mode: PeekMode) => void;
     onClose: () => void;
     onShortcut: () => void;
@@ -24,10 +27,14 @@
   const hidden = $derived(!pinned && !shown);
   const popupSelector = 'dialog[open], [role=dialog], [aria-modal=true], [role=menu]';
   let header = $state<HTMLDivElement>();
+  let tip = $state(false);
+  let shieldHeight = $state(0);
   let hovered = false;
   let restoreFocus: HTMLElement | undefined;
   let edgeTimer: ReturnType<typeof setTimeout> | undefined;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  let tipTimer: ReturnType<typeof setTimeout> | undefined;
+  let shieldTimer: ReturnType<typeof setTimeout> | undefined;
 
   function popupOpen() {
     return Array.from(document.querySelectorAll(popupSelector)).some(node =>
@@ -65,8 +72,17 @@
     return hovered || (mouse.current && header?.matches(':hover'));
   }
 
-  export function detach() {
+  export function leavePage() {
+    if (shown && shown !== 'edge' && !underMouse()) close();
+  }
+
+  export function detach(pointer: boolean) {
     if (header?.contains(document.activeElement)) focusFrame();
+    if (pointer && header) {
+      shieldHeight = header.getBoundingClientRect().height;
+      clearTimeout(shieldTimer);
+      shieldTimer = setTimeout(() => { shieldHeight = 0; }, 300);
+    }
   }
 
   function clearEdge() {
@@ -101,14 +117,14 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (!enabled || popupOpen()) return;
-    if (event.key === 'Escape' && shown && event.isTrusted && !event.defaultPrevented) {
+    if (!enabled) return;
+    if (event.key === 'Escape' && shown && event.isTrusted && !event.defaultPrevented && !popupOpen()) {
       event.preventDefault();
       close();
       return;
     }
     if (!matchesToggleShortcut(event, TOGGLE_SHORTCUT) || event.composedPath().some(node =>
-      node instanceof Element && node.matches(popupSelector + ', .st-review-composer'))) return;
+      node instanceof Element && node.matches(popupSelector + ', .st-review-composer')) || popupOpen()) return;
     event.preventDefault();
     if (pinned) onShortcut();
     else if (shown) close();
@@ -120,10 +136,24 @@
     if (shown === 'tap') scheduleClose(5000);
     return () => { clearTimeout(closeTimer); closeTimer = undefined; hovered = false; };
   });
-  onDestroy(clearEdge);
+  $effect(() => {
+    if (pinned) {
+      clearTimeout(tipTimer);
+      tip = false;
+    } else if (enabled && !tipSeen) {
+      tip = true;
+      onTip();
+      tipTimer = setTimeout(() => { tip = false; }, 6000);
+    }
+  });
+  onDestroy(() => {
+    clearEdge();
+    clearTimeout(tipTimer);
+    clearTimeout(shieldTimer);
+  });
 </script>
 
-<svelte:window onkeydowncapture={keydown} onblur={() => { void tick().then(focusChanged); }} />
+<svelte:window onkeydowncapture={keydown} onscroll={leavePage} onblur={() => { void tick().then(focusChanged); }} />
 {#if hidden && enabled}
   <div class="header-access">
     <Button size="sm" onclick={() => show('keyboard')}>{$translate("Accéder à l’en-tête", 'Go to the header')}</Button>
@@ -138,12 +168,41 @@
   <div class="header-edge" role="presentation" aria-hidden="true" onpointermove={edgeMove} onpointerleave={clearEdge}
     onpointerdown={clearEdge}></div>
 {/if}
+{#if hidden && shieldHeight}
+  <div class="header-shield" aria-hidden="true" style:height={shieldHeight + 'px'}
+    onpointerdown={(event) => event.preventDefault()}></div>
+{/if}
+{#if tip && !pinned && enabled}
+  <div class="header-tip">
+    <Notification locale={$locale} dismissible onDismiss={() => { tip = false; }} title={mouse.current
+      ? $translate(`Pour revoir l’en-tête, laissez la souris tout en haut ou appuyez sur ${shortcut}.`,
+        `To show the header, rest the mouse at the very top or press ${shortcut}.`)
+      : $translate("Pour revoir l’en-tête, touchez un espace libre tout en haut.",
+        'To show the header, tap a blank space at the very top.')} />
+  </div>
+{/if}
 
 <style>
   .folding-header { grid-row: 1; min-width: 0; }
-  .detached, .header-edge { position: absolute; inset: 0 0 auto; z-index: 32; }
+  .detached, .header-edge, .header-shield { position: absolute; inset: 0 0 auto; z-index: 32; }
   .hidden { visibility: hidden; height: 0; overflow: hidden; }
   .header-edge { height: 4px; }
+  .header-shield { z-index: 33; }
   .header-access { position: absolute; top: .25rem; left: .25rem; z-index: 34; }
   .header-access:not(:focus-within) { clip-path: inset(50%); }
+  .header-tip {
+    position: absolute;
+    inset: auto var(--st-spacing-4) var(--st-spacing-4);
+    z-index: 32;
+    margin-inline: auto;
+    width: fit-content;
+    max-width: calc(100% - 2 * var(--st-spacing-4));
+    --st-component-notification-accentWidth: 1px;
+    --st-component-notification-accent: var(--st-semantic-border-subtle);
+  }
+  .header-tip :global(.st-notification) {
+    border: 1px solid var(--st-semantic-border-subtle);
+    border-radius: var(--st-radius-md);
+    box-shadow: 0 8px 24px #0002;
+  }
 </style>
