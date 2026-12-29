@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { parsePagesOptions } from '../server/app.ts';
 import type { SiteActor } from '../server/ports.ts';
-import { createPublicPages, maxOpenPages } from '../server/v1/public-pages.ts';
+import { defaultProtection } from '../server/v1/public-checks.ts';
+import { createPublicPages } from '../server/v1/public-pages.ts';
 import { contentOf, startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { rawBase, sameOrigin, site, testHtml } from './fixtures/v0/server-http.ts';
 
@@ -115,7 +116,7 @@ test('only the owner opens, an administrator only closes, and an account has a l
   const { db, sign, pages, actor, publish } = await fixture(t, 'pages_public_rights');
   for (const sub of ['admin', 'other']) await sign(sub);
   const ids: string[] = [];
-  for (let i = 0; i < maxOpenPages + 2; i += 1) ids.push(await publish());
+  for (let i = 0; i < defaultProtection.maxOpenPages + 2; i += 1) ids.push(await publish());
   const [id, unpublished, ...others] = ids;
   const [owner, admin] = [actor('owner'), actor('admin', { admin: true })];
   const refuses = (who: SiteActor, code: string, via: 'mcp' | 'site' = 'site', page = id) =>

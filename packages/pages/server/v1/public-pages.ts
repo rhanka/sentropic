@@ -5,7 +5,7 @@ import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { createDownloadPlaces } from '../stream.ts';
 import type { PagesArtifactsReaderHost } from './artifacts.ts';
-import { createPublicChecks, defaultProtection, type PublicChecksOptions, showAccepted, type Version } from './public-checks.ts';
+import { createPublicChecks, type PublicChecksOptions, showAccepted, type Version } from './public-checks.ts';
 import { type Reason, rulesRevision, type Verdict } from './public-rules.ts';
 import { auditAccess, finalizeClient, principalOf, transaction } from './sharing.ts';
 
@@ -18,7 +18,6 @@ export type PublicState = { visibility: OpenVisibility; publicState: 'open' | 'w
   /** The version that visitors see now. */ publicReleaseId: string | null;
   /** Why the present version is refused. */ reasons: readonly Reason[] };
 export type VisibilityChange = { status: 'changed' | 'unchanged' | 'confirmation_required'; visibility: Visibility };
-export const { maxOpenPages } = defaultProtection;
 
 /** The present version was checked and stays closed. Nothing has changed. */
 export class CheckRefused extends RequestError {
@@ -134,7 +133,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
 
   /** The page as shown to somebody who may make this change. */
   async function look(artifactId: string, actor: SiteActor, wanted: Visibility) {
-    return transaction(pool, async (client) => {
+    const page = await transaction(pool, async (client) => {
       const tx = finalizeClient(client);
       const { principal, visibility } = await admit(tx, artifactId, actor, wanted, 'site', false);
       const { rows: [page] } = await tx.query<{ title: string | null; owner_id: string; blocked: boolean }>(
@@ -143,6 +142,8 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
         FROM artifacts.artifacts a WHERE id=$1`, [artifactId]);
       return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal, blocked: page.blocked };
     });
+    // Without a state: private, or closed by a block.
+    return { ...page, state: page.visibility === 'private' ? undefined : (await openAmong([artifactId])).get(artifactId) };
   }
 
   /** For an administrator: the account that owns a page, deleted or not. */

@@ -1,8 +1,8 @@
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
-import { failurePage, formPage, quotedTitle, readOnlyPage, type Say, sayFor, signedInAs } from './form-page.ts';
+import { failurePage, formPage, plainLine, quotedTitle, readOnlyPage, type Say, sayFor, signedInAs } from './form-page.ts';
 import { defaultProtection } from './public-checks.ts';
-import { maxOpenPages, type PublicPages, type Visibility } from './public-pages.ts';
+import { CheckRefused, type PublicPages, type Visibility } from './public-pages.ts';
 import type { Reason, ReasonCode } from './public-rules.ts';
 
 export const visibilityPath = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visibility$/;
@@ -31,7 +31,7 @@ const button = (to: Visibility | 'block' | 'unblock', label: string) => `<form m
 const paragraphs = (...texts: string[]) => texts.map((text) => `<p>${text}</p>`).join('');
 
 /** A title, then what to do. */
-function refusal(say: Say, code: string, actor: SiteActor): [heading: string, text: string] {
+function refusal(say: Say, code: string, actor: SiteActor, maxOpenPages: number): [heading: string, text: string] {
   switch (code) {
     case 'email_not_verified': return [say("L'adresse e-mail de votre compte n'est pas vérifiée", 'The email address of your account is not verified'),
       say('Vérifiez-la, puis réessayez.', 'Verify it, then try again.')];
@@ -40,6 +40,8 @@ function refusal(say: Say, code: string, actor: SiteActor): [heading: string, te
     case 'limit_exceeded': return [say(`Vous avez déjà ${maxOpenPages} pages ouvertes à tous, c'est le maximum`,
       `You already have ${maxOpenPages} pages open to everyone, which is the maximum`),
     say('Refermez-en une, puis réessayez.', 'Close one, then try again.')];
+    case 'provider_unavailable': return [say("La vérification n'est pas disponible", 'The check is not available'),
+      say("Rien n'a changé. Réessayez plus tard.", 'Nothing has changed. Try again later.')];
     case 'own_account': return [say("C'est votre propre compte", 'This is your own account'),
       say('Un autre administrateur doit le faire.', 'Another administrator must do this.')];
     default: return [say("Cette page n'est pas accessible avec ce compte", 'This page is not available with this account'),
@@ -58,9 +60,15 @@ async function accountPage(say: Say, pages: PublicPages, artifactId: string, act
     : formPage(say, say('Bloquer le propriétaire de cette page ?', 'Block the owner of this page?'), text + button('block', say('Bloquer le compte', 'Block the account')));
 }
 
+const cannotOpen = (say: Say) => say('Cette version ne peut pas être ouverte à tout le monde', 'This version cannot be opened to everyone');
+/** Why, then what to do. */
+const explained = (say: Say, reasons: readonly Reason[], contact?: string) => paragraphs(...reasons.map((reason) => reasonText(say, reason, plainLine)),
+  reasons.some(({ code }) => code === 'administrator') ? reopenedByAdministrator(say, contact && plainLine(contact))
+    : say('Corrigez-la, publiez une nouvelle version, puis réessayez.', 'Correct it, publish a new version, then try again.'));
+
 /** The page follows the state read from the database. `to` only matters while the page is private. */
 async function statePage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor, to: 'private' | 'neutral') {
-  const { title, visibility, isOwner, blocked } = await pages.look(artifactId, actor, to);
+  const { title, visibility, isOwner, blocked, state } = await pages.look(artifactId, actor, to);
   const name = quotedTitle(say, title, artifactId);
   const open = say('Ouvrir à tout le monde', 'Open to everyone');
   const block = actor.admin && !isOwner
@@ -72,6 +80,14 @@ async function statePage(say: Say, pages: PublicPages, artifactId: string, actor
   }
   if (visibility !== 'private') {
     const address = pages.publicUrl(artifactId, visibility);
+    if (state?.publicState !== 'open') {
+      const refused = state?.publicState === 'refused';
+      return formPage(say, refused ? cannotOpen(say) : say('Vérification en cours', 'Check in progress'), paragraphs(name) +
+        (refused ? explained(say, state?.reasons ?? [], pages.settings.contact) : '') +
+        (state?.publicReleaseId ? paragraphs(say('Les visiteurs voient encore la version précédente.', 'Visitors still see the version before.'), `<a href="${address}">${address}</a>`)
+          : paragraphs(isOwner ? say("Votre page n'est pas encore ouverte.", 'Your page is not open yet.') : say("Cette page n'est pas encore ouverte.", 'This page is not open yet.'))) +
+        paragraphs(`<a href="?to=${to}">${say("Voir l'état actuel", 'See the current state')}</a>`) + button('private', say('Refermer la page', 'Close the page')) + block);
+    }
     return formPage(say, isOwner ? say('Votre page est ouverte à tout le monde', 'Your page is open to everyone')
       : say('Cette page est ouverte à tout le monde', 'This page is open to everyone'),
     paragraphs(name, `<a href="${address}">${address}</a>`) + button('private', say('Refermer la page', 'Close the page')) +
@@ -93,7 +109,7 @@ async function statePage(say: Say, pages: PublicPages, artifactId: string, actor
     `${say('Future adresse publique :', 'Future public address:')} ${pages.publicUrl(artifactId, to)}`,
     say("Aujourd'hui, seules les personnes que vous avez nommées peuvent l'ouvrir.", 'Today, only the people you named can open it.'),
     say('Toute personne sur Internet pourra la lire et la copier, sans compte.', 'Anyone on the Internet will be able to read and copy it, without an account.'),
-    say('Chaque nouvelle version sera publique dès sa publication.', 'Each new version will be public as soon as it is published.'),
+    say("Chaque nouvelle version sera publique dès qu'elle est vérifiée.", 'Each new version will be public as soon as it is checked.'),
     say('Les commentaires, les noms et les anciennes versions restent invisibles pour les visiteurs.', 'Comments, names and older versions stay hidden from visitors.'),
     say('Vous pourrez la refermer à tout moment. Les copies déjà faites resteront.', 'You can close it at any time. Copies already made will remain.')) +
     button(to, open) + paragraphs(`<a href="/p/${artifactId}">${say('Ne rien changer', 'Change nothing')}</a>`));
@@ -125,7 +141,9 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
       : await statePage(say, pages, artifactId, actor, to);
   } catch (cause) {
     if (!(cause instanceof RequestError)) return failurePage(say, method === 'POST', here);
-    const [heading, text] = refusal(say, cause.code, actor);
+    if (cause instanceof CheckRefused) return formPage(say, cannotOpen(say), explained(say, cause.reasons, pages.settings.contact) +
+      paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`), cause.status);
+    const [heading, text] = refusal(say, cause.code, actor, pages.settings.maxOpenPages);
     return formPage(say, heading, paragraphs(text), cause.status);
   }
 }

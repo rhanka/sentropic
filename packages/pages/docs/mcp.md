@@ -163,14 +163,25 @@ To open a private page, the owner clicks once in a browser:
 
 - `private` acts at once, without a click: the public address stops working at
   the next request. Copies kept by visitors remain.
-- Every later version of an open page is open at once, at the same address.
-  Older versions have no public address.
+- Every later version of an open page is checked first, then open at the same
+  address. Until then, visitors keep the version before. Older versions have no
+  public address of their own.
 - The owner and the named people keep the page with its comments, at `/p/<page>`.
 - The same link, `/p/<page>/visibility?to=neutral`, also works without MCP. It
   shows the present state and the way back.
-- An account can have 10 pages open to everyone.
+- The number of pages that an account can open to everyone is limited, 10 by default.
 - `artifacts_get`, `artifacts_list` and `artifacts_list_access` give `visibility`,
-  and `publicUrl` when the page is not private.
+  and `publicUrl` when visitors see a version. For a page that is not private,
+  they and `artifacts_publish`, `artifacts_publish_bundle`,
+  `artifacts_publish_bundle_v2` and `artifacts_revert` also give `publicReleaseId`,
+  the version that visitors see or `null`, and `publicState`:
+
+| `publicState` | Meaning of the present version |
+| --- | --- |
+| `open` | Visitors see it. |
+| `waiting` | Its check has no answer yet. Read the page again in a minute. |
+| `refused` | It cannot be opened to everyone. `reasons` gives the code, the file and the line, and `message` says it in words. Correct the page, then publish a new version. |
+
 - Refusals: `not_found` (unknown page, or page of somebody else), `not_published`
   (publish a version first), `limit_exceeded`, `invalid_request`, `access_denied`
   (blocked account, or no sign-in to the site yet), `provider_unavailable` (the

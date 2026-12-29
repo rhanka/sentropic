@@ -9,7 +9,7 @@ import { userKeyFor } from '../server/adapters/s3.ts';
 import { send } from '../server/app.ts';
 import { createSiteRouter, errorFor, RequestError } from '../server/router.ts';
 import { deleteConfirmationPath } from '../server/v1/delete-confirmation.ts';
-import type { PublicPages, Visibility } from '../server/v1/public-pages.ts';
+import { CheckRefused, type PublicPages, type PublicState, type Visibility } from '../server/v1/public-pages.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
@@ -24,17 +24,21 @@ const path = (to: string) => `/p/${id}/visibility?to=${to}`;
 /** The real router and the real session over HTTP, with the headers of app.ts. One page and one deletion stand for the database. */
 async function fixture(t: TestContext, { readOnly = false, option = true, title = 'A <b>title</b>' } = {}) {
   const idp = await startFakeIdp(t, site);
-  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '', blocked: false, afterChange: () => {} };
+  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '', blocked: false, seen: {} as Partial<PublicState>, afterChange: () => {} };
   const allow = (sub: string) => {
     if (state.refusal === 'lost') throw new Error('database lost');
     if (sub !== 'owner') throw new RequestError(404, 'page_not_found');
+    if (state.refusal === 'check_refused') throw new CheckRefused([{ code: 'password_field', path: '<a>.html', line: 42 }, { code: 'too_large', maxMiB: 4 }]);
+    if (state.refusal === 'provider_unavailable') throw new RequestError(503, state.refusal);
     if (state.refusal) throw new RequestError(state.refusal === 'email_not_verified' ? 403 : 409, state.refusal);
   };
-  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'lookAtOwner' | 'setBlocked'> = {
+  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'settings' | 'lookAtOwner' | 'setBlocked'> = {
     async look(_id, { sub, admin }) {
       if (!admin) allow(sub);
-      return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked };
+      return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked, state: state.visibility === 'private' ? undefined
+        : { visibility: state.visibility, publicState: 'open', publicReleaseId: id, reasons: [], ...state.seen } };
     },
+    settings: { maxOpenPages: 10, contact: 'pages@example.test' },
     lookAtOwner: async () => ({ title, blocked: state.blocked }),
     async setBlocked(_id, _actor, wanted) { state.blocked = wanted; },
     async setVisibility(artifactId, { sub, admin }, wanted, via) {
@@ -81,7 +85,7 @@ test('a click opens the page to everyone, another one closes it', { timeout: 60_
   await page.goto(site + path('neutral'));
   const text = await page.locator('main').innerText();
   for (const part of ['"A <b>title</b>"\n', `Future public address: https://${id}.${rawBase}/`, 'read and copy it, without an account',
-    'as soon as it is published', 'stay hidden from visitors', 'Copies already made will remain']) assert.ok(text.includes(part), text);
+    'as soon as it is checked', 'stay hidden from visitors', 'Copies already made will remain']) assert.ok(text.includes(part), text);
   assert.equal(state.visibility, 'private', 'looking changes nothing');
   await page.getByRole('button', { name: 'Open to everyone' }).click();
   await page.getByRole('heading', { name: 'Your page is open to everyone' }).waitFor();
@@ -123,6 +127,25 @@ test('a page closed by a block is not shown as open, and an administrator can st
   assert.match(body, /<button>Close the page<\/button>/);
   assert.equal((await call(path('private'), { method: 'POST', headers })).status, 303);
   assert.match((await call(path('private'), { headers })).body, /<h1>This page is private<\/h1>/);
+});
+
+test('an open page tells when its present version waits or is refused, and what visitors see meanwhile', async (t) => {
+  const { state, call, sign } = await fixture(t);
+  state.visibility = 'neutral';
+  const [owner, admin] = [await sign('owner'), await sign('admin')];
+  const show = async (Cookie = owner) => (await call(path('neutral'), { headers: { Cookie } })).body;
+  const [older, link] = [/<p>Les visiteurs voient encore la version précédente\.<\/p>/, `<a href="https://${id}.${rawBase}/">`];
+  state.seen = { publicState: 'waiting', publicReleaseId: null };
+  const waiting = await show();
+  assert.match(waiting, /<h1>Vérification en cours<\/h1>.*<p>Votre page n'est pas encore ouverte\.<\/p><p><a href="\?to=neutral">Voir l'état actuel<\/a>/);
+  assert.ok(!waiting.includes(link) && !older.test(waiting) && waiting.includes('Refermer la page'), waiting);
+  assert.match(await show(admin), /Cette page n'est pas encore ouverte\./);
+  state.seen = { publicState: 'refused', reasons: [{ code: 'leaves_page', path: 'app.js', line: 3 }] };
+  const refused = await show();
+  assert.match(refused, /<h1>Cette version ne peut pas être ouverte à tout le monde<\/h1>.*Fichier app\.js, ligne 3\./);
+  assert.ok(refused.includes(link) && older.test(refused), refused);
+  state.seen = { publicState: 'refused', reasons: [{ code: 'administrator' }] };
+  assert.match(await show(), /Un administrateur l'a refusée\.<\/p><p>Seul un administrateur peut rouvrir : écrivez à pages@example\.test avec le lien de la page\./);
 });
 
 test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
@@ -240,6 +263,9 @@ test('only the signed-in owner, from the site itself, makes the change', async (
     ['email_not_verified', 403, "L'adresse e-mail de votre compte n'est pas vérifiée", 'Vérifiez-la, puis réessayez.'],
     ['not_published', 409, "Cette page n'a encore aucune version publiée", "Publiez-la d'abord, puis réessayez."],
     ['limit_exceeded', 409, "Vous avez déjà 10 pages ouvertes à tous, c'est le maximum", 'Refermez-en une, puis réessayez.'],
+    ['check_refused', 409, 'Cette version ne peut pas être ouverte à tout le monde',
+      '<p>Elle demande un mot de passe ou un code. Fichier &#60;a&#62;.html, ligne 42.</p><p>Elle est trop grande pour être vérifiée : 4 Mo de texte au plus.</p><p>Corrigez-la, publiez une nouvelle version, puis réessayez.</p>'],
+    ['provider_unavailable', 503, "La vérification n'est pas disponible", "Rien n'a changé. Réessayez plus tard."],
     ['own_account', 409, "C'est votre propre compte", 'Un autre administrateur doit le faire.'],
     ['lost', 503, "Le changement n'a pas pu être confirmé", "Rechargez pour voir l'état actuel."]] as const) {
     state.refusal = refusal;
