@@ -97,6 +97,12 @@ describe('Codex rollout capture', () => {
     await source.close();
   });
 
+  it.each<[unknown, string]>([['cli', 'bound'], ['exec', 'bound'], ['vscode', 'refused'], ['mcp', 'refused'],
+    [undefined, 'refused'], [{ subagent: 'review' }, 'refused']])('gives the source %j the answer %s', async (source, state) => {
+    await writeFile(path, meta({ source, thread_source: 'user' }));
+    expect(await adapter.probe(root, null, signal.signal)).toMatchObject({ state });
+  });
+
   it('refuses loose identity, unsupported versions and child rollouts', async () => {
     await writeFile(path, meta({ parent_thread_id: 'parent' }));
     expect(await adapter.probe(root, null, signal.signal)).toEqual({ state: 'refused' });

@@ -22,7 +22,7 @@ export function metadata(line: string, nativeId: string, cwd: string) {
   const { type, payload } = decode(line);
   if (type !== 'session_meta' || payload.id !== nativeId ||
       (payload.session_id !== undefined && payload.session_id !== nativeId) || payload.cwd !== cwd ||
-      payload.source !== 'cli' || (payload.thread_source != null && payload.thread_source !== 'user') ||
+      (payload.source !== 'cli' && payload.source !== 'exec') || (payload.thread_source != null && payload.thread_source !== 'user') ||
       payload.parent_thread_id != null || payload.forked_from_id != null || payload.attached_thread === true ||
       payload.agent_role != null || payload.agent_nickname != null || payload.agent_path != null) return;
   return typeof payload.cli_version === 'string' ? payload.cli_version : undefined;
