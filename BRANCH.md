@@ -81,3 +81,8 @@
   - [ ] `make lint-cluster-mesh ENV=test-pages-follow`
   - [ ] `make test-cluster-mesh ENV=test-pages-follow`
   - [ ] Bumped `packages/cluster-mesh/package.json` version (0.55.12) for the changed `src/**`.
+- [x] **Lot 6 — Review corrections (findings 1 to 12)**
+  - [x] Receipt asked at once with or without `--once`; every loop ending carries a reason, printed by the command in fixed words.
+  - [x] One timer for a whole question (10 s); environment proxy settings followed; fixed neutral `User-Agent`; answer times sent back are 0 or 13 digits.
+  - [x] Start refuses a closed writer gate; the stop signal is taken right after the arguments.
+  - [x] Tests: Vitest 4 assertion forms, real HTTPS questions and command runs, exact-recipient message, send-unready, store-unreadable and writer-gate starts, vector line mutations.
