@@ -1,5 +1,6 @@
 // TEMPORARY (M2a): Pages v0 request authority. Owner: stp-apps. Expires 2027-01-06 (CPr2).
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { userKeyFor } from './adapters/s3.ts';
 import type { createPageAccess } from './adapters/sharing-s3.ts';
@@ -57,7 +58,11 @@ export function createV0CommentsAuthority(
       const consented = await hasConsent(page, actor);
       const resource = pageResource(context);
       const canComment = role === 'owner' || role === 'commenter';
-      return { ...context, resource, principal, role, consented, canComment,
+      // Only a browser opening with a session may share a generation; the digest never leaves this process.
+      const shareId = actor.sessionId ? createHash('sha256')
+        .update(JSON.stringify(['share-v1', principal, actor.sessionId, page.releaseId, role, consented, canComment]))
+        .digest('hex') : undefined;
+      return { ...context, resource, principal, role, consented, canComment, ...(shareId && { shareId }),
         // TEMPORARY (M2a): carry this request's authority through its async work.
         withContext: async <T>(run: () => Promise<T>) => {
           const request: RequestPage = { principal, owner, role, resource, canComment, active: consented };
