@@ -1,29 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import type { FileHandle } from 'node:fs/promises';
 import type { Adapter, Binding, Probe, Root } from '../contract.js';
-import { fileKey, readRange, withFile } from '../../transcript-file.js';
+import { fileKey, withFile } from '../../transcript-file.js';
 import { discover, type Owner } from './process.js';
-import { digest, metadata } from './rollout.js';
+import { digest, header, metadata } from './rollout.js';
 import { rolloutSource } from './source.js';
 
 const VERSION = '0.177.1';
-const HEADER_LIMIT = 64 * 1024;
 
 type Ports = {
   discover: typeof discover;
   withFile: typeof withFile;
   now: () => number;
 };
-
-async function header(fd: FileHandle, size: number, signal: AbortSignal) {
-  signal.throwIfAborted();
-  const head = await readRange(fd, 0, Math.min(size, HEADER_LIMIT));
-  signal.throwIfAborted();
-  const newline = head.indexOf(10);
-  if (newline < 0) return undefined;
-  return head.subarray(0, newline).toString('utf8');
-}
 
 function sourceKey(root: Root, owner: Owner, head: string) {
   return digest(JSON.stringify([root.sid, root.identity, root.pid, root.start, root.uid,

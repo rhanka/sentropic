@@ -8,6 +8,7 @@ import { discover } from '../../../src/workstation/conversation/adapters/codex/p
 
 const nativeId = '11111111-2222-3333-4444-555555555555';
 const otherId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const thirdId = 'aaaaaaaa-bbbb-cccc-dddd-ffffffffffff';
 const root = { pid: 100, start: '1010', uid: process.getuid!(), sid: 'share', identity: 'generation' };
 const signal = new AbortController().signal;
 let dir: string;
@@ -26,11 +27,19 @@ async function processEntry(pid: number, parent: number, group: number, exe: str
   await mkdir(join(processDir, 'fdinfo'));
 }
 
-async function rollout(pid: number, fd: number, id: string, flags = '02102002') {
+const record = (payload: object) => JSON.stringify({ type: 'session_meta', payload }) + '\n';
+const main = (id: string, fields: object = {}) => record({ id, session_id: id, source: 'cli', thread_source: 'user', ...fields });
+// As the 0.177.1 source writes them: session_id is the one of the root thread.
+const guardian = (id: string, parent: string, fields: object = {}) => record({ id, session_id: nativeId,
+  source: { subagent: { other: 'guardian' } }, thread_source: 'guardian_review', parent_thread_id: parent, ...fields });
+const spawned = (id: string, parent: string, named = parent) => guardian(id, parent, {
+  source: { subagent: { thread_spawn: { parent_thread_id: named, depth: 1 } } }, thread_source: 'subagent' });
+
+async function rollout(pid: number, fd: number, id: string, text = main(id), flags = '02102002') {
   const filename = join(dir, 'sessions/2026/09/01', `rollout-2026-09-01T10-00-00-${id}.jsonl`);
   const processDir = join(proc, String(pid));
   await mkdir(dirname(filename), { recursive: true });
-  await writeFile(filename, '', { mode: 0o600 });
+  await writeFile(filename, text, { mode: 0o600 });
   await symlink(filename, join(processDir, 'fd', String(fd)));
   await writeFile(join(processDir, 'fdinfo', String(fd)), `pos:\t0\nflags:\t${flags}\n`);
   return filename;
@@ -50,16 +59,44 @@ afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 describe('Codex foreground process evidence', () => {
   it('selects only the foreground append descriptor, ignoring a same-cwd background process', async () => {
     const path = await rollout(102, 6, nativeId);
-    await rollout(102, 7, otherId, '0100000');
+    await rollout(102, 7, otherId, main(otherId), '0100000');
     await rollout(103, 6, otherId);
     expect(await discover(root, signal, proc)).toMatchObject({
       state: 'found', owner: { pid: 102, start: '1030', nativeId, file: { path } },
     });
   });
 
-  it('refuses ambiguity before reading any rollout metadata', async () => {
+  it('selects the main conversation among its sub-agents, whatever the order of opening', async () => {
+    await rollout(102, 6, thirdId, spawned(thirdId, otherId));
+    await rollout(102, 7, otherId, guardian(otherId, nativeId));
+    const path = await rollout(102, 8, nativeId, main(nativeId, { source: 'exec' }));
+    expect(await discover(root, signal, proc)).toMatchObject({ state: 'found', owner: { nativeId, file: { path } } });
+  });
+
+  it.each<[string, string]>([
+    ['a second main conversation', main(otherId)],
+    ['a malformed record', '{\n'],
+    ['a record beyond the limit', main(otherId, { base_instructions: 'x'.repeat(65 * 1024) })],
+    ['the record of another thread', guardian(thirdId, nativeId)],
+    ['a sub-agent without a parent', guardian(otherId, nativeId, { parent_thread_id: undefined })],
+    ['two different parents', spawned(otherId, nativeId, thirdId)],
+    ['its own parent', guardian(otherId, otherId)],
+    ['a sub-agent that names itself a user thread', guardian(otherId, nativeId, { thread_source: 'user' })],
+    ['a parent without the sub-agent source', main(otherId, { thread_source: 'subagent', parent_thread_id: nativeId })],
+  ])('is ambiguous with %s', async (_, text) => {
     await rollout(102, 6, nativeId);
-    await rollout(102, 7, otherId);
+    await rollout(102, 7, otherId, text);
+    expect(await discover(root, signal, proc)).toEqual({ state: 'ambiguous' });
+  });
+
+  it('is ambiguous without a main conversation, or beyond 16 files', async () => {
+    await rollout(102, 6, otherId, guardian(otherId, nativeId));
+    expect(await discover(root, signal, proc)).toEqual({ state: 'ambiguous' });
+    await rollout(102, 7, nativeId);
+    const more = (count: number) => `aaaaaaaa-bbbb-cccc-dddd-${String(count).padStart(12, '0')}`;
+    for (let count = 2; count < 16; count++) await rollout(102, 6 + count, more(count), guardian(more(count), nativeId));
+    expect(await discover(root, signal, proc)).toMatchObject({ state: 'found', owner: { nativeId } });
+    await rollout(102, 30, more(30), guardian(more(30), nativeId));
     expect(await discover(root, signal, proc)).toEqual({ state: 'ambiguous' });
   });
 
