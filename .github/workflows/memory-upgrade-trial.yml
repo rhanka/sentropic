@@ -1,0 +1,117 @@
+# Throwaway trial (never merged): does the workstation memory survive
+# cluster-mesh 0.55.10 + @sentropic/engram 0.36.0 ->
+# cluster-mesh 0.55.11 (candidate artifact) + @sentropic/engram 0.38.0?
+# Invented data only. See trial/BUILD.md once placed by hand.
+name: Memory upgrade trial
+
+on:
+  push:
+    branches: [trial/memory-upgrade]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CANDIDATE_RUN_ID: '52414711016'
+  MESH_OLD_VERSION: '0.55.10'
+  MESH_NEW_VERSION: '0.55.11'
+  ENGRAM_OLD_VERSION: '0.36.0'
+  ENGRAM_NEW_VERSION: '0.38.0'
+
+jobs:
+  memory-upgrade-trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Same pinned Node image as the repository jobs (Makefile LLM_MESH_NODE_IMAGE).
+    container:
+      image: ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Print runner preflight (node, pty tool, machine id, filesystem)
+        shell: bash
+        run: |
+          set -eu
+          node --version
+          npm --version
+          command -v script || echo 'script: MISSING'
+          command -v setsid || echo 'setsid: MISSING'
+          command -v git || echo 'git: MISSING'
+          head -c 64 /etc/machine-id; echo ' <-- /etc/machine-id'
+          stat -f -c 'fs type=%T workspace=%n' . || true
+      - name: Download package-candidates from the candidate CI run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: package-candidates
+          run-id: ${{ env.CANDIDATE_RUN_ID }}
+          github-token: ${{ github.token }}
+          path: tmp/ci-package-candidates
+      - name: Install old pair (cluster-mesh + engram) from npm
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p .trial-pairs/old
+          printf '%s\n' '{"name":"memory-upgrade-trial-old","private":true,"version":"0.0.0"}' > .trial-pairs/old/package.json
+          npm install --prefix .trial-pairs/old --ignore-scripts --no-audit --no-fund \
+            "@sentropic/cluster-mesh@$MESH_OLD_VERSION" "@sentropic/engram@$ENGRAM_OLD_VERSION"
+      - name: Install new pair (candidate tarball + engram 0.38.0)
+        shell: bash
+        run: |
+          set -eu
+          candidate="$GITHUB_WORKSPACE/tmp/ci-package-candidates/cluster-mesh/sentropic-cluster-mesh-$MESH_NEW_VERSION.tgz"
+          if [ ! -f "$candidate" ]; then
+            echo "::error::candidate tarball missing: cluster-mesh/sentropic-cluster-mesh-$MESH_NEW_VERSION.tgz under run $CANDIDATE_RUN_ID"
+            ls -R tmp/ci-package-candidates || true
+            exit 1
+          fi
+          mkdir -p .trial-pairs/new
+          printf '%s\n' '{"name":"memory-upgrade-trial-new","private":true,"version":"0.0.0"}' > .trial-pairs/new/package.json
+          npm install --prefix .trial-pairs/new --ignore-scripts --no-audit --no-fund \
+            "$candidate" "@sentropic/engram@$ENGRAM_NEW_VERSION"
+      - name: Install mismatched pair for test 6 (candidate + engram 0.36.0)
+        shell: bash
+        run: |
+          set -eu
+          candidate="$GITHUB_WORKSPACE/tmp/ci-package-candidates/cluster-mesh/sentropic-cluster-mesh-$MESH_NEW_VERSION.tgz"
+          mkdir -p .trial-pairs/mis
+          printf '%s\n' '{"name":"memory-upgrade-trial-mis","private":true,"version":"0.0.0"}' > .trial-pairs/mis/package.json
+          # --legacy-peer-deps only here: this folder is deliberately the broken
+          # upgrade (new cluster-mesh beside the old engram) that test 6 needs.
+          npm install --prefix .trial-pairs/mis --legacy-peer-deps --ignore-scripts --no-audit --no-fund \
+            "$candidate" "@sentropic/engram@$ENGRAM_OLD_VERSION"
+      - name: Print resolved versions and integrities
+        shell: bash
+        run: |
+          set -eu
+          node -e '
+            const fs = require("node:fs");
+            for (const pair of ["old", "new", "mis"]) {
+              const lock = JSON.parse(fs.readFileSync(`.trial-pairs/${pair}/package-lock.json`, "utf8"));
+              for (const name of ["@sentropic/cluster-mesh", "@sentropic/engram"]) {
+                const entry = lock.packages[`node_modules/${name}`] || {};
+                console.log(`${pair} ${name}@${entry.version || "missing"} integrity=${entry.integrity || "none"}`);
+              }
+            }
+          '
+          sha256sum tmp/ci-package-candidates/cluster-mesh/sentropic-cluster-mesh-*.tgz
+      - name: Run the upgrade trial on invented data
+        shell: bash
+        env:
+          TRIAL_OLD_DIR: ${{ github.workspace }}/.trial-pairs/old
+          TRIAL_NEW_DIR: ${{ github.workspace }}/.trial-pairs/new
+          TRIAL_MIS_DIR: ${{ github.workspace }}/.trial-pairs/mis
+          TRIAL_REPORT_DIR: ${{ github.workspace }}/memory-upgrade-report
+        run: |
+          set -eu
+          mkdir -p memory-upgrade-report
+          node --check scripts/trial/memory-upgrade.mjs
+          node --check scripts/trial/memory-check.mjs
+          node scripts/trial/memory-upgrade.mjs
+      - name: Upload the trial report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: memory-upgrade-report
+          path: memory-upgrade-report/
+          retention-days: 30
+          if-no-files-found: warn
