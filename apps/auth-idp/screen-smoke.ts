@@ -18,6 +18,10 @@
 // Run (inside the e2e/playwright image, reaching the live IdP):
 //   IDP_BASE_URL=http://auth-idp:8787 USER_ID=... SESSION_TOKEN=... \
 //     npx tsx apps/auth-idp/screen-smoke.ts
+//
+// For the words and expiry checks, set SCREEN_SMOKE_WORDS=1 and point IDP_BASE_URL
+// at a localhost server serving the built web app. This mode uses fixture API
+// responses, a virtual passkey and an optional SCREEN_SMOKE_CAPTURE_DIR.
 
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -39,10 +43,10 @@ const CODE_VERIFIER = 'idp-screen-smoke-code-verifier-with-enough-entropy-012345
 const NONCE = 'idp-screen-smoke-nonce';
 const STATE = 'idp-screen-smoke-state';
 
-const fail = (msg: string): never => {
+function fail(msg: string): never {
   console.error(`SCREEN-SMOKE FAIL: ${msg}`);
   process.exit(1);
-};
+}
 
 const codeChallenge = createHash('sha256').update(CODE_VERIFIER).digest('base64url');
 
@@ -228,7 +232,7 @@ const main = async (): Promise<void> => {
 
     // 1b. Register link forwards `continue` (and `login_hint` when present), and
     //     register's login link forwards it back.
-    const registerLink = page.getByRole('link', { name: /s'inscrire|sign up/i });
+    const registerLink = page.getByRole('link', { name: /première visite \? créer mon compte|first visit\? create my account/i });
     const registerHref = await registerLink.getAttribute('href');
     if (!registerHref || !registerHref.includes('continue=')) {
       fail(`login screen register link dropped continue param: ${registerHref}`);
@@ -246,6 +250,14 @@ const main = async (): Promise<void> => {
       fail(`register->login link lost OAuth continuation: ${page.url()}`);
     }
     console.log('SCREEN-SMOKE: /auth/login <-> /auth/register preserves OAuth continue OK');
+
+    const { checkExpiredScreen } = await import('./smoke/auth-words-screens');
+    const french = (await page.locator('html').getAttribute('lang')) === 'fr';
+    for (const route of ['login', 'register']) {
+      await page.goto(`/auth/${route}?continue=expired-smoke-fixture`);
+      await checkExpiredScreen(page, french);
+    }
+    console.log('SCREEN-SMOKE: expired continuation replaces both auth forms');
 
     // 1c. Magic-link verify page requires one click before calling /magic-link/verify
     //     so mail scanners do not consume the single-use token on page load.
@@ -282,9 +294,9 @@ const main = async (): Promise<void> => {
     //    redirect_uri (an origin we don't host); intercept that request to
     //    capture the authorization code WITHOUT depending on the RP being up.
     const redirectBase = REDIRECT_URI.split('?')[0]!;
-    let codeUrl: string | null = null;
+    const captured: { codeUrl?: string } = {};
     await context.route(`${redirectBase}*`, async (route) => {
-      codeUrl = route.request().url();
+      captured.codeUrl = route.request().url();
       await route.fulfill({ status: 200, contentType: 'text/html', body: 'captured' });
     });
     // BR-39r: the native-form consent navigates the RP via a real top-level 302 (not the old
@@ -293,7 +305,7 @@ const main = async (): Promise<void> => {
     // connection). Capture it here so the smoke proves the server-302 carried the code.
     context.on('request', (req) => {
       const url = req.url();
-      if (!codeUrl && url.startsWith(redirectBase)) codeUrl = url;
+      if (!captured.codeUrl && url.startsWith(redirectBase)) captured.codeUrl = url;
     });
 
     const resumeUrl = new URL('/api/v1/auth/oauth/authorize', IDP_BASE_URL);
@@ -316,9 +328,10 @@ const main = async (): Promise<void> => {
     //    which our route interceptor captures.
     await approveButton.click();
     await page.waitForFunction(() => true, { timeout: 1000 }).catch(() => undefined);
-    for (let i = 0; i < 80 && !codeUrl; i += 1) {
+    for (let i = 0; i < 80 && !captured.codeUrl; i += 1) {
       await page.waitForTimeout(100);
     }
+    const codeUrl = captured.codeUrl;
     if (!codeUrl) fail('Approve did not navigate to the redirect_uri with a code within timeout');
     const code = new URL(codeUrl).searchParams.get('code');
     const returnedState = new URL(codeUrl).searchParams.get('state');
@@ -382,4 +395,7 @@ const main = async (): Promise<void> => {
   process.exit(0);
 };
 
-main().catch((err) => fail(err instanceof Error ? (err.stack ?? err.message) : String(err)));
+const run = process.env.SCREEN_SMOKE_WORDS === '1'
+  ? import('./smoke/auth-words-screens').then(({ runAuthWordsSmoke }) => runAuthWordsSmoke(IDP_BASE_URL))
+  : main();
+run.catch((err) => fail(err instanceof Error ? (err.stack ?? err.message) : String(err)));
