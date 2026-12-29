@@ -13,7 +13,6 @@ NET="pf-$ENV"; PFX="pf-$ENV"
 WEB='ghcr.io/rhanka/base/web@sha256:e57c04b74900e2d844742ff579429b2d0c1cc05d681d3d2ff1ccaf1c9b41df70'
 NODE='ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd'
 MINIO='cgr.dev/chainguard/minio:latest@sha256:bd014394a80898e68c149f2311fdf8d5a2c2f3bb2c33b9327ae6d02b4b065ae1'
-MC='cgr.dev/chainguard/minio-client:latest-dev@sha256:614e083a12c6dc779f13f97e01b13afda4021a8ce3f4021a2fcf23ec86f46837'
 cleanup() {
   local s=$?
   if [ "$s" -ne 0 ]; then
@@ -72,14 +71,8 @@ run_test() { # $1 PHASE $2 file
     -e PHASE="$1" -e APP_SOCK=/state/sock/files.sock -e NODE_EXTRA_CA_CERTS=/state/certs/ca.crt -e HOME=/tmp \
     "$NODE" node --test "/pkg/bench/$2"
 }
-echo '== certificates (bench CA, minio cert, bad CA cert)'
-docker run --rm --user 1000 -v "$STATE/certs:/certs" -w /certs --entrypoint /bin/sh "$MC" -c 'set -eu
-openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -days 2 -subj /CN=bench-ca
-mk(){ openssl req -newkey rsa:2048 -nodes -keyout "$1.key" -out "$1.csr" -subj /CN=minio; printf "subjectAltName=DNS:minio\n" > "$1.ext"; openssl x509 -req -in "$1.csr" -CA "$2.crt" -CAkey "$2.key" -CAcreateserial -out "$1.crt" -days 2 -extfile "$1.ext"; }
-mk minio ca
-openssl req -x509 -newkey rsa:2048 -nodes -keyout badca.key -out badca.crt -days 2 -subj /CN=bad-ca
-mk bad badca
-cp minio.crt public.crt; cp minio.key private.key'
+echo '== certificates (minted by certs.mjs; no pinned image ships openssl)'
+docker run --rm --user 1000 -v "$NGX:/pkg:ro" -v "$STATE:/state" "$NODE" node /pkg/bench/certs.mjs /state/certs
 start_minio
 ready=; for _ in $(seq 1 60); do curl -sk https://127.0.0.1:19000/minio/health/live >/dev/null 2>&1 && { ready=1; break; }; sleep 1; done
 [ -n "$ready" ] || { echo 'MinIO never became ready'; exit 1; }
