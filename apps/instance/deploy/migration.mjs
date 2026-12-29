@@ -17,12 +17,12 @@ function sqlMap(prefix, namespace, data) {
   return { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name, namespace }, data };
 }
 
-// The owner of the tables applies the files. Then the login of the server makes the changes of the server and
+// The login of the server, which owns the tables, applies the files. Then it makes the changes of the server and
 // keeps none: a missing right stops the release while the former server is still in place.
 const pagesScript = `export PGCONNECT_TIMEOUT=10
-run() { psql "$$(cat "/run/pages/credentials/$$1")" -X -v ON_ERROR_STOP=1 -q -f "/sql/$$2"; }
-run PAGES_DB_MIGRATION_URL install.sql
-run DATABASE_URL check.sql
+run() { psql "$$(cat /run/pages/credentials/DATABASE_URL)" -X -v ON_ERROR_STOP=1 -q -f "/sql/$$1"; }
+run install.sql
+run check.sql
 printf 'Pages migrations applied and checked\\n'
 `;
 
@@ -46,8 +46,7 @@ function pagesJob(namespace, name, image, sql) {
             { name: 'sql', mountPath: '/sql', readOnly: true }],
         }],
         volumes: [
-          { name: 'credentials', projected: { defaultMode: 0o440, sources: [
-            secret('pages-db-migration', 'PAGES_DB_MIGRATION_URL'), secret('pages-db', 'DATABASE_URL')] } },
+          { name: 'credentials', projected: { defaultMode: 0o440, sources: [secret('pages-db', 'DATABASE_URL')] } },
           { name: 'sql', configMap: { name: sql } },
         ],
       },

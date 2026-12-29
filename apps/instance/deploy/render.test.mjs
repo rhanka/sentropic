@@ -156,7 +156,7 @@ test('the Pages Job applies the files as their owner, then tries the changes of 
   assert.deepEqual([pod.restartPolicy, pod.automountServiceAccountToken], ['Never', false]);
   assert.deepEqual([job.backoffLimit, job.activeDeadlineSeconds], [0, 300]);
   assert.deepEqual(volumes.map(v => v.configMap?.name ?? v.projected.sources.map(s => [s.secret.name, ...s.secret.items.map(i => i.path)])),
-    [[['pages-db-migration', 'PAGES_DB_MIGRATION_URL'], ['pages-db', 'DATABASE_URL']], sql.metadata.name]);
+    [[['pages-db', 'DATABASE_URL']], sql.metadata.name]);
   assert.match(sql.metadata.name, /^pages-sql-[a-z0-9]+$/);
   assert.deepEqual(Object.keys(sql.data), ['install.sql', 'check.sql']);
   const file = readFileSync(new URL('../../../packages/pages/server/v1/migrations/0010_public_pages.sql', import.meta.url), 'utf8');
@@ -166,11 +166,10 @@ test('the Pages Job applies the files as their owner, then tries the changes of 
   // Kubernetes gives one $ for $$, and would read a single $( as one of its own variables.
   const [script] = container.args;
   assert.doesNotMatch(script.replaceAll('$$', ''), /\$/);
-  writeFileSync(join(root, 'PAGES_DB_MIGRATION_URL'), 'owner');
   writeFileSync(join(root, 'DATABASE_URL'), 'server');
   const run = refused => spawnSync('sh', ['-ec', `psql() { echo "$*"; case "$*" in *${refused}) return 3; esac; }\n` +
     script.replaceAll('$$', '$').replaceAll('/run/pages/credentials', root)], { encoding: 'utf8' });
-  const calls = ['owner -X -v ON_ERROR_STOP=1 -q -f /sql/install.sql', 'server -X -v ON_ERROR_STOP=1 -q -f /sql/check.sql',
+  const calls = ['server -X -v ON_ERROR_STOP=1 -q -f /sql/install.sql', 'server -X -v ON_ERROR_STOP=1 -q -f /sql/check.sql',
     'Pages migrations applied and checked'];
   for (const [refused, status, count] of [['none', 0, 3], ['install.sql', 3, 1], ['check.sql', 3, 2]]) {
     const result = run(refused);

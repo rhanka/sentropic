@@ -38,7 +38,7 @@
 - [x] Rationale: two builders, one package, one final test cycle.
 
 ## UAT Management (in orchestration context)
-- [ ] Before the first release: `sentropic-apps` accepts the Job `pages-migration`, and the Secret `pages-db-migration` exists in both namespaces.
+- [ ] Before the first release: `sentropic-apps` accepts the Job `pages-migration`, and its Role may read and delete it.
 - [ ] After the preproduction release, open one page from an MCP client, read it without an account, then close it.
 
 ## Plan / Todo (lot-based)

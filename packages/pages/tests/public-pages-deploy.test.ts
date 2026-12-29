@@ -66,7 +66,7 @@ test('the server creates nothing: public pages wait for the step of the release,
   assert.equal(await table(), null);
   await assert.rejects(server.query('CREATE TABLE pages_app.other ()'), { code: '42501' });
 
-  const step = async () => { await owner.query(installSql); await server.query(checkSql); };
+  const step = async () => { await owner.query(installSql); for (const login of [owner, server]) await login.query(checkSql); };
   await step();
   const after = await start(env);
   assert.equal((await after.set(id, 'neutral')).status, 'confirmation_required');
