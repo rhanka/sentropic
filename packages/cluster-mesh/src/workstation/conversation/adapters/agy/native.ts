@@ -21,10 +21,11 @@ const isAgy = (name: string) => name === 'agy' || name === 'antigravity';
 const transcript = (folder: string, id: string) =>
   join(folder, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
 
-/** SHA-256 of each tested program and its version. The live process shows no version. */
-export const programs: Readonly<Record<string, string>> = {
-  '043f28fec0cb2dcf11e48e3789bef1c3588ed820a852bb0f02ddcd666132c9b9': '1.6.4',
-};
+/**
+ * SHA-256 of each tested program and its version. Empty: agy keeps several conversations
+ * loaded and holds no database at rest, so an open one does not prove which is displayed.
+ */
+export const programs: Readonly<Record<string, string>> = {};
 
 const versions = new Map<string, string>();
 async function programDigest(path: string, signal: AbortSignal): Promise<string> {
