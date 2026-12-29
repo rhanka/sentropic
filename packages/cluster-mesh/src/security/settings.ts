@@ -30,7 +30,9 @@ const inside = (field: string, name: string): string => (field ? `${field}.${nam
 /** The object at this path, empty when absent. A name that nobody reads is refused. */
 const block = (value: unknown, field: string, names: readonly string[]): Readonly<Record<string, unknown>> => {
   if (value === undefined) return {};
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new SecuritySettingsError(field, 'must be an object');
+  if (typeof value !== 'object' || value === null) throw new SecuritySettingsError(field, 'must be a plain object');
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) throw new SecuritySettingsError(field, 'must be a plain object');
   for (const name of Object.keys(value)) {
     if (!names.includes(name)) throw new SecuritySettingsError(inside(field, name), 'is not a known setting');
   }
@@ -65,10 +67,10 @@ export const resolveSecuritySettings = (input: unknown, actions: ActionRules): S
     limits: Object.freeze(Object.fromEntries(Object.entries(actions).map(([action, rules]) => {
       const field = `limits.${action}`;
       const given = block(Object.hasOwn(limits, action) ? limits[action] : undefined, field, ['perMinute', 'perDay']);
-      return [action, Object.freeze({
-        perMinute: whole(given.perMinute, `${field}.perMinute`, rules.perMinute),
-        perDay: whole(given.perDay, `${field}.perDay`, rules.perDay),
-      })];
+      const perMinute = whole(given.perMinute, `${field}.perMinute`, rules.perMinute);
+      const perDay = whole(given.perDay, `${field}.perDay`, rules.perDay);
+      if (perMinute > perDay) throw new SecuritySettingsError(`${field}.perMinute`, 'must not exceed perDay');
+      return [action, Object.freeze({ perMinute, perDay })];
     }))),
     suspension: Object.freeze({
       stepsMinutes: steps(suspension.stepsMinutes, 'suspension.stepsMinutes'),

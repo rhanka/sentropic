@@ -34,6 +34,9 @@ describe('security settings', () => {
   it.each([
     [null, ''],
     [[], ''],
+    [new Date(0), ''],
+    [{ limits: new Map() }, 'limits'],
+    [{ suspension: /invalid/ }, 'suspension'],
     [{ limit: {} }, 'limit'],
     [{ limits: { publsh: {} } }, 'limits.publsh'],
     [{ limits: { toString: {} } }, 'limits.toString'],
@@ -43,6 +46,7 @@ describe('security settings', () => {
     [{ limits: { publish: { perMinute: '10' } } }, 'limits.publish.perMinute'],
     [{ limits: { open: { perDay: 5001 } } }, 'limits.open.perDay'],
     [{ limits: { open: { perDay: 1.5 } } }, 'limits.open.perDay'],
+    [{ limits: { open: { perMinute: 11, perDay: 10 } } }, 'limits.open.perMinute'],
     [{ suspension: { administrator: false } }, 'suspension.administrator'],
     [{ suspension: { rememberHours: 23 } }, 'suspension.rememberHours'],
     [{ suspension: { rememberHours: null } }, 'suspension.rememberHours'],
@@ -57,6 +61,11 @@ describe('security settings', () => {
 
   it('also refuses a default outside the bounds of the application', () => {
     expect(fieldOf({}, { open: { ...actions.open!, perDay: { default: 0, min: 1, max: 9 } } })).toBe('limits.open.perDay');
+  });
+
+  it('accepts a plain object with no prototype and equal limits', () => {
+    const open: unknown = Object.assign(Object.create(null), { perMinute: 5, perDay: 5 });
+    expect(resolveSecuritySettings({ limits: { open } }, actions).limits.open).toEqual({ perMinute: 5, perDay: 5 });
   });
 
   it('tells the accepted numbers', () => {
