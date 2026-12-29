@@ -7,11 +7,15 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { build } from 'esbuild';
 import { compile } from 'svelte/compiler';
 
-import { createFrenchAuthUiLabels } from '../src/labels.js';
+import { createAuthUiError } from '../src/errors.js';
+import { createDefaultAuthUiLabels, createFrenchAuthUiLabels } from '../src/labels.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 type Mount = (props: Record<string, unknown>) => HTMLElement;
-type Mounted = { mount: Mount; mountVerify: Mount; flush: () => void };
+type Mounted = {
+  mount: Mount; mountVerify: Mount; mountMagicLink: Mount; mountDevices: Mount; mountIdentities: Mount;
+  flush: () => void;
+};
 let client: Mounted;
 
 // jsdom ships with the locked renderer graph that provides svelte.
@@ -26,6 +30,9 @@ const compileClient = async (): Promise<Mounted> => {
       contents: `import { mount, flushSync } from 'svelte';
         import AuthLogin from './src/components/AuthLogin.svelte';
         import AuthFederationVerifyEmail from './src/components/AuthFederationVerifyEmail.svelte';
+        import AuthMagicLinkVerify from './src/components/AuthMagicLinkVerify.svelte';
+        import AuthDevices from './src/components/AuthDevices.svelte';
+        import AuthLinkedIdentities from './src/components/AuthLinkedIdentities.svelte';
         const mountIn = component => props => {
           const target = document.createElement('div');
           document.body.append(target);
@@ -35,6 +42,9 @@ const compileClient = async (): Promise<Mounted> => {
         };
         export const mountLogin = mountIn(AuthLogin);
         export const mountVerify = mountIn(AuthFederationVerifyEmail);
+        export const mountMagicLink = mountIn(AuthMagicLinkVerify);
+        export const mountDevices = mountIn(AuthDevices);
+        export const mountIdentities = mountIn(AuthLinkedIdentities);
         export const flush = () => flushSync();`,
       resolveDir: root,
     },
@@ -92,7 +102,7 @@ export const startRegistration = (input) => globalThis.__authUiTestStartRegistra
   const testGlobals = globalThis as Record<string, unknown>;
   testGlobals.__authUiTestStartAuthentication = () => Promise.reject(new Error('startAuthentication stub not set by test'));
   testGlobals.__authUiTestStartRegistration = () => Promise.reject(new Error('startRegistration stub not set by test'));
-  return { mount: mod.mountLogin, mountVerify: mod.mountVerify, flush: mod.flush };
+  return { ...mod, mount: mod.mountLogin } as Mounted;
 };
 
 const setWebAuthnCeremony = (startAuthentication: (input: unknown) => Promise<unknown>) => {
@@ -359,6 +369,42 @@ describe('AuthLogin autoStartPasskey', () => {
       client.flush();
       expect(createPasskeyAuthenticationOptions).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+describe('localized refusals on the other screens', () => {
+  const refused = () => createAuthUiError('rate_limited', 'Too many attempts. Try again later. (rate_limited)', {
+    retryable: true, retryAfterSeconds: 120,
+  });
+  const press = (target: HTMLElement, name: string) => [...target.querySelectorAll('button')]
+    .find((button) => button.textContent?.trim() === name)!.click();
+
+  it.each([
+    ['French', createFrenchAuthUiLabels(), "Trop d'essais. Réessayez dans environ 2 minutes."],
+    ['English', createDefaultAuthUiLabels(), 'Too many attempts. Try again in about 2 minutes.'],
+  ])('should say the wait in %s on the link, devices and linked accounts screens', async (_language, labels, wait) => {
+    const link = client.mountMagicLink({
+      transport: { verifyMagicLink: async () => ({ ok: false, error: refused() }) },
+      labels, tokenSource: () => 'raw-token', onVerified: () => undefined,
+    });
+    client.flush();
+    press(link, labels.magicLinkConfirmButton);
+    const devices = client.mountDevices({
+      transport: { listCredentials: async () => ({ ok: false, error: refused() }) }, labels,
+    });
+    const identities = client.mountIdentities({
+      identities: [{ id: 'identity-1', provider: 'google' }], credentialCount: 1, labels,
+      confirmUnlink: () => true, onUnlink: () => Promise.reject(refused()),
+    });
+    press(identities, labels.identitiesUnlink);
+
+    for (const screen of [link, devices, identities]) {
+      await vi.waitFor(() => {
+        client.flush();
+        expect(screen.textContent).toContain(wait);
+      });
+      expect(screen.textContent).not.toContain('rate_limited');
+    }
   });
 });
 
