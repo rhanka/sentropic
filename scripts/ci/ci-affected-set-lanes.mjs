@@ -45,6 +45,17 @@ export const LANE_WORKSPACES = {
   live_speech: 'packages/live-speech',
 };
 
+// Paths that start the private-files bench lane: the nginx configuration
+// and contract vectors under `packages/artifacts/nginx/`, plus the modules
+// built for that contract (`s3-downloads`, `proxy-answer`, `insertion-mark`).
+// Any other artifacts change runs the remaining qualification lanes only.
+export const PRIVATE_FILES_PATHS = [
+  'packages/artifacts/nginx',
+  'packages/artifacts/src/adapters/s3-downloads.ts',
+  'packages/artifacts/src/content/proxy-answer.ts',
+  'packages/pages/server/insertion-mark.ts',
+];
+
 // Runtime consumptions the workspace graph cannot see (documented edges the
 // hand-written filters carried). Key: workspace directory; value: extra
 // changes output keys its change must select.
@@ -230,6 +241,8 @@ export function computeLanes(report, { boundaries = null } = {}) {
   for (const [key, dir] of Object.entries(LANE_WORKSPACES)) {
     set(key, global || forced.has(key) || workspaces.has(dir));
   }
+  set('private_files', global || files.some((file) =>
+    PRIVATE_FILES_PATHS.some((path) => file === path || file.startsWith(`${path}/`))));
 
   if (boundaries !== null) assertBoundariesCovered(boundaries, lanes);
   return lanes;
