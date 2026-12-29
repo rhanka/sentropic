@@ -72,3 +72,19 @@ test('a read that is stuck is answered when its time is over', async (t) => {
   assert.ok(performance.now() - late < 1000);
   assert.equal((await withinReadTime(late, async () => new Response())).status, 200);
 });
+
+test('a read stopped by its time logs the cause it noted, not null', async (t) => {
+  const log = t.mock.method(console, 'error', () => undefined);
+  const lines = () => log.mock.calls.map(({ arguments: [line] }) => JSON.parse(line));
+  const noted = (signal?: AbortSignal) => retryRead(async () => {
+    try { return await noteFailure<Response>(async () => { throw failure('57014'); }); }
+    catch { return new Promise<Response>(() => {}); }
+  }, signal);
+  // Arrived long ago: the stop fires as soon as the noted cause is there, with no waiting.
+  const arrived = performance.now() - 60_000;
+  assert.equal((await withinReadTime(arrived, noted, 100)).status, 503);
+  assert.deepEqual(lines(), [{ event: 'comments_read_failed', attempts: null, errorClass: 'Error', sqlState: '57014', condition: null }]);
+  log.mock.resetCalls();
+  assert.equal((await withinReadTime(arrived, async () => new Promise<Response>(() => {}), 100)).status, 503);
+  assert.deepEqual(lines(), [{ event: 'comments_read_failed', attempts: null, errorClass: 'ReadTimeout', sqlState: null, condition: null }]);
+});

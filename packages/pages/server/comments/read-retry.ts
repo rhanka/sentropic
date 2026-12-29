@@ -38,15 +38,19 @@ const incomplete = () => Response.json({ code: 'incomplete' }, { status: 503 });
  */
 export async function withinReadTime(arrived: number, answer: (signal: AbortSignal) => Promise<Response>, ms = READ_MS): Promise<Response> {
   const stop = new AbortController();
+  // Shared with the retries inside `answer`, so a read stopped by this time still logs the cause it noted.
+  const failure: { error?: unknown } = {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<Response>((resolve) => {
     timer = setTimeout(() => {
       stop.abort();
-      console.error(JSON.stringify({ event: 'comments_read_failed', attempts: null, errorClass: 'ReadTimeout', sqlState: null, condition: null }));
+      const cause = causeOf(failure.error);
+      console.error(JSON.stringify({ event: 'comments_read_failed', attempts: null,
+        errorClass: failure.error ? cause.errorClass : 'ReadTimeout', sqlState: cause.sqlState, condition: cause.condition }));
       resolve(incomplete());
     }, Math.max(0, arrived + ms - performance.now()));
   });
-  try { return await Promise.race([answer(stop.signal), late]); } finally { clearTimeout(timer); }
+  try { return await Promise.race([failures.run(failure, () => answer(stop.signal)), late]); } finally { clearTimeout(timer); }
 }
 
 /**
@@ -56,9 +60,12 @@ export async function withinReadTime(arrived: number, answer: (signal: AbortSign
 export async function retryRead(read: () => Promise<Response>, signal?: AbortSignal, arrived = performance.now()): Promise<Response> {
   const stopped = () => signal?.aborted === true;
   if (stopped()) return incomplete();
+  // Inside `withinReadTime` the slot is already there: reuse it instead of shadowing it, cleared per attempt.
+  const outer = failures.getStore();
   for (let attempt = 1; ; attempt += 1) {
-    const failure: { error?: unknown } = {};
-    const response = await failures.run(failure, read);
+    const failure: { error?: unknown } = outer ?? {};
+    if (outer) outer.error = undefined;
+    const response = await (outer ? read() : failures.run(failure, read));
     if (response.status !== 503) return response;
     const cause = causeOf(failure.error);
     const passes = cause.sqlState ? passing.has(cause.sqlState) : passingConditions.has(cause.condition ?? '');
