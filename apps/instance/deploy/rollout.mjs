@@ -8,6 +8,14 @@ const file = '/run/instance/config.json';
 const quantities = ({ cpuMilli, memoryMi }) => ({ cpu: cpuMilli + 'm', memory: memoryMi + 'Mi' });
 const tcp = port => ({ protocol: 'TCP', port });
 const ns = name => ({ matchLabels: { 'kubernetes.io/metadata.name': name } });
+const cpuMilliOf = value => {
+  if (typeof value !== 'string') return undefined;
+  const milli = /^([0-9]+)m$/.exec(value);
+  if (milli) return Number(milli[1]);
+  if (/^[0-9]+$/.test(value)) return Number(value) * 1000;
+  if (/^[0-9]*\.[0-9]+$/.test(value)) return Math.round(Number(value) * 1000);
+  return undefined;
+};
 
 function policy(namespace, ports) {
   return {
@@ -30,7 +38,8 @@ function policy(namespace, ports) {
 export function rollout(namespace, digest, text, { hash, host, modules: [control, site] }, nginx) {
   if (nginx !== undefined && (typeof nginx !== 'object' || nginx === null || !nginx.container ||
       !Array.isArray(nginx.volumes) || !Array.isArray(nginx.documents) ||
-      !Number.isSafeInteger(nginx.cpuMilli) || nginx.cpuMilli < 0)) throw Error('invalid nginx part');
+      !Number.isSafeInteger(nginx.cpuMilli) || nginx.cpuMilli < 0 ||
+      cpuMilliOf(nginx.container.resources?.limits?.cpu) !== nginx.cpuMilli)) throw Error('invalid nginx part');
   if (host.cpuMilli + site.limits.cpuMilli + (nginx?.cpuMilli ?? 0) > 1000) throw Error('pod cpu limit above 1000m');
   const name = 'remote-config-' + hash.slice(0, 16);
   const config = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name, namespace },

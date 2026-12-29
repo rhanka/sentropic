@@ -210,7 +210,7 @@ test('accepts example values only in a rehearsal', t => {
 });
 
 test('rollout accepts the nginx part as an argument and refuses a pod above 1000m', () => {
-  const part = cpuMilli => ({ cpuMilli, container: { name: 'pages-files' },
+  const part = cpuMilli => ({ cpuMilli, container: { name: 'pages-files', resources: { limits: { cpu: cpuMilli + 'm' } } },
     volumes: [{ name: 'pages-files-tmp' }], documents: [{ kind: 'FakeFiles' }] });
   for (const example of ['preproduction', 'production']) {
     const text = readFileSync(new URL('../examples/' + example + '.json', import.meta.url), 'utf8');
@@ -230,6 +230,12 @@ test('rollout accepts the nginx part as an argument and refuses a pod above 1000
     assert.equal(rendered, today);
     assert.equal(rendered + 200, 1000);
     assert.throws(() => rollout('ns', digest, text, config, part(201)), /above 1000m/);
+    const announced = part(200);
+    announced.container.resources.limits.cpu = '500m';
+    assert.throws(() => rollout('ns', digest, text, config, announced), /invalid nginx part/);
+    const unlabelled = part(200);
+    delete unlabelled.container.resources;
+    assert.throws(() => rollout('ns', digest, text, config, unlabelled), /invalid nginx part/);
     assert.throws(() => rollout('ns', digest, text, config, { cpuMilli: 200 }), /invalid nginx part/);
   }
 });
