@@ -151,6 +151,27 @@ test('the conversation of Claude closes when the list goes on saying that it can
   assert.deepEqual([f.field.readOnly, f.root.textContent!.includes(again)], [false, false], 'and opens again with it');
 });
 
+test('a history that takes long to come is not refused on its way: the time counts once it is complete and silent', async (t) => {
+  const turn = tape('un');
+  turn.user('Question');
+  turn.words('un deux trois quatre');
+  turn.done();
+  const f = await conversation(t, { says: { ...capabilities, liveBoundary: 1 + turn.events.length }, story: turn.events.slice(0, 1), locale: 'fr',
+    row: { cliHost: 'claude', canRead: false, canSend: true, workStatus: 'unknown', summary: { activity: 'idle' } } });
+  const refused = () => f.root.textContent!.includes('n’est plus lisible ici');
+  for (const event of turn.events.slice(1)) {
+    await f.wait(2000);
+    assert.equal(refused(), false, event.type);
+    await f.site.tell([event]);
+  }
+  await f.wait();
+  await f.wait(UNREADABLE_MS - 1);
+  assert.deepEqual([f.field.readOnly, refused()], [false, false]);
+  await f.wait(1);
+  assert.equal(refused(), true);
+  saysWhy(f, 'chat.unsendable');
+});
+
 test('a permission that ends in an earlier turn shows that the conversation still comes', async (t) => {
   const row = { cliHost: 'claude', canRead: true, canSend: true, workStatus: 'unknown', summary: { activity: 'idle' } } as const;
   const f = await conversation(t, { says: capabilities, locale: 'fr', row });

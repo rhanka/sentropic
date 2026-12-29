@@ -54,11 +54,12 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let refusal: ReturnType<typeof setTimeout> | undefined;
   let unreadable = false;
-  let heardChanges = 0;
 
   // Many events of one moment make one drawing.
   const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
-  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, said: (text) => actions.said(text) });
+  /** The refusal of the list has to last: its time starts again. */
+  const again = () => { clearTimeout(refusal); refusal = undefined; };
+  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, said: (text) => actions.said(text), came() { unreadable = false; again(); } });
   /** What Claude tells is here: it decides alone, unless the list goes on saying that it cannot be read. A cut takes nothing back. */
   const told = () => {
     if (feed.state === 'live') lived = true;
@@ -107,18 +108,12 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     changed();
   }
 
-  /** How long the list has said that this conversation cannot be read, while nothing more came of it. During a cut its last word is old, and proves nothing. */
+  /** How long the list has said that this conversation cannot be read, once all of it is there and nothing more comes. During a cut its last word is old, and proves nothing. */
   function heed() {
     const refused = refusedHere();
-    const { changes } = feed;
-    const came = changes !== heardChanges;
-    heardChanges = changes;
-    if (!refused || came) unreadable = false;
-    if (!refused || came || feed.state !== 'live') {
-      clearTimeout(refusal);
-      refusal = undefined;
-    }
-    if (refused && feed.state === 'live') refusal ??= setTimeout(() => { unreadable = true; draw(); }, UNREADABLE_MS);
+    if (!refused) unreadable = false;
+    if (!refused || feed.state !== 'live' || feed.coming || feed.catchingUp) again();
+    else refusal ??= setTimeout(() => { unreadable = true; draw(); }, UNREADABLE_MS);
   }
 
   function stateNow(empty: boolean): FeedState {

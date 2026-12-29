@@ -31,6 +31,8 @@ interface Options {
   receipt(data: Fields): void;
   /** A new message of the person has just come, live: no older page and no reading that is told again. */
   said?(text: string): void;
+  /** An event of the conversation has just come, whatever its turn, also one that the screen does not show yet. */
+  came?(): void;
 }
 
 /**
@@ -38,7 +40,7 @@ interface Options {
  * or a long absence the site tells the last turns again, and they take the place of the former ones at
  * once, under the older turns that are already read.
  */
-export function conversationFeed({ sid, fetcher, changed, receipt, said }: Options) {
+export function conversationFeed({ sid, fetcher, changed, receipt, said, came }: Options) {
   let state: FeedState = 'connecting';
   let view: string | undefined;
   // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
@@ -77,8 +79,6 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
   // before it: `first`. With more than that, the person has only shared it late.
   let empty = false;
   let first: string | undefined;
-  // How many live events changed the conversation, whatever their turn. The same turns told again are not some.
-  let changes = 0;
 
   /** Everything above the live turns, then these ones. */
   function under(turns: readonly Message[]): Message[] {
@@ -173,7 +173,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
       if (owed) { clearTimeout(limit); limit = undefined; }
     } else if (!event.streamId.startsWith('view:')) {
       begun = true;
-      if (!incoming && state !== 'delivery') changes++;
+      if (state !== 'delivery') came?.();
       if (owed) owe(owed - 1);
     }
     if (event.type === 'status') receipt(event.data);
@@ -306,7 +306,6 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     get messages() { return messages(); },
     /** Another object as soon as the conversation is read again. */
     get place() { return place; },
-    get changes() { return changes; },
     /** The last message that came, also when it is not on screen yet. */
     get last() { return (incoming?.messages.length ? incoming : live).messages.at(-1); },
     get older() { return older(); },
