@@ -9,12 +9,36 @@ const check = (files: Record<string, string>, maxTextMiB = 4) => checkVersion(Ob
 /** The codes found in one page, or in one script. */
 const codes = async (text: string, path = 'index.html') => (await check({ [path]: text })).reasons.map(({ code }) => code).join();
 
-test('a field for a password or a code is refused, however it is made', async () => {
+test('a field for a password, a code or a card is refused, however it is made', async () => {
   for (const html of ['<input type="password">', "<INPUT TYPE=' PassWord '>", '<input type="&#112;assword">', '<input autocomplete="one-time-code">',
     '<input style="-webkit-text-security: disc">', '<style>.a { -webkit-text-security:disc }</style>', '<iframe srcdoc="&lt;input type=password&gt;"></iframe>',
     '<svg><title><input type=password></title></svg>', '<svg></svg><style><input type=password></style>']) {
     assert.equal(await codes(html), 'password_field', html);
   }
+  for (const script of ['field.type = "password"', "field.setAttribute('type', 'password')", 'h("input",{type:"password"})',
+    'box.innerHTML = "<input type=\\"password\\">"', 'box.innerHTML = `<input type=password>`', 'field.style.webkitTextSecurity = "disc"']) {
+    assert.equal(await codes(script, 'app.js'), 'password_field', script);
+    assert.equal(await codes(`<script>${script}</script>`), 'password_field', script);
+  }
+  for (const html of ['<input autocomplete="cc-number">', '<input name="cardNumber">', '<input placeholder="CVV">', '<input aria-label="Numéro de carte">',
+    '<script>field.name = "card-number"</script>']) assert.equal(await codes(html), 'card_field', html);
+});
+
+test('going to another site without a click is refused, moving inside the page is not', async () => {
+  for (const html of ['<meta http-equiv="refresh" content="0;url=https://other.site/">', "<meta http-equiv=Refresh content=\"3; URL='//other.site'\">"]) {
+    assert.equal(await codes(html), 'leaves_page', html);
+  }
+  for (const script of ['location = "https://other.site"', 'window.location.href = target', 'top.location.replace(target)', 'location.assign("//other.site")',
+    'window["location"] = target', 'location.href = "ht" + "tps://other.site"', 'location = "javascript:run()"', 'navigation.navigate(target)']) {
+    assert.equal(await codes(script, 'app.js'), 'leaves_page', script);
+  }
+  assert.equal(await codes('<a onclick="location=target">x</a>'), 'leaves_page');
+  assert.equal(await codes('<a href="javascript:location=target">x</a>'), 'leaves_page');
+  for (const script of ['location.hash = "a"', 'location.href = "#top"', "location.assign('./next.html')", 'location.href = "guide.html" + tail', 'location.href = "/"',
+    'if (location.href === target) run()', 'const location = find()', 'var location = window.location;', 'item.location = target', 'location.reload()']) {
+    assert.equal(await codes(script, 'app.js'), '', script);
+  }
+  assert.equal(await codes('<meta http-equiv="refresh" content="30"><meta http-equiv="refresh" content="0;url=next.html">'), '');
 });
 
 test('an article that shows such a field as text passes, and an ordinary page too', async () => {
@@ -24,13 +48,15 @@ test('an article that shows such a field as text passes, and an ordinary page to
 });
 
 test('each reason names its file and its line, once', async () => {
-  assert.deepEqual(await check({ 'index.html': '<p>\n\n<input type=password>\n<input type=password>' }),
-    { verdict: 'refused', reasons: [{ code: 'password_field', path: 'index.html', line: 3 }] });
+  assert.deepEqual(await check({ 'index.html': '<p>\n\n<input type=password>\n<input type=password>\n<script>\nlocation = target\n</script>', 'a/app.js': '\n\nx.type="password"' }),
+    { verdict: 'refused', reasons: [{ code: 'password_field', path: 'index.html', line: 3 }, { code: 'leaves_page', path: 'index.html', line: 6 },
+      { code: 'password_field', path: 'a/app.js', line: 3 }] });
 });
 
-test('a version with too much text is refused', async () => {
+test('a version with too much text, or a tag with too many attributes, is refused', async () => {
   assert.deepEqual(await check({ 'a.html': ' '.repeat(600_000), 'b.js': ' '.repeat(600_000) }, 1), { verdict: 'refused', reasons: [{ code: 'too_large', maxMiB: 1 }] });
   assert.equal((await check({ 'a.html': ' '.repeat(600_000), 'b.png': ' '.repeat(600_000) }, 1)).verdict, 'ok');
+  assert.deepEqual((await check({ 'a.html': `\n<p ${'a '.repeat(1001)}>` })).reasons, [{ code: 'too_large', path: 'a.html', line: 2, maxMiB: 4 }]);
 });
 
 test('a file that cannot be read gives no verdict', async () => {

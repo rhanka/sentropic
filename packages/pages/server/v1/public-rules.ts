@@ -1,7 +1,7 @@
 // What a version may not hold when everyone can open it. The files are read, never executed, and no address is opened.
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { TEXT_MIME_RE } from '@sentropic/artifacts/server/mime';
-import { createTextScan, type Patterns, readMarkup, readText } from './public-scan.ts';
+import { createTextScan, OversizedTagError, type Patterns, readMarkup, readText } from './public-scan.ts';
 
 /** To raise with each change of a rule: the open pages are then checked again. */
 export const rulesRevision = 1;
@@ -21,23 +21,46 @@ const raw = String.raw;
 const pattern = (source: string) => new RegExp(source, 'gi');
 const quote = raw`\\{0,3}["'\x60]`;
 const set = raw`(?:${quote})?\s{0,20}(?:[:=](?!=)|,)\s{0,20}`;
+const place = raw`(?<![\w$.])(?<!(?:let|const)\s{1,9})(?:(?:window|document|self|top|parent|globalThis)\s{0,9}(?:\.\s{0,9}|\[\s{0,9}["'\x60]))?location(?:["'\x60]\s{0,9}\])?`;
+/** An address inside the same page or the same site, written in full, or the present address. */
+const local = raw`\s{0,20}(?:(?<q>["'\x60])(?:[#?]|\.{1,2}/|/(?![/\\$"'\x60])|/\k<q>(?!\s{0,20}\+)|[\w-]{1,100}(?:[./?#]|\k<q>(?!\s{0,20}\+)))|(?:window|document|self|globalThis)\s{0,9}\.\s{0,9}location(?![\w$]))`;
+const card = raw`cc-?(?:number|num|exp|csc)|card[-_ ]?(?:number|num|exp)|credit[-_ ]?card|cvv2?|cvc2?|num[ée]ro de (?:la )?carte`;
 
 const masked = pattern(raw`(?<![\w-])(?:-webkit-text-security|text-security|webkitTextSecurity)${set}(?:${quote})?(?:disc|circle|square)`);
-const scriptPatterns: Patterns<Finding> = [[masked, 'password_field']];
+const scriptPatterns: Patterns<Finding> = [
+  [pattern(raw`(?<![\w$[])type(?:(?:${quote})?\s{0,20}(?:[:=](?!=)\s{0,20}${quote}|=)|${quote}\s{0,20},\s{0,20}${quote})password(?![\w-])`), 'password_field'],
+  [pattern(raw`(?<![\w-])(?:one-time-code|current-password|new-password)(?![\w-])`), 'password_field'],
+  [masked, 'password_field'],
+  [pattern(raw`(?<![\w$])(?:autocomplete|name|id|placeholder)${set}${quote}[^"'\x60\n]{0,40}(?:${card})(?![a-z])`), 'card_field'],
+  [pattern(raw`${place}(?:\s{0,20}\.\s{0,20}(?:href|host|hostname|protocol|port))?\s{0,20}=(?!=)(?!${local})`), 'leaves_page'],
+  [pattern(raw`${place}\s{0,20}\.\s{0,20}(?:assign|replace)\s{0,20}\((?!${local})`), 'leaves_page'],
+  [pattern(raw`(?<![\w$.])(?:window\s{0,9}\.\s{0,9})?navigation\s{0,9}\.\s{0,9}navigate\s{0,9}\((?!${local})`), 'leaves_page'],
+];
 const stylePatterns: Patterns<Finding> = [[masked, 'password_field']];
 const textPatterns: Patterns<Finding> = [];
 
 const secretWords = /(?:^|\s)(?:one-time-code|current-password|new-password)(?:\s|$)/i;
+const cardWords = new RegExp(raw`(?<![a-z])(?:${card})(?![a-z])`, 'i');
+const untyped = new Set(['checkbox', 'radio', 'hidden', 'submit', 'button', 'reset', 'image', 'range', 'color', 'file']);
+/** The browser ignores these characters inside an address. */
+const address = (value: string) => value.replace(/[\t\n\r]/g, '').trim();
+const anotherSite = (value: string) => /^(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i.test(address(value));
+
 /** A browser follows the mark at the start of a file before the declared encoding. */
 const decode = (bytes: Uint8Array) => new TextDecoder(bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' :
   bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8').decode(bytes);
 
 type Findings = { file(path: string): (finding: Finding, line: number | (() => number)) => void };
 
-function tagFindings(attributes: ReadonlyMap<string, string>, note: (finding: Finding) => void) {
+function tagFindings(name: string, attributes: ReadonlyMap<string, string>, note: (finding: Finding) => void) {
   const of = (attribute: string) => attributes.get(attribute) ?? '';
   const type = of('type').trim().toLowerCase();
   if (type === 'password' || secretWords.test(of('autocomplete'))) note('password_field');
+  if ((name === 'input' && !untyped.has(type)) || name === 'textarea' || name === 'select') {
+    if (['name', 'id', 'placeholder', 'aria-label', 'autocomplete'].some((attribute) => cardWords.test(of(attribute)))) note('card_field');
+  }
+  if (name === 'meta' && of('http-equiv').trim().toLowerCase() === 'refresh' &&
+      anotherSite(of('content').replace(/^[\s\d.]*[;,\s]*(?:url\s*=\s*)?["']?/i, ''))) note('leaves_page');
 }
 
 async function checkText(path: string, mimeType: string, text: string, findings: Findings) {
@@ -68,12 +91,12 @@ async function checkText(path: string, mimeType: string, text: string, findings:
     await readMarkup(part.text, {
       tag(name, attributes, line) {
         for (const [key, value] of attributes) {
-          const kind = key === 'style' ? key : undefined;
+          const kind = key.startsWith('on') || /^javascript:/i.test(address(value)) ? 'script' : key === 'style' ? key : undefined;
           if (kind && value.length > 4096) later(kind, value, line);
           else if (kind) { scans[kind].add(value, line); scans[kind].separate(); }
           else if (key === 'srcdoc') later('html', value, line);
         }
-        tagFindings(attributes, (finding) => note(finding, line));
+        tagFindings(name, attributes, (finding) => note(finding, line));
       },
       text(inside, chars, line) { scans[inside === 'script' || inside === 'style' ? inside : 'text'].add(chars, line); },
       close(inside) { if (inside === 'script' || inside === 'style') scans[inside].separate(); },
@@ -101,7 +124,12 @@ export async function checkVersion(files: readonly VersionFile[], { maxTextMiB }
   }
   for (const file of texts) {
     const text = decode(await file.read());
-    await checkText(file.path, file.mimeType, text, findings);
+    try {
+      await checkText(file.path, file.mimeType, text, findings);
+    } catch (cause) {
+      if (!(cause instanceof OversizedTagError)) throw cause;
+      add('too_large', file.path, { line: cause.line, maxMiB: maxTextMiB });
+    }
   }
   return { verdict: reasons.size ? 'refused' : 'ok', reasons: [...reasons.values()] };
 }
