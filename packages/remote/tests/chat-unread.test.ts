@@ -107,6 +107,18 @@ test('the conversation of Claude closes when the list goes on saying that it can
   assert.ok(f.root.textContent!.includes('Conversation non lisible ici. Ouvre-la sur ton poste.'));
 });
 
+test('a cut of the link is no refusal: the last word of the list is old, and the conversation of Claude keeps its field', async (t) => {
+  const row = { cliHost: 'claude', canRead: true, workStatus: 'unknown', summary: { activity: 'idle' } } as const;
+  const f = await conversation(t, { says: capabilities, locale: 'fr', row });
+  f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, ...row, canAnswer: false, canRead: false } as unknown as typeof work] });
+  await f.wait();
+  await f.wait(UNREADABLE_MS - 1000);
+  await f.site.cut();
+  await f.wait(UNREADABLE_MS - 1000);
+  assert.equal(f.field.readOnly, false);
+  assert.ok(!f.root.textContent!.includes('Conversation non lisible ici.'));
+});
+
 test('without the word of the workstation there is no field, and a readable conversation keeps the one of today', async (t) => {
   await t.test('no field', (t) => assert.rejects(session(t, { summary: { activity: 'idle' } }), TypeError));
   await t.test('readable', async (t) => {
