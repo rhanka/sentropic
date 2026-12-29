@@ -126,9 +126,13 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   const allowedDuringCutover = (name: ArtifactsToolName) =>
     scopeFor(name) === readScope && name !== 'artifacts_lookup_people';
   const manifest = createArtifactsManifest({ profile: host.profile, displayName: 'Pages' });
+  // The Pages profile requires the compare-and-swap release on these three tools; the listed schema says so here only.
+  const casRequired = new Set(['artifacts_publish', 'artifacts_delete', 'artifacts_revert']);
   const tools = new Map((manifest.tools as readonly { name: ArtifactsToolName }[]).map(({ name }) => {
     const { description, inputSchema, outputSchema, mutability } = ARTIFACTS_TOOL_DEFINITIONS[name];
-    return [name, { name, description, inputSchema, outputSchema, annotations: {
+    const listedSchema = casRequired.has(name) ? { ...inputSchema,
+      required: [...new Set([...(inputSchema.required as string[] ?? []), 'expectedCurrentReleaseId'])] } : inputSchema;
+    return [name, { name, description, inputSchema: listedSchema, outputSchema, annotations: {
       readOnlyHint: mutability === 'read-only', destructiveHint: name === 'artifacts_delete',
     } }] as const;
   }));
