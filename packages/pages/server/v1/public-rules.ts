@@ -4,7 +4,7 @@ import { TEXT_MIME_RE } from '@sentropic/artifacts/server/mime';
 import { createTextScan, OversizedTagError, type Patterns, readMarkup, readText } from './public-scan.ts';
 
 /** To raise with each change of a rule: the open pages are then checked again. */
-export const rulesRevision = 1;
+export const rulesRevision = 2;
 export type Verdict = 'ok' | 'refused' | 'bad';
 export type ReasonCode = 'password_field' | 'card_field' | 'program_link' | 'leaves_page' | 'hidden_code' | 'secret' | 'too_large' |
   'collects' | 'administrator' | 'not_checked';
@@ -30,6 +30,23 @@ const masked = pattern(raw`(?<![\w-])(?:-webkit-text-security|text-security|webk
 const program = raw`\.(?:exe|msix?|appx|dmg|pkg|deb|rpm|apk|ipa|bat|cmd|ps1|vbs|scr|jar|hta|iso|appimage)`;
 const programFile = new RegExp(raw`${program}$`, 'i');
 const programAddress = new RegExp(raw`${program}(?=$|[?#&])|^data:application/(?:x-ms|x-dosexec|vnd\.microsoft\.portable|vnd\.android\.package|x-apple-disk|java-archive|hta)`, 'i');
+const textTypesByExtension = new Map([
+  ['html', 'text/html'], ['htm', 'text/html'], ['xhtml', 'application/xhtml+xml'], ['svg', 'image/svg+xml'], ['xml', 'application/xml'],
+  ['js', 'text/javascript'], ['mjs', 'text/javascript'], ['cjs', 'text/javascript'],
+  ['css', 'text/css'], ['json', 'application/json'], ['map', 'application/json'], ['txt', 'text/plain'],
+]);
+const textType = (mime: string) => mime === 'text/html' ? 'html' : mime.endsWith('xml') ? 'xml'
+  : /(?:java|ecma)script$/.test(mime) ? 'script' : mime === 'text/css' ? 'style' : 'text';
+type TextType = ReturnType<typeof textType>;
+
+function textTypes({ path, mimeType }: VersionFile) {
+  const types = new Set<TextType>();
+  const mime = mimeType.split(';', 1)[0].trim().toLowerCase();
+  const extension = textTypesByExtension.get(/\.([^.\/]+)$/.exec(path)?.[1].toLowerCase() ?? '');
+  if (TEXT_MIME_RE.test(mime)) types.add(textType(mime));
+  if (extension) types.add(textType(extension));
+  return types;
+}
 const shell = raw`\|\s{0,9}(?:sudo\s{1,9})?(?:ba|z)?sh(?![\w-])`;
 /** A command that hides what it does. */
 const encoded: Patterns<Finding> = [
@@ -115,15 +132,12 @@ function tagFindings(name: string, attributes: ReadonlyMap<string, string>, note
       anotherSite(of('content').replace(/^[\s\d.]*[;,\s]*(?:url\s*=\s*)?["']?/i, ''))) note('leaves_page');
 }
 
-async function checkText(path: string, mimeType: string, text: string, findings: Findings) {
+async function checkText(path: string, type: TextType, text: string, findings: Findings) {
   const note = findings.file(path);
-  const markup = mimeType === 'text/html' || mimeType.endsWith('xml');
+  const markup = type === 'html' || type === 'xml';
   const scans = { script: createTextScan(scriptPatterns, note), style: createTextScan(stylePatterns, note),
     text: createTextScan(markup ? encoded : dataPatterns, note) };
-  if (!markup) {
-    const kind = /(?:java|ecma)script$/.test(mimeType) ? 'script' : mimeType === 'text/css' ? 'style' : 'text';
-    await readText(text, scans[kind]);
-  }
+  if (type === 'script' || type === 'style' || type === 'text') await readText(text, scans[type]);
   // What an attribute or a text holds is read after the file that holds it, in pieces too.
   type Part = { kind: 'html' | 'script' | 'style'; text: string; line: number; depth: number };
   const parts: Part[] = markup ? [{ kind: 'html', text, line: 1, depth: 0 }] : [];
@@ -155,7 +169,7 @@ async function checkText(path: string, mimeType: string, text: string, findings:
       close(inside) { if (inside === 'script' || inside === 'style') scans[inside].separate(); },
       again: (html, line) => { if (/<[a-z]/i.test(html)) later('html', html, line); },
       unclear: (line) => note('hidden_code', line),
-    }, { xml: mimeType !== 'text/html' && depth === 0, line: part.line });
+    }, { xml: type === 'xml' && depth === 0, line: part.line });
   }
   for (const scan of Object.values(scans)) scan.end();
 }
@@ -181,15 +195,19 @@ export async function checkVersion(files: readonly VersionFile[], { maxTextMiB }
       if (reasons.size < maxReasons && !reasons.has(`${finding} ${path}`)) add(finding, path, { line: at() });
     };
   } };
-  for (const { path } of files) if (reasons.size < maxReasons && programFile.test(path)) add('program_link', path);
-  const texts = files.filter(({ mimeType }) => TEXT_MIME_RE.test(mimeType));
-  if (texts.reduce((sum, { size }) => sum + size, 0) > maxTextMiB * 1024 * 1024) {
-    return { verdict: 'refused', reasons: [{ code: 'too_large', maxMiB: maxTextMiB }] };
-  }
-  for (const file of texts) {
-    const text = decode(await file.read());
+  for (const { path } of files) if (reasons.size < maxReasons && programFile.test(path)) add('program_link', path, { line: 1 });
+  const texts = files.map((file) => ({ file, types: textTypes(file) })).filter(({ types }) => types.size > 0);
+  const limit = maxTextMiB * 1024 * 1024;
+  const tooLarge = () => ({ verdict: 'refused' as const, reasons: [{ code: 'too_large' as const, maxMiB: maxTextMiB }] });
+  if (texts.reduce((sum, { file }) => sum + file.size, 0) > limit) return tooLarge();
+  let bytesRead = 0;
+  for (const { file, types } of texts) {
+    const bytes = await file.read();
+    bytesRead += bytes.byteLength;
+    if (bytesRead > limit) return tooLarge();
+    const text = decode(bytes);
     try {
-      await checkText(file.path, file.mimeType, text, findings);
+      for (const type of types) await checkText(file.path, type, text, findings);
     } catch (cause) {
       if (!(cause instanceof OversizedTagError)) throw cause;
       add('too_large', file.path, { line: cause.line, maxMiB: maxTextMiB });

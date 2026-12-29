@@ -7,6 +7,7 @@ import { pagesMcpPath } from '../server/v1/artifact-routes.ts';
 import type { PublicationHooks } from '../server/v1/artifacts.ts';
 import { defaultProtection } from '../server/v1/public-checks.ts';
 import { createPublicPages, type PublicPagesOptions } from '../server/v1/public-pages.ts';
+import { rulesRevision } from '../server/v1/public-rules.ts';
 import { contentOf, startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { rawBase, sameOrigin, site } from './fixtures/v0/server-http.ts';
 
@@ -86,7 +87,7 @@ test('a late answer never replaces the present version', live, async (t) => {
   while (!(await db.query('SELECT 1 FROM pages_app.public_checks WHERE release_id=$1', [second])).rowCount) await new Promise(setImmediate);
   const third = await next(id, good('Third'));
   // The account has one place: the third waits for the second here, so its verdict is written as another server would.
-  await db.query(`INSERT INTO pages_app.public_checks (release_id, artifact_id, verdict, rules) VALUES ($1,$2,'ok',1)`, [third, id]);
+  await db.query(`INSERT INTO pages_app.public_checks (release_id, artifact_id, verdict, rules) VALUES ($1,$2,'ok',$3)`, [third, id, rulesRevision]);
   await start().hooks.after(id);
   assert.equal((await pages.publicPage(id))?.releaseId, third);
   open();
@@ -119,7 +120,7 @@ test('each minute catches up what a stop left, and brings back the pages opened 
   assert.deepEqual(read, [second]);
   await again.hooks.everyMinute();
   const { rows } = await db.query('SELECT release_id, rules FROM pages_app.public_checks WHERE artifact_id=$1 AND rules>0', [a.id]);
-  assert.deepEqual(rows, [{ release_id: second, rules: 1 }]);
+  assert.deepEqual(rows, [{ release_id: second, rules: rulesRevision }]);
 });
 
 test('an opening whose check times out stays waiting with no public version', live, async (t) => {

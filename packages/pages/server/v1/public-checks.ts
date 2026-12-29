@@ -98,7 +98,7 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
       return answered((async () => {
         stopping.signal.throwIfAborted();
         const opened = pacedBody(await content.blobs.openBlobBody(`artifacts/${storageScopeId}/blobs/sha256/${hex}`), hex);
-        return readBody(Object.assign(opened.stream, { cancel: opened.cancel }), size, stopping.signal);
+        return readBody(Object.assign(opened.stream, { cancel: opened.cancel }), Math.min(size, maxTextMiB * 1024 * 1024), stopping.signal);
       })());
     } })), { maxTextMiB });
   }

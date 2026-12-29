@@ -105,6 +105,19 @@ test('each reason names its file and its line, once', async () => {
       { code: 'password_field', path: 'a/app.js', line: 3 }] });
 });
 
+test('text is selected by media type or file name, including conflicting declarations', async () => {
+  const files = [
+    { ...file('INDEX.HTML', '<input type=password>'), mimeType: 'application/octet-stream' },
+    { ...file('app.mjs', 'field.autocomplete = "cc-number"'), mimeType: 'text/html' },
+    { ...file('drawing', '<svg><desc><input type=password/></desc></svg>'), mimeType: 'image/svg+xml' },
+    file('setup.exe', ''),
+  ];
+  assert.deepEqual((await checkVersion(files, { maxTextMiB: 4 })).reasons, [
+    { code: 'program_link', path: 'setup.exe', line: 1 }, { code: 'password_field', path: 'INDEX.HTML', line: 1 },
+    { code: 'card_field', path: 'app.mjs', line: 1 }, { code: 'password_field', path: 'drawing', line: 1 },
+  ]);
+});
+
 test('a version with too much text, or a tag with too many attributes, is refused', async () => {
   assert.deepEqual(await check({ 'a.html': ' '.repeat(600_000), 'b.js': ' '.repeat(600_000) }, 1), { verdict: 'refused', reasons: [{ code: 'too_large', maxMiB: 1 }] });
   assert.equal((await check({ 'a.html': ' '.repeat(600_000), 'b.png': ' '.repeat(600_000) }, 1)).verdict, 'ok');
