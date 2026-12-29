@@ -44,6 +44,12 @@ jobs:
           mkdir -p "$target" "$RUNNER_TEMP/pack"
           npm pack --silent --pack-destination "$RUNNER_TEMP/pack" @sentropic/cluster-mesh@0.55.10
           tar -xzf "$RUNNER_TEMP"/pack/*.tgz -C "$target" --strip-components=1
+      - name: Pack cluster-mesh as this commit has it
+        run: |
+          make pack-cluster-mesh PACK_DESTINATION="$RUNNER_TEMP/mesh" ENV=test-remote-trial
+          archive=$(ls "$RUNNER_TEMP"/mesh/*cluster-mesh-0.55.12.tgz)
+          sha256sum "$archive"
+          echo "CLUSTER_MESH_TGZ=$archive" >> "$GITHUB_ENV"
       - name: Dry start
         run: make -f packages/remote/lab/trial/Makefile trial-dry RUN="$SITE_RUN" TRIAL_H2A="$RUNNER_TEMP/h2a" ENV=test-remote-trial
       - name: Log of the dry start
