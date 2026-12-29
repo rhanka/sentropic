@@ -108,6 +108,8 @@
   - [x] C11a: full read through `pacedBody` shared by waiting callers, 24 h success, 1 min wrong content, 20 000 files in memory
   - [x] C11a tests (1): 24 h boundary with the mark, one shared read, a sole visitor who leaves
   - [x] C11a tests (2): wrong digest and length kept one minute, storage down not kept, every way out gives its place back, 20 000 files
+- [x] **Lot 6 — Doors and relay (C12a, C12b)**
+  - [x] C12a: second listener `files.sock` beside `socketPath` only when the service gives `files`; one stop, one close, one drain
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI
