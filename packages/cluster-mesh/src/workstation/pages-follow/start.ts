@@ -5,6 +5,7 @@ import { identityKeyPaths } from "../local/h2a/runtime/identity/live.js";
 import { inboxDir, localStorePaths } from "../local/h2a/runtime/local-files/paths.js";
 import { createLocalStore, type LocalStore } from "../local/h2a/runtime/local-files/store.js";
 import { canonicalCentralRoot } from "../local/h2a/runtime/mcp-central-policy.js";
+import { readWriterGate, writerDirectory } from "../local/h2a/runtime/handover/mutation.js";
 import { prepareMessage, type H2ASendSigner } from "../local/h2a/runtime/send.js";
 import { pagesNoticeText } from "./notice.js";
 import { followPublicKey } from "./question.js";
@@ -52,6 +53,15 @@ export function checkFollowStart(input: {
   try {
     store = createLocalStore({ root, initialize: false, disableConsentHistoryMaintenance: true });
   } catch { throw new FollowStartError("follow-store-unreadable"); }
+  try {
+    const directory = writerDirectory(root);
+    if (existsSync(directory) && readWriterGate(directory) !== "OPEN") {
+      throw new FollowStartError("follow-writer-closed");
+    }
+  } catch (error) {
+    if (error instanceof FollowStartError) throw error;
+    throw new FollowStartError("follow-writer-closed");
+  }
   if (!store.findInstance(input.instance)) throw new FollowStartError("follow-instance-unknown");
   let privateKeyPem: string;
   try {

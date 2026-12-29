@@ -1,12 +1,29 @@
 import { isAbsolute } from "node:path";
 import type { LocalCliDeps } from "../local/cli.js";
 import { createLocalStore } from "../local/h2a/runtime/local-files/store.js";
-import { runFollow, type FollowNotice } from "./follow.js";
+import { runFollow, type FollowEndReason, type FollowNotice } from "./follow.js";
 import { PAGES_ARTIFACT_ID, pagesNoticeText, sendPagesNotice } from "./notice.js";
 import { askFollow, FOLLOW_INSTANCE_ID } from "./question.js";
 import { checkFollowStart, FollowStartError } from "./start.js";
 
 export const FOLLOW_USAGE = "Usage: cluster-mesh pages follow --site <origin> --page <artifactId> --as <instance> [--once] [--root <folder>]";
+
+/** One fixed sentence per ending of the loop: the end of the command is the only signal a session gets. */
+export const FOLLOW_END_MESSAGES: Readonly<Record<FollowEndReason, string>> = {
+  stopped: "pages follow: stopped.",
+  "no-answer": "pages follow: no accepted answer from Pages within 10 minutes: ask the owner before following again.",
+  lifetime: "pages follow: ended after 110 minutes: start the same command again.",
+  receipt: "pages follow: the notice is written and Pages confirmed it: start the same command again.",
+  "receipt-failed": "pages follow: the notice is written but Pages did not confirm it: start the same command again.",
+  "receipt-refused": "pages follow: the notice is written but Pages refused the receipt: start the same command again.",
+  "write-failed": "pages follow: the notice could not be written four times in a row: ask the owner before following again.",
+  ended: "pages follow: this follow has ended, or another session took it: ask the owner before following again.",
+  "bad-time": "pages follow: the clock of this workstation is refused by Pages: correct the clock, then start the same command again.",
+  "start-failed": "pages follow: Pages did not answer the first question three times: start the same command again when Pages answers.",
+  invalid_request: "pages follow: Pages refused the question as invalid: ask the owner before following again.",
+  bad_signature: "pages follow: Pages refused the signature: ask the owner before following again.",
+  wrong_site: "pages follow: this site does not answer as a Pages follow address: ask the owner before following again."
+};
 
 interface FollowArgs {
   readonly origin: string;
@@ -62,6 +79,7 @@ export async function runPagesFollowCommand(
     deps.err(FOLLOW_USAGE);
     return 2;
   }
+  const signal = deps.stop();
   let started: ReturnType<typeof checkFollowStart>;
   try {
     started = checkFollowStart({
@@ -74,8 +92,8 @@ export async function runPagesFollowCommand(
   }
   const { signer, publicKey } = started;
   try {
-    return await runFollow({
-      signal: deps.stop(),
+    const outcome = await runFollow({
+      signal,
       once: args.once,
       ask: (stored, signal) => askFollow({
         origin: args.origin, artifactId: args.artifactId, instance: args.instance,
@@ -93,7 +111,7 @@ export async function runPagesFollowCommand(
         deps.out("pages follow: the key is not accepted yet for this page.");
         deps.out(`Public key: ${publicKey}`);
         deps.out(`Call artifacts_comments_follow {"artifactId":"${args.artifactId}","key":"${publicKey}"} from the page owner account, then leave this command running.`);
-        deps.out("It ends by itself after 10 minutes without an answer from Pages.");
+        deps.out("It ends by itself after 10 minutes if the key is not accepted.");
       },
       ...(args.once ? {
         onNotice: (notice: FollowNotice) => {
@@ -101,6 +119,8 @@ export async function runPagesFollowCommand(
         }
       } : {})
     });
+    (outcome.code === 0 ? deps.out : deps.err)(FOLLOW_END_MESSAGES[outcome.reason]);
+    return outcome.code;
   } catch {
     deps.err("internal-error");
     return 1;
