@@ -58,6 +58,15 @@ async function rollout(pid: number, fd: number, id: string, text = main(id), fla
   return filename;
 }
 
+async function writerLock(fd: number, name: string, holder = 102) {
+  const path = join(dir, 'thread-writer-locks', `${name}.lock`);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, '');
+  await symlink(path, join(proc, '102/fd', String(fd)));
+  await writeFile(join(proc, '102/fdinfo', String(fd)),
+    `pos:\t0\nflags:\t02100002\nlock:\t1: FLOCK  ADVISORY  WRITE ${holder} 08:01:42 0 EOF\n`);
+}
+
 const install = (fields: object = {}) => writeFile(join(dir, 'codex-package.json'),
   JSON.stringify({ layoutVersion: 1, version: '0.177.1', variant: 'codex', entrypoint: 'bin/codex', ...fields }));
 
@@ -150,10 +159,34 @@ describe('Codex foreground process evidence', () => {
     await holds('ambiguous');
     await closeFile(8);
     await holds('bound');
+    await writerLock(10, thirdId);
+    await holds('ambiguous');
+    await closeFile(10);
+    await holds('bound');
     await rollout(102, 9, otherId, main(otherId));
     expect(await adapter.probe(root, first.binding, signal)).toEqual({ state: 'ambiguous' });
     expect(await source.poll(cursor)).toMatchObject({ items: [{ kind: 'gap' }] });
     await source.close();
+  });
+
+  it('is unsettled while Codex locks a conversation that has no open file yet', async () => {
+    await writerLock(10, nativeId);
+    expect(await discover(root, signal, proc)).toEqual({ state: 'absent' });
+    await rollout(102, 6, nativeId);
+    expect(await discover(root, signal, proc)).not.toHaveProperty('unsettled');
+    await writerLock(11, otherId);
+    expect(await discover(root, signal, proc)).toMatchObject({ state: 'found', owner: { nativeId }, unsettled: true });
+    await rollout(102, 7, otherId, guardian(otherId, nativeId));
+    expect(await discover(root, signal, proc)).not.toHaveProperty('unsettled');
+  });
+
+  it('ignores the lock of another process and the coordination lock', async () => {
+    await rollout(102, 6, nativeId);
+    await writerLock(10, otherId, 103);
+    await writerLock(11, '.coordination');
+    const found = await discover(root, signal, proc);
+    expect(found).toMatchObject({ state: 'found', owner: { nativeId } });
+    expect(found).not.toHaveProperty('unsettled');
   });
 
   it('takes the version from the package of the running program, not from the file', async () => {

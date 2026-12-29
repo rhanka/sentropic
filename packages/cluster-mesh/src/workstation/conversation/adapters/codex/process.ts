@@ -8,6 +8,8 @@ import { identifyFile, readRange, withFile, type FileIdentity } from '../../tran
 import { header, HEADER_LIMIT, thread, VERSION } from './rollout.js';
 
 const ROLLOUT = /^\/.+\/sessions\/\d{4}\/\d{2}\/\d{2}\/rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/;
+// Only the locks named by a conversation: the folder also has a coordination lock, held for a moment.
+const WRITER_LOCK = /^\/.+\/thread-writer-locks\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.lock$/;
 const MAX_PROCESSES = 64;
 const MAX_FDS = 512;
 const MAX_ROLLOUTS = 16;
@@ -19,7 +21,8 @@ export type Owner = {
 type Rollout = Pick<Owner, 'file' | 'nativeId'>;
 /**
  * unsettled: beside the proven main conversation, a file has no complete first record yet, or belongs
- * to a sub-agent whose own parent is already closed. Enough to go on reading, never to start.
+ * to a sub-agent whose own parent is already closed, or Codex holds the writer lock of a conversation
+ * without its open file: it has no message yet. Enough to go on reading, never to start.
  */
 export type Discovery = { state: 'found'; owner: Owner; unsettled?: true } | Exclude<Probe, { state: 'bound' }>;
 
@@ -112,9 +115,12 @@ async function runsTestedVersion({ pid, executable }: Pick<Owner, 'pid' | 'execu
   }
 }
 
+/** Codex takes the writer lock of a conversation before it creates the file. */
 async function findRollouts(pid: number, uid: number, signal: AbortSignal, proc: string) {
   const dir = join(proc, String(pid));
   const files = new Map<string, Rollout>();
+  const locks = new Set<string>();
+  const held = new RegExp(`^lock:.*\\sFLOCK\\s+ADVISORY\\s+WRITE\\s+${pid}\\s`, 'm');
   let seen = 0;
   for await (const entry of await opendir(join(dir, 'fd'))) {
     signal.throwIfAborted();
@@ -123,8 +129,11 @@ async function findRollouts(pid: number, uid: number, signal: AbortSignal, proc:
     try {
       const path = await readlink(fd);
       const nativeId = ROLLOUT.exec(path)?.[1];
-      if (!nativeId) continue;
+      const lock = WRITER_LOCK.exec(path)?.[1];
+      if (!nativeId && !lock) continue;
       const info = await procText(join(dir, 'fdinfo', entry.name), signal);
+      if (lock && held.test(info)) locks.add(lock);
+      if (!nativeId) continue;
       const mode = Number.parseInt(/^flags:\s+([0-7]+)$/m.exec(info)?.[1] ?? '', 8);
       if (!Number.isFinite(mode) || !(mode & constants.O_APPEND) || !(mode & 3)) continue;
       const file = await identifyFile(path);
@@ -140,7 +149,7 @@ async function findRollouts(pid: number, uid: number, signal: AbortSignal, proc:
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
-  return [...files.values()];
+  return { files: [...files.values()], locks };
 }
 
 /** The one main conversation, when no other file can be a second one. */
@@ -179,8 +188,10 @@ async function mainRollout(files: Rollout[], signal: AbortSignal) {
 async function scan(pid: number, uid: number, signal: AbortSignal, proc: string) {
   for (let left = SCANS - 1; ; left--) {
     try {
-      const files = await findRollouts(pid, uid, signal, proc);
-      return { count: files.length, main: await mainRollout(files, signal) };
+      const { files, locks } = await findRollouts(pid, uid, signal, proc);
+      const main = await mainRollout(files, signal);
+      for (const { nativeId } of files) locks.delete(nativeId);
+      return { count: files.length, main: main && { ...main, unsettled: main.unsettled || locks.size > 0 } };
     } catch (error) {
       signal.throwIfAborted();
       if (left === 0) throw error;
