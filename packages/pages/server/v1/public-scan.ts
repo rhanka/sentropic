@@ -9,6 +9,7 @@ const OVERLAP = 2048;
 const BEFORE = 192;
 const maxAttributes = 1000;
 const maxHeld = 2 * PIECE;
+const rasterData = /^data:image\/(?:png|jpeg|gif|webp|avif|bmp|x-icon);base64,/i;
 
 /** Markup exceeds a limit on a tag, value or text held for a second reading. */
 export class OversizedTagError extends Error {
@@ -78,6 +79,7 @@ export class PieceTokenizer extends Tokenizer {
   private held = 0;
   private attributes = 0;
   keepComments = false;
+  inputLength = 0;
 
   protected override _createAttr(first: string) {
     this.restore();
@@ -95,7 +97,7 @@ export class PieceTokenizer extends Tokenizer {
   restore() {
     const token = this.currentToken;
     const value = token?.type === Token.TokenType.COMMENT ? token.data : this.attributes ? this.currentAttr.value : '';
-    if (this.held + value.length > maxHeld) throw new OversizedTagError(this.preprocessor.line);
+    this.checkHeld(value);
     if (!this.aside.length) return;
     const text = this.aside.join('') + value;
     this.aside = [];
@@ -104,10 +106,22 @@ export class PieceTokenizer extends Tokenizer {
     else this.currentAttr.value = text;
   }
 
+  private checkHeld(part: string) {
+    if (this.held + part.length <= maxHeld) return;
+    const token = this.currentToken;
+    // An inline raster image can use the file budget. Other attribute values keep the markup limit.
+    if (token?.type === Token.TokenType.START_TAG && token.tagName === 'img' && this.currentAttr.name === 'src' &&
+        this.held + part.length <= this.inputLength) {
+      const prefix = this.aside.slice(0, 2).map((piece) => piece.slice(0, 40)).join('') + part.slice(0, 40);
+      if (rasterData.test(prefix)) return;
+    }
+    throw new OversizedTagError(this.preprocessor.line);
+  }
+
   private hold(part: string) {
     if (!part) return;
+    this.checkHeld(part);
     this.held += part.length;
-    if (this.held > maxHeld) throw new OversizedTagError(this.preprocessor.line);
     this.aside.push(part);
   }
 
@@ -200,6 +214,7 @@ export async function readMarkup(html: string, reader: MarkupReader, { xml = fal
     },
   };
   const tokenizer = new PieceTokenizer({ sourceCodeLocationInfo: true }, handler);
+  tokenizer.inputLength = html.length;
   tokenizer.inForeignNode = xml;
   for (let at = 0; at < html.length; at += PIECE) {
     try {

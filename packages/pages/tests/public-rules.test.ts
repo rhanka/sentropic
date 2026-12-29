@@ -153,6 +153,12 @@ test('a version with too much text, or a tag with too many attributes, is refuse
     [{ code: 'too_large', path: 'a.html', line: 2, detail: 'markup_limit' }]);
 });
 
+test('a self-contained page may use its text budget for an inline raster image', async () => {
+  const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lWQAAAAASUVORK5CYII=';
+  const image = Buffer.concat([Buffer.from(pixel, 'base64'), Buffer.alloc(140 * 1024)]).toString('base64');
+  assert.equal(await codes(`<img src="data:image/png;base64,${image}" alt="Drawing">`), '');
+});
+
 test('a file that cannot be read gives no verdict', async () => {
   await assert.rejects(checkVersion([{ ...file('a.html', ''), read: async () => { throw new Error('storage lost'); } }], { maxTextMiB: 4 }), /storage lost/);
 });
