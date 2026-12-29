@@ -1,10 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DomainError, type DomainLookup, type DomainRecord, type DomainsStore } from './contract.js';
 import { isDomainWithin, newDomainLabel, requireDomainName, RESERVED_DOMAIN_ENDINGS } from './name.js';
-import { afterLook, at, certificateProblem, ended, endOf, iso, isWaiting, LABEL_LIFE, MINUTE, nextCheck, STORED_ANSWER } from './rules.js';
-
-/** Own names of one account at once. */
-export const DOMAINS_PER_ACCOUNT = 10;
+import { afterLook, at, certificateProblem, ended, endOf, iso, isWaiting, LABEL_LIFE, MINUTE, nextCheck, REQUESTS_TIME, STORED_ANSWER } from './rules.js';
 
 /** A record as answered: `problem` also covers the certificate, `endsAt` is the end if nothing gets better. */
 export interface Domain extends DomainRecord {
@@ -24,6 +21,10 @@ export interface DomainRegisterOptions {
   /** Names of the host and its operator, refused with all names below them. */
   readonly refused: readonly string[];
   readonly reservedEndings?: readonly string[];
+  /** Names of one account at once. Default: 10. */
+  readonly maxDomains?: number;
+  /** Requests of one account in 7 days, removed ones included. Default: 20. */
+  readonly maxRequests?: number;
   readonly clock?: () => Date;
 }
 
@@ -47,7 +48,7 @@ export interface DomainRegister {
 
 /** One register per scope. It decides who holds a name; the host creates the routes and serves. */
 export const createDomainRegister = (options: DomainRegisterOptions): DomainRegister => {
-  const { store, scope } = options;
+  const { store, scope, maxDomains = 10, maxRequests = 20 } = options;
   const reserved = options.reservedEndings ?? RESERVED_DOMAIN_ENDINGS;
   const time = (): number => (options.clock?.() ?? new Date()).getTime();
   const shown = (record: DomainRecord, now = time()): Domain => {
@@ -78,7 +79,9 @@ export const createDomainRegister = (options: DomainRegisterOptions): DomainRegi
     const inScope = live.filter((record) => record.scope === scope);
     const inTheWay = inScope.find((record) => record.target === input.target);
     if (inTheWay) throw new DomainError('target_has_domain', inTheWay);
-    if (inScope.length >= DOMAINS_PER_ACCOUNT) throw new DomainError('limit_exceeded');
+    if (inScope.length >= maxDomains || (await store.countAsked(scope, input.accountId, iso(now - REQUESTS_TIME))) >= maxRequests) {
+      throw new DomainError('limit_exceeded');
+    }
     const before = known.find((record) => record.scope === scope && record.name === name);
     const record: DomainRecord = {
       id: randomUUID(), scope, name, accountId: input.accountId, target: input.target,

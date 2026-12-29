@@ -74,6 +74,10 @@ export const createPostgresDomainsStore = ({ executor, schema }: DomainsPostgres
       `SELECT * FROM (SELECT DISTINCT ON (scope, name) * FROM ${table}` +
       ' WHERE account_id = $1 AND (ended_at IS NULL OR ended_at > $2::timestamptz)' +
       ' ORDER BY scope, name, ended_at DESC NULLS FIRST) last ORDER BY name COLLATE "C"', [accountId, endedAfter]),
+    countAsked: async (scope, accountId, since) => Number((await executor.execute({
+      text: `SELECT count(*) AS asked FROM ${table} WHERE scope = $1 AND account_id = $2 AND created_at > $3::timestamptz`,
+      values: [scope, accountId, since],
+    })).rows[0]!.asked),
     listDue: (scope, now, limit) => run(
       `SELECT * FROM ${table} WHERE scope = $1 AND ended_at IS NULL AND next_check_at <= $2::timestamptz` +
       ' ORDER BY next_check_at LIMIT $3', [scope, now, limit]),

@@ -32,6 +32,8 @@ export const createMemoryDomainsStore = (): DomainsStore => {
       }
       return [...last.values()].sort(byName);
     },
+    countAsked: async (scope, accountId, since) => [...records.values()]
+      .filter((record) => record.scope === scope && record.accountId === accountId && record.createdAt > since).length,
     listDue: async (scope, now, limit) => live()
       .filter((record) => record.scope === scope && record.nextCheckAt !== null && record.nextCheckAt <= now)
       .sort((a, b) => (a.nextCheckAt! < b.nextCheckAt! ? -1 : 1)).slice(0, limit),

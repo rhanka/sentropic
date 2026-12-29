@@ -73,6 +73,8 @@ export interface DomainsStore {
   get(id: string): Promise<DomainRecord | null>;
   /** The last record of each scope and name of the account: live, or ended after `endedAfter`. */
   listAccount(accountId: string, endedAfter: string): Promise<readonly DomainRecord[]>;
+  /** How many requests the account made after `since`, ended ones included. */
+  countAsked(scope: string, accountId: string, since: string): Promise<number>;
   /** Live records whose next check is due, oldest first. */
   listDue(scope: string, now: string, limit: number): Promise<readonly DomainRecord[]>;
   /** Live records whose account holds the name. */

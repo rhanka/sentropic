@@ -9,6 +9,8 @@ const ATTENTION_LIFE = 14 * DAY;
 export const STORED_ANSWER = 20_000;
 /** An ended name comes back with the same label during this time. */
 export const LABEL_LIFE = 30 * DAY;
+/** The time over which requests are counted. */
+export const REQUESTS_TIME = 7 * DAY;
 
 export const at = (time: string | null): number => Date.parse(time!);
 export const iso = (time: number): string => new Date(time).toISOString();

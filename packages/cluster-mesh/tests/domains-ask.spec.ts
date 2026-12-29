@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { createDomainRegister } from '../src/domains/register.js';
 import { createWorld, DAY, MINUTE, NAME, right, START } from './fixtures/domains.js';
 import { onEachStore } from './fixtures/domains-stores.js';
 
@@ -43,6 +44,31 @@ onEachStore('asking for a domain', (make) => {
     await world.ask('bob');
     await world.register.remove({ accountId: 'alice', target: 'page:0', name: 'n0.example.test' });
     await world.ask('alice', 'page:10', 'n10.example.test');
+  });
+
+  it('stops at twenty requests in 7 days, removed ones included', async () => {
+    const world = createWorld(make());
+    for (let n = 0; n < 20; n += 1) {
+      await world.ask();
+      if (n < 19) await world.register.remove({ accountId: 'alice', target: 'page:alice', name: NAME });
+    }
+    expect((await world.register.ask({ accountId: 'alice', target: 'page:alice', name: NAME })).status).toBe('unchanged');
+    await expect(world.ask('alice', 'page:2', 'two.example.test')).rejects.toMatchObject({ code: 'limit_exceeded' });
+    await world.ask('bob');
+    await world.registerFor('preprod').ask({ accountId: 'alice', target: 'page:2', name: 'two.example.test' });
+    world.now += 7 * DAY;
+    await world.ask('alice', 'page:3', 'three.example.test');
+  });
+
+  it('takes both limits from its options', async () => {
+    const world = createWorld(make());
+    const ask = (limits: object, n: number) => createDomainRegister({
+      store: world.store, dns: { look: async () => right() }, scope: 'prod', refused: [], reservedEndings: [], clock: () => new Date(world.now), ...limits,
+    }).ask({ accountId: 'alice', target: `page:${n}`, name: `n${n}.example.test` });
+    await ask({ maxDomains: 1 }, 1);
+    await expect(ask({ maxDomains: 1 }, 2)).rejects.toMatchObject({ code: 'limit_exceeded' });
+    await expect(ask({ maxRequests: 1 }, 2)).rejects.toMatchObject({ code: 'limit_exceeded' });
+    await ask({ maxDomains: 2, maxRequests: 2 }, 2);
   });
 
   it('removes only for the right account and target, once', async () => {

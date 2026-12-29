@@ -33,6 +33,7 @@ describe('domains PostgreSQL store', () => {
     await store.insert(record);
     await store.save(record, { ...record, state: 'waiting_certificate', provedAt: time });
     await store.listAccount('alice', time);
+    await store.countAsked('prod', 'alice', time);
     await store.listDue('prod', time, 5);
     await store.listHeld('prod');
     await store.end({ scope: 'prod', target: 'page:1' }, 'target_gone', time);
@@ -41,7 +42,7 @@ describe('domains PostgreSQL store', () => {
       expect([...used].sort((a, b) => a - b)).toEqual(values.map((_, index) => index + 1));
       expect(text).toContain('mesh.domains');
     }
-    expect(statements).toHaveLength(6);
+    expect(statements).toHaveLength(7);
     expect(statements[1]?.values.slice(10)).toEqual([record.id, 'waiting_dns', null, time, null, null]);
   });
 
@@ -49,6 +50,10 @@ describe('domains PostgreSQL store', () => {
     const failing = (code: string) => recording(() => { throw Object.assign(new Error('pg'), { code }); }).store;
     expect(await failing('23505').save(record, record)).toBeNull();
     await expect(failing('57014').save(record, record)).rejects.toThrow('pg');
+  });
+
+  it('counts the requests, given as a text', async () => {
+    expect(await recording(() => [{ asked: '20' }]).store.countAsked('prod', 'alice', time)).toBe(20);
   });
 
   it('refuses a schema that is not a plain name, and ships its table', () => {

@@ -25,7 +25,6 @@ export {
 } from './name.js';
 export {
   createDomainRegister,
-  DOMAINS_PER_ACCOUNT,
   type Domain,
   type DomainAsk,
   type DomainRegister,
