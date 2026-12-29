@@ -93,8 +93,8 @@ conversation keeps the existing grant. When capture is unavailable, the session 
 | CLI | Required native session |
 | --- | --- |
 | Claude Code | Already running in the native terminal with a verified Claude session. |
-| Codex | Contract only in 0.55.2. The Linux reader needs a unique foreground Codex process holding its rollout open for append. h2a must supply installed evidence for structured chat. |
-| Vibe | Contract only in 0.55.2. The Linux reader needs the supported private app-server lease and unified store. h2a must supply installed evidence for structured chat. |
+| Codex | Already running on Linux, in a tested version: one foreground Codex process that holds one rollout open for append. |
+| Vibe | Already running on Linux, in a tested version, with its private app-server lease and unified store. |
 | Gemini | Start with the packaged extension through a trusted launcher, or use a launcher that already witnesses the same running selection. |
 | Antigravity | Start with the packaged hooks and an attested TUI selection. A shared-server hook alone cannot prove ownership. |
 | Muse | Start with the packaged observers and a launcher-owned hook spool. Capture covers the spool's lifetime. |
@@ -113,33 +113,46 @@ The packaged observers require installed evidence for structured chat, and fixtu
 stays contract-only. 0.55.2 writes version 5 of the share list when a non-Claude conversation
 is approved. Update the service and its readers together.
 
-Codex and Vibe can pass the local selection check while the serving gate still reports
-`capture-unqualified`. Cluster Mesh does not produce their installed evidence. h2a needs an
-evidence provider that resolves the current local grant for the exact native target. The
-current `evidence(target)` callback receives no share revision. The host integration and
-release qualification for these readers are pending. Vibe pages can also exceed the
-wire limit when a single tool result is large.
+Codex and Vibe need no installed evidence: the live process proves the conversation, and the
+digest in the agreement is checked again for each page. A version that was not tested stays closed.
+Vibe pages can exceed the wire limit when a single tool result is large.
 
 ## Sharing every session at once
 
 With Remote running, use a local terminal on the workstation:
 
 ```sh
+h2a remote on --all                              # preview, changes nothing
 h2a remote on --all --confirm on --live-chat
 h2a remote off --all
 ```
 
-`on --all` lists every running session of every folder and asks for one code.
-Nothing is shared without that code. A session marked `conversation` also shares
-its messages, under the same terms as a single `on`. This needs a verified Claude
-session. Every other session is marked `terminal`. Without `--live-chat`, all of
-them are terminals.
+Without `--confirm on`, the command only prints a preview, under any agent or none.
+For each tool it gives the number of conversations that are readable and not
+readable, the reason for each one that is not, then the sessions left out.
+
+With it, the command lists every running session of every folder and asks for one
+code. Nothing is shared without that code. A session marked `conversation` also
+shares its messages, under the same terms as a single `on`. The proof is searched
+for every tool in its live process, and checked again after the code. When the tool
+of a session is unknown, exactly one search must succeed. A session marked
+`no conversation` is shared without its messages, with the reason beside its name.
+Without `--live-chat`, this is the case for all of them.
+
+For tools other than Claude, permission requests are handled at the workstation.
 
 * Excluded sessions, and sessions stopped one by one with `off <session>`, are
   left out and named. Run `h2a remote on <session> --confirm on` to bring a
   stopped session back.
 * A session that closes or changes while you read the list is skipped and named.
   If the share list changes, or Remote stops, nothing is shared.
+* To keep the sessions of some folders on the workstation, write the full path of
+  each folder, one per line, in `remote-control/kept-folders`, beside
+  `share-allowlist.json`. The file must be yours alone (mode 0600). Folders below
+  count too, links are followed, and every process of the session is looked at.
+  These sessions are left out and named. If the file cannot be read, or a line is not
+  an existing folder, `on --all` shares nothing and says why. `on <session>` can still
+  share one of them. The file does not end a share that already exists.
 * Sessions opened later are not shared. Run the command again to list only those.
 * When a busy workstation cannot give its whole list of sessions, the command
   reads it again for a few seconds, then stops without sharing anything.
@@ -155,7 +168,8 @@ them but cannot answer until `on --all` is run again. Starting Remote by hand
 always begins with no share.
 
 Hosts call `runRemoteControlVerbAsync("on" | "off", { ...options, all: true })`
-without `session`, then print `message` as it is. The MCP tools have no `all`.
+without `session`, then print `message` as it is. Without `confirm: "on"`, `on` answers
+the preview with `ok: true`. It refuses only when the list cannot be read. The MCP tools have no `all`.
 
 ## Starting Remote at login
 
