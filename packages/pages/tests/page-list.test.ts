@@ -16,7 +16,8 @@ test('the page list carries the date of the last published version, newest first
     const { artifactId: oldPage, post } = await publishAndRead(call, owner, testHtml,
       testHtml.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>'));
     const ownerId = userKeyFor(idp.issuer, 'owner');
-    const at = (day: number) => new Date(Date.UTC(2026, 10, 1 + day)).toISOString();
+    // The browser displays these dates in the local time zone.
+    const at = (day: number) => new Date(2026, 10, 1 + day, 12).toISOString();
 
     // 70 more pages of five versions each: 71 in all, as in production.
     const seeded: string[] = [];
@@ -38,7 +39,8 @@ test('the page list carries the date of the last published version, newest first
     }
     const unpublished = seeded[69];
     // Created first of all, updated last of all: the page that used to look old.
-    await db.query('UPDATE artifacts.artifacts SET created_at=$2 WHERE id=$1', [oldPage, '2026-10-01T08:00:00.000Z']);
+    const createdAt = new Date(2026, 9, 1, 12).toISOString();
+    await db.query('UPDATE artifacts.artifacts SET created_at=$2 WHERE id=$1', [oldPage, createdAt]);
     const before = await db.query('SELECT release_id FROM artifacts.artifact_current WHERE artifact_id=$1', [oldPage]);
     const replaced = await post('/api/artifacts_publish', { artifactId: oldPage, idempotencyKey: randomUUID(),
       expectedCurrentReleaseId: before.rows[0].release_id,
@@ -53,7 +55,7 @@ test('the page list carries the date of the last published version, newest first
     assert.equal(storage.requests.length - reads, 0, 'the list reads nothing from S3');
     assert.equal(rows.length, 71);
     assert.equal(rows[0].id, oldPage);
-    assert.equal(rows[0].createdAt, '2026-10-01T08:00:00.000Z');
+    assert.equal(rows[0].createdAt, createdAt);
     assert.ok(Date.parse(rows[0].lastPublishedAt!) > Date.now() - 120_000);
     const dates = rows.map((row) => row.lastPublishedAt ?? row.createdAt);
     assert.deepEqual(dates, [...dates].sort().reverse());
