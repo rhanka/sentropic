@@ -115,6 +115,9 @@ const nextWarning = (say: Say, next: NextSuspension) => 'minutes' in next
   : say("Si une page envoie un mot de passe ou un numéro de carte vers un autre site, l'ouverture sera suspendue jusqu'à la réponse d'un administrateur.",
     'If a page sends a password or card number to another site, opening will be suspended until an administrator responds.');
 const suspendedTitle = (say: Say) => say("L'ouverture à tous est suspendue", 'Opening to everyone is suspended');
+const until = (say: Say, next: NextSuspension) => 'minutes' in next
+  ? say(`pendant ${duration(say, next.minutes * 60)}`, `for ${duration(say, next.minutes * 60)}`)
+  : say("jusqu'à la réponse d'un administrateur", 'until an administrator responds');
 function suspensionText(say: Say, refusal: Refusal, next?: NextSuspension, contact?: string) {
   const wait = refusal.retryAfterSeconds;
   return paragraphs(...refusalReasons(refusal).map((reason) => reasonText(say, reason, plainLine)),
@@ -147,18 +150,23 @@ function decisions(say: Say, review: Review, isOpen: boolean) {
 }
 
 async function decisionPage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor, to: Decision, version: string) {
-  const { title, visibility, blocked, review } = await pages.look(artifactId, actor, 'private');
+  const { title, visibility, blocked, review, account, causedSuspension } = await pages.look(artifactId, actor, 'private');
   if (blocked || review?.releaseId !== version || (to === 'refuse' && (visibility === 'private' || refusedVersion(review)))) {
     throw new RequestError(404, 'page_not_found');
   }
   const accepting = to === 'accept';
   const heading = accepting ? say('Accepter cette version malgré les alertes ?', 'Accept this version despite the alerts?')
     : say('Confirmer le refus par un administrateur ?', 'Confirm refusal by an administrator?');
-  const result = !accepting ? say('Cette version sera refusée.', 'This version will be refused.')
+  const result = !accepting ? account ? say(`Cette version sera refusée et l'ouverture sera suspendue ${until((fr) => fr, account.next)}.`,
+    `This version will be refused and opening will be suspended ${until((_fr, en) => en, account.next)}.`)
+    : say('Cette version sera refusée.', 'This version will be refused.')
     : visibility === 'private' ? say("Le propriétaire pourra l'ouvrir.", 'The owner will be able to open it.')
     : say('Les visiteurs verront cette version aussitôt.', 'Visitors will see this version immediately.');
+  const consequence = accepting && causedSuspension
+    ? paragraphs(say('Ce refus ne compte plus.', 'This refusal no longer counts.'),
+      say("La suspension qu'elle a causée est levée.", 'The suspension it caused has been lifted.')) : '';
   return formPage(say, heading, paragraphs(quotedTitle(say, title, artifactId), say(`Version ${version}`, `Version ${version}`),
-    ...review.reasons.map((reason) => reasonText(say, reason, plainLine)), result) +
+    ...review.reasons.map((reason) => reasonText(say, reason, plainLine)), result) + consequence +
     `<form method="post" action="${decisionLink(to, version)}"><button>${decisionLabel(say, to)}</button></form>` +
     paragraphs(`<a href="?to=private">${say('Annuler', 'Cancel')}</a>`));
 }
@@ -270,6 +278,30 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
       return cause instanceof RequestError ? visibilityError(cause.status, cause.code) : visibilityError(503, 'provider_unavailable');
     }
     if (!(cause instanceof RequestError)) return failurePage(say, method === 'POST', here);
+    if (cause instanceof AccountRefused) {
+      const { refusal, next } = cause;
+      if (refusal.code === 'rate_limited' && refusal.limit) {
+        const { per, action, uses } = refusal.limit;
+        const wait = duration(say, refusal.retryAfterSeconds ?? 0);
+        const period = per === 'minute' ? say('une minute', 'one minute') : say('une journée', 'one day');
+        const publish = action === 'publish';
+        return formPage(say, publish ? say('Trop de publications', 'Too many publications') : say("Trop d'ouvertures", 'Too many openings'),
+          paragraphs(publish ? say(`Vous avez publié ${uses} fois en ${period}, c'est la limite. Réessayez dans ${wait}.`,
+            `You published ${uses} times in ${period}. That is the limit. Try again in ${wait}.`)
+            : say(`Vous avez ouvert ${uses} pages en ${period}, c'est la limite. Réessayez dans ${wait}.`,
+              `You opened ${uses} pages in ${period}. That is the limit. Try again in ${wait}.`)), cause.status);
+      }
+      return formPage(say, suspendedTitle(say), suspensionText(say, refusal, next, pages.settings.contact) + refresh(say, 'private'), cause.status);
+    }
+    if (cause.code === 'provider_unavailable' && method === 'POST' && to === 'neutral') {
+      const page = await pages.look(artifactId, actor, 'private').catch(() => undefined);
+      const text = page?.state?.publicReleaseId ? say('La vérification ne répond pas. Les visiteurs voient encore la version précédente. Réessayez plus tard.',
+        'The check is not responding. Visitors can still see the previous version. Try again later.')
+        : say("La vérification ne répond pas. Rien n'a changé : votre page n'est pas ouverte. Réessayez plus tard.",
+          'The check is not responding. Nothing has changed: your page is not open. Try again later.');
+      return formPage(say, say('Vérification indisponible', 'Check unavailable'),
+        paragraphs(text) + button('neutral', say('Réessayer', 'Try again')), cause.status);
+    }
     if (cause instanceof CheckRefused) return formPage(say, cannotOpen(say), explained(say, cause.reasons, pages.settings.contact, cause.next) +
       paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`), cause.status);
     const [heading, text] = refusal(say, cause.code, actor, pages.settings.maxOpenPages);

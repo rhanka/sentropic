@@ -332,7 +332,7 @@ test('only the signed-in owner, from the site itself, makes the change', async (
     ['limit_exceeded', 409, "Vous avez déjà 10 pages ouvertes à tous, c'est le maximum", 'Refermez-en une, puis réessayez.'],
     ['check_refused', 409, 'Cette version ne peut pas être ouverte à tout le monde',
       '<p>Elle demande un mot de passe ou un code. Fichier &#60;a&#62;.html, ligne 42.</p><p>Elle est trop grande pour être vérifiée : 4 Mo de texte au plus.</p><p>Corrigez-la, publiez une nouvelle version, puis réessayez.</p>'],
-    ['provider_unavailable', 503, "La vérification n'est pas disponible", "Rien n'a changé. Réessayez plus tard."],
+    ['provider_unavailable', 503, 'Vérification indisponible', "La vérification ne répond pas. Rien n'a changé : votre page n'est pas ouverte. Réessayez plus tard."],
     ['own_account', 409, "C'est votre propre compte", 'Un autre administrateur doit le faire.'],
     ['lost', 503, "Le changement n'a pas pu être confirmé", "Rechargez pour voir l'état actuel."]] as const) {
     state.refusal = refusal;
@@ -393,6 +393,10 @@ test('a suspension retains the visible release and reports the next step without
     ['suspended', id, true, { minutes: 60 }, false]);
   assert.deepEqual(result.reasons, [{ code: 'collects', path: 'index.html', line: 3 }]);
   assert.equal((await get(admin)).causedSuspension, true);
+  const blocked = await call(path('private'), { headers: { Cookie: owner } });
+  assert.match(blocked.body, /L'ouverture à tous est suspendue/);
+  assert.match(blocked.body, /Vos pages privées restent disponibles\./);
+  assert.match(blocked.body, /pendant 1 h/);
 });
 
 test('the JSON window can still read visibility during a read-only period', async (t) => {
