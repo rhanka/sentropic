@@ -122,6 +122,16 @@ export function createRelay({ socketPath, connections, bufferKiB }: {
       out.on('response', response => {
         response.on('error', cancel);
         if (res.destroyed) return response.destroy();
+        // Second wall (DESIGN section 5): the present door never carries a private-files yes.
+        if ('x-accel-redirect' in response.headers ||
+            Object.keys(response.headers).some(name => name.startsWith('x-object'))) {
+          response.off('error', cancel);
+          req.unpipe(out);
+          response.destroy();
+          refuse(503);
+          out.destroy();
+          return;
+        }
         const raw = headers(response, false);
         // Allow an early refusal to reach the client before tearing down the upload.
         if (!out.writableFinished) {

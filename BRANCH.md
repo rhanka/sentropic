@@ -111,6 +111,8 @@
 - [x] **Lot 6 — Doors and relay (C12a, C12b)**
   - [x] C12a: second listener `files.sock` beside `socketPath` only when the service gives `files`; one stop, one close, one drain
   - [x] C12a tests: both sockets mode 0660, probe ordinary at the files door, no socket without `files`, failed second socket stops the start, drain (`worker.test.ts`)
+  - [x] C12b: the host relay answers 503 and closes a worker answer carrying `X-Accel-Redirect` or any `X-Object*`
+  - [x] C12b tests: every contract name and an `x-object-extra` name (`relay.test.ts`)
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI
