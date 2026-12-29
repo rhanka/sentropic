@@ -1,3 +1,22 @@
+import { normalizeEmail } from '../core/src/email.ts';
+
+export const separatePagesBase = (siteHost: string) => siteHost.replace('pages.', 'pages-');
+
+export function parsePagesPublicSettings(siteHost: string, env: Record<string, string | undefined>) {
+  const publicBase = env.PAGES_PUBLIC_BASE;
+  if (publicBase !== undefined && publicBase !== siteHost && publicBase !== separatePagesBase(siteHost)) {
+    throw new Error('PAGES_PUBLIC_BASE');
+  }
+  const separateBase = publicBase === siteHost ? undefined : publicBase;
+  const contact = env.PAGES_REPORT_CONTACT;
+  const reportContact = contact === undefined ? undefined : normalizeEmail(contact);
+  if ((separateBase !== undefined || contact !== undefined) &&
+    (!reportContact || !/^[a-z0-9!#$%&'*+\-/=?^_`{|}~]+(?:\.[a-z0-9!#$%&'*+\-/=?^_`{|}~]+)*@/u.test(reportContact))) {
+    throw new Error('PAGES_REPORT_CONTACT');
+  }
+  return { publicBase, separateBase, reportContact };
+}
+
 export function endpoint(name: string, value: string, kind: 's3' | 'mcp') {
   const url = URL.parse(value);
   if (!url || !/^https?:\/\//.test(value) || url.username || url.password || url.hash ||
