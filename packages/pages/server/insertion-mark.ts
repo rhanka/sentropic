@@ -57,10 +57,13 @@ export function findInsertionMark(bytes: Buffer, offset: number): InsertionMark 
   return undefined;
 }
 
+/** UTF-16, known by its first two bytes. */
+export const isUtf16 = (bytes: Buffer) => /^(?:fffe|feff)$/.test(bytes.subarray(0, 2).toString('hex'));
+
 /** Mark of a page prefix; UTF-16 refused by its first bytes, UTF-8 BOM skipped. */
 export function insertionMark(bytes: Buffer): InsertionMark | undefined {
+  if (isUtf16(bytes)) return undefined;
   const prefix = bytes.subarray(0, 3).toString('hex');
-  if (prefix.startsWith('fffe') || prefix.startsWith('feff')) return undefined;
   const bom = prefix === 'efbbbf' ? 3 : 0;
   // The place sits in the first 64 KiB and Find reaches at most 64 bytes past it:
   // fold and search only that window, never the whole page.

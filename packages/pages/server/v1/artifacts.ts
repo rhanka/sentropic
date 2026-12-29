@@ -10,6 +10,7 @@ import { createPostgresCommitExecutor } from '@sentropic/artifacts/adapters/post
 import { createPostgresReaderConsentStore } from '@sentropic/artifacts/adapters/postgres-reader-consent';
 import { createPostgresUploadPageStore, createPostgresUploadSessionStore } from '@sentropic/artifacts/adapters/postgres-uploads';
 import { createS3BlobStore } from '@sentropic/artifacts/adapters/s3';
+import { createS3DownloadSigner } from '@sentropic/artifacts/adapters/s3-downloads';
 import { createS3StagingStore, createS3UploadSigner } from '@sentropic/artifacts/adapters/s3-uploads';
 import { isArtifactId } from '@sentropic/artifacts/contracts';
 import { projectArtifactHttpOutcome, type ArtifactApp, type HttpRequest } from '@sentropic/artifacts/http';
@@ -210,6 +211,8 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
   const rawBlobs = createS3BlobStore({ client: reader, bucket });
   const staging = createS3StagingStore({ client: writer, bucket });
   const signer = createS3UploadSigner({ client: writer, bucket });
+  // Not in readerHost: app.ts gives it to the door of nginx alone.
+  const { signGet } = createS3DownloadSigner({ client: reader, bucket, storageScopeId, storeHost: new URL(endpoint).host });
   const db = finalizeClient(pool);
   const store = createPostgresArtifactStore(pool);
   const executor = createPostgresCommitExecutor(pool);
@@ -401,7 +404,7 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
     },
   };
   const readerHost: PagesArtifactsReaderHost = {
-    pool, storageScopeId, directory, coordinator, profileDigest: profile.profileDigest,
+    pool, storageScopeId, directory, coordinator, profileDigest: profile.profileDigest, report: reportFiles,
     content: { acls: store, lifecycle, publication, blobs: rawReader }, recordSignIn,
     async approved(principalId, tx) {
       const { rows } = await (tx ?? db).query<{ approved: boolean }>(`SELECT approved FROM pages_app.artifact_principals
@@ -598,7 +601,7 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
       if (!await readerHost.approved(principal)) throw new RequestError(403, 'forbidden');
       if (!await countAttempt(principal, 'upload', uploadAttempts)) throw new RequestError(429, 'rate_limited');
     },
-    confirmation, upload, readerHost, rawBlobs: rawReader,
+    confirmation, upload, readerHost, rawBlobs: rawReader, signGet,
     handle: async (...args: Parameters<typeof execute>) => projectArtifactHttpOutcome(await execute(...args), true),
     async close() {
       stopSweep();

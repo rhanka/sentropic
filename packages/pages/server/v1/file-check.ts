@@ -15,11 +15,11 @@
  */
 import type { OpenedBlobBody } from '@sentropic/artifacts/content/versioned-ref';
 import type { FilesReport } from '../app.ts';
-import { insertionMark, type InsertionMark } from '../insertion-mark.ts';
+import { insertionMark, isUtf16, type InsertionMark } from '../insertion-mark.ts';
 import { DownloadError, pacedBody, type DownloadPlace } from '../stream.ts';
 
 export type FileCheckResult =
-  | { ok: true; mark?: InsertionMark }
+  | { ok: true; mark?: InsertionMark; /** Why a page has no mark. */ noPlace?: 'utf-16' | 'no-text' }
   | { ok: false; reason: 'digest' | 'storage' | 'busy' | 'left' };
 
 export interface FileCheckInput {
@@ -153,8 +153,10 @@ export function createFileCheck(deps: FileCheckDeps) {
       if (signal.aborted) return { ok: false, reason: 'left' };
       if (silent) return { ok: false, reason: 'storage' };
       if (opened.byteLength !== input.size || total !== input.size) return { ok: false, reason: 'digest' };
-      const mark = input.html ? insertionMark(Buffer.concat(prefix)) : undefined;
-      return mark ? { ok: true, mark } : { ok: true };
+      if (!input.html) return { ok: true };
+      const start = Buffer.concat(prefix);
+      const mark = insertionMark(start);
+      return mark ? { ok: true, mark } : { ok: true, noPlace: isUtf16(start) ? 'utf-16' : 'no-text' };
     } finally {
       if (timer) clearTimeout(timer);
       signal.removeEventListener('abort', cut);

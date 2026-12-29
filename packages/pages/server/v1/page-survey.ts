@@ -10,7 +10,7 @@
  * the scripts alone), so it is not a `no-text` case.
  */
 import type { FilesReport } from '../app.ts';
-import { insertionMark } from '../insertion-mark.ts';
+import { insertionMark, isUtf16 } from '../insertion-mark.ts';
 
 export interface SurveyEntry {
   pageId: string;
@@ -32,9 +32,6 @@ export interface PageSurveyDeps {
 export function surveyHeaderName(name: string): string {
   return /^[a-z0-9-]{1,64}$/.test(name) ? name : 'other';
 }
-
-const utf16 = (bytes: Buffer) =>
-  bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff));
 
 export function createPageSurvey(deps: PageSurveyDeps) {
   let stopped = false;
@@ -62,7 +59,7 @@ export function createPageSurvey(deps: PageSurveyDeps) {
       }
       if (halted(signal)) return;
       if (bytes.length === 0) ok += 1;
-      else if (utf16(bytes)) {
+      else if (isUtf16(bytes)) {
         utf16Count += 1;
         deps.report({ kind: 'no-place', pageId: entry.pageId, reason: 'utf-16', current: entry.current });
       } else if (insertionMark(bytes) === undefined) {
