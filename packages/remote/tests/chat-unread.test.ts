@@ -118,13 +118,13 @@ test('the list tells of a question before the workstation closes the field', asy
 });
 
 /** Claude, whose workstation says at each list whether its conversation can be read. */
-async function refused(t: TestContext, more: Parameters<typeof conversation>[1] = {}, canRead = false) {
-  const row = { cliHost: 'claude', canRead, canSend: true, canAnswer: false, workStatus: 'unknown', summary: { activity: 'waiting_human' } } as const;
+async function refused(t: TestContext, more: Parameters<typeof conversation>[1] = {}, canRead = false, activity: 'waiting_human' | 'idle' = 'waiting_human') {
+  const row = { cliHost: 'claude', canRead, canSend: true, canAnswer: false, workStatus: 'unknown', summary: { activity } } as const;
   const f = await conversation(t, { says: capabilities, locale: 'fr', row, ...more });
   let catSeq = 2;
   return { ...f,
-    /** Whether the page says that it cannot be read, and closes its field. */
-    gone: () => [f.root.textContent!.includes(says('chat.shareAgain')), f.field.readOnly],
+    /** Whether the page says that it cannot be read, and closes the field that it shows now. */
+    gone: () => [f.root.textContent!.includes(says('chat.shareAgain')), f.root.querySelector<HTMLTextAreaElement>('st-chat-composer textarea, #conversation .compose textarea')!.readOnly],
     async list(canRead: boolean) {
       f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId: 'desk', removes: [], upserts: [{ ...work, ...row, canRead } as unknown as typeof work] });
       await f.wait();
@@ -149,7 +149,7 @@ test('a refused conversation of Claude is said unreadable once it has settled em
 
 test('a cut after a refusal says that the page connects again, and nothing of the refusal', async (t) => {
   const f = await refused(t);
-  await f.wait(1000);
+  await f.wait(10_000);
   assert.deepEqual(f.gone(), [true, true]);
   await f.site.cut();
   await f.wait();
@@ -157,16 +157,30 @@ test('a cut after a refusal says that the page connects again, and nothing of th
 });
 
 test('turns on screen stay, with their field, whatever the list says and also when a new reading brings nothing', async (t) => {
-  const f = await refused(t, { story: turnOf('un') }, true);
+  const f = await refused(t, { story: turnOf('un') }, true, 'idle');
   await f.list(false);
-  await f.wait(10_000);
-  assert.deepEqual(f.gone(), [false, false]);
+  const note = () => f.root.querySelector('.note')!.textContent;
   f.site.next.bootstrap = { continued: false, events: [{ eventType: 'status', streamId: 'view:again', sequence: 1, data: capabilities }] };
   await f.site.signal('stream_ready', { data: { resync: true } });
-  await f.wait(LONGEST_MS);
-  await f.wait(10_000);
+  await f.wait(250);
   assert.equal(f.site.asked('bootstrap').length, 2);
+  assert.equal(note(), '', 'its turns can still come');
+  await f.wait(LONGEST_MS);
+  assert.equal(note(), says('chat.partial'));
   assert.deepEqual([...f.gone(), f.root.textContent!.includes('Question un')], [false, false, true]);
+  await f.site.tell(turnOf('deux').slice(0, 1));
+  await f.wait();
+  assert.equal(note(), '', 'a new wait');
+  await f.wait(LONGEST_MS);
+  assert.deepEqual([note(), f.root.textContent!.includes('Question deux')], [says('chat.partial'), true]);
+  await f.site.tell(turnOf('deux').slice(1));
+  await f.wait();
+  f.write('La suite');
+  assert.equal(f.main().disabled, false);
+  f.main().click();
+  f.grant();
+  await f.wait();
+  assert.equal(f.site.asked('messages').length, 1);
 });
 
 test('a conversation refused with its turns on screen says above its open field that the next ones may not show, and only then', async (t) => {

@@ -332,13 +332,54 @@ test('turns that do not meet the former ones say that something is missing', asy
   assert.equal(shown(), 'a b ?x y');
 });
 
-test('an empty or silent reading erases nothing', async (t) => {
-  const { site, feed, wait, shown } = await opened(t, 'a');
+test('an empty or silent reading erases nothing, and ends', async (t) => {
+  const { site, feed, wait, shown, changes } = await opened(t, 'a');
   feed.open('v2');
   await flow();
   await site.say(capabilities);
+  assert.deepEqual([feed.reading, feed.older], [true, 'none']);
+  await wait(LONGEST_MS);
+  assert.deepEqual([feed.state, shown(), feed.reading, feed.coming], ['live', 'a', false, false]);
+  assert.equal(feed.last?.key, feed.messages.at(-1)!.key);
+  site.next.pages = [{ events: pageOf(turns('z', 'a')), before: null, partial: false }];
+  await feed.askOlder();
+  assert.equal(shown(), 'z a', 'older turns come again');
+  const before = changes();
+  await site.tell(turn('a'));
+  assert.deepEqual([shown(), feed.coming, changes()], ['z a', true, before + 1], 'the source speaks after all: a new wait, that is drawn');
+  await site.tell(turn('b'));
+  await wait(QUIET_MS);
+  assert.deepEqual([shown(), feed.reading, feed.coming], ['z a b', false, false], 'nothing is told twice');
+});
+
+test('a source that is silent before its first word still shows its turns in one drawing', async (t) => {
+  const { site, feed, wait, shown } = await opened(t);
   await wait(5000);
-  assert.deepEqual([feed.state, shown()], ['live', 'a']);
+  assert.deepEqual([feed.state, feed.reading], ['connecting', false]);
+  await site.say(capabilities);
+  await site.tell(turns('a', 'b'));
+  assert.deepEqual([feed.reading, shown()], [true, '']);
+  await wait(QUIET_MS);
+  assert.deepEqual([feed.state, feed.reading, shown()], ['live', false, 'a b']);
+});
+
+test('a reading that a cut stops ends at its limit, and the page that goes on from its place waits for nothing', async (t) => {
+  const { site, feed, wait, shown } = await opened(t, 'a', 'b');
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(turn('x'));
+  await wait(QUIET_MS);
+  assert.deepEqual([shown(), feed.unseen], ['a b', true]);
+  feed.open(undefined);
+  await wait(LONGEST_MS);
+  assert.deepEqual([feed.state, shown(), feed.reading, feed.unseen, feed.coming], ['offline', 'a b ?x', false, false, false]);
+  site.next.bootstrap = { continued: true };
+  feed.open('v3');
+  await flow();
+  await site.signal('ping', { data: {} });
+  await wait(LONGEST_MS);
+  assert.deepEqual([feed.state, shown(), feed.reading, feed.unseen, feed.older], ['live', 'a b ?x', false, false, 'unknown']);
 });
 
 test('the same turns told again do not move the thread', async (t) => {
