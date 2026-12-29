@@ -242,35 +242,37 @@ export const oauthIntrospectRateLimiter = rateLimiter({
 });
 
 /**
- * Register the auth limiters on an app that mounts a router from `createAuthRouter` under `/api/v1/auth`.
- * Order matters: most specific route first, the catch-all last.
- * No-op when `DISABLE_RATE_LIMIT` is set (test environments).
+ * Register the shared auth caps on an app that mounts a router from `createAuthRouter`
+ * under `/api/v1/auth`. Caps are sized for the pod and shared by every caller (no
+ * per-address key): the general cap covers all Auth routes including session checks
+ * and both OAuth mounts, tighter caps cover sign-in starts and mail traffic, and
+ * the revocation POST keeps its own per-client budget after authentication.
+ * Most specific routes mount first. No-op when `DISABLE_RATE_LIMIT` is set.
  */
 export const applyAuthRateLimiters = (app: Hono): void => {
   if (env.DISABLE_RATE_LIMIT) return;
 
-  app.use('/api/v1/oauth/token', oauthTokenRateLimiter);
-  app.use('/api/v1/oauth/introspect', oauthIntrospectRateLimiter);
-  // Keep the product OAuth catch-all disjoint from endpoint-specific budgets.
-  app.use('/api/v1/oauth/*', (c, next) => {
-    if (c.req.path === '/api/v1/oauth/token' || c.req.path === '/api/v1/oauth/introspect') {
-      return next();
-    }
-    return authRateLimiter(c, next);
+  const all = createSharedAuthRateLimiter({
+    limit: AUTH_ALL_LIMIT_PER_MIN, windowMs: 60_000, name: 'auth_all',
   });
+  const signInStarts = createSharedAuthRateLimiter({
+    limit: AUTH_LOGIN_LIMIT_PER_MIN, windowMs: 60_000, name: 'auth_login',
+  });
+  const mailRequests = createSharedAuthRateLimiter({
+    limit: AUTH_MAIL_REQUEST_LIMIT_PER_10_MIN, windowMs: 600_000, name: 'auth_mail_requests',
+  });
+  const codeAnswers = createSharedAuthRateLimiter({
+    limit: AUTH_CODE_ANSWER_SHARED_LIMIT_PER_10_MIN, windowMs: 600_000, name: 'auth_code_answers',
+  });
+
+  app.use('/api/v1/auth/login/*', signInStarts);
+  app.use('/api/v1/auth/federation/*', signInStarts);
+  app.use('/api/v1/auth/device/code', signInStarts);
+  app.use('/api/v1/auth/email/verify-request', mailRequests);
+  app.use('/api/v1/auth/magic-link/request', mailRequests);
+  app.use('/api/v1/auth/email/verify-code', codeAnswers);
   // The exact S2S POST applies its own client budget after token and MAC verification.
-  app.use('/api/v1/auth/session*', (c, next) => c.req.method === 'POST' && c.req.path === revocationPath
-    ? next() : authSessionRateLimiter(c, next));
-  app.use('/api/v1/auth/login/*', authLoginRateLimiter);
-  app.use('/api/v1/auth/register/*', authRegisterRateLimiter);
-  app.use('/api/v1/auth/magic-link/*', magicLinkRateLimiter);
-  app.use('/api/v1/auth/oauth/token', oauthTokenRateLimiter);
-  app.use('/api/v1/auth/oauth/introspect', oauthIntrospectRateLimiter);
-  // Device-code enrollment is polled at `interval` (default 5s) while pending, so it
-  // needs the permissive limiter; per-code throttling/single-use/expiry is enforced
-  // in the device-code store.
-  app.use('/api/v1/auth/device/*', authSessionRateLimiter);
-  // General identity routes last; their baseline overlap with dedicated auth limiters is unchanged.
   app.use('/api/v1/auth/*', (c, next) => c.req.method === 'POST' && c.req.path === revocationPath
-    ? next() : authRateLimiter(c, next));
+    ? next() : all(c, next));
+  app.use('/api/v1/oauth/*', all);
 };

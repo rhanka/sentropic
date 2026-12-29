@@ -30,22 +30,56 @@ describe('auth rate limiter bindings', () => {
     expect(response.headers.get('ratelimit-policy')).not.toBeNull();
   });
 
-  it.each([
-    ['token', '/api/v1/oauth/token', 20],
-    ['introspection', '/api/v1/oauth/introspect', 60],
-  ])('enforces the dedicated %s endpoint budget', async (name, path, limit) => {
+  it('enforces the shared 600 per minute cap on OAuth paths with the OAuth error form', async () => {
     const app = new Hono();
     applyAuthRateLimiters(app);
     app.all('*', (c) => c.json({ ok: true }));
 
     const statuses: number[] = [];
-    for (let request = 0; request <= limit; request += 1) {
-      const response = await app.request(`${path}?client_id=f2-${name}`, { method: 'POST' });
+    let refused: Response | undefined;
+    for (let request = 0; request <= 600; request += 1) {
+      const response = await app.request('/api/v1/oauth/token', { method: 'POST' });
       statuses.push(response.status);
+      refused = response.status === 429 ? response : refused;
     }
 
-    expect(statuses.slice(0, limit)).toEqual(Array.from({ length: limit }, () => 200));
+    expect(statuses.slice(0, 600)).toEqual(Array.from({ length: 600 }, () => 200));
     expect(statuses.at(-1)).toBe(429);
+    const body = await refused!.json();
+    expect(body.error).toBe('temporarily_unavailable');
+    expect(typeof body.error_description).toBe('string');
+    expect(refused!.headers.get('retry-after')).not.toBeNull();
+  });
+
+  it('admits four invited paths in a row and 45 session checks', async () => {
+    const app = new Hono();
+    applyAuthRateLimiters(app);
+    app.all('*', (c) => c.json({ ok: true }));
+
+    const invitedPaths = [
+      '/api/v1/auth/email/verify-request',
+      '/api/v1/auth/email/verify-code',
+      '/api/v1/auth/register/options',
+      '/api/v1/auth/register/verify',
+      '/api/v1/auth/login/options',
+      '/api/v1/auth/login/verify',
+      '/api/v1/auth/session',
+      '/api/v1/auth/oauth/authorize',
+      '/api/v1/oauth/authorize',
+      '/api/v1/auth/magic-link/request',
+      '/api/v1/auth/credentials',
+      '/api/v1/auth/device/code',
+    ];
+    for (let person = 0; person < 4; person += 1) {
+      for (const path of invitedPaths) {
+        expect((await app.request(path, { method: 'POST' })).status).toBe(200);
+      }
+    }
+    for (let check = 0; check < 45; check += 1) {
+      const response = await app.request('/api/v1/auth/session', { method: 'GET' });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('ratelimit-policy')).toBe('600;w=60');
+    }
   });
 
   it('admits a normal registration (options + verify) through the mounted register limiter', async () => {
