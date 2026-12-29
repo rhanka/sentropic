@@ -7,6 +7,8 @@ import { screened } from '../../masking.js';
 import { readRange } from '../../transcript-file.js';
 
 export const HEADER_LIMIT = 64 * 1024;
+/** The only Codex version whose files and records were tested with this reader. */
+export const VERSION = '0.177.1';
 
 export const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 
@@ -40,10 +42,10 @@ function isMain(payload: Record<string, unknown>, nativeId: string) {
     payload.agent_role == null && payload.agent_nickname == null && payload.agent_path == null;
 }
 
-export function metadata(line: string, nativeId: string, cwd: string) {
+/** cli_version is not compared: it names the program that created the file, not the one that resumed it. */
+export function metadata(line: string, nativeId: string, cwd: string): boolean {
   const { type, payload } = decode(line);
-  if (type !== 'session_meta' || !isMain(payload, nativeId) || payload.cwd !== cwd) return;
-  return typeof payload.cli_version === 'string' ? payload.cli_version : undefined;
+  return type === 'session_meta' && isMain(payload, nativeId) && payload.cwd === cwd;
 }
 
 /**

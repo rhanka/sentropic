@@ -2,10 +2,10 @@
 
 import { constants } from 'node:fs';
 import { lstat, open, opendir, readlink, realpath, stat } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { Probe, Root } from '../contract.js';
 import { identifyFile, readRange, withFile, type FileIdentity } from '../../transcript-file.js';
-import { header, HEADER_LIMIT, thread } from './rollout.js';
+import { header, HEADER_LIMIT, thread, VERSION } from './rollout.js';
 
 const ROLLOUT = /^\/.+\/sessions\/\d{4}\/\d{2}\/\d{2}\/rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/;
 const MAX_PROCESSES = 64;
@@ -84,6 +84,32 @@ async function findOwners(root: Root, signal: AbortSignal, proc: string) {
     }
   }
   return owners;
+}
+
+/**
+ * The version of the running program, without running it. Codex 0.177.1 reads its own version in the same
+ * place: codex-package.json, in the package whose bin/codex is the executable of the process.
+ */
+async function runsTestedVersion({ pid, executable }: Pick<Owner, 'pid' | 'executable'>, uid: number,
+  signal: AbortSignal, proc: string): Promise<boolean> {
+  const bin = dirname(executable);
+  if (basename(bin) !== 'bin') return false;
+  const path = join(dirname(bin), 'codex-package.json');
+  try {
+    const running = await stat(join(proc, String(pid), 'exe'));
+    const installed = await lstat(executable);
+    const manifest = await lstat(path);
+    // A replaced executable has another inode: the manifest is then the one of another program.
+    if (!installed.isFile() || running.dev !== installed.dev || running.ino !== installed.ino ||
+        !manifest.isFile() || manifest.uid !== installed.uid || (manifest.uid !== 0 && manifest.uid !== uid)) return false;
+    const value: unknown = JSON.parse(await procText(path, signal));
+    if (value === null || typeof value !== 'object') return false;
+    const { layoutVersion, entrypoint, version } = value as Record<string, unknown>;
+    return layoutVersion === 1 && entrypoint === 'bin/codex' && version === VERSION;
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  }
 }
 
 async function findRollouts(pid: number, uid: number, signal: AbortSignal, proc: string) {
@@ -174,6 +200,7 @@ export async function discover(root: Root, signal: AbortSignal, proc = '/proc'):
     if (owners === 'changed') return { state: 'changed' };
     if (owners.length !== 1) return { state: owners.length ? 'ambiguous' : 'absent' };
     const [owner] = owners;
+    if (!await runsTestedVersion(owner, root.uid, signal, proc)) return { state: 'unsupported' };
     const { count, main } = await scan(owner.pid, root.uid, signal, proc);
     const current = await findOwners(root, signal, proc);
     if (current === 'changed' || current.length !== 1 || current[0].pid !== owner.pid ||

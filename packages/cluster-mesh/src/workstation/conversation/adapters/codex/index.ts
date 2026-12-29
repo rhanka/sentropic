@@ -3,10 +3,8 @@
 import type { Adapter, Binding, Probe, Root } from '../contract.js';
 import { fileKey, withFile } from '../../transcript-file.js';
 import { discover, type Owner } from './process.js';
-import { digest, header, metadata } from './rollout.js';
+import { digest, header, metadata, VERSION } from './rollout.js';
 import { rolloutSource } from './source.js';
-
-const VERSION = '0.177.1';
 
 type Ports = {
   discover: typeof discover;
@@ -50,12 +48,11 @@ export function createCodexAdapter(ports: Ports = { discover, withFile, now: () 
       if (!await verify(root, owner, signal)) return { state: 'changed' };
       if (head === null) return { state: 'changed' };
       if (head === undefined) return { state: prior ? 'changed' : 'absent' };
-      const version = metadata(head, owner.nativeId, owner.cwd);
-      if (version === undefined) return { state: 'refused' };
-      if (version !== VERSION) return { state: 'unsupported' };
+      if (!metadata(head, owner.nativeId, owner.cwd)) return { state: 'refused' };
       const { pid, start, cwd, nativeId } = owner;
       const binding: Binding = { root: { ...root }, cli: 'codex', pid, start, cwd, nativeId,
-        sourceKey: sourceKey(root, owner, head), version };
+        // discover() finds only a running program of this version.
+        sourceKey: sourceKey(root, owner, head), version: VERSION };
       return prior && !sameBinding(binding, prior) ? { state: 'changed' } : { state: 'bound', binding };
     } catch {
       signal.throwIfAborted();

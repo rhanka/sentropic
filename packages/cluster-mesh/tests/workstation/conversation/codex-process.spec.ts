@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,15 +58,21 @@ async function rollout(pid: number, fd: number, id: string, text = main(id), fla
   return filename;
 }
 
+const install = (fields: object = {}) => writeFile(join(dir, 'codex-package.json'),
+  JSON.stringify({ layoutVersion: 1, version: '0.177.1', variant: 'codex', entrypoint: 'bin/codex', ...fields }));
+
 beforeEach(async () => {
   race.gone = 0;
   dir = await mkdtemp(join(tmpdir(), 'codex-process-test-'));
   proc = join(dir, 'proc');
   await mkdir(join(proc, 'sys/kernel/random'), { recursive: true });
   await writeFile(join(proc, 'sys/kernel/random/boot_id'), nativeId + '\n');
+  await mkdir(join(dir, 'bin'));
+  await writeFile(join(dir, 'bin/codex'), '');
+  await install();
   await processEntry(100, 1, 100, 'bash', '102 103');
-  await processEntry(102, 100, 102, 'codex');
-  await processEntry(103, 100, 103, 'codex');
+  await processEntry(102, 100, 102, 'bin/codex');
+  await processEntry(103, 100, 103, 'bin/codex');
 });
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
@@ -148,6 +154,28 @@ describe('Codex foreground process evidence', () => {
     expect(await adapter.probe(root, first.binding, signal)).toEqual({ state: 'ambiguous' });
     expect(await source.poll(cursor)).toMatchObject({ items: [{ kind: 'gap' }] });
     await source.close();
+  });
+
+  it('takes the version from the package of the running program, not from the file', async () => {
+    await rollout(102, 6, nativeId, main(nativeId, { cli_version: '0.150.0' }));
+    expect(await discover(root, signal, proc)).toMatchObject({ state: 'found' });
+    await rm(join(dir, 'codex-package.json'));
+    expect(await discover(root, signal, proc)).toEqual({ state: 'unsupported' });
+    for (const fields of [{ version: '0.177.2' }, { version: undefined }, { entrypoint: 'bin/other' }, { layoutVersion: 2 }]) {
+      await install(fields);
+      expect(await discover(root, signal, proc)).toEqual({ state: 'unsupported' });
+    }
+  });
+
+  it('refuses an executable that is not the regular file of the package, or was deleted since', async () => {
+    await rollout(102, 6, nativeId);
+    await rename(join(dir, 'bin/codex'), join(dir, 'bin/other'));
+    await symlink(join(dir, 'bin/other'), join(dir, 'bin/codex'));
+    expect(await discover(root, signal, proc)).toEqual({ state: 'unsupported' });
+    await rm(join(proc, '102/exe'));
+    // The form procfs gives to a program whose file was replaced.
+    await symlink(join(dir, 'bin/codex (deleted)'), join(proc, '102/exe'));
+    expect(await discover(root, signal, proc)).toEqual({ state: 'absent' });
   });
 
   it('rejects replaced roots and missing process-owned files', async () => {
