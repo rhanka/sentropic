@@ -115,6 +115,32 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
     });
   }
 
+  /** For an administrator: the account that owns a page, deleted or not. */
+  async function ownerOf(tx: FinalizeTxClient, artifactId: string, actor: SiteActor, lock = false) {
+    const principal = principalOf(actor);
+    const { rows: [account] } = await tx.query<{ owner_id: string; approved: boolean }>(`SELECT p.actor_id AS owner_id, p.approved
+      FROM artifacts.artifacts a JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id
+      WHERE a.id=$1 AND a.storage_scope_id=$2 AND EXISTS (SELECT 1 FROM pages_app.artifact_principals me
+        WHERE me.storage_scope_id=$2 AND me.actor_id=$3 AND me.approved) ${lock ? 'FOR UPDATE OF p' : ''}`,
+    [artifactId, storageScopeId, principal]);
+    if (!account || !actor.admin || !actor.emailVerified) throw missing();
+    if (account.owner_id === principal) throw new RequestError(409, 'own_account');
+    return { principal, ownerId: account.owner_id, blocked: !account.approved };
+  }
+
+  /** A blocked account reads and publishes nothing, and its public pages close. A new sign-in does not change that. */
+  async function setBlocked(artifactId: string, actor: SiteActor, wanted: boolean) {
+    await migrated();
+    await transaction(pool, async (client) => {
+      const tx = finalizeClient(client);
+      const { principal, ownerId, blocked } = await ownerOf(tx, artifactId, actor, true);
+      if (blocked === wanted) return;
+      await tx.query('UPDATE pages_app.artifact_principals SET approved=$3 WHERE storage_scope_id=$1 AND actor_id=$2',
+        [storageScopeId, ownerId, !wanted]);
+      await auditAccess(tx, artifactId, principal, wanted ? 'block' : 'unblock');
+    });
+  }
+
   /** The choice of each page that is not private. */
   async function openAmong(ids: readonly string[]) {
     const { rows } = await pool.query<{ artifact_id: string; visibility: OpenVisibility }>(
@@ -123,7 +149,8 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
   }
 
   return {
-    publicPage, setVisibility, look, openAmong,
+    publicPage, setVisibility, look, openAmong, setBlocked,
+    isBlocked: async (artifactId: string, actor: SiteActor) => (await ownerOf(finalizeClient(pool), artifactId, actor)).blocked,
     publicUrl: (artifactId: string, visibility: OpenVisibility) =>
       visibility === 'neutral' ? `https://${artifactId}.${base}/` : `${site}/p/${artifactId}`,
   };

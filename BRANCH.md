@@ -40,11 +40,11 @@
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 1 — Build**
-  - [ ] Migration, decision, option.
-  - [ ] Page of the click, and the page that confirms a deletion.
+  - [x] Migration, decision, option.
+  - [x] Page of the click, and the page that confirms a deletion.
   - [ ] The neutral page for a visitor without an account.
-  - [ ] `artifacts_set_visibility`, and `visibility` in the three read tools.
-  - [ ] An administrator closes a page, blocks or unblocks an account.
+  - [x] `artifacts_set_visibility`, and `visibility` in the three read tools.
+  - [x] An administrator closes a page, blocks or unblocks an account.
 - [ ] **Lot 2 — Final validation**
   - [ ] `make -f packages/pages/Makefile test-pages-db SCOPE="tests/public-pages.test.ts" ENV=test-pages-public`
   - [ ] `make -f packages/pages/Makefile test-pages-db ENV=test-pages-public`
