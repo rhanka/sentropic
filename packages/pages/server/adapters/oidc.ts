@@ -11,9 +11,11 @@ const PREAUTH_COOKIE = '__Host-pages_preauth';
 const RETURN_COOKIE = '__Host-pages_return';
 const SESSION_COOKIE = '__Host-pages_session';
 const PREAUTH_SECONDS = 600;
-// The return cookie holds no state, nonce or verifier, only a checked local
-// path, so it may outlive the 10-minute preauth that carries the secrets.
+// The return cookie holds only the SHA-256 of each state and a checked local
+// path, never a nonce or verifier, so it may outlive the 10-minute preauth.
 const RETURN_SECONDS = 2 * 60 * 60;
+const RETURN_ENTRIES = 3;
+const RETURN_MAX_LENGTH = 512;
 const SESSION_SECONDS = 168 * 60 * 60;
 const IV_LENGTH = 12;
 const TAG_LENGTH = 16;
@@ -26,7 +28,8 @@ type Preauth = {
   exp: number;
 };
 
-type ReturnCookie = { return_to: string; exp: number };
+type ReturnEntry = { state: string; return_to: string; exp: number };
+type ReturnCookie = { pages: ReturnEntry[]; exp: number };
 
 type SessionAudience = 'v1' | 'v1-readonly';
 
@@ -107,12 +110,13 @@ function isRelativePath(path: string) {
 }
 
 function safeReturnTo(value: string | null, origin: string) {
-  if (!value || !isRelativePath(value)) return '/';
+  if (!value || value.length > RETURN_MAX_LENGTH || !isRelativePath(value)) return '/';
   try {
     const target = new URL(value, origin);
     // Dot segment normalization can turn a same-origin pathname into a network-path reference.
     if (target.origin === origin && isRelativePath(target.pathname) && isRelativePath(decodeURIComponent(target.pathname))) {
-      return target.pathname + target.search + target.hash;
+      const candidate = target.pathname + target.search + target.hash;
+      return candidate.length > RETURN_MAX_LENGTH ? '/' : candidate;
     }
   } catch {
     return '/';
@@ -160,6 +164,12 @@ export function createOidcSession(options: OidcOptions): OidcSessionPort & {
   const adminEmails = new Set((options.adminEmails ?? '').split(',').map(normalizeEmail).filter((email) => email !== undefined));
   const now = options.now ?? Date.now;
   const nowSeconds = () => Math.floor(now() / 1000);
+  const stateDigest = (state: string) => createHash('sha256').update(state).digest('base64url');
+  function liveEntries(stored: ReturnCookie | null) {
+    return (Array.isArray(stored?.pages) ? stored.pages : []).filter((entry) =>
+      entry && typeof entry.state === 'string' && typeof entry.return_to === 'string' &&
+      Number.isSafeInteger(entry.exp) && entry.exp > nowSeconds());
+  }
   const callbackUri = siteOrigin + OAUTH_CALLBACK_PATH;
   const logoutDoneUri = siteOrigin + LOGOUT_DONE_PATH;
 
@@ -281,7 +291,7 @@ export function createOidcSession(options: OidcOptions): OidcSessionPort & {
   }
 
   return {
-    login: authRoute('GET', async (request, _cookies, headers) => {
+    login: authRoute('GET', async (request, cookies, headers) => {
       let url: URL;
       try {
         url = new URL((await provider()).authorize);
@@ -303,8 +313,13 @@ export function createOidcSession(options: OidcOptions): OidcSessionPort & {
       })) url.searchParams.set(name, value);
       url.searchParams.delete('prompt');
       headers.append('Set-Cookie', cookie(PREAUTH_COOKIE, seal(PREAUTH_COOKIE, pending), PREAUTH_SECONDS));
+      const entry: ReturnEntry = {
+        state: stateDigest(pending.state), return_to: pending.return_to, exp: nowSeconds() + RETURN_SECONDS,
+      };
+      const stored = open<ReturnCookie>(RETURN_COOKIE, cookies.get(RETURN_COOKIE));
+      const pages = [...liveEntries(stored), entry].slice(-RETURN_ENTRIES);
       headers.append('Set-Cookie', cookie(RETURN_COOKIE,
-        seal(RETURN_COOKIE, { return_to: pending.return_to, exp: nowSeconds() + RETURN_SECONDS }), RETURN_SECONDS));
+        seal(RETURN_COOKIE, { pages, exp: nowSeconds() + RETURN_SECONDS }), RETURN_SECONDS));
       return redirect(headers, url.href);
     }),
 
@@ -319,16 +334,20 @@ export function createOidcSession(options: OidcOptions): OidcSessionPort & {
       }
       if (!pending || query.getAll('state').length !== 1 || state.length !== expectedState.length ||
           !timingSafeEqual(state, expectedState)) {
-        // Browser landing after a slow sign-up: go back to the page sealed at
-        // login (never a callback address, never the callback itself) and mint
-        // no session; a fresh login is required. Other callers keep the 400.
-        if (request.headers.get('sec-fetch-dest') !== 'document') return reject(headers, 400, 'invalid_callback');
+        // Browser landing after a slow sign-up: go back to the page sealed for
+        // this state at login and mint no session; a fresh login is required.
+        // Other callers keep the 400, and the entry stays for the other tabs.
+        const dest = request.headers.get('sec-fetch-dest');
+        if (dest === null ? !request.headers.get('accept')?.includes('text/html') : dest !== 'document') {
+          return reject(headers, 400, 'invalid_callback');
+        }
         const stored = open<ReturnCookie>(RETURN_COOKIE, cookies.get(RETURN_COOKIE));
-        const target = stored ? safeReturnTo(stored.return_to, siteOrigin) : '/';
-        headers.append('Set-Cookie', cookie(RETURN_COOKIE));
+        const queryState = query.getAll('state').length === 1 ? query.get('state') ?? '' : '';
+        const entry = queryState ? liveEntries(stored).find((candidate) => candidate.state === stateDigest(queryState)) : undefined;
+        const target = query.has('error') ? '/' : entry ? safeReturnTo(entry.return_to, siteOrigin) : '/';
         return redirect(headers, target.split(/[?#]/, 1)[0] === OAUTH_CALLBACK_PATH ? '/' : target);
       }
-      if (query.has('error')) return redirect(headers, pending.return_to);
+      if (query.has('error')) return redirect(headers, '/');
       const code = query.get('code');
       if (!code || query.getAll('code').length !== 1) return reject(headers, 400, 'invalid_callback');
       let session: SiteSession | null;
@@ -365,6 +384,7 @@ export function createOidcSession(options: OidcOptions): OidcSessionPort & {
         }
       }
       headers.append('Set-Cookie', cookie(SESSION_COOKIE));
+      headers.append('Set-Cookie', cookie(RETURN_COOKIE));
       try {
         const url = new URL((await provider()).endSession);
         url.searchParams.set('client_id', CLIENT_ID);
