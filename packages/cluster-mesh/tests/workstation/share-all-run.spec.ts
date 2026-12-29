@@ -97,7 +97,7 @@ it('shares nothing without the typed code', async () => {
   }
   vi.mocked(localTty.openPosixControllingTty).mockImplementation(() => { throw new Error('no terminal'); });
   expect(await on()).toMatchObject({ ok: false, message: 'h2a remote on: nothing was shared.' });
-  for (const gate of [{ isInteractive: false }, { confirm: undefined }]) expect(await on(gate)).toMatchObject({ ok: false, all: true, reason: 'terminal-gate' });
+  expect(await on({ isInteractive: false })).toMatchObject({ ok: false, all: true, reason: 'terminal-gate' });
   expect(await on({ session: sid('a') })).toMatchObject({ ok: false, all: true, reason: 'invalid-session' });
   expect(await on({ session: '' })).toMatchObject({ ok: false, all: true, reason: 'invalid-session' });
   expect(runRemoteControlVerb('on', { ...options, all: true, confirm: 'on', isInteractive: true })).toMatchObject({ ok: false, all: true });

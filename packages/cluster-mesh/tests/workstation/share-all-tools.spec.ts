@@ -1,10 +1,13 @@
 /** `h2a remote on --all` with every tool: proof, reasons and preview (design B, B2 and B3). */
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Adapter, Binding, Cli, Item, Probe } from '../../src/workstation/conversation/adapters/contract.js';
 import * as localTty from '../../src/workstation/consent/tty-posix.js';
-import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
+import { acquireRunnerLock, resolveRunnerLockPath } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { runRemoteControlVerbAsync } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
-import { readShareAllowlist } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { disableRemoteControlServing } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
+import { clearShareOptIn, readShareAllowlist } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 import { captureProof, findCapture } from '../../src/workstation/local/h2a/runtime/remote-agent/conversation-consent.js';
 import { nativeCatalogueSid as sid } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
@@ -95,6 +98,41 @@ it('takes an unknown tool from the one finder that answers, and says why another
     '  4. no conversation  agy  large: too large or in an unknown form', '  5. no conversation  codex  old: other version']);
   expect(entries().filter(entry => entry.captureConsent)).toHaveLength(1);
   expect(await on({ liveChat: false })).toMatchObject({ message: 'All 5 sessions are already shared. Nothing changed.' });
+});
+
+it.each(['current', 'older', 'blocked', 'no'])('previews the list and changes nothing under %s agent', async agent => {
+  live.set(sid('one'), { tools: ['codex'], page: () => [text] });
+  live.set(sid('big'), { tools: ['vibe'], page: () => [gap] });
+  const { box, state, on } = setup([row('one', 'codex'), row('two', 'codex'), row('big', 'vibe'), row('new'), row('off', 'codex')]);
+  expect(clearShareOptIn(sid('off'), box).ok).toBe(true);
+  expect((await on({ liveChat: false })).ok).toBe(true);
+  if (agent === 'no') state.lock.release();
+  if (agent === 'blocked') disableRemoteControlServing(box.root);
+  if (agent === 'older') {
+    const path = resolveRunnerLockPath(box);
+    const { reads: _, ...owner } = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+    writeFileSync(path, JSON.stringify(owner));
+  }
+  const files = () => readdirSync(box.base, { recursive: true, withFileTypes: true }).map(file => join(file.parentPath, file.name)).sort()
+    .map(path => { const { ino, mtimeMs, ctimeMs, size } = statSync(path); return [path, ino, mtimeMs, ctimeMs, size]; });
+  const before = files();
+  const open = agent === 'current' || agent === 'blocked';
+  for (const more of [{ liveChat: true }, { liveChat: false }]) {
+    expect(await on({ confirm: undefined, isInteractive: false, ...more })).toEqual({ ok: true, verb: 'on', state: 'ok', all: true, message: [
+      'Preview. Nothing was changed.', 'codex: 1 conversation readable, 1 not readable', '  two: no open file',
+      'unknown: 0 conversations readable, 1 not readable', '  new: cannot be verified',
+      'vibe: 0 conversations readable, 1 not readable', '  big: too large or in an unknown form',
+      ...open ? ['Already shared, unchanged: 3'] : [], 'Left out: off (stopped one by one)',
+      'To share them, at this workstation: h2a remote on --all --confirm on --live-chat'].join('\n') });
+  }
+  expect(files()).toEqual(before);
+  expect(state.shown).toHaveLength(1);
+});
+
+it('refuses a preview of one session, or with Remote turned off', async () => {
+  const { on } = setup([row('one', 'codex')]);
+  expect(await on({ confirm: undefined, session: sid('one') })).toMatchObject({ ok: false, all: true, reason: 'invalid-session' });
+  expect(await on({ confirm: undefined, env: { H2A_REMOTE_CONTROL: '0' } })).toMatchObject({ ok: false, all: true, reason: 'remote-control-disabled' });
 });
 
 describe('why a conversation is not readable', () => {

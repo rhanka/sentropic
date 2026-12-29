@@ -51,7 +51,7 @@ import { runnerMayBeRunning } from "./runner-control.js";
 import { acquireRunnerLock, outdatedAgent, outdatedAgentMessage } from "./runner-lock.js";
 import { clearTrunkPongAnchor, obsoletePongAnchor, readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
-import { shareEverySession } from "./share-all.js";
+import { previewEverySession, shareEverySession } from "./share-all.js";
 import { revokeAllSessionShares, revokeSessionShare, stopAllShares, stopAllSharesForOlderAgent } from "./share-revocation.js";
 import {
   disableRemoteControlServing,
@@ -408,7 +408,7 @@ export interface RemoteControlRunOptions {
   readonly confirm?: string;
   readonly liveChat?: boolean;
   readonly session?: string;
-  /** `on` / `off`: every running session of this workstation. Never with `session`. */
+  /** `on` / `off`: every running session of this workstation. Never with `session`. `on` without `confirm` only shows the list. */
   readonly all?: boolean;
   /** `on` with live chat: ask for the conversation agreement. Defaults to the local terminal. */
   readonly askConversation?: (session: string, tool: Cli) => Promise<ConversationAnswer>;
@@ -985,6 +985,14 @@ async function runSharingVerb(verb: "on" | "off", options: RemoteControlRunOptio
   const env = options.env ?? process.env;
   const gateRefusal = checkRemoteControlDispatchGate(verb, env);
   if (gateRefusal !== null) return gateRefusal;
+  if (options.all === true) {
+    const conflict = refuseAllWithSession(verb, options);
+    if (conflict) return conflict;
+    if (verb === "on" && options.confirm !== verb) {
+      const preview = await previewEverySession({ ...options, env });
+      return preview.ok ? { ...preview, verb, state: "ok" } : { ...preview, verb };
+    }
+  }
   if ((REMOTE_CONTROL_GATED_VERBS as readonly string[]).includes(verb)) {
     const interactive = options.isInteractive ?? defaultIsInteractive();
     if (!interactive || options.confirm !== verb) {
@@ -999,8 +1007,6 @@ async function runSharingVerb(verb: "on" | "off", options: RemoteControlRunOptio
     }
   }
   if (options.all === true) {
-    const conflict = refuseAllWithSession(verb, options);
-    if (conflict) return conflict;
     if (verb === "off") return stopEverySession(options, env);
     const shared = await shareEverySession({ ...options, env });
     return shared.ok ? { ...shared, verb, state: "ok" } : { ...shared, verb };
