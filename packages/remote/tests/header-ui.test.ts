@@ -34,6 +34,7 @@ test('the bar is one row: the brand on the left, then language and the person on
   const controls = [...root.querySelectorAll('.st-appHeader__actions button.site-control')];
   assert.deepEqual(controls.map(node => node.getAttribute('aria-label')), ['Light', 'Change language', 'Account']);
   assert.deepEqual(controls.map(node => node.textContent?.trim()), ['', 'EN', 'MC']);
+  assert.equal(root.querySelector('[data-header-pin], [aria-keyshortcuts], [role=tooltip]'), null);
 });
 
 test('a language is chosen in the bar, and given back to the browser', (t) => {

@@ -28,7 +28,7 @@ function refuses(args, message, entry = main, env = process.env) {
   assert.equal(result.stdout, '');
 }
 const usage = 'usage: serve --config <file> | worker --config <file> --slot <id>';
-for (const file of ['pages/agent.js', 'pages/shell.js', 'pages/0001_ledger.sql', 'storage/postgres/manifest.json',
+for (const file of ['pages/agent.js', 'pages/shell.js', 'pages/reader-header.js', 'pages/0001_ledger.sql', 'storage/postgres/manifest.json',
   'remote/ui/index.html', 'remote/ui/auth/step-up/done.html', 'remote/step-up-schema.sql'])
   assert.ok(readFileSync(root + '/assets/' + file).length);
 refuses([], usage);

@@ -18,7 +18,11 @@ export interface HeaderService {
   panelId?: string;
   popup?: 'dialog';
   expanded?: boolean;
-  onclick?: () => void;
+  pressed?: boolean;
+  tooltip?: string;
+  keyShortcuts?: string;
+  pin?: boolean;
+  onclick?: (event?: MouseEvent) => void;
   items?: HeaderAction[];
 }
 

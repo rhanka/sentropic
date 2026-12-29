@@ -28,6 +28,8 @@ import type { PagesComments } from './comments/comments.ts';
 import type { McpAuth } from '@sentropic/mcp-auth';
 import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost, type ReadJson } from './v1/artifact-routes.ts';
 import { readerLinkScript } from './reader-links.ts';
+import { readerHeaderScript } from './reader-header-script.ts';
+import { principalOf } from './v1/sharing.ts';
 import type { createPagesReader, ReaderGrantResult } from './v1/reader.ts';
 import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
@@ -383,7 +385,9 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
       'Cross-Origin-Resource-Policy': 'same-origin',
     });
-  const scripts = readerLinkScript(site) + (agent ? readerAgentTag : '');
+  const readerScripts = readerLinkScript(site) + (agent ? readerAgentTag : '');
+  const headerScript = readerHeaderScript(site, options.assets);
+  const scripts = readerScripts + headerScript;
   const document = (route: Route) => route.req.headersDistinct['sec-fetch-dest']?.includes('document');
   // A service worker would outlive the reader grant and could replay cached bytes after
   // expiry or revocation. Browsers mark its script fetches with Service-Worker: script
@@ -483,7 +487,13 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     const headers = new Headers({ 'Content-Type': mime });
     if (mime === 'text/html') {
       const { offset, bytes: tag } = readerAgentInsertion(bytes, scripts, true);
-      bytes = Buffer.concat([bytes.subarray(0, offset), tag, bytes.subarray(offset)]);
+      const existing = readerAgentInsertion(bytes, readerScripts, true);
+      // Moving the existing scripts past an author CSP could disable them.
+      // When only the extra bytes would displace a charset, keep their position.
+      bytes = existing.offset < offset
+        ? Buffer.concat([bytes.subarray(0, existing.offset), existing.bytes, bytes.subarray(existing.offset, offset),
+          Buffer.from(headerScript, 'ascii'), bytes.subarray(offset)])
+        : Buffer.concat([bytes.subarray(0, offset), tag, bytes.subarray(offset)]);
     }
     return new Response(method === 'HEAD' ? null : bytes, { headers });
   }
@@ -959,6 +969,7 @@ export function createSiteRouter(options: SiteOptions) {
         status: 302, headers: { Location: `/auth/login?${new URLSearchParams({ return_to: returnTo })}` },
       });
     }
+    const person = createHash('sha256').update('pages-header/v1:' + principalOf(actor)).digest('hex').slice(0, 16);
     if (v1) {
       const requested = query(route);
       const release = requested.get('releaseId');
@@ -969,11 +980,15 @@ export function createSiteRouter(options: SiteOptions) {
         const suffix = requested.get('view') === 'page' ? '?view=page' : '';
         return new Response(null, { status: 302, headers: { Location: `/p/${selector}${suffix}` } });
       }
-      return await shell.render(route.path, id) ?? notFound();
+      return renderPage(gate.artifactId ?? id);
     }
     if (readOnly && query(route).has('releaseId')) return notFound();
     await requireReadablePage(id, actor);
-    return await shell.render(route.path, id) ?? notFound();
+    return renderPage(id);
+
+    async function renderPage(artifact: string) {
+      return await shell.render(route.path, id, `${person}.${artifact}`) ?? notFound();
+    }
   }
 
   async function artifactReaderRoute(endpoint: string, route: Route, actor: SiteActor | null, note: ReaderNote) {
