@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as localTty from '../../../src/workstation/consent/tty-posix.js';
-import { askConversationConsent, askShareListConsent, CONVERSATION_TERMS_TEXT, HISTORY_CONSENT, shareListStatement } from '../../../src/workstation/conversation/consent.js';
+import { ANSWER_NOTICE, askConversationConsent, askShareListConsent, CONVERSATION_TERMS_TEXT, HISTORY_CONSENT, shareListStatement, WORKSTATION_NOTICE } from '../../../src/workstation/conversation/consent.js';
 import { isConversationAllowed } from '../../../src/workstation/local/h2a/runtime/remote-agent/conversation-consent.js';
 import { disableRemoteControlServing } from '../../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { nativeCatalogueSid } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
@@ -36,7 +36,8 @@ describe('conversation agreement', () => {
     expect(CONVERSATION_TERMS_TEXT).toMatch(/unrecognized secrets.*unchanged/i);
     expect(CONVERSATION_TERMS_TEXT).toContain('free sentences');
     expect(CONVERSATION_TERMS_TEXT).toContain('values continued on the next line');
-    expect(CONVERSATION_TERMS_TEXT).toMatch(/terminal view.*raw/i);
+    expect(CONVERSATION_TERMS_TEXT).toMatch(/site can also receive the raw text.*secrets/i);
+    expect(CONVERSATION_TERMS_TEXT).not.toMatch(/terminal/i);
     expect(CONVERSATION_TERMS_TEXT).toMatch(/person in control.*single-choice.*once.*decline.*phone.*No permanent permission/);
     expect(HISTORY_CONSENT).not.toBe('unmasked-history-v1');
   });
@@ -130,6 +131,10 @@ describe('conversation agreement', () => {
     expect(await askConversationConsent('demo', tty(() => /exactly: (\w+)/.exec(shown)![1]!))).toBe('accepted');
     expect(shown).toContain(CONVERSATION_TERMS_TEXT);
     expect(shown).not.toContain('VIEW AND CONTROL');
+    expect(await askConversationConsent('demo', tty(() => ''), 'codex')).toBe('refused');
+    expect(shown).toContain(`Share this codex conversation only.`);
+    expect(shown).toContain(WORKSTATION_NOTICE);
+    expect(shown).not.toContain(ANSWER_NOTICE);
     expect(await askConversationConsent('demo', tty(() => ''))).toBe('refused');
     expect(await askConversationConsent('demo', () => { throw new Error('no tty'); })).toBe('no-terminal');
   });
@@ -169,7 +174,7 @@ describe('conversation agreement', () => {
     ask.mockResolvedValue('accepted');
     const result = await on(true);
     expect(result).toMatchObject({ ok: true, warning: [
-      expect.stringMatching(/already written and to come.*phone.*No permanent permission.*masked.*unrecognized secrets.*terminal view.*raw/i),
+      expect.stringMatching(/already written and to come.*phone.*No permanent permission.*masked.*unrecognized secrets.*raw text/i),
     ] });
     expect(await allowed(readShareOptIn({ ...where, sid: share.sid })!.shareRevision)).toBe(true);
   });
@@ -187,7 +192,8 @@ it.each(['codex', 'gemini', 'agy', 'vibe', 'muse', 'opencode'] as const)(
 describe('one question for a list of sessions', () => {
   const rows = [
     { kind: 'conversation' as const, tool: 'claude', label: 'stp-apps (sentropic)', detail: 'pid 41234, since 2026-12-26 08:12, n-01' },
-    { kind: 'terminal' as const, tool: 'codex', label: 'review-b (h2a)', detail: 'pid 52110, since 2026-12-27 21:40, n-89' }];
+    { kind: 'terminal' as const, tool: 'codex', label: 'review-b (h2a)', detail: 'pid 52110, since 2026-12-27 21:40, n-89',
+      reason: 'other version' }];
   const prompt = { rows, alreadyShared: 4, leftOut: ['essai (stopped one by one)', 'compta (excluded)'] };
   const code = (shown: string) => /exactly: (\w+)/.exec(shown)![1]!;
 
@@ -203,15 +209,15 @@ describe('one question for a list of sessions', () => {
     expect(limit).toBe(300_000);
     expect(shown).toBe(`
 [remote-control] Session: 2 sessions of this workstation
-Share these 2 sessions with the site: 1 marked conversation, 1 marked terminal.
+Share these 2 sessions with the site: 1 marked conversation, 1 marked no conversation.
 They come from every folder. Sessions opened later are not shared.
-For every session listed, the person in control can watch the terminal, secrets included, and type in it.
+For every session listed, the person in control can type in it, and the site can receive its raw text, secrets included.
 For each session marked conversation, also:
 ${CONVERSATION_TERMS_TEXT}
 
   1. conversation  claude  stp-apps (sentropic)
      pid 41234, since 2026-12-26 08:12, n-01
-  2. terminal  codex  review-b (h2a)
+  2. no conversation  codex  review-b (h2a): other version
      pid 52110, since 2026-12-27 21:40, n-89
 
 Already shared, unchanged: 4
@@ -227,12 +233,22 @@ This question closes in 5 minutes.
 
   it('omits what does not apply and stays two lines per session', () => {
     const text = shareListStatement({ rows: Array.from({ length: 74 }, () => rows[1]!), alreadyShared: 0, leftOut: [] });
-    expect(text).toContain('Share these 74 sessions with the site: 74 marked terminal.\n');
+    expect(text).toContain('Share these 74 sessions with the site: 74 marked no conversation.\n');
     expect(text).not.toMatch(/marked conversation|Already shared|Left out/);
     expect(text).not.toContain(CONVERSATION_TERMS_TEXT);
-    expect(text).toContain('\n 74. terminal  codex  review-b (h2a)\n');
+    expect(text).toContain('\n 74. no conversation  codex  review-b (h2a): other version\n');
     expect(text.split('\n')).toHaveLength(3 + 1 + 148 + 1 + 3);
     expect(shareListStatement({ rows: [rows[0]!], alreadyShared: 0, leftOut: [] })).toMatch(/^Share this session with the site: 1 marked conversation\./);
+  });
+
+  it('says where permission requests are handled, for the tools that are listed', () => {
+    const text = (...tools: string[]) => shareListStatement({ alreadyShared: 0, leftOut: [], rows: tools.map(tool => ({ ...rows[0]!, tool })) });
+    const says = (value: string) => [ANSWER_NOTICE, WORKSTATION_NOTICE].map(notice => value.includes(notice));
+    expect(says(text('claude'))).toEqual([true, false]);
+    expect(says(text('codex', 'muse'))).toEqual([false, true]);
+    expect(says(text('vibe', 'claude'))).toEqual([true, true]);
+    expect(says(shareListStatement({ alreadyShared: 0, leftOut: [], rows: [rows[1]!] }))).toEqual([false, false]);
+    expect(text('claude', 'agy')).not.toMatch(/terminal/i);
   });
 
   it('accepts the new code only', async () => {

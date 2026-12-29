@@ -47,7 +47,7 @@ const sids = (...ids: string[]) => ids.map(sid).sort();
 it('shares every session after one code, then only the later ones', async () => {
   const { box, state, on, shared } = setup();
   expect(await on()).toEqual({ ok: true, verb: 'on', state: 'ok', all: true, message: 'Shared 3 sessions (1 with their conversation).' });
-  expect(state.shown[0]).toContain('Share these 3 sessions with the site: 1 marked conversation, 2 marked terminal.');
+  expect(state.shown[0]).toContain('Share these 3 sessions with the site: 1 marked conversation, 2 marked no conversation.');
   expect(state.shown[0]).toContain('  3. conversation  claude  claude-c\n');
   const read = readShareAllowlist(box);
   expect(read.ok && read.file.entries.filter(entry => entry.historyRevision).map(entry => entry.sid)).toEqual(sids('claude-c'));
@@ -57,7 +57,7 @@ it('shares every session after one code, then only the later ones', async () => 
   expect(state.shown).toHaveLength(1);
   state.rows.push(row('later'));
   expect(await on()).toMatchObject({ message: 'Shared 1 session. Already shared: 3.' });
-  expect(state.shown[1]).toContain('Share this session with the site: 1 marked terminal.');
+  expect(state.shown[1]).toContain('Share this session with the site: 1 marked no conversation.');
   expect(shared()).toEqual(sids('a', 'b', 'claude-c', 'later'));
 });
 
@@ -181,7 +181,7 @@ it('a name draws neither a line nor a code', async () => {
   const shown = state.shown[0]!;
   expect(shown.match(/To APPROVE/g)).toHaveLength(1);
   expect(shown).not.toMatch(/ABCDEF|\u001b|\u202e/);
-  expect(shown).toContain(`  1. terminal  codex  ${sid(names[0]!)}\n`);
+  expect(shown).toContain(`  1. no conversation  codex  ${sid(names[0]!)}`);
   expect(shown.split('\n').filter(line => /^ {2}\d\. /.test(line))).toHaveLength(names.length);
 });
 

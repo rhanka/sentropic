@@ -33,7 +33,7 @@ line break in a URL password or GitHub token.
 
 **Unrecognized secrets can reach the site unchanged.** Check free sentences,
 unfamiliar formats, encoded values and values continued on the next line or
-in another message. The terminal view shows the raw terminal, including secrets.
+in another message. The site can also receive the raw text of the session, including secrets.
 
 The short status line includes the reason for an unexpected stop. For example,
 `link=stopped:enrolment-hard-expired` indicates that the agreement expired. An ordinary
