@@ -18,7 +18,10 @@
 //                                A PUBLIC client (OAUTH_CLIENT_TOKEN_AUTH=none) may also register a
 //                                loopback callback: a port-less loopback IP URI (RFC 8252 §7.3) or an
 //                                exact fixed-port http://localhost:<port>/<path> or
-//                                http://127.0.0.1:<port>/<path> URI (RFC 8252 §8.3).
+//                                http://127.0.0.1:<port>/<path> URI (RFC 8252 §8.3). A port-less
+//                                http://127.0.0.1/<path>/{callback-id} entry (public client only) takes
+//                                one last segment of exactly 22 base64url characters at request time, for
+//                                an agent that changes it at each sign-in. `*` and any other brace are refused.
 //   OAUTH_CLIENT_SECRET          the STRONG, generated client secret (plaintext);
 //                                only its sha256 hash is stored. The plaintext is
 //                                NEVER persisted and must live in the RP's own
@@ -76,6 +79,8 @@
 
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+
+import { isCallbackIdRedirectUri } from '@sentropic/auth-hono';
 
 import { REMOTE_CLIENT_ID } from './remote-client-id';
 import { eq } from 'drizzle-orm';
@@ -276,6 +281,17 @@ export const buildOAuthClientRegistration = (
   const redirectUris = parseList(requireEnv(source, 'OAUTH_CLIENT_REDIRECT_URIS'));
   if (redirectUris.length === 0) {
     throw new Error('OAUTH_CLIENT_REDIRECT_URIS must contain at least one redirect URI');
+  }
+  // No wildcard: the callback-id marker is the only variable part, at the end of a port-less
+  // http://127.0.0.1 URI of a public client.
+  const patterns = redirectUris.filter(
+    (uri) => /[*{}]/u.test(uri) && !(isPublicClient && isCallbackIdRedirectUri(uri)),
+  );
+  if (patterns.length > 0) {
+    throw new Error(
+      `Refusing to register redirect URI patterns: ${patterns.join(', ')}. Only a public client may use ` +
+        '{callback-id}, as the last segment of http://127.0.0.1/<path>/{callback-id}.',
+    );
   }
   // Guard against accidentally registering dev/localhost URIs in prod. The only exceptions are a
   // PUBLIC native client's loopback callbacks (RFC 8252): a port-less loopback IP URI (§7.3), or an
