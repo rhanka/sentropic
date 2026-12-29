@@ -38,7 +38,7 @@
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 1 — Build**
-  - [ ] Role of each person in the answers of both tools.
+  - [x] Role of each person in the answers of both tools.
   - [ ] `grant=comment` and back to `grant=read`.
   - [ ] Section "Access to a page" in `docs/mcp.md`.
 - [ ] **Lot 2 — Final validation**

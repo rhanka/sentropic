@@ -27,7 +27,8 @@ const denied = () => new RequestError(403, 'forbidden');
 const missing = () => new RequestError(404, 'page_not_found');
 const notShareable = () => new RequestError(400, 'person_not_shareable');
 
-export function createPagesManagementUnit(tx: FinalizeTxClient) {
+/** `call`: a grant through MCP. The receipt then carries the role of each person. */
+export function createPagesManagementUnit(tx: FinalizeTxClient, call?: { actorId: string }) {
   const unit = createPostgresManagementUnit(tx);
   return {
     ...unit,
@@ -37,7 +38,11 @@ export function createPagesManagementUnit(tx: FinalizeTxClient) {
           allowed: false, reason: 'denied', publicCode: 'access_denied', status: 403, retriable: false,
         } });
       }
-      return unit.setAccess(...args);
+      const output = await unit.setAccess(...args);
+      if (!call) return output;
+      const { rows } = await tx.query<RoleRow>('SELECT * FROM pages_app.access_roles WHERE artifact_id=$1', [args[0]]);
+      const roles = new Map(rows.map((row) => [row.principal_id, row.role]));
+      return { ...output, grants: output.grants.map((grant) => ({ ...grant, role: roles.get(grant.principalId) })) };
     },
   };
 }
