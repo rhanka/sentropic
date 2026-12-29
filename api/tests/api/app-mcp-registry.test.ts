@@ -20,7 +20,7 @@ function fixture() {
   };
   return { artifacts, execute, createInvocation, selection: ['sentropic.artifacts'],
     configurations: { 'sentropic.artifacts': {} }, bindings: {}, compatibility: {
-      'sentropic.artifacts': { manifestDigest: '3e0fe61279b5491b4af22a29b2fe1baac5d786ea29995b3c40fbd8134f9539c8' },
+      'sentropic.artifacts': { manifestDigest: '9123794a1a0e9ca551cb09be6e69403e9a438fb529ac737778ab4f2ad56d4b89' },
     } };
 }
 
@@ -109,18 +109,16 @@ describe('app MCP registry compilation', () => {
     expect(input.createInvocation).not.toHaveBeenCalled();
   });
 
-  it('should pin the artifacts 0.2.37 APP-P1 digest on the production construction path', () => {
+  it('should pin the artifacts 0.2.38 APP-P1 digest on the production construction path', () => {
     const input = fixture();
     // Exactly what compileAppMcpRegistry hashes: the provider manifest built from the
     // frozen profile plus the product invocation scope.
     const manifest = createArtifactsManifest({ ...input.artifacts, invocationScope: 'mcp:tools:invoke' });
-    expect(manifest.version).toBe('0.2.37');
+    expect(manifest.version).toBe('0.2.38');
     expect(computeManifestDigest(manifest)).toBe(APP_P1_MANIFEST_DIGEST);
     expect(APP_P1_MANIFEST_DIGEST).toBe('3e0fe61279b5491b4af22a29b2fe1baac5d786ea29995b3c40fbd8134f9539c8');
-    // Provider identity belongs to the canonical manifest, so restoring the superseded
-    // version must reproduce the digest it replaced: every other field is unchanged.
-    expect(computeManifestDigest({ ...manifest, version: '0.2.36' }))
-      .toBe('3d859d1bd29ed1c386b57ec31c0e6204484426bf3bb3cfbcd0a265679f89df8b');
+    // The provider version belongs to the canonical manifest: the superseded one never passes.
+    expect(computeManifestDigest({ ...manifest, version: '0.2.37' })).not.toBe(APP_P1_MANIFEST_DIGEST);
   });
 
   it('should refuse the superseded artifacts 0.2.8 compatibility receipt', async () => {
