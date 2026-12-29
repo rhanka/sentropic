@@ -18,7 +18,7 @@ function signer(storeHost = 's3.example.test') {
     forcePathStyle: true,
     credentials: { accessKeyId: 'AKTEST', secretAccessKey: 'test-secret' },
   });
-  return createS3DownloadSigner({ client, bucket: 'benchbucket', storeHost });
+  return createS3DownloadSigner({ client, bucket: 'benchbucket', storeHost, storageScopeId: 'scope-a' });
 }
 
 describe('signGet', () => {
@@ -41,6 +41,8 @@ describe('signGet', () => {
     const bad = [
       ` ${KEY}`, `${KEY} `, KEY.replace('scope-a', 'scope a'), `/${KEY}`, KEY.replace('artifacts/', 'other/'),
       KEY.replace('blobs', '../blobs'), `${KEY}?admin=1`, KEY.replace('sha256', 'sha%256'),
+      'artifacts/scope-a/staging/123e4567-e89b-12d3-a456-426614174000',
+      `artifacts/scope-b/blobs/sha256/${'a'.repeat(64)}`, `${KEY}/extra`,
     ];
     for (const key of bad) await expect(signer().signGet({ key })).rejects.toThrow();
   });
@@ -53,5 +55,13 @@ describe('signGet', () => {
 
   it('refuses when the signed URL host is not the store host', async () => {
     await expect(signer('other.example.test').signGet({ key: KEY })).rejects.toThrow();
+  });
+
+  it('refused signing leaks no address or credential in the error', async () => {
+    const error = await signer('other.example.test').signGet({ key: KEY })
+      .then(() => null, (caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).not.toMatch(/X-Amz|AKTEST|test-secret/);
+    expect(String(error)).not.toContain('other.example.test');
   });
 });
