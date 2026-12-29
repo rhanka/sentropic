@@ -1,0 +1,107 @@
+// What a version may not hold when everyone can open it. The files are read, never executed, and no address is opened.
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { TEXT_MIME_RE } from '@sentropic/artifacts/server/mime';
+import { createTextScan, type Patterns, readMarkup, readText } from './public-scan.ts';
+
+/** To raise with each change of a rule: the open pages are then checked again. */
+export const rulesRevision = 1;
+export type Verdict = 'ok' | 'refused' | 'bad';
+export type ReasonCode = 'password_field' | 'card_field' | 'program_link' | 'leaves_page' | 'hidden_code' | 'secret' | 'too_large' |
+  'collects' | 'administrator' | 'not_checked';
+export type Reason = { code: ReasonCode; path?: string; line?: number; maxMiB?: number };
+export type VersionFile = { path: string; mimeType: string; size: number; read(): Promise<Uint8Array> };
+
+type Finding = ReasonCode;
+const maxReasons = 20;
+/** A text inside a text inside a text. Deeper, nobody can tell what the browser shows. */
+const maxDepth = 3;
+
+// The parts of the patterns. Each repetition has a limit, and each pattern starts only at the beginning of a run of characters.
+const raw = String.raw;
+const pattern = (source: string) => new RegExp(source, 'gi');
+const quote = raw`\\{0,3}["'\x60]`;
+const set = raw`(?:${quote})?\s{0,20}(?:[:=](?!=)|,)\s{0,20}`;
+
+const masked = pattern(raw`(?<![\w-])(?:-webkit-text-security|text-security|webkitTextSecurity)${set}(?:${quote})?(?:disc|circle|square)`);
+const scriptPatterns: Patterns<Finding> = [[masked, 'password_field']];
+const stylePatterns: Patterns<Finding> = [[masked, 'password_field']];
+const textPatterns: Patterns<Finding> = [];
+
+const secretWords = /(?:^|\s)(?:one-time-code|current-password|new-password)(?:\s|$)/i;
+/** A browser follows the mark at the start of a file before the declared encoding. */
+const decode = (bytes: Uint8Array) => new TextDecoder(bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' :
+  bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8').decode(bytes);
+
+type Findings = { file(path: string): (finding: Finding, line: number | (() => number)) => void };
+
+function tagFindings(attributes: ReadonlyMap<string, string>, note: (finding: Finding) => void) {
+  const of = (attribute: string) => attributes.get(attribute) ?? '';
+  const type = of('type').trim().toLowerCase();
+  if (type === 'password' || secretWords.test(of('autocomplete'))) note('password_field');
+}
+
+async function checkText(path: string, mimeType: string, text: string, findings: Findings) {
+  const note = findings.file(path);
+  const scans = { script: createTextScan(scriptPatterns, note), style: createTextScan(stylePatterns, note), text: createTextScan(textPatterns, note) };
+  const markup = mimeType === 'text/html' || mimeType.endsWith('xml');
+  if (!markup) {
+    const kind = /(?:java|ecma)script$/.test(mimeType) ? 'script' : mimeType === 'text/css' ? 'style' : 'text';
+    await readText(text, scans[kind]);
+  }
+  // What an attribute or a text holds is read after the file that holds it, in pieces too.
+  type Part = { kind: 'html' | 'script' | 'style'; text: string; line: number; depth: number };
+  const parts: Part[] = markup ? [{ kind: 'html', text, line: 1, depth: 0 }] : [];
+  let read = 0;
+  for (const part of parts) {
+    const { depth } = part;
+    // Many small parts are read in one turn, a long one pauses by itself.
+    if ((read += part.text.length) > 64 * 1024) { read = 0; await nextTurn(); }
+    const later = (kind: Part['kind'], held: string, line: number) => {
+      if (depth < maxDepth) parts.push({ kind, text: held, line, depth: depth + 1 });
+      else note('hidden_code', line);
+    };
+    if (part.kind !== 'html') {
+      await readText(part.text, scans[part.kind], part.line);
+      scans[part.kind].separate();
+      continue;
+    }
+    await readMarkup(part.text, {
+      tag(name, attributes, line) {
+        for (const [key, value] of attributes) {
+          const kind = key === 'style' ? key : undefined;
+          if (kind && value.length > 4096) later(kind, value, line);
+          else if (kind) { scans[kind].add(value, line); scans[kind].separate(); }
+          else if (key === 'srcdoc') later('html', value, line);
+        }
+        tagFindings(attributes, (finding) => note(finding, line));
+      },
+      text(inside, chars, line) { scans[inside === 'script' || inside === 'style' ? inside : 'text'].add(chars, line); },
+      close(inside) { if (inside === 'script' || inside === 'style') scans[inside].separate(); },
+      again: (html, line) => { if (/<[a-z]/i.test(html)) later('html', html, line); },
+      unclear: (line) => note('hidden_code', line),
+    }, { xml: mimeType !== 'text/html' && depth === 0, line: part.line });
+  }
+  for (const scan of Object.values(scans)) scan.end();
+}
+
+/** The verdict of a version. A failure of `read` is thrown: nothing is known then. */
+export async function checkVersion(files: readonly VersionFile[], { maxTextMiB }: { maxTextMiB: number }): Promise<{ verdict: Verdict; reasons: Reason[] }> {
+  const reasons = new Map<string, Reason>();
+  const add = (code: ReasonCode, path: string, more: Omit<Reason, 'code' | 'path'> = {}) => {
+    reasons.set(`${code} ${path}`, { code, path, ...more });
+  };
+  const findings: Findings = { file: (path) => (finding, line) => {
+    // The first of each kind in a file. Its line is only looked for when it is kept.
+    if (reasons.size >= maxReasons || reasons.has(`${finding} ${path}`)) return;
+    add(finding, path, { line: typeof line === 'number' ? line : line() });
+  } };
+  const texts = files.filter(({ mimeType }) => TEXT_MIME_RE.test(mimeType));
+  if (texts.reduce((sum, { size }) => sum + size, 0) > maxTextMiB * 1024 * 1024) {
+    return { verdict: 'refused', reasons: [{ code: 'too_large', maxMiB: maxTextMiB }] };
+  }
+  for (const file of texts) {
+    const text = decode(await file.read());
+    await checkText(file.path, file.mimeType, text, findings);
+  }
+  return { verdict: reasons.size ? 'refused' : 'ok', reasons: [...reasons.values()] };
+}
