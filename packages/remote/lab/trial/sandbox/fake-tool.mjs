@@ -62,12 +62,8 @@ async function terminal() {
     armed = false;
     if (turn) return;
     turn = { id: randomUUID(), question: true };
-    // As the real tools: the turn goes on without an end, so their readers say « busy ».
-    if (store.wait) store.wait();
-    else {
-      store.ask(turn.id, 'a check asked for by the trial');
-      store.answer(turn.id, 'May I run the made-up command? 1. Yes 2. No');
-    }
+    // As the real tools: a turn goes on without an end and without a new message of the person, so their readers say « busy ».
+    store.wait(turn.id);
     event('question', { id: turn.id, waits: line });
     show('May I run the made-up command?  1. Yes  2. No');
   }
@@ -165,6 +161,7 @@ async function terminal() {
     record('session_meta', { id, session_id: id, timestamp: now.toISOString(), cwd, originator: 'codex_cli_rs', cli_version: '0.177.1', source: 'cli', thread_source: 'user' });
     return {
       ask(turnId, text) { message({ type: 'task_started', turn_id: turnId }); message({ type: 'user_message', message: text }); },
+      wait(turnId) { message({ type: 'task_started', turn_id: turnId }); },
       answer(_, text) { message({ type: 'agent_message', message: text }); },
       end(turnId) { message({ type: 'task_complete', turn_id: turnId }); },
     };
@@ -185,6 +182,7 @@ async function terminal() {
         record('runtime.user_intent.materialized', { intent_id: intent, outcome: { kind: 'top_level_turn_started', run_id: runId } });
         step(runId, { kind: 'started', prompt: text });
       },
+      wait(runId) { step(runId, { kind: 'started', prompt: '' }); },
       answer(runId, text) { step(runId, { kind: 'assistant_message_committed', text }); },
       end(runId) { step(runId, { kind: 'terminal', terminal: 'completed' }); },
     };
@@ -291,6 +289,10 @@ async function terminal() {
       ask(turnId, text) {
         latest = { id: turnId, sessionId: id, status: 'in_progress' };
         delta([{ op: 'append_entry', entry: entry(turnId, { role: 'user', source: 'turn_start', content: [{ type: 'text', text }] }) }, { op: 'set_envelope', state: state('running') }]);
+      },
+      wait(turnId) {
+        latest = { id: turnId, sessionId: id, status: 'in_progress' };
+        delta([{ op: 'set_envelope', state: state('running') }]);
       },
       answer(turnId, text) { delta([{ op: 'append_entry', entry: entry(turnId, { role: 'assistant', outcome: { type: 'committed' }, content: [{ type: 'text', text }] }) }]); },
       end(turnId) {

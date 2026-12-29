@@ -147,6 +147,10 @@ portfolio() {
   local mesh=$PFX/rc30/lib/node_modules/@sentropic/h2a/node_modules/.bin/cluster-mesh seen
   desk 20 "$mesh portfolio create Essai && $mesh portfolio add ~/w-codex Essai" && desk 60 "$mesh portfolio names on" && seen=$(desk 20 "$mesh portfolio list") && echo "$seen" && grep -q 'shown since' <<< "$seen" || why 'the name is not shown'
 }
+lost() { # a new agent starts with nothing shared, also after a crash: the owner shares again
+  printf '#!/bin/bash\nset -e\nh2a remote up --confirm up\nh2a remote on --all --confirm on --live-chat\n' > "$BOX/again.sh"; chmod 700 "$BOX/again.sh"
+  walk_with 'lost codex' kill-codex 200 "node $S/sandbox/kill-agent.mjs $S/exchange codex" up-codex 90 "$BOX/again.sh" && shared $TOOLS
+}
 way_back() {
   cat > "$BOX/back.sh" <<BACK
 #!/bin/bash
@@ -217,7 +221,7 @@ step '9b. a press while the history comes in' walk early
 step '9. a text arrives once and is answered once' walk tools
 step '10. a question between the text and its Return' walk question
 step '11. the network is cut' walk cut
-step '11b. the agent is killed during a send' walk_with 'lost codex' kill-codex 200 "node $S/sandbox/kill-agent.mjs $S/exchange codex" up-codex 90 'h2a remote up --confirm up'
+step '11b. the agent is killed during a send' lost
 step '11b. link and clock' ready
 step '12. /new closes each chat' walk new
 step '13. the new conversations are shared again, one code' share_all
