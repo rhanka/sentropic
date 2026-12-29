@@ -8,12 +8,12 @@ import type { CapacityDescriptor } from '@sentropic/comments';
 import { COMMENTS_LAYOUT, applyCommentsMigrations, commentsHostHistory } from './migrate.ts';
 import { createCommentsPgDriver } from './driver.ts';
 import type { ListingPage, ListingReader } from './assemble.ts';
-import { EXPORT_FORMATS, commentsJson, commentsMarkdown, type ExportFormat } from './export.ts';
+import { EXPORT_FORMATS, commentsJson, commentsMarkdown, hasHiddenChars, type ExportFormat } from './export.ts';
 import { CommentsReadError, createReadBudget } from './read-budget.ts';
 import { commentPages } from './read.ts';
 import { noteFailure, retryRead } from './read-retry.ts';
 import { ATTRIBUTION, BODY_CODEC, pageResource, validateD1Creation, type D12Ctx } from './validate-d12.ts';
-import { AI_ATTRIBUTION } from '../../core/src/review/origin.ts';
+import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION, originOf } from '../../core/src/review/origin.ts';
 
 // CP0 D5: ten frozen bounds, at or above the internal work profile.
 export const COMMENTS_CAPACITY: CapacityDescriptor = Object.freeze({
@@ -464,7 +464,31 @@ export function openPagesComments<Actor>(
       return { author: first.provenance.registration.principal, threadId: first.threadId,
         closed: !!state && 'action' in state && state.action === 'archive' };
     }));
-    return { withGrant, head, pinReader, storedComment };
+    // Genesis attribution and the words of the revision named by expectedHash,
+    // paged (100 at a time) and stopped as soon as that revision is found.
+    const approvalBasis = (commentId: string, expectedHash: string) => withGrant('read', ({ module }, grant) =>
+      module.withContext(grant, async () => {
+        const selection = { kind: 'comment-revisions', commentId } as const;
+        let cursor: string | null = null;
+        let first: unknown = null;
+        let expectedText: string | null = null;
+        const seen = new Set<string>();
+        for (;;) {
+          const chainPage = await module.services.read({ scope, selection, page: { limit: 100, cursor } });
+          if (!chainPage || !('records' in chainPage)) break;
+          for (const record of chainPage.records) {
+            if (record.kind !== 'comment-revision') continue;
+            first ??= record.provenance.attribution;
+            if (record.hash === expectedHash) expectedText = record.body.text;
+          }
+          const next = (chainPage as { nextCursor?: unknown }).nextCursor;
+          if (expectedText !== null || typeof next !== 'string' || !next || seen.has(next)) break;
+          seen.add(next);
+          cursor = next;
+        }
+        return { first, expectedText };
+      }));
+    return { withGrant, head, pinReader, storedComment, approvalBasis };
   }
 
   async function routePage({ req, origin, target, path, signal }: MountRequest, tail: string, page: CommentsPage, authority: CommentsAuthority<Actor>) {
@@ -505,7 +529,7 @@ export function openPagesComments<Actor>(
     const queryValid = admitted === 'listing' ? listing === 'valid'
       : !query || ((admitted === 'paged' || admitted === 'lifecycle-read') && pagedQuery);
     if (!queryValid) return invalid();
-    const { withGrant, pinReader, storedComment } = storeOf(page);
+    const { withGrant, pinReader, storedComment, approvalBasis } = storeOf(page);
     const validKey = (key: unknown) => typeof key === 'string' && key.length > 0 && key.length <= 256;
     const isRevision = (expected: unknown) => typeof expected === 'object' && expected !== null &&
       isDeepStrictEqual(Object.keys(expected).sort(), ['kind', 'revisionHash']) &&
@@ -553,9 +577,10 @@ export function openPagesComments<Actor>(
         if (stored.author !== principal) return Response.json({ code: 'not_author' }, { status: 403 });
       }
       let body: Uint8Array<ArrayBuffer> | undefined;
+      let dropLength = false;
       let capability: 'read' | 'comment' | 'revise' | LifecycleCapability = 'read';
       if (creation || lifecycle || commentWrite) {
-        const bytes = await readBytes(req);
+        let bytes = await readBytes(req);
         if (!bytes) return Response.json({ code: 'body_too_large' }, { status: 413 });
         if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') return invalid();
         let envelope;
@@ -590,7 +615,20 @@ export function openPagesComments<Actor>(
           if (stored.closed && !(!edit && page.canModerate)) return Response.json({ code: 'thread_closed' }, { status: 409 });
           if (edit) {
             if (envelope.content.threadId !== stored.threadId) return invalid();
+            // Order matters: validate the body as sent first (validate-d12.ts
+            // stays unchanged), then rewrite only the attribution. A forged
+            // approved attribution still fails validation above with 400.
             await validateD1Creation('comment', envelope.content, page, undefined, pinReader);
+            const basis = await approvalBasis(commentId, envelope.expected.revisionHash);
+            if (!basis) return Response.json({ code: 'denied' }, { status: 403 });
+            if (originOf(basis.first) === 'ai' && basis.expectedText !== null) {
+              const text = envelope.content.body.text as string;
+              if (hasHiddenChars(text)) return invalid();
+              envelope.content.provenance.attribution = text === basis.expectedText
+                ? AI_APPROVED_SAME_TEXT_ATTRIBUTION : AI_APPROVED_NEW_TEXT_ATTRIBUTION;
+              bytes = Buffer.from(JSON.stringify(envelope), 'utf8');
+              dropLength = true;
+            }
           }
         } else {
           const [, threadId] = lifecycle!;
@@ -613,7 +651,10 @@ export function openPagesComments<Actor>(
         body = new Uint8Array(bytes);
       }
       const headers = new Headers();
-      for (const [name, value] of Object.entries(req.headers)) if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+      for (const [name, value] of Object.entries(req.headers)) {
+        if (value === undefined || (dropLength && name.toLowerCase() === 'content-length')) continue;
+        headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+      }
       const request = new Request(origin + tail + query, { method: req.method, headers, body });
       return await withGrant(capability, (runtime, grant) => runtime.fetch(grant, request)) ?? Response.json({ code: 'denied' }, { status: 403 });
     } catch (error) {
