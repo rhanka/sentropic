@@ -16,7 +16,6 @@ import {
 } from '@sentropic/cluster-mesh';
 
 // The IdP CI target selects this entry point explicitly.
-import './oauth-transport.test';
 import './oauth-web-resume.test';
 
 const idpApp = new URL('../idp-app.ts', import.meta.url);

@@ -23,6 +23,7 @@
 // at a localhost server serving the built web app. This mode uses fixture API
 // responses, a virtual passkey and an optional SCREEN_SMOKE_CAPTURE_DIR.
 
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 
@@ -137,6 +138,112 @@ const checkLoopbackConsent = async (page: Page): Promise<void> => {
   } finally {
     callback.close();
   }
+};
+
+// CI mounts this file alone. Exercise the built login page with a synthetic
+// authenticator and API responses in a fresh context, without the seeded session.
+const checkOAuthTransport = async (page: Page): Promise<void> => {
+  const unavailable = 'Connexion impossible pour le moment. Réessayez dans quelques minutes.';
+  const expired = 'Ce lien de connexion a expiré. Rouvrez la page que vous vouliez voir.';
+  const loginButton = page.getByRole('button', { name: "Se connecter avec ma clé d'accès", exact: true });
+  const timeout = { timeout: 5000 };
+  const consent = '/auth/oauth/consent?state=fixture';
+  const callback = 'https://example.com/callback';
+  const loopback = 'http://127.0.0.1:5399/callback';
+  const active = { json: { magicLinkSignIn: false } };
+  const refusal = (error_description: string) => ({ status: 400, json: { error: 'invalid_request', error_description } });
+  const expiry = refusal('OAuth continuation is invalid or expired.');
+  const unknown = refusal('Unknown OAuth client.');
+  const destination = (Location: string) => ({ status: 200, headers: { Location } });
+  const refusalCallbacks = ['access_denied', 'invalid_scope'].map((error) =>
+    `${callback}?${new URLSearchParams({ error, iss: IDP_BASE_URL, state: 'original+state' })}`);
+  const allowed = [...refusalCallbacks, consent, '/auth/login?continue=fixture', callback, loopback];
+  const allowedUrls = allowed.map((url) => new URL(url, IDP_BASE_URL).href);
+
+  await page.addInitScript(() => {
+    const bytes = new Uint8Array([1]).buffer;
+    const response: AuthenticatorAssertionResponse = {
+      authenticatorData: bytes, clientDataJSON: bytes, signature: bytes, userHandle: null,
+    };
+    navigator.credentials.get = async (): Promise<PublicKeyCredential> => ({
+      id: 'AQ', rawId: bytes, type: 'public-key',
+      response, authenticatorAttachment: 'platform',
+      getClientExtensionResults() { return {}; },
+      toJSON() { return {}; },
+    });
+  });
+
+  type Reply = ReturnType<typeof refusal> | ReturnType<typeof destination> |
+    typeof active | { status: number };
+  let initialPolicy: Reply = active;
+  let freshPolicy: Reply = active;
+  let authorize: Reply = { status: 500 };
+  let calls = { policy: 0, authorize: 0 };
+  let caseNumber = 0;
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().isNavigationRequest() && allowedUrls.includes(url.href)) {
+      return route.fulfill({ contentType: 'text/html', body: 'OAuth destination reached' });
+    }
+    if (url.origin !== IDP_BASE_URL) return route.abort();
+    switch (url.pathname) {
+      case '/api/v1/auth/oauth/login-policy':
+        calls.policy++;
+        return route.fulfill(calls.policy === 1 ? initialPolicy : freshPolicy);
+      case '/api/v1/auth/oauth/authorize':
+        calls.authorize++;
+        return route.fulfill(authorize);
+      case '/api/v1/auth/login/options':
+        return route.fulfill({ json: { options: { challenge: 'AQ', rpId: url.hostname } } });
+      case '/api/v1/auth/login/verify':
+        return route.fulfill({ json: { accessToken: 'fixture', user: { id: 'fixture', email: 'auth-smoke@example.com' } } });
+      case '/api/v1/auth/federation/providers':
+        return route.fulfill({ json: { providers: [] } });
+      default:
+        return url.pathname.startsWith('/api/') ? route.abort() : route.continue();
+    }
+  });
+
+  const login = async (initial: Reply, fresh: Reply = active, resume: Reply = { status: 500 }) => {
+    initialPolicy = initial;
+    freshPolicy = fresh;
+    authorize = resume;
+    calls = { policy: 0, authorize: 0 };
+    await page.goto(`/auth/login?continue=transport-${++caseNumber}`);
+  };
+  await login({ json: { magicLinkSignIn: true } });
+  await page.getByRole('heading', { name: 'Connexion par e-mail', exact: true }).waitFor(timeout);
+  assert.deepEqual(calls, { policy: 1, authorize: 0 });
+  await login({ status: 503 });
+  await page.getByText(unavailable, { exact: true }).waitFor(timeout);
+  assert.deepEqual(calls, { policy: 1, authorize: 0 });
+
+  for (const [freshPolicy, authorizeReply, notice, count] of [
+    [unknown, undefined, unavailable, 0],
+    [expiry, undefined, expired, 0],
+    [active, expiry, expired, 1],
+    [active, unknown, unavailable, 1],
+    ...['javascript:void(0)', 'http://example.com/callback', 'https://user@example.com/callback']
+      .map((url) => [active, destination(url), unavailable, 1] as const),
+  ] as const) {
+    await login(active, freshPolicy, authorizeReply);
+    await page.getByText(notice, { exact: true }).waitFor(timeout);
+    assert.deepEqual(calls, { policy: 2, authorize: count });
+    assert.equal(new URL(page.url()).pathname, '/auth/login');
+  }
+
+  for (const [index, url] of allowed.entries()) {
+    await login(active, active, destination(url));
+    await page.waitForURL(allowedUrls[index], timeout);
+    assert.deepEqual(calls, { policy: 2, authorize: 1 });
+  }
+
+  for (const url of ['//example.com', '/\t/example.com', '/\\example.com', 'https://example.com', consent]) {
+    await page.goto(`/auth/login?${new URLSearchParams({ returnUrl: url })}`);
+    await loginButton.click(timeout);
+    await page.waitForURL(new URL(url === consent ? consent : '/auth/signed-in', IDP_BASE_URL).href, timeout);
+  }
+  console.log('SCREEN-SMOKE: 20 OAuth policy, resume and return URL cases passed');
 };
 
 const main = async (): Promise<void> => {
@@ -403,6 +510,13 @@ const main = async (): Promise<void> => {
     console.log('SCREEN-SMOKE: /userinfo -> sub/email verified OK');
 
     await checkLoopbackConsent(page);
+
+    const transportContext = await browser.newContext({ baseURL: IDP_BASE_URL, locale: 'fr-FR' });
+    try {
+      await checkOAuthTransport(await transportContext.newPage());
+    } finally {
+      await transportContext.close();
+    }
 
     console.log(
       'SCREEN-SMOKE PASS: design-system authorization and both HTTP loopback callbacks completed',
