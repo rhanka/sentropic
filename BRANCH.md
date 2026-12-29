@@ -37,10 +37,10 @@
 - [ ] After the preproduction release, one real call from each client (Claude, Codex, Vibe, agy).
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 1 — Build**
+- [x] **Lot 1 — Build**
   - [x] Role of each person in the answers of both tools.
   - [x] `grant=comment` and back to `grant=read`.
-  - [ ] Section "Access to a page" in `docs/mcp.md`.
+  - [x] Section "Access to a page" in `docs/mcp.md`.
 - [ ] **Lot 2 — Final validation**
   - [ ] `make -f packages/pages/Makefile test-pages-db SCOPE="tests/mcp-access-role.test.ts" ENV=test-mcp-access`
   - [ ] `make -f packages/pages/Makefile test-pages-db SCOPE="tests/artifact-sharing-reader.test.ts tests/mcp-oauth.test.ts tests/artifact-routes.test.ts tests/v0-import.test.ts" ENV=test-mcp-access`
