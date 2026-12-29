@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+import { createPostgresSecurityStore, type SecurityPgExecutor } from '../src/security/postgres.js';
+
+const alice = { app: 'pages', account: 'alice' };
+const time = '2026-12-29T10:00:00.000Z';
+const strike = {
+  id: '7', ...alice, at: new Date(time), ref: 'v1', reasons: [{ code: 'collects', line: 42 }],
+  lifted_at: null, lifted_by: null, cancelled_at: new Date(time), cancelled_by: 'admin',
+};
+
+/** Shape of the SQL only. The shared suites run on real PostgreSQL when CM_PG_URL is given. */
+const recording = (answer: (text: string) => readonly Record<string, unknown>[]) => {
+  const statements: Parameters<SecurityPgExecutor['execute']>[0][] = [];
+  const executor: SecurityPgExecutor = { execute: async (statement) => { statements.push(statement); return { rows: answer(statement.text) }; } };
+  return { statements, store: createPostgresSecurityStore({ executor, schema: 'mesh' }) };
+};
+
+describe('security PostgreSQL store', () => {
+  it('reads the strikes, with reasons as an object or as a text, and only the time when there is none', async () => {
+    const read = (row: Record<string, unknown>) => recording(() => [{ now: new Date(time), ...row }]).store.strikes(alice);
+    const known = { now: time, strikes: [{ at: time, ref: 'v1', reasons: strike.reasons, liftedAt: null, cancelledAt: time }] };
+    expect(await read(strike)).toEqual(known);
+    expect(await read({ ...strike, reasons: JSON.stringify(strike.reasons) })).toEqual(known);
+    expect(await read({ id: null, at: null })).toEqual({ now: time, strikes: [] });
+  });
+
+  it('reads the counts only after a refusal', async () => {
+    const counted = recording(() => [{ app: 'pages' }]);
+    expect(await counted.store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 })).toBeNull();
+    expect(counted.statements).toHaveLength(1);
+    const refused = recording((text) => (text.startsWith('INSERT') ? [] : [{ now: time, minute_start: time, minute_used: 5, day_start: time, day_used: '9' }]));
+    expect(await refused.store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 }))
+      .toEqual({ now: time, minuteStart: time, minuteUsed: 5, dayStart: time, dayUsed: 9 });
+  });
+
+  it('gives each parameter once and in order', async () => {
+    const { statements, store } = recording(() => [{ now: time, id: null }]);
+    await store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 });
+    await store.addStrike(alice, { ref: 'v1', reasons: strike.reasons });
+    await store.strikes(alice);
+    await store.cancel(alice, 'v1', 'admin');
+    await store.lift(alice, time, 'admin');
+    for (const { text, values } of statements) {
+      const used = new Set([...text.matchAll(/\$(\d+)/g)].map(([, number]) => Number(number)));
+      expect([...used].sort((a, b) => a - b)).toEqual(values.map((_, index) => index + 1));
+      expect(text).toContain('mesh.security_');
+    }
+    expect(statements).toHaveLength(5);
+  });
+
+  it('lets an error of the database through', async () => {
+    const { store } = recording(() => { throw new Error('no answer'); });
+    await expect(store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 })).rejects.toThrow('no answer');
+    await expect(store.strikes(alice)).rejects.toThrow('no answer');
+  });
+
+  it('refuses a schema that is not a plain name', () => {
+    const executor = { execute: async () => ({ rows: [] }) };
+    expect(() => createPostgresSecurityStore({ executor, schema: 'a; drop' })).toThrow('invalid schema');
+  });
+});
