@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.55.12
+
+- New `cluster-mesh pages follow` command: signed questions to Pages every 15 seconds; when a comment of the page owner waits on the page, one fixed notice is stored in the session h2a inbox (printed too, with `--once`, after its receipt).
+- Before the first question the command checks the h2a store, the instance and its key and dry-runs the send; a refused start prints a fixed code and never the key. When Pages has not accepted the key yet, it prints the public key and the `artifacts_comments_follow` call to make.
+- The command always ends by itself: after `--once` and its receipt, after 110 minutes at most, or at once on SIGTERM, SIGINT or SIGHUP. No new secret and no new dependency: questions are signed with the session h2a key.
+
 ## 0.55.11
 
 - Require Engram `>=0.38.0 <0.39.0` and pin Engram 0.38.0 in development. Engram releases before 0.38.0 keep the former contract digests.

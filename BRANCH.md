@@ -73,8 +73,8 @@
 - [x] **Lot 3 — W3 the start checks and the command**
   - [x] `start.ts`: every start check refuses alone, prints no key, creates no file (W3a).
   - [x] `command.ts`, `cli.ts` routing loaded only when asked, `README.md` (W3b).
-- [ ] **Lot 4 — W4 version 0.55.12**
-  - [ ] `package.json`, `CHANGELOG.md`, `host-entry.ts`, gemini extension, registry and package-surface specs, selected fixture manifest, remote candidate (BR01-EX1).
+- [x] **Lot 4 — W4 version 0.55.12**
+  - [x] `package.json`, `CHANGELOG.md`, `host-entry.ts`, gemini extension, registry and package-surface specs, selected fixture manifest, remote candidate (BR01-EX1).
   - [ ] Lock files through `make lock-root` and `make lock-api` only (BR01-EX2), run by the conductor.
 - [ ] **Lot 5 — Final validation (conductor, on GitHub)**
   - [ ] `make typecheck-cluster-mesh ENV=test-pages-follow`
