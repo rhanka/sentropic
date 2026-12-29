@@ -230,7 +230,7 @@ test('only the signed-in owner, from the site itself, makes the change', async (
   }
   const theirs = await call(path('neutral'), { headers: { Cookie: other, 'Accept-Language': 'en' } });
   assert.equal(theirs.status, 404);
-  assert.match(theirs.body, /belongs to another account<\/h1><p>Account in use: other@example\.test\.<\/p>/);
+  assert.match(theirs.body, /This page is not available with this account<\/h1><p>Account in use: other@example\.test\.<\/p>/);
   assert.equal((await post({ ...sameOrigin(site), Cookie: other })).status, 404);
   assert.equal(state.visibility, 'private');
   const seen = await call(path('neutral'), { headers: { Cookie: owner } });

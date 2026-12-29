@@ -21,7 +21,7 @@ function refusal(say: Say, code: string, actor: SiteActor): [heading: string, te
     say('Refermez-en une, puis réessayez.', 'Close one, then try again.')];
     case 'own_account': return [say("C'est votre propre compte", 'This is your own account'),
       say('Un autre administrateur doit le faire.', 'Another administrator must do this.')];
-    default: return [say("Cette page n'existe pas, ou appartient à un autre compte", 'This page does not exist, or belongs to another account'),
+    default: return [say("Cette page n'est pas accessible avec ce compte", 'This page is not available with this account'),
       signedInAs(say, actor)];
   }
 }
