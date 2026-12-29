@@ -17,7 +17,7 @@ export const MEMORY_CONTRACT_VERSION = 'memory-binding-v1' as const;
 
 /** Pinned contract-manifest digest, co-signed C2/C6. Never recomputed silently. */
 export const MEMORY_CONTRACT_DIGEST =
-  'sha256:dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee' as const;
+  'sha256:56225f52c736ecc90ffe25dca7fee7cce144f75bf43bed4c7ab5190b79dd3cd9' as const;
 
 export const MEMORY_REQUIRED_PROFILES = Object.freeze([
   'atomic-units-v1',
@@ -236,7 +236,7 @@ export const MEMORY_DESCRIPTOR: ModuleDescriptor = (() => {
 export const MEMORY_METAMODEL_CONTRACT_VERSION = 'memory-binding-v2' as const;
 
 /** Pinned metamodel contract digest, from compiler output. Never recomputed silently. */
-export const MEMORY_METAMODEL_CONTRACT_DIGEST = 'sha256:e74735e994770c3c1ffa90ad41be594a1b2417ba63c50c005e476ea78587f9fb' as const;
+export const MEMORY_METAMODEL_CONTRACT_DIGEST = 'sha256:e2b42e8f01b62a3cf3369fd61173de56fcbae6ae5a156753c67d135dc6163cc4' as const;
 
 export const MEMORY_METAMODEL_KEY_FAMILIES = Object.freeze([
   'memory-metamodel-node-v1',
@@ -297,7 +297,7 @@ export const MEMORY_DREAMING_CONTRACT_VERSION = 'memory-dreaming-v1' as const;
 
 /** Pinned dreaming contract digest, from the deterministic generator. Never recomputed silently. */
 export const MEMORY_DREAMING_CONTRACT_DIGEST =
-  'sha256:e33c0109e5f7e604e394d6aa7000bce68171785068d4d9a735b089fecd2290ba' as const;
+  'sha256:9ef16dbb34d9fa511e44a381de16082db99fd084de9ed6406d7fdf8290354229' as const;
 
 export interface MemoryDreamingKeyFamily {
   readonly family: string;

@@ -522,6 +522,9 @@ COPY --from=idp-web-build /workspace/apps/auth-idp/web/build /workspace/apps/aut
 WORKDIR /workspace/api
 CMD ["node", "dist/index.js"]
 
-# Hotfix: keep the installed image and use the shared code helper in its compiled programs.
+# Hotfix: keep the installed image and replace only the two recompiled programs.
 FROM ghcr.io/rhanka/sentropic-api@sha256:d608d5a0b101b4fc2891d428e771635dd31d5871fdbeab2b22f625cdd23e50d5 AS production
-RUN --mount=type=bind,source=api/ci,target=/mnt node /mnt/shared-code-helper.mjs /workspace
+COPY --from=build /workspace/api/dist /workspace/api/dist
+COPY --from=build /workspace/apps/auth-idp/dist /workspace/apps/auth-idp/dist
+COPY api/src/routes/auth/oauth.ts /workspace/api/src/routes/auth/oauth.ts
+COPY api/src/utils/numeric-code.ts /workspace/api/src/utils/numeric-code.ts
