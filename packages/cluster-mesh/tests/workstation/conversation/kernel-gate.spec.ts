@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Discovery } from '../../../src/workstation/conversation/adapters/codex/process.js';
-import type { Adapter, Binding } from '../../../src/workstation/conversation/adapters/contract.js';
+import { rolloutSource, type Projector } from '../../../src/workstation/conversation/adapters/codex/source.js';
+import type { Adapter, Binding, Source } from '../../../src/workstation/conversation/adapters/contract.js';
 import type { processAt } from '../../../src/workstation/conversation/adapters/vibe/proc-tree.js';
 import { discover } from '../../../src/workstation/conversation/adapters/vibe/process.js';
 import { createRegistry, readRoot } from '../../../src/workstation/conversation/adapters/registry.js';
@@ -24,6 +26,7 @@ type Entry = NonNullable<Awaited<ReturnType<typeof processAt>>>;
 const host = vi.hoisted(() => ({
   codex: undefined as (() => Promise<Discovery>) | undefined,
   vibe: undefined as Adapter | undefined,
+  muse: undefined as Adapter | undefined,
   reading: undefined as (() => void) | undefined,
   tree: undefined as { exe: string; tui: Entry; server: Entry } | undefined,
 }));
@@ -41,6 +44,11 @@ vi.mock('../../../src/workstation/conversation/adapters/vibe/index.js', async im
   adapter: { cli: 'vibe', probe: (...args: Parameters<Adapter['probe']>) => host.vibe!.probe(...args),
     open: (...args: Parameters<Adapter['open']>) => host.vibe!.open(...args) },
 }));
+vi.mock('../../../src/workstation/conversation/adapters/muse/native.js', () => ({
+  adapter: { cli: 'muse', probe: (...args: Parameters<Adapter['probe']>) => host.muse!.probe(...args),
+    open: (...args: Parameters<Adapter['open']>) => host.muse!.open(...args) },
+}));
+vi.mock('../../../src/workstation/conversation/adapters/agy/native.js', () => { throw new Error('This reader is missing'); });
 vi.mock('../../../src/workstation/conversation/adapters/vibe/proc-tree.js', async importOriginal => ({
   ...await importOriginal<object>(),
   foregroundVibe: async () => ({ process: host.tree!.tui, exe: host.tree!.exe }),
@@ -178,4 +186,39 @@ describe('a private Vibe server', () => {
     expect(await terminal({ pipes: ['pipe:[3]', 'pipe:[4]'] })).toBe('absent');
     expect(await terminal({ locks: [nativeId, nativeId.replace(/1$/, '2')] })).toBe('ambiguous');
   });
+});
+
+it('finds Muse in its live process without a launcher, and keeps a terminal when a reader is missing', async () => {
+  const root = { sid, identity: 'fixture', pid: 4200, start: '15', uid: 1000 };
+  const binding: Binding = { root, cli: 'muse', pid: 4201, start: '16', cwd: '/fixture', nativeId, sourceKey: 'log', version: '1.5.5-R11585.1' };
+  const source = {} as Source;
+  const probe = vi.fn<Adapter['probe']>(async () => ({ state: 'bound', binding }));
+  host.muse = { cli: 'muse', probe, open: async () => source };
+  const { signal } = new AbortController();
+  const muse = (await createRegistry()('muse'))!;
+  expect(await muse.probe(root, null, signal)).toEqual({ state: 'bound', binding });
+  expect(await muse.probe(root, binding, signal)).toEqual({ state: 'bound', binding });
+  expect(await muse.open(binding, signal)).toBe(source);
+  probe.mockResolvedValue({ state: 'ambiguous' });
+  expect(await muse.probe(root, null, signal)).toEqual({ state: 'ambiguous' });
+  probe.mockResolvedValue({ state: 'absent' });
+  expect(await muse.probe(root, null, signal)).toEqual({ state: 'unsupported' });
+  expect(await (await createRegistry()('agy'))!.probe(root, null, signal)).toEqual({ state: 'unsupported' });
+});
+
+it('reads the pages of another tool with its own two functions', async () => {
+  const path = join(realpathSync(mkdtempSync(join(tmpdir(), 'projector-'))), 'log.jsonl');
+  onTestFinished(() => rmSync(dirname(path), { recursive: true, force: true }));
+  writeFileSync(path, 'one\ntwo\n');
+  const binding: Binding = { root: { sid, identity: 'fixture', pid: 4200, start: '15', uid: 1000 }, cli: 'muse', pid: 4201,
+    start: '16', cwd: '/fixture', nativeId, sourceKey: 'log', version: '1.5.5-R11585.1' };
+  const project = vi.fn<Projector['project']>(lines => ({ state: 'idle', partial: false,
+    items: lines.map(({ start, text }) => ({ kind: 'text', key: String(start), turn: 'turn', text })) }));
+  const source = rolloutSource(binding, new AbortController(), async use => {
+    const handle = await open(path);
+    try { return await use(handle, (await handle.stat()).size); } finally { await handle.close(); }
+  }, () => 0, { project, readMarker: () => undefined });
+  expect((await source.snapshot()).items).toMatchObject([{ text: 'one' }, { text: 'two' }]);
+  expect(project).toHaveBeenCalledWith(expect.anything(), { state: 'unknown' }, 'log', nativeId);
+  await source.close();
 });
