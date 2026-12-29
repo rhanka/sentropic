@@ -12,8 +12,6 @@ import { threadView } from './thread.ts';
 
 /** A site that says nothing for this long about a new session has no conversation to show. */
 const DISCOVERY_MS = 5000;
-/** The list is made again every two seconds, and one failed check of Claude can pass. After this long, it is an answer. */
-export const UNREADABLE_MS = 6000;
 
 interface Options {
   readonly terminal: ReturnType<typeof openTerminal>;
@@ -52,22 +50,20 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   let lived = false;
   let discovery: ReturnType<typeof setTimeout> | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
-  let refusal: ReturnType<typeof setTimeout> | undefined;
-  let unreadable = false;
 
   // Many events of one moment make one drawing.
   const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
-  /** The refusal of the list has to last: its time starts again. */
-  const again = () => { clearTimeout(refusal); refusal = undefined; };
-  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, said: (text) => actions.said(text), came() { unreadable = false; again(); } });
-  /** What Claude tells is here: it decides alone, unless the list goes on saying that it cannot be read. A cut takes nothing back. */
+  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, said: (text) => actions.said(text) });
+  /** The workstation refuses this conversation of Claude. The other tools say it for a moment, and take a text all the same. */
+  const refusedHere = () => can().read === false && can().claude !== false;
+  /** Refused, and nothing of it is here, nor on its way. Turns on screen stay, and a cut proves nothing. */
+  const unreadable = () => refusedHere() && feed.state === 'live' && !feed.coming && !feed.catchingUp && !feed.messages.length;
+  /** What Claude tells is here: it decides alone. A cut takes nothing back. */
   const told = () => {
     if (feed.state === 'live') lived = true;
     // Without a name in the list, a live conversation is the one of Claude.
-    return !unreadable && can().claude !== false && (feed.state === 'live' || (lived && ['connecting', 'offline'].includes(feed.state)));
+    return !unreadable() && can().claude !== false && (feed.state === 'live' || (lived && ['connecting', 'offline'].includes(feed.state)));
   };
-  /** The workstation refuses this conversation of Claude. The other tools say it for a moment, and take a text all the same. */
-  const refusedHere = () => can().read === false && can().claude !== false;
   /** A conversation that is refused, or that cannot be read and of which nothing else is said, takes no text blindly. */
   const takesText = () => refusedHere() ? false : can().send ?? (can().read === false ? false : undefined);
   const takes = (request: Permission) => (told() || can().answer !== false) && feed.takes(request);
@@ -85,9 +81,10 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const late = feed.catchingUp && now === 'live';
     const state = feed.unseen || late ? 'connecting' : now;
     const { state: doing = '' } = can();
-    return { state, capabilities: feed.capabilities, requests: unreadable ? 0 : requestsOf(turn).length, waiting: !unreadable && waiting(), turn: late ? undefined : turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place,
+    const gone = unreadable();
+    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: !gone && waiting(), turn: late ? undefined : turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place,
       // Once it is refused, its last state may be old: nobody waits for its end, nor for an answer.
-      doing: unreadable || refusedHere() && !told() && ['working', 'waiting_background'].includes(doing) ? '' : doing };
+      doing: gone || refusedHere() && !told() && ['working', 'waiting_background'].includes(doing) ? '' : doing };
   }, draw, () => log.latest());
   const panel = controls(parent, actions, agent);
 
@@ -106,14 +103,6 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     actions.reconcile(data);
     given.reconcile(data);
     changed();
-  }
-
-  /** How long the list has said that this conversation cannot be read, once all of it is there and nothing more comes. During a cut its last word is old, and proves nothing. */
-  function heed() {
-    const refused = refusedHere();
-    if (!refused) unreadable = false;
-    if (!refused || feed.state !== 'live' || feed.coming || feed.catchingUp) again();
-    else refusal ??= setTimeout(() => { unreadable = true; draw(); }, UNREADABLE_MS);
   }
 
   function stateNow(empty: boolean): FeedState {
@@ -137,7 +126,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     else if (state === 'live' && waiting()) setText(banner, 'chat.waiting');
     else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
     // Never an empty thread for a session that works: its state is said, and the field says the rest.
-    else if (state === 'unavailable' && unreadable) setText(banner, 'chat.shareAgain');
+    else if (state === 'unavailable' && unreadable()) setText(banner, 'chat.shareAgain');
     else if (state === 'unavailable' && takesText() !== undefined) {
       const { label = '', place, read } = can();
       setText(banner, read === undefined ? 'chat.unreadYet' : 'chat.unread', { state: label.charAt(0).toUpperCase() + label.slice(1), place: place ? '\n' + place : '' });
@@ -149,7 +138,6 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     if (disposed) return;
     win.cancelAnimationFrame(frame);
     frame = 0;
-    heed();
     const { messages, older } = feed;
     const state = stateNow(!messages.length);
     const turn = current(messages.at(-1));
@@ -210,7 +198,6 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       win.cancelAnimationFrame(frame);
       clearTimeout(discovery);
       clearTimeout(expiry);
-      clearTimeout(refusal);
       actions.dispose();
       given.dispose();
       parent.replaceChildren();

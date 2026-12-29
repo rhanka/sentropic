@@ -31,8 +31,6 @@ interface Options {
   receipt(data: Fields): void;
   /** A new message of the person has just come, live: no older page and no reading that is told again. */
   said?(text: string): void;
-  /** An event of the conversation has just come, whatever its turn, also one that the screen does not show yet. */
-  came?(): void;
 }
 
 /**
@@ -40,7 +38,7 @@ interface Options {
  * or a long absence the site tells the last turns again, and they take the place of the former ones at
  * once, under the older turns that are already read.
  */
-export function conversationFeed({ sid, fetcher, changed, receipt, said, came }: Options) {
+export function conversationFeed({ sid, fetcher, changed, receipt, said }: Options) {
   let state: FeedState = 'connecting';
   let view: string | undefined;
   // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
@@ -132,7 +130,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said, came }:
   function settle() {
     clearTimeout(quiet);
     quiet = setTimeout(() => replace(false), QUIET_MS);
-    limit ??= setTimeout(() => { limit = undefined; replace(true); }, owed || messages().length ? LONGEST_MS : FIRST_MS);
+    limit ??= setTimeout(() => { limit = undefined; replace(true); changed(); }, owed || messages().length ? LONGEST_MS : FIRST_MS);
   }
 
   /** Without one more of them for a while, nobody waits for the others. A live event looks like one of them: it never moves the limit. */
@@ -173,7 +171,6 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said, came }:
       if (owed) { clearTimeout(limit); limit = undefined; }
     } else if (!event.streamId.startsWith('view:')) {
       begun = true;
-      if (state !== 'delivery') came?.();
       if (owed) owe(owed - 1);
     }
     if (event.type === 'status') receipt(event.data);
