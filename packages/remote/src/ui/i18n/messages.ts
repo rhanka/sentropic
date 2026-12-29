@@ -490,6 +490,8 @@ export const messages = {
     en: 'This conversation can no longer be read here. If a new conversation has started on the workstation, share it again.',
     fr: 'Cette conversation n’est plus lisible ici. Si une nouvelle conversation a commencé sur le poste, partage-la de nouveau.',
   },
+  // The same while its former turns are on screen: its field stays open.
+  'chat.partial': { en: 'The next messages may not show here.', fr: 'Les prochains messages peuvent ne pas s’afficher ici.' },
   'chat.unread.connecting': { en: 'Connecting to the session… Your text stays here.', fr: 'Liaison avec la session… Ton texte reste ici.' },
   'chat.unread.kept': { en: 'Not sent. Your text stays here.', fr: 'Non envoyé. Ton texte reste ici.' },
   'chat.unread.unconfirmed': {

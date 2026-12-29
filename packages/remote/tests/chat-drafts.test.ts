@@ -322,7 +322,7 @@ test('a session that ends leaves its text to copy, and another account finds not
   const copied = clipboard({ window });
   button(root, 'Take my text back').click();
   await flow();
-  assert.deepEqual([copied, root.querySelector('.copied')!.textContent], [['almost done'], 'Copied']);
+  assert.deepEqual([copied, root.querySelector('.note')!.textContent], [['almost done'], 'Copied']);
   app.switchTenant();
   sockets[1].ready();
   list();

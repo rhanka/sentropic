@@ -36,6 +36,7 @@
   let jumpButton = $state.raw<HTMLButtonElement>();
 
   let copied = $state('');
+  let partial = $state(false);
 
   async function takeBack() {
     if (controls?.back === 'field') { actions?.takeBack(); await tick(); composer?.focus(); return; }
@@ -69,7 +70,7 @@
         actions = commands;
         return {
           focus: () => composer?.focus(),
-          render(closed, hasStatus, live) {
+          render(closed, hasStatus, live, incomplete) {
             const metadata = props.metadata?.();
             const state = props.terminal.snapshot();
             info = live && !state.refused ? metadata : { ...metadata, model: undefined };
@@ -77,6 +78,7 @@
             doubt = commands.doubt;
             retries = commands.retries;
             unavailable = state.refused || commands.blocked() === 'unavailable';
+            partial = incomplete && !unavailable;
             refresh = () => { controls = controlState(parent.ownerDocument, commands, closed, hasStatus); };
             if (closed) flushSync(refresh);
             else refresh();
@@ -136,7 +138,7 @@
       {@render reclaim()}
     </div>
   {/if}
-  <p class="copied" role="status">{controls?.back === 'copy' ? copied : ''}</p>
+  <p class="note" role="status">{controls?.back === 'copy' ? copied : partial ? messages['chat.partial'][props.locale] : ''}</p>
   {#if controls && actions && refresh && (!unavailable || controls.draft)}
     <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} locale={props.locale}/>
   {/if}
@@ -196,6 +198,6 @@
   .older { align-self: center; }
   .doubt { display: flex; flex-wrap: wrap; }
   .doubt button { flex: 1 0 auto; }
-  .copied { margin: 0; padding: 0 1rem; font-size: .6875rem; color: var(--st-semantic-text-secondary); }
+  .note { margin: 0; padding: 0 1rem; font-size: .6875rem; color: var(--st-semantic-text-secondary); }
   @media (any-pointer: coarse) { .doubt button { min-height: 44px; } }
 </style>

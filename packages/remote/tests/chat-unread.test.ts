@@ -169,6 +169,29 @@ test('turns on screen stay, with their field, whatever the list says and also wh
   assert.deepEqual([...f.gone(), f.root.textContent!.includes('Question un')], [false, false, true]);
 });
 
+test('a conversation refused with its turns on screen says above its open field that the next ones may not show, and only then', async (t) => {
+  const f = await refused(t, { story: turnOf('un') }, true);
+  const note = () => f.root.querySelector('.note')!;
+  f.write('La suite');
+  const open = () => [f.field.value, f.field.readOnly, f.main().disabled];
+  const before = open();
+  assert.equal(note().textContent, '');
+  await f.list(false);
+  assert.equal(note().textContent, says('chat.partial'));
+  assert.equal(note().getAttribute('role'), 'status');
+  assert.equal(note().nextElementSibling!.className.split(' ')[0], 'compose');
+  const said = note().firstChild;
+  await f.list(false);
+  assert.ok(note().firstChild === said, 'said once, and not at each list');
+  assert.deepEqual(open().slice(0, 2), ['La suite', false]);
+  await f.list(true);
+  assert.deepEqual([note().textContent, open()], ['', before]);
+  await f.list(false);
+  await f.site.cut();
+  await f.wait();
+  assert.deepEqual([note().textContent, f.field.value], ['', 'La suite']);
+});
+
 test('a history that comes in pieces is never called unreadable, on its way or once it is there', async (t) => {
   const events = turnOf('un');
   const f = await refused(t, { says: { ...capabilities, liveBoundary: 1 + events.length } });

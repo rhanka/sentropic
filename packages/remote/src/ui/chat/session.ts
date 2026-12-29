@@ -56,8 +56,10 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, said: (text) => actions.said(text) });
   /** The workstation refuses this conversation of Claude. The other tools say it for a moment, and take a text all the same. */
   const refusedHere = () => can().read === false && can().claude !== false;
-  /** Refused, and nothing of it is here, nor on its way. Turns on screen stay, and a cut proves nothing. */
-  const unreadable = () => refusedHere() && feed.state === 'live' && !feed.coming && !feed.catchingUp && !feed.messages.length;
+  /** The same now, with nothing more on its way. A cut proves nothing. */
+  const refusedNow = () => refusedHere() && feed.state === 'live' && !feed.coming && !feed.catchingUp;
+  /** Refused, and nothing of it is here. Turns on screen stay, with their field. */
+  const unreadable = () => refusedNow() && !feed.messages.length;
   /** What Claude tells is here: it decides alone. A cut takes nothing back. */
   const told = () => {
     if (feed.state === 'live') lived = true;
@@ -155,7 +157,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       requests: shown, answerable, given: given.of }));
     // The composer reads the catalogue's pending count through waiting().
     panes(available, requests.length);
-    panel.render(state === 'closed', !messages.length && banner.textContent !== '' && !actions.unread, state === 'live');
+    panel.render(state === 'closed', !messages.length && banner.textContent !== '' && !actions.unread, state === 'live', refusedNow() && messages.length > 0);
     clearTimeout(expiry);
     const next = Math.min(...requests.map(({ expiresAt }) => expiresAt));
     if (Number.isFinite(next)) expiry = setTimeout(draw, Math.min(next - now, 2 ** 31 - 1));
