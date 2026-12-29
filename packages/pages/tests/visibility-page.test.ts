@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { test, type TestContext } from 'node:test';
+import { createOidcSession } from '../server/adapters/oidc.ts';
+import { createZipReader } from '../server/adapters/zip.ts';
+import { userKeyFor } from '../server/adapters/s3.ts';
+import { send } from '../server/app.ts';
+import { createSiteRouter, errorFor, RequestError } from '../server/router.ts';
+import { deleteConfirmationPath } from '../server/v1/delete-confirmation.ts';
+import type { PublicPages, Visibility } from '../server/v1/public-pages.ts';
+import { createShell } from '../shell/svelte/host.ts';
+import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
+import { openPagesBrowser } from './fixtures/v0/browser.ts';
+import { startFakeIdp } from './fixtures/v0/oidc.ts';
+import { client, rawBase, sameOrigin, signIn, site } from './fixtures/v0/server-http.ts';
+
+type SiteOptions = Parameters<typeof createSiteRouter>[0];
+const id = 'a0000000-0000-4000-8000-000000000001';
+const ref = 'b0000000-0000-4000-8000-000000000002';
+const path = (to: string) => `/p/${id}/visibility?to=${to}`;
+
+/** The real router and the real session over HTTP, with the headers of app.ts. One page and one deletion stand for the database. */
+async function fixture(t: TestContext, { readOnly = false, option = true, title = 'A <b>title</b>' } = {}) {
+  const idp = await startFakeIdp(t, site);
+  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '' };
+  const allow = (sub: string) => {
+    if (state.refusal === 'lost') throw new Error('database lost');
+    if (sub !== 'owner') throw new RequestError(404, 'page_not_found');
+    if (state.refusal) throw new RequestError(state.refusal === 'email_not_verified' ? 403 : 409, state.refusal);
+  };
+  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl'> = {
+    async look(_id, { sub }) { allow(sub); return { title, visibility: state.visibility, isOwner: true }; },
+    async setVisibility(artifactId, { sub }, wanted, via) {
+      allow(sub);
+      assert.deepEqual([artifactId, via], [id, 'site']);
+      state.visibility = wanted;
+      return { status: 'changed', visibility: wanted };
+    },
+    publicUrl: (artifactId) => `https://${artifactId}.${rawBase}/`,
+  };
+  const auth = createOidcSession({ siteOrigin: site, issuer: idp.issuer, sessionEncryptionKey: Buffer.alloc(32, 1) });
+  const mine = (found: string, actorId: string) => found === ref && actorId === userKeyFor(idp.issuer, 'owner');
+  const route = createSiteRouter({ shell: createShell(site, rawBase, 'v0'), auth, zip: createZipReader(), ready: async () => undefined,
+    comments: { enabled: false }, v1: { readOnly, browserUpload: false, ...(option && { publicPages }), artifacts: {
+      profile: compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE), actor: auth.artifactsActor,
+      confirmation: { read: async (found: string, actorId: string) => mine(found, actorId) ? { artifactId: id } : undefined,
+        approve: async (found: string, actorId: string) => mine(found, actorId) && (state.approved += 1) > 0 } } } } as unknown as SiteOptions);
+  const server = createServer(async (req, res) => {
+    const target = req.url!;
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    await send(req, res, await route({ req, target, path: target.split('?', 1)[0], origin: site }).catch(errorFor));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const { port } = server.address() as AddressInfo;
+  const call = client(port);
+  const sign = (sub: string, returnTo?: string) => signIn(call, (url) => idp.authorize(url, { claims: { sub, email: `${sub}@example.test` } }), returnTo);
+  return { state, port, call, sign, idp };
+}
+
+test('a click opens the page to everyone, another one closes it', { timeout: 60_000 }, async (t) => {
+  const { state, port, sign } = await fixture(t);
+  const page = await openPagesBrowser(t, port, await sign('owner'));
+  await page.goto(site + path('neutral'));
+  const text = await page.locator('main').innerText();
+  for (const part of ['A <b>title</b>', `https://${id}.${rawBase}/`, 'read and copy it', 'Every later version is public at once']) assert.ok(text.includes(part), text);
+  assert.equal(state.visibility, 'private', 'looking changes nothing');
+  await page.getByRole('button', { name: 'Open to everyone' }).click();
+  await page.getByRole('heading', { name: 'Everyone can open this page' }).waitFor();
+  assert.deepEqual([state.visibility, page.url()], ['neutral', site + path('neutral')]);
+  assert.equal(await page.getByRole('link').getAttribute('href'), `https://${id}.${rawBase}/`);
+  await page.getByRole('button', { name: 'Make private' }).click();
+  await page.getByRole('heading', { name: 'This page is private' }).waitFor();
+  assert.deepEqual([state.visibility, page.url()], ['private', site + path('private')]);
+});
+
+test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
+  const { state, port, sign } = await fixture(t);
+  const page = await openPagesBrowser(t, port, await sign('owner'));
+  await page.goto(site + deleteConfirmationPath + ref);
+  const answer = page.waitForResponse((response) => response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Confirm deletion' }).click();
+  assert.equal((await answer).status(), 204);
+  assert.equal(state.approved, 1);
+});
+
+test('only the signed-in owner, from the site itself, makes the change', async (t) => {
+  const { state, call, sign, idp } = await fixture(t);
+  const [owner, other] = [await sign('owner'), await sign('other')];
+  const post = (headers: Record<string, string>, to = 'neutral') => call(path(to), { method: 'POST', headers });
+  const signIn = `/auth/login?${new URLSearchParams({ return_to: path('neutral') })}`;
+  for (const answer of [await call(path('neutral')), await post(sameOrigin(site))]) {
+    assert.deepEqual([answer.status, answer.headers.location], [303, signIn]);
+  }
+  await sign('owner', path('neutral'));
+  const token = { Authorization: `Bearer ${await idp.accessToken({ sub: 'owner', aud: site, scope: 'pages:artifacts:write', client_id: 'pages-mcp' })}` };
+  assert.equal((await post({ ...sameOrigin(site), ...token })).status, 303, 'a token is not a session');
+  assert.equal((await post(token)).status, 403);
+  for (const origin of ['null', 'https://example.test', `https://${id}.${rawBase}`]) {
+    assert.equal((await post({ Cookie: owner, Origin: origin, 'Sec-Fetch-Site': 'same-site' })).status, 403, origin);
+  }
+  const theirs = await call(path('neutral'), { headers: { Cookie: other } });
+  assert.equal(theirs.status, 404);
+  assert.match(theirs.body, /belongs to another account\. You are signed in as other@example\.test/);
+  assert.equal((await post({ ...sameOrigin(site), Cookie: other })).status, 404);
+  assert.equal(state.visibility, 'private');
+  const seen = await call(path('neutral'), { headers: { Cookie: owner } });
+  assert.match(String(seen.headers['content-security-policy']), /^default-src 'none'; form-action 'self'; frame-ancestors 'none'/);
+  for (const to of ['public', 'other', '', 'neutral&to=private']) assert.equal((await call(path(to), { headers: { Cookie: owner } })).status, 400, to);
+  for (const [refusal, status] of [['email_not_verified', 403], ['not_published', 409], ['limit_exceeded', 409], ['lost', 503]] as const) {
+    state.refusal = refusal;
+    assert.equal((await post({ ...sameOrigin(site), Cookie: owner })).status, status, refusal);
+  }
+});
+
+test('the page refuses during a read-only period, and does not exist without the option', async (t) => {
+  for (const [options, status] of [[{ readOnly: true }, 503], [{ option: false }, 404]] as const) {
+    const { call, sign } = await fixture(t, options);
+    const headers = { ...sameOrigin(site), Cookie: await sign('owner') };
+    for (const method of ['GET', 'POST']) assert.equal((await call(path('neutral'), { method, headers })).status, status);
+  }
+});
