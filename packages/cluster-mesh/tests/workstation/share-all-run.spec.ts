@@ -1,0 +1,85 @@
+/** `h2a remote on --all`, from the verb to the share list (share-all SPEC §3 and table of §4). */
+import { mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import * as localTty from '../../src/workstation/consent/tty-posix.js';
+import { setSessionExcluded } from '../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
+import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
+import { runRemoteControlVerb, runRemoteControlVerbAsync } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
+import { disableRemoteControlServing } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
+import { shareEverySession } from '../../src/workstation/local/h2a/runtime/remote-agent/share-all.js';
+import {
+  clearShareOptIn, readShareAllowlist, revokeAllShareOptIns, setShareOptIn,
+} from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { nativeCatalogueSid as sid } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
+import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
+
+const cleanups: (() => void)[] = [];
+afterEach(() => { vi.restoreAllMocks(); for (const clean of cleanups.splice(0)) clean(); });
+
+const row = (id: string, more = {}) => ({ id, generation: `g-${id}`, incarnation: `i-${id}`, status: 'running' as const,
+  socketPath: '/nowhere', pid: 4000 + id.charCodeAt(0), startedAt: 10, cliHost: id.startsWith('claude') ? 'claude' as const : 'codex' as const, ...more });
+
+function setup(ids = ['a', 'b', 'claude-c']) {
+  const box = createRemoteAgentSandbox();
+  cleanups.push(() => box.dispose());
+  const agent = () => { const lock = acquireRunnerLock(box); if (!lock.ok) throw new Error(lock.message); return lock.handle; };
+  const path = join(box.base, 'transcript.jsonl');
+  writeFileSync(path, 'fixture\n', { mode: 0o600 });
+  const { dev, ino } = statSync(path);
+  const state = { rows: ids.map(id => row(id)), complete: true, shown: [] as string[], conversation: 'one',
+    during: (() => undefined) as () => unknown, reply: (code: string) => code, agent, lock: agent() };
+  vi.spyOn(localTty, 'openPosixControllingTty').mockImplementation(() => ({
+    flushTypeAhead() {}, write(text) { state.shown.push(text); },
+    readLine: async () => { state.during(); return state.reply(/exactly: (\w+)\n> $/.exec(state.shown.at(-1)!)![1]!); } }));
+  const options = { root: box.root, configDir: box.configDir, env: box.env, liveChat: true,
+    readNativeInventory: async () => ({ complete: state.complete, sessions: [...state.rows] }),
+    findConversation: async (pid: number) => ({ pid, procStart: '1', sessionId: state.conversation, cwd: box.root,
+      transcript: { path, dev, ino }, status: 'idle' }) };
+  const on = (more = {}) => runRemoteControlVerbAsync('on', { ...options, all: true, confirm: 'on', isInteractive: true, ...more });
+  const shared = () => { const read = readShareAllowlist(box); return read.ok ? read.file.entries.map(entry => entry.sid).sort() : read.reason; };
+  return { box, state, options, on, shared };
+}
+const sids = (...ids: string[]) => ids.map(sid).sort();
+
+it('shares every session after one code, then only the later ones', async () => {
+  const { box, state, on, shared } = setup();
+  expect(await on()).toEqual({ ok: true, verb: 'on', state: 'ok', all: true, message: 'Shared 3 sessions (1 with their conversation).' });
+  expect(state.shown[0]).toContain('Share these 3 sessions with the site: 1 marked conversation, 2 marked terminal.');
+  expect(state.shown[0]).toContain('  3. conversation  claude  claude-c\n');
+  const read = readShareAllowlist(box);
+  expect(read.ok && read.file.entries.filter(entry => entry.historyRevision).map(entry => entry.sid)).toEqual(sids('claude-c'));
+  expect(read.ok && read.file.version).toBe(4);
+  expect(await on()).toMatchObject({ ok: true, all: true, message: 'All 3 sessions are already shared. Nothing changed.' });
+  expect(readShareAllowlist(box)).toEqual(read);
+  expect(state.shown).toHaveLength(1);
+  state.rows.push(row('later'));
+  expect(await on()).toMatchObject({ message: 'Shared 1 session. Already shared: 3.' });
+  expect(state.shown[1]).toContain('Share this session with the site: 1 marked terminal.');
+  expect(shared()).toEqual(sids('a', 'b', 'claude-c', 'later'));
+});
+
+it('shares only terminals without a request for conversations, and never reduces one', async () => {
+  const { box, state, on } = setup();
+  expect(await on({ liveChat: false })).toMatchObject({ message: 'Shared 3 sessions.' });
+  expect(await on()).toMatchObject({ message: 'Shared 1 session (1 with their conversation). Already shared: 2.' });
+  expect(await on({ liveChat: false })).toMatchObject({ message: 'All 3 sessions are already shared. Nothing changed.' });
+  const read = readShareAllowlist(box);
+  expect(read.ok && read.file.entries.filter(entry => entry.historyRevision)).toHaveLength(1);
+  expect(state.shown).toHaveLength(2);
+});
+
+it('shares nothing without the typed code', async () => {
+  const { state, options, on, shared } = setup();
+  for (const wrong of ['', 'y', 'AAAA']) {
+    state.reply = () => wrong;
+    expect(await on()).toEqual({ ok: false, verb: 'on', all: true, reason: 'terminal-gate', message: 'h2a remote on: nothing was shared.' });
+  }
+  vi.mocked(localTty.openPosixControllingTty).mockImplementation(() => { throw new Error('no terminal'); });
+  expect(await on()).toMatchObject({ ok: false, message: 'h2a remote on: nothing was shared.' });
+  for (const gate of [{ isInteractive: false }, { confirm: undefined }]) expect(await on(gate)).toMatchObject({ ok: false, all: true, reason: 'terminal-gate' });
+  expect(await on({ session: sid('a') })).toMatchObject({ ok: false, all: true, reason: 'invalid-session' });
+  expect(await on({ session: '' })).toMatchObject({ ok: false, all: true, reason: 'invalid-session' });
+  expect(runRemoteControlVerb('on', { ...options, all: true, confirm: 'on', isInteractive: true })).toMatchObject({ ok: false, all: true });
+  expect(shared()).toEqual([]);
+});
