@@ -89,3 +89,11 @@ test('when every member leaves a read that never ends, the same key reads at onc
   assert.deepEqual(await (await next).json(), { value: 2 });
   assert.equal(share.size, 0);
 });
+test('a request that is already over does not read the store', async () => {
+  const share = createReadShare(), store = fakeStore(() => 'x');
+  const gone = share.run('k', AbortSignal.abort(), store.work);
+  await turn();
+  assert.equal(store.runs(), 0, 'the store was not read for nobody');
+  await assert.rejects(gone, { name: 'AbortError' });
+  assert.equal(share.size, 0);
+});

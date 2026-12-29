@@ -48,6 +48,7 @@ export function createReadShare(): ReadShare {
   return { get size() { return entries.size; },
     async run(key, signal, work) {
       for (;;) {
+        if (signal?.aborted) throw signal.reason ?? abortError();
         const existing = entries.get(key);
         if (existing?.started) { await untilSettled(existing.done.catch(() => undefined), signal); continue; }
         if (existing) {
