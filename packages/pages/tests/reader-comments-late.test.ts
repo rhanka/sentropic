@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test, type TestContext } from 'node:test';
 import { chromium, type Page, type Route } from 'playwright-core';
+import { AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION } from '../core/src/review/origin.ts';
 import { pageResource } from '../server/comments/validate-d12.ts';
 import { serveReader } from './fixtures/any-page/reader.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
@@ -36,8 +37,11 @@ async function openHeld(t: TestContext, hold = true) {
   });
   const store = await serveReader(page, 'fragment');
   const resource = pageResource(store.ctx);
-  const ids = [1, 2].map((n) => ({ annotationId: `11111111-0000-4000-8000-00000000000${n}`,
-    threadId: `22222222-0000-4000-8000-00000000000${n}`, commentId: `33333333-0000-4000-8000-00000000000${n}` }));
+  const entry = (n: number) => ({ annotationId: `11111111-0000-4000-8000-00000000000${n}`,
+    threadId: `22222222-0000-4000-8000-00000000000${n}`, commentId: `33333333-0000-4000-8000-00000000000${n}` });
+  const ids = [1, 2].map(entry);
+  const provenance = { attribution: AI_ATTRIBUTION as object, registration: { principal: 'reader', registeredAt: 1 } };
+  const saved = new Map<string, object>();
   const usual = (path: string): object | undefined => {
     if (path.endsWith('/by-resource')) return { nextCursor: null, records: ids.flatMap(({ annotationId, threadId }) => [
       { kind: 'annotation-revision', annotationId, secondary: [], hash: 'a' + annotationId, visualAnchors: [{
@@ -46,7 +50,7 @@ async function openHeld(t: TestContext, hold = true) {
     const thread = ids.find(({ threadId }) => path.includes(threadId));
     if (thread && path.endsWith('/comments')) return { nextCursor: null, records: [{ kind: 'comment-revision', ...thread,
       parentCommentId: null, body: { text: 'Note ' + thread.commentId.slice(-1) }, hash: 'c' + thread.commentId,
-      provenance: { registration: { principal: 'reader', registeredAt: 1 } } }] };
+      provenance, ...saved.get(thread.commentId) }] };
     if (path.endsWith('/lifecycle')) return { records: [], nextCursor: null };
   };
   const held: Held[] = [];
@@ -54,7 +58,15 @@ async function openHeld(t: TestContext, hold = true) {
   const state = { hold };
   await page.route((url) => url.pathname.startsWith('/api/comments/'), async (route: Route) => {
     const path = new URL(route.request().url()).pathname;
-    if (route.request().method() === 'POST') return route.fulfill({ json: { hash: 'written' } });
+    if (route.request().method() === 'POST') {
+      const revision = path.match(/([^/]+)\/revisions$/);
+      if (!revision) return route.fulfill({ json: { hash: 'written' } });
+      const { content, idempotencyKey } = route.request().postDataJSON();
+      const record = { hash: 'revised', body: content.body, provenance: { ...provenance,
+        ...(idempotencyKey.startsWith('approve:') && { attribution: AI_APPROVED_SAME_TEXT_ATTRIBUTION }) } };
+      saved.set(revision[1], record);
+      return route.fulfill({ json: record });
+    }
     const answer = async (json = usual(path), status = 200) => {
       if (!json) return route.fallback();
       await route.fulfill({ status, json });
@@ -74,7 +86,25 @@ async function openHeld(t: TestContext, hold = true) {
       await new Promise<void>((resolve) => { arrived = resolve; });
     }
   };
-  return { page, store, state, next,
+  /** Answers and lets the page read it, for an answer that must change nothing. */
+  const ignored = async ({ path, answer }: Held, json?: object, status?: number) => {
+    const read = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+    await answer(json, status);
+    await (await read).finished();
+    await page.evaluate(() => new Promise<void>((resolve) => { const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => resolve(); port2.postMessage(0); }));
+  };
+  const open = async (n: number) => {
+    if (await page.locator('.st-review-panel').count()) {
+      await page.getByRole('button', { name: /^Commentaires/ }).click();
+      await page.locator('.st-review-panel').waitFor({ state: 'detached' });
+    }
+    await page.getByRole('button', { name: /^Commentaires/ }).click();
+    await page.locator('button.summary').filter({ hasText: `Note ${n}` }).click();
+  };
+  return { page, store, state, next, ignored, open, add: (n: number) => { ids.push(entry(n)); },
+    retry: page.getByRole('button', { name: 'Réessayer', exact: true }),
+    resolve: async (n: number) => { await open(n); await page.getByRole('button', { name: 'Résoudre', exact: true }).click(); },
     reload: () => page.reload({ waitUntil: 'domcontentloaded' }),
     freeze: async () => page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000),
     forward: (ms: number) => page.clock.fastForward(ms),
@@ -83,11 +113,12 @@ async function openHeld(t: TestContext, hold = true) {
 }
 
 /** Opens the page; the context has just answered and the listing waits, with the clock standing still. */
-async function openListing(t: TestContext) {
+async function openListing(t: TestContext, contextTime = 0) {
   const reader = await openHeld(t);
   await reader.reload();
   const [context] = await reader.next('/context');
   await reader.freeze();
+  await reader.forward(contextTime);
   await context.answer();
   const [listing] = await reader.next('/by-resource');
   return { ...reader, listing };
@@ -123,10 +154,98 @@ test('a listing that is stuck shows the message 4500 ms after the last answer', 
   await page.getByText(failure).waitFor({ state: 'hidden' });
 });
 
-test('a server that goes on answering for ever shows the message after 30 s', limits, async (t) => {
-  const { next, forward, message, shown, listing } = await openListing(t);
+test('a second try that is stuck gives the button back 4500 ms later, and so does a third', limits, async (t) => {
+  const { page, next, forward, shown, retry, listing } = await openListing(t);
+  await forward(QUIET);
+  await shown();
+  for (let n = 0; n < 2; n += 1) {
+    await retry.click();
+    const [again] = await next('/by-resource');
+    await forward(QUIET - 1);
+    assert.equal(await retry.isDisabled(), true, 'the try is under way');
+    await forward(1);
+    await page.getByRole('button', { name: 'Réessayer', exact: true, disabled: false }).waitFor();
+    await shown();
+    if (n) await again.answer();
+  }
+  await listing.answer({ code: 'denied' }, 403);
+  for (const { answer } of await next('/comments', 2)) await answer();
+  for (const { answer } of await next('/lifecycle', 2)) await answer();
+  await (await next('/labels'))[0].answer();
+  await page.getByText(failure).waitFor({ state: 'hidden' });
+});
+
+test('an older try that ends does not give the button back during the current one', limits, async (t) => {
+  const { page, reload, next, ignored, freeze, forward, shown, retry } = await openHeld(t);
+  const enabled = page.getByRole('button', { name: 'Réessayer', exact: true, disabled: false });
+  await reload();
+  await next('/context');
+  await freeze();
+  await forward(QUIET);
+  await shown();
+  await retry.click();
+  const [older] = await next('/context');
+  await forward(QUIET);
+  await enabled.waitFor();
+  await retry.click();
+  await next('/context');
+  await ignored(older);
+  assert.equal(await retry.isDisabled(), true);
+  await forward(QUIET);
+  await enabled.waitFor();
+});
+
+test('a listing that is stuck after a late context can be tried again', limits, async (t) => {
+  const { page, reload, next, freeze, forward, shown, retry } = await openHeld(t);
+  await reload();
+  const [context] = await next('/context');
+  await freeze();
+  await forward(QUIET);
+  await shown();
+  await context.answer();
+  await next('/by-resource');
+  await forward(QUIET);
+  await page.getByRole('button', { name: 'Réessayer', exact: true, disabled: false }).waitFor();
+  await retry.click();
+  await next('/by-resource');
+});
+
+for (const kind of ['edit', 'approval'] as const) for (const late of [false, true]) {
+  test(`an ${kind} during a ${late ? 'late' : 'running'} listing ends with the whole list and no message`, limits, async (t) => {
+    const { page, state, add, reload, open, resolve, next, ignored, freeze, forward, message, shown } = await openHeld(t, false);
+    await reload();
+    await page.getByRole('button', { name: 'Commentaires, 2 fils ouverts', exact: true }).waitFor();
+    await freeze();
+    state.hold = true;
+    await resolve(2);
+    const [older] = await next('/by-resource');
+    add(3);
+    if (late) { await forward(QUIET); await shown(); }
+    await open(1);
+    if (kind === 'edit') {
+      await page.getByRole('button', { name: 'Modifier le commentaire' }).click();
+      const box = page.getByRole('textbox', { name: 'Modifier le commentaire' });
+      await box.fill('Note 1 edited');
+      await box.press('Control+Enter');
+    } else await page.getByRole('button', { name: /^Valider le commentaire/ }).click();
+    const [fresh] = await next('/by-resource');
+    await ignored(older, { code: 'denied' }, 403);
+    assert.equal(await message(), late ? 1 : 0, 'the older listing says nothing more');
+    state.hold = false;
+    await fresh.answer();
+    await page.getByRole('button', { name: 'Commentaires, 3 fils ouverts', exact: true }).waitFor();
+    await forward(60_000);
+    assert.equal(await message(), 0);
+    await open(3);
+    await open(1);
+    await page.getByText(kind === 'edit' ? 'Note 1 edited' : /^Écrit par une IA, validé/).first().waitFor();
+  });
+}
+
+test('a server that goes on answering for ever shows the message 30 s after the listing began', limits, async (t) => {
+  const { next, forward, message, shown, listing } = await openListing(t, 2000);
   let step = listing;
-  // The 30 s began with the context, a little more than 1 s before the clock stood still.
+  // The time of the context, more than 3 s here, is not taken from the listing.
   for (const [n, ms] of [4000, 4000, 4000, 4000, 4000, 4000, 2000].entries()) {
     await forward(ms);
     assert.equal(await message(), 0);
@@ -134,7 +253,9 @@ test('a server that goes on answering for ever shows the message after 30 s', li
     [step] = await next('/by-resource');
   }
   // Less than 4500 ms without an answer: only the limit can show it.
-  await forward(QUIET - 100);
+  await forward(3999);
+  assert.equal(await message(), 0);
+  await forward(1);
   await shown();
 });
 
@@ -144,23 +265,15 @@ test('a real failure shows at once', limits, async (t) => {
   await shown();
 });
 
-test('the answers of an older listing do not give the current one more time', limits, async (t) => {
-  const { page, state, reload, next, freeze, forward, message, shown } = await openHeld(t, false);
+test('a new listing has its whole time, and the answers of an older one do not give it more', limits, async (t) => {
+  const { page, state, reload, resolve, next, freeze, forward, message, shown } = await openHeld(t, false);
   await reload();
-  const resolve = async (n: number) => {
-    await page.locator('button.summary').filter({ hasText: `Note ${n}` }).click();
-    await page.getByRole('button', { name: 'Résoudre', exact: true }).click();
-  };
-  const panelButton = page.getByRole('button', { name: 'Commentaires, 2 fils ouverts', exact: true });
-  await panelButton.click();
-  await page.locator('button.summary').first().waitFor();
+  await page.getByRole('button', { name: 'Commentaires, 2 fils ouverts', exact: true }).waitFor();
   await freeze();
   state.hold = true;
   await resolve(1);
   const [older] = await next('/by-resource');
-  await panelButton.click();
-  await page.locator('.st-review-panel').waitFor({ state: 'detached' });
-  await panelButton.click();
+  await forward(4000);
   await resolve(2);
   await next('/by-resource');
   await forward(3000);
