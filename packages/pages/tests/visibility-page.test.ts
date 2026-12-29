@@ -54,7 +54,7 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
       profile: compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE), actor: auth.artifactsActor,
       confirmation: { read: async (found: string, actorId: string) => {
           if (state.refusal === 'lost') throw new Error('database lost');
-          return mine(found, actorId) ? { artifactId: id, approved: state.approved > 0 } : undefined;
+          return mine(found, actorId) ? { artifactId: id, title, approved: state.approved > 0 } : undefined;
         },
         approve: async (found: string, actorId: string) => mine(found, actorId) && (state.approved += 1) > 0 } } } } as unknown as SiteOptions);
   const server = createServer(async (req, res) => {
@@ -117,11 +117,23 @@ test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
   const { state, browse } = await fixture(t);
   const page = await browse('owner');
   await page.goto(site + deleteConfirmationPath + ref);
-  await page.getByRole('button', { name: 'Confirm deletion' }).click();
-  await page.getByRole('heading', { name: 'Deletion confirmed' }).waitFor();
+  await page.getByRole('button', { name: 'Delete permanently' }).click();
+  await page.getByRole('heading', { name: 'Your approval is saved' }).waitFor();
   await page.reload();
   assert.match(await page.locator('main').innerText(), /not deleted yet\. Go back to your assistant/);
   assert.equal(state.approved, 1, 'the result can be read again without a second click');
+});
+
+test('the deletion page shows the title as plain text on one line, then the id', async (t) => {
+  for (const [title, name] of [[' Two\n lines\u202e <b>"x"</b> ', '<p>« Two lines &#60;b&#62;&#34;x&#34;&#60;/b&#62; »</p>'], [' ', '']]) {
+    const { state, call, sign } = await fixture(t, { title });
+    const Cookie = await sign('owner');
+    for (const heading of ['Supprimer cette page ?', 'Votre accord est enregistré']) {
+      const { body } = await call(deleteConfirmationPath + ref, { headers: { Cookie } });
+      assert.ok(body.includes(`<h1>${heading}</h1>${name}<p><small>${id}</small></p>`), body);
+      state.approved = 1;
+    }
+  }
 });
 
 test('the deletion page tells what to do when the link, the session or the database is missing', async (t) => {

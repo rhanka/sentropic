@@ -15,6 +15,7 @@ export function deleteConfirmationInstallScript(assets?: string) {
 type Challenge = {
   ref: string;
   artifactId: string;
+  title: string | null;
   expectedCurrentReleaseId: string | null;
   expiresAt: Date;
   approved: boolean;
@@ -75,6 +76,7 @@ export function createPagesDeleteConfirmation(db: Pick<FinalizeTxClient, 'query'
     async read(ref: string, actorId: string): Promise<Challenge | undefined> {
       const { rows } = await db.query<Challenge>(`SELECT d.ref, d.artifact_id AS "artifactId",
         d.expected_release_id AS "expectedCurrentReleaseId", d.expires_at AS "expiresAt",
+        (SELECT a.metadata->>'title' FROM artifacts.artifacts a WHERE a.id = d.artifact_id) AS title,
         d.approved_at IS NOT NULL AS approved FROM ${table} d WHERE ${active}`,
       [ref, scope, actorId]);
       return rows[0];
