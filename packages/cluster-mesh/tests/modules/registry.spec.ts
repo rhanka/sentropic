@@ -129,6 +129,7 @@ describe('module registry', () => {
     ['0.55.7', true],
     ['0.55.8', true],
     ['0.55.9', true],
+    ['0.55.10', true],
     ['0.55.11', true],
     ['0.56.0', false],
   ] as const)('should enforce the qualified feedbacks boundary for %s (%s)', async (version, admitted) => {

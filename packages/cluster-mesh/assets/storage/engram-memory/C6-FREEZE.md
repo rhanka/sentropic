@@ -25,7 +25,7 @@ reconciles the 0.21.0 handoff with the exact 0.21.3 archive and its three-file
 declaration closure. Source types have no external imports; a test emits one
 declaration and compiles it independently after deleting its source.
 
-Published packages are unchanged: every Engram version before 0.38.0 and every cluster-mesh version before 0.55.11 keep the former digests and the former command. Where a record gives a new value for one of them, the value measured was the former one.
+Published packages are unchanged: every Engram version before 0.38.0 and every cluster-mesh version before 0.55.11 keep the former digests. Engram dropped the former command in 0.37.0. Where a record gives a new value for one of them, the value measured was the former one.
 
 The asset semver is independent of `v4.1`, `memory-binding-v1`, the package
 version and both semantic digests. No digest in this record substitutes for

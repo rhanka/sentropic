@@ -60,7 +60,7 @@
 
 ## Feedback Loop
 - [x] BR01-EX1: `plan/34-BRANCH_feat-engram-fusion.md` renamed from its former name (file name only, content renamed like every plan file); impact: internal plan pointer only; rollback: rename back.
-- [x] BR02-EX1: `Makefile` peer-tool specs and the `lock-engram-038-catalog` recipe (formerly `lock-engram-036-catalog`); reason: the 0.38.0 pin moves `CLUSTER_MESH_PEER_TOOLS` and the qualification `PEERS` tuple; impact: cold-workspace installs resolve `@sentropic/engram@0.38.0` from the renewed tool locks; rollback: restore the 0.36.0 strings and recipe name.
+- [x] BR02-EX1: `Makefile` peer-tool specs and the `lock-engram-038-catalog` and `lock-engram-038-direct` recipes (formerly the two `lock-engram-036` ones); reason: the 0.38.0 pin moves `CLUSTER_MESH_PEER_TOOLS` and the qualification `PEERS` tuple; impact: cold-workspace installs resolve `@sentropic/engram@0.38.0` from the renewed tool locks; rollback: restore the 0.36.0 strings and recipe name.
 - [x] BR02-EX2: `.github/workflows/ci.yml` qualification `PEERS` tuples and `scripts/ci/publishable-ci-wiring.test.mjs` / `scripts/ci/ci-lockfile-installs.test.mjs` expectations; reason: the peer tuples must by construction equal the Makefile tuple and the pinned Engram version; impact: CI wiring guards follow the pin; rollback: restore the 0.36.0 tuples and expectations.
 
 ## AI Flaky tests
@@ -113,7 +113,8 @@
   - [x] Owner authorization parenthesis added in `p3-handoff.md` and `p3-validation.md`
   - [x] History-rewrite commit-id note added to `spec/evidence/engram-rename/DIGEST-MAP.md`
   - [x] Raise @sentropic/engram to 0.38.0 (peer `>=0.38.0 <0.39.0`, pin `0.38.0`) in `package.json`, the catalog range, tests, Makefile specs and CI peer tuples; trial 0.38.0 contract hashes verified unchanged.
-  - [ ] Regenerate the lockfiles from the published 0.38.0 archive (root lock with the conductor; direct-recipe integrity, tool-lock renewal, engram-live 0.2.0-pre.2 and the h2a-client lock in the `LOT2-FINAL-REPORT.md` Needs npm list).
+  - [x] Regenerate the root lock, the API mirror and the tool locks from the published 0.38.0 archive.
+  - [ ] Renew the h2a-client lock from the first h2a release built on Engram 0.38.0 (separate change).
 - [ ] **Lot 6 — Final validation**
   - [ ] `make typecheck-cluster-mesh ENV=test-engram-name`
   - [ ] `make lint-cluster-mesh ENV=test-engram-name`

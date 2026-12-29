@@ -6,7 +6,7 @@ This file links each former digest to the new one. The records keep their result
 - A review, test or receipt that names a new digest was made on the content of the former digest. The only differences are the former name and the digests that depend on it.
 - [p3-owner-authorization.json](../memory-mcp-l5/p3-owner-authorization.json) is unchanged. It keeps the former digest that the owner authorized; its new equivalent is in the last table.
 
-The canonical contract text went from 4,012 to 3,990 bytes. Published packages are unchanged: every Engram version before 0.38.0 and every cluster-mesh version before 0.55.11 keep the former digests and the former command. Where a record gives a new value for one of them, the value measured was the former one.
+The canonical contract text went from 4,012 to 3,990 bytes. Published packages are unchanged: every Engram version before 0.38.0 and every cluster-mesh version before 0.55.11 keep the former digests. Engram dropped the former command in 0.37.0. Where a record gives a new value for one of them, the value measured was the former one.
 
 Commit ids cited in files are the ids before the history rewrite of 28 December 2026; the conductor keeps the correspondence table outside the repository.
 
@@ -35,7 +35,7 @@ Commit ids cited in files are the ids before the history rewrite of 28 December 
 | synthesis-r7.md | 1c53da1d5de03ebfb16a15192efb7aa4f918ebd089f23dde4bbdda7c85ef4d84 | 904e918596842039321cf71a1b01063f40ce5b33f06754efbb1e6d398004f244 |
 | migration-reservation-scan | e6712b535c66b902411a31e4de380bc62ef0e79bb98fa9335dfcd0584564a268 | ad72e8898b22b717dc4c57de720da67377921db260540e66ae8bcf3f1a89f0e1 |
 | workspace-resolved | c8ebe0e25953323c4f6640619b7453ab3b5574b385e70bb1d381e2e08167293f | 742c3101723a3dd0b5900bf7549cf6cf362db91a2d76b9db919a17bfbb9cb189 |
-| tool-locks.json | f63aec7ee2e76f87c6b25c8d50b4e8bd1b4e6a4161fe219effb0521809433a76 | 61934730d8159640dc372f848dcc1a4961aadf3898d305888c27dcfcb236edcd |
+| tool-locks.json | f63aec7ee2e76f87c6b25c8d50b4e8bd1b4e6a4161fe219effb0521809433a76 | eccee073b827b4993df015a0960d26c2fbdd93922e1d0ca68235ebf8daa985e4 |
 | fixture memory-mcp-spec-rules.ts | 64b44d834db6d07c10856118824c51422255799558d0ce6b2e96461d6caf7f2a | edef79afd38f37e7b97009b4a02528dfc1fd890e8c404839ebba0ac4c77ed438 |
 | docs/baselines/app-cm-w0/published-tuple.json | 964aef9d575c182cf9231211f11f5c64d40715e1fb9f289926e1b7bba70b83c6 | 68bb8df8887ddc7c0a4b2af02c65e2d32627c56e1ed523296ad17a26f2aff280 |
 | docs/comments-annotations/evidence/owner-decisions.md | d2c37f82e82f2e39aa36d9e1359898a71e15128a240fd60f840132282b14dff2 | 4aaed8f4c10906d27c6eb6756458d8600362892a7880b317e9464dcb72f5f15c |

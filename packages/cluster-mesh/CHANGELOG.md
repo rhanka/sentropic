@@ -2,8 +2,10 @@
 
 ## 0.55.11
 
-- Require Engram `>=0.38.0 <0.39.0` and pin Engram 0.38.0 in development. Earlier Engram releases keep the former contract digests and the former command name.
-- Workstation memory needs no rebuild: `session.db` records no contract digest, so this release opens it as it is. Update cluster-mesh and Engram together, and do not move or delete the memory folder: the service would create an empty one. A governed memory store in PostgreSQL, or a backup of one, written under the former name is refused when it is opened (`Postgres storage configuration`) and must be rebuilt.
+- Require Engram `>=0.38.0 <0.39.0` and pin Engram 0.38.0 in development. Engram releases before 0.38.0 keep the former contract digests.
+- Workstation memory needs no rebuild: `session.db` records no contract digest, so this release opens it as it is. Update cluster-mesh and Engram together. Do not move or delete the memory folder or its files: without `session.db` the service starts an empty memory, and without `enrolment.json` it records nothing.
+- A governed memory store in PostgreSQL, or a backup of one, written under the former name is refused when it is opened (`Postgres storage configuration`). Only that store must be rebuilt: the session journal in the same schema is still valid, so do not drop the schema.
+- An event stored by an earlier version and sent again unchanged after the update answers 409 instead of `duplicate`. The stored event is kept, and the workstation hooks do not send it again.
 
 ## 0.55.10
 
