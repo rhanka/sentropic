@@ -361,7 +361,8 @@ test('the sharing window reads the future address and receives the resulting sta
   const response = await read();
   assert.equal(response.status, 200);
   assert.deepEqual(JSON.parse(response.body), { state: 'private', visibility: 'private', publicReleaseId: null, isOwner: true, blocked: false,
-    publicUrl: `https://${id}.${rawBase}/`, reasons: [], counts: false, causedSuspension: false, contact: 'pages@example.test' });
+    publicUrl: `https://${id}.${rawBase}/`, reasons: [], counts: false, causedSuspension: false, contact: 'pages@example.test',
+    reportUrl: `mailto:pages%40example.test?subject=%5BSignalement%20Pages%5D%20${id}` });
   state.seen = { publicState: 'waiting', publicReleaseId: null };
   const opened = await call(path('neutral'), { method: 'POST', headers });
   assert.equal(opened.status, 200);
@@ -378,7 +379,8 @@ test('the sharing window reads the future address and receives the resulting sta
   for (const [refusal, status] of [['lost', 503], ['not_published', 409], ['email_not_verified', 403], ['limit_exceeded', 409]] as const) {
     state.refusal = refusal;
     const answer = await call(path('neutral'), { method: 'POST', headers });
-    assert.deepEqual([answer.status, JSON.parse(answer.body)], [status, { error: { code: refusal === 'lost' ? 'provider_unavailable' : refusal } }]);
+    assert.deepEqual([answer.status, JSON.parse(answer.body)], [status, { error: { code: refusal === 'lost' ? 'provider_unavailable' : refusal,
+      ...(refusal === 'limit_exceeded' && { maxOpenPages: 10 }) } }]);
   }
 });
 

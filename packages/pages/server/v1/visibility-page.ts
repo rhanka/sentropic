@@ -22,6 +22,7 @@ async function visibilityJson(pages: PublicPages, artifactId: string, actor: Sit
   const { visibility, state, isOwner, blocked, currentCheck, account, causedSuspension } = await pages.look(artifactId, actor, 'private');
   const refused = currentCheck?.verdict === 'refused' || currentCheck?.verdict === 'bad';
   const publicReleaseId = state?.publicReleaseId ?? null;
+  const contact = pages.settings.contact;
   return Response.json({
     state: blocked ? 'private' : account?.suspension ? 'suspended' : windowState(state?.publicState ?? (refused ? 'refused' : 'private')),
     visibility: blocked ? 'private' : visibility, publicReleaseId, isOwner, blocked,
@@ -31,7 +32,7 @@ async function visibilityJson(pages: PublicPages, artifactId: string, actor: Sit
     causedSuspension: actor.admin && causedSuspension,
     ...(account && { next: account.next }),
     ...(account?.suspension && { suspension: refusalDetails(account.suspension) }),
-    ...(pages.settings.contact && { contact: pages.settings.contact }),
+    ...(contact && { contact, reportUrl: reportUrl(contact, artifactId) }),
   }, { headers: jsonHeaders });
 }
 
@@ -64,6 +65,13 @@ export const reopenedByAdministrator = (say: Say, contact?: string) => contact
 
 const button = (to: Visibility | 'block' | 'unblock' | 'lift', label: string) => `<form method="post" action="?to=${to}"><button>${label}</button></form>`;
 const paragraphs = (...texts: string[]) => texts.map((text) => `<p>${text}</p>`).join('');
+const reportUrl = (contact: string, artifactId: string) => `mailto:${encodeURIComponent(contact)}?subject=${encodeURIComponent(`[Signalement Pages] ${artifactId}`)}`;
+const reportLink = (say: Say, artifactId: string, contact?: string) => {
+  if (!contact) return '';
+  const address = `<a href="${reportUrl(contact, artifactId)}">${plainLine(contact)}</a>`;
+  return paragraphs(say(`Un problème avec une page ? Écrivez à ${address} en collant son lien.`,
+    `A problem with a page? Write to ${address} and include its link.`));
+};
 
 /** A title, then what to do. */
 function refusal(say: Say, code: string, actor: SiteActor, maxOpenPages: number): [heading: string, text: string] {
@@ -204,11 +212,12 @@ async function statePage(say: Say, pages: PublicPages, artifactId: string, actor
       ? paragraphs(`<a href="?to=lift">${liftLabel(say)}</a>`) : button('lift', liftLabel(say)) : '';
     return formPage(say, suspendedTitle(say), paragraphs(name) + currentStatus +
       suspensionText(say, account.suspension, account.next, pages.settings.contact) + publicLink +
-      refresh(say, to) + (visibility !== 'private' ? close : '') + block + lift);
+      refresh(say, to) + (visibility !== 'private' ? close : '') + block + lift + reportLink(say, artifactId, pages.settings.contact));
   }
   if (visibility === 'private' && (currentCheck?.verdict === 'bad' || currentCheck?.verdict === 'refused')) {
     return formPage(say, cannotOpen(say), paragraphs(name) + currentStatus + explained(say, currentCheck.reasons, pages.settings.contact, account?.next) +
-      refresh(say, to) + paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`) + block);
+      refresh(say, to) + paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`) + block +
+      reportLink(say, artifactId, pages.settings.contact));
   }
   if (visibility !== 'private') {
     const address = pages.publicUrl(artifactId, visibility);
@@ -290,7 +299,9 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
       }, cause.advice.retryAfter);
       if (cause instanceof CheckRefused) return visibilityError(cause.status, cause.code,
         { reasons: cause.reasons, counts: cause.counts, ...(cause.next && { next: cause.next }) });
-      return cause instanceof RequestError ? visibilityError(cause.status, cause.code) : visibilityError(503, 'provider_unavailable');
+      if (cause instanceof RequestError) return visibilityError(cause.status, cause.code,
+        cause.code === 'limit_exceeded' ? { maxOpenPages: pages.settings.maxOpenPages } : {});
+      return visibilityError(503, 'provider_unavailable');
     }
     if (!(cause instanceof RequestError)) return failurePage(say, method === 'POST', here);
     if (cause instanceof AccountRefused) {

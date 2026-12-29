@@ -5,7 +5,7 @@ import { test, type TestContext } from 'node:test';
 import type { SiteActor } from '../server/ports.ts';
 import { pagesMcpPath } from '../server/v1/artifact-routes.ts';
 import type { PublicationHooks } from '../server/v1/artifacts.ts';
-import { defaultProtection } from '../server/v1/public-checks.ts';
+import { defaultProtection, type AccountState } from '../server/v1/public-checks.ts';
 import { createPublicPages, type PublicPagesOptions } from '../server/v1/public-pages.ts';
 import { rulesRevision } from '../server/v1/public-rules.ts';
 import { contentOf, startReaderStack } from './fixtures/v0/reader-stack.ts';
@@ -232,6 +232,7 @@ test('after the refusal of an administrator the same files stay closed, until an
   await pages.setVisibility(id, owner, 'private', 'site');
   await assert.rejects(pages.setVisibility(id, owner, 'neutral', 'site'), { code: 'check_refused' });
   await pages.setAccepted(id, third, admin, true);
+  assert.equal(await shown(id), undefined, 'accepting the version does not open a private page');
   await pages.setVisibility(id, owner, 'neutral', 'site');
   assert.equal(await shown(id), third);
   const fourth = await next(id, good('Fourth'));
@@ -247,4 +248,37 @@ test('after the refusal of an administrator the same files stay closed, until an
   const { rows } = await db.query("SELECT action FROM pages_app.access_audit WHERE artifact_id=$1 AND action IN ('accept','refuse') ORDER BY id", [id]);
   assert.deepEqual(rows.map(({ action }) => action), ['refuse', 'accept', 'accept']);
   assert.notEqual(first, second);
+});
+
+test('account protection counts a serious check and accepting it cancels the suspension', live, async (t) => {
+  const { content, start, sign, owner, publish } = await fixture(t, 'pages_public_optional_accounts');
+  await sign('admin');
+  const admin = { ...owner, sub: 'admin', admin: true };
+  const account: AccountState = { next: { minutes: 5 }, suspension: undefined };
+  let strikes = 0;
+  const pages = start(content, undefined, {
+    admit: async () => undefined,
+    status: async () => account.suspension,
+    state: async () => account,
+    strike: async (_owner, { reasons }) => {
+      strikes += 1;
+      account.suspension = { code: 'suspended', retryAt: '2026-12-30T12:05:00Z', retryAfterSeconds: 300, reasons };
+      account.next = { minutes: 15 };
+      return account.suspension;
+    },
+    async cancel() { account.suspension = undefined; account.next = { minutes: 5 }; },
+    async lift() {},
+    message: () => '',
+  });
+  const ordinary = await publish(form);
+  await assert.rejects(pages.setVisibility(ordinary.id, owner, 'neutral', 'site'), { code: 'check_refused', counts: false });
+  assert.equal(strikes, 0);
+  const { id, first } = await publish('<form action="https://www.iana.org/"><input autocomplete="cc-name"></form>');
+  await assert.rejects(pages.setVisibility(id, owner, 'neutral', 'site'), { code: 'suspended', counts: true });
+  assert.equal(strikes, 1);
+  assert.equal((await pages.look(id, admin, 'private')).causedSuspension, true);
+  assert.equal(await pages.publicPage(id), undefined);
+  await pages.setAccepted(id, first, admin, true);
+  assert.equal((await pages.look(id, owner, 'private')).account?.suspension, undefined);
+  assert.equal(await pages.publicPage(id), undefined);
 });

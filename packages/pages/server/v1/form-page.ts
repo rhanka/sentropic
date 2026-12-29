@@ -80,7 +80,7 @@ const brand = `<header><svg width="32" height="32" viewBox="0 0 229.5 229.5" ari
 
 /** `same-origin`: under `no-referrer`, a browser sends the form with `Origin: null`, which the site refuses. */
 const headers = {
-  'Content-Type': 'text/html; charset=utf-8', 'Referrer-Policy': 'same-origin',
+  'Content-Type': 'text/html; charset=utf-8', 'Referrer-Policy': 'same-origin', 'Cache-Control': 'no-store',
   'Content-Security-Policy': `default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; style-src 'sha256-${styleHash}'`,
 };
 
