@@ -58,7 +58,7 @@
 - [x] **Lot 1 — Human confirmation page**
   - [x] FR/EN page from `Accept-Language` (FR default): escaped linked page title, what is lost (comments included), minutes left, current version, signed-in confirmation only, way back to `/`.
   - [x] `Cache-Control: no-store` and `Referrer-Policy: same-origin`; browser navigations get question/allowed/gone/sign-in pages, fetch clients keep 204 and JSON codes; Origin and Sec-Fetch-Site checks unchanged.
-  - [ ] Tests in `packages/pages/tests/artifact-routes.test.ts` (next step).
+  - [x] Tests in `packages/pages/tests/artifact-routes.test.ts`, real click included.
 - [ ] **Lot 2 — Recipe where the model reads it**
   - [ ] `instructions` of the `initialize` result with the full simple cycle.
   - [ ] Same worked cycle in `packages/pages/docs/mcp.md`.

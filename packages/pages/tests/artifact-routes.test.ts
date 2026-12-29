@@ -150,18 +150,26 @@ test('the delete confirmation page is French by default, English on request, and
   assert.match(frenchHtml ?? '', /lang="fr"/);
   assert.match(frenchHtml ?? '', /Supprimer cette page/);
   assert.match(frenchHtml ?? '', /Ce qui sera perdu/);
-  assert.match(frenchHtml ?? '', /valable jusqu/);
+  assert.match(frenchHtml ?? '', /encore \d+ minutes? \(jusqu’à \d{2}:\d{2} UTC\)/);
+  assert.match(frenchHtml ?? '', /Une IA connectée/);
+  assert.match(frenchHtml ?? '', /commentaires/);
+  assert.match(frenchHtml ?? '', /Autoriser la suppression définitive/);
+  assert.match(frenchHtml ?? '', /ne supprime pas encore la page/);
+  assert.ok(frenchHtml?.includes('/p/' + artifactId), frenchHtml);
   assert.ok(frenchHtml?.includes(artifactId.slice(0, 8)), frenchHtml);
   assert.ok(frenchHtml?.includes(releaseId.slice(0, 8)), frenchHtml);
   assert.match(frenchHtml ?? '', /href="\/"/);
   assert.equal(french?.headers.get('cache-control'), 'no-store');
-  assert.equal(french?.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(french?.headers.get('referrer-policy'), 'same-origin');
   assert.deepEqual(approvals, []);
   const english = await get({ 'Accept-Language': 'en' });
   const englishHtml = await english?.text();
   assert.match(englishHtml ?? '', /lang="en"/);
   assert.match(englishHtml ?? '', /Delete this page\?/);
   assert.match(englishHtml ?? '', /What will be lost/);
+  assert.match(englishHtml ?? '', /Allow permanent deletion/);
+  assert.match(englishHtml ?? '', /still valid for \d+ minutes?/);
+  assert.match(englishHtml ?? '', /no longer be reachable/);
   const hostile = fixture({ async invoke() {
     return { ok: true, replayed: false, invocationId: randomUUID(), commitState: 'not_committed',
       result: { status: 200, body: { title: '<b>x</b>', permissions: { write: true } } } } as never;
@@ -188,6 +196,28 @@ test('the confirmation page is cookie-only: Bearer refused, foreign actor not fo
   assert.deepEqual(foreign.approvals, []);
   assert.equal((await send('POST', sameOrigin(site)))?.status, 204);
   assert.deepEqual(approvals, [userKeyFor(actor.iss, actor.sub)]);
+  const navigate = { ...sameOrigin(site), 'Sec-Fetch-Mode': 'navigate', 'Accept-Language': 'en' };
+  const nav = fixture();
+  const navPath = '/api/v1/artifacts/control/delete-confirmations/' + randomUUID();
+  const allowed = await nav.route(new Request(site + navPath, { method: 'POST', headers: navigate }),
+    async (take) => take({}, () => {}));
+  assert.equal(allowed?.status, 200);
+  const allowedHtml = (await allowed?.text()) ?? '';
+  assert.match(allowedHtml, /Deletion allowed/);
+  assert.match(allowedHtml, /not deleted yet/);
+  assert.equal(allowed?.headers.get('referrer-policy'), 'same-origin');
+  const foreignNav = fixture({ actor: async () => ({ ...actor, sub: 'other' }) });
+  const gone = await foreignNav.route(new Request(site + navPath, { method: 'GET', headers: navigate }),
+    async (take) => take({}, () => {}));
+  assert.equal(gone?.status, 404);
+  assert.match((await gone?.text()) ?? '', /no longer valid/);
+  const signedOut = fixture({ actor: async () => null });
+  const signIn = await signedOut.route(new Request(site + navPath, { method: 'GET',
+    headers: { 'Sec-Fetch-Mode': 'navigate', 'Accept-Language': 'en' } }), async (take) => take({}, () => {}));
+  assert.equal(signIn?.status, 401);
+  const signInHtml = (await signIn?.text()) ?? '';
+  assert.match(signInHtml, /Sign-in needed/);
+  assert.ok(signInHtml.includes('/auth/login?return_to=' + encodeURIComponent(navPath)), signInHtml);
 });
 
 test('upload operations use the artifact from the owner-checked page and the cookie must match its URL', async () => {
@@ -471,6 +501,20 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
   assert.match(conflict.message, /another path/u);
   const { rows } = await pool.query('SELECT path FROM artifacts.staged_files WHERE path LIKE $1 ORDER BY path', ['notes%']);
   assert.deepEqual(rows, [{ path: 'notes-2.css' }, { path: 'notes.css' }]);
+
+  // A real browser click approves: the form POST carries the site origin only
+  // when the page allows same-origin referrers.
+  const challenge = await page.evaluate(async ({ id, release }) => {
+    const response = await fetch('/api/artifacts_delete', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ artifactId: id, expectedCurrentReleaseId: release, idempotencyKey: crypto.randomUUID() }) });
+    return { status: response.status, body: await response.json() };
+  }, { id: artifactId, release: releaseId });
+  assert.equal(challenge.status, 409, JSON.stringify(challenge.body));
+  const { managementUrl } = challenge.body.error.details;
+  await page.goto(managementUrl);
+  await page.getByRole('button', { name: 'Allow permanent deletion' }).click();
+  await page.getByRole('heading', { name: 'Deletion allowed' }).waitFor();
 });
 
 test('a large file committed by the upload page waits for its turn, after the page is checked; a small one does not', async () => {
