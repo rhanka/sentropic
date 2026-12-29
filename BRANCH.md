@@ -53,23 +53,23 @@
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 1 — What waits (S1)**
-  - [ ] `waitingComments`: owner page comments, unanswered, unclosed, under 7 days; `waiting` filter of the list tool.
+  - [x] `waitingComments`: owner page comments, unanswered, unclosed, under 7 days; `waiting` filter of the list tool.
 - [x] **Lot 2 — The question (S2a)**
-  - [ ] `follow-question.ts`: pure form, time and signature checks in contract order.
+  - [x] `follow-question.ts`: pure form, time and signature checks in contract order.
 - [x] **Lot 3 — Who follows (S2b)**
-  - [ ] `follow-rows.ts`: accept (7 days, 10 pages), find, stop, in `reader_sessions` rows.
+  - [x] `follow-rows.ts`: accept (7 days, 10 pages), find, stop, in `reader_sessions` rows.
 - [x] **Lot 4 — The owner without a sign-in (S3a)**
-  - [ ] `openAsPrincipal` and `listArtifactCommentsAsPrincipal`, read-only.
+  - [x] `openAsPrincipal` and `listArtifactCommentsAsPrincipal`, read-only.
 - [x] **Lot 5 — The counter (S3b)**
-  - [ ] `page-writes.ts`; one count per settled non-read grant.
+  - [x] `page-writes.ts`; one count per settled non-read grant.
 - [x] **Lot 6 — The memory (S3c)**
-  - [ ] `follow-service.ts`: one shared reading per page, last values kept, `stored` rules.
+  - [x] `follow-service.ts`: one shared reading per page, last values kept, `stored` rules.
 - [x] **Lot 7 — The address (S3d)**
-  - [ ] `GET /api/follow/<artifactId>` before sign-in and same-origin checks.
+  - [x] `GET /api/follow/<artifactId>` before sign-in and same-origin checks.
 - [x] **Lot 8 — The tool (S4)**
-  - [ ] `artifacts_comments_follow`: write scope, page owner only.
+  - [x] `artifacts_comments_follow`: write scope, page owner only.
 - [x] **Lot 9 — Stop and state (S5)**
-  - [ ] `POST /api/comments/<artifactId>/follow`; `follow` field of `/context` for the owner.
+  - [x] `POST /api/comments/<artifactId>/follow`; `follow` field of `/context` for the owner.
 - [ ] **Lot N — Final validation**
   - [ ] Independent review of the branch.
   - [ ] CI green, database suite included (`make test-pages`, `test-pages-db`).
