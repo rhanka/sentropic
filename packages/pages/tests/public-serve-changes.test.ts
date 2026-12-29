@@ -67,14 +67,18 @@ test('a long download is cut once the page has closed, changed its setting or it
   }
 });
 
-test('visitors take their own places: 48 answers, 10 files of a page from S3, and none of a signed-in reader', async () => {
+test('visitors take their own places: 36 answers and 10 files from S3 for a page, and none of another page or of a signed-in reader', async () => {
   const { f, visit } = neutralFixture([html(MiB)]);
-  const sockets = Array.from({ length: 48 }, () => new Socket());
+  const sockets = Array.from({ length: 36 }, () => new Socket());
   const answers = sockets.map((socket) => visit('/', { socket }));
   await settle();
   assert.deepEqual([f.counts.open, f.counts.peak], [10, 10]);
-  await assert.rejects(f.reader.visitors!.rawPublic({ artifactId, releaseId, ownerId: 'owner', visibility: 'neutral' },
-    { method: 'GET', path: '/' }), { status: 503, code: 'too_many_downloads' });
+  // At once, without waiting for a file from S3.
+  await assert.rejects(Promise.race([f.reader.visitors!.rawPublic({ artifactId, releaseId, ownerId: 'owner', visibility: 'neutral' },
+    { method: 'GET', path: '/' }), settle()]), { status: 503, code: 'too_many_downloads' });
+  // The other page is not open here: it gets a place, then finds nothing to read.
+  assert.equal(await f.reader.visitors!.rawPublic({ artifactId: nextId, releaseId, ownerId: 'owner', visibility: 'neutral' },
+    { method: 'GET', path: '/' }), undefined);
   const refused = await visit('/');
   assert.deepEqual([refused.status, refused.headers.get('retry-after')], [503, '5']);
   const signedIn = await Promise.all(Array.from({ length: 10 }, () => f.get('/index.html')));

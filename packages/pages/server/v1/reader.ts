@@ -270,7 +270,8 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
 
   // Visitors without an account never use the places above. 48 answers at once hold 12 MiB of small files at most.
   const takeVisitorPlace = createDownloadPlaces({ max: 20, perAccount: 10 });
-  const takeAnswer = createDownloadPlaces({ max: 48, perAccount: 48, queue: 0 });
+  // One page takes 36 of them at most: some are always left for the other pages.
+  const takeAnswer = createDownloadPlaces({ max: 48, perAccount: 36, queue: 0 });
   const holdVisitorBytes = createByteBudget(48 * SMALL_FILE_BYTES);
 
   /** The decision for a visitor without an account. An error means that the page is not open. */
