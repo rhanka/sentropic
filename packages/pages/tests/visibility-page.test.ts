@@ -264,9 +264,9 @@ test('the page speaks the language of the browser and writes the title on one li
   for (const [language, french] of [['fr-CA,en;q=0.8', true], ['de, en-GB;q=0.7, fr;q=0.5', false], ['de', true], [undefined, true]] as const) {
     const { body } = await call(path('neutral'), { headers: { Cookie, ...(language && { 'Accept-Language': language }) } });
     const title = 'Two lines &#60;b&#62;&#34;x&#34;&#60;/b&#62;';
-    assert.ok(body.includes(french ? `<p>« ${title} »</p>` : `<p>"${title}"</p>`), body);
+    assert.ok(body.includes(`<p><strong>${title}</strong></p>`), body);
     assert.ok(body.includes(french ? '<html lang="fr">' : '<html lang="en">'));
-    assert.ok(body.includes(french ? 'Ouvrir cette page à tout le monde ?' : 'Open this page to everyone?'));
+    assert.ok(body.includes(french ? 'Rendre publique ?' : 'Make public?'));
   }
 });
 
@@ -275,15 +275,16 @@ test('the plain page authorizes only its own stylesheet and fixes the logo size'
   const { body, headers } = await call(path('neutral'), { headers: { Cookie: await sign('owner') } });
   const css = /<style>([\s\S]*?)<\/style>/.exec(body)?.[1];
   assert.ok(css);
-  assert.match(body, /<svg width="32" height="32" viewBox="0 0 229\.5 229\.5" aria-hidden="true">/);
-  assert.equal(createHash('sha256').update(css).digest('base64'), '2KIaGXQQJhtRswVr9BXvfXxu7WVz22TfmxvIrxD2DYQ=');
-  assert.ok(String(headers['content-security-policy']).includes("style-src 'sha256-2KIaGXQQJhtRswVr9BXvfXxu7WVz22TfmxvIrxD2DYQ='"));
+  assert.match(body, /<svg class="brand-logo" width="32" height="32" viewBox="0 0 229\.5 229\.5" aria-hidden="true">/);
+  assert.equal(createHash('sha256').update(css).digest('base64'), 'oiTz+P3Dgb/TX9MeEGkfSK6wEaQPi2VvDuuBquouXdE=');
+  assert.ok(String(headers['content-security-policy']).includes("style-src 'sha256-oiTz+P3Dgb/TX9MeEGkfSK6wEaQPi2VvDuuBquouXdE='"));
+  assert.doesNotMatch(body, /<script|<link|\sstyle=/i);
 });
 
 test('a page outside the account offers the account selection prompt', async (t) => {
   const { call, sign } = await fixture(t);
   const { body } = await call(path('private'), { headers: { Cookie: await sign('other') } });
-  assert.match(body, /&amp;prompt=select_account">Changer de compte<\/a>/);
+  assert.match(body, /&amp;prompt=select_account"[^>]*><svg[^>]*>.*?<\/svg>Autre compte<\/a>/);
   const answer = await call('/auth/login?prompt=select_account');
   assert.equal(new URL(String(answer.headers.location)).searchParams.get('prompt'), 'select_account');
 });
@@ -296,18 +297,19 @@ test('after a click the page shows the state that was read, and a failure never 
     return answer.status === 303 ? call(String(answer.headers.location), { headers }) : answer;
   };
   state.afterChange = () => { state.visibility = 'private'; };
-  assert.match((await click('neutral')).body, /<h1>Open this page to everyone\?/, 'closed again before the page was read');
+  assert.match((await click('neutral')).body, /<\/svg>Make public\?<\/h1>/, 'closed again before the page was read');
   state.afterChange = () => { state.visibility = 'neutral'; };
-  assert.match((await click('private')).body, /<h1>Your page is open to everyone/);
+  assert.match((await click('private')).body, /<\/svg>Public page<\/h1>/);
   // The change is made, then its answer is lost.
   state.afterChange = () => { throw new Error('database lost'); };
   const lost = await click('private');
   assert.equal(lost.status, 503);
-  assert.match(lost.body, /could not be confirmed/);
-  assert.ok(lost.body.includes(`<a href="${path('private')}">Reload to see the current state.</a>`));
+  assert.match(lost.body, /The change is unconfirmed\./);
+  assert.ok(lost.body.includes(`<a href="${path('private')}"`));
+  assert.match(lost.body, /<\/svg>Refresh<\/a>/);
   assert.doesNotMatch(lost.body, /nothing|not be saved/i);
   state.refusal = 'lost';
-  assert.match((await call(path('neutral'), { headers })).body, /current state could not be read/);
+  assert.match((await call(path('neutral'), { headers })).body, /Status unavailable/);
 });
 
 test('both pages of a click accept a change only from the site itself', async (t) => {
@@ -340,25 +342,27 @@ test('only the signed-in owner, from the site itself, makes the change', async (
   }
   const theirs = await call(path('neutral'), { headers: { Cookie: other, 'Accept-Language': 'en' } });
   assert.equal(theirs.status, 404);
-  assert.match(theirs.body, /This page is not available with this account<\/h1><p>Account in use: other@example\.test\.<\/p>/);
+  assert.match(theirs.body, /<\/svg>Page not found<\/h1>/);
+  assert.doesNotMatch(theirs.body, /other@example\.test/);
   assert.equal((await post({ ...sameOrigin(site), Cookie: other })).status, 404);
   assert.equal(state.visibility, 'private');
   const seen = await call(path('neutral'), { headers: { Cookie: owner } });
   assert.match(String(seen.headers['content-security-policy']), /^default-src 'none'; form-action 'self'; frame-ancestors 'none'/);
   for (const to of ['public', 'other', 'block', 'unblock', '', 'neutral&to=private']) assert.equal((await call(path(to), { headers: { Cookie: owner } })).status, 400, to);
   for (const [refusal, status, title, text] of [
-    ['email_not_verified', 403, "L'adresse e-mail de votre compte n'est pas vérifiée", 'Vérifiez-la, puis réessayez.'],
-    ['not_published', 409, "Cette page n'a encore aucune version publiée", "Publiez-la d'abord, puis réessayez."],
-    ['limit_exceeded', 409, "Vous avez déjà 10 pages ouvertes à tous, c'est le maximum", 'Refermez-en une, puis réessayez.'],
-    ['check_refused', 409, 'Cette version ne peut pas être ouverte à tout le monde',
-      '<p>Elle demande un mot de passe ou un code. Fichier &#60;a&#62;.html, ligne 42.</p><p>Elle est trop grande pour être vérifiée : 4 Mo de texte au plus.</p><p>Corrigez-la, publiez une nouvelle version, puis réessayez.</p>'],
-    ['provider_unavailable', 503, 'Vérification indisponible', "La vérification ne répond pas. Rien n'a changé : votre page n'est pas ouverte. Réessayez plus tard."],
-    ['own_account', 409, "C'est votre propre compte", 'Un autre administrateur doit le faire.'],
-    ['lost', 503, "Le changement n'a pas pu être confirmé", "Rechargez pour voir l'état actuel."]] as const) {
+    ['email_not_verified', 403, 'Publication impossible', 'Votre adresse e-mail n’est pas vérifiée.'],
+    ['not_published', 409, 'Publication impossible', 'Cette page n’a aucune version publiée.'],
+    ['limit_exceeded', 409, 'Publication impossible', 'Vous avez atteint la limite de 10 pages publiques.'],
+    ['check_refused', 409, 'Page refusée',
+      '<p>Champ de mot de passe</p><code class="plain-value" tabindex="0" title="&#60;a&#62;.html:42">&#60;a&#62;.html:42</code>'],
+    ['provider_unavailable', 503, 'Vérification indisponible', 'Réessayez plus tard.'],
+    ['own_account', 409, 'Publication impossible', 'Un autre administrateur doit agir.'],
+    ['lost', 503, 'Publication impossible', 'Le changement reste à confirmer.']] as const) {
     state.refusal = refusal;
     const { status: found, body } = await post({ ...sameOrigin(site), Cookie: owner });
     assert.equal(found, status, refusal);
-    for (const part of [`<title>${title}</title>`, `<h1>${title}</h1>`, text]) assert.ok(body.includes(part), body);
+    for (const part of [`<title>${title}</title>`, `</svg>${title}</h1>`, text]) assert.ok(body.includes(part), body);
+    if (refusal === 'check_refused') assert.doesNotMatch(body, /Page trop volumineuse|<a>\.html/);
   }
 });
 
