@@ -150,6 +150,11 @@ export class PieceTokenizer extends Tokenizer {
 const textModes = new Map([['script', TokenizerMode.SCRIPT_DATA], ['style', TokenizerMode.RAWTEXT], ['xmp', TokenizerMode.RAWTEXT],
   ['iframe', TokenizerMode.RAWTEXT], ['noembed', TokenizerMode.RAWTEXT], ['noframes', TokenizerMode.RAWTEXT],
   ['title', TokenizerMode.RCDATA], ['textarea', TokenizerMode.RCDATA], ['plaintext', TokenizerMode.PLAINTEXT]]);
+const svgIntegration = new Set(['foreignobject', 'desc', 'title']);
+const mathText = new Set(['mi', 'mo', 'mn', 'ms', 'mtext']);
+const htmlVoid = new Set('area base br col embed hr img input keygen link meta param source track wbr'.split(' '));
+const exitsForeign = new Set(('b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li listing ' +
+  'menu meta nobr ol p pre ruby s small span strong strike sub sup table tt u ul var').split(' '));
 
 export type MarkupReader = {
   tag(name: string, attributes: ReadonlyMap<string, string>, line: number): void;
@@ -167,9 +172,11 @@ export type MarkupReader = {
 export async function readMarkup(html: string, reader: MarkupReader, { xml = false, line: first = 1, signal }: {
   xml?: boolean; line?: number; signal?: AbortSignal;
 } = {}) {
-  let depth = 0;
-  // In foreign elements some text and comments also need to be considered as markup.
-  let inside: { name: string; line: number; parts?: string[]; held: number } | undefined;
+  type Text = { name: string; line: number; parts?: string[]; held: number };
+  type Element = { name: string; namespace: 'svg' | 'math' | 'html' | 'xml'; integration: boolean; previousText?: Text; text?: boolean };
+  const stack: Element[] = [];
+  const openNames = new Map<string, number>();
+  let inside: Text | undefined;
   const lineOf = ({ location }: Token.Token) => (location?.startLine ?? 1) + first - 1;
   const nameOf = ({ tagName }: Token.TagToken) => tagName.slice(tagName.lastIndexOf(':') + 1).toLowerCase();
   const text = (token: Token.CharacterToken) => {
@@ -180,39 +187,63 @@ export async function readMarkup(html: string, reader: MarkupReader, { xml = fal
     }
     reader.text(inside?.name, token.chars, lineOf(token));
   };
-  const close = () => {
-    if (!inside) return;
-    reader.close(inside.name);
-    if (inside.parts?.some((part) => part.includes('<'))) reader.again(inside.parts.join(''), inside.line);
-    inside = undefined;
+  const pop = () => {
+    const frame = stack.pop()!;
+    const open = openNames.get(frame.name)! - 1;
+    if (open) openNames.set(frame.name, open);
+    else openNames.delete(frame.name);
+    if (frame.text && inside) {
+      reader.close(inside.name);
+      if (inside.parts?.some((part) => part.includes('<'))) reader.again(inside.parts.join(''), inside.line);
+      inside = frame.previousText;
+    }
+  };
+  const context = () => {
+    const parent = stack.at(-1);
+    tokenizer.inForeignNode = xml || Boolean(parent && parent.namespace !== 'html');
+    tokenizer.keepComments = !xml && tokenizer.inForeignNode && !parent?.integration;
   };
   const handler: TokenHandler = {
-    onParseError: null, onDoctype() {}, onNullCharacter() {}, onCharacter: text, onWhitespaceCharacter: text, onEof: close,
+    onParseError: null, onDoctype() {}, onNullCharacter() {}, onCharacter: text, onWhitespaceCharacter: text,
+    onEof() { while (stack.length) pop(); },
     onComment(token) { if (tokenizer.keepComments) reader.again(token.data, lineOf(token)); },
     onStartTag(token) {
       const [name, line] = [nameOf(token), lineOf(token)];
-      reader.tag(name, new Map(token.attrs.map((entry) => [entry.name.toLowerCase(), entry.value])), line);
-      if ((name === 'svg' || name === 'math') && !token.selfClosing) {
-        depth += 1;
-        tokenizer.keepComments = !xml;
+      const attributes = new Map(token.attrs.map((entry) => [entry.name.toLowerCase(), entry.value]));
+      reader.tag(name, attributes, line);
+      let parent = stack.at(-1);
+      if (!xml && (exitsForeign.has(name) || (name === 'font' && ['color', 'face', 'size'].some((key) => attributes.has(key))))) {
+        while (parent && parent.namespace !== 'html' && !parent.integration) { pop(); parent = stack.at(-1); }
       }
+      let namespace: Element['namespace'] = parent?.namespace ?? 'html';
+      if (xml) namespace = 'xml';
+      else if (namespace === 'html' || (parent?.integration && !(namespace === 'math' && mathText.has(parent.name) &&
+        (name === 'mglyph' || name === 'malignmark')))) namespace = name === 'svg' || name === 'math' ? name : 'html';
+      else if (namespace === 'math' && parent?.name === 'annotation-xml' && name === 'svg') namespace = 'svg';
       const mode = textModes.get(name);
-      if (mode === undefined) return;
-      close();
-      const tags = xml || depth > 0;
-      if (tags && token.selfClosing) {
+      const foreign = namespace !== 'html';
+      if (foreign && token.selfClosing) {
         if (name === 'script' && !xml) reader.unclear(line);
-        return;
+      } else if (foreign || mode !== undefined || (stack.length && !htmlVoid.has(name))) {
+        if (stack.length >= 1000) throw new OversizedTagError(line - first + 1);
+        const integration = namespace === 'svg' ? svgIntegration.has(name) : namespace === 'math' &&
+          (mathText.has(name) || (name === 'annotation-xml' && /^(?:text\/html|application\/xhtml\+xml)$/i.test(attributes.get('encoding') ?? '')));
+        stack.push({ name, namespace, integration, ...(mode !== undefined && { previousText: inside, text: true }) });
+        openNames.set(name, (openNames.get(name) ?? 0) + 1);
+        if (mode !== undefined) {
+          if (inside) reader.close(inside.name);
+          inside = { name, line, held: 0, ...(foreign && !xml && name !== 'script' && name !== 'style' && { parts: [] }) };
+          if (!foreign) tokenizer.state = mode;
+        }
       }
-      inside = { name, line, held: 0, ...(tokenizer.keepComments && { parts: [] }) };
-      if (!tags) tokenizer.state = mode;
+      context();
     },
     onEndTag(token) {
       const name = nameOf(token);
-      if (name === inside?.name) close();
-      if ((name === 'svg' || name === 'math') && depth) {
-        depth -= 1;
-        tokenizer.keepComments = !xml && depth > 0;
+      if (openNames.has(name)) {
+        while (stack.at(-1)?.name !== name) pop();
+        pop();
+        context();
       }
     },
   };

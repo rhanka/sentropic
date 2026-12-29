@@ -168,6 +168,11 @@ test('ordinary inline documents, scripts and documentation addresses remain read
   assert.equal(await codes('<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><p>Help</p></xsl:template></xsl:stylesheet>', 'help.xsl'), '');
 });
 
+test('an SVG export can hold a long stylesheet and a literal example in a text area', async () => {
+  const style = '.item { fill: red; }'.repeat(10_000);
+  assert.equal(await codes(`<svg><style><![CDATA[${style}]]></style><foreignObject><textarea><input type=password></textarea></foreignObject></svg>`), '');
+});
+
 test('a file that cannot be read gives no verdict', async () => {
   await assert.rejects(checkVersion([{ ...file('a.html', ''), read: async () => { throw new Error('storage lost'); } }], { maxTextMiB: 4 }), /storage lost/);
 });

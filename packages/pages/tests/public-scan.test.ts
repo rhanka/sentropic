@@ -48,6 +48,8 @@ test('foreign markup handling ends with the SVG drawing', async () => {
   assert.deepEqual(await read('<svg><script/></svg>'), ['1<svg>', '1<script>', '1unclear']);
   assert.deepEqual(await read('<svg><script/><style><![CDATA[a>b]]></style></svg>', true),
     ['1<svg>', '1<script>', '1<style>', '1style:a>b', '/style']);
+  assert.deepEqual(await read('<svg><style><![CDATA[a>b]]></style><foreignObject><textarea><b></textarea></foreignObject></svg>'),
+    ['1<svg>', '1<style>', '1style:a>b', '/style', '1<foreignobject>', '1<textarea>', '1textarea:<b>', '/textarea']);
 });
 
 test('a value or a comment longer than a piece stays whole, and an oversized tag is refused', async () => {
