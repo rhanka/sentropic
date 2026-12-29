@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseConfig } from '../config.ts';
+import { filesPart, readNginxFiles } from './files.mjs';
 import { rollout } from './rollout.mjs';
 
 const digest = 'sha256:' + 'a'.repeat(64);
@@ -239,3 +241,66 @@ test('rollout accepts the nginx part as an argument and refuses a pod above 1000
     assert.throws(() => rollout('ns', digest, text, config, { cpuMilli: 200 }), /invalid nginx part/);
   }
 });
+
+function filesExpectation(namespace, texts, socketDir) {
+  const name = 'pages-files-' + createHash('sha256').update(JSON.stringify(texts)).digest('hex').slice(0, 16);
+  const labels = { 'app.kubernetes.io/name': 'remote' };
+  const probe = (periodSeconds, failureThreshold) => ({ httpGet: { path: '/livez', port: 'files-health' },
+    periodSeconds, timeoutSeconds: 2, failureThreshold });
+  return { cpuMilli: 200,
+    container: { name: 'pages-files',
+      image: 'ghcr.io/rhanka/base/web@sha256:e57c04b74900e2d844742ff579429b2d0c1cc05d681d3d2ff1ccaf1c9b41df70',
+      securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } },
+      resources: { requests: { cpu: '10m', memory: '32Mi' }, limits: { cpu: '200m', memory: '256Mi' } },
+      volumeMounts: [
+        { name: 'pages-files', mountPath: '/etc/nginx', readOnly: true },
+        { name: 'pages-files-tmp', mountPath: '/tmp' },
+        { name: 'socket', mountPath: socketDir, readOnly: true },
+      ],
+      ports: [
+        { name: 'files', containerPort: 8082 },
+        { name: 'files-health', containerPort: 9092 },
+      ],
+      readinessProbe: probe(5, 2), livenessProbe: probe(10, 3) },
+    volumes: [
+      { name: 'pages-files', configMap: { name, defaultMode: 0o440 } },
+      { name: 'pages-files-tmp', emptyDir: { medium: 'Memory', sizeLimit: '16Mi' } },
+    ],
+    documents: [
+      { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name, namespace }, immutable: true,
+        data: { 'nginx.conf': texts[0], 'private-files.conf': texts[1], 'installation.conf': texts[2] } },
+      { apiVersion: 'v1', kind: 'Service', metadata: { name: 'pages-files', namespace },
+        spec: { type: 'ClusterIP', selector: labels, ports: [{ name: 'files', port: 8082, targetPort: 'files' }] } },
+      { apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy', metadata: { name: 'pages-files', namespace },
+        spec: { podSelector: { matchLabels: labels }, policyTypes: ['Ingress'],
+          ingress: [{ from: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'traefik' } } }],
+            ports: [{ protocol: 'TCP', port: 8082 }] }] } },
+    ] };
+}
+
+test('filesPart is exactly the third container of STP-APPS section 1', () => {
+  const texts = ['nginx-text', 'private-text', 'installation-text'];
+  const part = filesPart('sentropic-apps-remote-preprod', texts, '/run/instance/slots/site');
+  assert.deepEqual(part, filesExpectation('sentropic-apps-remote-preprod', texts, '/run/instance/slots/site'));
+  for (const field of ['command', 'args', 'env', 'envFrom', 'lifecycle', 'startupProbe'])
+    assert.equal(field in part.container, false, field);
+  assert.equal(part.documents[1].spec.publishNotReadyAddresses, undefined);
+  assert.equal('egress' in part.documents[2].spec, false);
+  const changed = filesPart('ns', ['nginx-textx', texts[1], texts[2]], '/run/instance/slots/site');
+  assert.notEqual(changed.volumes[0].configMap.name, part.volumes[0].configMap.name);
+  assert.equal(changed.documents[0].metadata.name, changed.volumes[0].configMap.name);
+  const swapped = filesPart('ns', [texts[1], texts[0], texts[2]], '/run/instance/slots/site');
+  assert.notEqual(swapped.volumes[0].configMap.name, part.volumes[0].configMap.name);
+  assert.throws(() => filesPart('ns', texts.slice(0, 2), '/run/instance/slots/site'), /invalid files/);
+  assert.throws(() => filesPart('', texts, '/run/instance/slots/site'), /invalid files/);
+  assert.throws(() => filesPart('ns', texts, 'relative'), /invalid files/);
+  assert.equal(readNginxFiles('no-such-tier'), null);
+  const text = readFileSync(new URL('../examples/preproduction.json', import.meta.url), 'utf8');
+  const docs = rollout('ns', digest, text, parseConfig(text), part).split('\n---\n').map(s => JSON.parse(s));
+  assert.deepEqual(docs.map(d => d.kind),
+    ['NetworkPolicy', 'ConfigMap', 'Service', 'Service', 'ConfigMap', 'Service', 'NetworkPolicy', 'Deployment']);
+  const spec = docs.find(d => d.kind === 'Deployment').spec.template.spec;
+  assert.deepEqual(spec.containers[2], part.container);
+  assert.deepEqual(spec.volumes.slice(-2), part.volumes);
+});
+
