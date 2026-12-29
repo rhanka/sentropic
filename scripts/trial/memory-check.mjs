@@ -308,7 +308,13 @@ const totalProblems = (problems) => Object.values(problems).reduce((sum, n) => s
 // enrollment.ts, storage/sqlite/scope-rows.ts).
 function parseDatabase(databaseFile, workspaceId) {
   const problems = newProblems();
-  const result = { events: [], position: '0', decisions: 0, problems };
+  // Counts only (schema prefixes, formats, booleans): which digest
+  // check fires on a real database. Never a value.
+  const digestShape = {
+    records: {},
+    text: { events: 0, boundedPresent: 0, turnPresent: 0, equal: 0, boundedMatches: 0, turnMatches: 0 },
+  };
+  const result = { events: [], position: '0', decisions: 0, problems, digestShape };
   let db;
   try { db = new DatabaseSync(databaseFile); } catch { problems.structure += 1; return result; }
   try {
@@ -342,6 +348,13 @@ function parseDatabase(databaseFile, workspaceId) {
       // 'record' and 'aggregate' (singular), not the map field names.
       if (row.kind === 'record') {
         const data = value.bytes?.data;
+        const prefix = `${parts[0]}/${parts[1]}`;
+        const slot = digestShape.records[prefix] ??= { checked: 0, mismatched: 0, formats: {} };
+        slot.formats[String(value.bytes?.format)] = true;
+        if (typeof data === 'string' && typeof value.contentHash === 'string') {
+          slot.checked += 1;
+          if (value.contentHash !== `sha256:${sha256Text(data)}`) slot.mismatched += 1;
+        }
         if (typeof data === 'string' && typeof value.contentHash === 'string'
           && value.contentHash !== `sha256:${sha256Text(data)}`) problems.digestMismatches += 1;
         if (parts[0] === 'session-front' && parts[1] === 'replay-v1' && parts[2] === 'event') {
@@ -406,8 +419,15 @@ function parseDatabase(databaseFile, workspaceId) {
       const citation = payload.sessionCitation ?? {};
       const recorded = typeof citation.contentDigest === 'string'
         ? citation.contentDigest.replace(/^sha256:/, '') : null;
-      const candidates = [payload.boundedTurnText, parsed.turnText?.text]
-        .filter((text) => typeof text === 'string');
+      const boundedText = typeof payload.boundedTurnText === 'string' ? payload.boundedTurnText : null;
+      const turnText = typeof parsed.turnText?.text === 'string' ? parsed.turnText.text : null;
+      const candidates = [boundedText, turnText].filter((text) => text !== null);
+      digestShape.text.events += 1;
+      if (boundedText !== null) digestShape.text.boundedPresent += 1;
+      if (turnText !== null) digestShape.text.turnPresent += 1;
+      if (boundedText !== null && turnText !== null && boundedText === turnText) digestShape.text.equal += 1;
+      if (recorded !== null && boundedText !== null && sha256Text(boundedText) === recorded) digestShape.text.boundedMatches += 1;
+      if (recorded !== null && turnText !== null && sha256Text(turnText) === recorded) digestShape.text.turnMatches += 1;
       if (candidates.length === 0) problems.missingTexts += 1;
       for (const text of candidates) {
         if (recorded === null || sha256Text(text) !== recorded) problems.digestMismatches += 1;
@@ -487,6 +507,17 @@ function inspectCommand(folder) {
         + `orphan-events=${parsed.problems.orphanEvents} malformed-rows=${parsed.problems.malformedRows} `
         + `structure=${parsed.problems.structure} missing-database=${missingDatabase}\n`,
       );
+      const ds = parsed.digestShape;
+      if (ds) {
+        const rec = Object.entries(ds.records)
+          .map(([prefix, slot]) => `${prefix}:checked=${slot.checked},mismatched=${slot.mismatched},formats=${Object.keys(slot.formats).join('|')}`)
+          .join(' ');
+        process.stdout.write(
+          `digestshape folder=${index + 1} records[${rec}] textEvents=${ds.text.events} `
+          + `boundedPresent=${ds.text.boundedPresent} turnPresent=${ds.text.turnPresent} equal=${ds.text.equal} `
+          + `boundedMatches=${ds.text.boundedMatches} turnMatches=${ds.text.turnMatches}\n`,
+        );
+      }
     });
     if (workspaceIds.length === 0) problemsTotal += 1;
     process.stdout.write(`folders=${workspaceIds.length} events=${eventsTotal} problems=${problemsTotal}\n`);
