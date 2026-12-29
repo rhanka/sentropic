@@ -52,7 +52,9 @@ import { acquireRunnerLock, outdatedAgent, outdatedAgentMessage } from "./runner
 import { clearTrunkPongAnchor, obsoletePongAnchor, readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
 import { shareEverySession } from "./share-all.js";
-import { revokeAllSessionShares, revokeSessionShare, stopAllSharesForOlderAgent } from "./share-revocation.js";
+import {
+  revokeAllSessionShares, revokeSessionShare, SHARE_REVOCATION_ALL_ACK_TIMEOUT_MS, stopAllShares, stopAllSharesForOlderAgent
+} from "./share-revocation.js";
 import {
   disableRemoteControlServing,
   withServingLock,
@@ -364,9 +366,9 @@ export type RemoteControlResult =
       readonly entryRemoved?: boolean;
       readonly acked?: boolean;
       readonly ackWaitMs?: number;
-      /** `off` under an older agent: every shared session was stopped, not one. */
+      /** `off` with `all`, or under an older agent: every shared session was stopped. */
       readonly stoppedAll?: boolean;
-      /** `off` under an older agent: how many sessions were shared. */
+      /** With `stoppedAll`: how many sessions were shared. */
       readonly stoppedCount?: number;
       readonly message?: string;
       /** `on` / `off` with `all`: `message` is the whole plain text to print. */
@@ -566,6 +568,40 @@ async function stopAllSharesBecauseOlderAgent(
     message: `h2a remote off: every shared session was stopped (${sessions}) because the running Remote agent is an older version and cannot stop one alone; sharing stays unavailable until Remote is restarted.${
       confirmed ? "" : " The stop is not fully confirmed (unconfirmed), so Remote serving is blocked until you run `h2a remote up --confirm up`."
     }`
+  };
+}
+
+/** `off --all`: asks nothing. An older agent takes the path of `off <session>`. */
+async function stopEverySession(
+  options: RemoteControlRunOptions,
+  env: Readonly<Record<string, string | undefined>>
+): Promise<RemoteControlResult> {
+  if (outdatedAgent(options)) return stopAllSharesBecauseOlderAgent(options, env);
+  const running = () => runnerMayBeRunning({ ...options, env });
+  // With no agent there is no answer to wait for: the empty list is the stop.
+  const stopped = await stopAllShares({ ...options, env,
+    ackTimeoutMs: running() ? options.ackTimeoutMs ?? SHARE_REVOCATION_ALL_ACK_TIMEOUT_MS : 0 });
+  const confirmed = stopped.ok && !stopped.stepFailed && (stopped.acked || !running());
+  let blocked = "Remote is blocked until you run h2a remote down, then h2a remote up --confirm up.";
+  let latched = true;
+  if (!confirmed) {
+    try {
+      disableRemoteControlServing(options.root);
+    } catch {
+      latched = false;
+      blocked = "Remote could not be blocked either. Run h2a remote down now.";
+    }
+  }
+  if (!stopped.ok) {
+    return { ok: false, verb: "off", reason: stopped.reason, message: `The share list could not be emptied (${stopped.message}). ${blocked}` };
+  }
+  const count = stopped.revoked === 0 ? "No session was shared." : `Stopped sharing ${stopped.revoked} session${stopped.revoked === 1 ? "" : "s"}.`;
+  const message = confirmed ? count : `${count}\n${
+    stopped.acked ? "The stop is not fully confirmed." : "The agent did not confirm."} ${blocked}`;
+  if (!latched) return { ok: false, verb: "off", reason: "share-allowlist-unavailable", message };
+  return {
+    ok: true, verb: "off", state: "ok", entryRemoved: stopped.revoked > 0, acked: stopped.acked, ackWaitMs: stopped.ackWaitMs,
+    enforcement: confirmed ? "committed" : "committed-cleanup-unconfirmed", stoppedAll: true, stoppedCount: stopped.revoked, message
   };
 }
 
@@ -965,10 +1001,9 @@ async function runSharingVerb(verb: "on" | "off", options: RemoteControlRunOptio
   if (options.all === true) {
     const conflict = refuseAllWithSession(verb, options);
     if (conflict) return conflict;
-    if (verb === "on") {
-      const shared = await shareEverySession({ ...options, env });
-      return shared.ok ? { ...shared, verb, state: "ok" } : { ...shared, verb };
-    }
+    if (verb === "off") return stopEverySession(options, env);
+    const shared = await shareEverySession({ ...options, env });
+    return shared.ok ? { ...shared, verb, state: "ok" } : { ...shared, verb };
   }
   if (!validateSessionTarget(options.session)) {
     return {
