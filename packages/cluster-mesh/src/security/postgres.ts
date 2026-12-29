@@ -25,31 +25,41 @@ const strikeOf = (row: Row): Strike => ({
 /** PostgreSQL store. Install 001-security.sql before use. Every time is that of the PostgreSQL server. */
 export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgresOptions): SecurityStore => {
   if (!/^[a-z_][a-z0-9_]{0,62}$/.test(schema)) throw new Error('security: invalid schema');
-  const counts = `${schema}.security_counts`;
-  const strikes = `${schema}.security_strikes`;
+  const counts = `"${schema}".security_counts`;
+  const strikes = `"${schema}".security_strikes`;
   const run = async (text: string, values: readonly Value[]): Promise<readonly Row[]> =>
     (await executor.execute({ text, values })).rows;
 
-  // EXCLUDED holds the time of this call. The row is locked before WHERE reads it, so calls made together are counted one by one.
-  const newMinute = "EXCLUDED.minute_start >= c.minute_start + interval '1 minute'";
-  const newDay = "EXCLUDED.day_start >= c.day_start + interval '24 hours'";
-  const countText =
-    `INSERT INTO ${counts} AS c (app, account, action, minute_start, minute_used, day_start, day_used)` +
-    ' SELECT $1::text, $2::text, $3::text, clock.called, 1, clock.called, 1 FROM clock_timestamp() AS clock(called)' +
-    ' ON CONFLICT (app, account, action) DO UPDATE SET' +
-    ` minute_start = CASE WHEN ${newMinute} THEN EXCLUDED.minute_start ELSE c.minute_start END,` +
-    ` minute_used = CASE WHEN ${newMinute} THEN 1 ELSE c.minute_used + 1 END,` +
-    ` day_start = CASE WHEN ${newDay} THEN EXCLUDED.day_start ELSE c.day_start END,` +
-    ` day_used = CASE WHEN ${newDay} THEN 1 ELSE c.day_used + 1 END` +
-    ` WHERE (c.minute_used < $4::integer OR ${newMinute}) AND (c.day_used < $5::integer OR ${newDay})` +
-    ' RETURNING c.app';
+  // The conflict row is locked before deciding. RETURNING sees that decision even when the row was
+  // inserted by a concurrent call after this statement's snapshot, or when neither count changes.
+  const newMinute = "(c.minute_used = 0 OR EXCLUDED.minute_start >= c.minute_start + interval '1 minute')";
+  const newDay = "(c.day_used = 0 OR EXCLUDED.day_start >= c.day_start + interval '24 hours')";
+  const admitted = `EXCLUDED.admitted AND (c.minute_used < (SELECT per_minute FROM request) OR ${newMinute})` +
+    ` AND (c.day_used < (SELECT per_day FROM request) OR ${newDay})`;
+  const countText = `
+    WITH request AS MATERIALIZED (
+      SELECT $1::text AS app, $2::text AS account, $3::text AS action,
+             $4::integer AS per_minute, $5::integer AS per_day,
+             date_trunc('milliseconds', clock_timestamp()) AS now
+    ), attempt AS (
+      INSERT INTO ${counts} AS c (app, account, action, minute_start, minute_used, day_start, day_used, admitted)
+      SELECT app, account, action, now, allowed::integer, now, allowed::integer, allowed
+      FROM request CROSS JOIN LATERAL (SELECT per_minute > 0 AND per_day > 0 AS allowed) initial
+      WHERE true
+      ON CONFLICT (app, account, action) DO UPDATE SET
+        admitted = ${admitted},
+        minute_start = CASE WHEN (${admitted}) AND ${newMinute} THEN EXCLUDED.minute_start ELSE c.minute_start END,
+        minute_used = CASE WHEN ${admitted} THEN CASE WHEN ${newMinute} THEN 1 ELSE c.minute_used + 1 END ELSE c.minute_used END,
+        day_start = CASE WHEN (${admitted}) AND ${newDay} THEN EXCLUDED.day_start ELSE c.day_start END,
+        day_used = CASE WHEN ${admitted} THEN CASE WHEN ${newDay} THEN 1 ELSE c.day_used + 1 END ELSE c.day_used END
+      RETURNING c.admitted, c.minute_start, c.minute_used, c.day_start, c.day_used
+    )
+    SELECT attempt.*, request.now FROM attempt CROSS JOIN request`;
 
   return Object.freeze<SecurityStore>({
     async count({ app, account, action }, { perMinute, perDay }) {
-      if ((await run(countText, [app, account, action, perMinute, perDay])).length > 0) return null;
-      const [row] = await run(
-        `SELECT clock_timestamp() AS now, minute_start, minute_used, day_start, day_used FROM ${counts}` +
-        ' WHERE app = $1 AND account = $2 AND action = $3', [app, account, action]);
+      const [row] = await run(countText, [app, account, action, perMinute, perDay]);
+      if (row!.admitted === true) return null;
       return {
         now: time(row!.now), minuteStart: time(row!.minute_start), minuteUsed: Number(row!.minute_used),
         dayStart: time(row!.day_start), dayUsed: Number(row!.day_used),
@@ -67,12 +77,16 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
       return { now: time(rows[0]!.now), strikes: rows.filter((row) => row.id != null).map(strikeOf) };
     },
     async cancel({ app, account }, ref, by) {
-      await run(`UPDATE ${strikes} SET cancelled_at = clock_timestamp(), cancelled_by = $4` +
-        ' WHERE app = $1 AND account = $2 AND ref = $3 AND cancelled_at IS NULL', [app, account, ref, by]);
+      await run(`WITH request AS (SELECT $1::text AS app, $2::text AS account, $3::text AS ref, $4::text AS operated_by)
+        UPDATE ${strikes} AS s SET cancelled_at = clock_timestamp(), cancelled_by = request.operated_by
+        FROM request WHERE s.app = request.app AND s.account = request.account
+          AND s.ref = request.ref AND s.cancelled_at IS NULL`, [app, account, ref, by]);
     },
     async lift({ app, account }, since, by) {
-      await run(`UPDATE ${strikes} SET lifted_at = clock_timestamp(), lifted_by = $4` +
-        ' WHERE app = $1 AND account = $2 AND at >= $3::timestamptz AND lifted_at IS NULL AND cancelled_at IS NULL', [app, account, since, by]);
+      await run(`WITH request AS (SELECT $1::text AS app, $2::text AS account, $3::timestamptz AS since, $4::text AS operated_by)
+        UPDATE ${strikes} AS s SET lifted_at = clock_timestamp(), lifted_by = request.operated_by
+        FROM request WHERE s.app = request.app AND s.account = request.account
+          AND s.at >= request.since AND s.lifted_at IS NULL AND s.cancelled_at IS NULL`, [app, account, since, by]);
     },
   });
 };

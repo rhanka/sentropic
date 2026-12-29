@@ -21,7 +21,7 @@ onEachStore('security limits', (open) => {
     expect(await security.admit('publish', 'alice')).toBeUndefined();
   });
 
-  it('does not count a refused use, and tells the limit of the day before that of the minute', async () => {
+  it('does not count a refused use and reports the full day limit', async () => {
     const world = open();
     const security = securityOn(world, { limits: { open: { perMinute: 2, perDay: 3 } } });
     expect(await times(50, () => security.admit('open', 'alice'))).toBe(2);
@@ -32,6 +32,17 @@ onEachStore('security limits', (open) => {
     expect(refusal!.retryAfterSeconds).toBeGreaterThan(23 * 3600);
     await world.wait(24 * HOUR);
     expect(await times(3, () => security.admit('open', 'alice'))).toBe(2);
+  });
+
+  it('reports the minute when both limits are full and the minute ends later', async () => {
+    const world = open();
+    const security = securityOn(world, { limits: { open: { perMinute: 2, perDay: 3 } } });
+    await security.admit('open', 'alice');
+    await world.wait(24 * HOUR - 30_000);
+    expect(await times(2, () => security.admit('open', 'alice'))).toBe(2);
+    const refusal = await security.admit('open', 'alice');
+    expect(refusal?.limit).toEqual({ action: 'open', uses: 2, per: 'minute' });
+    expect(refusal!.retryAfterSeconds).toBeGreaterThan(50);
   });
 });
 

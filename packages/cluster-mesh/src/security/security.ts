@@ -35,11 +35,14 @@ const wait = (end: number, now: string): Pick<Refusal, 'retryAt' | 'retryAfterSe
 };
 
 const rateLimited = (action: string, { perMinute, perDay }: ActionLimits, used: UsedUp): Refusal => {
+  const now = Date.parse(used.now);
+  const minuteEnd = Date.parse(used.minuteStart) + MINUTE;
   const dayEnd = Date.parse(used.dayStart) + DAY;
-  const day = used.dayUsed >= perDay && Date.parse(used.now) < dayEnd;
+  const minuteFull = used.minuteUsed >= perMinute && now < minuteEnd;
+  const day = used.dayUsed >= perDay && now < dayEnd && (!minuteFull || dayEnd >= minuteEnd);
   return {
     code: 'rate_limited', reasons: [],
-    ...wait(day ? dayEnd : Date.parse(used.minuteStart) + MINUTE, used.now),
+    ...wait(day ? dayEnd : minuteEnd, used.now),
     limit: day ? { action, uses: perDay, per: 'day' } : { action, uses: perMinute, per: 'minute' },
   };
 };

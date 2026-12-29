@@ -5,7 +5,7 @@
 -- `account` is for the host only and is never shown.
 
 -- One row per account and action, written again at each use: nothing to clean.
-CREATE TABLE __SECURITY_SCHEMA__.security_counts (
+CREATE TABLE "__SECURITY_SCHEMA__".security_counts (
   app text NOT NULL,
   account text NOT NULL,
   action text NOT NULL,
@@ -13,11 +13,12 @@ CREATE TABLE __SECURITY_SCHEMA__.security_counts (
   minute_used integer NOT NULL,
   day_start timestamptz NOT NULL,
   day_used integer NOT NULL,
+  admitted boolean NOT NULL,
   PRIMARY KEY (app, account, action)
 );
 
 -- Rows are never deleted: the suspension of an account is computed from them.
-CREATE TABLE __SECURITY_SCHEMA__.security_strikes (
+CREATE TABLE "__SECURITY_SCHEMA__".security_strikes (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   app text NOT NULL,
   account text NOT NULL,
@@ -29,4 +30,4 @@ CREATE TABLE __SECURITY_SCHEMA__.security_strikes (
   cancelled_at timestamptz,
   cancelled_by text
 );
-CREATE INDEX security_strikes_account ON __SECURITY_SCHEMA__.security_strikes (app, account, at, id);
+CREATE INDEX security_strikes_account ON "__SECURITY_SCHEMA__".security_strikes (app, account, at, id);

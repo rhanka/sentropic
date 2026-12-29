@@ -5,6 +5,15 @@ const alice = { app: 'pages', account: 'alice' };
 const publish = { ...alice, action: 'publish' };
 
 onEachStore('security store', (open) => {
+  it.each([{ perMinute: 0, perDay: 2 }, { perMinute: 1, perDay: 0 }])('refuses the first use for %j', async (limits) => {
+    const { store, wait } = open();
+    expect(await store.count(publish, limits)).toMatchObject({ minuteUsed: 0, dayUsed: 0 });
+    await wait(MINUTE / 2);
+    expect(await store.count(publish, { perMinute: 1, perDay: 2 })).toBeNull();
+    await wait(MINUTE / 2);
+    expect(await store.count(publish, { perMinute: 1, perDay: 2 })).toMatchObject({ minuteUsed: 1, dayUsed: 1 });
+  });
+
   it('never passes a limit when 100 calls come together', async () => {
     const { store } = open();
     const answers = await Promise.all(Array.from({ length: 100 }, () => store.count(publish, { perMinute: 10, perDay: 200 })));

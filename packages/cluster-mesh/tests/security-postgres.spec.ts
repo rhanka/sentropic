@@ -12,7 +12,7 @@ const strike = {
 const recording = (answer: (text: string) => readonly Record<string, unknown>[]) => {
   const statements: Parameters<SecurityPgExecutor['execute']>[0][] = [];
   const executor: SecurityPgExecutor = { execute: async (statement) => { statements.push(statement); return { rows: answer(statement.text) }; } };
-  return { statements, store: createPostgresSecurityStore({ executor, schema: 'mesh' }) };
+  return { statements, store: createPostgresSecurityStore({ executor, schema: 'order' }) };
 };
 
 describe('security PostgreSQL store', () => {
@@ -24,26 +24,28 @@ describe('security PostgreSQL store', () => {
     expect(await read({ id: null, at: null })).toEqual({ now: time, strikes: [] });
   });
 
-  it('reads the counts only after a refusal', async () => {
-    const counted = recording(() => [{ app: 'pages' }]);
+  it('returns the outcome and refusal times from one statement', async () => {
+    const counted = recording(() => [{ admitted: true }]);
     expect(await counted.store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 })).toBeNull();
     expect(counted.statements).toHaveLength(1);
-    const refused = recording((text) => (text.startsWith('INSERT') ? [] : [{ now: time, minute_start: time, minute_used: 5, day_start: time, day_used: '9' }]));
+    const refused = recording(() => [{ admitted: false, now: time, minute_start: time, minute_used: 5, day_start: time, day_used: '9' }]);
     expect(await refused.store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 }))
       .toEqual({ now: time, minuteStart: time, minuteUsed: 5, dayStart: time, dayUsed: 9 });
+    expect(refused.statements).toHaveLength(1);
+    expect(refused.statements[0]!.text.match(/clock_timestamp\(\)/g)).toHaveLength(1);
   });
 
   it('gives each parameter once and in order', async () => {
-    const { statements, store } = recording(() => [{ now: time, id: null }]);
+    const { statements, store } = recording(() => [{ now: time, id: null, admitted: true }]);
     await store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 });
     await store.addStrike(alice, { ref: 'v1', reasons: strike.reasons });
     await store.strikes(alice);
     await store.cancel(alice, 'v1', 'admin');
     await store.lift(alice, time, 'admin');
     for (const { text, values } of statements) {
-      const used = new Set([...text.matchAll(/\$(\d+)/g)].map(([, number]) => Number(number)));
-      expect([...used].sort((a, b) => a - b)).toEqual(values.map((_, index) => index + 1));
-      expect(text).toContain('mesh.security_');
+      const used = [...text.matchAll(/\$(\d+)/g)].map(([, number]) => Number(number));
+      expect(used).toEqual(values.map((_, index) => index + 1));
+      expect(text).toContain('"order".security_');
     }
     expect(statements).toHaveLength(5);
   });
