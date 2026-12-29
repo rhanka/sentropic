@@ -38,6 +38,8 @@ import type { RunnerAuthorityStoreOptions } from "./runner-authority-store.js";
 import { createTerminalBridge, type TerminalBridge, type TerminalBridgeOptions } from "./terminal-bridge.js";
 import { createTerminalInput, type TerminalInputOptions } from "./terminal-input.js";
 import type { TrunkTerminalConsumer } from "./trunk-client.js";
+import { readShareAllowlist } from "./share-allowlist.js";
+import { createTypingGuard, createTypingState } from "./typing-guard.js";
 
 /**
  * The catalogue the bridge reads. In production this is
@@ -47,7 +49,7 @@ import type { TrunkTerminalConsumer } from "./trunk-client.js";
 export type RemoteUpCatalogue = Pick<
   CatalogueProjector,
   "resolveOpen" | "withShareAllowed" | "onUnavailable"
-> & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "catalogueStale">>;
+> & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "catalogueStale" | "captureInstalled">>;
 
 export interface RemoteUpNativeEffectsOptions extends RunnerAuthorityStoreOptions {
   readonly monotonicNow?: () => number;
@@ -199,6 +201,19 @@ export function createRemoteUpNativeEffects(
     return boundClock;
   }
 
+  const typingGuard = createTypingGuard({
+    agreed({ sid }) {
+      const shares = readShareAllowlist(options);
+      if (!shares.ok) return undefined;
+      // Without an agreement there is no chat, and the share gate still decides on the terminal.
+      return shares.file.entries.find(entry => entry.sid === sid)?.captureConsent?.tool ?? null;
+    },
+    state: createTypingState({
+      installed: async ({ sid, shareRevision }, binding) => shareRevision !== undefined &&
+        await options.catalogue.captureInstalled?.(sid, shareRevision, binding) === true
+    })
+  });
+
   const input = createTerminalInput({
     ...(options.input ?? {}),
     root: options.root,
@@ -206,6 +221,7 @@ export function createRemoteUpNativeEffects(
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     ...(options.env !== undefined ? { env: options.env } : {}),
     readDeadlineClock: deadlineClock,
+    typingGuard,
     withLiveChatAllowed: options.catalogue.withLiveChatAllowed?.bind(options.catalogue),
     withShareAllowed: (sid, enqueue, frame) =>
       options.catalogue.withShareAllowed(sid, enqueue, frame),
