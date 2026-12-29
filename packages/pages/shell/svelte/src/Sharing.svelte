@@ -31,50 +31,40 @@
   let busy = $state(false);
   let error = $state('');
   let lookupError = $state('');
-  let copied = $state(false);
+  let status = $state('');
 
   const query = $derived(input.trim());
   const email = $derived(normalizeEmail(query));
-  const recipient = $derived(selected?.label === input ? selected.recipient : undefined);
-  const searching = $derived(!selected && (email || (!query.includes('@') && query.length >= 2 && query.length <= 120)));
+  const picked = $derived(selected?.label === input ? selected : undefined);
+  const recipient = $derived(picked?.recipient ?? (email ? { email } : undefined));
+  const searching = $derived(!picked && !query.includes('@') && query.length >= 2 && query.length <= 120);
   const people = $derived(lookup?.query === query ? lookup.people : undefined);
   const exactEmailRequired = $derived($translate(
     'Saisissez l’adresse e-mail exacte pour confirmer.', 'Enter the exact email address to confirm.',
   ));
-  const ambiguousEmail = $derived($translate(
-    'Cette adresse e-mail correspond à plusieurs comptes.', 'This email address matches multiple accounts.',
+  const inviteDetail = $derived($translate(
+    "La page ne s'ouvre qu'avec cette adresse.", 'The page opens only with this address.',
   ));
   const options = $derived.by((): Suggestion[] => {
-    if (!people || selected) return [];
-    if (!people.length && email) {
-      return [{
-        value: 'invite', label: $translate(`Inviter ${query}`, `Invite ${query}`), recipient: { email },
-        detail: $translate(
-          "Pas encore de compte Sentropic : son accès s'active à sa première connexion avec cette adresse.",
-          'No Sentropic account yet: access starts when they first sign in with this address.',
-        ),
-      }];
-    }
-    return people.map((person) => {
-      const confirmation = email ? (people.length > 1 ? ambiguousEmail : undefined)
-        : person.requiresEmail ? exactEmailRequired : undefined;
-      return {
-        value: person.userRef, label: person.displayName, detail: person.emailHint, confirmation,
-        disabled: !!confirmation, recipient: email ? { email } : { userRef: person.userRef },
-      };
-    });
+    if (picked) return [];
+    if (email) return [{ value: email, label: query, recipient: { email }, detail: inviteDetail }];
+    return (people ?? []).map((person) => ({
+      value: person.userRef, label: person.displayName, detail: person.emailHint,
+      confirmation: person.requiresEmail ? exactEmailRequired : undefined,
+      disabled: !!person.requiresEmail, recipient: { userRef: person.userRef },
+    }));
   });
 
   function lookupMessage(cause: unknown, fallback: string) {
     return pageError(cause, fallback, {
       invalid_email: $translate('Saisissez une adresse e-mail valide.', 'Enter a valid email address.'),
-      person_not_shareable: $translate('Impossible d’identifier ce compte. Saisissez son adresse e-mail exacte.', 'Could not identify this account. Enter its exact email address.'),
+      person_not_shareable: $translate("Impossible d'ajouter cette personne.", 'This person could not be added.'),
       rate_limited: $translate('Trop de recherches. Réessayez plus tard.', 'Too many searches. Try again later.'),
     });
   }
 
   $effect(() => {
-    if (selected && !recipient) selected = undefined;
+    if (selected && !picked) selected = undefined;
   });
 
   $effect(() => {
@@ -101,6 +91,7 @@
     if (busy) return;
     busy = true;
     error = '';
+    status = '';
     try {
       await action();
     } catch (cause) {
@@ -124,10 +115,11 @@
     selected = shownOptions.find((option) => option.value === value && !option.disabled);
   }
 
-  function change(change: PageAccessChange, resetRecipient = false) {
+  function change(change: PageAccessChange, addedName?: string) {
     void run(async () => {
       await sharing.setAccess(pageId, change);
-      if (resetRecipient) {
+      if (addedName) {
+        status = $translate(`Accès donné à ${addedName}.`, `Access given to ${addedName}.`);
         selected = undefined;
         input = '';
         addRole = 'commenter';
@@ -138,7 +130,7 @@
 
   function share(event: SubmitEvent) {
     event.preventDefault();
-    if (recipient) change({ ...recipient, role: addRole }, true);
+    if (recipient) change({ ...recipient, role: addRole }, query);
   }
 
   function updateRole(entry: PageAccessEntry, event: Event & { currentTarget: HTMLSelectElement }) {
@@ -149,11 +141,11 @@
   }
 
   async function copyLink() {
-    copied = false;
+    status = '';
     error = '';
     try {
       await navigator.clipboard.writeText(new URL(location.pathname, location.origin).href);
-      copied = true;
+      status = $translate('Lien copié.', 'Link copied.');
     } catch {
       error = $translate('Impossible de copier le lien.', 'The link could not be copied.');
     }
@@ -178,7 +170,7 @@
         clearLabel={$translate('Effacer', 'Clear')}
         listLabel={$translate('Résultats de recherche', 'Search results')}
         noResultsLabel={lookupError || (searching && !people ? $translate('Recherche…', 'Searching…')
-          : selected ? selected.label : $translate('Aucun résultat.', 'No results.'))}
+          : picked ? picked.label : $translate('Aucun résultat.', 'No results.'))}
         autocomplete="off"
         maxlength={254}
         disabled={busy}
@@ -209,20 +201,21 @@
         <li>
           <Avatar name={author} shape="circle" aria-hidden="true" />
           <div>
-            <span>{author}{owner.isYou ? ` ${$translate('(toi)', '(you)')}` : ''}</span>
+            <span>{author}{owner.isYou ? ` ${$translate('(vous)', '(you)')}` : ''}</span>
             {#if owner.emailHint}<span class="share-detail">{owner.emailHint}</span>{/if}
           </div>
           <Tag class="share-owner-role">{$translate('Propriétaire', 'Owner')}</Tag>
         </li>
         {/if}
         {#each access as entry (entry.grantId)}
-          {@const name = entry.pending ? $translate('Invité', 'Guest') : entry.displayName}
-          {@const identity = entry.pending ? entry.emailHint : name}
+          {@const identity = entry.displayName || entry.emailHint}
           <li>
-            <Avatar name={name} shape="circle" aria-hidden="true" />
+            <Avatar name={identity} shape="circle" aria-hidden="true" />
             <div>
-              <span>{name}{entry.pending ? ` · ${$translate('en attente de première connexion', 'awaiting first sign-in')}` : ''}</span>
-              {#if entry.emailHint}<span class="share-detail">{entry.emailHint}</span>{/if}
+              <span>{identity}</span>
+              {#if entry.displayName && entry.emailHint && entry.emailHint !== identity}
+                <span class="share-detail">{entry.emailHint}</span>
+              {/if}
             </div>
             {#if moderation}
               {#if entry.role === 'commenter'}
@@ -244,13 +237,13 @@
         {/each}
       </ul>
     </section>
+    <p class="share-status field-hint" role="status">{status}</p>
   </div>
   {#snippet footer()}
     <div class="share-footer">
       {#if !moderation}
         <p class="field-hint">{$translate('Seules les personnes listées peuvent ouvrir ce lien.', 'Only the people listed can open this link.')}</p>
         <Button variant="secondary" onclick={copyLink}>{$translate('Copier le lien', 'Copy link')}</Button>
-        {#if copied}<p class="field-hint" role="status">{$translate('Lien copié.', 'Link copied.')}</p>{/if}
       {/if}
     </div>
   {/snippet}
