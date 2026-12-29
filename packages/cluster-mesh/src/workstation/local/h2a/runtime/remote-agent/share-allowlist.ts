@@ -891,15 +891,16 @@ export function revokeAllShareOptIns(
   }
 }
 
-export type ShareEmptyForOlderAgentResult =
+export type ShareEmptyResult =
   | { readonly ok: true; readonly revoked: number }
   | { readonly ok: false; readonly revoked: number; readonly reason: "share-allowlist-unavailable" | "deny-unconfirmed"; readonly message: string };
 
 /**
- * Empty the share list in the one form an older agent reads: a literal
- * version 1 with no entries and no other field.
+ * Empty the share list and count what it held, even if a sender has yet to
+ * confirm. Sessions stopped one by one stay so, except in the one form an older
+ * agent reads: a literal version 1 with no entries and no other field.
  */
-export function emptyShareAllowlistForOlderAgent(options: ShareAllowlistOptions): ShareEmptyForOlderAgentResult {
+export function emptyShareAllowlist(options: ShareAllowlistOptions, reader: "current" | "older"): ShareEmptyResult {
   const dir = resolveExclusionsDir(options);
   const filePath = resolveShareAllowlistFilePath(options);
   const lockPath = join(dir, ".exclusions.lock");
@@ -908,11 +909,11 @@ export function emptyShareAllowlistForOlderAgent(options: ShareAllowlistOptions)
   try {
     ensurePrivateDir(dir);
     let confirmed = false;
-    const result = withLockSync(lockPath, (): ShareEmptyForOlderAgentResult => {
+    const result = withLockSync(lockPath, (): ShareEmptyResult => {
       const current = readShareAllowlistUnlocked(filePath);
       if (!current.ok) return { ...current, revoked: 0 };
       revoked = current.file.entries.length;
-      confirmed = atomicWriteJson0600(dir, filePath, { version: 1, entries: [] }, () => { published = true; });
+      confirmed = atomicWriteJson0600(dir, filePath, reader === "older" ? { version: 1, entries: [] } : shareFile([], current.file.withdrawnSids), () => { published = true; });
       return { ok: true, revoked };
     });
     if (!result.ok) return result;
