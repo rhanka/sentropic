@@ -1,30 +1,60 @@
-# Fix: Local scheduler stop before the child exists
+# Feature: Public pages in Sentropic Pages
 
 ## Objective
-- [x] A stop always leaves one witness, also before the child process exists and while the witness is written.
+- [ ] The owner of a page opens it to everyone, without a Sentropic header, or closes it, with `artifacts_set_visibility` and one click in a browser.
+
+## Scope / Guardrails
+- [x] Scope limited to `packages/pages` and to the Pages part of `apps/instance`.
+- [x] One migration, `packages/pages/server/v1/migrations/0010_public_pages.sql`, applied by a step of the release and never by the server.
+- [x] Without `PAGES_PUBLIC_BASE`, nothing changes and the tool is not listed.
+- [x] Make-only workflow, no direct Docker commands, `ENV=test-pages-public` as the last argument.
+- [x] Development in the isolated worktree `tmp/pages-public` on branch `feat/pages-public`.
+- [x] All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `packages/local-scheduler/**`
-  - [x] `package-lock.json`
-  - [x] `spec/SPEC_EVOL_LOCAL_SCHEDULED_TASKS.md`
+  - [x] `packages/pages/server/**`
+  - [x] `packages/pages/tests/**`
+  - [x] `packages/pages/docs/mcp.md`
+  - [x] `packages/pages/deploy/db.md`
+  - [x] `apps/instance/uses/pages.ts`
+  - [x] `apps/instance/deploy/**`
+  - [x] `apps/instance/examples/**`
 - [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `**/Makefile`
-  - [x] `**/Dockerfile*`
-  - [x] `**/docker-compose*.yml`
-  - [x] `**/ci.yml`
-  - [x] `scripts/ci/**` (except the files of BRLS-EX1)
-- [x] **Conditional Paths**:
-  - [x] BRLS-EX1: `scripts/ci/ci-affected-set-lanes{,.test}.mjs`, `scripts/ci/ci-affected-set-git.test.mjs`, `scripts/ci/consumer-contracts.test.mjs`. Rationale: a root lock change must select the lanes that `consumer-contracts` requires. Impact: the API lane runs for each root lock change. Rollback: revert these files.
+  - [x] `Makefile`
+  - [x] `docker-compose*.yml`
+  - [x] `.cursor/rules/**`
+- [x] **Conditional Paths**: `scripts/ci/publish-image*.mjs`, so that a rerun of the failed jobs publishes the tested image.
 
 ## Feedback Loop
-- [x] The check `validate-local-scheduler` failed twice on 2026-12-29 at `systemd-ci-suite.mjs:147`.
+- [x] None.
 
-## Orchestration Mode
-- [x] Mono-branch, two commits taken from the correction of 2026-12-23.
+## AI Flaky tests
+- [x] Not applicable: no AI test.
 
-## Plan / Todo
-- [x] Listen for a stop before the child exists, until its witness is written.
-- [x] Test the stop in that gap, in the unit suite and under systemd.
-- [ ] CI green on the current main.
+## Orchestration Mode (AI-selected)
+- [x] **Mono-branch + cherry-pick**
+- [x] Rationale: two builders, one package, one final test cycle.
+
+## UAT Management (in orchestration context)
+- [ ] Before the first release: `sentropic-apps` accepts the Job `pages-migration`, and its Role may read and delete it.
+- [ ] After the preproduction release, open one page from an MCP client, read it without an account, then close it.
+
+## Plan / Todo (lot-based)
+- [ ] **Lot 1 — Build**
+  - [x] Migration, decision, option.
+  - [x] Page of the click, and the page that confirms a deletion.
+  - [x] The neutral page for a visitor without an account.
+  - [x] `artifacts_set_visibility`, and `visibility` in the three read tools.
+  - [x] An administrator closes a page, blocks or unblocks an account.
+  - [x] The page of the click and the deletion page in French and English, with the result after the click.
+  - [x] The step of the release: the Job `pages-migration`, its check with the login of the server, and the option in preproduction.
+  - [x] Without the table, the server starts, logs one line and keeps public pages closed.
+- [ ] **Lot 2 — Final validation**
+  - [ ] `make test-instance ENV=test-pages-public`
+  - [ ] `make -f packages/pages/Makefile test-pages-db SCOPE="tests/public-pages-deploy.test.ts tests/public-pages-migration.test.ts" ENV=test-pages-public`
+  - [ ] `make -f packages/pages/Makefile test-pages-db ENV=test-pages-public`
+  - [ ] `make typecheck-pages lint-pages ENV=test-pages-public`
+  - [ ] Merge after `feat/pages-mcp-invite`.
+  - [ ] Pull request from this file, branch CI green, then removal of this file and merge.

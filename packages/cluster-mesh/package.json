@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.55.12",
+  "version": "0.56.0",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "Apache-2.0",
@@ -120,6 +120,10 @@
     "./feedbacks": {
       "types": "./dist/feedbacks/index.d.ts",
       "import": "./dist/feedbacks/index.js"
+    },
+    "./domains": {
+      "types": "./dist/domains/index.d.ts",
+      "import": "./dist/domains/index.js"
     },
     "./loaders/feedbacks": {
       "types": "./dist/loaders/feedbacks/index.d.ts",

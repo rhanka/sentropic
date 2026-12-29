@@ -1,0 +1,168 @@
+import type { Pool } from 'pg';
+import { createPostgresManagementUnit } from '@sentropic/artifacts/adapters/postgres-management';
+import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
+import { pageIdPattern } from '../../shell/svelte/host.ts';
+import type { SiteActor } from '../ports.ts';
+import { RequestError } from '../router.ts';
+import { createDownloadPlaces } from '../stream.ts';
+import { auditAccess, finalizeClient, principalOf, transaction, type PagesSharingOptions } from './sharing.ts';
+
+/** `private`: the named people. `public`: everyone, with the Sentropic header. `neutral`: everyone, the page alone. */
+export type Visibility = 'private' | 'public' | 'neutral';
+export type OpenVisibility = Exclude<Visibility, 'private'>;
+export type PublicPage = { artifactId: string; releaseId: string; ownerId: string; visibility: OpenVisibility };
+export type VisibilityChange = { status: 'changed' | 'unchanged' | 'confirmation_required'; visibility: Visibility };
+export const maxOpenPages = 10;
+
+const missing = () => new RequestError(404, 'page_not_found');
+
+/** Who may choose: the owner of the page. An administrator can only close it. */
+const mayChange = (ownerId: string, principal: string, actor: SiteActor, wanted: Visibility) =>
+  ownerId === principal || (wanted === 'private' && actor.admin && actor.emailVerified);
+
+export type PublicPagesOptions = Pick<PagesSharingOptions, 'storageScopeId'> & {
+  pool: Pool;
+  site: string;
+  /** The host name under which public pages live. */
+  base: string;
+  log?(message: string): void;
+};
+
+/** The pages open now, for the storage scope $2: active, with a published version and an owner who is not blocked. */
+const openPages = `FROM pages_app.public_pages v
+  JOIN artifacts.artifacts a ON a.id=v.artifact_id
+  JOIN artifacts.artifact_current c ON c.artifact_id=a.id
+  JOIN artifacts.releases r ON r.id=c.release_id AND r.artifact_id=a.id AND r.state='ready'
+  JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
+  WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`;
+
+/** The only place that decides whether everyone can open a page. */
+export function createPublicPages({ pool, storageScopeId, site, base, log = console.error }: PublicPagesOptions) {
+  // A step of the release creates the table (migrations/deploy.ts). Without it every page stays private, every
+  // change fails, and this line tells the operator why.
+  void pool.query('SELECT 1 FROM pages_app.public_pages LIMIT 0')
+    .catch(() => log('Pages public pages are not available: their table cannot be read'));
+
+  // Visitors ask in turn, with 3 of the 8 connections of the pool. A turn that does not come in 2 s, the wait
+  // of the pool itself, is an error of the database: not public.
+  const takeTurn = createDownloadPlaces({ max: 3, perAccount: 3, waitMs: 2000 });
+
+  /** What everyone may open now. Asked again at each request; undefined: not public. */
+  async function publicPage(artifactId: string): Promise<PublicPage | undefined> {
+    if (!pageIdPattern.test(artifactId)) return;
+    const turn = await takeTurn(artifactId);
+    if (!turn) return;
+    try {
+      const { rows } = await pool.query<PublicPage>(`SELECT v.artifact_id AS "artifactId", r.id AS "releaseId",
+          a.owner_id AS "ownerId", v.visibility ${openPages} AND v.artifact_id=$1`,
+      [artifactId, storageScopeId]);
+      return rows[0];
+    } catch {
+      return;
+    } finally {
+      turn.release();
+    }
+  }
+
+  /** Refuses, or gives the present state. To open a private page, all that opening needs is checked here. */
+  async function admit(tx: FinalizeTxClient, id: string, actor: SiteActor, wanted: Visibility, via: 'mcp' | 'site', lock: boolean) {
+    const principal = principalOf(actor);
+    const unit = createPostgresManagementUnit(tx);
+    if (lock) await unit.lock(id);
+    // One change at a time for an account: the count below stays true until the commit.
+    const { rows: [account] } = await tx.query<{ approved: boolean }>(`SELECT approved FROM pages_app.artifact_principals
+      WHERE storage_scope_id=$1 AND actor_id=$2 ${lock ? 'FOR UPDATE' : ''}`, [storageScopeId, principal]);
+    if (!account?.approved) throw via === 'mcp' ? new RequestError(403, 'access_denied') : missing();
+    const page = await unit.read(id);
+    if (!page || page.acl.storageScopeId !== storageScopeId || page.terminal || page.state !== 'active' ||
+        !mayChange(page.acl.ownerId, principal, actor, wanted)) throw missing();
+    const { rows: [row] } = await tx.query<{ visibility: Visibility }>(
+      'SELECT visibility FROM pages_app.public_pages WHERE artifact_id=$1', [id]);
+    const visibility: Visibility = row ? row.visibility : 'private';
+    if (wanted === 'private' || row) return { principal, visibility };
+    if (via === 'site' && !actor.emailVerified) throw new RequestError(403, 'email_not_verified');
+    const { rowCount: published } = await tx.query(
+      `SELECT 1 FROM artifacts.releases WHERE artifact_id=$1 AND id=$2 AND state='ready'`, [id, page.currentReleaseId]);
+    if (!published) throw new RequestError(409, 'not_published');
+    const { rows: [open] } = await tx.query<{ count: number }>(`SELECT count(*)::integer AS count FROM pages_app.public_pages v
+      JOIN artifacts.artifacts a ON a.id=v.artifact_id WHERE a.storage_scope_id=$1 AND a.owner_id=$2
+        AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`, [storageScopeId, principal]);
+    if (open.count >= maxOpenPages) throw new RequestError(409, 'limit_exceeded');
+    return { principal, visibility };
+  }
+
+  /** `via`: a call through MCP cannot open a private page, its owner does it in a browser. */
+  async function setVisibility(artifactId: string, actor: SiteActor, wanted: Visibility, via: 'mcp' | 'site'): Promise<VisibilityChange> {
+    return transaction(pool, async (client) => {
+      const tx = finalizeClient(client);
+      const { principal, visibility } = await admit(tx, artifactId, actor, wanted, via, true);
+      if (visibility === wanted) return { status: 'unchanged', visibility };
+      if (visibility === 'private' && via === 'mcp') return { status: 'confirmation_required', visibility };
+      if (wanted === 'private') await tx.query('DELETE FROM pages_app.public_pages WHERE artifact_id=$1', [artifactId]);
+      else await tx.query(`INSERT INTO pages_app.public_pages (artifact_id, visibility, actor_id) VALUES ($1,$2,$3)
+        ON CONFLICT (artifact_id) DO UPDATE SET visibility=excluded.visibility, actor_id=excluded.actor_id,
+          changed_at=clock_timestamp()`, [artifactId, wanted, principal]);
+      await auditAccess(tx, artifactId, principal, wanted);
+      return { status: 'changed', visibility: wanted };
+    });
+  }
+
+  /** The page as shown to somebody who may make this change. */
+  async function look(artifactId: string, actor: SiteActor, wanted: Visibility) {
+    return transaction(pool, async (client) => {
+      const tx = finalizeClient(client);
+      const { principal, visibility } = await admit(tx, artifactId, actor, wanted, 'site', false);
+      const { rows: [page] } = await tx.query<{ title: string | null; owner_id: string; blocked: boolean }>(
+        `SELECT metadata->>'title' AS title, owner_id, NOT EXISTS (SELECT 1 FROM pages_app.artifact_principals p
+          WHERE p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved) AS blocked
+        FROM artifacts.artifacts a WHERE id=$1`, [artifactId]);
+      return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal, blocked: page.blocked };
+    });
+  }
+
+  /** For an administrator: the account that owns a page, deleted or not. */
+  async function ownerOf(tx: FinalizeTxClient, artifactId: string, actor: SiteActor, lock = false) {
+    const principal = principalOf(actor);
+    const { rows: [account] } = await tx.query<{ owner_id: string; approved: boolean; title: string | null }>(`SELECT p.actor_id AS owner_id, p.approved,
+        a.metadata->>'title' AS title
+      FROM artifacts.artifacts a JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id
+      WHERE a.id=$1 AND a.storage_scope_id=$2 AND EXISTS (SELECT 1 FROM pages_app.artifact_principals me
+        WHERE me.storage_scope_id=$2 AND me.actor_id=$3 AND me.approved) ${lock ? 'FOR UPDATE OF p' : ''}`,
+    [artifactId, storageScopeId, principal]);
+    if (!account || !actor.admin || !actor.emailVerified) throw missing();
+    if (account.owner_id === principal) throw new RequestError(409, 'own_account');
+    return { principal, ownerId: account.owner_id, blocked: !account.approved, title: account.title ?? '' };
+  }
+
+  /** A blocked account reads and publishes nothing, and its public pages close. A new sign-in does not change that. */
+  async function setBlocked(artifactId: string, actor: SiteActor, wanted: boolean) {
+    await transaction(pool, async (client) => {
+      const tx = finalizeClient(client);
+      const { principal, ownerId, blocked } = await ownerOf(tx, artifactId, actor, true);
+      if (blocked === wanted) return;
+      await tx.query('UPDATE pages_app.artifact_principals SET approved=$3 WHERE storage_scope_id=$1 AND actor_id=$2',
+        [storageScopeId, ownerId, !wanted]);
+      await auditAccess(tx, artifactId, principal, wanted ? 'block' : 'unblock');
+    });
+  }
+
+  /** The choice of each page that everyone can open now. */
+  async function openAmong(ids: readonly string[]) {
+    const { rows } = await pool.query<{ artifact_id: string; visibility: OpenVisibility }>(
+      `SELECT v.artifact_id, v.visibility ${openPages} AND v.artifact_id = ANY($1::uuid[])`, [ids, storageScopeId]);
+    return new Map(rows.map((row) => [row.artifact_id, row.visibility]));
+  }
+
+  return {
+    publicPage, setVisibility, look, openAmong, setBlocked,
+    /** For an administrator: the title of the page, and whether the account of its owner is blocked. */
+    async lookAtOwner(artifactId: string, actor: SiteActor) {
+      const { title, blocked } = await ownerOf(finalizeClient(pool), artifactId, actor);
+      return { title, blocked };
+    },
+    publicUrl: (artifactId: string, visibility: OpenVisibility) =>
+      visibility === 'neutral' ? `https://${artifactId}.${base}/` : `${site}/p/${artifactId}`,
+  };
+}
+
+export type PublicPages = ReturnType<typeof createPublicPages>;

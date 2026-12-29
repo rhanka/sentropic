@@ -12,7 +12,7 @@ function browserLocale(): Locale {
 
 let saved: string | null = null;
 try { saved = localStorage.getItem('locale'); } catch { /* use the default */ }
-const preference = writable<Locale | undefined>(saved === 'browser' ? undefined : saved === 'en' ? 'en' : 'fr');
+const preference = writable<Locale | undefined>(saved === 'en' || saved === 'fr' ? saved : undefined);
 export const languagePreference = { subscribe: preference.subscribe };
 export const locale = derived(languagePreference, (current) => current ?? browserLocale());
 export const translate = derived(locale, (current) => (fr: string, en: string) => current === 'fr' ? fr : en);

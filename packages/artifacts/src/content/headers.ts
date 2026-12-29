@@ -74,6 +74,11 @@ function applicationCsp(scriptHashes: readonly string[] | undefined): string {
 const SANDBOX_CSP = "sandbox";
 const SANDBOXED_MIME_TYPES = new Set(['image/svg+xml', 'application/pdf']);
 
+/** A page for the private-files proxy, by the same prefix rule as `nginx.conf`: scripts are inserted, so it is always sent whole. */
+export function isPageType(mimeType: string): boolean {
+  return mimeType.toLowerCase().startsWith('text/html');
+}
+
 export interface ContentHeaderInput {
   mimeType: string;
   size: number;

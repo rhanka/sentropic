@@ -11,16 +11,18 @@ export const files = {
     'PAGES_V1_S3_READER_ACCESS_KEY', 'PAGES_V1_S3_READER_SECRET_KEY'],
 };
 export const pages: Entry = {
-  namespace: '/pages', contract: 1, bindings: Object.keys(files),
+  namespace: '/pages', contract: 1, bindings: Object.keys(files), migration: true,
   parse(input, hosts, mount) {
     const env = strings(input, ['OIDC_ISSUER', 'PAGES_ARTIFACTS'],
       ['S3_PREFIX', 'PAGES_ARTIFACTS_BROWSER_UPLOAD', 'PAGES_MCP_ISSUER', 'PAGES_MCP_RESOURCE',
-        'PAGES_MCP_JWKS_URI', 'PAGES_MAX_PAGES_PER_USER', 'PAGES_UPLOAD_ATTEMPTS_PER_HOUR', 'PAGES_LOOKUP_ATTEMPTS_PER_HOUR']);
+        'PAGES_MCP_JWKS_URI', 'PAGES_MAX_PAGES_PER_USER', 'PAGES_UPLOAD_ATTEMPTS_PER_HOUR', 'PAGES_LOOKUP_ATTEMPTS_PER_HOUR',
+        'PAGES_PUBLIC_BASE']);
     if (!['on', 'readonly'].includes(env.PAGES_ARTIFACTS)) throw Error();
     const site = hosts.find(h => !h.includes('{'));
     if (mount !== '/' || !site || hosts.length !== 2 || !hosts.includes('{uuid}.' + site) ||
       !['pages.sent-tech.ca', 'preprod.pages.sent-tech.ca'].includes(site)) throw Error();
     if (env.S3_PREFIX && env.S3_PREFIX !== (site.startsWith('preprod.') ? 'preprod' : 'prod')) throw Error();
+    if (env.PAGES_PUBLIC_BASE !== undefined && env.PAGES_PUBLIC_BASE !== site) throw Error();
     return { ...env, PUBLIC_URL: 'https://' + site, PAGES_RAW_BASE: site, PAGES_COMMENTS: 'on' };
   },
   async load() { throw Error('worker required'); },

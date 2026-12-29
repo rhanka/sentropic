@@ -21,6 +21,7 @@ import { type Body, createByteBudget, createDownloadPlaces, type DownloadLimits,
   releasingBody, SMALL_FILE_BYTES, wholeBody } from '../stream.ts';
 import { GRANT_COOKIE_NAME } from '@sentropic/artifacts/content/headers';
 import { approvedImportQuery, type ImportApproval } from './cutover.ts';
+import type { PublicPage } from './public-pages.ts';
 import { finalizeClient, principalOf, type PagesSharingOptions } from './sharing.ts';
 
 export const readerScope = 'pages.read';
@@ -63,6 +64,8 @@ export type PagesReaderOptions = PagesSharingOptions & {
   profileDigest: string;
   /** Lowers the limits of the open downloads in tests. */
   downloads?: DownloadLimits;
+  /** Says whether a page is open to everyone. Absent: no page is. */
+  publicPage?: (artifactId: string) => Promise<PublicPage | undefined>;
 };
 
 export function createPagesReader(options: PagesReaderOptions, site: string, secret: Uint8Array, sessionPool = options.pool) {
@@ -216,7 +219,100 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
   const holdBytes = createByteBudget(options.downloads?.heldBytes);
   const iconCache = createIconCache();
 
+  /**
+   * The common end of every read of a file: a place, S3, then the rights again. `permitted` is asked before
+   * the answer has a status, `entitled` during a long download.
+   */
+  async function deliver(request: ContentRequest, { account, takePlace, holdBytes, permitted, entitled }: {
+    account: string; takePlace: ReturnType<typeof createDownloadPlaces>; holdBytes: ReturnType<typeof createByteBudget>;
+    permitted: () => Promise<boolean>; entitled: () => Promise<boolean>;
+  }, signal?: AbortSignal) {
+    const place = await takePlace(account, signal);
+    if (!place) {
+      if (signal?.aborted) return;
+      throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
+    }
+    let body: Body | undefined;
+    let handedOver = false;
+    try {
+      if (place.waited && !await permitted()) return;
+      const result = await open(request);
+      body = result.stream && releasingBody(result.stream, place.release);
+      let failure: unknown;
+      let whole = false;
+      const length = Number(result.headers['content-length']);
+      if (body && length <= SMALL_FILE_BYTES) {
+        // Read whole and verified: S3 is closed and the place is free. The bytes count until they are sent.
+        const free = holdBytes(length);
+        try {
+          if (!free) throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
+          body = releasingBody(wholeBody(await readBody(body, SMALL_FILE_BYTES, signal)), free);
+          whole = true;
+        } catch (error) {
+          free?.();
+          failure = error;
+        }
+        if (signal?.aborted) return;
+      }
+      // A file read whole has its first chunk ready: the check of the caller follows at once.
+      if (!whole && !await permitted()) return;
+      if (result.failed) throw new RequestError(503, 'storage_unavailable');
+      if (failure) throw failure;
+      handedOver = body !== undefined;
+      return { ...result, stream: body && permittedBody(body, entitled), permitted };
+    } finally {
+      if (!handedOver) {
+        await body?.cancel?.();
+        place.release();
+      }
+    }
+  }
+
+  // Visitors without an account never use the places above. 48 answers at once hold 12 MiB of small files at most.
+  const takeVisitorPlace = createDownloadPlaces({ max: 20, perAccount: 10 });
+  // One page takes 36 of them at most: some are always left for the other pages.
+  const takeAnswer = createDownloadPlaces({ max: 48, perAccount: 36, queue: 0 });
+  const holdVisitorBytes = createByteBudget(48 * SMALL_FILE_BYTES);
+
+  /** The decision for a visitor without an account. An error means that the page is not open. */
+  async function publicPage(artifactId: string) {
+    try { return await options.publicPage?.(artifactId); } catch { return; }
+  }
+
+  /**
+   * Opens one file of the page that `publicPage` returned, under the page's own host name. The grant is made
+   * here for the owner and never leaves. Empty when the page has closed or changed its version meanwhile.
+   */
+  async function rawPublic({ artifactId, releaseId, ownerId, visibility }: PublicPage,
+    request: Omit<ContentRequest, 'host' | 'cookie' | 'actorId' | 'ticket'>, signal?: AbortSignal) {
+    const answer = await takeAnswer(artifactId, signal);
+    if (!answer) {
+      if (signal?.aborted) return;
+      throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
+    }
+    let stream: Body | undefined;
+    try {
+      const grant = grants.issue({ subjectId: ownerId, artifactId, releaseId });
+      // Visitors only get the present version, under the setting it was opened with: a long download ends with either.
+      const permitted = async () => {
+        const page = await publicPage(artifactId);
+        return page?.releaseId === releaseId && page.visibility === visibility;
+      };
+      const result = await deliver({ ...request, host: new URL(originFor(artifactId)).host, cookie: `${GRANT_COOKIE_NAME}=${grant}` }, {
+        account: artifactId, takePlace: takeVisitorPlace, holdBytes: holdVisitorBytes,
+        permitted, entitled: permitted }, signal);
+      stream = result?.stream && releasingBody(result.stream, answer.release);
+      return result && { ...result, stream };
+    } finally {
+      if (!stream) answer.release();
+    }
+  }
+
+  const claimsOf = (token: string) => { try { return grants.verify(token); } catch { return; } };
+
   return {
+    /** Absent when no page can be open to everyone. */
+    visitors: options.publicPage && { publicPage, rawPublic, holdsGrant: (token: string) => !!claimsOf(token) },
     resolve, select, evaluateGate, issue, redeem, grantAge: CONTENT_GRANT_TTL_SECONDS,
     sessions: {
       async issue(id: string, session: SiteSession) {
@@ -329,8 +425,8 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
      * asks `permitted`, and only then gives the answer a status: S3 may have taken long to send it.
      */
     async raw(selector: string, request: ContentRequest, token: string, signal?: AbortSignal) {
-      let claims;
-      try { claims = grants.verify(token); } catch { return; }
+      const claims = claimsOf(token);
+      if (!claims) return;
       const permitted = async () => {
         const page = await select(selector, claims.subjectId);
         return page?.artifactId === claims.artifactId && page.releaseId === claims.releaseId &&
@@ -342,45 +438,7 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
       const entitled = async () => await content.lifecycle.getReleaseState(releaseId) === 'ready' &&
         !!await readable(artifactId, subjectId) && (await evaluateGate(artifactId, subjectId)).allowed;
       if (!await permitted()) return;
-      const place = await takePlace(subjectId, signal);
-      if (!place) {
-        if (signal?.aborted) return;
-        throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
-      }
-      let body: Body | undefined;
-      let handedOver = false;
-      try {
-        if (place.waited && !await permitted()) return;
-        const result = await open(request);
-        body = result.stream && releasingBody(result.stream, place.release);
-        let failure: unknown;
-        let whole = false;
-        const length = Number(result.headers['content-length']);
-        if (body && length <= SMALL_FILE_BYTES) {
-          // Read whole and verified: S3 is closed and the place is free. The bytes count until they are sent.
-          const free = holdBytes(length);
-          try {
-            if (!free) throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
-            body = releasingBody(wholeBody(await readBody(body, SMALL_FILE_BYTES, signal)), free);
-            whole = true;
-          } catch (error) {
-            free?.();
-            failure = error;
-          }
-          if (signal?.aborted) return;
-        }
-        // A file read whole has its first chunk ready: the check of the caller follows at once.
-        if (!whole && !await permitted()) return;
-        if (result.failed) throw new RequestError(503, 'storage_unavailable');
-        if (failure) throw failure;
-        handedOver = body !== undefined;
-        return { ...result, stream: body && permittedBody(body, entitled), permitted };
-      } finally {
-        if (!handedOver) {
-          await body?.cancel?.();
-          place.release();
-        }
-      }
+      return deliver(request, { account: subjectId, takePlace, holdBytes, permitted, entitled }, signal);
     },
   };
 }

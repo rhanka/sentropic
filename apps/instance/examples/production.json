@@ -87,6 +87,10 @@
     {
       "id": "control",
       "target": "remote-migration"
+    },
+    {
+      "id": "site",
+      "target": "pages-migration"
     }
   ]
 }
