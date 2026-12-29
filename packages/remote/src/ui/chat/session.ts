@@ -54,7 +54,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let refusal: ReturnType<typeof setTimeout> | undefined;
   let unreadable = false;
-  let heardLast: string | undefined;
+  let heardChanges = 0;
 
   // Many events of one moment make one drawing.
   const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
@@ -110,9 +110,9 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   /** How long the list has said that this conversation cannot be read, while nothing more came of it. During a cut its last word is old, and proves nothing. */
   function heed() {
     const refused = refusedHere();
-    const last = feed.last?.version;
-    const came = last !== heardLast;
-    heardLast = last;
+    const { changes } = feed;
+    const came = changes !== heardChanges;
+    heardChanges = changes;
     if (!refused || came) unreadable = false;
     if (!refused || came || feed.state !== 'live') {
       clearTimeout(refusal);

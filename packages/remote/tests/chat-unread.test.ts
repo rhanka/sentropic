@@ -151,6 +151,28 @@ test('the conversation of Claude closes when the list goes on saying that it can
   assert.deepEqual([f.field.readOnly, f.root.textContent!.includes(again)], [false, false], 'and opens again with it');
 });
 
+test('a permission that ends in an earlier turn shows that the conversation still comes', async (t) => {
+  const row = { cliHost: 'claude', canRead: true, canSend: true, workStatus: 'unknown', summary: { activity: 'idle' } } as const;
+  const f = await conversation(t, { says: capabilities, locale: 'fr', row });
+  const [first, later] = [tape('un'), tape('deux')];
+  first.user('Écris le test');
+  first.emit('status', { state: 'approval_required', displayId: 'save', toolName: 'Write', toolCallId: 'save', detail: 'Écrire ?', target: 'menu.ts', scope: 'tests/', argsDigest: 'example', expiresAt: Date.now() + 86_400_000 });
+  later.user('Autre question');
+  later.done();
+  await f.site.tell([...first.events, ...later.events]);
+  await f.wait(1000);
+  f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, ...row, canAnswer: false, canRead: false } as unknown as typeof work] });
+  await f.wait();
+  await f.wait(UNREADABLE_MS - 1);
+  first.emit('status', { state: 'approval_resolved', displayId: 'save', outcome: 'approved' });
+  await f.site.tell(first.events.slice(-1));
+  await f.wait();
+  await f.wait(UNREADABLE_MS - 1);
+  assert.deepEqual([f.field.readOnly, f.root.textContent!.includes('n’est plus lisible ici')], [false, false]);
+  await f.wait(1);
+  saysWhy(f, 'chat.unsendable');
+});
+
 test('a cut of the link is no refusal: the last word of the list is old, and the conversation of Claude keeps its field', async (t) => {
   const row = { cliHost: 'claude', canRead: true, workStatus: 'unknown', summary: { activity: 'idle' } } as const;
   const f = await conversation(t, { says: capabilities, locale: 'fr', row });

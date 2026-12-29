@@ -77,6 +77,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
   // before it: `first`. With more than that, the person has only shared it late.
   let empty = false;
   let first: string | undefined;
+  // How many live events changed the conversation, whatever their turn. The same turns told again are not some.
+  let changes = 0;
 
   /** Everything above the live turns, then these ones. */
   function under(turns: readonly Message[]): Message[] {
@@ -171,6 +173,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
       if (owed) { clearTimeout(limit); limit = undefined; }
     } else if (!event.streamId.startsWith('view:')) {
       begun = true;
+      if (!incoming && state !== 'delivery') changes++;
       if (owed) owe(owed - 1);
     }
     if (event.type === 'status') receipt(event.data);
@@ -303,6 +306,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     get messages() { return messages(); },
     /** Another object as soon as the conversation is read again. */
     get place() { return place; },
+    get changes() { return changes; },
     /** The last message that came, also when it is not on screen yet. */
     get last() { return (incoming?.messages.length ? incoming : live).messages.at(-1); },
     get older() { return older(); },
