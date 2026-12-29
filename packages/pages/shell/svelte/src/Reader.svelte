@@ -11,6 +11,7 @@
   import { locale, translate } from './locale.ts';
   import { controlReaderBridge, type ReaderBridge } from './reader-bridge.ts';
   import { CommentsRequestError, fetchCommentsContext, openReaderComments, retryCommentRead, type ReaderComments, type ReaderRow } from './reader-comments.ts';
+  import { createCommentsWait } from './reader-comments-wait.ts';
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
   import { publishedFrameUrl } from './reader-location.ts';
   import { destinationPath, readLinkRequest, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
@@ -94,9 +95,14 @@
   let retryComments = $state<() => Promise<void>>();
   let commentsRetrying = $state(false);
   // Says that the comments are not there when they take longer; comments that arrive later still show.
-  const COMMENTS_MS = 4500;
-  let commentsLate: ReturnType<typeof setTimeout> | undefined;
+  // One wait for the context and the listing; the button asks again for the one that is missing.
   let lateRetry: () => Promise<void>;
+  const commentsWait = createCommentsWait(() => {
+    if (disposed) return;
+    commentError = commentsLoadError(undefined);
+    commentsFailed = true;
+    retryComments = lateRetry;
+  });
   let reviewMode = $state<ReviewMode>('view');
   // Write callbacks stay withheld unless the context grants them: read-only
   // readers see threads but no composer and no lifecycle buttons (PR #53 M1),
@@ -286,6 +292,7 @@
       pendingNavigation = null;
       stopReview?.();
       agentPresence.reset();
+      commentsWait.end();
       clearTimeout(renewal);
       replies.stop();
       handleMessage?.stop();
@@ -546,8 +553,7 @@
     commentsListed = false;
     retryComments = undefined;
     commentsRetrying = false;
-    clearTimeout(commentsLate);
-    commentsLate = undefined;
+    commentsWait.end();
     reviewMode = 'view';
     reviewGeneration += 1;
     agentPresence.reset();
@@ -559,20 +565,9 @@
   // A write whose answer was lost may still be saved: the next receipt row must not skip the listing.
   let writeUncertain = false;
 
-  // One time for the context and the listing; the button asks again for the one that is missing.
   function expectComments(retry: () => Promise<void>) {
     lateRetry = retry;
-    commentsLate ??= setTimeout(() => {
-      if (disposed) return;
-      commentError = commentsLoadError(undefined);
-      commentsFailed = true;
-      retryComments = lateRetry;
-    }, COMMENTS_MS);
-  }
-
-  function commentsAnswered() {
-    clearTimeout(commentsLate);
-    commentsLate = undefined;
+    commentsWait.begin();
   }
 
   async function tryCommentsAgain() {
@@ -591,7 +586,7 @@
     const awaited = () => !disposed && generation === reviewGeneration && turn === lastListing;
     expectComments(reloadComments);
     try {
-      const rows = await client.list(awaited);
+      const rows = await client.list(awaited, () => { if (awaited()) commentsWait.answered(); });
       if (awaited()) {
         const known = new Map(comments.map(row => [row.id, row]));
         if (afterApproval || rows.some(row => {
@@ -618,7 +613,7 @@
       }
     } finally {
       if (awaited()) {
-        commentsAnswered();
+        commentsWait.end();
         commentsSettled = true;
       }
     }
@@ -698,9 +693,9 @@
       if (generation !== reviewGeneration) return await reloadComments();
       if (row) {
         // The receipt is enough only when the list on screen is complete and no listing is running.
-        const current = commentsListed && !commentsFailed && commentsLate === undefined && !writeUncertain;
+        const current = commentsListed && !commentsFailed && !commentsWait.running() && !writeUncertain;
         lastListing++;
-        commentsAnswered();
+        commentsWait.end();
         comments = [...comments.filter(item=>item.id !== row.id),row];
         if (kind !== 'edit') {
           if (!current) void reloadComments();
@@ -788,7 +783,7 @@
       const confirmed = saved?.approval?.sameText && sameCommentText(saved.body, body);
       if (saved && confirmed && client === commentsClient && !disposed) {
         lastListing++;
-        commentsAnswered();
+        commentsWait.end();
         comments = comments.map(row => row.id === id ? saved : row);
         drafts.markKept();
         keptDraftVersion++;
@@ -895,6 +890,7 @@
       try {
         const context = await retryCommentRead(() => fetchCommentsContext(id, access.releaseId), awaited);
         if (!awaited()) return;
+        commentsWait.answered();
         if (context.releaseId === access.releaseId) {
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
           commentsClient = openReaderComments(id, access.releaseId, context, retryDrafts);
@@ -908,7 +904,7 @@
           commentsFailed = true;
           commentError = commentsLoadError(undefined);
           retryComments = openComments;
-          commentsAnswered();
+          commentsWait.end();
         }
         contextDone = true;
         await listed;
@@ -928,7 +924,7 @@
           activeId = null;
         }
         retryComments = openComments;
-        commentsAnswered();
+        commentsWait.end();
       }
     };
     void openComments();
