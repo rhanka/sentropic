@@ -31,13 +31,15 @@ import type { McpAuth } from '@sentropic/mcp-auth';
 import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost, type ReadJson } from './v1/artifact-routes.ts';
 import { readerLinkScript } from './reader-links.ts';
 import { readerHeaderScript } from './reader-header-script.ts';
+import { RequestError } from './request-error.ts';
 import { principalOf } from './v1/sharing.ts';
 import type { createPagesReader, FileAddress, ReaderGrantResult, SignGet } from './v1/reader.ts';
 import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
 import type { createPagesModeration } from './v1/moderation.ts';
 import type { PublicPages } from './v1/public-pages.ts';
-import { visibilityPage, visibilityPath } from './v1/visibility-page.ts';
+import { publicNotFound } from './v1/public-root.ts';
+import { visibilityError, visibilityPage, visibilityPath, wantsVisibilityJson } from './v1/visibility-page.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
 // @sentropic/design-system-review-core 0.2.2, ./agent export (22,754 bytes).
@@ -62,7 +64,8 @@ export const permissionsPolicy = 'publickey-credentials-get=(), publickey-creden
 export const rawCsp = (site: string, popups = '') => `sandbox allow-scripts allow-same-origin${popups}; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; media-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${site}`;
 
 /** A neutral page has no parent page to open its links in a new tab. */
-export const neutralCsp = (site: string) => rawCsp(site, ' allow-popups allow-popups-to-escape-sandbox');
+export const neutralCsp = (site: string, separate = false) => rawCsp(separate ? "'none'" : site,
+  ' allow-popups allow-popups-to-escape-sandbox');
 
 const bridge = `const parentOrigin = document.querySelector('meta[name="pages-parent-origin"]').content;
 let nonce;
@@ -123,19 +126,7 @@ const RELEASE_RETRY_CAP_MS = 400;
 // be logged with the releaseId the client asked for and the one the server saw.
 type ReaderNote = { pageId?: string; requestedReleaseId?: string; seenReleaseId?: string };
 
-export class RequestError extends Error {
-  readonly status: number;
-  readonly code: string;
-  /** `retryAfter`: seconds the client should wait. `message`: what the caller can do instead. */
-  readonly advice: { retryAfter?: number; message?: string };
-
-  constructor(status: number, code: string, advice: { retryAfter?: number; message?: string } = {}) {
-    super(code);
-    this.status = status;
-    this.code = code;
-    this.advice = advice;
-  }
-}
+export { RequestError };
 
 const storeErrors = new Map<string, number>([
   ['duplicate_cookie', 400], ['forbidden', 403],
@@ -368,6 +359,7 @@ type RawOptions = {
 } | LegacyRaw;
 
 export function createRawRouter(site: string, options: RawOptions & { assets?: string; commentsEnabled: boolean; log?: (message: string) => void;
+  separateBase?: string;
   /** Shortens the wait for the first byte of S3 in tests. */ sourceMs?: number }) {
   const artifactReader = 'artifactReader' in options ? options.artifactReader : undefined;
   const legacy = 'reader' in options ? options : undefined;
@@ -438,13 +430,14 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     return Response.json({ nonce }, { headers: { 'Set-Cookie': rawCookie(nonceCookie, nonce) } });
   }
 
-  function fileHeaders(result: { status: number; headers: Record<string, string> }, neutral = false) {
+  function fileHeaders(result: { status: number; headers: Record<string, string> }, view: 'reader' | 'neutral' | 'separate' = 'reader') {
+    const neutral = view !== 'reader';
     const headers = new Headers(result.headers);
     if (neutral) headers.set('X-Robots-Tag', 'noindex');
     const page = isPageType(headers.get('Content-Type') ?? '');
     if (page) {
       headers.delete('X-Frame-Options');
-      headers.set('Content-Security-Policy', neutral ? neutralCsp(site) : rawCsp(site));
+      headers.set('Content-Security-Policy', neutral ? neutralCsp(site, view === 'separate') : rawCsp(site));
       if (!neutral && result.status === 200) headers.delete('Content-Length');
     }
     return { headers, page };
@@ -471,11 +464,13 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
    * The answer for an opened file, or nothing when the right to read it has gone. `neutral`: the published
    * bytes alone, for a visitor without an account.
    */
-  async function fileAnswer(method: string, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal, neutral = false) {
+  async function fileAnswer(method: string, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal,
+    view: 'reader' | 'neutral' | 'separate' = 'reader') {
     if (!result) return;
+    const neutral = view !== 'reader';
     let { stream } = result;
     try {
-      const { headers, page } = fileHeaders(result, neutral);
+      const { headers, page } = fileHeaders(result, view);
       if (!neutral && page && result.status === 200 && stream)
         stream = insertedBody(stream, start => readerAgentInsertion(start, scripts));
       if (stream) {
@@ -498,7 +493,8 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
   }
 
   /** A file of a neutral page, or nothing when the page is not one. No cookie is read or set. */
-  function neutralFile(route: Route, method: string, id: string, { publicPage, rawPublic }: NonNullable<PagesReader['visitors']>) {
+  function neutralFile(route: Route, method: string, id: string, { publicPage, rawPublic }: NonNullable<PagesReader['visitors']>,
+    separate = false) {
     return whileConnected(route, async (signal) => {
       // A new version can arrive between the decision and the reading: decide again, once.
       for (const last of [false, true]) {
@@ -506,7 +502,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
         if (page?.visibility !== 'neutral') return;
         const result = await rawPublic(page, { method, path: route.path,
           range: route.req.headers.range, accept: route.req.headers.accept }, signal);
-        const answer = await fileAnswer(method, result, signal, true);
+        const answer = await fileAnswer(method, result, signal, separate ? 'separate' : 'neutral');
         if (answer || last || signal.aborted) return answer ?? notFound();
       }
     });
@@ -518,10 +514,18 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     if (artifactReader) {
       const { visitors } = artifactReader;
       const grantOf = () => readCookie(route.req, grantCookie);
-      if (visitors && (document(route) || !visitors.holdsGrant(grantOf()))) {
+      if (visitors) {
         // The signed-file contract requires script insertion for HTML and cannot carry X-Robots-Tag.
-        const answer = await neutralFile(route, method, id, visitors);
-        if (answer) return answer;
+        if (options.separateBase) {
+          const headers = route.req.headersDistinct;
+          if (headers['sec-fetch-mode']?.join(',') === 'navigate' && headers['sec-fetch-dest']?.join(',') === 'document' &&
+              (await visitors.publicPage(id))?.visibility === 'neutral') {
+            return new Response(null, { status: 302, headers: { Location: `https://${id}.${options.separateBase}${route.target}` } });
+          }
+        } else if (document(route) || !visitors.holdsGrant(grantOf())) {
+          const answer = await neutralFile(route, method, id, visitors);
+          if (answer) return answer;
+        }
       }
       if (document(route)) return new Response(null, { status: 302, headers: { Location: `${site}/p/${id}` } });
       const token = grantOf();
@@ -582,6 +586,15 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       return refused;
     }
     const segments = rawSegments(route.path);
+    if (options.separateBase && route.origin === `https://${id}.${options.separateBase}`) {
+      const { method } = route.req;
+      const visitors = artifactReader?.visitors;
+      if (!visitors || (method !== 'GET' && method !== 'HEAD') || rawControls.has(segments[0]) || segments[0] === '_reader') {
+        return publicNotFound(route.req);
+      }
+      const answer = await neutralFile(route, method, id, visitors, true);
+      return answer && answer.status !== 404 ? answer : publicNotFound(route.req);
+    }
     if (rawControls.has(segments[0])) return notFound();
     if (segments[0] === '_reader' && document(route)) return forbidden();
     switch (`${route.req.method} ${route.path}`) {
@@ -1139,8 +1152,12 @@ export function createSiteRouter(options: SiteOptions) {
       }
       case 'GET /admin/pages':
         return actor?.admin ? Response.json(await moderation.list(actor)) : forbidden();
-      case 'GET /api/pages':
-        return actor ? Response.json(await moderation.listOwned(actor)) : unauthorized();
+      case 'GET /api/pages': {
+        if (!actor) return unauthorized();
+        const owned = await moderation.listOwned(actor);
+        const states = await v1.publicPages?.listStates(owned.map(({ id }) => id), actor);
+        return Response.json(states ? owned.map((page) => ({ ...page, state: states.get(page.id) ?? 'private' })) : owned);
+      }
       case 'POST /admin/pages/delete': {
         if (readOnly) return readOnlyResponse();
         if (!actor?.admin) return forbidden();
@@ -1154,6 +1171,22 @@ export function createSiteRouter(options: SiteOptions) {
   const respond = async (route: Route) => {
     const method = route.req.method;
     const path = route.path;
+    const choice = visibilityPath.exec(path);
+    const acceptsJson = wantsVisibilityJson(route.req.headers.accept) || (method === 'POST' &&
+      wantsVisibilityJson(route.req.headers['content-type']));
+    const visibilityJson = choice !== null && acceptsJson;
+    if (visibilityJson) {
+      if (!v1?.publicPages) return visibilityError(404, 'not_found');
+      if (method !== 'GET' && method !== 'POST') return visibilityError(405, 'method_not_allowed');
+      if (method === 'POST' && !sameOrigin(route)) return visibilityError(403, 'origin_forbidden');
+      try {
+        const actor = await auth.session(webRequest(route));
+        return await visibilityPage(v1.publicPages, choice[1], { method, search: query(route), actor, readOnly, json: true });
+      } catch (cause) {
+        return cause instanceof Error && 'code' in cause && cause.code === 'duplicate_cookie'
+          ? visibilityError(400, 'invalid_request') : visibilityError(503, 'provider_unavailable');
+      }
+    }
     if (!method || unsupportedRequestMethods.has(method) || (!v1 && path === pagesMcpPath)) return notFound();
     const endpoint = `${method} ${path}`;
     const readerEndpoint = endpoint === 'GET /reader-gate' || endpoint === 'POST /reader-consents/grant' ||
@@ -1201,7 +1234,6 @@ export function createSiteRouter(options: SiteOptions) {
     const id = path.startsWith('/p/') ? path.slice(3) : '';
     const actor = await auth.session(webRequest(route));
     if (method === 'GET' && pageIdPattern.test(id)) return pageShell(route, id, actor);
-    const choice = visibilityPath.exec(path);
     if (choice && v1?.publicPages) return visibilityPage(v1.publicPages, choice[1], { method, search: query(route), actor, readOnly,
       language: route.req.headers['accept-language'] });
     const readerNote: ReaderNote = {};

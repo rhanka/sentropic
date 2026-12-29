@@ -11,11 +11,12 @@ import { filesPart, readNginxFiles } from './files.mjs';
 import { rollout } from './rollout.mjs';
 
 const digest = 'sha256:' + 'a'.repeat(64);
-const values = {
+const remoteValues = {
   REMOTE_OWNER_USER_ID: 'subject-439', REMOTE_AUTH_ALLOWED_USER_IDS: 'subject-439',
   REMOTE_PINNED_NODE_ID: 'ws-765', REMOTE_UTC_ERROR_BOUND_MS: '100',
   REMOTE_V1_EXPIRES_AT: new Date(Date.now() + 7 * 86400000).toISOString(),
 };
+const values = { ...remoteValues, PAGES_REPORT_CONTACT: 'reports@support.test' };
 const keys = {
   'remote-oidc': ['REMOTE_OIDC_CLIENT_SECRET'],
   'remote-session': ['REMOTE_SESSION_KEY'],
@@ -75,12 +76,18 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   assert.equal(config.host.health, 9090);
   const [local, site] = config.modules;
   const bound = tier === 'prod' ? '200' : '100';
-  for (const [key, value] of Object.entries({ ...values, REMOTE_UTC_ERROR_BOUND_MS: bound })) assert.equal(local.options[key], value);
+  for (const [key, value] of Object.entries({ ...remoteValues, REMOTE_UTC_ERROR_BOUND_MS: bound })) assert.equal(local.options[key], value);
+  assert.equal(local.options.PAGES_REPORT_CONTACT, undefined);
   const domain = (tier === 'prod' ? '' : 'preprod.') + 'remote.sent-tech.ca';
   assert.equal(local.options.REMOTE_PUBLIC_ORIGIN, 'https://' + domain);
-  assert.equal(site.options.PUBLIC_URL, 'https://' + domain.replace('remote.', 'pages.'));
+  const siteHost = domain.replace('remote.', 'pages.');
+  assert.equal(site.options.PUBLIC_URL, 'https://' + siteHost);
   assert.equal(site.options.S3_PREFIX, tier);
-  assert.equal(site.options.PAGES_PUBLIC_BASE, tier === 'prod' ? undefined : 'preprod.pages.sent-tech.ca');
+  const publicBase = tier === 'prod' ? 'pages-sent-tech.ca' : 'preprod.pages-sent-tech.ca';
+  assert.deepEqual(site.hosts, [siteHost, '{uuid}.' + siteHost, publicBase, '{uuid}.' + publicBase]);
+  assert.equal(site.options.PAGES_PUBLIC_BASE, publicBase);
+  assert.equal(site.options.PAGES_REPORT_CONTACT, values.PAGES_REPORT_CONTACT);
+  assert.equal(site.options.PAGES_UPLOAD_ATTEMPTS_PER_HOUR, '120');
   const deployment = docs.find(d => d.kind === 'Deployment');
   assert.equal(deployment.metadata.name, 'remote');
   assert.equal(deployment.spec.replicas, 1);
@@ -238,6 +245,10 @@ test('rejects bad input before writing and reports just the field', t => {
     ['REMOTE_UTC_ERROR_BOUND_MS', { ...values, REMOTE_UTC_ERROR_BOUND_MS: '251' }, 'prod'],
     ['REMOTE_PINNED_NODE_ID', { ...values, REMOTE_PINNED_NODE_ID: 'staged-node' }, 'prod'],
     ['REMOTE_OWNER_USER_ID', { ...values, REMOTE_OWNER_USER_ID: undefined }],
+    ['PAGES_REPORT_CONTACT', remoteValues],
+    ['PAGES_REPORT_CONTACT', { ...remoteValues, REMOTE_UTC_ERROR_BOUND_MS: '200' }, 'prod'],
+    ['PAGES_REPORT_CONTACT', { ...values, PAGES_REPORT_CONTACT: 'missing-address' }],
+    ['PAGES_REPORT_CONTACT', { ...values, PAGES_REPORT_CONTACT: 'reports@example.org' }],
     ['DATABASE_URL', { ...values, DATABASE_URL: 'private' }],
     ['values', '{'],
     ['values', '{"REMOTE_OWNER_USER_ID":"private",' + JSON.stringify(values).slice(1)],

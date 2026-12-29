@@ -8,14 +8,14 @@ export const files: StoredFile[] = [html(4 * KiB),
   { path: 'guide/style.css', mimeType: 'text/css', bytes: Buffer.from('h1 { color: red }') }];
 export type Visit = { method?: string; dest?: string; range?: string; id?: string; cookie?: string; socket?: Socket };
 
-/** `visibility` is the setting of the page; `asked` counts the decisions; `onAsk` runs after each of them. */
+/** `visibility` is the setting of the page; `releaseId` the version shown, the present one if absent; `asked` counts the decisions; `onAsk` runs after each of them. */
 export function neutralFixture(stored = files) {
-  const state = { visibility: 'neutral' as 'neutral' | 'public' | undefined, asked: 0, fail: false, onAsk: () => {} };
+  const state = { visibility: 'neutral' as 'neutral' | 'public' | undefined, releaseId: undefined as string | undefined, asked: 0, fail: false, onAsk: () => {} };
   const f = rawFixture(stored, { publicPage: async (id) => {
     state.asked += 1;
     if (state.fail) throw new Error('database detail');
     const page = id === artifactId && state.visibility
-      ? { artifactId, releaseId: f.current(), ownerId: 'owner', visibility: state.visibility } : undefined;
+      ? { artifactId, releaseId: state.releaseId ?? f.current(), ownerId: 'owner', visibility: state.visibility } : undefined;
     state.onAsk();
     return page;
   } });

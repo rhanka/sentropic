@@ -1,18 +1,51 @@
-import type { Pool } from 'pg';
 import { createPostgresManagementUnit } from '@sentropic/artifacts/adapters/postgres-management';
 import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
 import { pageIdPattern } from '../../shell/svelte/host.ts';
 import type { SiteActor } from '../ports.ts';
-import { RequestError } from '../router.ts';
+import { RequestError } from '../request-error.ts';
 import { createDownloadPlaces } from '../stream.ts';
-import { auditAccess, finalizeClient, principalOf, transaction, type PagesSharingOptions } from './sharing.ts';
+import type { PagesArtifactsReaderHost } from './artifacts.ts';
+import { type AccountState, administratorReason, closedByAdministrator, createPublicChecks, decide, lastDecision, type NextSuspension,
+  type PublicChecksOptions, type Refusal, showAccepted, type Version } from './public-checks.ts';
+import { type Reason, rulesRevision, type Verdict } from './public-rules.ts';
+import { auditAccess, finalizeClient, principalOf, transaction } from './sharing.ts';
 
 /** `private`: the named people. `public`: everyone, with the Sentropic header. `neutral`: everyone, the page alone. */
 export type Visibility = 'private' | 'public' | 'neutral';
 export type OpenVisibility = Exclude<Visibility, 'private'>;
 export type PublicPage = { artifactId: string; releaseId: string; ownerId: string; visibility: OpenVisibility };
+/** What everyone sees of a page that its owner opened. `waiting`: its present version has no verdict yet. */
+export type PublicState = { visibility: OpenVisibility; publicState: 'open' | 'waiting' | 'refused';
+  /** The version that visitors see now. */ publicReleaseId: string | null;
+  /** Why the present version is refused. */ reasons: readonly Reason[] };
+export type WindowState = 'private' | 'checking' | 'open' | 'refused' | 'suspended';
+export const windowState = (check: PublicState['publicState'] | 'private'): WindowState => check === 'waiting' ? 'checking' : check;
 export type VisibilityChange = { status: 'changed' | 'unchanged' | 'confirmation_required'; visibility: Visibility };
-export const maxOpenPages = 10;
+
+/** The present version was checked and stays closed. Nothing has changed. */
+export class CheckRefused extends RequestError {
+  readonly reasons: readonly Reason[];
+  readonly counts: boolean;
+  readonly next?: NextSuspension;
+  constructor(reasons: readonly Reason[], counts = false, next?: NextSuspension) {
+    super(409, 'check_refused');
+    this.reasons = reasons;
+    this.counts = counts;
+    this.next = next;
+  }
+}
+
+export class AccountRefused extends RequestError {
+  readonly refusal: Refusal;
+  readonly next?: NextSuspension;
+  readonly counts: boolean;
+  constructor(refusal: Refusal, next?: NextSuspension, releaseId?: string) {
+    super(refusal.code === 'rate_limited' ? 429 : 403, refusal.code, { retryAfter: refusal.retryAfterSeconds ?? undefined });
+    this.refusal = refusal;
+    this.next = next;
+    this.counts = Boolean(releaseId && refusal.reasons.some((reason) => reason.releaseId === releaseId));
+  }
+}
 
 const missing = () => new RequestError(404, 'page_not_found');
 
@@ -20,24 +53,42 @@ const missing = () => new RequestError(404, 'page_not_found');
 const mayChange = (ownerId: string, principal: string, actor: SiteActor, wanted: Visibility) =>
   ownerId === principal || (wanted === 'private' && actor.admin && actor.emailVerified);
 
-export type PublicPagesOptions = Pick<PagesSharingOptions, 'storageScopeId'> & {
-  pool: Pool;
+export type PublicPagesOptions = PublicChecksOptions & Partial<Pick<PagesArtifactsReaderHost, 'publications'>> & {
   site: string;
   /** The host name under which public pages live. */
   base: string;
-  log?(message: string): void;
 };
 
-/** The pages open now, for the storage scope $2: active, with a published version and an owner who is not blocked. */
+/** The pages open now, for the storage scope $2: active, with an accepted version and an owner who is not blocked. */
 const openPages = `FROM pages_app.public_pages v
   JOIN artifacts.artifacts a ON a.id=v.artifact_id
-  JOIN artifacts.artifact_current c ON c.artifact_id=a.id
-  JOIN artifacts.releases r ON r.id=c.release_id AND r.artifact_id=a.id AND r.state='ready'
+  JOIN pages_app.public_checks k ON k.release_id=v.release_id AND k.verdict='ok'
+  JOIN artifacts.releases r ON r.id=v.release_id AND r.artifact_id=a.id AND r.state='ready'
   JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
-  WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`;
+  WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL
+    AND 'bad' IS DISTINCT FROM (${lastDecision('a.id')})`;
+
+type PageCheckRow = {
+  artifact_id: string; visibility: OpenVisibility | null; present: string | null; shown: string | null;
+  verdict: Verdict | null; reasons: Reason[] | null; admin_closed: boolean;
+};
+function checkedState({ verdict, reasons, admin_closed }: PageCheckRow) {
+  if (admin_closed && verdict === 'ok') return { verdict: 'refused' as const, reasons: [administratorReason] };
+  return verdict ? { verdict, reasons: reasons ?? [] } : undefined;
+}
+function publicState(row: PageCheckRow): PublicState | undefined {
+  const { visibility, present, shown, admin_closed } = row;
+  if (!visibility) return;
+  const checked = checkedState(row);
+  const refused = checked?.verdict === 'refused' || checked?.verdict === 'bad';
+  return { visibility, publicState: refused ? 'refused' : shown && shown === present ? 'open' : 'waiting',
+    publicReleaseId: admin_closed ? null : shown, reasons: refused ? checked?.reasons ?? [] : [] };
+}
 
 /** The only place that decides whether everyone can open a page. */
-export function createPublicPages({ pool, storageScopeId, site, base, log = console.error }: PublicPagesOptions) {
+export function createPublicPages({ pool, storageScopeId, content, protection, publications, site, base, log = console.error }: PublicPagesOptions) {
+  const checks = createPublicChecks({ pool, storageScopeId, content, protection, log });
+  const { accounts } = checks.protection;
   // A step of the release creates the table (migrations/deploy.ts). Without it every page stays private, every
   // change fails, and this line tells the operator why.
   void pool.query('SELECT 1 FROM pages_app.public_pages LIMIT 0')
@@ -79,45 +130,121 @@ export function createPublicPages({ pool, storageScopeId, site, base, log = cons
     const { rows: [row] } = await tx.query<{ visibility: Visibility }>(
       'SELECT visibility FROM pages_app.public_pages WHERE artifact_id=$1', [id]);
     const visibility: Visibility = row ? row.visibility : 'private';
-    if (wanted === 'private' || row) return { principal, visibility };
+    const present = { artifactId: id, releaseId: page.currentReleaseId!, ownerId: page.acl.ownerId };
+    if (wanted === 'private' || row) return { principal, visibility, present };
     if (via === 'site' && !actor.emailVerified) throw new RequestError(403, 'email_not_verified');
+    if (via === 'site' && await closedByAdministrator(tx, id)) throw new CheckRefused([administratorReason]);
     const { rowCount: published } = await tx.query(
       `SELECT 1 FROM artifacts.releases WHERE artifact_id=$1 AND id=$2 AND state='ready'`, [id, page.currentReleaseId]);
     if (!published) throw new RequestError(409, 'not_published');
     const { rows: [open] } = await tx.query<{ count: number }>(`SELECT count(*)::integer AS count FROM pages_app.public_pages v
       JOIN artifacts.artifacts a ON a.id=v.artifact_id WHERE a.storage_scope_id=$1 AND a.owner_id=$2
         AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`, [storageScopeId, principal]);
-    if (open.count >= maxOpenPages) throw new RequestError(409, 'limit_exceeded');
-    return { principal, visibility };
+    if (open.count >= checks.protection.maxOpenPages) throw new RequestError(409, 'limit_exceeded');
+    return { principal, visibility, present };
+  }
+
+  /** Before a page opens, and outside of the transaction that opens it: a check takes seconds. */
+  async function checkFirst(artifactId: string, actor: SiteActor, wanted: Visibility) {
+    const { present } = await transaction(pool, (client) => admit(finalizeClient(client), artifactId, actor, wanted, 'site', false));
+    if (accounts) {
+      const { suspension, next } = await accounts.state(present.ownerId);
+      if (suspension) throw new AccountRefused(suspension, next, present.releaseId);
+      const refused = await accounts.admit('open', present.ownerId);
+      if (refused) throw new AccountRefused(refused, next);
+    }
+    const checked = await checks.check(present);
+    if (checked?.verdict === 'refused' || checked?.verdict === 'bad') {
+      const account = await accounts?.state(present.ownerId);
+      if (account?.suspension) throw new AccountRefused(account.suspension, account.next, present.releaseId);
+      throw new CheckRefused(checked.reasons, Boolean(accounts && checked.verdict === 'bad'), account?.next);
+    }
+    return present.releaseId;
   }
 
   /** `via`: a call through MCP cannot open a private page, its owner does it in a browser. */
   async function setVisibility(artifactId: string, actor: SiteActor, wanted: Visibility, via: 'mcp' | 'site'): Promise<VisibilityChange> {
-    return transaction(pool, async (client) => {
+    const checkedRelease = wanted !== 'private' && via === 'site' ? await checkFirst(artifactId, actor, wanted) : undefined;
+    let newer: Version | undefined;
+    const change = await transaction<VisibilityChange>(pool, async (client) => {
       const tx = finalizeClient(client);
-      const { principal, visibility } = await admit(tx, artifactId, actor, wanted, via, true);
-      if (visibility === wanted) return { status: 'unchanged', visibility };
+      const { principal, visibility, present } = await admit(tx, artifactId, actor, wanted, via, true);
+      if (checkedRelease && present.releaseId && present.releaseId !== checkedRelease) newer = present;
+      if (visibility === wanted) {
+        if (wanted !== 'private' && via === 'site') await showAccepted(tx, artifactId);
+        return { status: 'unchanged', visibility };
+      }
       if (visibility === 'private' && via === 'mcp') return { status: 'confirmation_required', visibility };
       if (wanted === 'private') await tx.query('DELETE FROM pages_app.public_pages WHERE artifact_id=$1', [artifactId]);
       else await tx.query(`INSERT INTO pages_app.public_pages (artifact_id, visibility, actor_id) VALUES ($1,$2,$3)
         ON CONFLICT (artifact_id) DO UPDATE SET visibility=excluded.visibility, actor_id=excluded.actor_id,
           changed_at=clock_timestamp()`, [artifactId, wanted, principal]);
+      // A version published since the check has no verdict: visitors wait for its own.
+      if (wanted !== 'private') await showAccepted(tx, artifactId);
       await auditAccess(tx, artifactId, principal, wanted);
       return { status: 'changed', visibility: wanted };
     });
+    if (newer) {
+      const failed = () => log('Pages check after opening failed');
+      await checks.waitFor(follow(newer), failed).catch(failed);
+    }
+    return change;
   }
 
   /** The page as shown to somebody who may make this change. */
   async function look(artifactId: string, actor: SiteActor, wanted: Visibility) {
-    return transaction(pool, async (client) => {
+    const page = await transaction(pool, async (client) => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const tx = finalizeClient(client);
-      const { principal, visibility } = await admit(tx, artifactId, actor, wanted, 'site', false);
+      const { principal, visibility, present } = await admit(tx, artifactId, actor, wanted, 'site', false);
       const { rows: [page] } = await tx.query<{ title: string | null; owner_id: string; blocked: boolean }>(
         `SELECT metadata->>'title' AS title, owner_id, NOT EXISTS (SELECT 1 FROM pages_app.artifact_principals p
           WHERE p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved) AS blocked
         FROM artifacts.artifacts a WHERE id=$1`, [artifactId]);
-      return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal, blocked: page.blocked };
+      // What an administrator decides on: the present version, with what was found in it.
+      const [row] = await readStates([artifactId], tx);
+      const currentCheck = row && checkedState(row);
+      const review = actor.admin && actor.emailVerified && present.releaseId && row
+        ? { verdict: null, reasons: [], ...currentCheck, releaseId: present.releaseId } : undefined;
+      return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal, blocked: page.blocked, review,
+        ownerId: page.owner_id, version: present.releaseId,
+        state: row && publicState(row), currentCheck };
     });
+    // Without a state: private, or closed by a block.
+    const { ownerId, version, ...details } = page;
+    const account: AccountState | undefined = page.blocked ? undefined : await accounts?.state(ownerId);
+    const causedSuspension = Boolean(version && account?.suspension?.reasons.some((reason) => reason.releaseId === version));
+    return { ...details, checkedReleaseId: version ?? null, account, causedSuspension };
+  }
+
+  /** An administrator accepts or refuses a version, on their own account too. */
+  async function setAccepted(artifactId: string, releaseId: string, actor: SiteActor, accepted: boolean) {
+    const { principal, ownerId, changed } = await transaction(pool, async (client) => {
+      const tx = finalizeClient(client);
+      const { principal, present, visibility } = await admit(tx, artifactId, actor, 'private', 'site', true);
+      if (!actor.admin || !actor.emailVerified || releaseId !== present.releaseId || (!accepted && visibility === 'private')) throw missing();
+      const { rows: [check] } = await tx.query<{ verdict: Verdict | null; decided_by: string | null }>(
+        'SELECT verdict, decided_by FROM pages_app.public_checks WHERE release_id=$1 AND (decided_by IS NOT NULL OR rules >= $2)', [releaseId, rulesRevision]);
+      if (!check?.verdict) throw missing();
+      const closed = await closedByAdministrator(tx, artifactId);
+      const refused = closed || check?.verdict === 'refused' || check?.verdict === 'bad';
+      const ownerId = present.ownerId;
+      if (check?.decided_by && check.verdict === (accepted ? 'ok' : 'bad') && !(accepted && closed)) return { principal, ownerId, changed: false };
+      if (refused !== accepted) throw missing();
+      await decide(tx, { artifactId, releaseId }, principal, accepted);
+      await auditAccess(tx, artifactId, principal, accepted ? 'accept' : 'refuse');
+      return { principal, ownerId, changed: true };
+    });
+    if (accepted) await accounts?.cancel(ownerId, releaseId, principal);
+    else if (changed) await checks.strike(ownerId, releaseId, [administratorReason]);
+  }
+
+  async function liftSuspension(artifactId: string, actor: SiteActor) {
+    if (!accounts || !actor.admin || !actor.emailVerified) throw missing();
+    const { principal, present } = await transaction(pool, (client) => admit(finalizeClient(client), artifactId, actor, 'private', 'site', false));
+    if (!await accounts.status(present.ownerId)) return;
+    await accounts.lift(present.ownerId, principal);
+    await auditAccess(finalizeClient(pool), artifactId, principal, 'lift');
   }
 
   /** For an administrator: the account that owns a page, deleted or not. */
@@ -139,6 +266,9 @@ export function createPublicPages({ pool, storageScopeId, site, base, log = cons
     await transaction(pool, async (client) => {
       const tx = finalizeClient(client);
       const { principal, ownerId, blocked } = await ownerOf(tx, artifactId, actor, true);
+      // Unblocking also clears rows left by servers that only changed the account flag.
+      if (wanted || blocked) await tx.query(`DELETE FROM pages_app.public_pages v USING artifacts.artifacts a
+        WHERE v.artifact_id=a.id AND a.storage_scope_id=$1 AND a.owner_id=$2`, [storageScopeId, ownerId]);
       if (blocked === wanted) return;
       await tx.query('UPDATE pages_app.artifact_principals SET approved=$3 WHERE storage_scope_id=$1 AND actor_id=$2',
         [storageScopeId, ownerId, !wanted]);
@@ -146,15 +276,76 @@ export function createPublicPages({ pool, storageScopeId, site, base, log = cons
     });
   }
 
-  /** The choice of each page that everyone can open now. */
-  async function openAmong(ids: readonly string[]) {
-    const { rows } = await pool.query<{ artifact_id: string; visibility: OpenVisibility }>(
-      `SELECT v.artifact_id, v.visibility ${openPages} AND v.artifact_id = ANY($1::uuid[])`, [ids, storageScopeId]);
-    return new Map(rows.map((row) => [row.artifact_id, row.visibility]));
+  async function readStates(ids: readonly string[], tx = finalizeClient(pool)) {
+    if (!ids.length) return [];
+    const { rows } = await tx.query<PageCheckRow>(
+      `SELECT a.id AS artifact_id, v.visibility, c.release_id AS present, r.id AS shown, k.verdict, k.reasons,
+        ('bad' IS NOT DISTINCT FROM (${lastDecision('a.id')})) AS admin_closed FROM artifacts.artifacts a
+      JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
+      LEFT JOIN pages_app.public_pages v ON v.artifact_id=a.id
+      LEFT JOIN artifacts.artifact_current c ON c.artifact_id=a.id
+      LEFT JOIN pages_app.public_checks k ON k.release_id=c.release_id AND (k.decided_by IS NOT NULL OR k.rules >= $3)
+      LEFT JOIN pages_app.public_checks s ON s.release_id=v.release_id AND s.verdict='ok'
+      LEFT JOIN artifacts.releases r ON r.id=s.release_id AND r.artifact_id=a.id AND r.state='ready'
+      WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL AND a.id = ANY($1::uuid[])`, [ids, storageScopeId, rulesRevision]);
+    return rows;
   }
 
+  /** The state of each page that its owner opened, and that no block or deletion closes. */
+  async function openAmong(ids: readonly string[]): Promise<Map<string, PublicState>> {
+    const result = new Map<string, PublicState>();
+    for (const row of await readStates(ids)) {
+      const state = publicState(row);
+      if (state) result.set(row.artifact_id, state);
+    }
+    return result;
+  }
+
+  /** The site lists private pages too, including the result of a failed first opening. */
+  async function listStates(ids: readonly string[], actor: SiteActor): Promise<Map<string, WindowState>> {
+    const suspended = ids.length > 0 && await accounts?.status(principalOf(actor));
+    return new Map<string, WindowState>((await readStates(ids)).map((row) => {
+      const verdict = checkedState(row)?.verdict;
+      const state = publicState(row)?.publicState ?? (verdict === 'bad' || verdict === 'refused' ? 'refused' : 'private');
+      return [row.artifact_id, suspended ? 'suspended' : windowState(state)];
+    }));
+  }
+
+  /** Checks a version of a page already open, and shows it when it is accepted. */
+  async function follow(version: Version) {
+    if ((await checks.check(version))?.verdict === 'ok') await checks.show(version.artifactId);
+  }
+
+  publications?.({
+    async after(artifactId) {
+      await checks.waitFor((async () => {
+        const { rows: [version] } = await pool.query<Version>(`SELECT a.id AS "artifactId", c.release_id AS "releaseId", a.owner_id AS "ownerId"
+          FROM pages_app.public_pages v JOIN artifacts.artifacts a ON a.id=v.artifact_id JOIN artifacts.artifact_current c ON c.artifact_id=a.id
+          WHERE a.id=$1 AND a.storage_scope_id=$2`, [artifactId, storageScopeId]);
+        if (version) await follow(version);
+      })(), () => log('Pages check after a publication failed'));
+    },
+    /** What a stop, a new rule or a silent storage left behind, the oldest first. */
+    async everyMinute() {
+      const { rows } = await pool.query<Version>(`SELECT DISTINCT a.id AS "artifactId", x.release_id AS "releaseId", a.owner_id AS "ownerId", k.checked_at
+        FROM pages_app.public_pages v JOIN artifacts.artifacts a ON a.id=v.artifact_id JOIN artifacts.artifact_current c ON c.artifact_id=a.id
+        JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
+        CROSS JOIN LATERAL (VALUES (c.release_id), (v.release_id)) AS x (release_id)
+        LEFT JOIN pages_app.public_checks k ON k.release_id=x.release_id
+        WHERE a.storage_scope_id=$1 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL AND x.release_id IS NOT NULL
+          AND (k.verdict IS NULL OR (k.decided_by IS NULL AND k.rules < $2)
+            OR (k.verdict='ok' AND x.release_id=c.release_id AND v.release_id IS DISTINCT FROM c.release_id
+              AND 'bad' IS DISTINCT FROM (${lastDecision('a.id')})))
+        ORDER BY k.checked_at NULLS FIRST LIMIT 20`, [storageScopeId, rulesRevision]);
+      for (const version of rows) await follow(version).catch(() => log('Pages check of an open page failed'));
+    },
+    stop: checks.stop,
+  });
+
   return {
-    publicPage, setVisibility, look, openAmong, setBlocked,
+    publicPage, setVisibility, look, openAmong, listStates, setBlocked, setAccepted, liftSuspension,
+    /** What the owner may be told: the number of open pages, and where to write. */
+    settings: { maxOpenPages: checks.protection.maxOpenPages, contact: checks.protection.contact },
     /** For an administrator: the title of the page, and whether the account of its owner is blocked. */
     async lookAtOwner(artifactId: string, actor: SiteActor) {
       const { title, blocked } = await ownerOf(finalizeClient(pool), artifactId, actor);

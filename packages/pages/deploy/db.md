@@ -66,6 +66,8 @@ server applies none of them, because its role creates nothing. The files up to `
   `pages_migration`, the owner of the tables. `install.sql` refuses any other role. One transaction applies the files that the ledger
   does not have, then gives `pages_runtime` its rights on their tables. A second run changes nothing.
 - `check.sql` makes the changes that the server makes, and keeps none.
+- `0011_public_checks.sql` adds the version that visitors see to `public_pages`, and `public_checks`, one line for each version checked.
+  A page opened before it has no version yet: the server checks its present one in the minutes that follow, then shows it.
 - Before the server moves to `pages_runtime`, this Job needs its own Secret with the login of the owner.
 - A failure stops the release, and the former server stays in place. Read the log of the Job, correct the
   cause, then delete the Job and the ConfigMap `apps-release-restore`.

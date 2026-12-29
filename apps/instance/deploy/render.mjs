@@ -1,6 +1,7 @@
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { readRemoteConfig } from '../../../packages/remote/src/config/startup.ts';
+import { parsePagesPublicSettings } from '../../../packages/pages/server/validation.ts';
 import { decode, parseConfig } from '../config.ts';
 import { remoteSettings } from '../uses/remote.ts';
 import { filesPart, readNginxFiles } from './files.mjs';
@@ -34,25 +35,31 @@ function flags(args) {
 
 const fields = ['REMOTE_OWNER_USER_ID', 'REMOTE_AUTH_ALLOWED_USER_IDS', 'REMOTE_PINNED_NODE_ID',
   'REMOTE_V1_EXPIRES_AT', 'REMOTE_UTC_ERROR_BOUND_MS'];
+const reportField = 'PAGES_REPORT_CONTACT';
 const placeholder = /(?:^|[._@-])(?:staged|gate|example|placeholder|dummy|change[-_]?me|replace[-_]?me|todo|tbd|from-the-receipt)(?:$|[._@-])|^0[-0]*$/i;
 
 function activation({ values, tier, rehearsal }) {
   let input;
   try { input = decode(readFileSync(values, 'utf8')); } catch { throw new Invalid('values'); }
   check(input && typeof input === 'object' && !Array.isArray(input), 'values');
-  for (const key of Object.keys(input)) check(fields.includes(key), /^[A-Za-z_]\w*$/.test(key) ? key : 'values');
+  for (const key of Object.keys(input)) check(fields.includes(key) || key === reportField, /^[A-Za-z_]\w*$/.test(key) ? key : 'values');
   for (const key of fields) {
     check(typeof input[key] === 'string' && input[key].trim(), key);
     if (!rehearsal) check(!placeholder.test(input[key]), key);
   }
   check(input.REMOTE_AUTH_ALLOWED_USER_IDS === input.REMOTE_OWNER_USER_ID, 'REMOTE_AUTH_ALLOWED_USER_IDS');
   if (tier === 'preprod') check(input.REMOTE_UTC_ERROR_BOUND_MS === '100', 'REMOTE_UTC_ERROR_BOUND_MS');
-  return Object.fromEntries(fields.map(key => [key, input[key]]));
+  const contact = input[reportField];
+  if (contact !== undefined) {
+    check(typeof contact === 'string' && contact.trim(), reportField);
+    if (!rehearsal) check(!placeholder.test(contact), reportField);
+  }
+  return { controlValues: Object.fromEntries(fields.map(key => [key, input[key]])), contact };
 }
 
 function bundle(options) {
   const { tier, digest } = options;
-  const values = activation(options);
+  const { controlValues, contact } = activation(options);
   const preprod = tier === 'preprod';
   const example = preprod ? 'preproduction' : 'production';
   const data = decode(readFileSync(new URL('../examples/' + example + '.json', import.meta.url), 'utf8'));
@@ -62,9 +69,14 @@ function bundle(options) {
   control.hosts = [prefix + 'remote.sent-tech.ca'];
   Object.assign(control.options, {
     REMOTE_MESH_ID: 'remote-' + tier, REMOTE_TENANT_ID: 'sentropic',
-    REMOTE_OIDC_ISSUER: issuer, REMOTE_OIDC_CLIENT_ID: 'remote', ...values,
+    REMOTE_OIDC_ISSUER: issuer, REMOTE_OIDC_CLIENT_ID: 'remote', ...controlValues,
   });
   site.options.OIDC_ISSUER = issuer;
+  if (site.options.PAGES_PUBLIC_BASE && site.options.PAGES_PUBLIC_BASE !== site.hosts[0]) {
+    site.options[reportField] = contact;
+    try { parsePagesPublicSettings(site.hosts[0], site.options); }
+    catch { throw new Invalid(reportField); }
+  }
   const text = JSON.stringify(data);
   const config = parseConfig(text);
   // Use the same identifier, UTC and 14-day activation checks as the SQL-backed broker.

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -9,7 +10,9 @@ import { userKeyFor } from '../server/adapters/s3.ts';
 import { send } from '../server/app.ts';
 import { createSiteRouter, errorFor, RequestError } from '../server/router.ts';
 import { deleteConfirmationPath } from '../server/v1/delete-confirmation.ts';
-import type { PublicPages, Visibility } from '../server/v1/public-pages.ts';
+import { CheckRefused, type PublicPages, type PublicState, type Visibility } from '../server/v1/public-pages.ts';
+import type { AccountState } from '../server/v1/public-checks.ts';
+import type { Verdict } from '../server/v1/public-rules.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
@@ -19,24 +22,45 @@ import { client, rawBase, sameOrigin, signIn, site } from './fixtures/v0/server-
 type SiteOptions = Parameters<typeof createSiteRouter>[0];
 const id = 'a0000000-0000-4000-8000-000000000001';
 const ref = 'b0000000-0000-4000-8000-000000000002';
+const version = 'd0000000-0000-4000-8000-000000000003';
 const path = (to: string) => `/p/${id}/visibility?to=${to}`;
 
 /** The real router and the real session over HTTP, with the headers of app.ts. One page and one deletion stand for the database. */
 async function fixture(t: TestContext, { readOnly = false, option = true, title = 'A <b>title</b>' } = {}) {
   const idp = await startFakeIdp(t, site);
-  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '', blocked: false, afterChange: () => {} };
-  const allow = (sub: string) => {
+  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '', blocked: false, seen: {} as Partial<PublicState>,
+    verdict: null as Verdict | null, afterChange: () => {}, account: undefined as AccountState | undefined, causedSuspension: false };
+  const allow = (sub: string, readingState = false) => {
     if (state.refusal === 'lost') throw new Error('database lost');
     if (sub !== 'owner') throw new RequestError(404, 'page_not_found');
+    if (readingState && (state.refusal === 'check_refused' || state.refusal === 'provider_unavailable')) return;
+    if (state.refusal === 'check_refused') throw new CheckRefused([{ code: 'password_field', path: '<a>.html', line: 42 }, { code: 'too_large', maxMiB: 4 }]);
+    if (state.refusal === 'provider_unavailable') throw new RequestError(503, state.refusal);
     if (state.refusal) throw new RequestError(state.refusal === 'email_not_verified' ? 403 : 409, state.refusal);
   };
-  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'lookAtOwner' | 'setBlocked'> = {
-    async look(_id, { sub, admin }) {
-      if (!admin) allow(sub);
-      return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked };
+  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'settings' | 'lookAtOwner' | 'setBlocked' | 'setAccepted' | 'liftSuspension'> = {
+    async look(_id, { sub, admin }, wanted) {
+      if (!admin) allow(sub, wanted === 'private');
+      return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked, state: state.visibility === 'private' ? undefined
+        : { visibility: state.visibility, publicState: 'open', publicReleaseId: id, reasons: [], ...state.seen },
+        currentCheck: state.verdict ? { verdict: state.verdict, reasons: [] } : undefined,
+        checkedReleaseId: version, account: state.account, causedSuspension: state.causedSuspension,
+        review: admin ? { releaseId: version, verdict: state.verdict, reasons: state.verdict === 'refused' ? [{ code: 'password_field', path: 'index.html', line: 42 }] : [] } : undefined };
+    },
+    settings: { maxOpenPages: 10, contact: 'pages@example.test' },
+    async liftSuspension(_id, actor) {
+      assert.equal(actor.admin, true);
+      if (state.account) state.account = { ...state.account, suspension: undefined };
     },
     lookAtOwner: async () => ({ title, blocked: state.blocked }),
-    async setBlocked(_id, _actor, wanted) { state.blocked = wanted; },
+    async setAccepted(artifactId, releaseId, { admin }, accepted) {
+      assert.deepEqual([artifactId, releaseId, admin], [id, version, true]);
+      state.verdict = accepted ? 'ok' : 'refused';
+    },
+    async setBlocked(_id, _actor, wanted) {
+      state.blocked = wanted;
+      if (wanted) state.visibility = 'private';
+    },
     async setVisibility(artifactId, { sub, admin }, wanted, via) {
       if (!admin) allow(sub);
       assert.deepEqual([artifactId, via], [id, 'site']);
@@ -81,7 +105,7 @@ test('a click opens the page to everyone, another one closes it', { timeout: 60_
   await page.goto(site + path('neutral'));
   const text = await page.locator('main').innerText();
   for (const part of ['"A <b>title</b>"\n', `Future public address: https://${id}.${rawBase}/`, 'read and copy it, without an account',
-    'as soon as it is published', 'stay hidden from visitors', 'Copies already made will remain']) assert.ok(text.includes(part), text);
+    'once it has been checked', 'stay hidden from visitors', 'Copies already made will remain']) assert.ok(text.includes(part), text);
   assert.equal(state.visibility, 'private', 'looking changes nothing');
   await page.getByRole('button', { name: 'Open to everyone' }).click();
   await page.getByRole('heading', { name: 'Your page is open to everyone' }).waitFor();
@@ -102,7 +126,7 @@ test('an administrator closes the page, then blocks and unblocks the account of 
   await page.getByRole('heading', { name: 'This page is private' }).waitFor();
   assert.equal(state.visibility, 'private');
   assert.equal(await page.getByRole('link', { name: 'Open to everyone' }).count(), 0);
-  await page.getByRole('link', { name: 'Block the account of its owner' }).click();
+  await page.getByRole('link', { name: 'Block the account' }).click();
   await page.getByText('"A <b>title</b>"', { exact: true }).waitFor();
   await page.getByText('A blocked account can no longer publish or open private pages. Its pages open to everyone close at once.').waitFor();
   for (const [name, blocked, heading] of [['Block the account', true, 'The owner of this page is blocked'],
@@ -113,16 +137,80 @@ test('an administrator closes the page, then blocks and unblocks the account of 
   }
 });
 
-test('a page closed by a block is not shown as open, and an administrator can still close it for good', async (t) => {
+test('an administrator refuses the present version, then accepts it', async (t) => {
   const { state, call, sign } = await fixture(t);
-  Object.assign(state, { visibility: 'neutral', blocked: true });
+  Object.assign(state, { visibility: 'neutral', verdict: 'ok' });
+  const [admin, owner] = [await sign('admin'), await sign('owner')];
+  const send = (to: string, Cookie = admin, method = 'POST') => call(path(to), { method, headers: { ...sameOrigin(site), Cookie } });
+  const show = async (Cookie = admin) => (await call(path('private'), { headers: { Cookie } })).body;
+  const link = (to: string, label: string) => `<a href="?to=${to}&amp;version=${version}">${label}</a>`;
+  const form = (to: string, label: string) => `<form method="post" action="?to=${to}&amp;version=${version}"><button>${label}</button></form>`;
+  const accept = 'Accepter cette version (fausse alerte)';
+  const refuse = 'Refuser cette version';
+  let body = await show();
+  assert.deepEqual([body.includes(accept), body.includes(link('refuse', refuse))], [false, true]);
+  assert.doesNotMatch(await show(owner), /version=/, 'the owner decides nothing');
+  const decision = path(`refuse&version=${version}`);
+  const login = `/auth/login?${new URLSearchParams({ return_to: decision })}`;
+  const signedOut = await call(decision);
+  assert.deepEqual([signedOut.status, signedOut.headers.location], [303, login]);
+  const confirmation = await send(`refuse&version=${version}`, admin, 'GET');
+  assert.equal(confirmation.status, 200);
+  assert.ok(confirmation.body.includes(form('refuse', refuse)));
+  assert.equal(state.verdict, 'ok');
+  const { status, headers } = await send(`refuse&version=${version}`);
+  assert.deepEqual([status, headers.location, state.verdict], [303, path('private'), 'refused']);
+  state.visibility = 'private';
+  body = await show();
+  assert.deepEqual([body.includes(link('accept', accept)), body.includes(refuse), body.includes('Fichier index.html, ligne 42.')], [true, false, true]);
+  const acceptance = await send(`accept&version=${version}`, admin, 'GET');
+  assert.match(acceptance.body, /Fichier index.html, ligne 42\./);
+  assert.ok(acceptance.body.includes(form('accept', accept)));
+  assert.equal(state.verdict, 'refused');
+  for (const [to, Cookie, method, expected] of [[`accept&version=${version}`, owner, 'POST', 400], [`refuse&version=${version}`, admin, 'GET', 404],
+    ['accept', admin, 'POST', 400], ['accept&version=other', admin, 'POST', 400], [`accept&version=${version}&more=1`, admin, 'POST', 400]] as const) {
+    assert.equal((await send(to, Cookie, method)).status, expected, to);
+  }
+  assert.equal((await send(`accept&version=${version}`)).status, 303);
+  assert.equal(state.verdict, 'ok');
+});
+
+test('a page closed by a block offers the administrator the unblock confirmation', async (t) => {
+  const { state, call, sign } = await fixture(t);
+  Object.assign(state, { visibility: 'private', blocked: true });
   const headers = { ...sameOrigin(site), Cookie: await sign('admin'), 'Accept-Language': 'en' };
   const { body } = await call(path('private'), { headers });
   assert.match(body, /<h1>The owner of this page is blocked<\/h1>/);
   assert.doesNotMatch(body, /open to everyone|https:/);
-  assert.match(body, /<button>Close the page<\/button>/);
-  assert.equal((await call(path('private'), { method: 'POST', headers })).status, 303);
+  assert.match(body, /<a href="\?to=unblock">Unblock the account<\/a>/);
+  assert.equal((await call(path('unblock'), { method: 'POST', headers })).status, 303);
   assert.match((await call(path('private'), { headers })).body, /<h1>This page is private<\/h1>/);
+});
+
+test('an open page tells when its present version waits or is refused, and what visitors see meanwhile', async (t) => {
+  const { state, call, sign } = await fixture(t);
+  state.visibility = 'neutral';
+  const [owner, admin] = [await sign('owner'), await sign('admin')];
+  const show = async (Cookie = owner) => (await call(path('neutral'), { headers: { Cookie } })).body;
+  const [older, link] = [/<p>Les visiteurs voient encore la version précédente\.<\/p>/, `<a href="https://${id}.${rawBase}/">`];
+  state.seen = { publicState: 'waiting', publicReleaseId: null };
+  const waiting = await show();
+  assert.match(waiting, /<h1>Vérification en cours<\/h1>.*<p>Votre page n'est pas encore ouverte\.<\/p><p><a href="\?to=neutral">Actualiser<\/a>/);
+  assert.ok(!waiting.includes(link) && !older.test(waiting) && waiting.includes('Refermer la page'), waiting);
+  assert.match(await show(admin), /Cette page n'est pas encore ouverte\./);
+  state.seen = { publicState: 'refused', reasons: [{ code: 'leaves_page', path: 'app.js', line: 3 }] };
+  const refused = await show();
+  assert.match(refused, /<h1>Cette version ne peut pas être ouverte à tout le monde<\/h1>.*Fichier app\.js, ligne 3\./);
+  assert.ok(refused.includes(link) && older.test(refused), refused);
+  state.seen = { publicState: 'refused', reasons: [{ code: 'administrator' }] };
+  assert.match(await show(), /Un administrateur l'a refusée\.<\/p><p>Seul un administrateur peut rouvrir : écrivez à pages@example\.test avec le lien de la page\./);
+  for (const code of ['check_refused', 'provider_unavailable']) {
+    state.refusal = code;
+    const { body } = await call(path('neutral'), { method: 'POST', headers: { ...sameOrigin(site), Cookie: owner } });
+    assert.match(body, /Les visiteurs voient encore la version précédente\./);
+    assert.ok(body.includes(link));
+    assert.match(body, /<button>Refermer la page<\/button>/);
+  }
 });
 
 test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
@@ -176,6 +264,24 @@ test('the page speaks the language of the browser and writes the title on one li
     assert.ok(body.includes(french ? '<html lang="fr">' : '<html lang="en">'));
     assert.ok(body.includes(french ? 'Ouvrir cette page à tout le monde ?' : 'Open this page to everyone?'));
   }
+});
+
+test('the plain page authorizes only its own stylesheet and fixes the logo size', async (t) => {
+  const { call, sign } = await fixture(t);
+  const { body, headers } = await call(path('neutral'), { headers: { Cookie: await sign('owner') } });
+  const css = /<style>([\s\S]*?)<\/style>/.exec(body)?.[1];
+  assert.ok(css);
+  assert.match(body, /<svg width="32" height="32" viewBox="0 0 229\.5 229\.5" aria-hidden="true">/);
+  assert.equal(createHash('sha256').update(css).digest('base64'), '2KIaGXQQJhtRswVr9BXvfXxu7WVz22TfmxvIrxD2DYQ=');
+  assert.ok(String(headers['content-security-policy']).includes("style-src 'sha256-2KIaGXQQJhtRswVr9BXvfXxu7WVz22TfmxvIrxD2DYQ='"));
+});
+
+test('a page outside the account offers the account selection prompt', async (t) => {
+  const { call, sign } = await fixture(t);
+  const { body } = await call(path('private'), { headers: { Cookie: await sign('other') } });
+  assert.match(body, /&amp;prompt=select_account">Changer de compte<\/a>/);
+  const answer = await call('/auth/login?prompt=select_account');
+  assert.equal(new URL(String(answer.headers.location)).searchParams.get('prompt'), 'select_account');
 });
 
 test('after a click the page shows the state that was read, and a failure never tells that nothing changed', async (t) => {
@@ -240,6 +346,9 @@ test('only the signed-in owner, from the site itself, makes the change', async (
     ['email_not_verified', 403, "L'adresse e-mail de votre compte n'est pas vérifiée", 'Vérifiez-la, puis réessayez.'],
     ['not_published', 409, "Cette page n'a encore aucune version publiée", "Publiez-la d'abord, puis réessayez."],
     ['limit_exceeded', 409, "Vous avez déjà 10 pages ouvertes à tous, c'est le maximum", 'Refermez-en une, puis réessayez.'],
+    ['check_refused', 409, 'Cette version ne peut pas être ouverte à tout le monde',
+      '<p>Elle demande un mot de passe ou un code. Fichier &#60;a&#62;.html, ligne 42.</p><p>Elle est trop grande pour être vérifiée : 4 Mo de texte au plus.</p><p>Corrigez-la, publiez une nouvelle version, puis réessayez.</p>'],
+    ['provider_unavailable', 503, 'Vérification indisponible', "La vérification ne répond pas. Rien n'a changé : votre page n'est pas ouverte. Réessayez plus tard."],
     ['own_account', 409, "C'est votre propre compte", 'Un autre administrateur doit le faire.'],
     ['lost', 503, "Le changement n'a pas pu être confirmé", "Rechargez pour voir l'état actuel."]] as const) {
     state.refusal = refusal;
@@ -255,4 +364,77 @@ test('the page refuses during a read-only period, and does not exist without the
     const headers = { ...sameOrigin(site), Cookie: await sign('owner') };
     for (const method of ['GET', 'POST']) assert.equal((await call(path('neutral'), { method, headers })).status, status);
   }
+});
+
+test('the sharing window reads the future address and receives the resulting state as JSON', async (t) => {
+  const { call, sign, state } = await fixture(t);
+  const headers = { ...sameOrigin(site), Cookie: await sign('owner'), Accept: 'application/json' };
+  const read = () => call(`/p/${id}/visibility`, { headers });
+  const response = await read();
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(response.body), { state: 'private', visibility: 'private', publicReleaseId: null, checkedReleaseId: version, isOwner: true, blocked: false,
+    publicUrl: `https://${id}.${rawBase}/`, reasons: [], counts: false, causedSuspension: false, contact: 'pages@example.test',
+    reportUrl: `mailto:pages%40example.test?subject=%5BSignalement%20Pages%5D%20${id}` });
+  state.seen = { publicState: 'waiting', publicReleaseId: null };
+  const opened = await call(path('neutral'), { method: 'POST', headers });
+  assert.equal(opened.status, 200);
+  assert.equal(opened.headers.location, undefined);
+  assert.equal(JSON.parse(opened.body).state, 'checking');
+  const posted = await call(path('neutral'), { method: 'POST', headers: { ...sameOrigin(site), Cookie: headers.Cookie,
+    'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(JSON.parse(posted.body).state, 'checking');
+  state.seen = { publicState: 'refused', reasons: [{ code: 'card_field', path: 'index.html', line: 1 }] };
+  assert.deepEqual(JSON.parse((await read()).body).reasons, state.seen.reasons);
+  const noSession = await call(path('private'), { headers: { Accept: 'application/json' } });
+  assert.deepEqual([noSession.status, JSON.parse(noSession.body)], [401, { error: { code: 'unauthorized' } }]);
+  const wrongMethod = await call(path('private'), { method: 'PUT', headers });
+  assert.deepEqual([wrongMethod.status, JSON.parse(wrongMethod.body)], [405, { error: { code: 'method_not_allowed' } }]);
+  const wrongOrigin = await call(path('private'), { method: 'POST', headers: { ...headers, Origin: 'https://example.test' } });
+  assert.deepEqual([wrongOrigin.status, JSON.parse(wrongOrigin.body)], [403, { error: { code: 'origin_forbidden' } }]);
+  for (const [refusal, status] of [['lost', 503], ['not_published', 409], ['email_not_verified', 403], ['limit_exceeded', 409]] as const) {
+    state.refusal = refusal;
+    const answer = await call(path('neutral'), { method: 'POST', headers });
+    assert.deepEqual([answer.status, JSON.parse(answer.body)], [status, { error: { code: refusal === 'lost' ? 'provider_unavailable' : refusal,
+      ...(refusal === 'limit_exceeded' && { maxOpenPages: 10 }) } }]);
+  }
+});
+
+test('a suspension retains the visible release and reports the next step without internal version markers', async (t) => {
+  const { call, sign, state } = await fixture(t);
+  const owner = await sign('owner');
+  const admin = await sign('admin');
+  state.visibility = 'neutral';
+  state.verdict = 'bad';
+  state.causedSuspension = true;
+  state.account = { next: { minutes: 60 }, suspension: { code: 'suspended', retryAt: '2026-12-30T12:01:00Z',
+    retryAfterSeconds: 60, reasons: [{ code: 'collects', path: 'index.html', line: 3, releaseId: version }] } };
+  const get = async (Cookie: string) => JSON.parse((await call(path('private'), { headers: { Cookie, Accept: 'application/json' } })).body);
+  const result = await get(owner);
+  assert.deepEqual([result.state, result.publicReleaseId, result.counts, result.next, result.causedSuspension],
+    ['suspended', id, true, { minutes: 60 }, false]);
+  assert.deepEqual(result.reasons, [{ code: 'collects', path: 'index.html', line: 3 }]);
+  assert.equal((await get(admin)).causedSuspension, true);
+  const blocked = await call(path('private'), { headers: { Cookie: owner } });
+  assert.match(blocked.body, /L'ouverture à tous est suspendue/);
+  assert.match(blocked.body, /Vos pages privées restent disponibles\./);
+  assert.match(blocked.body, /pendant 1 h/);
+  const timed = await call(path('private'), { headers: { Cookie: admin } });
+  assert.match(timed.body, /<form method="post" action="\?to=lift">/);
+  state.account = { next: { administrator: true }, suspension: { code: 'administrator_required', retryAt: null, retryAfterSeconds: null, reasons: [] } };
+  const headers = { ...sameOrigin(site), Cookie: admin };
+  const confirmation = await call(path('lift'), { headers });
+  assert.match(confirmation.body, /Remettre le compteur de refus graves à zéro/);
+  assert.equal(state.account.suspension?.code, 'administrator_required');
+  assert.equal((await call(path('lift'), { headers, method: 'POST' })).status, 303);
+  assert.equal(state.account.suspension, undefined);
+  assert.equal(state.visibility, 'neutral');
+});
+
+test('the JSON window can still read visibility during a read-only period', async (t) => {
+  const { call, sign, state } = await fixture(t, { readOnly: true });
+  state.visibility = 'neutral';
+  const headers = { ...sameOrigin(site), Cookie: await sign('owner'), Accept: 'application/json' };
+  assert.equal(JSON.parse((await call(path('private'), { headers })).body).state, 'open');
+  const answer = await call(path('private'), { method: 'POST', headers });
+  assert.deepEqual([answer.status, JSON.parse(answer.body)], [503, { error: { code: 'pages_read_only' } }]);
 });

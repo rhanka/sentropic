@@ -13,14 +13,16 @@ import type { PageMetadata, SiteActor } from './ports.ts';
 import { isReaderScript } from './reader-agent-payload.ts';
 import { createReaderGrant } from './reader-grant.ts';
 import { createBodyAdmission } from './body-admission.ts';
-import { consentKey, createRawRouter, createSiteRouter, drainBody, errorFor, permissionsPolicy, publishBodyLimit, rawCsp, RequestError, whileConnected } from './router.ts';
+import { consentKey, createRawRouter, createSiteRouter, drainBody, errorFor, neutralCsp, permissionsPolicy, publishBodyLimit, rawCsp, RequestError, whileConnected } from './router.ts';
 import { createPagesArtifacts, policyRevision } from './v1/artifacts.ts';
 import { createArtifactCommentsAuthority } from './v1/comments-authority.ts';
 import { constructPages, createPagesDrain, type OnClose, type PagesLifecycle } from './handler.ts';
 import type { PagesOptions } from './options.ts';
 import { createPagesMcpAuth } from './v1/mcp-auth.ts';
 import { createPagesModeration } from './v1/moderation.ts';
+import { defaultProtection } from './v1/public-checks.ts';
 import { createPublicPages } from './v1/public-pages.ts';
+import { publicRoot } from './v1/public-root.ts';
 import { createPagesReader, revokeReaderSession, type SignGet } from './v1/reader.ts';
 import { createPagesSharing } from './v1/sharing.ts';
 import { createDownloadPlaces, DownloadError, pipeBody, StreamedResponse } from './stream.ts';
@@ -71,7 +73,7 @@ export function createPagesService(options: PagesOptions, dependencies: PagesDep
 
 function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = console.error, report }: PagesDependencies,
   onClose: OnClose, shutdown: PagesLifecycle) {
-  const { site, siteHost, mode, readerKey, sessionOptions, sessionRegistry, importApproval } = options;
+  const { site, siteHost, separateBase, reportContact, mode, readerKey, sessionOptions, sessionRegistry, importApproval } = options;
   const admission = createBodyAdmission();
   const shell = createShell(site, siteHost, 'v0', assets);
   const scope = site === 'https://pages.sent-tech.ca' ? 'pages-prod' : 'pages-preprod';
@@ -96,8 +98,8 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     function artifactRoutes(artifacts: ReturnType<typeof createPagesArtifacts>) {
       const host = artifacts.readerHost;
       // Not given `log`: the instance drops the lines of Pages, and the operator must see this one.
-      const publicPages = options.publicBase === undefined ? undefined : createPublicPages({ pool: host.pool,
-        storageScopeId: host.storageScopeId, site, base: options.publicBase });
+      const publicPages = options.publicBase === undefined ? undefined : createPublicPages({ ...host, site,
+        base: options.publicBase, protection: { ...defaultProtection, contact: reportContact } });
       const reader = createPagesReader({ ...host, publicPage: publicPages?.publicPage }, site, readerKey, registryPool);
       const sharing = createPagesSharing(host);
       const readOnly = mode === 'readonly';
@@ -122,7 +124,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
             mcpAuth: createPagesMcpAuth({ siteOrigin: site, oidcIssuer: sessionOptions.issuer, env: options.mcp }).mcp },
           ready: artifacts.ready,
         }),
-        rawRoute: createRawRouter(site, { assets, artifactReader: reader, commentsEnabled: comments.enabled, log }),
+        rawRoute: createRawRouter(site, { assets, artifactReader: reader, commentsEnabled: comments.enabled, separateBase, log }),
       };
     }
 
@@ -173,8 +175,10 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
   async function handle(req: IncomingMessage, res: ServerResponse, stopped: boolean, signGet?: SignGet) {
     const arrived = performance.now();
     const host = req.headersDistinct.host?.length === 1 ? req.headers.host : undefined;
-    const rawId = host && shell.artifactId(host);
+    const separateId = separateBase && shell.artifactId(host, separateBase);
+    const rawId = separateId || shell.artifactId(host);
     const isSite = !signGet && host === siteHost;
+    const isPublicRoot = !signGet && separateBase !== undefined && host === separateBase;
     const target = req.url ?? '';
     const path = target.split('?', 1)[0];
     const readerScript = isReaderScript(req.method, path);
@@ -187,11 +191,12 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     // An ordinary cached script must never satisfy a service worker script request.
     if (rawId) res.setHeader('Vary', readerScript
       ? 'Service-Worker, Sec-Fetch-Dest, Accept-Encoding' : 'Service-Worker, Sec-Fetch-Dest');
-    if (rawId || isSite) res.setHeader('Content-Security-Policy', rawId ? rawCsp(site) : shell.csp(isPage ? path.slice(3) : undefined));
+    if (rawId) res.setHeader('Content-Security-Policy', separateId ? neutralCsp(site, true) : rawCsp(site));
+    if (isSite) res.setHeader('Content-Security-Policy', shell.csp(isPage ? path.slice(3) : undefined));
 
     if (stopped) {
       res.setHeader('Connection', 'close');
-      return send(req, res, rawId || isSite
+      return send(req, res, rawId || isSite || isPublicRoot
         ? Response.json({ code: 'storage_unavailable' }, { status: 503 })
         : Response.json({ code: 'not_found' }, { status: 404 }));
     }
@@ -200,15 +205,18 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     let failure: unknown;
     let turn: Awaited<ReturnType<typeof takeTurn>>;
     try {
-      if ((!rawId && !isSite) || !target.startsWith('/') || target.startsWith('//') || /[\\#\u0000-\u0020\u007f]/u.test(target)) {
+      if ((!rawId && !isSite && !isPublicRoot) || !target.startsWith('/') || target.startsWith('//') || /[\\#\u0000-\u0020\u007f]/u.test(target)) {
         result = Response.json({ code: 'not_found' }, { status: 404 });
+      } else if (isPublicRoot && reportContact) {
+        result = publicRoot(req, path, reportContact);
       } else if (rawId) {
         if (signGet) {
           turn = await whileConnected({ req }, (signal) => takeTurn(rawId, signal));
           if (!turn) throw new RequestError(503, 'too_many_requests', { retryAfter: 5 });
         }
-        if (!readerScript) await requireImport();
-        result = await rawRoute({ req, target, path, origin: shell.rawOrigin(rawId), signGet }, rawId);
+        if (!readerScript && (!separateId || req.method === 'GET' || req.method === 'HEAD')) await requireImport();
+        const origin = separateId ? `https://${host}` : shell.rawOrigin(rawId);
+        result = await rawRoute({ req, target, path, origin, signGet }, rawId);
       } else {
         const logout = path === '/auth/logout' && req.method === 'POST';
         const answer = async (signal?: AbortSignal) => {

@@ -58,6 +58,7 @@ function markRow(button: HTMLButtonElement, mark: ChatSession['mark']) {
     button.append(node);
   }
   if (node.textContent !== mark.text) node.textContent = mark.text;
+  if (mark.shown) node.dataset.shown = mark.shown; else delete node.dataset.shown;
   const said = button.getAttribute('aria-describedby') ?? '';
   if (!said.split(' ').includes(node.id)) button.setAttribute('aria-describedby', (said + ' ' + node.id).trim());
 }
@@ -237,7 +238,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
             const [seen, line] = about.length ? [button, button.parentElement] : [button.parentElement, button];
             if (about.length) button.setAttribute('aria-describedby', about.join(' ')); else button.removeAttribute('aria-describedby');
             line?.removeAttribute('title');
-            const tip = (placed.has(row.stationId) ? [name, state] : [state]).filter(Boolean).join('\n');
+            const tip = (placed.has(row.stationId) ? [name, state] : [state]).concat(row.mark?.shown && !row.mark.alone ? row.mark.text : []).filter(Boolean).join('\n');
             if (tip) seen?.setAttribute('title', tip); else seen?.removeAttribute('title');
             markTool(button, row.agent);
             // A folded conductor keeps its own sign, and says in front of it what waits below.

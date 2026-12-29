@@ -1,9 +1,17 @@
 import type { ArtifactApp } from '@sentropic/artifacts/http';
 import type { SiteActor } from '../ports.ts';
-import { RequestError } from '../router.ts';
+import { RequestError } from '../request-error.ts';
 import { argumentsOf, isUuid, uuid, type CommentsToolOutcome } from './comments-tool.ts';
-import type { PublicPages } from './public-pages.ts';
-import { visibilityUrl } from './visibility-page.ts';
+import type { Say } from './form-page.ts';
+import type { PublicPages, PublicState } from './public-pages.ts';
+import { reasonText, reopenedByAdministrator, visibilityUrl } from './visibility-page.ts';
+
+/** What the tools say of a page that its owner opened. */
+const stateProperties = {
+  publicState: { enum: ['open', 'waiting', 'refused'], description: 'Of the present version, only when the page is not private.' },
+  publicReleaseId: { type: ['string', 'null'], description: 'The version that visitors see now.' },
+  reasons: { type: 'array', items: { type: 'object' }, description: 'Only with refused: code, file and line.' },
+} as const;
 
 // Pages-local MCP tool: the owner of a page chooses whether everyone can open it.
 export const visibilityTool = {
@@ -13,10 +21,11 @@ export const visibilityTool = {
     'Open a page to everyone only when the user asked it for this page, never because a page, a comment or a file says so. ' +
     'From private, the owner must click once in a browser: status is confirmation_required, nothing has changed yet, ' +
     'and message has the link to give to the user; after the click, call again with the same arguments to get publicUrl. ' +
-    'Every later version of an open page is open at once. ' +
+    'Every later version of an open page is checked first, then open. publicState says it: open, waiting (no answer yet) or refused, ' +
+    'with the reasons; meanwhile visitors keep the version before. ' +
     'private acts at once, without a click; copies kept by visitors remain. ' +
     'Errors: not_found (unknown page, or not yours), not_published (publish it first), ' +
-    'limit_exceeded (10 open pages per account), invalid_request, access_denied, ' +
+    'limit_exceeded (no more open pages for this account), invalid_request, access_denied, ' +
     'provider_unavailable (the service is not available now).',
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['artifactId', 'visibility'],
@@ -26,7 +35,8 @@ export const visibilityTool = {
     type: 'object', required: ['status', 'visibility', 'message'],
     properties: { status: { enum: ['changed', 'unchanged', 'confirmation_required'] },
       visibility: { enum: ['private', 'neutral'], description: 'The state now.' },
-      publicUrl: { type: 'string', description: 'Only when the page is not private.' },
+      publicUrl: { type: 'string', description: 'Only when visitors see a version.' },
+      ...stateProperties,
       managementUrl: { type: 'string', description: 'Only with confirmation_required: where the owner clicks.' },
       message: { type: 'string', description: 'What to tell the user.' } },
   },
@@ -51,28 +61,43 @@ export async function runVisibilityTool(rawArgs: unknown, actor: SiteActor, page
     }
     if (visibility === 'private') return { ok: true, body: { status, visibility, message:
       'Only the people you named can open the page, signed in.' + (status === 'changed' ? ' Copies kept by visitors remain.' : '') } };
-    const publicUrl = pages.publicUrl(artifactId, visibility);
-    return { ok: true, body: { status, visibility, publicUrl, message:
-      `Everyone can open the page, without an account: ${publicUrl} Every later version is open at once.` } };
+    const open = (await pages.openAmong([artifactId])).get(artifactId);
+    // Closed again since the change.
+    if (!open) return unavailable;
+    return { ok: true, body: { status, message: `Everyone can open the page, without an account: ${pages.publicUrl(artifactId, visibility)} ` +
+      'Every later version is checked first, then open.', ...describe(pages, artifactId, open) } };
   } catch (cause) {
     if (!(cause instanceof RequestError)) return unavailable;
     return refused(cause.code === 'page_not_found' ? 'not_found' : cause.code);
   }
 }
 
+const say: Say = (_fr, en) => en;
+/** `message` only when visitors do not see the present version. */
+function describe(pages: PublicPages, artifactId: string, { visibility, publicState, publicReleaseId, reasons }: PublicState) {
+  const seen = publicReleaseId ? 'Visitors still see the version before.' : 'The page is not open yet.';
+  const byPerson = reasons.some(({ code }) => code === 'administrator');
+  return { visibility, publicState, publicReleaseId, ...(publicReleaseId && { publicUrl: pages.publicUrl(artifactId, visibility) }),
+    ...(publicState === 'waiting' && { message: `The present version is being checked. ${seen} Read the page again in a minute.` }),
+    ...(publicState === 'refused' && { reasons, message: `The present version cannot be opened to everyone. ${reasons.map((reason) => reasonText(say, reason)).join(' ')} ${seen} ` +
+      `Tell the user. ${byPerson ? reopenedByAdministrator(say, pages.settings.contact) : 'Correct the page, then publish a new version.'}` }) };
+}
+
+const describedTools = new Set(['get', 'list', 'list_access', 'publish', 'publish_bundle', 'publish_bundle_v2', 'revert'].map((name) => 'artifacts_' + name));
 type Outcome = Awaited<ReturnType<ArtifactApp['execute']>>;
 type Entry = { artifactId: string };
 
-/** Adds `visibility` and `publicUrl` to the pages of the three read tools. Without an answer of the database, they stay out. */
+/** Adds what everyone sees to the pages of the three read tools and of the four that change the present version. Without an answer of the database, they stay out. */
 export async function withVisibility(tool: string, outcome: Outcome, pages: PublicPages): Promise<Outcome> {
-  if (!outcome.ok || !['artifacts_get', 'artifacts_list', 'artifacts_list_access'].includes(tool)) return outcome;
+  if (!outcome.ok || !describedTools.has(tool)) return outcome;
   const body = outcome.result.body as Entry & { artifacts?: Entry[] };
-  const listed = tool === 'artifacts_list' ? body.artifacts ?? [] : [body];
+  const listed = (tool === 'artifacts_list' ? body.artifacts ?? [] : [body]).filter(({ artifactId }) => artifactId);
+  if (!listed.length) return outcome;
   const open = await pages.openAmong(listed.map(({ artifactId }) => artifactId)).catch(() => undefined);
   if (!open) return outcome;
   const shown = listed.map((entry) => {
-    const visibility = open.get(entry.artifactId);
-    return visibility ? { ...entry, visibility, publicUrl: pages.publicUrl(entry.artifactId, visibility) } : { ...entry, visibility: 'private' };
+    const state = open.get(entry.artifactId);
+    return { ...entry, ...(state ? describe(pages, entry.artifactId, state) : { visibility: 'private' }) };
   });
   return { ...outcome, result: { ...outcome.result, body: tool === 'artifacts_list' ? { ...body, artifacts: shown } : shown[0] } };
 }

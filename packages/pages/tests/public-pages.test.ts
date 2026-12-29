@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { parsePagesOptions } from '../server/app.ts';
 import type { SiteActor } from '../server/ports.ts';
-import { createPublicPages, maxOpenPages } from '../server/v1/public-pages.ts';
-import { startReaderStack } from './fixtures/v0/reader-stack.ts';
+import { defaultProtection } from '../server/v1/public-checks.ts';
+import { createPublicPages } from '../server/v1/public-pages.ts';
+import { contentOf, startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { rawBase, sameOrigin, site, testHtml } from './fixtures/v0/server-http.ts';
 
 const live = { skip: !process.env.DATABASE_URL && 'Run test-pages-db', timeout: 240_000 };
-const settings = { storageScopeId: 'pages-preprod', site, base: rawBase } as const;
+const settings = { storageScopeId: 'pages-preprod', site, base: rawBase, content: {} as never } as const;
 
 test('the option accepts only the name of the site, and its absence leaves every page private', () => {
   const env = {
@@ -63,9 +64,9 @@ test('visitors ask the database in turn, and every request reads the present sta
 });
 
 async function fixture(t: TestContext, database: string) {
-  const { call, sign, db, idp } = await startReaderStack(t, database);
+  const { call, sign, db, idp, storage } = await startReaderStack(t, database);
   const cookie = await sign('owner');
-  const pages = createPublicPages({ ...settings, pool: db, log: assert.fail });
+  const pages = createPublicPages({ ...settings, content: contentOf(db, storage.endpoint), pool: db, log: assert.fail });
   const actor = (sub: string, more: Partial<SiteActor> = {}): SiteActor => ({ iss: idp.issuer, sub, name: sub,
     email: `${sub}@example.test`, emailVerified: true, exp: 4_000_000_000, admin: false, ...more });
   const publish = async (): Promise<string> => JSON.parse((await call('/upload/publish?title=Page', { method: 'POST',
@@ -89,6 +90,8 @@ test('the owner opens a page in a browser, and each reason to close it acts at t
   for (const [change, back] of [
     ["artifacts.artifacts SET lifecycle_state='withdrawn' WHERE id=$1", "artifacts.artifacts SET lifecycle_state='active' WHERE id=$1"],
     ["artifacts.releases SET state='retired' WHERE artifact_id=$1", "artifacts.releases SET state='ready' WHERE artifact_id=$1"],
+    ["pages_app.public_checks SET verdict='bad' WHERE artifact_id=$1", "pages_app.public_checks SET verdict='ok' WHERE artifact_id=$1"],
+    ['pages_app.public_pages SET release_id=NULL WHERE artifact_id=$1', `pages_app.public_pages SET release_id='${release_id}' WHERE artifact_id=$1`],
     ['pages_app.artifact_principals SET approved=false WHERE actor_id=(SELECT owner_id FROM artifacts.artifacts WHERE id=$1)',
       'pages_app.artifact_principals SET approved=true WHERE actor_id=(SELECT owner_id FROM artifacts.artifacts WHERE id=$1)'],
   ]) {
@@ -113,7 +116,7 @@ test('only the owner opens, an administrator only closes, and an account has a l
   const { db, sign, pages, actor, publish } = await fixture(t, 'pages_public_rights');
   for (const sub of ['admin', 'other']) await sign(sub);
   const ids: string[] = [];
-  for (let i = 0; i < maxOpenPages + 2; i += 1) ids.push(await publish());
+  for (let i = 0; i < defaultProtection.maxOpenPages + 2; i += 1) ids.push(await publish());
   const [id, unpublished, ...others] = ids;
   const [owner, admin] = [actor('owner'), actor('admin', { admin: true })];
   const refuses = (who: SiteActor, code: string, via: 'mcp' | 'site' = 'site', page = id) =>

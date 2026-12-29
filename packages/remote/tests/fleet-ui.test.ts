@@ -143,13 +143,14 @@ test('a session that is not shared keeps its place, says so, and neither opens n
 
 test('conversations that cannot be read are counted while everything is folded, and marked on their rows', async (t) => {
   const blind = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => at('v' + n, n % 3, n, { cliHost: 'vibe', canRead: false, workStatus: 'unknown' }));
+  blind[8] = at('v9', 0, 9, { cliHost: 'claude', canSend: true });
   const f = page(t, [...blind, at('open', 0, 1, { cliHost: 'vibe' }), at('own', 0, 1, { canRead: false, operable: false, excluded: true }),
     at('over', 1, 1, { canRead: false, summary: { activity: 'finished' } })]);
   const marks = () => [...f.root.querySelectorAll('.remote-mark')].map((node) => node.textContent).sort();
-  assert.equal(f.root.textContent!.split(says('sessions.unreadableMany').replace('{count}', '9')).length, 2, 'once');
+  assert.equal(f.root.textContent!.split(says('sessions.unreadableMany').replace('{count}', '8')).length, 2, 'once');
   assert.deepEqual(marks(), []);
   await f.unfold();
-  assert.deepEqual(marks(), [...Array(9).fill('Non lisible'), 'Non partagée']);
+  assert.deepEqual(marks(), ['Lecture non confirmée', ...Array(8).fill('Non lisible'), 'Non partagée']);
   const first = button(f.root, 'Session v1');
   assert.equal(first.getAttribute('aria-disabled'), null);
   first.click();

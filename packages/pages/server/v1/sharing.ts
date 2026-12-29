@@ -8,7 +8,7 @@ import { normalizeEmail } from '../../core/src/email.ts';
 import type { PageAccessChange, PageAccessEntry, PeopleLookup, ShareRole } from '../../core/src/ports/pages.ts';
 import { userKeyFor } from '../adapters/s3.ts';
 import type { SiteActor, SiteSession } from '../ports.ts';
-import { RequestError } from '../router.ts';
+import { RequestError } from '../request-error.ts';
 
 export type PagesSharingOptions = {
   pool: Pool;
@@ -80,7 +80,8 @@ export const finalizeClient = (client: Pick<PoolClient, 'query'>): FinalizeTxCli
 });
 
 export function auditAccess(client: FinalizeTxClient, id: string, actor: string,
-  action: 'invite' | 'redeem' | 'revoke' | 'withdraw' | 'public' | 'neutral' | 'private' | 'block' | 'unblock' | ShareRole, grantId: string | null = null) {
+  action: 'invite' | 'redeem' | 'revoke' | 'withdraw' | 'public' | 'neutral' | 'private' | 'block' | 'unblock' |
+    'accept' | 'refuse' | 'lift' | ShareRole, grantId: string | null = null) {
   return client.query('INSERT INTO pages_app.access_audit (artifact_id, actor_id, action, grant_id) VALUES ($1,$2,$3,$4)',
     [id, actor, action, grantId]);
 }

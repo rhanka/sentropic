@@ -1,6 +1,7 @@
 import { readBindings, strings } from '../bindings.ts';
 import type { Entry } from '../registry.ts';
 import type { FilesReport } from '../../../packages/pages/server/app.ts';
+import { parsePagesPublicSettings } from '../../../packages/pages/server/validation.ts';
 
 export const files = {
   session: ['SESSION_ENCRYPTION_KEY', 'READER_TICKET_HMAC_KEY'],
@@ -47,13 +48,16 @@ export const pages: Entry = {
     const env = strings(input, ['OIDC_ISSUER', 'PAGES_ARTIFACTS'],
       ['S3_PREFIX', 'PAGES_ARTIFACTS_BROWSER_UPLOAD', 'PAGES_MCP_ISSUER', 'PAGES_MCP_RESOURCE',
         'PAGES_MCP_JWKS_URI', 'PAGES_MAX_PAGES_PER_USER', 'PAGES_UPLOAD_ATTEMPTS_PER_HOUR', 'PAGES_LOOKUP_ATTEMPTS_PER_HOUR',
-        'PAGES_PUBLIC_BASE']);
+        'PAGES_PUBLIC_BASE', 'PAGES_REPORT_CONTACT']);
     if (!['on', 'readonly'].includes(env.PAGES_ARTIFACTS)) throw Error();
     const site = hosts.find(h => !h.includes('{'));
-    if (mount !== '/' || !site || hosts.length !== 2 || !hosts.includes('{uuid}.' + site) ||
+    if (mount !== '/' || !site ||
       !['pages.sent-tech.ca', 'preprod.pages.sent-tech.ca'].includes(site)) throw Error();
     if (env.S3_PREFIX && env.S3_PREFIX !== (site.startsWith('preprod.') ? 'preprod' : 'prod')) throw Error();
-    if (env.PAGES_PUBLIC_BASE !== undefined && env.PAGES_PUBLIC_BASE !== site) throw Error();
+    const { separateBase } = parsePagesPublicSettings(site, env);
+    const expected = [site, '{uuid}.' + site];
+    if (separateBase) expected.push(separateBase, '{uuid}.' + separateBase);
+    if (hosts.length !== expected.length || !expected.every(host => hosts.includes(host))) throw Error();
     return { ...env, PUBLIC_URL: 'https://' + site, PAGES_RAW_BASE: site, PAGES_COMMENTS: 'on' };
   },
   async load() { throw Error('worker required'); },

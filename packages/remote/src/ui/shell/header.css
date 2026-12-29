@@ -75,6 +75,8 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 #remote-root .remote-pane { font-size: 1rem; }
 #remote-root .remote-pane .st-navShell__body { padding: 0; }
 #remote-root aside > .st-filterBar { padding: var(--st-spacing-3); align-items: center; }
+#remote-root .remote-text { flex: 1 0 100%; display: grid; justify-items: start; gap: var(--st-spacing-2); }
+#remote-root .remote-text p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 #remote-root aside > .st-filterBar:not(:has(button:not([hidden]), p:not(:empty))) { display: none; }
 @media (min-width: 768px) {
   #remote-root st-chat-code-workspace[data-rail=false] {
@@ -146,7 +148,18 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 }
 /* What a person has to know before a tap stands before the state, or in its place. */
 .remote-pane [data-row] .remote-mark { order: 3; flex: none; font-size: .75rem; color: var(--st-semantic-text-secondary); }
-.remote-pane [data-row] [data-marked] .st-chatSessionList__sign { display: none; }
+.remote-pane [data-row] [data-marked]:not(:has([data-shown])) .st-chatSessionList__sign { display: none; }
+/* The title and the sign always win: a mark that has no room for them stays in the tooltip and in the spoken text. */
+.remote-pane [data-row] .st-agentRow button.st-chatSessionList__item { container: remote-row / inline-size; flex: 1 1 0; }
+.remote-pane [data-row] .remote-mark[data-shown] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@container remote-row (min-width: 240px) {
+  .remote-pane [data-row] .unknownRole .remote-mark[data-shown=wide] { position: static; width: auto; height: auto; clip-path: none; }
+  .remote-pane [data-row] .unknownRole [data-marked]:has([data-shown=wide]) .st-chatSessionList__sign { display: none; }
+}
+@container remote-row (min-width: 340px) {
+  .remote-pane [data-row] [data-marked]:has([data-shown=wide]) .st-chatSessionList__sign { display: none; }
+  .remote-pane [data-row] .remote-mark[data-shown=wide] { position: static; width: auto; height: auto; clip-path: none; }
+}
 .remote-pane [data-row] .st-chatSessionList__item .st-chatSessionList__sign { order: 4; }
 .remote-name[data-tool]::after, .remote-pane [data-row] [data-tool]::after {
   content: "";

@@ -8,7 +8,7 @@ const live = { skip: !process.env.DATABASE_URL && 'Run test-pages-db', timeout: 
 
 test('a blocked account closes all its public pages at once, and a new sign-in does not unblock it', live, async (t) => {
   const { call, sign, db } = await startReaderStack(t, 'pages_public_account', { PAGES_PUBLIC_BASE: rawBase });
-  const pages = createPublicPages({ pool: db, storageScopeId: 'pages-preprod', site, base: rawBase, log: assert.fail });
+  const pages = createPublicPages({ pool: db, storageScopeId: 'pages-preprod', site, base: rawBase, content: {} as never, log: assert.fail });
   const [owner, admin, other] = [await sign('owner'), await sign('admin'), await sign('other')];
   const publish = (cookie: string) => call('/upload/publish?title=Page', { method: 'POST',
     headers: { ...sameOrigin(site), Cookie: cookie, 'Content-Type': 'text/html' }, body: testHtml });
@@ -28,7 +28,8 @@ test('a blocked account closes all its public pages at once, and a new sign-in d
   assert.equal(await choose(mine[1], 'block', other), 400);
   assert.equal(await choose(mine[1], 'block', admin), 303);
   assert.deepEqual(await open(), [false, false, false, true]);
-  assert.deepEqual([...await pages.openAmong([...mine, theirs])], [[theirs, 'neutral']], 'the read tools say the same');
+  assert.equal((await db.query('SELECT 1 FROM pages_app.public_pages WHERE artifact_id=ANY($1::uuid[])', [mine])).rowCount, 0);
+  assert.deepEqual([...(await pages.openAmong([...mine, theirs])).keys()], [theirs], 'the read tools say the same');
   const closed = await call(`/p/${mine[1]}/visibility?to=private`, { headers: { Cookie: admin } });
   assert.match(closed.body, /<h1>Le propriétaire de cette page est bloqué<\/h1>/);
   const shown = await call(`/p/${mine[1]}/visibility?to=block`, { headers: { Cookie: admin } });
@@ -40,9 +41,17 @@ test('a blocked account closes all its public pages at once, and a new sign-in d
   for (const method of ['GET', 'POST']) assert.equal(await choose(mine[0], 'neutral', again, method), 404);
   assert.equal(await choose(mine[1], 'unblock', admin), 303);
   assert.equal(await choose(mine[1], 'unblock', admin), 303, 'the same click again is safe');
-  assert.deepEqual(await open(), [false, true, true, true]);
+  assert.deepEqual(await open(), [false, false, false, true]);
+  const owned = async () => {
+    const { body } = await call('/api/pages', { headers: { Cookie: again } });
+    return new Map((JSON.parse(body) as { id: string; state: string }[]).map(({ id, state }) => [id, state]));
+  };
+  assert.deepEqual(await owned(), new Map(mine.map((id) => [id, 'private'])));
   const { rows } = await db.query('SELECT action FROM pages_app.access_audit WHERE artifact_id=ANY($1::uuid[]) ORDER BY id', [mine]);
   assert.deepEqual(rows.map(({ action }) => action), ['neutral', 'neutral', 'neutral', 'private', 'block', 'unblock']);
+  assert.equal(await choose(mine[1], 'neutral', again), 303);
+  assert.deepEqual(await open(), [false, true, false, true]);
+  assert.equal((await owned()).get(mine[1]), 'open');
 
   const own = JSON.parse((await publish(admin)).body).artifactId;
   assert.equal(await choose(own, 'block', admin), 409, 'nobody blocks their own account');

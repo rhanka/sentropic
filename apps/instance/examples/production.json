@@ -54,7 +54,9 @@
       "port": 8081,
       "hosts": [
         "pages.sent-tech.ca",
-        "{uuid}.pages.sent-tech.ca"
+        "{uuid}.pages.sent-tech.ca",
+        "pages-sent-tech.ca",
+        "{uuid}.pages-sent-tech.ca"
       ],
       "mount": "/",
       "requests": {
@@ -72,7 +74,10 @@
         "OIDC_ISSUER": "https://identity.example.org",
         "S3_PREFIX": "prod",
         "PAGES_MAX_PAGES_PER_USER": "200",
-        "PAGES_ARTIFACTS": "on"
+        "PAGES_ARTIFACTS": "on",
+        "PAGES_PUBLIC_BASE": "pages-sent-tech.ca",
+        "PAGES_REPORT_CONTACT": "reports@example.org",
+        "PAGES_UPLOAD_ATTEMPTS_PER_HOUR": "120"
       },
       "bindings": {
         "database": "pages-db",

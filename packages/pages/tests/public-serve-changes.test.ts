@@ -28,6 +28,17 @@ test('a new version is shown at once, also when it arrives while the file is ope
   }
 });
 
+test('the accepted version is served while a newer one waits', async () => {
+  const { f, state, visit } = neutralFixture([html(4 * KiB)]);
+  const shown = f.current();
+  f.republish(nextId, []);
+  state.releaseId = shown;
+  const response = await visit('/');
+  assert.deepEqual([response.status, (await response.arrayBuffer()).byteLength], [200, 4 * KiB]);
+  state.releaseId = nextId;
+  assert.equal((await visit('/')).status, 404);
+});
+
 test('versions that keep changing give no old bytes and no endless loop', async () => {
   const { f, state, visit } = neutralFixture();
   state.onAsk = () => f.republish(state.asked % 2 ? nextId : releaseId);
@@ -67,12 +78,12 @@ test('a long download is cut once the page has closed, changed its setting or it
   }
 });
 
-test('visitors take their own places: 36 answers and 10 files from S3 for a page, and none of another page or of a signed-in reader', async () => {
+test('visitors take their own places: 36 answers and 5 files from S3 for a page, and none of another page or of a signed-in reader', async () => {
   const { f, visit } = neutralFixture([html(MiB)]);
   const sockets = Array.from({ length: 36 }, () => new Socket());
   const answers = sockets.map((socket) => visit('/', { socket }));
   await settle();
-  assert.deepEqual([f.counts.open, f.counts.peak], [10, 10]);
+  assert.deepEqual([f.counts.open, f.counts.peak], [5, 5]);
   // At once, without waiting for a file from S3.
   await assert.rejects(Promise.race([f.reader.visitors!.rawPublic({ artifactId, releaseId, ownerId: 'owner', visibility: 'neutral' },
     { method: 'GET', path: '/' }), settle()]), { status: 503, code: 'too_many_downloads' });
@@ -83,14 +94,14 @@ test('visitors take their own places: 36 answers and 10 files from S3 for a page
   assert.deepEqual([refused.status, refused.headers.get('retry-after')], [503, '5']);
   const signedIn = await Promise.all(Array.from({ length: 10 }, () => f.get('/index.html')));
   assert.ok(signedIn.every(({ status }) => status === 200));
-  assert.equal(f.counts.open, 20);
+  assert.equal(f.counts.open, 15);
   await Promise.all(signedIn.map(({ body }) => body!.cancel()));
-  sockets.slice(10).forEach((socket) => socket.destroy());
+  sockets.slice(5).forEach((socket) => socket.destroy());
   for (const answer of await Promise.all(answers)) await answer.body?.cancel();
   await settle();
   assert.equal(f.counts.open, 0);
   assert.equal((await visit('/', { method: 'HEAD' })).status, 200, 'every place came back');
-  const again = await Promise.all(Array.from({ length: 10 }, () => visit('/')));
+  const again = await Promise.all(Array.from({ length: 5 }, () => visit('/')));
   assert.ok(again.every(({ status }) => status === 200));
   await Promise.all(again.map(({ body }) => body!.cancel()));
 });

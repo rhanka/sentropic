@@ -7,7 +7,8 @@ interface Surface {
   thread: ThreadSurface;
   composer(parent: HTMLElement, commands: Commands): {
     focus(): void;
-    render(closed: boolean, hasStatus: boolean, live: boolean): void;
+    /** `partial`: its turns are here, and the next ones may not come. */
+    render(closed: boolean, hasStatus: boolean, live: boolean, partial: boolean): void;
   };
   answer(current: () => boolean, choose: () => void): void;
 }

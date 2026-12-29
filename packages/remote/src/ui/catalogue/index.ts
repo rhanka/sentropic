@@ -96,6 +96,18 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   reconnect.hidden = true;
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
   notice.append(status, reconnect);
+  /** A text whose session closed. It goes to no other one by itself: it says where it comes from, and the person copies it. */
+  function giveBack(text: string, name: string) {
+    const item = Object.assign(doc.createElement('div'), { className: 'remote-text' });
+    const from = item.appendChild(Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' }));
+    from.setAttribute('role', 'status');
+    setText(from, 'empty.textOf', { name });
+    action(item, 'chat.takeBack', async () => {
+      // The browser can answer late: this item alone is settled, whatever else is there by then.
+      try { await doc.defaultView!.navigator.clipboard.writeText(text); item.remove(); } catch { setText(from, 'empty.textKept', { name }); }
+    });
+    notice.append(item);
+  }
   list.prepend(header, notice);
   const empty = sessionEmptyState(doc);
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
@@ -155,7 +167,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
   const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
-  const drafts = draftBook();
+  const drafts = draftBook((text, from) => giveBack(text, catalogue.source(from)));
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
@@ -319,7 +331,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       panes(supported, count) {
         available = supported;
         pending = count;
-        catalogue.setRequests(count);
+        catalogue.setOpen(supported, count);
         syncPane();
       },
     });
@@ -328,10 +340,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     active.start();
   }
 
-  /** Another run or another share took the place of the open session: what was written here is not for it. */
-  function replaced(row: NonNullable<typeof activeRow>) {
+  /** The open session closes. Its draft stays only while the same run and share are still listed. */
+  function replaced(row: NonNullable<typeof activeRow>, keepDraft = false) {
     left = { nodeId: row.nodeId, sid: row.sid, name: named };
-    drafts.forget(row.nodeId, row.sid);
+    if (!keepDraft) drafts.forget(row.nodeId, row.sid);
     closeTerminal();
   }
   /** The site can open it before the list shows it. What one of the two does not say is not compared. */
@@ -405,6 +417,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       left = undefined;
       drafts.clear();
       closeTerminal();
+      for (const item of notice.querySelectorAll('.remote-text')) item.remove();
       catalogue.clear(false);
       if (row) previous?.send({ t: 'term.close', ch: row.ch, sid: row.sid });
     } else {
@@ -527,13 +540,16 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
               } else if (activeRow?.nodeId === frame.nodeId) {
                 const currentRow = catalogue.row(frame.nodeId, activeRow.sid);
                 const { row } = activeRow;
-                if (!currentRow || !openable(currentRow) ||
+                if (!currentRow ||
                     currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
                     currentRow.shareRevision !== row.shareRevision) {
                   replaced(activeRow);
-                } else active?.back();
+                } else if (!openable(currentRow)) replaced(activeRow, true);
+                else active?.back();
                 chat?.changed();
               }
+              // The other sessions that this list has no more, or has under another share.
+              drafts.prune(frame.nodeId, (sid) => catalogue.row(frame.nodeId, sid), catalogue.whole(frame.nodeId));
               syncPane();
               if (autoSelect && !activeRow && !drawer && !left && !options.stopping?.() && (!lastConnState || serves(lastConnState))) {
                 const preferred = catalogue.preferred();

@@ -42,9 +42,12 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
   // change with the share: an old tap never reaches another process behind the same identifier.
   const ids = new Map<string, Map<string, string>>();
   const read = new Map<string, string>();
+  // The rows whose conversation was read here.
+  const known = new Set<string>();
+  const drop = (id: string) => { read.delete(id); known.delete(id); };
   let entries: Entry[] = [];
   let groups: ChatSessionGroup[] = [];
-  let active: { readonly nodeId: string; readonly sid: string; row: SessionRow; named: SessionRow; requests: number } | undefined;
+  let active: { readonly nodeId: string; readonly sid: string; row: SessionRow; named: SessionRow; requests: number; read: boolean } | undefined;
 
   let last: { nodeId: string; share: string } | undefined;
   const share = (row: SessionRow) => JSON.stringify([row.sid, row.generation, row.incarnation, row.shareRevision]);
@@ -73,8 +76,9 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
       const current = isActive(nodeId, row.sid) ? active : undefined;
       const line = lineOf(row.summary?.lastLine);
       if (current || !read.has(id)) read.set(id, line);
+      if (current?.read) known.add(id);
       return {
-        id, nodeId, row, away: slice.offline, station: slice.station, named: current?.named, pending: current?.requests,
+        id, nodeId, row, away: slice.offline, station: slice.station, named: current?.named, pending: current?.requests, read: current?.read, known: known.has(id),
         unread: line !== '' && line !== read.get(id),
       };
     }));
@@ -99,7 +103,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
   }
 
   function forget(nodeId: string) {
-    for (const id of ids.get(nodeId)?.values() ?? []) read.delete(id);
+    for (const id of ids.get(nodeId)?.values() ?? []) drop(id);
     ids.delete(nodeId);
     published.delete(nodeId);
   }
@@ -120,7 +124,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     const before = ids.get(nodeId);
     const now = new Map([...slice.rows.values()].map((row) => [share(row), before?.get(share(row)) ?? 'row-' + ++nextId]));
     const kept = new Set(now.values());
-    for (const id of before?.values() ?? []) if (!kept.has(id)) read.delete(id);
+    for (const id of before?.values() ?? []) if (!kept.has(id)) drop(id);
     ids.set(nodeId, now);
     published.set(nodeId, slice);
     if (active?.nodeId === nodeId) active.row = slice.rows.get(active.sid) ?? active.row;
@@ -184,13 +188,13 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     },
     setActive(target?: { readonly nodeId: string; readonly row: CatalogueRow }) {
       if (target) last = { nodeId: target.nodeId, share: share(target.row) };
-      active = target && { nodeId: target.nodeId, sid: target.row.sid, row: target.row, named: target.row, requests: 0 };
+      active = target && { nodeId: target.nodeId, sid: target.row.sid, row: target.row, named: target.row, requests: 0, read: false };
       draw();
     },
-    /** The requests that the open conversation shows. */
-    setRequests(count: number) {
-      if (!active || active.requests === count) return;
-      active.requests = count;
+    /** Whether the open conversation is read here, and the requests that it shows. */
+    setOpen(read: boolean, count: number) {
+      if (!active || (active.requests === count && active.read === read)) return;
+      Object.assign(active, { requests: count, read });
       draw();
     },
     /** The open session, as the list names it, also while its workstation is away. */
@@ -239,6 +243,13 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     resetSearch: pane.resetSearch,
     get needsAnswer() { return entries.some(needsYou); },
     get available() { return entries.some((entry) => !entry.away && openable(entry.row)); },
+    /** The name of a session and of its workstation, for a text that outlives it. */
+    source({ nodeId, row, named }: Pick<Entry, 'nodeId' | 'row' | 'named'>) { return [nameOf(doc, { row, named }), published.get(nodeId)?.station].filter(Boolean).join(' · '); },
+    /** Whether a session that is not in this list is gone. An empty list also comes when the workstation could not make it, and one that omits some does not say which. */
+    whole(nodeId: string) {
+      const slice = published.get(nodeId);
+      return !!slice && !slice.offline && !slice.omitted && slice.rows.size > 0;
+    },
     row(nodeId: string, sid: string) { return published.get(nodeId)?.rows.get(sid); },
     /** This session, else the open one, else the first one. */
     focus(nodeId?: string, sid?: string) { return pane.focusSession(nodeId !== undefined && sid !== undefined ? idOf(nodeId, sid) : undefined); },
@@ -251,6 +262,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
         active = undefined;
         ids.clear();
         read.clear();
+        known.clear();
         published.clear();
         lost = false;
       }
