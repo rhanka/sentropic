@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { openPosixControllingTty } from '../consent/tty-posix.js';
 import type { ConsentTtyPort } from '../consent/tty-prompt.js';
 import { checkPortfolios } from './check.js';
-import { EDITS } from './command-edits.js';
+import { EDITS, PortfolioUsageError } from './command-edits.js';
 import { describe } from './describe.js';
 import { importPortfolios, sameContent } from './import.js';
 import { writeSwarmList } from './list-file.js';
@@ -114,6 +114,8 @@ export async function runPortfolioCommand(argv: readonly string[], io: Portfolio
     return await run(argv, io);
   } catch (error) {
     io.err(`Failed: ${error instanceof Error ? error.message : String(error)}`);
-    return FAILED;
+    if (!(error instanceof PortfolioUsageError)) return FAILED;
+    io.err(PORTFOLIO_USAGE);
+    return USAGE;
   }
 }

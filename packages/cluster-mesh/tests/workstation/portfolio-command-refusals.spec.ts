@@ -21,6 +21,20 @@ it('does not say yes without a terminal', async () => {
   expect(await run('names', 'on')).toMatchObject({ code: 1, err: expect.stringContaining('Only the owner') });
 });
 
+it('does not understand a position that is not a whole number, and refuses one out of range', async () => {
+  const { env, run } = setup();
+  for (const name of ['Base', 'Maps', 'Games']) expect((await run('create', name)).code).toBe(0);
+  const before = readFileSync(portfolioRecordPath({ env }), 'utf8');
+  for (const position of ['x', '', '1.5', '-1', '1e0', '0x2', ' 2']) {
+    expect(await run('order', 'Games', position)).toMatchObject({ code: 2, err: expect.stringMatching(/whole number[^]*Usage/) });
+    expect(await run('move', 'atlas', 'Games', position)).toMatchObject({ code: 2 });
+  }
+  for (const position of ['0', '9']) {
+    expect(await run('order', 'Games', position)).toMatchObject({ code: 1, err: expect.stringContaining('from 1 to 3') });
+  }
+  expect(readFileSync(portfolioRecordPath({ env }), 'utf8')).toBe(before);
+});
+
 it('refuses unknown words and an unreadable record', async () => {
   const { env, run } = setup();
   for (const argv of [[], ['toString'], ['create'], ['create', 'a', 'b'], ['names'], ['list', '--all'], ['import', '--write']]) {

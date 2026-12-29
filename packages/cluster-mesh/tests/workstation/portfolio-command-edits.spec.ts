@@ -22,5 +22,5 @@ it('changes the record with the words of each command', async () => {
     folder: join(work, 'world'), seats: [{ role: 'CONTROL', conversationId: 'talk-1' }] }]);
   await expect(EDITS.add![2](record, [join(work, 'none'), 'Games'])).rejects.toThrow('Folder not found');
   expect(() => EDITS.active![2](record, ['World map', 'maybe'])).toThrow('on or off');
-  expect(() => EDITS.order![2](record, ['Games', 'x'])).toThrow('from 1 to 2');
+  expect(() => EDITS.order![2](record, ['Games', '3'])).toThrow('from 1 to 2');
 });
