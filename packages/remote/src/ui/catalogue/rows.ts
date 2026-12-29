@@ -90,6 +90,17 @@ function noteOf(doc: Document, { row, away }: Entry, state: State): string {
   return key ? t(doc, key) : WORDS.has(word) ? '' : word;
 }
 
+/** A session that runs, that opens, and whose conversation its workstation does not give. */
+const unreadable = (entry: Entry) => entry.row.canRead === false && !closed(entry) && !entry.away && stateOf(entry) !== 'finished';
+
+/** What the person has to know before a tap. A finished session and one of an absent workstation have their own look. */
+function markOf(doc: Document, entry: Entry, state: State): ChatSession['mark'] {
+  if (entry.row.excluded) return { text: t(doc, 'sessions.sharingOff'), alone: true };
+  if (state === 'finished' || entry.away) return undefined;
+  if (!openable(entry.row)) return { text: t(doc, 'sessions.unavailable'), alone: true };
+  return unreadable(entry) ? { text: t(doc, 'sessions.unreadable'), alone: state === 'unknown' } : undefined;
+}
+
 /** The means of a session and the work around it. A finished one has none any more, and nobody follows one that does not open. */
 const figuresOf = (entry: Entry): Partial<Measured> =>
   entry.away || !openable(entry.row) || stateOf(entry) === 'finished' ? {} : measured(entry.row);
@@ -117,7 +128,9 @@ export function legendOf(doc: Document, entries: readonly Entry[]): string {
   if (shown.some(({ messages, gateway, jobs }) => messages !== undefined || gateway || jobs)) keys.push('sessions.sampled');
   if (shown.some(({ jobs }) => jobs?.open && jobs.attention)) keys.push('sessions.overlap');
   if (shown.some(({ seat }) => seat)) keys.push('sessions.seats');
-  return t(doc, keys);
+  const count = entries.filter(unreadable).length;
+  const some = count ? t(doc, count === 1 ? 'sessions.unreadableOne' : 'sessions.unreadableMany', { count }) : '';
+  return [some, t(doc, keys)].filter(Boolean).join(' ');
 }
 
 export function nameOf(doc: Document, { row, named }: Pick<Entry, 'row' | 'named'>): string {
@@ -153,6 +166,8 @@ export function sessionGroups(doc: Document, entries: readonly Entry[], omitted:
       parentId: row.parentSid && localIds.get(JSON.stringify([entry.nodeId, row.parentSid])),
       portfolioName: readable(row.portfolioName, row.portfolioId) || undefined,
       portfolioId: typeof row.portfolioId === 'string' && row.portfolioId.trim() ? row.portfolioId : undefined,
+      portfolioOrder: row.portfolioOrder, repoId: readable(row.workspaceLabel, row.repoId) ? row.repoId : undefined, repoOrder: row.repoOrder,
+      received: index, mark: markOf(doc, entry, status),
       // A repository label is specific to this share, even when a personal workspace ID is shared.
       workspaceId: workspace ? row.workspaceId : undefined, workspaceName: workspace || readable(row.workspaceLabel, row.workspaceId),
       id, title, agent: agentOf(row) || undefined, status, note: noteOf(doc, entry, status) || undefined, disabled: closed(entry),

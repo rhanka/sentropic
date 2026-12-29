@@ -142,13 +142,24 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   height: 1px;
   clip-path: inset(50%);
 }
-.remote-pane [data-row] .st-chatSessionList__item .st-chatSessionList__sign { order: 3; }
+/* What a person has to know before a tap stands before the state, or in its place. */
+.remote-pane [data-row] .remote-mark { order: 3; flex: none; font-size: .75rem; color: var(--st-semantic-text-secondary); }
+.remote-pane [data-row] [data-marked] .st-chatSessionList__sign { display: none; }
+.remote-pane [data-row] .st-chatSessionList__item .st-chatSessionList__sign { order: 4; }
 .remote-name[data-tool]::after, .remote-pane [data-row] [data-tool]::after {
   content: "";
   order: 2;
   flex: 0 0 14px;
   height: 14px;
   background: var(--tool-mark) center/contain no-repeat;
+}
+.remote-pane [data-row] [data-below]::before {
+  content: "";
+  order: 1;
+  flex: 0 0 .5rem;
+  block-size: .5rem;
+  border-radius: 50%;
+  background: var(--st-pane-sign-red, #d83033);
 }
 :is(.remote-pane, #main-panel) [data-tool="0"] { --tool-mark: url("/assets/tool-0.svg"); }
 :is(.remote-pane, #main-panel) [data-tool="1"] { --tool-mark: url("/assets/tool-1.svg"); }

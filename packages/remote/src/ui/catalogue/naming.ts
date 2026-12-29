@@ -23,11 +23,6 @@ export interface SessionSummary {
 }
 export type SessionRow = CatalogueRow & {
   readonly summary?: SessionSummary;
-  // Optional display metadata. Never infer membership from a label.
-  readonly portfolioId?: string;
-  readonly portfolioName?: string;
-  readonly parentSid?: string;
-  readonly role?: string;
 };
 
 /** An explicit role or session name can precede a distinct conversation title. */

@@ -11,6 +11,14 @@ export interface ChatSession {
   /** Grouping keys stay in memory. Labels alone never prove membership. */
   readonly portfolioId?: string;
   readonly portfolioName?: string;
+  readonly portfolioOrder?: number;
+  /** The repository, when no workspace is verified. Opaque: its label is never an identity. */
+  readonly repoId?: string;
+  readonly repoOrder?: number;
+  /** What the person has to know before a tap, in sight at the end of the row. `alone`: it stands for the sign. */
+  readonly mark?: { readonly text: string; readonly alone: boolean };
+  /** Its place in the list of the workstation. A new state does not change it. */
+  readonly received?: number;
   readonly parentId?: string;
   readonly role?: string;
   readonly stationId?: string;
