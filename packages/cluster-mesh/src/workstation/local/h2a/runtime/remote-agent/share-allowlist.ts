@@ -663,6 +663,65 @@ export function setShareOptIn(
   }
 }
 
+export type ShareManyResult =
+  | { readonly ok: true; readonly shared: readonly StoredShareOptInEntry[]; readonly excluded: readonly string[] }
+  | { readonly ok: false; readonly reason: "agent-outdated" | "exclusion-state-unavailable" | "invalid-session" |
+      "remote-stopped" | "share-allowlist-unavailable" | "share-list-changed"; readonly message: string };
+
+/**
+ * Record many opt-ins in one write, or none. The list must still be the one
+ * the person read (`expectedStoreStamp`), and `current` must still hold, both
+ * under the lock. A session excluded meanwhile is left out and returned.
+ */
+export function setShareOptIns(input: ShareAllowlistOptions & {
+  readonly requests: readonly (ShareGrantRequest & {
+    readonly aliases?: readonly string[];
+    readonly reservation?: ReturnType<typeof reserveShareRevision>;
+  })[];
+  readonly expectedStoreStamp: string;
+  readonly current: () => boolean;
+}): ShareManyResult {
+  const dir = resolveExclusionsDir(input);
+  const invalid = { ok: false, reason: "invalid-session", message: "invalid-session: a listed session has no valid identity" } as const;
+  // One bad or repeated entry would make the whole list unreadable.
+  if (new Set(input.requests.map(item => item.sid)).size !== input.requests.length || input.requests.some(item =>
+    !isCanonicalCatalogueSid(item.sid) || !isNonEmptyString(item.hostGeneration) || !isNonEmptyString(item.incarnation))) return invalid;
+  try {
+    ensurePrivateDir(dir);
+    return withLockSync(join(dir, ".exclusions.lock"), (): ShareManyResult => {
+      if (outdatedAgent(input)) return { ok: false, reason: "agent-outdated", message: agentOutdatedMessage() };
+      const exclusions = readExclusions(input);
+      if (!exclusions.ok) return exclusions;
+      const file = readShareAllowlist(input);
+      if (!file.ok) return file;
+      if (shareStoreStamp(input) !== input.expectedStoreStamp) {
+        return { ok: false, reason: "share-list-changed", message: "The share list changed." };
+      }
+      if (!input.current()) return { ok: false, reason: "remote-stopped", message: "Remote was stopped or restarted." };
+      const before = new Map(file.file.entries.map(entry => [entry.sid, entry]));
+      const excluded = input.requests.filter(({ sid, aliases = [] }) =>
+        isSidExcluded(exclusions.file, sid, [...aliases, ...before.get(sid)?.priorSids ?? []])).map(item => item.sid);
+      const optedInAt = new Date((input.now ?? Date.now)()).toISOString();
+      const shared: StoredShareOptInEntry[] = [];
+      for (const { reservation, ...request } of input.requests) {
+        if (excluded.includes(request.sid)) continue;
+        if (reservation && !reservedRevisions.delete(reservation)) return invalid;
+        const entry = shareEntry(request, reservation?.revision ?? mintShareRevision(), optedInAt);
+        if (!entry) return invalid;
+        shared.push(entry);
+      }
+      if (shared.length === 0) return { ok: true, shared, excluded };
+      const added = new Set(shared.map(entry => entry.sid));
+      atomicWriteJson0600(dir, resolveShareAllowlistFilePath(input), shareFile(
+        [...file.file.entries.filter(entry => !added.has(entry.sid)), ...shared].sort((a, b) => a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0),
+        file.file.withdrawnSids?.filter(sid => !added.has(sid))));
+      return { ok: true, shared, excluded };
+    });
+  } catch (err) {
+    return { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) };
+  }
+}
+
 /**
  * Remove the opt-in of one `sid` under the shared lock. Returns the surviving
  * entries so the caller can signal the agent without re-reading the file.
