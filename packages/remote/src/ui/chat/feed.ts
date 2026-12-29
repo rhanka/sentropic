@@ -1,6 +1,6 @@
 import { olderTurns } from './history.ts';
 import type { OlderState } from './history.ts';
-import { above, distinct, joined, projection, stopsShort, tellsAgain } from './model.ts';
+import { above, distinct, joined, projection, tellsAgain } from './model.ts';
 import type { Message, Permission, Projection } from './model.ts';
 import { connectChat } from './reader.ts';
 import type { ChatEvent, FeedState, Fields } from './reader.ts';
@@ -59,12 +59,6 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
   let incoming: Projection | undefined;
   let quiet: ReturnType<typeof setTimeout> | undefined;
   let limit: ReturnType<typeof setTimeout> | undefined;
-  // The last reading is over and told no turn: `live` is empty, and the turns on screen are all in `earlier`.
-  let silent = false;
-  // A reading was thrown away before it was whole: the next one begins at the start, and not at the place where that one stopped.
-  let lost = false;
-  // A full reading was asked for, as the one before stopped inside the turns on screen. It is asked for once.
-  let asked = false;
   // How many events, written before the workstation began to tell, are still to come. Each of these turns opens and ends again on its way.
   let owed = 0;
   let begun = false;
@@ -113,51 +107,21 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     limit = undefined;
   }
 
-  /** What is on screen stays as it is. */
-  function drop() {
-    clearTimers();
-    owe(0);
-    incoming = cursor = undefined;
-    silent = !live.messages.length;
-    lost = true;
-  }
-
-  /** Without a link nothing more comes: a reading that is not whole is thrown away. */
-  function cut() {
-    replace(false);
-    if (incoming) drop();
-  }
-
-  /** Ends the reading that is on its way, once it is whole. When its time is `over` it always ends, whatever came. */
-  function replace(over: boolean) {
+  function replace(forced: boolean) {
     if (!incoming) return;
     const shown = messages();
     const told = incoming.messages;
-    // Before it has come back to the last words on screen, a person would lose the line that they read.
-    const whole = told.length > 0 && tellsAgain(told, shown);
-    const end = whole ? undefined : stopsShort(told, shown);
-    // The end of the conversation is still on its way: its turns would scroll by. `owe` has its own limit, and comes back here.
-    if (owed && (!over || !told.length || end !== undefined)) return;
-    if (!over && !whole) return;
-    if (end !== undefined && !asked) {
-      asked = true;
-      drop();
-      halt();
-      connect();
-      return;
-    }
+    // The end of the conversation is still on its way: its turns would scroll by.
+    if (owed && (!forced || !told.length)) return;
+    // An empty reading never erases a conversation. It is one once the source had the time to speak.
+    if (!told.length && (shown.length || !incoming.capabilities || !forced)) return;
+    // It has not come back yet to the last words on screen: drawn without them, a person would lose the line that they read.
+    if (!tellsAgain(told, shown) && !(forced && state === 'live')) return;
     clearTimers();
+    earlier = above(shown, told);
     forgetPages();
-    silent = !told.length && (shown.length > 0 || !incoming.capabilities);
-    // An empty reading never erases a conversation.
-    if (silent) earlier = { messages: shown, near: false, shown };
-    else {
-      // Asked twice, the source stops at the same place: it is believed, and nothing of the former end is mixed with it.
-      earlier = above(shown.slice(0, end), told);
-      asked = false;
-      if (empty && !told[0]?.gap && beganWithOneQuestion(incoming.capabilities)) first = told[0]?.key;
-      empty = false;
-    }
+    if (empty && !told[0]?.gap && beganWithOneQuestion(incoming.capabilities)) first = told[0]?.key;
+    empty = false;
     live = incoming;
     incoming = undefined;
     changed();
@@ -166,9 +130,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
   function settle() {
     clearTimeout(quiet);
     quiet = setTimeout(() => replace(false), QUIET_MS);
-    if (limit !== undefined) return;
-    limit = setTimeout(() => { limit = undefined; replace(true); changed(); }, owed || messages().length ? LONGEST_MS : FIRST_MS);
-    changed();
+    limit ??= setTimeout(() => { limit = undefined; replace(true); changed(); }, owed || messages().length ? LONGEST_MS : FIRST_MS);
   }
 
   /** Without one more of them for a while, nobody waits for the others. A live event looks like one of them: it never moves the limit. */
@@ -212,12 +174,6 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
       if (owed) owe(owed - 1);
     }
     if (event.type === 'status') receipt(event.data);
-    // The source speaks after all. It can tell again what is on screen: this is read as a whole, with a new limit.
-    if (silent && (live.messages.length || !messages().length)) {
-      silent = false;
-      incoming = live;
-      live = projection();
-    }
     if (incoming) settle(); else changed();
   }
 
@@ -238,10 +194,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     earlier = { messages: [], near: true, shown: [] };
     live = projection();
     incoming = cursor = answer = first = undefined;
-    empty = silent = lost = asked = false;
+    empty = false;
   }
-
-  function connect(from?: string) { if (view) stop = connectChat(fetcher, sid, view, consumer, from); }
 
   function halt() {
     clearTimeout(closing);
@@ -253,15 +207,12 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
   const consumer = {
     state(value: FeedState) {
       clearTimeout(closing);
-      if (value === 'offline' || value === 'closed') cut();
       if (value === 'closed') closing = setTimeout(() => { erase(); state = 'closed'; changed(); }, CLOSED_MS);
       state = value === 'closed' ? 'offline' : value;
       empty ||= value === 'unavailable' && !messages().length;
       changed();
-      return lost;
     },
     start({ continued, truncated, events }: { readonly continued: boolean; readonly truncated: boolean; readonly events: readonly ChatEvent[] }) {
-      lost = false;
       forgetWord();
       keepPages();
       if (!continued) {
@@ -269,16 +220,14 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
         if (live.continues(events)) { clearTimers(); incoming = undefined; } else {
           incoming = projection(truncated && events.length > 0);
           owe(0);
-          begun = silent = false;
-          // Its time counts from here, also when an event is refused.
-          clearTimers();
-          settle();
+          begun = false;
         }
       }
       for (const event of events) apply(event);
+      if (incoming) settle();
     },
     apply(event: ChatEvent) {
-      const fresh = event.type === 'status' && event.data.state === 'user_message' && event.data.truncated !== true && !incoming && !silent &&
+      const fresh = event.type === 'status' && event.data.state === 'user_message' && event.data.truncated !== true && !incoming &&
         !messages().some(({ key }) => key === 'user:' + event.streamId);
       apply(event);
       if (fresh) said?.(String((event.data.message as Fields).content));
@@ -299,12 +248,10 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     /** Another view of the same session, or none while there is no link: the page keeps its place. */
     open(next: string | undefined) {
       if (next === view) return;
-      const last = halt();
-      cut();
-      cursor = lost ? undefined : last ?? cursor;
+      cursor = halt() ?? cursor;
       view = next;
       forgetWord();
-      if (view) connect(cursor);
+      if (view) stop = connectChat(fetcher, sid, view, consumer, cursor);
       else { state = 'offline'; changed(); }
     },
     /** Nothing of the conversation stays in the page. */
@@ -357,7 +304,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     /** Another object as soon as the conversation is read again. */
     get place() { return place; },
     /** The last message that came, also when it is not on screen yet. */
-    get last() { return incoming?.messages.at(-1) ?? messages().at(-1); },
+    get last() { return (incoming?.messages.length ? incoming : live).messages.at(-1); },
     get older() { return older(); },
     get capabilities() { return (incoming ?? live).capabilities; },
     /** Whether this request can be answered here: the workstation shows its requests whole and takes the answers, and the site has this handle. */

@@ -1,4 +1,4 @@
-import { HEAD, holds, lineOf, placeOf, reaches, upTo } from './line.ts';
+import { holds, lineOf, placeOf, reaches, upTo } from './line.ts';
 import type { ChatEvent, Fields } from './reader.ts';
 
 // A `key` holds an identifier of the workstation. It stays inside the page: `thread.ts` gives the
@@ -251,24 +251,6 @@ export function above(shown: readonly Message[], newer: readonly Message[]): { m
   // The oldest ones leave first: they can be asked for again.
   for (let size = weigh(messages); size > LIMIT;) size -= weigh([messages.shift()!]);
   return { messages, near, shown };
-}
-
-/**
- * How many of the turns on screen go before the end of a reading that stops inside them: to draw it would take words away, or tell
- * them twice. Without a number it only goes on after them. An answer of a few letters under another name can be any of them.
- */
-export function stopsShort(newer: readonly Message[], shown: readonly Message[]): number | undefined {
-  const [first] = newer;
-  const last = shown.at(-1);
-  const told = new Set(newer.map(({ key }) => key));
-  const line = first?.role === 'assistant' ? lineOf(first.blocks) : '';
-  // The last answer can go on much further: its name alone says nothing of the place.
-  const named = shown.findIndex((message) => told.has(message.key) && !(line && message === last && message.key === first.key));
-  const before = named < 0 ? shown : shown.slice(0, named);
-  const alike = before.map(({ key, role, blocks }) => role === 'assistant' && placeOf(lineOf(blocks), line, key === first?.key) !== undefined).lastIndexOf(true);
-  const at = alike < 0 ? named : alike;
-  if (at >= 0) return at + 1;
-  return line && line.length < HEAD && last && last.key !== first.key ? shown.length : undefined;
 }
 
 /**
