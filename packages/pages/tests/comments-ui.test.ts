@@ -282,10 +282,11 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await frPage.getByRole('button', { name: /Commentaires/ }).click();
     await frPage.getByRole('button', { name: 'Bloc', pressed:true, exact:true }).waitFor();
     await frHeading.click();
-    await frPage.getByText('Vous', { exact: true }).waitFor({ timeout: 15_000 });
-    assert.equal(await frPage.getByPlaceholder(/Rédigez le commentaire/).count(), 1);
-    assert.equal(await frPage.getByRole('button', { name: 'Publier', exact: true }).count(), 1);
-    await frPage.getByRole('dialog').getByRole('button', {name:'Annuler',exact:true}).click();
+    const frComposer = frPage.getByRole('dialog', { name: 'Nouveau commentaire' });
+    await frComposer.getByPlaceholder(/Rédigez le commentaire/).waitFor({ timeout: 15_000 });
+    assert.equal(await frComposer.getByText('Vous', { exact: true }).count(), 1);
+    assert.equal(await frComposer.getByRole('button', { name: 'Publier', exact: true }).count(), 1);
+    await frComposer.getByRole('button', { name: 'Annuler', exact: true }).click();
     // Nothing English is left in the comments: list, thread, reply, close, badge and accessible names.
     const english = /\b(Comments?|Threads?|Resolved?|Reopen|Reply|Open|Mine|Edit|Delete|Cancel|Close|unread|Add|on behalf|submit)\b/;
     const review = frPage.locator('.reader-review');

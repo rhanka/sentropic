@@ -39,5 +39,6 @@
 - [x] A6. Add the owner action, status, and focus behavior.
 - [x] Add browser coverage for the origin and approval states.
 - [x] Cover failed and duplicate approvals, closed threads, and direct access to retained drafts.
+- [x] Wait for the French composer field before checking its localized controls.
 - [x] Capture all requested states at 390 px and 1440 px in both themes.
 - [ ] GitHub runs the container-backed browser and database tests.
