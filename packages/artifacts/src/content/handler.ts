@@ -195,6 +195,32 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     return bytes === undefined ? undefined : bytes.slice(start, end + 1);
   }
 
+  type RangePlan =
+    | { status: 416; response: ContentResponse }
+    | { status: 200 | 206; headers: Record<string, string>; range?: BlobRange; length: number };
+
+  /** Size, range, 416 and headers of one served file, without I/O: the one plan of compatibility and pinned serving. */
+  function rangePlan(input: { size: number; rangeHeader: string | undefined; emitRange(result: string): void;
+    headersFor(length: number): Record<string, string> }): RangePlan {
+    let range: BlobRange | undefined;
+    if (input.rangeHeader !== undefined) {
+      const parsed = parseRange(input.rangeHeader, input.size);
+      if (parsed === 'unsatisfiable') {
+        input.emitRange('416');
+        const response = fail(416);
+        return { status: 416, response: { ...response, headers: { ...response.headers,
+          'content-range': `bytes */${input.size}` } } };
+      }
+      if (parsed === 'ignore') input.emitRange('ignored');
+      else if (parsed !== 'full') range = { start: parsed.start, endInclusive: parsed.end };
+    }
+    if (range === undefined) return { status: 200, length: input.size,
+      headers: { ...input.headersFor(input.size), 'accept-ranges': 'bytes' } };
+    return { status: 206, range, length: range.endInclusive - range.start + 1,
+      headers: { ...input.headersFor(range.endInclusive - range.start + 1),
+        'content-range': `bytes ${range.start}-${range.endInclusive}/${input.size}`, 'accept-ranges': 'bytes' } };
+  }
+
   /**
    * Pull one chunk before committing to a status line: a missing pinned
    * version or an integrity failure becomes a 404, never a truncated 200.
@@ -329,28 +355,16 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     if (open === undefined || size === undefined) return fail(404);
     const headersFor = (length: number): Record<string, string> => contentHeaders({ mimeType: input.mimeType,
       size: length, assetCacheSeconds: deps.assetCacheSeconds, mode: input.mode, scriptHashes: input.scriptHashes });
-    let range: BlobRange | undefined;
-    if (input.rangeHeader !== undefined) {
-      const parsedRange = parseRange(input.rangeHeader, size);
-      if (parsedRange === 'unsatisfiable') {
-        input.emitRange('416');
-        const response = fail(416);
-        return { ...response, headers: { ...response.headers, 'content-range': `bytes */${size}` } };
-      }
-      if (parsedRange === 'ignore') input.emitRange('ignored');
-      else if (parsedRange !== 'full') range = { start: parsedRange.start, endInclusive: parsedRange.end };
-    }
-    const rangedHeaders = (): Record<string, string> => ({ ...headersFor(range!.endInclusive - range!.start + 1),
-      'content-range': `bytes ${range!.start}-${range!.endInclusive}/${size}`, 'accept-ranges': 'bytes' });
+    const plan = rangePlan({ size, rangeHeader: input.rangeHeader, emitRange: input.emitRange, headersFor });
+    if (plan.status === 416) return plan.response;
+    const range = plan.range;
     if (input.head) {
       // HEAD proves the object still exists without reading any of its bytes.
       const opened = await open(input.key).catch(() => undefined);
       if (opened === undefined) return fail(404);
       await opened.cancel().catch(() => undefined);
       if (opened.byteLength !== size) return fail(404);
-      return range === undefined
-        ? { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' } }
-        : { status: 206, headers: rangedHeaders() };
+      return { status: plan.status, headers: plan.headers };
     }
     const opened = await open(input.key, range).catch(() => undefined);
     if (opened === undefined) return fail(404);
@@ -359,13 +373,13 @@ export function createContentHandler(deps: ContentHandlerDeps) {
       await opened.cancel().catch(() => undefined);
       return fail(404);
     }
-    const length = range === undefined ? size : range.endInclusive - range.start + 1;
+    const length = plan.length;
     const stream = pinnedBody(opened.stream[Symbol.asyncIterator](), length, undefined, () => opened.cancel());
     if (range !== undefined) {
       input.emitRange('206');
-      return { status: 206, headers: rangedHeaders(), stream };
+      return { status: 206, headers: plan.headers, stream };
     }
-    return { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' }, stream };
+    return { status: 200, headers: plan.headers, stream };
   }
 
   async function servePinned(
@@ -437,24 +451,9 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     const size = ref.byteLength;
     const headersFor = (length: number): Record<string, string> => contentHeaders({ mimeType, size: length,
       assetCacheSeconds: deps.assetCacheSeconds, mode, scriptHashes });
-    let range: BlobRange | undefined;
-    if (rangeHeader !== undefined) {
-      const parsedRange = parseRange(rangeHeader, size);
-      if (parsedRange === 'unsatisfiable') {
-        emitRange('416');
-        const response = fail(416);
-        return { ...response, headers: { ...response.headers, 'content-range': `bytes */${size}` } };
-      }
-      if (parsedRange === 'full') {
-        // fall through to the whole verified object
-      } else if (parsedRange === 'ignore') {
-        emitRange('ignored');
-      } else {
-        range = { start: parsedRange.start, endInclusive: parsedRange.end };
-      }
-    }
-    const rangedHeaders = (): Record<string, string> => ({ ...headersFor(range!.endInclusive - range!.start + 1),
-      'content-range': `bytes ${range!.start}-${range!.endInclusive}/${size}`, 'accept-ranges': 'bytes' });
+    const plan = rangePlan({ size, rangeHeader, emitRange, headersFor });
+    if (plan.status === 416) return plan.response;
+    const range = plan.range;
     if (head) {
       // HEAD never opens a body: a pinned stat proves the version still exists.
       if (versions.statVersion !== undefined) {
@@ -468,12 +467,10 @@ export function createContentHandler(deps: ContentHandlerDeps) {
         await probed.iterator.return?.(undefined).catch(() => undefined);
         if (probed.first === undefined && size > 0) return fail(404);
       }
-      return range === undefined
-        ? { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' } }
-        : { status: 206, headers: rangedHeaders() };
+      return { status: plan.status, headers: plan.headers };
     }
     let stream: NonNullable<ContentResponse['stream']>;
-    const length = range === undefined ? size : range.endInclusive - range.start + 1;
+    const length = plan.length;
     // Both reader shapes prime before the status line commits: a first-chunk
     // failure or an immediately exhausted stream at a nonzero expected
     // length is a missing version (404), never a truncated 200/206. An
@@ -499,9 +496,9 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     }
     if (range !== undefined) {
       emitRange('206');
-      return { status: 206, headers: rangedHeaders(), stream };
+      return { status: 206, headers: plan.headers, stream };
     }
-    return { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' }, stream };
+    return { status: 200, headers: plan.headers, stream };
   }
 
   async function serveFile(

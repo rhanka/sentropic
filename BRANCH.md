@@ -116,6 +116,8 @@
 - [x] **Lot 7 — Rollout ceiling (C13a)**
   - [x] C13a: `rollout` accepts the nginx part as an argument; a pod above 1000m of CPU limits is refused
   - [x] C13a tests: without the argument the same documents as today in both tiers, 1001m refused, invalid part refused (`render.test.mjs`)
+- [x] **Lot 8 — Content handler (C14a, C14b)**
+  - [x] C14a: size, range, 416 and headers of compatibility and pinned serving become one plan without I/O; no behaviour change, existing suites unchanged
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI
