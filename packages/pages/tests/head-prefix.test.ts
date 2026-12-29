@@ -4,6 +4,7 @@ import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from 'parse5'
 import { publishedIcon } from '../server/favicon.ts';
 import { MAX_PREFIX, parseHeadPrefix } from '../server/head-prefix.ts';
 import { readerLinkScript } from '../server/reader-links.ts';
+import { readerHeaderScript } from '../server/reader-header-script.ts';
 import { readerAgentInsertion } from '../server/router.ts';
 import { insertedBody } from '../server/stream.ts';
 const tag = '<script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>';
@@ -78,6 +79,24 @@ test('injection bytes match the full-parse result on every corpus case and encod
   for (const e of ['utf-8', 'utf-16le', 'utf-16be'] as const) {
     for (const source of [corpus[0], corpus[1], corpus[6], corpus[12]]) assert.deepEqual(injectReaderAgent(encoded(source, e)), injectFullParse(encoded(source, e)), `${e} ${source}`);
   }
+});
+
+test('header gesture injection is ASCII and retains UTF-16 byte order and the legacy charset window', () => {
+  const scripts = readerHeaderScript('https://pages.example.org');
+  assert.match(scripts, /^[\x00-\x7f]+$/);
+  const before = '<!doctype html><head>';
+  const body = '</head><p>Café</p>';
+  for (const encoding of ['utf-16le', 'utf-16be'] as const) {
+    const bytes = encoded(before + body, encoding);
+    const insertion = readerAgentInsertion(bytes, scripts, true);
+    assert.deepEqual(Buffer.concat([bytes.subarray(0, insertion.offset), insertion.bytes, bytes.subarray(insertion.offset)]),
+      encoded(before + scripts + body, encoding));
+  }
+  const meta = '<meta charset="windows-1252">';
+  const legacy = Buffer.from(before + meta + body, 'latin1');
+  const insertion = readerAgentInsertion(legacy, scripts, true);
+  assert.equal(insertion.offset, (before + meta).length);
+  assert.deepEqual(insertion.bytes, Buffer.from(scripts, 'ascii'));
 });
 
 test('a head that goes on beyond the window gets the tag at its start, even with multiple or later policies', () => {

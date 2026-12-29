@@ -385,7 +385,9 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
       'Cross-Origin-Resource-Policy': 'same-origin',
     });
-  const scripts = readerLinkScript(site) + (agent ? readerAgentTag : '') + readerHeaderScript(site);
+  const readerScripts = readerLinkScript(site) + (agent ? readerAgentTag : '');
+  const headerScript = readerHeaderScript(site);
+  const scripts = readerScripts + headerScript;
   const document = (route: Route) => route.req.headersDistinct['sec-fetch-dest']?.includes('document');
   // A service worker would outlive the reader grant and could replay cached bytes after
   // expiry or revocation. Browsers mark its script fetches with Service-Worker: script
@@ -485,7 +487,13 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     const headers = new Headers({ 'Content-Type': mime });
     if (mime === 'text/html') {
       const { offset, bytes: tag } = readerAgentInsertion(bytes, scripts, true);
-      bytes = Buffer.concat([bytes.subarray(0, offset), tag, bytes.subarray(offset)]);
+      const existing = readerAgentInsertion(bytes, readerScripts, true);
+      // Moving the existing scripts past an author CSP could disable them.
+      // When only the extra bytes would displace a charset, keep their position.
+      bytes = existing.offset < offset
+        ? Buffer.concat([bytes.subarray(0, existing.offset), existing.bytes, bytes.subarray(existing.offset, offset),
+          Buffer.from(headerScript, 'ascii'), bytes.subarray(offset)])
+        : Buffer.concat([bytes.subarray(0, offset), tag, bytes.subarray(offset)]);
     }
     return new Response(method === 'HEAD' ? null : bytes, { headers });
   }
@@ -960,6 +968,7 @@ export function createSiteRouter(options: SiteOptions) {
         status: 302, headers: { Location: `/auth/login?${new URLSearchParams({ return_to: returnTo })}` },
       });
     }
+    const person = createHash('sha256').update('pages-header/v1:' + principalOf(actor)).digest('hex').slice(0, 16);
     if (v1) {
       const requested = query(route);
       const release = requested.get('releaseId');
@@ -977,7 +986,6 @@ export function createSiteRouter(options: SiteOptions) {
     return renderPage(id);
 
     async function renderPage(artifact: string) {
-      const person = createHash('sha256').update('pages-header/v1:' + principalOf(actor!)).digest('hex').slice(0, 16);
       return await shell.render(route.path, id, `${person}.${artifact}`) ?? notFound();
     }
   }

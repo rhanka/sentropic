@@ -3,17 +3,21 @@ import { once } from 'node:events';
 import { request, type Agent, type IncomingHttpHeaders, type OutgoingHttpHeaders } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readerLinkScript } from '../../../server/reader-links.ts';
+import { readerHeaderScript } from '../../../server/reader-header-script.ts';
 
 export const site = 'https://preprod.pages.sent-tech.ca';
 export const rawBase = 'preprod.pages.sent-tech.ca';
 export const nonceName = '__Host-artifacts_nonce';
 export const grantName = '__Host-artifacts_grant';
 
-/** A page as served, without the script for its links (reader-links.test.ts), which every page carries once. */
+/** Remove the two inline reader scripts, which every page carries once. */
 export function withoutLinkScript(served: string, origin = site) {
-  const parts = served.split(readerLinkScript(origin));
-  assert.equal(parts.length, 2);
-  return parts.join('');
+  for (const script of [readerLinkScript(origin), readerHeaderScript(origin)]) {
+    const parts = served.split(script);
+    assert.equal(parts.length, 2);
+    served = parts.join('');
+  }
+  return served;
 }
 
 type Options = {
