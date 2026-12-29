@@ -8,13 +8,15 @@ import { build } from 'esbuild';
 import { compile } from 'svelte/compiler';
 
 import { createAuthUiError } from '../src/errors.js';
-import { createDefaultAuthUiLabels, createFrenchAuthUiLabels } from '../src/labels.js';
+import {
+  createDefaultAuthUiLabels, createDefaultOAuthConsentLabels, createFrenchAuthUiLabels, createFrenchOAuthConsentLabels,
+} from '../src/labels.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 type Mount = (props: Record<string, unknown>) => HTMLElement;
 type Mounted = {
   mount: Mount; mountVerify: Mount; mountMagicLink: Mount; mountDevices: Mount; mountIdentities: Mount;
-  mountRegister: Mount;
+  mountRegister: Mount; mountConsent: Mount;
   flush: () => void;
 };
 let client: Mounted;
@@ -35,6 +37,7 @@ const compileClient = async (): Promise<Mounted> => {
         import AuthDevices from './src/components/AuthDevices.svelte';
         import AuthLinkedIdentities from './src/components/AuthLinkedIdentities.svelte';
         import AuthRegister from './src/components/AuthRegister.svelte';
+        import OAuthConsent from './src/components/OAuthConsent.svelte';
         const mountIn = component => props => {
           const target = document.createElement('div');
           document.body.append(target);
@@ -48,6 +51,7 @@ const compileClient = async (): Promise<Mounted> => {
         export const mountDevices = mountIn(AuthDevices);
         export const mountIdentities = mountIn(AuthLinkedIdentities);
         export const mountRegister = mountIn(AuthRegister);
+        export const mountConsent = mountIn(OAuthConsent);
         export const flush = () => flushSync();`,
       resolveDir: root,
     },
@@ -454,6 +458,36 @@ describe('AuthRegister proof expiry', () => {
     expect(createPasskeyRegistrationOptions).toHaveBeenLastCalledWith(
       expect.objectContaining({ verificationToken: 'mailed-proof' }));
     expect(target.textContent).toContain(labels.registerErrorCodeExpired);
+  });
+});
+
+describe('OAuthConsent technical details', () => {
+  it.each([
+    ['French', createFrenchOAuthConsentLabels(), 'https://immo.test/mcp'],
+    ['English', createDefaultOAuthConsentLabels(), null],
+  ])('should unfold from a focusable button in %s', (_language, labels, resource) => {
+    const audience = resource ?? 'https://idp.test/oauth/userinfo';
+    const scopes = ['openid', 'offline_access'];
+    const target = client.mountConsent({ state: 'state', transport: {}, labels, initialDetails: {
+      clientName: 'Immo MCP', redirectUri: 'https://client.test/cb', scopes,
+      offline: { issuer: 'https://idp.test', resource, audience, scopes, familyLifetimeDays: 15 },
+    } });
+    const trigger = [...target.querySelectorAll('button')]
+      .find((button) => button.textContent?.trim() === labels.technicalDetailsLabel)!;
+
+    // A native, enabled button in the tab order: browsers open it with Enter and Space.
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.type).toBe('button');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(target.textContent).not.toContain(audience);
+    trigger.click();
+    client.flush();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const audienceLabel = resource ? labels.resourceLabel : labels.defaultAudienceLabel;
+    for (const text of [labels.issuerLabel, 'https://idp.test', audienceLabel, audience]) {
+      expect(target.textContent).toContain(text);
+    }
   });
 });
 

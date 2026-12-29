@@ -26,7 +26,6 @@ export interface OAuthConsentLabels {
   resourceLabel: string;
   defaultAudienceLabel: string;
   offlineContinuation: string;
-  offlineWithdrawal: string;
   technicalDetailsLabel: string;
   /** Template for a scope without a description; `{name}` is the scope name. */
   unknownScope: string;
