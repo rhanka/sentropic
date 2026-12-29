@@ -38,7 +38,7 @@ export type ReaderGrantResult = 'granted' | 'page_not_found' | 'release_not_visi
 export class MissingBlobError extends Error {}
 
 // The package's S3 adapter tells a missing object from a failure by this message alone.
-const isMissing = (error: unknown) => error instanceof MissingBlobError ||
+export const isMissing = (error: unknown) => error instanceof MissingBlobError ||
   (error instanceof Error && / is missing for a compatibility read$/.test(error.message));
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');

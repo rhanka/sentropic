@@ -4,17 +4,30 @@ import { createPostgresManagementUnit } from '@sentropic/artifacts/adapters/post
 import { parseManifest } from '@sentropic/artifacts/codecs';
 import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
 import { RequestError } from '../router.ts';
-import { createDownloadPlaces, pacedBody, readBody } from '../stream.ts';
+import { createDownloadPlaces, DownloadError, pacedBody, readBody } from '../stream.ts';
 import { checkVersion, type Reason, rulesRevision, type Verdict } from './public-rules.ts';
-import type { PagesReaderOptions } from './reader.ts';
+import { isMissing, type PagesReaderOptions } from './reader.ts';
 import { finalizeClient, transaction } from './sharing.ts';
 
-/** The settings of public pages. */
+export type Refusal = { code: 'rate_limited' | 'suspended' | 'administrator_required'; reasons: { code: string; [detail: string]: string | number }[];
+  retryAt: string | null; retryAfterSeconds: number | null; limit?: { action: string; uses: number; per: 'minute' | 'day' } };
+
+/** The settings of public pages, with the limits and the suspension of the accounts. */
 export type Protection = {
   /** The address to which a person writes about a page. */
   contact?: string;
   maxOpenPages: number;
   check: { maxTextMiB: number; maxSeconds: number; atOnce: number };
+  /** Absent: no limit and no suspension. */
+  accounts?: {
+    admit(action: 'publish' | 'open', account: string): Promise<Refusal | undefined>;
+    status(account: string): Promise<Refusal | undefined>;
+    strike(account: string, bad: { ref: string; reasons: Reason[] }): Promise<Refusal | undefined>;
+    cancel(account: string, ref: string, by: string): Promise<void>;
+    lift(account: string, by: string): Promise<void>;
+    /** What an assistant reads. */
+    message(refusal: Refusal, managementUrl?: string): string;
+  };
 };
 export const defaultProtection: Protection = { maxOpenPages: 10, check: { maxTextMiB: 4, maxSeconds: 10, atOnce: 2 } };
 
@@ -26,6 +39,14 @@ export type PublicChecksOptions = Pick<PagesReaderOptions, 'storageScopeId'> & {
   protection?: Protection;
   log?(message: string): void;
 };
+
+const maxTries = 3;
+/** The storage or the database did not answer: this says nothing about the version. */
+class NoAnswer extends Error {}
+const answered = <T>(work: Promise<T>) => work.catch((cause: unknown) => {
+  if (isMissing(cause) || (cause instanceof DownloadError && !cause.storage)) throw cause;
+  throw new NoAnswer('No answer', { cause });
+});
 
 /** Shows the present version of a page if it was accepted. Any other one, even a later answer, stays hidden. */
 export const showAccepted = (tx: FinalizeTxClient, artifactId: string) => tx.query(`UPDATE pages_app.public_pages v
@@ -47,14 +68,16 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
   }
 
   async function read({ artifactId, releaseId }: Version): Promise<Checked> {
-    const release = await content.publication.getRelease(releaseId);
+    const release = await answered(content.publication.getRelease(releaseId));
     if (release?.artifactId !== artifactId) throw new Error('Unknown version');
     const { files } = parseManifest(release.manifest) as unknown as { files: { path: string; mimeType: string; digest: string; size?: number }[] };
-    return checkVersion(files.map(({ path, mimeType, digest, size = Infinity }) => ({ path, mimeType, size, async read() {
+    return checkVersion(files.map(({ path, mimeType, digest, size = Infinity }) => ({ path, mimeType, size, read() {
       const hex = digest.replace(/^sha256:/, '');
-      stopping.signal.throwIfAborted();
-      const opened = pacedBody(await content.blobs.openBlobBody(`artifacts/${storageScopeId}/blobs/sha256/${hex}`), hex);
-      return readBody(Object.assign(opened.stream, { cancel: opened.cancel }), size, stopping.signal);
+      return answered((async () => {
+        stopping.signal.throwIfAborted();
+        const opened = pacedBody(await content.blobs.openBlobBody(`artifacts/${storageScopeId}/blobs/sha256/${hex}`), hex);
+        return readBody(Object.assign(opened.stream, { cancel: opened.cancel }), size, stopping.signal);
+      })());
     } })), { maxTextMiB });
   }
 
@@ -75,8 +98,16 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
     const place = await takePlace(ownerId, stopping.signal);
     if (!place) return;
     try {
-      await pool.query(`INSERT INTO pages_app.public_checks (release_id, artifact_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [releaseId, artifactId]);
-      return await settle(version, await read(version));
+      const { rows: [row] } = await pool.query<{ tries: number }>(`INSERT INTO pages_app.public_checks AS k (release_id, artifact_id, tries) VALUES ($1,$2,1)
+        ON CONFLICT (release_id) DO UPDATE SET tries=k.tries+1, checked_at=clock_timestamp() WHERE k.decided_by IS NULL RETURNING tries`,
+      [releaseId, artifactId]);
+      if (!row) return await known(releaseId);
+      if (row.tries > maxTries) return await settle(version, { verdict: 'refused', reasons: [{ code: 'not_checked' }] });
+      const found = await read(version).catch(async (cause) => {
+        if (cause instanceof NoAnswer) await pool.query('UPDATE pages_app.public_checks SET tries=greatest(tries-1, 0) WHERE release_id=$1', [releaseId]);
+        throw cause;
+      });
+      return await settle(version, found);
     } finally {
       place.release();
     }

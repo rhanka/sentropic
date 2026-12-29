@@ -12,7 +12,7 @@ const manifest = JSON.stringify({ schemaVersion: 'artifacts/v1', artifactId, fil
 function fixture({ maxSeconds = 10 } = {}) {
   type Row = { verdict: string | null; reasons: unknown; tries: number };
   const rows = new Map<string, Row>();
-  const state = { read: [] as string[], shown: 0, gate: undefined as Promise<void> | undefined };
+  const state = { read: [] as string[], shown: 0, lost: false, gate: undefined as Promise<void> | undefined };
   const query = async (sql: string, params: unknown[] = []) => {
     const id = params[0] as string;
     const row = rows.get(id);
@@ -23,6 +23,7 @@ function fixture({ maxSeconds = 10 } = {}) {
       found = [rows.get(id)];
     }
     if (sql.includes('SET verdict')) Object.assign(row!, { verdict: params[1], reasons: JSON.parse(params[2] as string), tries: 0 });
+    if (sql.includes('greatest(tries-1')) row!.tries -= 1;
     if (sql.includes('SET release_id')) state.shown += 1;
     return { rows: found, rowCount: found.length };
   };
@@ -35,6 +36,7 @@ function fixture({ maxSeconds = 10 } = {}) {
       } },
       blobs: { async openBlobBody(key: string) {
         assert.equal(key, `artifacts/pages-preprod/blobs/sha256/${digest}`);
+        if (state.lost) throw new Error('storage lost');
         return { byteLength: bytes.length, stream: (async function* () { yield bytes; })(), cancel: async () => {} };
       } } } as never });
   return { rows, state, checks, check: (releaseId: string) => checks.check({ artifactId, releaseId, ownerId: releaseId[0] }) };
@@ -54,6 +56,22 @@ test('a version is read once, and its verdict is kept', async () => {
   assert.deepEqual(answers, Array(3).fill({ verdict: 'ok', reasons: [] }));
   await check('A0');
   assert.deepEqual([state.read, state.shown], [['A0'], 1]);
+});
+
+test('without an answer of the storage the check fails, and does not count as a try', async () => {
+  const { rows, state, check } = fixture();
+  state.lost = true;
+  for (let i = 0; i < 5; i += 1) await assert.rejects(check('A0'), { status: 503, code: 'provider_unavailable' });
+  assert.deepEqual([rows.get('A0')!.tries, state.shown], [0, 0]);
+  state.lost = false;
+  assert.equal((await check('A0'))?.verdict, 'ok');
+});
+
+test('a version that stopped the process three times is refused without being read', async () => {
+  const { rows, state, check } = fixture();
+  rows.set('A0', { verdict: null, reasons: [], tries: 3 });
+  assert.deepEqual(await check('A0'), { verdict: 'refused', reasons: [{ code: 'not_checked' }] });
+  assert.deepEqual(state.read, []);
 });
 
 test('the answer comes after the limit of time at the latest, and the check goes on', async () => {
