@@ -1,8 +1,23 @@
-import { describe, expect, it, vi } from 'vitest';
+import { Hono } from 'hono';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../src/config/env', () => ({ env: { DISABLE_RATE_LIMIT: undefined } }));
+const harness = vi.hoisted(() => ({ binding: undefined as never, tx: undefined as never, events: [] as string[] }));
+vi.mock('../../../src/services/identity/cm-auth-runtime', () => ({
+  withAppCmAuth: (operation: (runner: unknown) => Promise<unknown>) => operation({
+    request: async (work: never) => work(harness.binding, harness.tx),
+    complete: async (_flow: string, work: never) => {
+      try { return { committed: true, value: await work(harness.binding, harness.tx) }; }
+      catch (error) { harness.events.push('rollback'); throw error; }
+    },
+  }),
+}));
+vi.mock('../../../src/services/identity/cm-host-scope', () => ({ assertCmHostHealthy: vi.fn() }));
+vi.mock('../../../src/routes/auth/oauth', () => ({ createSentropicOAuthStateCodec: () => ({}) }));
 
 import { checkCmMailQuota, type CmMailQuotaQuery } from '../../../src/services/identity/cm-mail-quota';
+import { cmEmailHandlers } from '../../../src/routes/namespaces/auth/cm-email';
+import { cmMagicLinkHandlers } from '../../../src/routes/namespaces/auth/cm-magic-link';
 
 const NOW = Date.parse('2026-12-30T12:00:00.000Z');
 const at = (minutesAgo: number) => NOW - minutesAgo * 60_000;
@@ -40,5 +55,89 @@ describe('CM mail quota', () => {
       seed({ createdAtMs: at(60 * (index + 1)) }));
     await expect(checkCmMailQuota(fakeQuery(rows), 'person@example.com', NOW))
       .resolves.toEqual({ allowed: false, retryAfterSeconds: 14 * 3600 });
+  });
+
+  it('ignores answered mails for the 24 hour cap and normalizes the address', async () => {
+    const seen: string[][] = [];
+    const rows = Array.from({ length: 10 }, (_, index) =>
+      seed({ state: 'consumed', createdAtMs: at(60 * (index + 1)) }));
+    await expect(checkCmMailQuota(fakeQuery(rows, seen), ' Person@Example.COM ', NOW))
+      .resolves.toEqual({ allowed: true, retryAfterSeconds: 0 });
+    expect(seen[0]?.[0]).toBe('person@example.com');
+  });
+});
+
+describe('CM mail quota at the routes', () => {
+  const recentFull = () => [
+    seed({ state: 'consumed', createdAtMs: at(1) }),
+    seed({ kind: 'magic_link', state: 'consumed', createdAtMs: at(2) }),
+    seed({ state: 'consumed', createdAtMs: at(3) }),
+  ];
+
+  const setup = (rows: readonly SeedRow[], sent: string[]) => {
+    harness.events.length = 0;
+    const query = fakeQuery(rows);
+    harness.tx = {
+      lockEmail: vi.fn(async (email: string) => { harness.events.push(`lock:${email}`); }),
+      hostTransaction: { query: async (text: string, values: readonly string[]) => {
+        harness.events.push('count'); return query(text, values);
+      } },
+    } as never;
+    harness.binding = {
+      ports: { clock: { now: () => new Date(NOW) }, oauthStateStore: { findClient: async () => null } },
+      emailVerification: {
+        requestEmailCode: vi.fn(async () => { sent.push('code'); return { success: true, expiresAt: new Date(at(-10)) }; }),
+        verifyEmailCode: vi.fn(),
+      },
+      magicLink: {
+        requestMagicLink: vi.fn(async () => { sent.push('link'); return { success: true, expiresAt: new Date(at(-10)) }; }),
+        verifyMagicLink: vi.fn(),
+      },
+      deferredMail: [],
+    } as never;
+  };
+
+  beforeEach(() => { harness.events.length = 0; });
+
+  it('refuses a code request under the mailbox lock and sends nothing', async () => {
+    const sent: string[] = [];
+    setup(recentFull(), sent);
+    const app = new Hono().post('/email/verify-request', cmEmailHandlers.requestEmailCode!);
+    const response = await app.request('/email/verify-request', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'Person@Example.com' }),
+    });
+    expect(response.status).toBe(429);
+    expect(response.headers.get('retry-after')).toBe('420');
+    const body = await response.json();
+    expect(body.error.code).toBe('rate_limited');
+    expect(body.error.retryAfterSeconds).toBe(420);
+    expect(sent).toEqual([]);
+    expect(harness.events).toEqual(['lock:person@example.com', 'count', 'count', 'rollback']);
+  });
+
+  it('refuses a magic-link request for the same mailbox and sends nothing', async () => {
+    const sent: string[] = [];
+    setup(recentFull(), sent);
+    const app = new Hono().post('/magic-link/request', cmMagicLinkHandlers.requestMagicLink!);
+    const response = await app.request('/magic-link/request', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'person@example.com' }),
+    });
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ error: { code: 'rate_limited', retryAfterSeconds: 420 } });
+    expect(sent).toEqual([]);
+  });
+
+  it('lets another mailbox through when one mailbox is full', async () => {
+    const sent: string[] = [];
+    setup(recentFull().map(row => ({ ...row, email: 'other@example.com' })), sent);
+    const app = new Hono().post('/email/verify-request', cmEmailHandlers.requestEmailCode!);
+    const response = await app.request('/email/verify-request', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'person@example.com' }),
+    });
+    expect(response.status).toBe(200);
+    expect(sent).toEqual(['code']);
   });
 });

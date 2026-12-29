@@ -8,8 +8,9 @@ import {
   saveMagicLinkContinuation,
 } from '../../../services/auth/magic-link-continuation';
 import { sha256Hex } from '../../../services/identity/cm-proofs';
+import { enforceCmMailQuota } from '../../../services/identity/cm-mail-quota';
 import { createSentropicOAuthStateCodec } from '../../auth/oauth';
-import { runCmAuthHttp } from './cm-http';
+import { refuseCmRateLimited, runCmAuthHttp } from './cm-http';
 
 const requestMagicLinkInputSchema = z.object({
   email: z.string().email(),
@@ -42,7 +43,14 @@ export const createCmMagicLinkHandlers = (
         return staged.json({ error: { code: resolved.code, message: resolved.message } }, 400);
       }
 
-      const handler = createAuthMagicLinkRouteHandlers({ service: binding.magicLink }).requestMagicLink!;
+      // Quota D is counted under the mailbox lock, before the service sends.
+      const handler = createAuthMagicLinkRouteHandlers({ service: {
+        requestMagicLink: async input => {
+          await enforceCmMailQuota(tx, input.email, binding.ports.clock.now().getTime(), refuseCmRateLimited);
+          return binding.magicLink.requestMagicLink(input);
+        },
+        verifyMagicLink: input => binding.magicLink.verifyMagicLink(input),
+      } }).requestMagicLink!;
       const forwardReq = new Request(staged.req.url, {
         method: staged.req.method,
         headers: new Headers(staged.req.raw.headers),
