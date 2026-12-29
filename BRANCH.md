@@ -1,55 +1,35 @@
-# Feature: Origin of a page comment (LOT A, server part)
+# Feature: Comment origin and approval screens
 
 ## Objective
-- [x] Say whether a page comment was written by a person, by an AI through MCP, or by an AI and then approved by a person.
-- [x] Server part only: commits A1, A2 and A4 of the comments design; the label and the button on the page follow in another branch.
-
-## Scope / Guardrails
-- [x] Scope limited to the Allowed Paths below, in worktree `tmp/mesh-levels` on branch `feat/pages-comment-origin`.
-- [x] No migration, no new dependency, no package version change.
-- [x] Make-only workflow, no direct Docker commands.
-- [x] Root workspace `~/src/sentropic` reserved for user dev/UAT (`ENV=dev`) and left untouched.
-- [x] Test campaigns run in CI, never on `ENV=dev`.
-- [x] All new code text in English; French only for the words shown in an export.
+- [ ] Deliver A3, A5 and A6 in the shared Pages reader panel.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `packages/pages/core/src/review/**`
-  - [x] `packages/pages/server/comments/**`
-  - [x] `packages/pages/server/v1/comments-tool.ts`
-  - [x] `packages/pages/tests/**`
+  - [x] `packages/pages/shell/svelte/src/**`
+  - [x] `packages/pages/tests/comment-labels.test.ts`
+  - [x] `packages/pages/tests/comments-ui.test.ts`
+  - [x] `packages/pages/tests/reader-commit.test.ts`
+  - [x] `packages/pages/tests/comments-approve.test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`
-  - [x] `docker-compose*.yml`
-  - [x] `.cursor/rules/**`
-  - [x] `.track/**`
-- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [x] `.github/workflows/**`
-- [x] **Exception process**:
-  - [x] Record reason, impact and rollback in the feedback loop.
+  - [x] `**/Makefile`
+  - [x] `**/Dockerfile*`
+  - [x] `**/docker-compose*.yml`
+  - [x] `**/ci.yml`
+  - [x] `scripts/ci/**`
+  - [x] `packages/pages/server/**`
+- [x] **Conditional Paths**:
+  - [x] None.
 
 ## Feedback Loop
-- [x] No exception.
+- [x] Skip the drafts merge following the conflict in BRANCH.md.
 
-## AI Flaky tests
-- [x] No model call in this branch.
-- [x] Never amend tests with additive timeouts.
+## Orchestration Mode
+- [x] Single screen branch based on `origin/feat/pages-comment-origin`.
 
-## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick**
-- [x] Rationale: one server change, deployed before the screens that show it.
-
-## UAT Management (in orchestration context)
-- [x] **Mono-branch**: no new screen here; the list and the export are checked on preproduction.
-
-## Plan / Todo (lot-based)
-- [x] **Lot 1 — One definition of the origins (A1)**
-  - [x] `core/src/review/origin.ts`, used by the comments list with `origin`, `approval` and `revision`.
-- [x] **Lot 2 — Export (A2)**
-  - [x] JSON fields and French wording for each origin.
-- [x] **Lot 3 — The server stores the approval (A4)**
-  - [x] Only the page session of the author approves; an MCP client never does.
-- [ ] **Lot N — Final validation**
-  - [ ] Independent review.
-  - [ ] CI green, database suite included.
+## Plan / Todo
+- [ ] A3. Map the latest revision to localized origin labels and test the labels and reader view.
+- [ ] A5. Approve the displayed text and revision through the reader client and test stale requests.
+- [ ] A6. Add the owner action, status, and focus behavior and cover it in a browser suite.
+- [ ] Capture all requested states at 390 px and 1440 px in both themes.
+- [ ] GitHub runs the container-backed browser and database tests.
