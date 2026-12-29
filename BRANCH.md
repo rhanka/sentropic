@@ -127,7 +127,7 @@
   - [ ] B3: file check visitor signals, silence bound, per-variant cache keys, reader places, digest line, insertion mark copy
   - [ ] B4/B5/B6: worker test cleanup, describe counter per grounds, local deferred helper (ES2023)
   - [ ] C13a/C14: nginx cpu limit compared with its container, HEAD refusals without body, legacy describe test, changelog
-  - [ ] Real artifacts-host survey test on PostgreSQL with a store double
+  - [x] Real artifacts-host survey test on PostgreSQL with a store double
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI
