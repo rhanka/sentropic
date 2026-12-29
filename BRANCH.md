@@ -28,6 +28,8 @@
 ## Feedback Loop
 - [x] A clock check of the activation vectors gave a ticket of 50 ms, too short on a slow machine: it now lasts 250 ms, and the suite stays under its limit of five seconds.
 
+- [x] A review by another model gave eight findings: the signed version, pages with a range, `useHandle`, the port of the store, the cache rule, the size of the headers and the names of the store are corrected; the limits stay as designed.
+
 ## Plan / Todo (lot-based)
 - [x] **Lot 1**: signer, answer, `describe`, nginx configuration, vectors, bench.
 - [ ] **Lot 2**: CI green, review, publication on npm.

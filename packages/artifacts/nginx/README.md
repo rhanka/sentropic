@@ -14,7 +14,7 @@ A yes is a 200 to a GET, with an empty body and these headers:
 | `X-Object-Type`, `X-Object-Cache` | required; the visitor receives them as `Content-Type` and `Cache-Control`. The cache rule is `no-store`, `private` or `private, max-age=N`, never public |
 | `X-Object-Disposition` | optional; the visitor receives it as `Content-Disposition` |
 | `X-Object-Range` | optional, `bytes=a-b`, part of the signature; forbidden for `text/html` |
-| `X-Object-Find`, `X-Object-Replace` | required for `text/html`, forbidden otherwise: the first occurrence of Find becomes Replace |
+| `X-Object-Find`, `X-Object-Replace` | required for `text/html`, forbidden otherwise: the first occurrence of Find, case of ASCII letters ignored, becomes Replace |
 | `Content-Security-Policy` | required, sent as given; `Vary`, `X-Frame-Options`, `Cross-Origin-Resource-Policy`, `Permissions-Policy` if present |
 
 A yes never carries `Content-Type`, `Cache-Control`, `Content-Disposition`, `Accept-Ranges`, `Expires` or `Set-Cookie`.
@@ -24,6 +24,10 @@ more with a 503). `proxyAnswerHeaders` throws `ProxyYesTooLargeError` above that
 nginx hides the headers of the store by name, and has no rule for a prefix: a name missing from `private-files.conf` passes. So the
 objects must carry no user metadata (`x-amz-meta-*`); this package writes none.
 Everything that is not a valid yes gives `503 {"code":"storage_unavailable"}`. Header values are bytes: write UTF-8 text as latin1.
+
+`sub_filter` always ignores the case of ASCII letters, and of these only. The application that computes Find must search the page in the
+same way, on bytes, and check that the first occurrence is the intended place: `<head>` also matches a `<HEAD>` in an earlier comment.
+`toLowerCase()` on decoded text is not the same rule. The proxy never sees the intended place, so it cannot check this.
 
 Files: `nginx.conf` and `private-files.conf` are generic and mounted unchanged. `installation.conf` holds what depends on
 the place (DNS, certificates, store host, socket, ports); `$store_host` is the host the application signs, with its port
