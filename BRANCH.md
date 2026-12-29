@@ -20,10 +20,11 @@
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
-- [x] **Conditional Paths**: `Makefile`, one line (BR-DOM-EX1).
+- [x] **Conditional Paths**: `Makefile`, two lines (BR-DOM-EX1, BR-SEC-EX1).
 
 ## Feedback Loop
 - [x] BR-DOM-EX1: the PostgreSQL lane of the CI also runs `tests/domains-`. Impact: one more scope in an existing lane. Rollback: remove the line.
+- [ ] BR-SEC-EX1: the PostgreSQL lane of the CI also runs `tests/security-`. Reason: the limits and strikes must be proved on real PostgreSQL. Impact: one more scope in an existing lane. Rollback: remove the line.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 1**: register, states, limits, DNS checks, certificate reading, route writer, tests on both stores.
