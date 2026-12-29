@@ -71,12 +71,12 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
     await page.setExtraHTTPHeaders({ 'Accept-Language': language });
     return page;
   };
-  return { state, port, call, sign, idp, browse };
+  return { state, call, sign, idp, browse };
 }
 
 test('a click opens the page to everyone, another one closes it', { timeout: 60_000 }, async (t) => {
-  const { state, port, sign } = await fixture(t);
-  const page = await openPagesBrowser(t, port, await sign('owner'));
+  const { state, browse } = await fixture(t);
+  const page = await browse('owner');
   await page.goto(site + path('neutral'));
   const text = await page.locator('main').innerText();
   for (const part of ['A <b>title</b>', `https://${id}.${rawBase}/`, 'read and copy it', 'Every later version is public at once']) assert.ok(text.includes(part), text);
@@ -91,9 +91,9 @@ test('a click opens the page to everyone, another one closes it', { timeout: 60_
 });
 
 test('an administrator closes the page, then blocks and unblocks the account of its owner', { timeout: 60_000 }, async (t) => {
-  const { state, port, sign } = await fixture(t);
+  const { state, browse } = await fixture(t);
   state.visibility = 'neutral';
-  const page = await openPagesBrowser(t, port, await sign('admin'));
+  const page = await browse('admin');
   await page.goto(site + path('private'));
   await page.getByRole('button', { name: 'Make private' }).click();
   await page.getByRole('heading', { name: 'This page is private' }).waitFor();
@@ -152,9 +152,9 @@ test('only the signed-in owner, from the site itself, makes the change', async (
   for (const origin of ['null', 'https://example.test', `https://${id}.${rawBase}`]) {
     assert.equal((await post({ Cookie: owner, Origin: origin, 'Sec-Fetch-Site': 'same-site' })).status, 403, origin);
   }
-  const theirs = await call(path('neutral'), { headers: { Cookie: other } });
+  const theirs = await call(path('neutral'), { headers: { Cookie: other, 'Accept-Language': 'en' } });
   assert.equal(theirs.status, 404);
-  assert.match(theirs.body, /belongs to another account\. You are signed in as other@example\.test/);
+  assert.match(theirs.body, /belongs to another account\.<\/h1><p>You are signed in as other@example\.test/);
   assert.equal((await post({ ...sameOrigin(site), Cookie: other })).status, 404);
   assert.equal(state.visibility, 'private');
   const seen = await call(path('neutral'), { headers: { Cookie: owner } });

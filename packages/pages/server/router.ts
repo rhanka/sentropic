@@ -1164,7 +1164,8 @@ export function createSiteRouter(options: SiteOptions) {
     const actor = await auth.session(webRequest(route));
     if (method === 'GET' && pageIdPattern.test(id)) return pageShell(route, id, actor);
     const choice = visibilityPath.exec(path);
-    if (choice && v1?.publicPages) return visibilityPage(v1.publicPages, choice[1], { method, search: query(route), actor, readOnly });
+    if (choice && v1?.publicPages) return visibilityPage(v1.publicPages, choice[1], { method, search: query(route), actor, readOnly,
+      language: route.req.headers['accept-language'] });
     const readerNote: ReaderNote = {};
     const dispatch = async (): Promise<Response> => {
       const artifactResponse = await artifactReaderRoute(endpoint, route, actor, readerNote);
