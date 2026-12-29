@@ -212,91 +212,52 @@ queueRouter.get('/stats', async (c) => {
   }
 });
 
-// POST /queue/purge - Purger les jobs
+/** Rows removed by a DELETE: node-postgres reports them as `rowCount`. */
+const deletedRows = (result: unknown): number =>
+  (result as { rowCount?: number | null }).rowCount ?? 0;
+
+/** Stop the running jobs of one workspace and delete all its jobs. */
+async function purgeAllWorkspaceJobs(workspaceId: string, reason: string): Promise<number> {
+  // Waiting jobs go first: none of them starts while the running ones are stopped, so the queue
+  // keeps serving the other workspaces without a pause.
+  const waiting = await db.run(sql`
+    DELETE FROM job_queue WHERE workspace_id = ${workspaceId} AND status = 'pending'
+  `);
+  await queueManager.cancelProcessingForWorkspace(workspaceId, reason);
+  const others = await db.run(sql`DELETE FROM job_queue WHERE workspace_id = ${workspaceId}`);
+  return deletedRows(waiting) + deletedRows(others);
+}
+
+// POST /queue/purge - Delete jobs of the selected workspace
 queueRouter.post('/purge', requireRole('admin_app'), async (c) => {
-  let paused = false;
   try {
     const targetWorkspaceId = await resolveTargetWorkspaceId(c);
-    const { status } = await c.req.json().catch(() => ({ status: 'pending' }));
-    // Mettre en pause pour empêcher de nouveaux départs
-    queueManager.pause();
-    paused = true;
-    // Avant toute purge, annuler les jobs en cours et drainer
-    await queueManager.cancelAllProcessing('purge');
-    
-    const jobs = await queueManager.getAllJobs();
-    let jobsToPurge = [];
-    
-    if (status === 'processing') {
-      // Purger les jobs en cours depuis plus de 2h (probablement bloqués)
-      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
-      jobsToPurge = jobs.filter(job => 
-        job.status === 'processing' && 
-        job.startedAt && 
-        job.startedAt < twoHoursAgo
-      );
-    } else if (status === 'force' || status === 'all') {
-      // Purge forcée: marquer en failed puis supprimer en une seule requête
-      await db.run(sql`
-        UPDATE job_queue
-        SET status = 'failed', completed_at = CURRENT_TIMESTAMP, error = 'Job cancelled by purge'
-        WHERE status IN ('pending','processing') AND workspace_id = ${targetWorkspaceId}
-      `);
-      const del = await db.run(sql`DELETE FROM job_queue
-        WHERE workspace_id = ${targetWorkspaceId}`);
-      const purgedCount = (del as { changes?: number }).changes ?? 0;
-      console.log(`🧹 Purged ALL jobs: ${purgedCount}`);
-      queueManager.resume();
-      paused = false;
-      return c.json({ success: true, message: `${purgedCount} jobs purgés avec succès (toute la queue)`, purgedCount });
-    } else {
-      jobsToPurge = jobs.filter(job => job.status === status);
-    }
-    
-    if (jobsToPurge.length === 0) {
-      let message = '';
-      if (status === 'all') {
-        message = 'Aucun job à purger';
-      } else if (status === 'processing') {
-        message = 'Aucun job en cours bloqué depuis plus de 2h à purger';
-      } else {
-        message = `Aucun job avec le statut '${status}' à purger`;
-      }
-      return c.json({ 
-        success: true, 
-        message,
-        purgedCount: 0
-      });
-    }
-    
-    for (const job of jobsToPurge) {
-      await db.run(sql`
-        DELETE FROM job_queue WHERE id = ${job.id} AND workspace_id = ${targetWorkspaceId}
-      `);
-    }
-    
-    let message = '';
-    if (status === 'all') {
-      message = `${jobsToPurge.length} jobs purgés avec succès (toute la queue)`;
+    const { status = 'pending' } = await c.req.json().catch(() => ({}));
+    let purgedCount = 0;
+
+    if (status === 'force' || status === 'all') {
+      purgedCount = await purgeAllWorkspaceJobs(targetWorkspaceId, 'purge');
     } else if (status === 'processing') {
-      message = `${jobsToPurge.length} jobs en cours bloqués purgés avec succès`;
+      // Only the jobs that have been running for more than two hours
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      const jobs = await queueManager.getAllJobs({ workspaceId: targetWorkspaceId });
+      for (const job of jobs) {
+        if (job.status !== 'processing' || !job.startedAt || job.startedAt >= twoHoursAgo) continue;
+        await queueManager.cancelJob(job.id, 'purge');
+        purgedCount += deletedRows(await db.run(sql`
+          DELETE FROM job_queue WHERE id = ${job.id} AND workspace_id = ${targetWorkspaceId}
+        `));
+      }
     } else {
-      message = `${jobsToPurge.length} jobs avec le statut '${status}' purgés avec succès`;
+      purgedCount = deletedRows(await db.run(sql`
+        DELETE FROM job_queue WHERE workspace_id = ${targetWorkspaceId} AND status = ${status}
+      `));
     }
-    
-    console.log(`🧹 Purged ${jobsToPurge.length} jobs (status: ${status})`);
-    
-    return c.json({ 
-      success: true, 
-      message,
-      purgedCount: jobsToPurge.length
-    });
+
+    return c.json({ success: true, purgedCount });
   } catch (error) {
     console.error('Error purging queue:', error);
     return c.json({ message: 'Failed to purge queue' }, 500);
-  } finally {
-    // Safety: never leave the queue paused after an admin action.
-    if (paused) queueManager.resume();
   }
 });
 
@@ -317,11 +278,10 @@ queueRouter.post('/purge-global', requireRole('admin_app'), async (c) => {
         WHERE status IN ('pending','processing')
       `);
       const del = await db.run(sql`DELETE FROM job_queue`);
-      const purgedCount = (del as { changes?: number }).changes ?? 0;
+      const purgedCount = deletedRows(del);
       console.log(`🧹 Purged GLOBAL ALL jobs: ${purgedCount}`);
       return c.json({
         success: true,
-        message: `${purgedCount} jobs purgés avec succès (global, tous workspaces)`,
         purgedCount
       });
     }
@@ -333,11 +293,10 @@ queueRouter.post('/purge-global', requireRole('admin_app'), async (c) => {
         DELETE FROM job_queue
         WHERE status = 'processing' AND started_at IS NOT NULL AND started_at < ${twoHoursAgo}
       `);
-      const purgedCount = (del as { changes?: number }).changes ?? 0;
+      const purgedCount = deletedRows(del);
       console.log(`🧹 Purged GLOBAL stuck processing jobs: ${purgedCount}`);
       return c.json({
         success: true,
-        message: `${purgedCount} jobs en cours bloqués purgés (global)`,
         purgedCount
       });
     }
@@ -347,11 +306,10 @@ queueRouter.post('/purge-global', requireRole('admin_app'), async (c) => {
       DELETE FROM job_queue
       WHERE status = ${status}
     `);
-    const purgedCount = (del as { changes?: number }).changes ?? 0;
+    const purgedCount = deletedRows(del);
     console.log(`🧹 Purged GLOBAL jobs (status=${status}): ${purgedCount}`);
     return c.json({
       success: true,
-      message: `${purgedCount} jobs purgés (global, statut: ${status})`,
       purgedCount
     });
   } catch (error) {
@@ -368,28 +326,20 @@ queueRouter.post('/purge-mine', async (c) => {
     const { workspaceId } = c.get('user') as { workspaceId: string };
     const { status } = await c.req.json().catch(() => ({ status: 'all' as string }));
 
+    if (status === 'force' || status === 'all') {
+      return c.json({ success: true, purgedCount: await purgeAllWorkspaceJobs(workspaceId, 'purge-mine') });
+    }
+
     // Best-effort: cancel in-flight jobs for this workspace only.
     await queueManager.cancelProcessingForWorkspace(workspaceId, 'purge-mine');
-
-    if (status === 'force' || status === 'all') {
-      await db.run(sql`
-        UPDATE job_queue
-        SET status = 'failed', completed_at = CURRENT_TIMESTAMP, error = 'Job cancelled by purge-mine'
-        WHERE status IN ('pending','processing') AND workspace_id = ${workspaceId}
-      `);
-      const del = await db.run(sql`DELETE FROM job_queue
-        WHERE workspace_id = ${workspaceId}`);
-      const purgedCount = (del as { changes?: number }).changes ?? 0;
-      return c.json({ success: true, message: `${purgedCount} jobs purgés (mes jobs)`, purgedCount });
-    }
 
     // Purge by status for current workspace
     const del = await db.run(sql`
       DELETE FROM job_queue
       WHERE workspace_id = ${workspaceId} AND status = ${status}
     `);
-    const purgedCount = (del as { changes?: number }).changes ?? 0;
-    return c.json({ success: true, message: `${purgedCount} jobs purgés (statut: ${status})`, purgedCount });
+    const purgedCount = deletedRows(del);
+    return c.json({ success: true, purgedCount });
   } catch (error) {
     console.error('Error purging my queue:', error);
     return c.json({ message: 'Failed to purge my queue' }, 500);

@@ -1,48 +1,30 @@
-# Feature: Give the right to comment through the MCP of Pages
+# Fix: Local scheduler stop before the child exists
 
 ## Objective
-- [x] The page owner gives, changes and takes away the right to comment with `artifacts_set_access`; `artifacts_list_access` shows the role.
-
-## Scope / Guardrails
-- [x] Scope limited to the Pages server, its tests and `packages/pages/docs/mcp.md`.
-- [x] No migration, no npm publication, no new secret.
-- [x] Make-only workflow, no direct Docker commands, `ENV=test-mcp-access` as the last argument.
-- [x] Development in the isolated worktree `tmp/mcp-access` on branch `feat/pages-mcp-comment-right`.
-- [x] All new text in English.
+- [x] A stop always leaves one witness, also before the child process exists and while the witness is written.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `packages/pages/server/**`
-  - [x] `packages/pages/tests/**`
-  - [x] `packages/pages/docs/mcp.md`
+  - [x] `packages/local-scheduler/**`
+  - [x] `package-lock.json`
+  - [x] `spec/SPEC_EVOL_LOCAL_SCHEDULED_TASKS.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`
-  - [x] `docker-compose*.yml`
-  - [x] `.cursor/rules/**`
-  - [x] `packages/artifacts/**`
-- [x] **Conditional Paths**: none, no exception.
+  - [x] `**/Makefile`
+  - [x] `**/Dockerfile*`
+  - [x] `**/docker-compose*.yml`
+  - [x] `**/ci.yml`
+  - [x] `scripts/ci/**` (except the files of BRLS-EX1)
+- [x] **Conditional Paths**:
+  - [x] BRLS-EX1: `scripts/ci/ci-affected-set-lanes{,.test}.mjs`, `scripts/ci/ci-affected-set-git.test.mjs`, `scripts/ci/consumer-contracts.test.mjs`. Rationale: a root lock change must select the lanes that `consumer-contracts` requires. Impact: the API lane runs for each root lock change. Rollback: revert these files.
 
 ## Feedback Loop
-- [x] None.
+- [x] The check `validate-local-scheduler` failed twice on 2026-12-29 at `systemd-ci-suite.mjs:147`.
 
-## AI Flaky tests
-- [x] Not applicable: no AI test.
+## Orchestration Mode
+- [x] Mono-branch, two commits taken from the correction of 2026-12-23.
 
-## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick**
-- [x] Rationale: one small change in one package.
-
-## UAT Management (in orchestration context)
-- [ ] After the preproduction release, one real call from each client (Claude, Codex, Vibe, agy).
-
-## Plan / Todo (lot-based)
-- [x] **Lot 1 — Build**
-  - [x] Role of each person in the answers of both tools.
-  - [x] `grant=comment` and back to `grant=read`.
-  - [x] Section "Access to a page" in `docs/mcp.md`.
-- [ ] **Lot 2 — Final validation**
-  - [ ] `make -f packages/pages/Makefile test-pages-db SCOPE="tests/mcp-access-role.test.ts" ENV=test-mcp-access`
-  - [ ] `make -f packages/pages/Makefile test-pages-db SCOPE="tests/artifact-sharing-reader.test.ts tests/mcp-oauth.test.ts tests/artifact-routes.test.ts tests/v0-import.test.ts" ENV=test-mcp-access`
-  - [ ] `make typecheck-pages lint-pages ENV=test-mcp-access`
-  - [ ] Pull request from this file, branch CI green, then removal of this file and merge.
+## Plan / Todo
+- [x] Listen for a stop before the child exists, until its witness is written.
+- [x] Test the stop in that gap, in the unit suite and under systemd.
+- [ ] CI green on the current main.
