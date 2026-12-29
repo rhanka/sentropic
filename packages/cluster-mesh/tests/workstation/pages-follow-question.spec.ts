@@ -30,6 +30,18 @@ describe('the contract test vector', () => {
     expect(signFollowText(text.replace('1798459140000', '1798459140001'), privateKeyPem)).not.toBe(SIGNATURE);
   });
 
+  it('changes the signature when one character changes in any line, and for the JSON string of the text', () => {
+    const text = followSignedText({
+      origin: ORIGIN, artifactId: ARTIFACT, instance: INSTANCE, key: KEY, time: '1798459200000', stored: '1798459140000'
+    });
+    const lines = text.split('\n');
+    for (let index = 0; index < lines.length; index++) {
+      const changed = lines.map((line, at) => at === index ? `X${line.slice(1)}` : line).join('\n');
+      expect(signFollowText(changed, privateKeyPem)).not.toBe(SIGNATURE);
+    }
+    expect(signFollowText(JSON.stringify(text), privateKeyPem)).not.toBe(SIGNATURE);
+  });
+
   it('sends the five headers once, to the follow address, with a 10 s limit', async () => {
     const seen: Parameters<FollowRequest>[0][] = [];
     const request: FollowRequest = async (input) => { seen.push(input); return { status: 200, body: okBody }; };
@@ -39,7 +51,8 @@ describe('the contract test vector', () => {
     expect(seen[0]!.timeoutMs).toBe(10_000);
     expect(seen[0]!.headers).toEqual({
       'x-pages-follow-instance': INSTANCE, 'x-pages-follow-key': KEY, 'x-pages-follow-time': '1798459200000',
-      'x-pages-follow-stored': '1798459140000', 'x-pages-follow-signature': SIGNATURE, connection: 'close'
+      'x-pages-follow-stored': '1798459140000', 'x-pages-follow-signature': SIGNATURE,
+      'user-agent': 'sentropic-pages-follow', connection: 'close'
     });
   });
 });
@@ -47,7 +60,9 @@ describe('the contract test vector', () => {
 describe('sorting of the answers', () => {
   it('classifies every row of the contract table', () => {
     const cases: ReadonlyArray<readonly [number, string, string]> = [
-      [200, '{"state":"stopped","waiting":0,"latest":0,"stored":7,"extra":true}', 'ok'],
+      [200, '{"state":"stopped","waiting":0,"latest":0,"stored":7,"extra":true}', 'passing'],
+      [200, '{"state":"on","waiting":1,"latest":7,"stored":0}', 'passing'],
+      [200, '{"state":"on","waiting":0,"latest":0,"stored":179845914000}', 'passing'],
       [200, 'not json', 'passing'],
       [200, '{"state":"on","waiting":1.5,"latest":9,"stored":0}', 'passing'],
       [200, '{"state":"on","waiting":0,"latest":9,"stored":0}', 'passing'],

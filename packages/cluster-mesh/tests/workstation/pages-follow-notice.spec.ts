@@ -60,7 +60,7 @@ Nobody reads an h2a reply to this message.`);
     const { store, signer, files } = setup();
     for (const to of ['Demo Session', 'claude:pages-demo', `${INSTANCE}~helper`]) {
       expect(() => sendLocalMessage({ store, to, message: 'probe', signer, exact: true, randomId: () => 'probe' }))
-        .toThrow(/not the exact instance|matches no live or registered/);
+        .toThrow(`h2a send: '${to}' is not the exact instance; address the full instance.`);
       expect(files()).toEqual([]);
     }
   });
