@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { constants } from 'node:fs';
-import { open, readdir, readlink, stat } from 'node:fs/promises';
+import { lstat, open, readdir, readlink, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { Root } from '../contract.js';
-import { readRange } from '../../transcript-file.js';
+import { identifyFile, readRange, type FileIdentity } from '../../transcript-file.js';
 
 const MAX_PROCESSES = 64;
 const MAX_THREADS = 256;
+const MAX_FDS = 1024;
+const MAX_SCAN = 16384;
 const MAX_TEXT = 128 * 1024;
 
 export type Proc = { pid: number; parent: number; start: string; group: string; tty: string; foreground: string };
+export type Held = { file: FileIdentity; nativeId: string };
 
 export const gone = (error: unknown) => ['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '');
 
@@ -29,6 +32,10 @@ export async function procText(path: string, signal: AbortSignal): Promise<strin
   } finally {
     await fd.close();
   }
+}
+
+export async function argvOf(proc: string, pid: number, signal: AbortSignal) {
+  return (await procText(join(proc, String(pid), 'cmdline'), signal)).split('\0').slice(0, -1);
 }
 
 /** Undefined: an ended process. Another user's process refuses the whole read. */
@@ -84,4 +91,63 @@ export async function foreground(root: Root, matches: (name: string) => boolean,
     if (queue.length > MAX_PROCESSES) throw new Error('process limit');
   }
   return owners;
+}
+
+async function links(proc: string, pid: number, signal: AbortSignal) {
+  const dir = join(proc, String(pid), 'fd');
+  const names = await readdir(dir);
+  if (names.length > MAX_FDS) throw new Error('descriptor limit');
+  const found: { name: string; path: string }[] = [];
+  for (const name of names) {
+    signal.throwIfAborted();
+    const path = await unlessGone(readlink(join(dir, name)));
+    if (path) found.push({ name, path });
+  }
+  return found;
+}
+
+/** The conversation files that this process holds open for writing. */
+export async function held(proc: string, pid: number, uid: number, idOf: (path: string) => string | undefined,
+  signal: AbortSignal): Promise<Held[]> {
+  const files = new Map<string, Held>();
+  const dir = join(proc, String(pid));
+  for (const { name, path } of await links(proc, pid, signal)) {
+    const nativeId = idOf(path);
+    if (!nativeId || files.has(path)) continue;
+    const info = await unlessGone(procText(join(dir, 'fdinfo', name), signal));
+    if (info === undefined) continue;
+    const mode = Number.parseInt(/^flags:\s+([0-7]+)$/m.exec(info)?.[1] ?? '', 8);
+    if (!Number.isFinite(mode)) throw new Error('unknown descriptor mode');
+    if (!(mode & 3)) continue;
+    const file = await identifyFile(path);
+    const descriptor = await stat(join(dir, 'fd', name));
+    const named = await lstat(path);
+    if (!file || descriptor.dev !== file.dev || descriptor.ino !== file.ino || named.ino !== file.ino ||
+        named.uid !== uid || (named.mode & 0o002) !== 0) throw new Error('conversation descriptor changed');
+    files.set(path, { file, nativeId });
+  }
+  return [...files.values()];
+}
+
+/** Another process of the same tool holds this file, or was started for this conversation. */
+export async function shared(proc: string, own: readonly number[], uid: number, conversation: Held,
+  matches: (name: string) => boolean, signal: AbortSignal): Promise<boolean> {
+  const pids = (await readdir(proc)).filter(name => /^\d+$/.test(name)).map(Number);
+  if (pids.length > MAX_SCAN) throw new Error('process limit');
+  for (const pid of pids) {
+    signal.throwIfAborted();
+    if (own.includes(pid)) continue;
+    const dir = join(proc, String(pid));
+    if ((await unlessGone(stat(dir)))?.uid !== uid) continue;
+    const executable = await readlink(join(dir, 'exe')).catch(error => {
+      if (gone(error) || (error as NodeJS.ErrnoException).code === 'EACCES') return '';
+      throw error;
+    });
+    if (!matches(basename(executable.replace(/ \(deleted\)$/, '')))) continue;
+    const open = await unlessGone(links(proc, pid, signal)) ?? [];
+    const argv = await unlessGone(argvOf(proc, pid, signal)) ?? [];
+    if (open.some(({ path }) => path === conversation.file.path) ||
+        argv.some(arg => arg.toLowerCase().includes(conversation.nativeId))) return true;
+  }
+  return false;
 }
