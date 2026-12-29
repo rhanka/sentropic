@@ -13,8 +13,9 @@ export type Reach = Pick<ReturnType<typeof openTerminal>, 'snapshot' | 'withCont
 const REASONS = ['question-open', 'session-busy', 'state-unknown', 'text-not-plain', 'text-left'];
 /** These tools read such a first sign as a command, and after such a last word the return takes the first line of a list. */
 const SIGN = /^[/!@#$?]/;
-const LIST = /(?:^|\s)([@$]\S*)$/;
-const LINE_BYTES = 4095;
+// An e-mail address opens no list: its sign follows a letter.
+const LIST = /(?:^|[^\p{L}\p{N}._+-])([@$]\S*)$/u;
+const LINE_BYTES = 4092;
 interface Context {
   readonly state: FeedState;
   /** What the workstation said that this session accepts. */

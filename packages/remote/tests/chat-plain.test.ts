@@ -28,18 +28,20 @@ for (const cliHost of ['codex', 'vibe', 'muse']) {
     for (const [text, reason] of [
       ['un\ndeux', says('chat.oneLine')], ['un\n\n', says('chat.oneLine')], ['un\tdeux', says('chat.noTab')],
       ...['/', '!', '@', '#', '$', '?'].map((sign) => [sign + 'mot suite', says('chat.firstSign').replace('{sign}', sign)]),
-      ['lis @src/menu', says('chat.lastWord').replace('{word}', '@src/menu')], ['lance $x ', says('chat.lastWord').replace('{word}', '$x')],
+      ['lis @src/menu', says('chat.lastWord').replace('{word}', '@src/menu')], ['lis (@menu', says('chat.lastWord').replace('{word}', '@menu')], ['  /clear', says('chat.firstSign').replace('{sign}', '/')], ['lance $x ', says('chat.lastWord').replace('{word}', '$x')],
     ]) {
       f.write(text);
       assert.deepEqual([f.main().disabled, f.hint()], [true, reason], text);
     }
-    for (const [text, reason] of [['y', 'chat.short'], ['é'.repeat(2048), 'chat.oversize']] as const) {
+    for (const [text, reason] of [['y', 'chat.short'], ['é'.repeat(2047), 'chat.oversize']] as const) {
       f.write(text);
       f.main().click();
       await f.wait();
       assert.equal(f.hint(), says(reason));
     }
     assert.deepEqual(f.typed(), []);
+    f.write('écris à marie@example.org');
+    assert.deepEqual([f.main().disabled, f.hint()], [false, '']);
     await f.send('lis @src/menu puis résume\n');
     assert.deepEqual(f.typed(), ['lis @src/menu puis résume'], 'the last line end of a phone does not leave');
     await f.applied(1);
