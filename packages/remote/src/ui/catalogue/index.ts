@@ -340,10 +340,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     active.start();
   }
 
-  /** Another run or another share took the place of the open session: what was written here is not for it. */
-  function replaced(row: NonNullable<typeof activeRow>) {
+  /** The open session closes. Its draft stays only while the same run and share are still listed. */
+  function replaced(row: NonNullable<typeof activeRow>, keepDraft = false) {
     left = { nodeId: row.nodeId, sid: row.sid, name: named };
-    drafts.forget(row.nodeId, row.sid);
+    if (!keepDraft) drafts.forget(row.nodeId, row.sid);
     closeTerminal();
   }
   /** The site can open it before the list shows it. What one of the two does not say is not compared. */
@@ -540,11 +540,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
               } else if (activeRow?.nodeId === frame.nodeId) {
                 const currentRow = catalogue.row(frame.nodeId, activeRow.sid);
                 const { row } = activeRow;
-                if (!currentRow || !openable(currentRow) ||
+                if (!currentRow ||
                     currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
                     currentRow.shareRevision !== row.shareRevision) {
                   replaced(activeRow);
-                } else active?.back();
+                } else if (!openable(currentRow)) replaced(activeRow, true);
+                else active?.back();
                 chat?.changed();
               }
               // The other sessions that this list has no more, or has under another share.

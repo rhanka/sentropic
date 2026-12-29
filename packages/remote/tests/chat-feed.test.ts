@@ -351,22 +351,24 @@ test('an empty or silent reading erases nothing, and nobody waits for it', async
   assert.deepEqual([shown(), feed.coming, feed.unseen], ['z a b', false, false]);
 });
 
-test('turns whose limit fell in a cut wait again once the link is back, and come on screen', async (t) => {
-  const { site, feed, wait, shown } = await opened(t, 'a', 'b');
+test('a quiet resume keeps the last turn on screen when a full replay was cut before it', async (t) => {
+  const { site, feed, wait, shown } = await opened(t, 'a', 'b', 'c');
+  assert.equal(shown(), 'a b c');
   feed.open('v2');
   await flow();
   await site.say(capabilities);
-  await site.tell(turn('x'));
+  await site.tell(turns('a', 'b'));
   await wait(LONGEST_MS - 100);
   await site.cut();
   await wait(100);
-  assert.deepEqual([feed.state, shown(), feed.unseen, feed.coming], ['offline', 'a b', true, false]);
+  assert.deepEqual([feed.state, shown(), feed.coming], ['offline', 'a b c', false]);
   await wait(150);
+  assert.equal(feed.state, 'live', 'stream readiness resumes the reading');
+  assert.equal(site.asked('bootstrap').length, 2, 'the page resumes from its replay cursor');
   await site.signal('ping', { data: {} });
-  assert.deepEqual([feed.state, shown(), feed.unseen, feed.coming], ['live', 'a b', true, true]);
-  assert.equal(site.asked('bootstrap').length, 2, 'the page goes on from its place');
   await wait(LONGEST_MS);
-  assert.deepEqual([shown(), feed.unseen, feed.coming, feed.older], ['a b ?x', false, false, 'unknown']);
+  await site.signal('ping', { data: {} });
+  assert.equal(shown(), 'a b c');
 });
 
 test('the same turns told again do not move the thread', async (t) => {

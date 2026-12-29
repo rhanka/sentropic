@@ -212,8 +212,6 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
       if (value === 'closed') closing = setTimeout(() => { erase(); state = 'closed'; changed(); }, CLOSED_MS);
       state = value === 'closed' ? 'offline' : value;
       empty ||= value === 'unavailable' && !messages().length;
-      // Its limit fell in the cut: these turns wait for the screen again, and end live.
-      if (value === 'live' && incoming?.messages.length && limit === undefined && !owed) settle();
       changed();
     },
     start({ continued, truncated, events }: { readonly continued: boolean; readonly truncated: boolean; readonly events: readonly ChatEvent[] }) {

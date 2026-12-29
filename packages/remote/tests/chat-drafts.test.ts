@@ -226,6 +226,22 @@ test('a session that is not open and leaves the list for good gives its text bac
   });
 });
 
+test('an open session that cannot be opened for a moment keeps the text in its field', async (t) => {
+  const f = await page(t);
+  const row = { ...work, generation: terminal.generation, incarnation: terminal.incarnation, shareRevision: 'rev-1' };
+  const publish = (catSeq: number, operable: boolean) => f.sockets[0].emit({
+    t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', upserts: [{ ...row, operable }], removes: [],
+  });
+  publish(3, true);
+  f.open(row);
+  f.write('for the build');
+  publish(4, false);
+  assert.deepEqual(f.fields(), [], 'the conversation closes');
+  assert.deepEqual(said(f.root), []);
+  publish(5, true);
+  assert.deepEqual(f.open(row), ['for the build']);
+});
+
 /** The openings of one run before and after its share is renewed, as the real broker tells them. The workstation gives no revision back. */
 async function renewal(t: TestContext) {
   const s = scenario(t);
