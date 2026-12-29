@@ -243,12 +243,12 @@
   .confirm {margin-block:8px; flex-wrap:wrap}
   .approval {display:flex; align-items:center; justify-content:flex-end; gap:12px;
     margin:8px 0 6px auto; max-width:85%;
-    --st-component-button-anatomy-density-sm-controlHeight:36px;
     --st-component-button-anatomy-density-sm-fontSize:12px}
   .approval > span {flex:1; font-size:11px; line-height:16px; color:var(--muted); text-wrap:balance}
   .approval > [role=alert] {display:flex; gap:6px; color:var(--st-semantic-text-primary); font-weight:550}
   .approval > [role=alert] :global(svg) {flex:none; margin-top:1px}
   .approval :global(button) {flex:none; white-space:nowrap}
+  .approval :global(button.st-button--sm) {min-height:36px}
   .approval :global(button[aria-disabled=true]) {cursor:progress; opacity:.55}
   .bar,.foot,.location {display:flex; align-items:center; gap:7px}
   .bar,.confirm {--st-component-button-anatomy-density-sm-controlHeight:32px; --st-component-button-anatomy-density-sm-fontSize:12px;

@@ -5,7 +5,13 @@ import { commentsClient } from './fixtures/v0/comments-client.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { publishAndRead, readPublishedPage, site } from './fixtures/v0/server-http.ts';
 
-test('only the account holder approves and a conflict displays the current unapproved text',
+function holdResponse() {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  return { held, release };
+}
+
+test('approval preserves drafts and reports success, failure and changed text for an open thread',
   { skip: !process.env.DATABASE_URL && 'Run test-pages-db', timeout: 240_000 }, async t => {
     const { call, sign, idp, port } = await startReaderStack(t, 'pages_comments_approve');
     const owner = await sign('owner', 'Maya Wilson');
@@ -33,7 +39,7 @@ test('only the account holder approves and a conflict displays the current unapp
       assert.equal(isError, false, result.body);
       return structuredContent.commentId as string;
     };
-    await reply('Doors open at nine.', 'doors');
+    const doorsId = await reply('Doors open at nine.', 'doors');
     const staleId = await reply('Lunch is at noon.', 'lunch');
     const visit = async (session: string) => {
       const page = await openPagesBrowser(t, port, session);
@@ -47,8 +53,30 @@ test('only the account holder approves and a conflict displays the current unapp
     assert.equal(await other.getByRole('button', { name: approveName }).count(), 0);
 
     const page = await visit(owner);
-    const doors = page.locator('.message').filter({ hasText: 'Doors open at nine.' });
+    const draft = page.getByLabel('Reply to thread');
+    await draft.fill('Keep my reply\nand its line break.');
+    const doors = page.locator(`[data-comment-id="${doorsId}"]`);
     const approve = doors.getByRole('button', { name: approveName });
+    assert.equal((await approve.boundingBox())?.height, 36);
+    const doorsRevision = `**/api/comments/${artifactId}/${doorsId}/revisions`;
+    const failure = holdResponse();
+    let attempts = 0;
+    await page.route(doorsRevision, async route => {
+      attempts++;
+      await failure.held;
+      await route.fulfill({ status: 500, json: { code: 'internal_error' } });
+    });
+    try {
+      await approve.dblclick();
+      await approve.and(page.locator('[aria-busy=true]')).waitFor();
+    } finally {
+      failure.release();
+    }
+    await doors.getByRole('alert').getByText('This text could not be approved. Try again.').waitFor();
+    assert.equal(await approve.and(page.locator(':focus')).count(), 1);
+    assert.equal(attempts, 1, 'a double click sends one approval');
+    await page.unroute(doorsRevision);
+
     await approve.focus();
     await page.keyboard.press('Enter');
     await doors.getByText(/Written by an AI, approved by you on/).waitFor();
@@ -56,32 +84,81 @@ test('only the account holder approves and a conflict displays the current unapp
     assert.equal(await doors.getByText('edited', { exact: true }).count(), 0);
     assert.equal(await approve.count(), 0);
     assert.equal(await page.getByRole('status').filter({ hasText: 'Text approved.' }).count(), 1);
+    const kept = page.getByRole('status').getByText('Your draft is kept', { exact: true });
+    await kept.waitFor();
+    const returnToDraft = page.getByRole('button', { name: 'Return to draft' });
+    assert.equal((await returnToDraft.boundingBox())?.height, 30);
+    await returnToDraft.click();
+    await draft.and(page.locator(':focus')).waitFor();
+    assert.equal(await draft.inputValue(), 'Keep my reply\nand its line break.');
+    await draft.fill('');
+    await kept.waitFor({ state: 'hidden' });
+    await draft.fill('Reply to the new message');
+    const arrived = await reply('Bring a notebook.', 'notebook');
+    // A regular list refresh, independent of the approval action, sees the arrival.
+    await doors.getByRole('button', { name: 'Edit comment' }).click();
+    await doors.getByRole('textbox', { name: 'Edit comment' }).fill('Doors open at half past nine.');
+    await doors.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByText(/Written by an AI, edited and approved by you on/).waitFor();
+    await page.locator(`[data-comment-id="${arrived}"]`).getByText('Written by an AI, not approved yet').waitFor();
+    await kept.waitFor();
+    await returnToDraft.click();
+    await draft.and(page.locator(':focus')).waitFor();
+    assert.equal(await draft.inputValue(), 'Reply to the new message');
+    await draft.fill('');
+    await kept.waitFor({ state: 'hidden' });
+    await draft.fill('Reply to the new text');
 
     // Supply the new AI head at the listing boundary. The server branch has
     // MCP replies, while the MCP edit tool is delivered in a later lot.
     const stale = page.locator(`[data-comment-id="${staleId}"]`);
     const pending = stale.getByRole('button', { name: approveName });
     let writes = 0;
+    const unknown = await reply('An unattributed message.', 'unknown');
     await page.route(`**/api/comments/${artifactId}/${staleId}/revisions`, async route => {
       writes++;
       assert.equal(route.request().postDataJSON().content.body.text, 'Lunch is at noon.');
       await route.fulfill({ status: 409, json: { code: 'conflict' } });
     });
     const siteClient = await commentsClient(call, owner, artifactId);
-    await page.route(`**/api/comments/${artifactId}/threads/${threadId}/comments?*`, async route => {
+    const pendingListing = holdResponse();
+    const listingUrl = `**/api/comments/${artifactId}/threads/${threadId}/comments?*`;
+    await page.route(listingUrl, async route => {
+      await pendingListing.held;
       const response = await siteClient.get(`/threads/${threadId}/comments?limit=100`);
       assert.equal(response.status, 200, response.body);
       const listing = JSON.parse(response.body);
       const head = listing.records.find((record: { commentId: string }) => record.commentId === staleId);
       head.hash = 'replacement-head';
       head.body.text = 'Lunch is at one.';
+      const unattributed = listing.records.find((record: { commentId: string }) => record.commentId === unknown);
+      delete unattributed.provenance.attribution;
       await route.fulfill({ json: listing });
     });
-    await pending.focus();
-    await page.keyboard.press('Enter');
+    try {
+      await pending.focus();
+      await Promise.all([page.waitForRequest(listingUrl), page.keyboard.press('Enter')]);
+      assert.equal(await stale.getByText('Lunch is at noon.', { exact: true }).count(), 1);
+      assert.equal(await draft.inputValue(), 'Reply to the new text');
+    } finally {
+      pendingListing.release();
+    }
     await stale.getByRole('alert').getByText('This text changed in the meantime. Read it again, then approve it.').waitFor();
     await stale.getByText('Lunch is at one.', { exact: true }).and(page.locator(':focus')).waitFor();
     assert.equal(await stale.getByText('Written by an AI, not approved yet').count(), 1);
     assert.equal(await pending.count(), 1);
+    assert.equal(writes, 1);
+    const unattributed = page.locator(`[data-comment-id="${unknown}"]`);
+    await unattributed.getByText('Unknown origin', { exact: true }).waitFor();
+    assert.equal(await unattributed.getByRole('button', { name: approveName }).count(), 0);
+    await kept.waitFor();
+    await returnToDraft.click();
+    await draft.and(page.locator(':focus')).waitFor();
+    assert.equal(await draft.inputValue(), 'Reply to the new text');
+
+    await page.getByRole('button', { name: 'Resolve', exact: true }).click();
+    await page.getByRole('button', { name: 'Reopen', exact: true }).waitFor();
+    await page.getByText('Resolved thread', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: approveName }).count(), 0);
     assert.equal(writes, 1);
   });

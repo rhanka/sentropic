@@ -539,7 +539,7 @@
     try { await retryComments(); } finally { if (generation === reviewGeneration) commentsRetrying = false; }
   }
 
-  async function reloadComments() {
+  async function reloadComments(afterApproval = false) {
     const client = commentsClient;
     if (!client || disposed) return;
     const generation = reviewGeneration;
@@ -551,7 +551,7 @@
       const rows = await client.list(awaited);
       if (awaited()) {
         const known = new Map(comments.map(row => [row.id, row]));
-        if (rows.some(row => {
+        if (afterApproval || rows.some(row => {
           if (row.origin !== 'ai' && row.origin !== 'ai_approved') return false;
           const before = known.get(row.id);
           return before?.revision !== row.revision || before?.origin !== row.origin;
@@ -732,11 +732,11 @@
       await client.approve(id, revision, body);
     } catch (cause) {
       if (!(cause instanceof CommentsRequestError) || cause.status !== 409 || cause.code !== 'conflict') throw cause;
-      await reloadComments();
+      await reloadComments(true);
       if (client === commentsClient && !commentsFailed) return 'changed';
       throw cause;
     }
-    await reloadComments();
+    await reloadComments(true);
     const current = comments.find(row => row.id === id);
     if (client === commentsClient && !commentsFailed && current?.approval?.sameText && sameCommentText(current.body, body)) {
       return 'approved';

@@ -14,7 +14,8 @@
 
 <style>
   .kept {display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;
-    padding:4px 14px; font-size:12px; color:var(--muted);
-    --st-component-button-anatomy-density-sm-controlHeight:30px;
+    padding-inline:14px; font-size:12px; color:var(--muted);
+    --st-component-button-anatomy-density-sm-paddingBlock:0px;
     --st-component-button-anatomy-density-sm-fontSize:12px}
+  .kept :global(button.st-button--sm) {min-height:30px}
 </style>

@@ -13,6 +13,7 @@
   - [x] `packages/pages/tests/comment-labels.test.ts`
   - [x] `packages/pages/tests/comments-ui.test.ts`
   - [x] `packages/pages/tests/reader-commit.test.ts`
+  - [x] `packages/pages/tests/reader-drafts.test.ts`
   - [x] `packages/pages/tests/comments-approve.test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `**/Makefile`
@@ -37,5 +38,6 @@
 - [x] A5. Approve the displayed text and revision through the reader client and test stale requests.
 - [x] A6. Add the owner action, status, and focus behavior.
 - [x] Add browser coverage for the origin and approval states.
+- [x] Cover failed and duplicate approvals, closed threads, and direct access to retained drafts.
 - [x] Capture all requested states at 390 px and 1440 px in both themes.
 - [ ] GitHub runs the container-backed browser and database tests.
