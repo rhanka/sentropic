@@ -35,7 +35,7 @@ import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
 import type { createPagesModeration } from './v1/moderation.ts';
 import type { PublicPages } from './v1/public-pages.ts';
-import { visibilityPage, visibilityPath } from './v1/visibility-page.ts';
+import { visibilityError, visibilityPage, visibilityPath, wantsVisibilityJson } from './v1/visibility-page.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
 // @sentropic/design-system-review-core 0.2.2, ./agent export (22,754 bytes).
@@ -1116,6 +1116,20 @@ export function createSiteRouter(options: SiteOptions) {
   const respond = async (route: Route) => {
     const method = route.req.method;
     const path = route.path;
+    const choice = visibilityPath.exec(path);
+    const visibilityJson = choice !== null && wantsVisibilityJson(route.req.headers.accept);
+    if (visibilityJson) {
+      if (!v1?.publicPages) return visibilityError(404, 'not_found');
+      if (method !== 'GET' && method !== 'POST') return visibilityError(405, 'method_not_allowed');
+      if (method === 'POST' && !sameOrigin(route)) return visibilityError(403, 'origin_forbidden');
+      try {
+        const actor = await auth.session(webRequest(route));
+        return await visibilityPage(v1.publicPages, choice[1], { method, search: query(route), actor, readOnly, json: true });
+      } catch (cause) {
+        return cause instanceof Error && 'code' in cause && cause.code === 'duplicate_cookie'
+          ? visibilityError(400, 'invalid_request') : visibilityError(503, 'provider_unavailable');
+      }
+    }
     if (!method || unsupportedRequestMethods.has(method) || (!v1 && path === pagesMcpPath)) return notFound();
     const endpoint = `${method} ${path}`;
     const readerEndpoint = endpoint === 'GET /reader-gate' || endpoint === 'POST /reader-consents/grant' ||
@@ -1163,7 +1177,6 @@ export function createSiteRouter(options: SiteOptions) {
     const id = path.startsWith('/p/') ? path.slice(3) : '';
     const actor = await auth.session(webRequest(route));
     if (method === 'GET' && pageIdPattern.test(id)) return pageShell(route, id, actor);
-    const choice = visibilityPath.exec(path);
     if (choice && v1?.publicPages) return visibilityPage(v1.publicPages, choice[1], { method, search: query(route), actor, readOnly,
       language: route.req.headers['accept-language'] });
     const readerNote: ReaderNote = {};

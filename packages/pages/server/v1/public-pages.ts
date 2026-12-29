@@ -144,7 +144,8 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
       const { rows: [check] } = await tx.query<{ verdict: Verdict | null; reasons: Reason[]; byPerson: boolean }>(
         'SELECT verdict, reasons, decided_by IS NOT NULL AS "byPerson" FROM pages_app.public_checks WHERE release_id=$1', [present.releaseId]);
       const review = actor.admin && actor.emailVerified && present.releaseId ? { verdict: null, reasons: [], byPerson: false, ...check, releaseId: present.releaseId } : undefined;
-      return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal, blocked: page.blocked, review };
+      return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal, blocked: page.blocked, review,
+        currentCheck: check?.verdict ? { verdict: check.verdict, reasons: check.reasons } : undefined };
     });
     // Without a state: private, or closed by a block.
     return { ...page, state: page.visibility === 'private' ? undefined : (await openAmong([artifactId])).get(artifactId) };

@@ -9,6 +9,26 @@ import type { Reason, ReasonCode } from './public-rules.ts';
 export const visibilityPath = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visibility$/;
 export const visibilityUrl = (site: string, artifactId: string, to: Visibility) => `${site}/p/${artifactId}/visibility?to=${to}`;
 
+export const wantsVisibilityJson = (accept: string | undefined) => accept?.split(',').some((entry) => {
+  const [type, ...parameters] = entry.trim().toLowerCase().split(';');
+  return type === 'application/json' && !parameters.some((value) => /^\s*q\s*=\s*0(?:\.0*)?\s*$/.test(value));
+}) === true;
+const jsonHeaders = { 'Cache-Control': 'no-store', Vary: 'Accept' };
+export const visibilityError = (status: number, code: string, details = {}) =>
+  Response.json({ error: { code, ...details } }, { status, headers: jsonHeaders });
+
+async function visibilityJson(pages: PublicPages, artifactId: string, actor: SiteActor) {
+  const { visibility, state, isOwner, blocked, currentCheck } = await pages.look(artifactId, actor, 'private');
+  const refused = currentCheck?.verdict === 'refused' || currentCheck?.verdict === 'bad';
+  const publicReleaseId = state?.publicReleaseId ?? null;
+  return Response.json({
+    state: refused || state?.publicState === 'refused' ? 'refused' : state?.publicState === 'waiting' ? 'checking' : publicReleaseId ? 'open' : 'private',
+    visibility: blocked ? 'private' : visibility, publicReleaseId, isOwner, blocked,
+    publicUrl: pages.publicUrl(artifactId, visibility === 'private' || blocked ? 'neutral' : visibility),
+    reasons: state?.reasons ?? (refused ? currentCheck?.reasons : undefined) ?? [],
+  }, { headers: jsonHeaders });
+}
+
 const reasonWords: Record<ReasonCode, (say: Say, maxMiB?: number) => string> = {
   password_field: (say) => say('Elle demande un mot de passe ou un code.', 'It asks for a password or a code.'),
   card_field: (say) => say('Elle demande un numéro de carte.', 'It asks for a card number.'),
@@ -158,15 +178,19 @@ async function statePage(say: Say, pages: PublicPages, artifactId: string, actor
 }
 
 /** Where the owner opens a page to everyone, or closes it. The session of the browser is the only proof accepted. */
-export async function visibilityPage(pages: PublicPages, artifactId: string, { method, search, actor, readOnly, language }:
-  { method: string; search: URLSearchParams; actor: SiteActor | null; readOnly: boolean; language?: string }) {
+export async function visibilityPage(pages: PublicPages, artifactId: string, { method, search, actor, readOnly, language, json = false }:
+  { method: string; search: URLSearchParams; actor: SiteActor | null; readOnly: boolean; language?: string; json?: boolean }) {
   const say = sayFor(language);
-  const to = search.get('to');
+  if (json && !actor) return visibilityError(401, 'unauthorized');
+  if (json && method !== 'GET' && method !== 'POST') return visibilityError(405, 'method_not_allowed');
+  const to = json && method === 'GET' && search.size === 0 ? 'private' : search.get('to');
   const version = search.get('version') ?? '';
   const decision = actor?.admin === true && (to === 'accept' || to === 'refuse') && pageIdPattern.test(version);
   const account = actor?.admin === true && (to === 'block' || to === 'unblock');
-  const known = (decision && search.size === 2) || ((account || to === 'private' || to === 'neutral') && search.size === 1);
+  const known = (decision && search.size === 2) || ((account || to === 'private' || to === 'neutral') &&
+    (search.size === 1 || (json && method === 'GET' && search.size === 0)));
   if (!known || (method !== 'GET' && method !== 'POST')) {
+    if (json) return visibilityError(400, 'invalid_request');
     return formPage(say, say('Ce lien est incomplet ou incorrect', 'This link is incomplete or incorrect'),
       paragraphs(say("Rien n'a changé.", 'Nothing has changed.')), known ? 405 : 400);
   }
@@ -174,19 +198,22 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
   const here = `/p/${artifactId}/visibility?to=${decision ? 'private' : to}`;
   const go = (location: string) => new Response(null, { status: 303, headers: { Location: location } });
   if (!actor) return go(`/auth/login?${new URLSearchParams({ return_to: here })}`);
-  if (readOnly) return readOnlyPage(say);
+  if (readOnly && method === 'POST') return json ? visibilityError(503, 'pages_read_only') : readOnlyPage(say);
   try {
     if (method === 'POST') {
       if (to === 'accept' || to === 'refuse') await pages.setAccepted(artifactId, version, actor, to === 'accept');
       else if (to === 'block' || to === 'unblock') await pages.setBlocked(artifactId, actor, to === 'block');
       else await pages.setVisibility(artifactId, actor, to, 'site');
       // The page that follows reads the state again.
-      return go(here);
+      return json ? await visibilityJson(pages, artifactId, actor) : go(here);
     }
+    if (json) return await visibilityJson(pages, artifactId, actor);
     if (to === 'accept' || to === 'refuse') return await decisionPage(say, pages, artifactId, actor, to, version);
     return to === 'block' || to === 'unblock' ? await accountPage(say, pages, artifactId, actor)
       : await statePage(say, pages, artifactId, actor, to === 'neutral' ? to : 'private');
   } catch (cause) {
+    if (json) return cause instanceof RequestError ? visibilityError(cause.status, cause.code,
+      cause instanceof CheckRefused ? { reasons: cause.reasons } : {}) : visibilityError(503, 'provider_unavailable');
     if (!(cause instanceof RequestError)) return failurePage(say, method === 'POST', here);
     if (cause instanceof CheckRefused) return formPage(say, cannotOpen(say), explained(say, cause.reasons, pages.settings.contact) +
       paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`), cause.status);

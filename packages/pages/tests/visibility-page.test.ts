@@ -40,6 +40,7 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
       if (!admin) allow(sub);
       return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked, state: state.visibility === 'private' ? undefined
         : { visibility: state.visibility, publicState: 'open', publicReleaseId: id, reasons: [], ...state.seen },
+        currentCheck: undefined,
         review: admin ? { releaseId: version, verdict: state.verdict, byPerson: false, reasons: state.verdict === 'refused' ? [{ code: 'password_field', path: 'index.html', line: 42 }] : [] } : undefined };
     },
     settings: { maxOpenPages: 10, contact: 'pages@example.test' },
@@ -342,6 +343,26 @@ test('the page refuses during a read-only period, and does not exist without the
   for (const [options, status] of [[{ readOnly: true }, 503], [{ option: false }, 404]] as const) {
     const { call, sign } = await fixture(t, options);
     const headers = { ...sameOrigin(site), Cookie: await sign('owner') };
-    for (const method of ['GET', 'POST']) assert.equal((await call(path('neutral'), { method, headers })).status, status);
+    assert.equal((await call(path('neutral'), { headers })).status, options.readOnly ? 200 : status);
+    assert.equal((await call(path('neutral'), { method: 'POST', headers })).status, status);
   }
+});
+
+test('the sharing window reads the future address and receives the resulting state as JSON', async (t) => {
+  const { call, sign, state } = await fixture(t);
+  const headers = { ...sameOrigin(site), Cookie: await sign('owner'), Accept: 'application/json' };
+  const read = () => call(`/p/${id}/visibility`, { headers });
+  const response = await read();
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(response.body), { state: 'private', visibility: 'private', publicReleaseId: null, isOwner: true, blocked: false,
+    publicUrl: `https://${id}.${rawBase}/`, reasons: [] });
+  state.seen = { publicState: 'waiting', publicReleaseId: null };
+  const opened = await call(path('neutral'), { method: 'POST', headers });
+  assert.equal(opened.status, 200);
+  assert.equal(opened.headers.location, undefined);
+  assert.equal(JSON.parse(opened.body).state, 'checking');
+  state.seen = { publicState: 'refused', reasons: [{ code: 'card_field', path: 'index.html', line: 1 }] };
+  assert.deepEqual(JSON.parse((await read()).body).reasons, state.seen.reasons);
+  const noSession = await call(path('private'), { headers: { Accept: 'application/json' } });
+  assert.deepEqual([noSession.status, JSON.parse(noSession.body)], [401, { error: { code: 'unauthorized' } }]);
 });
