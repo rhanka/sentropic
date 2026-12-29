@@ -13,7 +13,7 @@ import type { PageMetadata, SiteActor } from './ports.ts';
 import { isReaderScript } from './reader-agent-payload.ts';
 import { createReaderGrant } from './reader-grant.ts';
 import { createBodyAdmission } from './body-admission.ts';
-import { consentKey, createRawRouter, createSiteRouter, drainBody, errorFor, permissionsPolicy, publishBodyLimit, rawCsp, RequestError } from './router.ts';
+import { consentKey, createRawRouter, createSiteRouter, drainBody, errorFor, neutralCsp, permissionsPolicy, publishBodyLimit, rawCsp, RequestError } from './router.ts';
 import { createPagesArtifacts, policyRevision } from './v1/artifacts.ts';
 import { createArtifactCommentsAuthority } from './v1/comments-authority.ts';
 import { constructPages, createPagesDrain, type OnClose, type PagesLifecycle } from './handler.ts';
@@ -63,7 +63,7 @@ export function createPagesService(options: PagesOptions, dependencies: PagesDep
 
 function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = console.error }: PagesDependencies,
   onClose: OnClose, shutdown: PagesLifecycle) {
-  const { site, siteHost, mode, readerKey, sessionOptions, sessionRegistry, importApproval } = options;
+  const { site, siteHost, separateBase, mode, readerKey, sessionOptions, sessionRegistry, importApproval } = options;
   const admission = createBodyAdmission();
   const shell = createShell(site, siteHost, 'v0', assets);
   const scope = site === 'https://pages.sent-tech.ca' ? 'pages-prod' : 'pages-preprod';
@@ -115,7 +115,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
             mcpAuth: createPagesMcpAuth({ siteOrigin: site, oidcIssuer: sessionOptions.issuer, env: options.mcp }).mcp },
           ready: artifacts.ready,
         }),
-        rawRoute: createRawRouter(site, { assets, artifactReader: reader, commentsEnabled: comments.enabled, log }),
+        rawRoute: createRawRouter(site, { assets, artifactReader: reader, commentsEnabled: comments.enabled, separateBase, log }),
       };
     }
 
@@ -162,7 +162,8 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
   async function handle(req: IncomingMessage, res: ServerResponse, stopped: boolean) {
     const arrived = performance.now();
     const host = req.headersDistinct.host?.length === 1 ? req.headers.host : undefined;
-    const rawId = host && shell.artifactId(host);
+    const separateId = separateBase && shell.artifactId(host, separateBase);
+    const rawId = separateId || shell.artifactId(host);
     const isSite = host === siteHost;
     const target = req.url ?? '';
     const path = target.split('?', 1)[0];
@@ -176,7 +177,8 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     // An ordinary cached script must never satisfy a service worker script request.
     if (rawId) res.setHeader('Vary', readerScript
       ? 'Service-Worker, Sec-Fetch-Dest, Accept-Encoding' : 'Service-Worker, Sec-Fetch-Dest');
-    if (rawId || isSite) res.setHeader('Content-Security-Policy', rawId ? rawCsp(site) : shell.csp(isPage ? path.slice(3) : undefined));
+    if (rawId) res.setHeader('Content-Security-Policy', separateId ? neutralCsp(site, true) : rawCsp(site));
+    if (isSite) res.setHeader('Content-Security-Policy', shell.csp(isPage ? path.slice(3) : undefined));
 
     if (stopped) {
       res.setHeader('Connection', 'close');
@@ -191,8 +193,9 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
       if ((!rawId && !isSite) || !target.startsWith('/') || target.startsWith('//') || /[\\#\u0000-\u0020\u007f]/u.test(target)) {
         result = Response.json({ code: 'not_found' }, { status: 404 });
       } else if (rawId) {
-        if (!readerScript) await requireImport();
-        result = await rawRoute({ req, target, path, origin: shell.rawOrigin(rawId) }, rawId);
+        if (!readerScript && (!separateId || req.method === 'GET' || req.method === 'HEAD')) await requireImport();
+        const origin = separateId ? `https://${host}` : shell.rawOrigin(rawId);
+        result = await rawRoute({ req, target, path, origin }, rawId);
       } else {
         const logout = path === '/auth/logout' && req.method === 'POST';
         const answer = async (signal?: AbortSignal) => {
