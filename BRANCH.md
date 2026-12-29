@@ -118,6 +118,7 @@
   - [x] C13a tests: without the argument the same documents as today in both tiers, 1001m refused, invalid part refused (`render.test.mjs`)
 - [x] **Lot 8 — Content handler (C14a, C14b)**
   - [x] C14a: size, range, 416 and headers of compatibility and pinned serving become one plan without I/O; no behaviour change, existing suites unchanged
+  - [x] C14b: `describe(request)` with the checks of `handle` gives status, headers, key, size and range, and opens nothing; a ticket is never redeemed
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI
