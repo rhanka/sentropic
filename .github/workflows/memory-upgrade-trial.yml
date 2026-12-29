@@ -23,11 +23,11 @@ jobs:
   memory-upgrade-trial:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # Same pinned Node image as the repository jobs (Makefile LLM_MESH_NODE_IMAGE).
-    container:
-      image: ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.22.1'
       - name: Print runner preflight (node, pty tool, machine id, filesystem)
         shell: bash
         run: |
