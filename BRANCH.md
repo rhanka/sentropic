@@ -141,6 +141,14 @@
   - [x] B4/B5/B6: worker test cleanup, describe counter per grounds, local deferred helper (ES2023)
   - [x] C13a/C14: nginx cpu limit compared with its container, HEAD refusals without body, legacy describe test, changelog
   - [x] Real artifacts-host survey test on PostgreSQL with a store double
+- [ ] **Lot 10 — Repairs, then the door of nginx (C16 to C18b)**
+  - [x] Manifest digest of artifacts 0.2.38, file check tests, scripts of a page on one line, two type errors
+  - [x] C16: `address` in `reader.ts` gives a signed address after the right, the file check and the right again; no byte of the file
+  - [x] C17a: `router.ts` builds the yes with `proxyAnswerHeaders`; a page without a place for its scripts is refused with 422
+  - [x] C17b: `app.ts` gives the signer to `files.sock` alone, unknown site host there, 64 requests at once and 32 for one page
+  - [x] C18a, C18b: `test-pages-nginx` with Pages, relay, nginx, MinIO and PostgreSQL
+  - [ ] `test-pages-nginx` green on the packed artifacts 0.2.38, before its publication
+  - [ ] Artifacts 0.2.38 published, then the pin of Pages and its lock
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI
