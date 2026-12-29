@@ -1,3 +1,6 @@
+import type { Adapter, Binding, Cli, Root } from "../../../../conversation/adapters/contract.js";
+import { createRegistry, readRoot } from "../../../../conversation/adapters/registry.js";
+import { captureShareIdentity } from "./launch-share.js";
 import { TERMINAL_INPUT_MAX_BYTES } from "./types.js";
 
 /** Why nothing was typed. The site passes these codes to the page as they are. */
@@ -41,4 +44,76 @@ export function plainLine(text: string): boolean {
   return !mayBeCut(text) && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text) &&
     /[^\s\p{Cf}]/u.test(text) && !/^[\s\p{Cf}]*[/!@#$?]/u.test(text) &&
     !/(?:^|[^\p{L}\p{N}])[@$]\S*\s*$/u.test(text);
+}
+
+/** The terminal of the channel, as the native host named it when it opened. */
+export interface TypingTarget {
+  readonly sid: string;
+  readonly generation: string;
+  readonly incarnation: string;
+  readonly pid?: number;
+  readonly shareRevision?: string;
+}
+
+export type TypingState = { readonly refused: TypingRefusal } | { readonly refused?: undefined };
+
+export interface TypingStatePorts {
+  /** This is the conversation of the owner's agreement, in a version that the readers were tested with. */
+  installed(target: TypingTarget, binding: Binding): Promise<boolean>;
+  readonly adapterFor?: (tool: Cli) => Promise<Adapter | null>;
+  readonly inspect?: typeof readRoot;
+}
+
+/** Longer than this, the answer is no: a person waits, and the state gets old. */
+export const TYPING_CHECK_MS = 2_000;
+
+/** Their question is not told apart from a turn that runs, so only a finished turn lets a text through. */
+const LINE_TOOLS: ReadonlySet<Cli | null> = new Set<Cli>(["codex", "vibe", "muse"]);
+
+const UNKNOWN: TypingState = { refused: "state-unknown" };
+
+/**
+ * What the agreed conversation does right now. Every doubt is "state-unknown":
+ * another process or conversation, several of them loaded, no proof, too slow.
+ */
+export function createTypingState({ installed, adapterFor = createRegistry(), inspect = readRoot }: TypingStatePorts) {
+  // Not `probeRoot`: it does not hand on `alone`. The digest of the agreement
+  // covers the terminal process and every field of the binding.
+  async function prove(target: TypingTarget, root: Root, adapter: Adapter, prior: Binding | null, signal: AbortSignal) {
+    const found = await adapter.probe(root, prior, signal);
+    if (found.state !== "bound" || found.alone !== true || found.binding.cli !== adapter.cli) return null;
+    const live = await inspect(root.sid, root.identity, root.pid);
+    if (live?.start !== root.start || live.uid !== root.uid) return null;
+    return await installed(target, found.binding) && !signal.aborted ? found.binding : null;
+  }
+
+  async function read(target: TypingTarget, tool: Cli, signal: AbortSignal): Promise<TypingState> {
+    const { sid, pid, shareRevision } = target;
+    if (!LINE_TOOLS.has(tool) || !pid || !shareRevision) return UNKNOWN;
+    const root = await inspect(sid, captureShareIdentity(target, shareRevision), pid);
+    const adapter = await adapterFor(tool);
+    if (!root || adapter?.cli !== tool) return UNKNOWN;
+    const binding = await prove(target, root, adapter, null, signal);
+    if (!binding) return UNKNOWN;
+    const source = await adapter.open(binding, signal);
+    try {
+      const { state } = await source.summary();
+      if (!await prove(target, root, adapter, binding, signal)) return UNKNOWN;
+      if (state === "idle") return {};
+      return state === "waiting" ? { refused: "question-open" } : state === "busy" ? { refused: "session-busy" } : UNKNOWN;
+    } finally {
+      void source.close().catch(() => undefined);
+    }
+  }
+
+  return (target: TypingTarget, tool: Cli): Promise<TypingState> => new Promise(resolve => {
+    const abort = new AbortController();
+    const end = (state: TypingState) => {
+      clearTimeout(late);
+      resolve(state);
+      abort.abort();
+    };
+    const late = setTimeout(() => end(UNKNOWN), TYPING_CHECK_MS);
+    read(target, tool, abort.signal).then(end, () => end(UNKNOWN));
+  });
 }
