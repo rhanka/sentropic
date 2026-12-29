@@ -7,6 +7,7 @@ import { setSessionExcluded } from '../../src/workstation/local/h2a/runtime/remo
 import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { runRemoteControlVerb, runRemoteControlVerbAsync } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { disableRemoteControlServing } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
+import { createShareRevocationController } from '../../src/workstation/local/h2a/runtime/remote-agent/share-revocation.js';
 import { shareEverySession } from '../../src/workstation/local/h2a/runtime/remote-agent/share-all.js';
 import { verifyAutomaticShares } from '../../src/workstation/local/h2a/runtime/remote-agent/resume-shares.js';
 import {
@@ -58,6 +59,24 @@ it('shares every session after one code, then only the later ones', async () => 
   expect(await on()).toMatchObject({ message: 'Shared 1 session. Already shared: 3.' });
   expect(state.shown[1]).toContain('Share this session with the site: 1 marked terminal.');
   expect(shared()).toEqual(sids('a', 'b', 'claude-c', 'later'));
+});
+
+it('shares 74 sessions with one code, stops them all, and brings them all back', async () => {
+  const ids = Array.from({ length: 74 }, (_, index) => `${index % 2 ? 'claude' : 'other'}-${index}`);
+  const { box, state, options, on, shared } = setup(ids);
+  const agent = createShareRevocationController({ root: box.root, getServedSids: () => [sid(ids[0]!)], getTermChannels: () => [],
+    onLeaseRelease() {}, onTermChannelClose() {}, onCatalogueRemove() {}, onTermClosed() {} });
+  agent.start();
+  cleanups.unshift(() => agent.stop());
+  const message = 'Shared 74 sessions (37 with their conversation).';
+  expect(await on()).toMatchObject({ ok: true, message });
+  expect(shared()).toEqual(sids(...ids));
+  expect(await runRemoteControlVerbAsync('off', { ...options, all: true })).toMatchObject({ ok: true, enforcement: 'committed',
+    message: 'Stopped sharing 74 sessions.' });
+  expect(shared()).toEqual([]);
+  expect(await on()).toMatchObject({ ok: true, message });
+  expect(shared()).toEqual(sids(...ids));
+  expect(state.shown).toHaveLength(2);
 });
 
 it('shares only terminals without a request for conversations, and never reduces one', async () => {

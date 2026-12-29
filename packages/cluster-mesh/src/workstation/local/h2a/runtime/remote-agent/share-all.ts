@@ -25,7 +25,7 @@ import { nativeCatalogueSid, presenceCatalogueSid } from "./wire-ids.js";
 export const INVENTORY_EXTRA_READS = 5;
 export const INVENTORY_RETRY_DELAY_MS = 500;
 const NAME_MAX_CHARS = 40;
-/** Six characters of the confirmation alphabet standing alone, as the real code does. */
+/** Six characters of the confirmation alphabet standing alone, as the real code does. The prompt accepts either case. */
 const FALSE_CODE = /(?<![\p{L}\p{N}])[A-HJ-NP-Z2-9]{6}(?![\p{L}\p{N}])/u;
 
 const defaultSleep = (ms: number): Promise<void> => new Promise(resolve => { setTimeout(resolve, ms); });
@@ -63,7 +63,8 @@ export function printableName(value: string | undefined): string | undefined {
   if (!text || /\p{Cs}/u.test(text)) return undefined;
   const chars = [...text];
   const cut = chars.length > NAME_MAX_CHARS ? `${chars.slice(0, NAME_MAX_CHARS - 1).join("")}…` : text;
-  return FALSE_CODE.test(cut.normalize("NFKC")) ? undefined : cut;
+  // The question prints this one word itself, as the name of the tool.
+  return FALSE_CODE.test(cut.normalize("NFKC").toUpperCase().replaceAll("CLAUDE", "-")) ? undefined : cut;
 }
 
 /** The workstation's own time, to the minute. */

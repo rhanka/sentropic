@@ -15,12 +15,13 @@ import { nativeCatalogueSid as sid } from '../../src/workstation/local/h2a/runti
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 
 const cleanups: (() => void)[] = [];
-afterEach(() => { vi.restoreAllMocks(); for (const clean of cleanups.splice(0).reverse()) clean(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); for (const clean of cleanups.splice(0).reverse()) clean(); });
 
 function setup(agent: 'none' | 'silent' | 'answering', shares = ['a', 'b', 'c']) {
   const box = createRemoteAgentSandbox();
   cleanups.push(() => box.dispose());
-  if (agent !== 'none') expect(acquireRunnerLock(box).ok).toBe(true);
+  const lock = agent === 'none' ? undefined : acquireRunnerLock(box);
+  if (lock) expect(lock.ok).toBe(true);
   const closed: string[] = [];
   if (agent === 'answering') {
     const controller = createShareRevocationController({ root: box.root, getServedSids: () => [sid('a'), sid('b')], getTermChannels: () => [1],
@@ -33,7 +34,7 @@ function setup(agent: 'none' | 'silent' | 'answering', shares = ['a', 'b', 'c'])
   const off = (more = {}) => runRemoteControlVerbAsync('off', { root: box.root, configDir: box.configDir, env: box.env,
     isInteractive: false, all: true, ...more });
   const list = () => JSON.parse(readFileSync(resolveShareAllowlistFilePath(box), 'utf8')) as unknown;
-  return { box, closed, off, list };
+  return { box, closed, off, list, stopAgent: () => { if (lock?.ok) lock.handle.release(); } };
 }
 
 it('stops every session, asks nothing, and waits for the agent that closes them', async () => {
@@ -64,19 +65,39 @@ it('waits for nobody and blocks nothing when no agent runs, and still ends an op
   expect(readRemoteControlServingState(box.root).serving).toBe(true);
 });
 
-it('takes the path of off for one session under an older agent', async () => {
+it('blocks nothing when the agent ends before it answers', async () => {
+  const { box, off, stopAgent } = setup('silent', ['a']);
+  const stopping = off({ ackTimeoutMs: 200 });
+  stopAgent();
+  expect(await stopping).toMatchObject({ ok: true, all: true, acked: false, enforcement: 'committed', message: 'Stopped sharing 1 session.' });
+  expect(readRemoteControlServingState(box.root).serving).toBe(true);
+});
+
+it.each([{}, { all: undefined, session: sid('a') }])('waits ten seconds for an older agent, which stops every session (%j)', async target => {
   const { box, off, list } = setup('none');
   writeFileSync(resolveRunnerLockPath(box), JSON.stringify({ pid: process.pid, hostname: hostname(),
     startedAt: '2026-12-26T08:12:00.000Z', token: 'a'.repeat(32), provenance: makeLockRec('a'.repeat(32)) }), { mode: 0o600 });
-  expect(await off({ ackTimeoutMs: 30 })).toMatchObject({ ok: true, all: true, stoppedAll: true, stoppedCount: 3,
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const settled = vi.fn();
+  const stopping = off(target).then(result => { settled(); return result; });
+  await vi.advanceTimersByTimeAsync(9_900);
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(settled).toHaveBeenCalled();
+  const result = await stopping;
+  expect(result).toMatchObject({ ok: true, stoppedAll: true, stoppedCount: 3,
     enforcement: 'committed-cleanup-unconfirmed', message: expect.stringContaining('older version') });
+  expect(result.ok && result.message?.includes('cannot stop one alone')).toBe(target.session !== undefined);
   expect(list()).toEqual({ version: 1, entries: [] });
 });
 
 it('refuses a session name, the synchronous verb and an unreadable list', async () => {
   const { box, off } = setup('none');
   expect(await off({ session: sid('a') })).toMatchObject({ ok: false, all: true, reason: 'invalid-session' });
-  expect(runRemoteControlVerb('off', { ...box, all: true })).toMatchObject({ ok: false, all: true, reason: 'async-required' });
+  for (const verb of ['on', 'off']) for (const more of [{}, { env: {} }, { isInteractive: false }, { session: sid('a') }]) {
+    expect(runRemoteControlVerb(verb, { ...box, all: true, ...more })).toMatchObject({ ok: false, all: true,
+      reason: 'session' in more ? 'invalid-session' : 'async-required' });
+  }
   expect(existsSync(resolveShareRevocationSignalPath(box))).toBe(false);
   writeFileSync(resolveShareAllowlistFilePath(box), '{');
   expect(await off()).toMatchObject({ ok: false, all: true, reason: 'share-allowlist-unavailable' });

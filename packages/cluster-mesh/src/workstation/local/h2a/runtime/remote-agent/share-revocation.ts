@@ -38,7 +38,7 @@ import {
  * still applies when no ack arrives inside this budget (see serving-state).
  */
 export const SHARE_REVOCATION_ACK_TIMEOUT_MS = 2_000 as const;
-/** `off --all` can close every terminal of a loaded workstation before the one answer. */
+/** Stopping every session can close every terminal of a loaded workstation before the one answer, whatever the agent's age. */
 export const SHARE_REVOCATION_ALL_ACK_TIMEOUT_MS = 10_000 as const;
 /** How often the signal file is polled while waiting for the acknowledgement. */
 export const SHARE_REVOCATION_POLL_INTERVAL_MS = 10 as const;
@@ -389,7 +389,7 @@ export async function stopAllShares(
   }
   const ackPath = resolveShareRevocationAckPath({ root: options.root, scope });
   const startedAt = Date.now();
-  const deadline = startedAt + (options.ackTimeoutMs ?? SHARE_REVOCATION_ACK_TIMEOUT_MS);
+  const deadline = startedAt + (options.ackTimeoutMs ?? SHARE_REVOCATION_ALL_ACK_TIMEOUT_MS);
   const pollMs = options.pollMs ?? SHARE_REVOCATION_POLL_INTERVAL_MS;
   for (;;) {
     const ack = readJsonFile<ShareRevocationAck>(ackPath);

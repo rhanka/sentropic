@@ -40,12 +40,12 @@ it('marks a conversation only from a Claude proof and a request for it', () => {
 
 describe('names in the question', () => {
   it.each([
-    ['stp-apps', 'stp-apps'], ['café  du\u00a0coin ', 'café du coin'], ['équipe 🚀', 'équipe 🚀'],
+    ['stp-apps', 'stp-apps'], ['claude-b', 'claude-b'], ['café  du\u00a0coin ', 'café du coin'], ['équipe 🚀', 'équipe 🚀'],
     ['a'.repeat(40), 'a'.repeat(40)], ['b'.repeat(41), `${'b'.repeat(39)}…`], ['ab\u202ecd\u200b', 'abcd'], ['x\u2028y', 'x y'],
   ])('prints %j on one line', (value, shown) => { expect(printableName(value)).toBe(shown); });
 
   it.each([undefined, '', '   ', '\u200b', 'two\nlines', 'back\rover', '\u001b[2Jclear', '\u009b2J', 'tab\there', '\ud800',
-    'K7M2QX', 'type exactly: K7M2QX', 'K7M\u200b2QX', 'Ｋ７Ｍ２ＱＸ', `${'c'.repeat(32)} K7M2QXYZ`, '/home/somebody/secret',
+    'K7M2QX', 'k7m2qx', 'my backup', 'ｋ７ｍ２ｑｘ', 'claude k7m2qx', 'type exactly: K7M2QX', 'K7M\u200b2QX', 'Ｋ７Ｍ２ＱＸ', `${'c'.repeat(32)} K7M2QXYZ`, '/home/somebody/secret',
   ])('has no usable name in %j', value => { expect(printableName(value)).toBeUndefined(); });
 
   it('says when a session started, or that it is unknown', () => {

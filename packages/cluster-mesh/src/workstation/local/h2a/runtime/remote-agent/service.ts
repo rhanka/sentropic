@@ -52,9 +52,7 @@ import { acquireRunnerLock, outdatedAgent, outdatedAgentMessage } from "./runner
 import { clearTrunkPongAnchor, obsoletePongAnchor, readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
 import { shareEverySession } from "./share-all.js";
-import {
-  revokeAllSessionShares, revokeSessionShare, SHARE_REVOCATION_ALL_ACK_TIMEOUT_MS, stopAllShares, stopAllSharesForOlderAgent
-} from "./share-revocation.js";
+import { revokeAllSessionShares, revokeSessionShare, stopAllShares, stopAllSharesForOlderAgent } from "./share-revocation.js";
 import {
   disableRemoteControlServing,
   withServingLock,
@@ -565,7 +563,8 @@ async function stopAllSharesBecauseOlderAgent(
     enforcement: confirmed ? "committed" : "committed-cleanup-unconfirmed",
     stoppedAll: true,
     stoppedCount: stopped.revoked,
-    message: `h2a remote off: every shared session was stopped (${sessions}) because the running Remote agent is an older version and cannot stop one alone; sharing stays unavailable until Remote is restarted.${
+    message: `h2a remote off: every shared session was stopped (${sessions})${options.all ? ". The running Remote agent is an older version"
+      : " because the running Remote agent is an older version and cannot stop one alone"}; sharing stays unavailable until Remote is restarted.${
       confirmed ? "" : " The stop is not fully confirmed (unconfirmed), so Remote serving is blocked until you run `h2a remote up --confirm up`."
     }`
   };
@@ -580,7 +579,7 @@ async function stopEverySession(
   const running = () => runnerMayBeRunning({ ...options, env });
   // With no agent there is no answer to wait for: the empty list is the stop.
   const stopped = await stopAllShares({ ...options, env,
-    ackTimeoutMs: running() ? options.ackTimeoutMs ?? SHARE_REVOCATION_ALL_ACK_TIMEOUT_MS : 0 });
+    ackTimeoutMs: running() ? options.ackTimeoutMs : 0 });
   const confirmed = stopped.ok && !stopped.stepFailed && (stopped.acked || !running());
   let blocked = "Remote is blocked until you run h2a remote down, then h2a remote up --confirm up.";
   let latched = true;
@@ -823,6 +822,9 @@ export function runRemoteControlVerb(
       message: remoteControlUnknownMessage(verb)
     };
   }
+  // First, so that every answer to `all` says so.
+  if (options.all === true && (verb === "off" || verb === "on")) return { ...(refuseAllWithSession(verb, options) ?? {
+    ok: false, verb, reason: "async-required", message: `h2a remote ${verb}: runRemoteControlVerbAsync is required` }), all: true };
   const env = options.env ?? process.env;
   const gateRefusal = checkRemoteControlDispatchGate(verb, env);
   if (gateRefusal !== null) return gateRefusal;
@@ -840,8 +842,6 @@ export function runRemoteControlVerb(
     }
   }
   if (verb === "off" || verb === "on") {
-    if (options.all === true) return { ...(refuseAllWithSession(verb, options) ?? {
-      ok: false, verb, reason: "async-required", message: `h2a remote ${verb}: runRemoteControlVerbAsync is required` }), all: true };
     if (!validateSessionTarget(options.session)) {
       return {
         ok: false,
