@@ -355,8 +355,9 @@ export function readerAgentInsertion(bytes: Buffer, scripts = readerAgentTag, le
 
 type LegacyRaw = { reader: ReleaseReaderPort; verifier: ReaderGrantVerifier; access: PageAccessPort;
   currentReleaseId(id: string): Promise<string | null>; readOnly: boolean };
+type PagesReader = ReturnType<typeof createPagesReader>;
 type RawOptions = {
-  artifactReader: Pick<ReturnType<typeof createPagesReader>, 'redeem' | 'raw' | 'grantAge'>;
+  artifactReader: Pick<PagesReader, 'redeem' | 'raw' | 'grantAge'>;
 } | LegacyRaw;
 
 export function createRawRouter(site: string, options: RawOptions & { assets?: string; commentsEnabled: boolean; log?: (message: string) => void;
@@ -430,6 +431,40 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     return Response.json({ nonce }, { headers: { 'Set-Cookie': rawCookie(nonceCookie, nonce) } });
   }
 
+  /** The answer for an opened file, or nothing when the right to read it has gone. */
+  async function fileAnswer(method: string, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal) {
+    if (!result) return;
+    let { stream } = result;
+    try {
+      const headers = new Headers(result.headers);
+      if (headers.get('Content-Type')?.split(';', 1)[0] === 'text/html') {
+        headers.delete('X-Frame-Options');
+        headers.set('Content-Security-Policy', rawCsp(site));
+        if (result.status === 200) {
+          // The stored length no longer holds: the answer is chunked.
+          headers.delete('Content-Length');
+          if (stream) stream = insertedBody(stream, start => readerAgentInsertion(start, scripts));
+        }
+      }
+      if (stream) {
+        const primed = await primedBody(stream, signal, options.sourceMs);
+        if (!primed) return;
+        stream = primed;
+        // The last check, once everything before the first byte has been waited for.
+        if (!await result.permitted()) {
+          await stream.cancel?.();
+          return;
+        }
+        return new StreamedResponse(webBody(stream), { status: result.status, headers });
+      }
+      if (method === 'HEAD') return new Response(null, { status: result.status, headers });
+      return Response.json(result.body, { status: result.status, headers });
+    } catch (error) {
+      await stream?.cancel?.();
+      throw error;
+    }
+  }
+
   async function releaseFile(route: Route, id: string, segments: string[]) {
     const method = route.req.method;
     if (method !== 'GET' && method !== 'HEAD') return notFound();
@@ -437,41 +472,10 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       if (document(route)) return new Response(null, { status: 302, headers: { Location: `${site}/p/${id}` } });
       const token = readCookie(route.req, grantCookie);
       // A client who leaves before the answer starts gives up its place, and closes S3, at once.
-      return whileConnected(route, async (signal) => {
-        let stream: Body | undefined;
-        try {
-          const result = await artifactReader.raw(id, { method, host: new URL(route.origin).host, path: route.path,
-            cookie: `${grantCookie}=${token}`, range: route.req.headers.range, accept: route.req.headers.accept }, token, signal);
-          if (!result) return notFound();
-          stream = result.stream;
-          const headers = new Headers(result.headers);
-          if (headers.get('Content-Type')?.split(';', 1)[0] === 'text/html') {
-            headers.delete('X-Frame-Options');
-            headers.set('Content-Security-Policy', rawCsp(site));
-            if (result.status === 200) {
-              // The stored length no longer holds: the answer is chunked.
-              headers.delete('Content-Length');
-              if (stream) stream = insertedBody(stream, start => readerAgentInsertion(start, scripts));
-            }
-          }
-          if (stream) {
-            const primed = await primedBody(stream, signal, options.sourceMs);
-            if (!primed) return notFound();
-            stream = primed;
-            // The last check, once everything before the first byte has been waited for.
-            if (!await result.permitted()) {
-              await stream.cancel?.();
-              return notFound();
-            }
-            return new StreamedResponse(webBody(stream), { status: result.status, headers });
-          }
-          if (method === 'HEAD') return new Response(null, { status: result.status, headers });
-          return Response.json(result.body, { status: result.status, headers });
-        } catch (error) {
-          await stream?.cancel?.();
-          throw error;
-        }
-      });
+      return whileConnected(route, async (signal) => await fileAnswer(method,
+        await artifactReader.raw(id, { method, host: new URL(route.origin).host, path: route.path,
+          cookie: `${grantCookie}=${token}`, range: route.req.headers.range, accept: route.req.headers.accept }, token, signal),
+        signal) ?? notFound());
     }
     if (!legacy || (!legacy.readOnly && method !== 'GET')) return notFound();
     if (legacy.readOnly && route.path === '/') {
