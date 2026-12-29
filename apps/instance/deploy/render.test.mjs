@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -36,10 +36,10 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const input = join(root, 'values.json'), out = join(root, 'out');
   mkdirSync(out, { mode: 0o755 });
-  const render = (data = values, tier = 'preprod', extra = [], image = digest) => {
+  const render = (data = values, tier = 'preprod', extra = [], image = digest, dir = out) => {
     writeFileSync(input, typeof data === 'string' ? data : JSON.stringify(data));
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('render.mjs', import.meta.url)),
-      '--tier', tier, '--digest', image, '--values', input, '--out', out, ...extra], { encoding: 'utf8' });
+      '--tier', tier, '--digest', image, '--values', input, '--out', dir, ...extra], { encoding: 'utf8' });
     assert.ifError(result.error);
     assert.equal(result.stdout, '');
     return result;
@@ -60,8 +60,11 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   assert.equal((rollout + migration).split(digest).length - 1, 2);
   const docs = rollout.split('\n---\n').map(s => JSON.parse(s));
   const namespace = 'sentropic-apps-remote-' + tier;
+  const formB = existsSync(new URL('./files/' + tier + '/installation.conf', import.meta.url));
   assert.ok(docs.every(d => d.metadata.namespace === namespace));
-  assert.deepEqual(docs.map(d => d.kind).sort(), ['ConfigMap', 'Deployment', 'NetworkPolicy', 'Service', 'Service']);
+  assert.deepEqual(docs.map(d => d.kind).sort(), formB
+    ? ['ConfigMap', 'ConfigMap', 'Deployment', 'NetworkPolicy', 'NetworkPolicy', 'Service', 'Service', 'Service']
+    : ['ConfigMap', 'Deployment', 'NetworkPolicy', 'Service', 'Service']);
   const map = docs.find(d => d.kind === 'ConfigMap');
   assert.equal(map.immutable, true);
   assert.deepEqual(Object.keys(map.data), ['config.json']);
@@ -83,13 +86,13 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   assert.deepEqual(deployment.spec.strategy, { type: 'Recreate' });
   assert.equal(deployment.spec.template.spec.terminationGracePeriodSeconds, 30);
   const { containers, volumes } = deployment.spec.template.spec;
-  assert.equal(containers.length, 2);
+  assert.equal(containers.length, formB ? 3 : 2);
   const volume = name => volumes.find(v => v.name === name);
   assert.equal(volume('instance').configMap.name, map.metadata.name);
   assert.deepEqual(volume('socket').emptyDir, {});
-  assert.equal(volumes.length, 2 + Object.keys(keys).length);
+  assert.equal(volumes.length, 2 + Object.keys(keys).length + (formB ? 2 : 0));
   const mounted = {};
-  for (const [index, c] of containers.entries()) {
+  for (const [index, c] of containers.slice(0, 2).entries()) {
     const slot = config.modules[index];
     assert.equal(c.image, 'ghcr.io/rhanka/sentropic-api@' + digest);
     assert.deepEqual(c.command, ['node']);
@@ -121,6 +124,12 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
     assert.equal(containers[0].ports.find(p => p.name === service.spec.ports[0].targetPort).containerPort, slot.port);
   }
   assert.deepEqual(mounted, keys);
+  if (formB) {
+    assert.equal(containers[2].name, 'pages-files');
+    assert.equal(containers[2].image,
+      'ghcr.io/rhanka/base/web@sha256:e57c04b74900e2d844742ff579429b2d0c1cc05d681d3d2ff1ccaf1c9b41df70');
+    assert.equal(containers.reduce((sum, c) => sum + Number(c.resources.limits.cpu.slice(0, -1)), 0), 1000);
+  }
   for (const probe of ['livenessProbe', 'readinessProbe']) {
     assert.deepEqual(containers[0][probe].httpGet, { path: '/livez', port: 'health' });
     assert.equal(containers[1][probe]?.httpGet, undefined);
@@ -154,6 +163,7 @@ test('the rendered preload stops the default CMD before the entry or its migrati
     "new (require('node:sqlite').DatabaseSync)('canary.db').exec('CREATE TABLE product(id INTEGER)')");
   const run = (args, env) => spawnSync(process.execPath, args, { cwd, env, encoding: 'utf8', timeout: 3000 });
   for (const { env, args } of containers) {
+    if (!env) continue;
     const core = Object.fromEntries(env.map(({ name, value }) => [name, value.replace(args[0], main)]));
     const db = { ...core, DATABASE_URL: 'postgres://127.0.0.1:5432/canary' };
     for (const [argv, settings, message] of [
@@ -304,3 +314,60 @@ test('filesPart is exactly the third container of STP-APPS section 1', () => {
   assert.deepEqual(spec.volumes.slice(-2), part.volumes);
 });
 
+test('a tier installation file renders form B; without it the bytes are the form A bytes', t => {
+  const { root, out, render } = fixture(t);
+  const plain = render();
+  assert.equal(plain.status, 0, plain.stderr);
+  const formA = readFileSync(join(out, 'rollout.yaml'), 'utf8');
+  const parent = fileURLToPath(new URL('./files/', import.meta.url));
+  const tierDir = join(parent, 'preprod'), installationPath = join(tierDir, 'installation.conf');
+  const parentExisted = existsSync(parent);
+  const previous = existsSync(installationPath) ? readFileSync(installationPath, 'utf8') : null;
+  const restore = () => {
+    if (previous === null) {
+      rmSync(tierDir, { recursive: true, force: true });
+      if (!parentExisted) rmSync(parent, { recursive: true, force: true });
+    } else writeFileSync(installationPath, previous);
+  };
+  t.after(restore);
+  const readGeneric = name => readFileSync(new URL('../../../packages/artifacts/nginx/' + name, import.meta.url), 'utf8');
+  const invented = readGeneric('installation.example.conf') + '# invented tier for render.test\n';
+  mkdirSync(tierDir, { recursive: true });
+  writeFileSync(installationPath, invented);
+  const outB = join(root, 'out-b');
+  mkdirSync(outB, { mode: 0o755 });
+  const result = render(values, 'preprod', [], digest, outB);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  const rolloutText = readFileSync(join(outB, 'rollout.yaml'), 'utf8');
+  assert.equal(readFileSync(join(outB, 'migration.yaml'), 'utf8'), readFileSync(join(out, 'migration.yaml'), 'utf8'));
+  assert.equal(rolloutText.split(digest).length - 1, 2);
+  const namespace = 'sentropic-apps-remote-preprod';
+  const texts = [readGeneric('nginx.conf'), readGeneric('private-files.conf'), invented];
+  const expected = filesExpectation(namespace, texts, '/run/instance/slots/site');
+  const docs = rolloutText.split('\n---\n').map(s => JSON.parse(s));
+  assert.ok(docs.every(d => d.metadata.namespace === namespace));
+  assert.deepEqual(docs.map(d => d.kind).sort(),
+    ['ConfigMap', 'ConfigMap', 'Deployment', 'NetworkPolicy', 'NetworkPolicy', 'Service', 'Service', 'Service']);
+  const map = docs.find(d => d.metadata.name === expected.volumes[0].configMap.name);
+  assert.deepEqual(map, expected.documents[0]);
+  assert.deepEqual(Object.keys(map.data), ['nginx.conf', 'private-files.conf', 'installation.conf']);
+  assert.match(map.data['nginx.conf'], /error_log stderr emerg;/);
+  assert.match(map.data['installation.conf'], /listen 8082 sndbuf=32k;/);
+  assert.deepEqual(docs.find(d => d.kind === 'Service' && d.metadata.name === 'pages-files'), expected.documents[1]);
+  assert.deepEqual(docs.find(d => d.kind === 'NetworkPolicy' && d.metadata.name === 'pages-files'), expected.documents[2]);
+  const spec = docs.find(d => d.kind === 'Deployment').spec.template.spec;
+  assert.deepEqual(spec.containers.map(c => c.name), ['remote', 'pages', 'pages-files']);
+  assert.deepEqual(spec.containers[2], expected.container);
+  assert.equal(spec.containers.reduce((sum, c) => sum + Number(c.resources.limits.cpu.slice(0, -1)), 0), 1000);
+  assert.equal(spec.volumes.length, 2 + Object.keys(keys).length + 2);
+  assert.deepEqual(spec.volumes.slice(-2), expected.volumes);
+  const specA = formA.split('\n---\n').map(s => JSON.parse(s)).find(d => d.kind === 'Deployment').spec.template.spec;
+  assert.deepEqual(spec.containers.slice(0, 2), specA.containers);
+  assert.deepEqual(spec.volumes.slice(0, -2), specA.volumes);
+  restore();
+  const outC = join(root, 'out-c');
+  mkdirSync(outC, { mode: 0o755 });
+  assert.equal(render(values, 'preprod', [], digest, outC).status, 0);
+  assert.equal(readFileSync(join(outC, 'rollout.yaml'), 'utf8'), formA);
+});
