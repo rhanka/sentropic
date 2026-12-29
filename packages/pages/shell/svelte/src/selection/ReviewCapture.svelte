@@ -6,6 +6,7 @@
   import { resolveItem } from './blocks.js';
   import { createRetryKey, type ReaderRow, type ReaderPost } from '../reader-comments.ts';
   import { locale, translate } from '../locale.ts';
+  import { commentOriginContext, type CommentOriginView } from '../comment-labels.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
   import { geometrySource, locate, tableIndex } from './geometry.ts';
   import { describe, hoverLabel } from './labels.ts';
@@ -17,14 +18,14 @@
 
   // `drafts`, `parked`, `orphans` and `focusKey` belong to the Reader: this
   // component is unmounted by every republication, the Reader is not.
-  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, drafts, retries, parked = $bindable(), orphans = $bindable([] as OrphanDraft[]), focusKey = $bindable(), writing, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
+  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, drafts, keptDraftVersion, retries, parked = $bindable(), orphans = $bindable([] as OrphanDraft[]), focusKey = $bindable(), writing, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
     onReady: () => void;
     pageOnly: boolean;
     rememberPin: (pin: HTMLElement) => void;
     frame?: HTMLIFrameElement; origin: string; source: CommentLayerFrameSource | null;
     comments: ReaderRow[]; author: CollaborationActor; canWrite: boolean;
     pageId: string; post: (payload: ReaderPost) => Promise<void>; panelOpen: boolean;
-    drafts: DraftStore; retries: Map<string, object>; parked?: ParkedDraft; orphans?: OrphanDraft[]; focusKey?: string; writing: number;
+    drafts: DraftStore; keptDraftVersion: number; retries: Map<string, object>; parked?: ParkedDraft; orphans?: OrphanDraft[]; focusKey?: string; writing: number;
     activeId: string | null;
     closePanel: () => void; startLegacyCapture: () => void;
     children: Snippet<[CommentLayerFrameSource | null, Snippet]>;
@@ -44,6 +45,14 @@
   let pickSerial = $state(0);
   let offerForKey = '';
   let offerAt = 0;
+  function isDraftKept(key: string) {
+    void keptDraftVersion;
+    void draftVersion;
+    return drafts.isKept(key);
+  }
+  function resumeDraft(key: string) {
+    if (drafts.resume(key)) draftVersion++;
+  }
   const orphanedDrafts = $derived.by(() => {
     void draftVersion;
     return orphans.filter(entry => entry.actorId === author.actorId)
@@ -79,6 +88,8 @@
     return map;
   });
   const threads = $derived(groupCommentsIntoThreads(comments));
+  const commentsById = $derived(new Map(comments.map(row => [row.id, row])));
+  setContext<CommentOriginView>(commentOriginContext, id => commentsById.get(id));
   const attached = $derived(threads.filter(row => row.anchor?.t === 'element' && row.sectionKey));
   function wholePage(handle: number) {
     const row = attached[handle];
@@ -125,6 +136,8 @@
     get pageDraftKey() { return pageDraftKey(pageId, author.actorId); },
     threadDraftKey: (threadId: string) => threadDraftKey(pageId, author.actorId, threadId),
     getDraftBody: (key: string) => { void draftVersion; return drafts.body(key); },
+    isDraftKept,
+    resumeDraft,
     setDraft: (key: string, text: string) => { drafts.save(key, text); draftVersion++; },
     clearDraft: (key: string) => { drafts.clear(key); draftVersion++; },
     get orphanedDrafts() { return orphanedDrafts; },
@@ -456,7 +469,7 @@
   {#if pick && canWrite}
     {#key pickSerial}
       <Draft bind:this={editor} bind:pick items={draftItems} {author} {submit} {close} lock={() => port?.stop()}
-        draftKey={pickKey} initialBody={drafts.body(pickKey)}
+        draftKey={pickKey} initialBody={drafts.body(pickKey)} kept={isDraftKept(pickKey)} {resumeDraft}
         onDraftChange={(text) => { drafts.save(pickKey, text); draftVersion++; }}/>
     {/key}
   {/if}

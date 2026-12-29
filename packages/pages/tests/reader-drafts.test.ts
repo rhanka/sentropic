@@ -70,3 +70,26 @@ test('a draft is kept until it is cleared or emptied', () => {
   assert.equal(store.body(place), '');
   assert.equal(store.body('other'), '');
 });
+
+test('only drafts that already exist when comments change are announced as kept', () => {
+  const store = createDraftStore();
+  const thread = threadDraftKey('page-1', 'reader-1', 'thread-1');
+  const page = pageDraftKey('page-1', 'reader-1');
+  store.save(thread, 'First draft');
+  store.markKept();
+  assert.equal(store.isKept(thread), true);
+  store.save(page, 'Newer draft');
+  assert.equal(store.isKept(page), false);
+  store.save(thread, '');
+  store.save(thread, 'Replacement draft');
+  assert.equal(store.isKept(thread), false);
+  store.markKept();
+  assert.equal(store.isKept(page), true);
+  assert.equal(store.resume(thread), true);
+  assert.equal(store.isKept(thread), false);
+  assert.equal(store.body(thread), 'Replacement draft');
+  assert.equal(store.isKept(page), true);
+  store.clearAll();
+  assert.equal(store.isKept(page), false);
+  assert.equal(store.isKept(thread), false);
+});
