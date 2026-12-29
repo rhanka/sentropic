@@ -35,7 +35,7 @@ import { createPagesArtifactApplication } from './artifact-application.ts';
 import { approvedImportQuery, approvedV0Import } from './cutover.ts';
 import type { PagesModerationOptions } from './moderation.ts';
 import { MissingBlobError, type PagesReaderOptions } from './reader.ts';
-import { createPagesManagementUnit, finalizeClient, principalOf, transaction } from './sharing.ts';
+import { createPagesManagementUnit, finalizeClient, pendingInvitations, principalOf, transaction } from './sharing.ts';
 
 export type PagesArtifactsReaderHost = PagesReaderOptions & PagesModerationOptions & {
   recordSignIn(session: SiteSession): Promise<void>;
@@ -474,7 +474,12 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
     if (!outcome.ok) return outcome;
     const body = outcome.result.body as { artifactId: string; grants: { userRef: string }[] };
     const roles = await rolesOf(body.artifactId);
-    return { ...outcome, result: { ...outcome.result, body: { ...body,
+    // Complete addresses: only for the owner of the page.
+    const owner = (await store.getArtifactAcl(body.artifactId))?.ownerId === invocation.getStore()?.actorId;
+    const invitations = owner && (await pendingInvitations(db, body.artifactId, storageScopeId)).map((entry) => ({
+      invitationId: entry.grant_id, email: entry.email, role: entry.role, registered: entry.registered,
+      expiresAt: entry.expires_at.toISOString() }));
+    return { ...outcome, result: { ...outcome.result, body: { ...body, ...(invitations && { invitations }),
       grants: body.grants.map((entry) => ({ ...entry, role: roles.get(entry.userRef) })) } } };
   }
 

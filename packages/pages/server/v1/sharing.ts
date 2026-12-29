@@ -201,8 +201,27 @@ export function createPagesSharing({ pool, storageScopeId, directory, approved, 
     });
   }
 
+  /** Ends an invitation that nobody accepted yet. */
+  async function cancelInvitation(id: string, actor: SiteActor, invitationId: string) {
+    await transaction(pool, async (client) => {
+      const tx = finalizeClient(client);
+      const { principal, owner } = await manager(tx, id, actor, true, true);
+      if (!owner) throw missing();
+      const { rowCount } = await tx.query(`DELETE FROM pages_app.invitations
+        WHERE artifact_id=$1 AND grant_id=$2 AND expires_at>clock_timestamp()`, [id, invitationId]);
+      if (rowCount) {
+        await auditAccess(tx, id, principal, 'revoke', invitationId);
+        return;
+      }
+      // An accepted invitation gives its identifier to the access.
+      const accepted = await tx.query('SELECT 1 FROM pages_app.access_roles WHERE artifact_id=$1 AND grant_id=$2', [id, invitationId]);
+      throw accepted.rowCount ? new RequestError(409, 'conflict',
+        { message: 'Already accepted: use artifacts_set_access with action=revoke.' }) : missing();
+    });
+  }
+
   return {
-    invite,
+    invite, cancelInvitation,
     async lookup(id: string, actor: SiteActor, query: string): Promise<PeopleLookup> {
       await transaction(pool, (client) => manager(finalizeClient(client), id, actor));
       await countLookup(principalOf(actor));
