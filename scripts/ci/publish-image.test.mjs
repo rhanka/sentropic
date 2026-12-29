@@ -69,6 +69,10 @@ test('should refuse a server commit alias with different manifest bytes before p
 
 test('should refuse a receipt from a different qualification run', async () => fixture(async ({ env, publicFetch }) => {
   await assert.rejects(publish('ui', { ...env, GITHUB_RUN_ID: '124' }, publicFetch), /Stale tested image/);
+  for (const GITHUB_RUN_ATTEMPT of ['0', '', undefined]) {
+    await assert.rejects(publish('ui', { ...env, GITHUB_RUN_ATTEMPT }, publicFetch), /Stale tested image/);
+  }
+  assert.equal((await publish('ui', { ...env, GITHUB_RUN_ATTEMPT: '2' }, publicFetch)).runId, '123', 'a rerun of the failed jobs publishes');
 }));
 
 for (const kind of ['api', 'ui', 'e2e']) {

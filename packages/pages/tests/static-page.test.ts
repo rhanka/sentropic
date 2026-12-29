@@ -84,7 +84,7 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
   t.signal.throwIfAborted();
   launching = chromium.launch({
     ...options,
-    args: ['--host-resolver-rules=MAP *.test 127.0.0.1', '--no-proxy-server'],
+    args: [...options.args ?? [], '--host-resolver-rules=MAP *.test 127.0.0.1', '--no-proxy-server'],
   });
   const browser = await launching;
   t.signal.throwIfAborted();

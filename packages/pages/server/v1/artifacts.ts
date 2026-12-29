@@ -35,7 +35,7 @@ import { createPagesArtifactApplication } from './artifact-application.ts';
 import { approvedImportQuery, approvedV0Import } from './cutover.ts';
 import type { PagesModerationOptions } from './moderation.ts';
 import { MissingBlobError, type PagesReaderOptions } from './reader.ts';
-import { createPagesManagementUnit, finalizeClient, principalOf, transaction } from './sharing.ts';
+import { createPagesManagementUnit, finalizeClient, pendingInvitations, principalOf, transaction } from './sharing.ts';
 
 export type PagesArtifactsReaderHost = PagesReaderOptions & PagesModerationOptions & {
   recordSignIn(session: SiteSession): Promise<void>;
@@ -109,12 +109,12 @@ export function pagesBrowserUploadEnabled(value: string | undefined, limits?: Pa
  * The connections of the S3 client that serves published files. `requestTimeout` ends when S3 answers with
  * its headers (@smithy/node-http-handler 4.14.2), so it never cuts a body that waits for a slow reader. A
  * `socketTimeout` would: it stays off, and the inactivity guard of the download (stream.ts) closes the
- * connection. 50 connections is the default of the SDK, written down: ten more than the places of stream.ts,
- * for the connections that are closing.
+ * connection. 70 connections: the 40 places of signed-in readers (stream.ts), the 20 places of visitors without
+ * an account (reader.ts), and ten more for the connections that are closing.
  */
 export const readerRequestHandler = (requestTimeout = 5000) => ({
   connectionTimeout: 3000, requestTimeout, throwOnRequestTimeout: true, socketTimeout: 0,
-  httpAgent: { maxSockets: 50 }, httpsAgent: { maxSockets: 50 },
+  httpAgent: { maxSockets: 70 }, httpsAgent: { maxSockets: 70 },
 });
 
 export function openPagesArtifacts(env: Record<string, string | undefined>, log: (message: string) => void = console.error) {
@@ -206,8 +206,7 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
       const folded = query.normalize('NFD').replace(/[\u0300-\u036f]/gu, '').toLowerCase();
       const { rows } = await pool.query(`SELECT user_ref AS "userRef", display_name AS "displayName", email
         FROM pages_app.artifact_principals WHERE storage_scope_id = $1 AND approved
-        AND (($4::text IS NULL AND (strpos(lower(regexp_replace(normalize(display_name, NFD), '[\u0300-\u036f]', '', 'g')), $2) > 0
-          OR strpos(lower(regexp_replace(normalize(email, NFD), '[\u0300-\u036f]', '', 'g')), $2) > 0))
+        AND (($4::text IS NULL AND strpos(lower(regexp_replace(normalize(display_name, NFD), '[\u0300-\u036f]', '', 'g')), $2) > 0)
           OR (email = $4 AND verified_email_at <= statement_timestamp() AND
             verified_email_at > statement_timestamp() - interval '720 hours'))
         ORDER BY display_name, user_ref LIMIT $3`, [scope, folded, limit, exactEmail]);
@@ -475,7 +474,12 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
     if (!outcome.ok) return outcome;
     const body = outcome.result.body as { artifactId: string; grants: { userRef: string }[] };
     const roles = await rolesOf(body.artifactId);
-    return { ...outcome, result: { ...outcome.result, body: { ...body,
+    // Complete addresses: only for the owner of the page.
+    const owner = (await store.getArtifactAcl(body.artifactId))?.ownerId === invocation.getStore()?.actorId;
+    const invitations = owner && (await pendingInvitations(db, body.artifactId, storageScopeId)).map((entry) => ({
+      invitationId: entry.grant_id, email: entry.email, role: entry.role, registered: entry.registered,
+      expiresAt: entry.expires_at.toISOString() }));
+    return { ...outcome, result: { ...outcome.result, body: { ...body, ...(invitations && { invitations }),
       grants: body.grants.map((entry) => ({ ...entry, role: roles.get(entry.userRef) })) } } };
   }
 

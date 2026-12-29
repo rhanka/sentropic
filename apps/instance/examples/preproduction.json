@@ -71,7 +71,8 @@
       "options": {
         "OIDC_ISSUER": "https://identity.example.org",
         "S3_PREFIX": "preprod",
-        "PAGES_ARTIFACTS": "on"
+        "PAGES_ARTIFACTS": "on",
+        "PAGES_PUBLIC_BASE": "preprod.pages.sent-tech.ca"
       },
       "bindings": {
         "database": "pages-db",
@@ -86,6 +87,10 @@
     {
       "id": "control",
       "target": "remote-migration"
+    },
+    {
+      "id": "site",
+      "target": "pages-migration"
     }
   ]
 }
