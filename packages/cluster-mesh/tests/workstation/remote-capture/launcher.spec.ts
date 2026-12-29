@@ -275,7 +275,8 @@ it('serves live chat for a proven Claude grant with an anonymous native row and 
 it.each(['gemini', 'agy', 'muse', 'opencode'] as const)('binds %s only through its own launcher port', async cli => {
   const root = (await readRoot(sid, 'fixture', process.pid))!;
   const adapter = (await createRegistry()(cli))!;
-  expect(await adapter.probe(root, null, signal)).toEqual({ state: 'unsupported' });
+  // agy and Muse also have a reader of the live process: it says that no such tool runs here.
+  expect(await adapter.probe(root, null, signal)).toEqual({ state: cli === 'agy' || cli === 'muse' ? 'absent' : 'unsupported' });
   const cwd = box.root;
   const path = cli === 'agy' ? join(cwd, 'brain', nativeId, '.system_generated/logs/transcript.jsonl')
     : join(cwd, 'fixture.jsonl');

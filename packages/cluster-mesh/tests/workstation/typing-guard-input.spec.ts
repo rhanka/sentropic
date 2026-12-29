@@ -174,8 +174,10 @@ it('stops after an applied Return without effect: one more Return for the same t
   for (const text of ['hello', '\r', 'hello', '\r']) expect(await type(text)).toBe('applied');
   for (const text of ['hello', 'other']) expect(await type(text)).toBe('text-left');
   expect(typed()).toEqual(['hello', '\r', '\r']);
-  // A focus report comes from the terminal itself. A Return of the person is not checked, and proves nothing.
+  // A focus report comes from the terminal itself. The first Return belongs to the refused text.
+  // The next one is a Return of the person: it is not checked, and proves nothing.
   const checks = state.mock.calls.length;
+  expect(await type('\r')).toBe('text-left');
   for (const text of ['\x1b[I', '\x1b[<0;1;1M', '\r']) expect(await type(text)).toBe('applied');
   expect(state).toHaveBeenCalledTimes(checks);
   expect(await type('other')).toBe('text-left');
