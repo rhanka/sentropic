@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, readlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Adapter, Binding, Cli, Root } from "../../../../conversation/adapters/contract.js";
@@ -92,6 +92,39 @@ export const TYPING_CHECK_MS = 2_000;
 const LINE_TOOLS: ReadonlySet<Cli | null> = new Set<Cli>(["codex", "vibe", "muse"]);
 
 const UNKNOWN: TypingState = { refused: "state-unknown" };
+
+const LINE_PROGRAM = /^(?:codex|muse-bin-.+|vibe-rs)(?: \(deleted\))?$/;
+
+/**
+ * Claude reads the keys of this terminal: it is in the foreground, and none of
+ * the three tools started it. The agreement can still name the tool that ran
+ * here before. Every doubt is false.
+ */
+export function createClaudeInFront(findClaude: (pid: number) => Promise<ClaudeSession | null>, proc = "/proc") {
+  async function stat(pid: number) {
+    const raw = await readFile(join(proc, String(pid), "stat"), "utf8");
+    const [, parent, group, , tty, foreground] = raw.slice(raw.lastIndexOf(")") + 2).split(" ");
+    return { parent: Number(parent), group, tty, foreground };
+  }
+  async function look({ pid }: TypingTarget): Promise<boolean> {
+    const session = pid ? await findClaude(pid) : null;
+    if (!pid || !session) return false;
+    const { tty } = await stat(pid);
+    const claude = await stat(session.pid);
+    if (!tty || tty === "0" || claude.tty !== tty || claude.group !== claude.foreground) return false;
+    let current = session.pid;
+    for (let steps = 0; current !== pid; steps++) {
+      if (steps > 64 || current <= 1) return false;
+      current = (await stat(current)).parent;
+      if (LINE_PROGRAM.test(basename(await readlink(join(proc, String(current), "exe"))))) return false;
+    }
+    return true;
+  }
+  return (target: TypingTarget): Promise<boolean> => new Promise(resolve => {
+    const late = setTimeout(() => resolve(false), TYPING_CHECK_MS);
+    void look(target).catch(() => false).then(answer => { clearTimeout(late); resolve(answer); });
+  });
+}
 
 /** Where Claude keeps the transcripts of this folder, also before the first message of the session. */
 async function transcriptFolder({ pid, cwd, seatDir, transcript }: ClaudeSession): Promise<string> {
@@ -204,6 +237,8 @@ export interface TypingGuardPorts {
   /** The tool of the owner's agreement. Null: it covers no conversation. Undefined: it cannot be read. */
   agreed(target: TypingTarget): Cli | null | undefined;
   readonly state: (target: TypingTarget, tool: Cli) => Promise<TypingState>;
+  /** Claude runs in this terminal now, whatever tool the agreement names. */
+  readonly claudeInFront?: (target: TypingTarget) => Promise<boolean>;
 }
 
 /** A text that was typed and did not appear in the conversation yet. */
@@ -219,7 +254,7 @@ interface Left {
 }
 
 /** Asked before a person's bytes leave for a terminal: before a text, and again before its Return. */
-export function createTypingGuard({ agreed, state }: TypingGuardPorts): TypingGuard {
+export function createTypingGuard({ agreed, state, claudeInFront }: TypingGuardPorts): TypingGuard {
   /**
    * Per terminal, the last text typed. Nobody erases it: a key would go to the
    * question that is open. So the same text is not typed twice, and another one
@@ -241,6 +276,8 @@ export function createTypingGuard({ agreed, state }: TypingGuardPorts): TypingGu
     const id = JSON.stringify([target.sid, target.generation, target.incarnation]);
     const typed = typedKind(text);
     const kind = chat && typed === "key" ? "text" : typed;
+    // As without an agreement: only a chat message needs the agreed conversation.
+    if (lines && !chat && kind !== "key" && await claudeInFront?.(target)) return { note() {} };
     /** The conversation took the text. For the three tools, a doubt means that it did not. */
     const taken = (prior: Left, now: { readonly last?: string; readonly turn?: string }) => {
       if (!lines) return now.last === undefined || now.last !== prior.last;

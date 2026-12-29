@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -8,7 +8,7 @@ import { identifyFile } from '../../src/workstation/conversation/transcript-file
 import { isTrunkRecord as link } from '../../src/workstation/link/types.js';
 import { isTrunkRecord as local } from '../../src/workstation/local/h2a/runtime/remote-agent/types.js';
 import { transcriptProof } from '../../src/workstation/local/h2a/runtime/remote-agent/resume-shares.js';
-import { createTypingGuard, createTypingState, TYPING_CHECK_MS, type TypingState } from '../../src/workstation/local/h2a/runtime/remote-agent/typing-guard.js';
+import { createClaudeInFront, createTypingGuard, createTypingState, TYPING_CHECK_MS, type TypingState } from '../../src/workstation/local/h2a/runtime/remote-agent/typing-guard.js';
 
 const target = { sid: 'sid', generation: 'g', incarnation: 'i', pid: 42, shareRevision: 'revision' };
 
@@ -122,4 +122,40 @@ it('refuses a chat message only when another conversation than the agreed one is
   const replaced = { ...agreed, transcript: { ...agreed.transcript!, ino: agreed.transcript!.ino + 1 } };
   expect([await check(replaced), await fresh(() => proof)(replaced)]).toEqual([undefined, undefined]);
   expect(await fresh(() => 'a'.repeat(64))(other)).toBeUndefined();
+});
+
+it('lets words pass to a Claude started where the agreement still names Codex, but no chat message', async () => {
+  const state = vi.fn(async (): Promise<TypingState> => ({ refused: 'state-unknown' }));
+  const claudeInFront = vi.fn(async () => true);
+  const guard = createTypingGuard({ agreed: () => 'codex', state, claudeInFront });
+  for (const text of ['hello', '/clear', 'a\nb', 'x'.repeat(4096), '\r']) {
+    expect((await guard(target, text, false)).refused).toBeUndefined();
+  }
+  expect(state).not.toHaveBeenCalled();
+  expect((await guard(target, 'hello', true)).refused).toBe('state-unknown');
+  claudeInFront.mockResolvedValue(false);
+  expect((await guard(target, 'hello', false)).refused).toBe('state-unknown');
+});
+
+it.each([
+  ['the program of the terminal', 42, {}, true],
+  ['behind a shell', 44, { 43: ['bash', '42 43 42 34816 44'] }, true],
+  ['started by Codex', 44, { 43: ['codex', '42 44 42 34816 44'] }, false],
+  ['started by a replaced Muse', 44, { 43: ['muse-bin-1 (deleted)', '42 44 42 34816 44'] }, false],
+  ['in the background', 44, { 43: ['bash', '42 43 42 34816 43'], 44: ['claude', '43 44 42 34816 43'] }, false],
+  ['in another terminal', 44, { 43: ['bash', '42 43 42 34816 44'], 44: ['claude', '43 44 42 34817 44'] }, false],
+  ['with a parent that cannot be read', 44, {}, false],
+] as [string, number, Record<number, [string, string]>, boolean][])('knows whether Claude reads the keys: %s', async (_, pid, others, front) => {
+  const proc = await mkdtemp(join(tmpdir(), 'typing-guard-'));
+  onTestFinished(() => rm(proc, { recursive: true, force: true }));
+  // Parent, group, session, terminal, foreground group.
+  const processes = { 42: ['bash', pid === 42 ? '1 42 42 34816 42' : '1 42 42 34816 44'], 44: ['claude', '43 44 42 34816 44'], ...others };
+  for (const [id, [program, fields]] of Object.entries(processes)) {
+    await mkdir(join(proc, id));
+    await writeFile(join(proc, id, 'stat'), `${id} (a) b) S ${fields} 0 0`);
+    await symlink('/opt/bin/' + program, join(proc, id, 'exe'));
+  }
+  const session: ClaudeSession = { pid, cwd: '/work', procStart: '7', sessionId: 'session-one', status: 'idle', transcript: null };
+  expect(await createClaudeInFront(async () => session, proc)(target)).toBe(front);
+  expect(await createClaudeInFront(async () => null, proc)(target)).toBe(false);
 });

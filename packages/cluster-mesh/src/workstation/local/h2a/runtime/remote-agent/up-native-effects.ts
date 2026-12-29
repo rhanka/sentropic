@@ -40,7 +40,7 @@ import { createTerminalBridge, type TerminalBridge, type TerminalBridgeOptions }
 import { createTerminalInput, type TerminalInputOptions } from "./terminal-input.js";
 import type { TrunkTerminalConsumer } from "./trunk-client.js";
 import { readShareAllowlist } from "./share-allowlist.js";
-import { createTypingGuard, createTypingState } from "./typing-guard.js";
+import { createClaudeInFront, createTypingGuard, createTypingState } from "./typing-guard.js";
 
 /**
  * The catalogue the bridge reads. In production this is
@@ -206,7 +206,9 @@ export function createRemoteUpNativeEffects(
     const shares = readShareAllowlist(options);
     return shares.ok ? shares.file.entries.find(entry => entry.sid === sid) ?? null : undefined;
   };
+  const findClaude = (pid: number) => findClaudeSession(pid, { env: options.env ?? process.env });
   const typingGuard = createTypingGuard({
+    claudeInFront: createClaudeInFront(findClaude),
     agreed({ sid }) {
       const grant = grantOf(sid);
       if (grant === undefined) return undefined;
@@ -215,7 +217,7 @@ export function createRemoteUpNativeEffects(
     },
     state: createTypingState({
       claudeProof: ({ sid }) => grantOf(sid)?.claudeProof,
-      findClaude: pid => findClaudeSession(pid, { env: options.env ?? process.env }),
+      findClaude,
       installed: async ({ sid, shareRevision }, binding) => shareRevision !== undefined &&
         await options.catalogue.captureInstalled?.(sid, shareRevision, binding) === true
     })
