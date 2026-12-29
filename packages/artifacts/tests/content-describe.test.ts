@@ -97,4 +97,54 @@ describe('content describe', () => {
       expect(described.headers).toEqual((await handler.handle({ ...req('/app.js', extra), method: 'HEAD' })).headers);
     }
   });
+
+  it('refuses as handle for a missing file and without a grant, opening nothing', async () => {
+    const { handler, req, reads } = setup();
+    const missing = await handler.describe(req('/missing.js'));
+    expect(missing.status).toBe(404);
+    expect(missing.key).toBeUndefined();
+    expect(missing.headers).toEqual((await handler.handle(req('/missing.js'))).headers);
+    expect((await handler.describe({ ...req('/app.js'), cookie: undefined })).status).toBe(401);
+    expect(reads).toEqual({ getBlob: 0, getBlobRange: 0, openBlobBody: 0 });
+  });
+
+  it('never redeems a ticket', async () => {
+    const { handler, req, reads, redeem } = setup();
+    const described = await handler.describe({ ...req('/app.js'), cookie: undefined, ticket: 'one-use', actorId: 'reader' });
+    expect(described.status).toBe(401);
+    expect(redeem).not.toHaveBeenCalled();
+    expect(reads.getBlob).toBe(0);
+  });
+
+  it('describes a pinned file without opening its version stream or stat', async () => {
+    const bytes = files[0][2];
+    const pinnedManifest = JSON.stringify({ files: [
+      { path: 'index.html', digest: `sha256:${'a'.repeat(64)}`, size: bytes.length, mimeType: 'text/html', versionId: 'v1' }] });
+    const openVersionStream = vi.fn(() => (async function* () { yield bytes; })());
+    const statVersion = vi.fn(async () => ({ byteLength: bytes.length }));
+    const signer = createHmacGrantSigner({ secret: SECRET });
+    const handler = createContentHandler({
+      acls: { getArtifactAcl: async () => ({ ownerId: 'reader', storageScopeId: 'scope', grants: [] }) } as unknown as AclStore,
+      lifecycle: { stateOf: async () => 'active', canRead: () => true } as unknown as LifecycleService,
+      publication: {
+        getCurrent: async () => ({ releaseId: RELEASE, manifest: pinnedManifest }),
+        getRelease: async () => undefined,
+      },
+      blobs: { getBlob: vi.fn(async () => { throw Error('must not open'); }) } as unknown as ContentHandlerDeps['blobs'],
+      versions: { openVersionStream, statVersion } as unknown as ContentHandlerDeps['versions'],
+      grants: signer,
+      tickets: { issue: vi.fn(async () => { throw Error('unused'); }), redeem: vi.fn(async () => { throw Error('unused'); }) } as unknown as ContentHandlerDeps['tickets'],
+      baseDomain: BASE,
+      isApprovedAccount: () => true,
+    });
+    const request = { method: 'GET', host: HOST, path: '/index.html',
+      cookie: grantCookie(signer.issue({ subjectId: 'reader', artifactId: ARTIFACT, releaseId: RELEASE }), 55) };
+    const described = await handler.describe(request);
+    expect(openVersionStream).not.toHaveBeenCalled();
+    expect(statVersion).not.toHaveBeenCalled();
+    expect(described.status).toBe(200);
+    expect(described.key).toBe(`artifacts/scope/blobs/sha256/${'a'.repeat(64)}`);
+    expect(described.size).toBe(bytes.length);
+    expect(described.headers).toEqual((await handler.handle(request)).headers);
+  });
 });
