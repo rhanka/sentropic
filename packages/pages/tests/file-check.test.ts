@@ -153,6 +153,88 @@ test('a silent store is cut as storage, gives its place back and is not remember
   assert.equal(calls, 2);
 });
 
+test('a store that never answers the open is cut as storage, answers every waiter and gives its place back', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let calls = 0;
+  let releases = 0;
+  const started = deferred();
+  const { check } = createFileCheck({
+    takePlace: async () => ({ waited: false, release() { releases += 1; } }),
+    open: () => { calls += 1; started.resolve(); return new Promise<OpenedBlobBody>(() => undefined); },
+  });
+  const input = { key: 'k', digest: hex(page), size: page.length, account: 'a' };
+  const first = check.check(input);
+  const alsoWaiting = check.check(input);
+  await started.promise;
+  await new Promise<void>((done) => setImmediate(done)); // the silence timer is armed
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await first, { ok: false, reason: 'storage' });
+  assert.deepEqual(await alsoWaiting, { ok: false, reason: 'storage' });
+  assert.equal(calls, 1);
+  assert.equal(releases, 1);
+  const retry = check.check(input);
+  await new Promise<void>((done) => setImmediate(done));
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await retry, { ok: false, reason: 'storage' });
+  assert.equal(calls, 2);
+  assert.equal(releases, 2);
+});
+
+test('a store that never answers the open answers left when the last waiter leaves; a late body is closed and a late failure swallowed', async () => {
+  const input = { key: 'k', digest: hex(page), size: page.length, account: 'a' };
+  const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise<void>((done) => setImmediate(done)); };
+  {
+    let resolveOpen!: (body: OpenedBlobBody) => void;
+    const opening = new Promise<OpenedBlobBody>((done) => { resolveOpen = done; });
+    const started = deferred();
+    const cancels: string[] = [];
+    let releases = 0;
+    const { check } = createFileCheck({
+      takePlace: async () => ({ waited: false, release() { releases += 1; } }),
+      open: () => { started.resolve(); return opening; },
+    });
+    const firstGone = new AbortController();
+    const secondGone = new AbortController();
+    const pending1 = check.check({ ...input, signal: firstGone.signal });
+    const pending2 = check.check({ ...input, signal: secondGone.signal });
+    await started.promise;
+    firstGone.abort();
+    secondGone.abort();
+    assert.deepEqual(await pending1, { ok: false, reason: 'left' });
+    assert.deepEqual(await pending2, { ok: false, reason: 'left' });
+    assert.equal(releases, 1);
+    resolveOpen(openedBody(page, undefined, () => cancels.push('k')));
+    await settle();
+    assert.deepEqual(cancels, ['k']);
+  }
+  {
+    let rejectOpen!: (error: unknown) => void;
+    const opening = new Promise<OpenedBlobBody>((_done, reject) => { rejectOpen = reject; });
+    const started = deferred();
+    let releases = 0;
+    const { check } = createFileCheck({
+      takePlace: async () => ({ waited: false, release() { releases += 1; } }),
+      open: () => { started.resolve(); return opening; },
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const leaving = new AbortController();
+      const pending = check.check({ ...input, signal: leaving.signal });
+      await started.promise;
+      leaving.abort();
+      assert.deepEqual(await pending, { ok: false, reason: 'left' });
+      assert.equal(releases, 1);
+      rejectOpen(new Error('late storage failure'));
+      await settle();
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  }
+});
+
 test('wrong content: digest and length failures are kept one minute, then retried', async () => {
   let now = 0;
   const { check, calls } = harness({ k: page, s: page }, { now: () => now });
