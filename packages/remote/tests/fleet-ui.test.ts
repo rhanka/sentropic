@@ -31,7 +31,7 @@ function page(t: TestContext, rows: readonly SessionRow[], view?: string) {
       [...f.root.ownerDocument.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find((node) => node.textContent!.includes(says('pane.expandAll')))!.click();
     },
     line: (name: string) => [...f.root.querySelectorAll<HTMLButtonElement>('.groupLine .group')].find((node) => node.querySelector('span')!.textContent === name)!,
-    current: () => [...f.root.querySelectorAll('.remote-pane [aria-current=true]')].map((node) => node.getAttribute('aria-label')),
+    current: () => [...f.root.querySelectorAll('.remote-pane [aria-current=true]')].map((node) => node.getAttribute('aria-label')!.split(' · ')[0]),
     portfolios: () => texts('.groupLine:not(.repo) .group > span:first-of-type'),
     repositories: () => texts('.groupLine.repo .group > span:first-of-type'),
     sessions: () => texts('[data-session-id] .st-chatSessionList__title'),
@@ -56,7 +56,7 @@ const at = (sid: string, portfolio: number, repo: number, more: Partial<SessionR
 test('portfolios and repositories follow their order, a conductor comes first, and a session that waits moves nothing', async (t) => {
   const last = at('a', 2, 9);
   const alone = { ...work, sid: 'i', name: 'Autre' };
-  const f = page(t, [last, at('b', 0, 5), at('c', 0, 3), at('d', 0, 3, { role: 'conductor' }), at('e', 1, 1),
+  const f = page(t, [last, at('b', 0, 5), at('c', 0, 3), at('d', 0, 3, { role: 'Conductor' }), at('e', 1, 1),
     at('f', 7, 2, { portfolioOrder: undefined, portfolioName: 'Zeste' }), at('g', 6, 2, { portfolioOrder: undefined, portfolioName: 'Écume' }),
     { ...work, sid: 'h', name: 'Seule' }, alone]);
   await f.unfold();
@@ -82,6 +82,24 @@ test('sessions of one repository share its line, by its identifier alone, and a 
   await f.unfold();
   assert.deepEqual(f.repositories(), ['depot-1', 'depot-1', 'depot-1', 'depot-1'], 'one line for a and b, and none is merged by its name');
   assert.ok(button(f.root, 'Session b').closest('[data-row]')!.contains(button(f.root, 'Session a')));
+});
+
+test('what is wrong above a parent leaves its own sub-sessions in place, and a loop hides nobody', async (t) => {
+  const f = page(t, [at('a', 0, 1, { parentSid: 'b' }), at('b', 0, 1, { parentSid: 'far' }), at('far', 0, 2),
+    at('x', 0, 1, { parentSid: 'y' }), at('y', 0, 1, { parentSid: 'x' }), at('z', 0, 1, { parentSid: 'x' }), at('s', 0, 1, { parentSid: 's' })]);
+  await f.unfold();
+  assert.equal(f.sessions().length, 7);
+  const holds = (parent: string, child: string) => button(f.root, 'Session ' + parent).closest('[data-row]')!.contains(button(f.root, 'Session ' + child));
+  assert.deepEqual([holds('b', 'a'), holds('far', 'b'), holds('x', 'z'), holds('x', 'y'), holds('y', 'x')], [true, false, true, false, false]);
+});
+
+test('the spoken name of a row ends with its state, which its description does not say again', (t) => {
+  const f = page(t, [at('a', 0, 1, { role: 'reviewer', summary: { activity: 'waiting_human', model: 'claude-opus-5-6' } }), at('b', 0, 1, { operable: false, excluded: true })]);
+  const heard = ['Session a', 'Session b'].map((name) => {
+    const row = [...f.root.querySelectorAll('[data-session-id]')].find((node) => node.textContent!.includes(name))!;
+    return [row.getAttribute('aria-label'), (row.getAttribute('aria-describedby') ?? '').split(' ').some((id) => /-(state|mark)$/.test(id))];
+  });
+  assert.deepEqual(heard, [['reviewer · Session a · attend ta réponse', false], ['Session b · Non partagée', false]]);
 });
 
 test('nine portfolios begin folded, and what the person opens stays open', async (t) => {
@@ -197,7 +215,7 @@ test('a folded portfolio, repository or conductor says that a session in it wait
   const fold = (name: string) => f.root.querySelector<HTMLButtonElement>(`button[aria-label="${says('pane.collapse')} ${name}"]`)!.click();
   fold('Session a');
   assert.deepEqual(signs(), ['awaiting']);
-  assert.ok(button(f.root, 'conductor · Session a, une session attend ta réponse'));
+  assert.ok(button(f.root, 'conductor · Session a · ' + says('work.open') + ', une session attend ta réponse'));
   fold('depot-1');
   fold('Portefeuille 1');
   assert.deepEqual(signs(), ['awaiting', 'blocking']);

@@ -72,7 +72,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const turn = current(feed.messages.at(-1));
     // Nobody answers what the screen does not show yet.
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
-    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn, sends: takesText(), answers: can().answer, plain: can().plain, last: lastOf(feed.messages), doing: can().state };
+    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn, sends: can().claude && state === 'live' ? undefined : takesText(), answers: can().answer, plain: can().plain, last: lastOf(feed.messages), doing: can().state };
   }, draw, () => log.latest());
   const panel = controls(parent, actions, agent);
 

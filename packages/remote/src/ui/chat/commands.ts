@@ -49,6 +49,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   let outcome = '';
   /** Why the workstation refused the last text. */
   let why = '';
+  /** The conversation showed the text that was not confirmed: nobody has to look at the terminal for it. */
+  let seen = false;
   /** What was typed and is not confirmed, and the last message before it. */
   let typed: { readonly text: string; readonly after?: string } | undefined;
   /** This text leaves again as soon as control is back. */
@@ -96,7 +98,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     if ((state !== 'live' || !view) && !unread()) return 'unavailable';
     if (current) return outcome;
     // A text of this field has its own sentence for it.
-    if (unsure) return outcome === 'unconfirmed' ? outcome : 'unsure';
+    if (unsure && !seen) return outcome === 'unconfirmed' ? outcome : 'unsure';
     if (requests) return 'approval';
     if (waiting) return 'waiting';
     if (running()) return context().plain ? 'busy' : 'working';
@@ -198,6 +200,12 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       if (!plain || outcome !== 'unconfirmed' || !typed || !last || last.key === typed.after || last.text.trim() !== typed.text.trim()) return;
       draft.text = '';
       outcome = 'applied';
+      seen = true;
+    },
+    /** The next text opens the terminal again by itself. */
+    get seen() {
+      const { unsure, canAcquire } = terminal.snapshot();
+      return seen && unsure && canAcquire;
     },
     retry() {
       if (!this.doubt) return;
@@ -212,7 +220,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       outcome = 'cleared';
       changed();
     },
-    /** Nothing leaves, a stop neither: its key would refuse a request that is only answered on the workstation. */
+    /** No text leaves. A stop still does. */
     get shut() {
       const now = context();
       return (now.answers === false && now.requests > 0) || (unread() && !current && closedFor(now) !== '');
@@ -252,6 +260,11 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
         return;
       }
       outcome = '';
+      if (this.seen) {
+        again = message;
+        terminal.acquire();
+        return;
+      }
       const { lines } = terminal.snapshot();
       terminal.withControl(() => leave(lines, message), kept, direct() ? fencedEpoch : undefined);
       changed();
@@ -259,7 +272,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     /** Stops the answer that goes on, and leaves the draft alone. */
     stop() {
       const turn = running();
-      if (!turn || this.stopping || this.shut || context().plain) return;
+      if (!turn || this.stopping || context().plain) return;
       forgetHalt();
       outcome = '';
       terminal.withControl(() => {
@@ -282,7 +295,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     freeze() { if (current?.key && outcome === 'pending') finish('uncertain'); },
     /** The person has looked at the terminal: the field opens again, and its text is theirs to send or to erase. */
     thaw() {
-      if (outcome !== 'uncertain' && outcome !== 'unconfirmed') return;
+      if (outcome !== 'uncertain' && outcome !== 'unconfirmed' && !seen) return;
+      seen = false;
       current = undefined;
       outcome = '';
       if (again === undefined) return;

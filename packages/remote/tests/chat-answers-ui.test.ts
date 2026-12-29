@@ -383,9 +383,24 @@ test('a session that takes no answer from here shows its request without a butto
   await f.wait();
   assert.deepEqual(f.buttons(), []);
   assert.equal(f.root.querySelector('#conversation')!.textContent!.split('Réponds dans la session, sur ton poste.').length, 2);
-  f.write('Oui');
-  assert.equal(f.main().disabled, true);
+  assert.equal(f.field.readOnly, true);
+  assert.equal(f.root.querySelector<HTMLButtonElement>('.chat-composer-stop-button')!.disabled, false);
 });
+
+for (const [cliHost, row, buttons] of [
+  ['claude', {}, 2], ['claude', { canAnswer: false }, 0],
+  ...['codex', 'vibe', 'muse'].flatMap((tool) => [[tool, {}, 0], [tool, { canRead: true }, 0], [tool, { canAnswer: true }, 2]] as const),
+] as const) {
+  test(`${cliHost} ${JSON.stringify(row)}: ${buttons} buttons to answer from here`, async (t) => {
+    const f = await reading(t, cards.bash);
+    f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, cliHost, ...row }] });
+    await f.wait();
+    assert.equal(f.buttons().length, buttons);
+    const stop = [...f.root.querySelectorAll<HTMLButtonElement>('.chat-composer-stop-button')];
+    if (cliHost === 'claude') assert.deepEqual(stop.map(({ disabled }) => disabled), [false], 'its stop stays');
+    if ('canRead' in row) assert.equal(stop.length, 0);
+  });
+}
 
 test('a card has its buttons only while the workstation says that it takes an answer, and with a whole handle', async (t) => {
   const { completePermissionContext, permissionResponse, ...unsaid } = able;

@@ -230,13 +230,18 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
             const state = row.mark?.alone ? row.mark.text : props.statusLabels[row.status ?? ''] ?? row.status;
             if (placed.has(row.stationId)) button.title = [name, state].filter(Boolean).join('\n');
             else if (row.mark?.alone) button.title = row.mark.text;
-            button.setAttribute('aria-label', name);
+            const said = [name, state].filter(Boolean).join(' · ');
+            button.setAttribute('aria-label', said);
+            // The state ends the name: the description does not say it again.
+            const about = (button.getAttribute('aria-describedby') ?? '').split(' ').filter(id =>
+              id && !id.endsWith('-state') && !(row.mark?.alone && id.endsWith('-mark')));
+            if (about.length) button.setAttribute('aria-describedby', about.join(' ')); else button.removeAttribute('aria-describedby');
             markTool(button, row.agent);
             // A folded conductor keeps its own sign, and says in front of it what waits below.
             const below = collapsed().has(row.id) ? strongest(session.children.map(({ decision }) => decision)) : null;
             if (below) {
               button.dataset.below = below;
-              button.setAttribute('aria-label', saidBelow(name, session.children, below, localeOf(doc)));
+              button.setAttribute('aria-label', saidBelow(said, session.children, below, localeOf(doc)));
             } else delete button.dataset.below;
           };
           labels.set(row.id, row.title);
@@ -245,19 +250,21 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       }
       // Resolve after collecting every row. A malformed cycle must never swallow a session.
       for (const { node, group, parentId } of sessions.values()) {
-        const parent = parentId ? sessions.get(parentId) : undefined;
-        const seen = new Set([node.key]);
-        let target = group;
-        for (let ancestor = parent; ancestor && parent; ancestor = ancestor.parentId ? sessions.get(ancestor.parentId) : undefined) {
-          if (ancestor.group !== group || seen.has(ancestor.node.key)) { target = group; break; }
+        // A parent counts in the same group only. What is wrong further up changes nothing for this session.
+        const above = (id?: string) => { const found = id ? sessions.get(id) : undefined; return found?.group === group ? found : undefined; };
+        const parent = above(parentId);
+        const seen = new Set<string>();
+        let looped = false;
+        for (let ancestor = parent; ancestor && !seen.has(ancestor.node.key); ancestor = above(ancestor.parentId)) {
           seen.add(ancestor.node.key);
-          target = parent.node;
+          looped ||= ancestor.node === node;
         }
+        const target = parent && !looped ? parent.node : group;
         target.children.push(node);
         if (target.kind === 'agent') target.childCount = target.children.length;
       }
       // With a portfolio, every line has a place that no state changes. Without one, the sessions that wait come first.
-      const rank = ({ kind, role }: PaneItem) => role === 'conductor' ? 0 : ['portfolio', 'workspace', 'agent', 'shared'].indexOf(kind) + 1;
+      const rank = ({ kind, role }: PaneItem) => fold(role ?? '') === 'conductor' ? 0 : ['portfolio', 'workspace', 'agent', 'shared'].indexOf(kind) + 1;
       const collator = new Intl.Collator(localeOf(doc), { numeric: true, sensitivity: 'base' });
       const inOrder = (list: PaneItem[]) => list.sort((left, right) => rank(left) - rank(right) ||
         (orders.get(left) ?? 0) - (orders.get(right) ?? 0) ||

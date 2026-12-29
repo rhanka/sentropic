@@ -173,7 +173,7 @@ test('the list marks what was said since a session was open, and holds its place
   update({ ...other, summary: { lastLine: 'Which version?', state: 'waiting' } });
   assert.match(row('Release notes'), /Which version\?.*New activity$/);
   assert.equal(signOf(button(list, 'Release notes')), 'waiting for your answer');
-  const order = () => [...list.querySelectorAll('[data-session-id]')].map((item: any) => item.getAttribute('aria-label'));
+  const order = () => [...list.querySelectorAll('[data-session-id]')].map((item: any) => item.getAttribute('aria-label').split(' · ')[0]);
   assert.deepEqual(order(), ['Build review', 'Release notes']);
   list.dispatchEvent(new f.window.Event('pointerleave'));
   assert.deepEqual(order(), ['Release notes', 'Build review']);

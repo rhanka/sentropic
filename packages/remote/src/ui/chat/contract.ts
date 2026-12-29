@@ -19,6 +19,8 @@ export interface Abilities {
   readonly read?: boolean;
   readonly send?: boolean;
   readonly answer?: boolean;
+  /** It is Claude: while its conversation is read, that conversation alone says what it takes. */
+  readonly claude?: boolean;
   /** Its tool takes one plain line and no stop from here: Codex, Vibe, Muse. */
   readonly plain?: boolean;
   /** Its portfolio and its repository, to find it on the workstation. */

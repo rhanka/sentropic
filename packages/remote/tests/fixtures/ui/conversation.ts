@@ -34,6 +34,8 @@ export async function conversation(t: TestContext, { says = readOnly, story = []
   const [socket] = f.sockets;
   const wait = async (ms = 0) => { t.mock.timers.tick(ms); await flow(); await new Promise<void>((resolve) => { f.window.requestAnimationFrame(() => resolve()); }); };
   socket.ready();
+  // Codex needs the word of its workstation to be answered from here.
+  row = { canAnswer: true, ...row };
   socket.emit(snapshotPart(1, 'desk', 'a', [{ ...work, ...row }]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
   openConversation(f.root, work.name!).click();

@@ -479,6 +479,10 @@ export const messages = {
   },
   'chat.unread.connecting': { en: 'Connecting to the session… Your text stays here.', fr: 'Liaison avec la session… Ton texte reste ici.' },
   'chat.unread.kept': { en: 'Not sent. Your text stays here.', fr: 'Non envoyé. Ton texte reste ici.' },
+  'chat.unread.unconfirmed': {
+    en: 'It is not known whether your text arrived. Check on your workstation before you try again.',
+    fr: 'On ne sait pas si ton texte est arrivé. Regarde sur ton poste avant de réessayer.',
+  },
   'chat.unread.applied': { en: 'Sent to the session.', fr: 'Envoyé à la session.' },
   'chat.unstated': { en: 'The state of this session is unknown. Write on your workstation.', fr: 'L’état de cette session est inconnu. Écris sur ton poste.' },
   'chat.unsendable': { en: 'This session does not take messages from here. Write on your workstation.', fr: 'Cette session ne prend pas de message d’ici. Écris sur ton poste.' },

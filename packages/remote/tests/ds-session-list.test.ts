@@ -37,7 +37,8 @@ test('a row says its name, then its sign, what no sign says, its tool, its figur
   }));
   const row = button(list, 'Session a');
   const said = row.getAttribute('aria-describedby')!.split(' ').map((id) => doc.getElementById(id)!).map((node) => node.getAttribute('aria-label') ?? node.textContent);
-  assert.deepEqual(said, ['waits for you', 'out of tokens', 'Opus 5.6', 'served by GPT-5.4', 'Atelier', 'context left: 62%', 'quota left: 57%', 'Which version?',
+  assert.equal(row.getAttribute('aria-label')!.split(' · ').at(-1), 'waits for you');
+  assert.deepEqual(said, ['out of tokens', 'Opus 5.6', 'served by GPT-5.4', 'Atelier', 'context left: 62%', 'quota left: 57%', 'Which version?',
     'last progress 14:20', '2 requests', 'New']);
   assert.equal(row.dataset.tool, '0');
   assert.doesNotMatch(row.textContent!, /waits for you|Claude/, 'a sign has no word next to it');

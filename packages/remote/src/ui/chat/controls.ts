@@ -21,7 +21,7 @@ const CLOSED = ['approval', 'waiting', 'unstated', 'unsendable', 'busy'];
 export function controlState(doc: Document, commands: Commands, closed: boolean, hasStatus: boolean) {
   const label = (value: string) => {
     const own = `chat.unread.${value}`;
-    const key = value === 'unconfirmed' && commands.doubt ? 'chat.unconfirmed'
+    const key = value === 'unconfirmed' && commands.doubt && !commands.unread ? 'chat.unconfirmed'
       : (commands.unread || (commands.says && value === 'connecting') || (value === 'kept' && commands.why)) && Object.hasOwn(messages, own) ? own : SHARED[value] ?? `chat.${value}`;
     return Object.hasOwn(messages, key) ? t(doc, key as MessageKey, { sign: '', word: '', ...commands.misread }) : '';
   };
@@ -46,8 +46,8 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
   return {
     draft, running, actionKey, why, hint: hint === why ? '' : hint, controlNotice: commands.controlNotice,
     disabled: closed && !draft, readOnly,
-    blocked: closed || reach === 'off' || reach === 'over' ||
-      commands.shut || (running ? stopping : reach === 'asking' || !!reason || !draft.trim()),
+    blocked: closed || (reach === 'off' && !commands.seen) || reach === 'over' ||
+      (running ? stopping : commands.shut || reach === 'asking' || !!reason || !draft.trim()),
   };
 }
 

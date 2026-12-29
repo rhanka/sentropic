@@ -61,7 +61,7 @@
             const metadata = props.metadata?.();
             const state = props.terminal.snapshot();
             info = live && !state.refused ? metadata : { ...metadata, model: undefined };
-            unsure = state.unsure && state.canAcquire;
+            unsure = state.unsure && state.canAcquire && !commands.seen;
             doubt = commands.doubt;
             unavailable = state.refused || commands.blocked() === 'unavailable';
             refresh = () => { controls = controlState(parent.ownerDocument, commands, closed, hasStatus); };

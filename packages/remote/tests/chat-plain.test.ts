@@ -9,7 +9,7 @@ import { tape } from './fixtures/ui/tape.ts';
 
 const says = (key: keyof typeof messages) => messages[key].fr;
 /** What the person asked, and nothing more yet. */
-const told = (text: string) => { const turn = tape('new'); turn.user(text); return turn.events; };
+const told = (text: string, over = false) => { const turn = tape('new'); turn.user(text); if (over) turn.done(); return turn.events; };
 const idle = { summary: { activity: 'idle' } };
 async function session(t: TestContext, row: Partial<SessionRow> = { cliHost: 'codex' }, story?: Parameters<typeof conversation>[1]) {
   const f = await conversation(t, { locale: 'fr', row: { canRead: true, canSend: true, ...idle, ...row }, ...story });
@@ -121,10 +121,24 @@ test('what is cleared here goes from the field alone', async (t) => {
 
 test('a text that the conversation shows meanwhile does not leave twice', async (t) => {
   const f = await doubted(t);
-  await f.site.tell(told('Bonjour'));
+  await f.site.tell(told('Bonjour', true));
   await f.wait(1000);
   assert.deepEqual([f.field.value, f.typed().length], ['', 2]);
   assert.equal(f.root.textContent!.includes(says('chat.retry')), false);
+  assert.equal(f.root.textContent!.includes(says('control.checked')), false, 'nothing is left to check');
+  f.write('Autre chose');
+  assert.equal(f.main().disabled, false);
+  f.main().click();
+  await f.wait();
+  assert.deepEqual(f.typed().slice(2), ['Autre chose']);
+  await f.applied(3);
+  await f.applied(4);
+  assert.deepEqual([f.field.value, f.typed().length], ['', 4]);
+});
+
+test('without a conversation to look at, a doubt sends the person to the workstation', async (t) => {
+  const f = await doubted(t, { cliHost: 'vibe', canRead: false });
+  assert.equal(f.hint(), says('chat.unread.unconfirmed'));
 });
 
 test('Claude keeps its button after a doubt', async (t) => {

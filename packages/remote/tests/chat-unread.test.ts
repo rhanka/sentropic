@@ -89,6 +89,15 @@ test('without the word of the workstation there is no field, and a readable conv
     f.write('Bonjour');
     assert.equal(f.main().disabled, false);
   });
+  await t.test('Claude, whatever the list says', async (t) => {
+    for (const activity of ['idle', 'waiting_background', 'unknown']) {
+      const f = await conversation(t, { says: capabilities, locale: 'fr', row: { cliHost: 'claude', canSend: false, canRead: true, workStatus: 'unknown', summary: { activity } } });
+      assert.equal(f.field.readOnly, false);
+      f.write('/clear\nsuite');
+      assert.deepEqual([f.main().disabled, f.hint()], [false, ''], activity);
+      t.mock.timers.reset();
+    }
+  });
   await t.test('readable, and takes nothing', async (t) => {
     for (const [activity, reason] of [['idle', 'chat.unsendable'], ['working', 'chat.busy'], ['unknown', 'chat.unstated']] as const) {
       await t.test(activity, async (t) => {
