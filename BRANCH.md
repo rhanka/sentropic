@@ -59,10 +59,10 @@
   - [x] FR/EN page from `Accept-Language` (FR default): escaped linked page title, what is lost (comments included), minutes left, current version, signed-in confirmation only, way back to `/`.
   - [x] `Cache-Control: no-store` and `Referrer-Policy: same-origin`; browser navigations get question/allowed/gone/sign-in pages, fetch clients keep 204 and JSON codes; Origin and Sec-Fetch-Site checks unchanged.
   - [x] Tests in `packages/pages/tests/artifact-routes.test.ts`, real click included.
-- [ ] **Lot 2 — Recipe where the model reads it**
-  - [ ] `instructions` of the `initialize` result with the full simple cycle.
-  - [ ] Same worked cycle in `packages/pages/docs/mcp.md`.
-  - [ ] Test on the `initialize` instructions.
+- [x] **Lot 2 — Recipe where the model reads it**
+  - [x] `instructions` of the `initialize` result with the full simple cycle; the user alone approves a deletion, never the model.
+  - [x] Same worked cycle in `packages/pages/docs/mcp.md`.
+  - [x] Test on the `initialize` instructions.
 - [ ] **Lot 3 — Truthful schemas, same-key retry**
   - [ ] Pages-local `required` lists of `artifacts_publish`, `artifacts_delete`, `artifacts_revert` in `tools/list`.
   - [ ] Delete double bound to the first key; retry with the same key; a different key gets a fresh `confirmation_required`.

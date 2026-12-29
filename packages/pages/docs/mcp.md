@@ -56,9 +56,12 @@ token for another audience is refused with `invalid_token`.
 Sign in to the Pages site once first (see above): until that sign-in, every
 `tools/call` answers `access_denied`.
 
-1. `artifacts_ensure` creates the page or finds it (`bindingName`, `idempotencyKey`).
-2. First publication: `artifacts_publish` with `files` and
-   `expectedCurrentReleaseId: null` (the page has no version yet).
+1. Existing page: `artifacts_list` gives its `artifactId` and
+   `currentReleaseId`. New page: `artifacts_ensure` with a new
+   `bindingName` and a title; the same `bindingName` returns the same page.
+2. First version: `artifacts_publish` with `files` (one named `index.html`)
+   and `expectedCurrentReleaseId: null` (the page has no version yet), then
+   give the user the `stableUrl` of the answer.
 3. Read back: `artifacts_get_source` gives the current files and release.
 4. Edit: `artifacts_publish` again with `edits` (small `oldStr`/`newStr` changes)
    and that observed `expectedCurrentReleaseId`. A full `files` publication with
@@ -67,9 +70,11 @@ Sign in to the Pages site once first (see above): until that sign-in, every
    `targetReleaseId` and the observed `expectedCurrentReleaseId` returns to an
    earlier version.
 6. Delete is two calls (see "Delete keeps a browser confirmation for now"):
-   `artifacts_delete` answers `confirmation_required` with a `managementUrl`;
-   confirm there in a browser, then repeat the identical call with the same
-   `idempotencyKey` plus the `confirmationRef`.
+   `artifacts_delete` with `expectedCurrentReleaseId` set to the current
+   release answers `confirmation_required` with a `managementUrl`. Give that
+   URL to the user and wait: only the user may open it and approve, never
+   you, even with a browser tool. When the user says it is done, repeat the
+   same call with the same `idempotencyKey` plus the `confirmationRef`.
 
 Two rules keep the cycle safe:
 
@@ -77,6 +82,11 @@ Two rules keep the cycle safe:
   covers one intent only: changed words or files need a new key.
 - Stale release: if a call fails because the current version changed, re-read
   (`artifacts_get_source` or `artifacts_list_versions`), then retry with a new key.
+  The same re-read applies to `conflict` and `confirmation_stale`.
+- Delete refused: `confirmation_invalid` means not approved yet, or an argument
+  changed; `confirmation_expired` means repeat without `confirmationRef` to get
+  a new link. `access_denied` on every call means the one-time Pages sign-in
+  above is still missing.
 
 ## List of pages
 
@@ -188,13 +198,15 @@ cases, commit the same `uploadId` again with another path.
 ## Delete keeps a browser confirmation for now
 
 `artifacts_delete` exists, but completing it needs one browser step under
-the site session cookie. The first `tools/call` answers with
-`confirmation_required` and a `managementUrl` (valid 10 minutes); opening
-that URL shows a Confirm-deletion page, and confirming there (POST) approves
-the deletion. A repeat MCP `tools/call` with the same arguments plus the
-returned `confirmationRef` then deletes. The approve route explicitly rejects
-Bearer credentials and resolves the actor from the site session, so there is
-no MCP-only delete today.
+the site session cookie. The first `tools/call`, with
+`expectedCurrentReleaseId` set to the current release, answers with
+`confirmation_required` and a `managementUrl` (valid 10 minutes). Give that
+URL to the user and wait: only the user may open it and approve, never you,
+even with a browser tool. Approving there does not delete yet; when the user
+says it is done, repeat the same call with the same `idempotencyKey` plus the
+returned `confirmationRef`, and that call deletes. The approve route
+explicitly rejects Bearer credentials and resolves the actor from the site
+session, so there is no MCP-only delete today.
 
 Why: delete is the one irreversible, destructive gate, and it predates this
 MCP work. Deleting from Claude alone comes after per-workspace isolation,

@@ -21,13 +21,19 @@ export const pagesMcpPath = '/api/v1/mcp/apps/pages';
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const readScope = 'pages:artifacts:read';
 const writeScope = 'pages:artifacts:write';
-const simpleCycleInstructions = 'Pages simple cycle. Sign in to the Pages site once first: until that one sign-in, every tool call answers access_denied. '
-  + 'Call artifacts_ensure to create or find the page, then artifacts_publish with expectedCurrentReleaseId: null for the first version. '
-  + 'Call artifacts_get_source to read the current files, then artifacts_publish again with edits and the observed expectedCurrentReleaseId to change the text. '
-  + 'Call artifacts_list_versions to list versions and artifacts_revert to return to an earlier release. '
-  + 'artifacts_delete first answers confirmation_required: open managementUrl in a browser, confirm there, then repeat the identical call with the same idempotencyKey plus confirmationRef. '
-  + 'If an answer is lost, repeat the identical call with the same idempotencyKey; never reuse a key for changed intent. '
-  + 'If a call fails because the release changed, re-read first (artifacts_get_source or artifacts_list_versions), then retry with a new key.';
+const simpleCycleInstructions = 'Pages publishes web pages. Existing page: call artifacts_list, take its artifactId and currentReleaseId. '
+  + 'New page: artifacts_ensure with a new bindingName and a title; the same bindingName returns the same page. '
+  + 'First version: artifacts_publish with files (one named index.html) and expectedCurrentReleaseId: null, then give the user the stableUrl of the answer. '
+  + 'Change: artifacts_get_source, then artifacts_publish with edits (or all files) and expectedCurrentReleaseId = the releaseId just read. '
+  + 'Go back: artifacts_list_versions, then artifacts_revert with targetReleaseId and expectedCurrentReleaseId = currentReleaseId. '
+  + 'Delete: artifacts_delete with expectedCurrentReleaseId = currentReleaseId answers confirmation_required. '
+  + 'Give managementUrl to the user and wait: only the user may open it and approve, never you, even with a browser tool. '
+  + 'When the user says it is done, repeat the same call with the same idempotencyKey plus confirmationRef. '
+  + 'confirmation_invalid: not approved yet, or an argument changed. '
+  + 'confirmation_expired: repeat without confirmationRef to get a new link. '
+  + 'Lost answer: repeat the identical call with the same idempotencyKey. '
+  + 'conflict or confirmation_stale: read again, then use a new idempotencyKey. '
+  + 'access_denied on every call: ask the user to sign in once on the Pages site.';
 
 type Application = ReturnType<typeof createPagesArtifactApplication>;
 type Actor = SiteActor & { scopes: readonly string[] };
@@ -158,8 +164,18 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   const manifest = createArtifactsManifest({ profile: host.profile, displayName: 'Pages' });
   // The Pages profile requires the compare-and-swap release on these three tools; the listed schema says so here only.
   const casRequired = new Set(['artifacts_publish', 'artifacts_delete', 'artifacts_revert']);
+  // Pages-local descriptions for clients that ignore `instructions`; the shared definitions stay frozen.
+  const localDescriptions: Partial<Record<ArtifactsToolName, string>> = {
+    artifacts_ensure: 'Pages: create a new page or find the existing page with the same bindingName. '
+      + 'Give bindingName and idempotencyKey; a new page also takes a title. The same bindingName always returns the same page.',
+    artifacts_delete: 'Pages: ask to permanently delete a page. Call with artifactId, expectedCurrentReleaseId '
+      + '(the current release) and idempotencyKey: the answer is confirmation_required with a managementUrl. '
+      + 'Give that URL to the user and wait: only the user may open it and approve, never you, even with a browser tool. '
+      + 'When the user says it is done, repeat the same call with the same idempotencyKey plus confirmationRef.',
+  };
   const tools = new Map((manifest.tools as readonly { name: ArtifactsToolName }[]).map(({ name }) => {
-    const { description, inputSchema, outputSchema, mutability } = ARTIFACTS_TOOL_DEFINITIONS[name];
+    const { inputSchema, outputSchema, mutability } = ARTIFACTS_TOOL_DEFINITIONS[name];
+    const description = localDescriptions[name] ?? ARTIFACTS_TOOL_DEFINITIONS[name].description;
     const listedSchema = casRequired.has(name) ? { ...inputSchema,
       required: [...new Set([...(inputSchema.required as string[] ?? []), 'expectedCurrentReleaseId'])] } : inputSchema;
     return [name, { name, description, inputSchema: listedSchema, outputSchema, annotations: {

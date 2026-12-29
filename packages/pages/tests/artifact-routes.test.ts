@@ -122,6 +122,12 @@ test('browser and MCP dispatch the same selected versions tool under the verifie
   assert.match(instructions, /expectedCurrentReleaseId/);
   assert.match(instructions, /same idempotencyKey/);
   assert.match(instructions, /confirmationRef/);
+  assert.match(instructions, /artifacts_list/);
+  assert.match(instructions, /index\.html/);
+  assert.match(instructions, /stableUrl/);
+  assert.match(instructions, /never you/);
+  assert.match(instructions, /confirmation_invalid/);
+  assert.match(instructions, /confirmation_expired/);
   const tools = (await (await rpc('tools/list'))?.json()).result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === 'artifacts_list_versions'));
   const mcp = await rpc('tools/call', { name: 'artifacts_list_versions', arguments: args });
