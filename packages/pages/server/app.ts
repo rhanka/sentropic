@@ -28,10 +28,18 @@ export { parsePagesOptions, type PagesOptions } from './options.ts';
 
 export { createPagesServer } from './standalone.ts';
 
+/** Fixed shapes only (DESIGN section 7): counts, identifiers and header names, never a value or a text. */
+export type FilesReport =
+  | { kind: 'survey'; files: number; ok: number; utf16: number; no_text: number; unread: number; names: string[] }
+  | { kind: 'no-place'; pageId: string; reason: 'utf-16' | 'no-text'; current: boolean }
+  | { kind: 'digest'; digest: string }
+  | { kind: 'store-header'; name: string };
+
 export type PagesDependencies = {
   assets?: string;
   s3Fetch?: FetchFn;
   log?: (message: string) => void;
+  report?: (event: FilesReport) => void;
 };
 
 /** The log line of a failure: the fixed text of a download that was cut, otherwise `line`. */
@@ -60,7 +68,7 @@ export function createPagesService(options: PagesOptions, dependencies: PagesDep
   return constructPages((onClose, shutdown) => buildService(options, dependencies, onClose, shutdown));
 }
 
-function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = console.error }: PagesDependencies,
+function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = console.error, report }: PagesDependencies,
   onClose: OnClose, shutdown: PagesLifecycle) {
   const { site, siteHost, mode, readerKey, sessionOptions, sessionRegistry, importApproval } = options;
   const admission = createBodyAdmission();
@@ -69,7 +77,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
 
   function adapters() {
     const zip = createZipReader();
-    const artifacts = options.artifacts && createPagesArtifacts(options.artifacts, log);
+    const artifacts = options.artifacts && createPagesArtifacts(options.artifacts, log, report);
     if (artifacts) onClose(() => artifacts.close().catch(() => log('Pages Artifacts shutdown failed')));
     const contentPool = artifacts?.readerHost.pool;
     const sessionPool = sessionRegistry && importApproval && (!contentPool || sessionRegistry !== options.artifacts?.connectionString)

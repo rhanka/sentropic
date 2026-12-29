@@ -31,6 +31,7 @@ import { userKeyFor } from '../adapters/s3.ts';
 import { ARTIFACT_READ_SCOPE, ARTIFACT_WRITE_SCOPE, type ArtifactActor, type ReleaseFile, type SiteSession } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { splitAccess } from './access-tool.ts';
+import type { FilesReport } from '../app.ts';
 import { createPagesArtifactApplication } from './artifact-application.ts';
 import { approvedImportQuery, approvedV0Import } from './cutover.ts';
 import type { PagesModerationOptions } from './moderation.ts';
@@ -154,11 +155,13 @@ export function parseArtifactOptions(env: Record<string, string | undefined>, mo
 
 type ArtifactOptions = NonNullable<ReturnType<typeof parseArtifactOptions>>;
 
-export function createPagesArtifacts(options: ArtifactOptions, log: (line: string) => void) {
-  return constructPages((onClose, shutdown) => buildArtifacts(options, log, onClose, shutdown));
+export function createPagesArtifacts(options: ArtifactOptions, log: (line: string) => void,
+  report: (event: FilesReport) => void = () => undefined) {
+  return constructPages((onClose, shutdown) => buildArtifacts(options, log, report, onClose, shutdown));
 }
 
-function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, onClose: OnClose, shutdown: PagesLifecycle) {
+function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
+  report: (event: FilesReport) => void, onClose: OnClose, shutdown: PagesLifecycle) {
   const { mode, browserUpload, site, storageScopeId, rawBase, issuer, maxPages, uploadAttempts, lookups,
     connectionString, approvalParams, endpoint, cookieSecret, region, bucket, writerCredentials, readerCredentials } = options;
   const s3Config = { endpoint, region, forcePathStyle: true,

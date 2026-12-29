@@ -1,9 +1,9 @@
-# Feature: Private files through nginx (Pages server part C1 to C10)
+# Feature: Private files through nginx (Pages server C1 to C10, then C11b to C14b)
 
 ## Objective
 - [ ] nginx sends the private files of Pages; the application only checks the right.
 - [ ] First server part only: C1 to C6b bench files, C7 CI lane, C8 signGet, C9 proxy-answer, C10 insertion-mark.
-- [ ] C11 and later stay out: another agent completes their design and owns DESIGN.md.
+- [x] Second server part on top of C1 to C10: C11b, C11c, C11a, C12a, C12b, C13a, C14a, C14b only. Not C13b, C15 or later; no yes is given yet.
 - [ ] Nothing built here is called by the running server yet: new modules only.
 
 ## Scope / Guardrails
@@ -26,6 +26,22 @@
   - [x] `packages/artifacts/tests/proxy-answer.test.ts`
   - [x] `packages/pages/server/insertion-mark.ts`
   - [x] `packages/pages/tests/insertion-mark.test.ts`
+  - [x] `packages/pages/server/app.ts` (report dependency only)
+  - [x] `packages/pages/server/v1/artifacts.ts` (report argument, header names, survey start and stop)
+  - [x] `packages/pages/server/v1/page-survey.ts`
+  - [x] `packages/pages/server/v1/file-check.ts`
+  - [x] `packages/pages/tests/page-survey.test.ts`
+  - [x] `packages/pages/tests/file-check.test.ts`
+  - [x] `apps/instance/uses/pages.ts`
+  - [x] `apps/instance/worker.ts`
+  - [x] `apps/instance/relay.ts`
+  - [x] `apps/instance/deploy/rollout.mjs`
+  - [x] `apps/instance/products.test.ts`
+  - [x] `apps/instance/worker.test.ts`
+  - [x] `apps/instance/relay.test.ts`
+  - [x] `apps/instance/deploy/render.test.mjs`
+  - [x] `packages/artifacts/src/content/handler.ts`
+  - [x] `packages/artifacts/tests/content-describe.test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -35,7 +51,8 @@
   - [x] `tmp/capture/**`
   - [x] `tmp/conductor-perf/**`
   - [x] `packages/pages/server/router.ts`
-  - [x] `packages/pages/server/app.ts`
+  - [x] `packages/pages/server/comments/**`
+  - [x] `packages/pages/server/v1/artifact-routes.ts`
   - [x] `.github/workflows/private-files-trial.yml`
 - [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - [x] `.github/workflows/**`
@@ -82,6 +99,8 @@
 - [x] **Lot 4 — Insertion mark (C10)**
   - [x] `insertion-mark`: longest usable text ending at the place, ASCII-only case folding, UTF-8 BOM skipped, UTF-16 refused by its first bytes
   - [x] Tests: corpus places, repeated text, accents, leading space, empty page
+- [x] **Lot 5 — Report, survey and file check (C11b, C11c, C11a)**
+  - [x] C11b: fixed `report` shapes from Pages to one JSON line on stdout; `log() {}` stays
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI
