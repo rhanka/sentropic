@@ -94,4 +94,79 @@ describe('the follow loop: stored, writes and the receipt', () => {
     expect(h.writes).toEqual([]);
     expect(h.delays).toEqual([]);
   });
+
+  it('refuses to start after three passing failures: tries at 0, 15 and 30 s', async () => {
+    const h = harness([PASSING]);
+    await expect(h.run()).resolves.toBe(1);
+    expect(h.asked).toEqual([0, 0, 0]);
+    expect(h.delays).toEqual([15_000, 30_000]);
+    expect(h.contacts).toEqual([]);
+  });
+
+  it('waits 15 s, 30 s, then 60 s after a first answer, and resets on any other answer', async () => {
+    const h = harness([ok(0, 0, 0), PASSING, PASSING, ok(0, 0, 0), PASSING], { abortAtAsk: 6 });
+    await expect(h.run()).resolves.toBe(0);
+    expect(h.delays).toEqual([15_000, 15_000, 30_000, 15_000, 15_000]);
+  });
+
+  it('asks follow_unknown again every 15 s until the first 200, then goes on', async () => {
+    const h = harness([UNKNOWN, UNKNOWN, ok(0, 0, 0)], { abortAtAsk: 4 });
+    await expect(h.run()).resolves.toBe(0);
+    expect(h.contacts).toEqual(['unknown']);
+    expect(h.delays).toEqual([15_000, 15_000, 15_000]);
+  });
+
+  it('ends with code 1 after 10 minutes without any 200', async () => {
+    const h = harness([UNKNOWN]);
+    await expect(h.run()).resolves.toBe(1);
+    expect(h.asked).toHaveLength(40);
+    expect(h.delays).toHaveLength(40);
+    expect(h.delays.reduce((sum, ms) => sum + ms, 0)).toBe(600_000);
+  });
+
+  it('ends at once with code 1 on follow_unknown after a 200 of the same run', async () => {
+    const h = harness([ok(0, 0, 0), UNKNOWN]);
+    await expect(h.run()).resolves.toBe(1);
+    expect(h.delays).toEqual([15_000]);
+  });
+
+  it('ends at once with code 1 on an invalid question, a bad signature or a wrong site', async () => {
+    for (const kind of ['invalid_request', 'bad_signature', 'wrong_site'] as const) {
+      const h = harness([{ kind }]);
+      await expect(h.run()).resolves.toBe(1);
+      expect(h.delays).toEqual([]);
+    }
+  });
+
+  it('ends on the third bad_time in a row, and a 200 resets the count', async () => {
+    const h = harness([BAD_TIME]);
+    await expect(h.run()).resolves.toBe(1);
+    expect(h.delays).toEqual([15_000, 15_000]);
+    const reset = harness([BAD_TIME, BAD_TIME, ok(0, 0, 0)], { abortAtAsk: 4 });
+    await expect(reset.run()).resolves.toBe(0);
+  });
+
+  it('ends on the fourth failed write in a row; a successful write resets the count', async () => {
+    const h = harness([ok(1, LATEST, 0)], { failWrites: 99 });
+    await expect(h.run()).resolves.toBe(1);
+    expect(h.attempts()).toBe(4);
+    expect(h.delays).toEqual([15_000, 15_000, 15_000]);
+    const reset = harness([ok(1, LATEST, 0), ok(1, LATEST, 0), ok(1, LATEST, 0), ok(1, LATEST, LATEST)], { failWrites: 2, abortAtAsk: 4 });
+    await expect(reset.run()).resolves.toBe(0);
+    expect(reset.attempts()).toBe(3);
+    expect(reset.writes).toEqual([{ waiting: 1, latest: LATEST }]);
+  });
+
+  it('ends by itself after 110 minutes, but never between a message and its receipt', async () => {
+    const h = harness([ok(0, 0, 0)]);
+    await expect(h.run()).resolves.toBe(0);
+    expect(h.asked).toHaveLength(440);
+    expect(h.delays.reduce((sum, ms) => sum + ms, 0)).toBe(6_600_000);
+    const crossing = harness(
+      [...Array.from({ length: 439 }, () => ok(0, 0, 0)), ok(1, LATEST, 0), PASSING, ok(1, LATEST, LATEST)],
+      { once: true });
+    await expect(crossing.run()).resolves.toBe(0);
+    expect(crossing.asked).toHaveLength(442);
+    expect(crossing.writes).toEqual([{ waiting: 1, latest: LATEST }]);
+  });
 });
