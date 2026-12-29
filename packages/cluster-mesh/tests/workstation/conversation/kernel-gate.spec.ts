@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { appendFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Discovery } from '../../../src/workstation/conversation/adapters/codex/process.js';
 import type { Adapter, Binding } from '../../../src/workstation/conversation/adapters/contract.js';
+import type { processAt } from '../../../src/workstation/conversation/adapters/vibe/proc-tree.js';
+import { discover } from '../../../src/workstation/conversation/adapters/vibe/process.js';
 import { createRegistry, readRoot } from '../../../src/workstation/conversation/adapters/registry.js';
 import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
@@ -17,10 +20,12 @@ import { nativeCatalogueSid } from '../../../src/workstation/local/h2a/runtime/r
 import { createRemoteAgentSandbox } from '../fixtures/remote-agent-sandbox.js';
 import { fixture, message, nativeId } from './vibe-capture-fixture.js';
 
+type Entry = NonNullable<Awaited<ReturnType<typeof processAt>>>;
 const host = vi.hoisted(() => ({
   codex: undefined as (() => Promise<Discovery>) | undefined,
   vibe: undefined as Adapter | undefined,
   reading: undefined as (() => void) | undefined,
+  tree: undefined as { exe: string; tui: Entry; server: Entry } | undefined,
 }));
 // No launcher evidence: only the live process can prove these conversations.
 vi.mock('../../../src/workstation/local/h2a/inject-ports.js', async importOriginal => ({
@@ -35,6 +40,11 @@ vi.mock('../../../src/workstation/conversation/adapters/vibe/index.js', async im
   ...await importOriginal<object>(),
   adapter: { cli: 'vibe', probe: (...args: Parameters<Adapter['probe']>) => host.vibe!.probe(...args),
     open: (...args: Parameters<Adapter['open']>) => host.vibe!.open(...args) },
+}));
+vi.mock('../../../src/workstation/conversation/adapters/vibe/proc-tree.js', async importOriginal => ({
+  ...await importOriginal<object>(),
+  foregroundVibe: async () => ({ process: host.tree!.tui, exe: host.tree!.exe }),
+  children: async () => [host.tree!.server.pid], processAt: async () => host.tree!.server,
 }));
 
 const sid = nativeCatalogueSid('fixture-terminal');
@@ -121,4 +131,51 @@ it.each(['first', 'older', 'live'])('sends nothing of the %s Codex page when the
   expect(send).toHaveBeenCalledTimes(before);
   expect(sent()).not.toMatch(/earlier|later/);
   expect(await catalogue.captureInstalled(sid, revision, binding)).toBe(false);
+});
+
+describe('a private Vibe server', () => {
+  async function terminal(options: { args?: string[]; locks?: string[]; pipes?: string[] } = {}) {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'vibe-server-')));
+    onTestFinished(() => { vi.unstubAllEnvs(); host.tree = undefined; rmSync(base, { recursive: true, force: true }); });
+    const file = (path: string, text = '', mode = 0o600) => {
+      mkdirSync(dirname(join(base, path)), { recursive: true });
+      writeFileSync(join(base, path), text, { mode });
+      return join(base, path);
+    };
+    const link = (path: string, target: string) => {
+      mkdirSync(dirname(join(base, path)), { recursive: true });
+      symlinkSync(target, join(base, path));
+    };
+    const python = file('install/bin/python', '', 0o700);
+    const entry = file('install/bin/vibe-app-server', '', 0o700);
+    file('install/bin/vibe', '', 0o700);
+    vi.stubEnv('PATH', join(base, 'install/bin'));
+    const sites = 'install/lib/python/site-packages';
+    file(`${sites}/mistral_vibe-3.2.7.dist-info/METADATA`, 'Metadata-Version: 2.4\nName: mistral-vibe\nVersion: 3.2.7\n');
+    file('tui/cmdline', 'vibe\0');
+    link('tui/cwd', base);
+    for (const [fd, target] of ['/dev/pts/5', '/dev/pts/5', ...options.pipes ?? ['pipe:[1]', 'pipe:[2]']].entries()) link(`tui/fd/${fd}`, target);
+    link('server/exe', python);
+    file('server/cmdline', ['python', entry, ...options.args ?? []].join('\0') + '\0');
+    link('server/fd/0', 'pipe:[1]');
+    link('server/fd/1', 'pipe:[2]');
+    for (const [index, id] of (options.locks ?? [nativeId]).entries()) {
+      const lock = file(`store/active/${id}.lock`);
+      link(`server/fd/${5 + index}`, lock);
+      file(`server/fdinfo/${5 + index}`, `flags:\t02\nlock:\t1: FLOCK  ADVISORY  WRITE 4300 00:1:${statSync(lock).ino} 0 EOF\n`);
+      mkdirSync(join(base, 'store/unified', id), { recursive: true, mode: 0o700 });
+    }
+    const common = { group: '1', tty: '1', foreground: '1' };
+    host.tree = { exe: join(base, sites, 'vibe/_bin/vibe-rs'),
+      tui: { ...common, pid: 4200, parent: 1, start: '15', path: join(base, 'tui') },
+      server: { ...common, pid: 4300, parent: 4200, start: '16', path: join(base, 'server') } };
+    return discover({ sid, identity: 'fixture', pid: 4200, start: '15', uid: process.getuid!() }, new AbortController().signal);
+  }
+
+  it('names the one conversation it holds, and stays closed when it is shared', async () => {
+    expect(await terminal()).toMatchObject({ pid: 4200, nativeId, version: '3.2.7' });
+    expect(await terminal({ args: ['--multiplex'] })).toBe('absent');
+    expect(await terminal({ pipes: ['pipe:[3]', 'pipe:[4]'] })).toBe('absent');
+    expect(await terminal({ locks: [nativeId, nativeId.replace(/1$/, '2')] })).toBe('ambiguous');
+  });
 });
