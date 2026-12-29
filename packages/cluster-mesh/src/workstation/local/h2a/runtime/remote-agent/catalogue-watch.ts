@@ -43,6 +43,7 @@ import type { Binding, Cli } from "../../../../conversation/adapters/contract.js
 import { projectCapture } from "./capture-identity.js";
 import { readLauncherCaptureEvidence } from "./capture-launcher.js";
 import { cliHost, sameBinding } from "../../../../conversation/adapters/registry.js";
+import { provenHere } from "../../../../conversation/adapters/qualified.js";
 import { readLoops } from "../../../../conversation/pane-loops.js";
 import { preparePane, sweepPane } from "../../../../conversation/pane-file.js";
 import { FinishedRows } from "./finished-rows.js";
@@ -1297,6 +1298,7 @@ export function createCatalogueProjector(
 
   async function captureInstalled(sid: string, revision: string, binding: Binding): Promise<boolean> {
     if (!captureBindingAllowed(sid, revision, binding)) return false;
+    if (provenHere(binding)) return true;
     const target = await resolveOpen(sid);
     if (!target.ok || target.cliHost !== binding.cli || target.pid !== binding.root.pid) return false;
     try {
