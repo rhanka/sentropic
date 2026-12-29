@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createReadGate } from '../server/comments/read-gate.ts';
+import { noteFailure, retryRead } from '../server/comments/read-retry.ts';
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve)); // one loop turn, no timer waited on
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (error?: unknown) => void;
@@ -66,4 +67,27 @@ test('a place is held past an abort until the work settles, and a failure frees 
   for (const n of [1, 2, 3]) held.gates[n].resolve(n);
   assert.deepEqual(await Promise.all(rest), [1, 2, 3]);
   assert.equal(gate.idle(), true);
+});
+test('a failed read under load is not made again while the gate is busy, and is when it is idle', async (t) => {
+  t.mock.method(console, 'error', () => undefined);
+  const gate = createReadGate(1), held = controlled(1), noWait = async () => undefined;
+  const holder = gate.run(held.work(0));
+  await turn();
+  const cancelled = () => Object.assign(new Error('cancelled'), { code: '57014' });
+  let runs = 0;
+  const always = async () => { runs += 1;
+    try { return await noteFailure<Response>(async () => { throw cancelled(); }); }
+    catch { return Response.json({ code: 'incomplete' }, { status: 503 }); } };
+  assert.equal((await retryRead(always, undefined, undefined, () => gate.idle(), noWait)).status, 503);
+  assert.equal(runs, 1, 'the gate is busy with the holder: no second attempt');
+  held.gates[0].resolve(0);
+  assert.equal(await holder, 0);
+  let again = 0;
+  const flaky = async () => { again += 1;
+    try { return await noteFailure<Response>(async () => {
+      if (again === 1) throw cancelled();
+      return Response.json({ ok: true });
+    }); } catch { return Response.json({ code: 'incomplete' }, { status: 503 }); } };
+  assert.equal((await retryRead(flaky, undefined, undefined, () => gate.idle(), noWait)).status, 200);
+  assert.equal(again, 2, 'the gate is idle again: the read is made once more');
 });

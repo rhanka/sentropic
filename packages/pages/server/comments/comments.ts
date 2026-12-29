@@ -13,6 +13,7 @@ import { CommentsReadError, createReadBudget } from './read-budget.ts';
 import { commentPages } from './read.ts';
 import { noteFailure, retryRead } from './read-retry.ts';
 import { createReadShare } from './read-share.ts';
+import { createReadGate } from './read-gate.ts';
 import { ATTRIBUTION, BODY_CODEC, pageResource, validateD1Creation, type D12Ctx } from './validate-d12.ts';
 import type { PageWrites } from './page-writes.ts';
 import type { FollowDisplay } from '../v1/follow-service.ts';
@@ -264,6 +265,7 @@ export function openPagesComments<Actor>(
   let opened: Promise<OpenedComments> | undefined;
   const readAll = createReadBudget();
   const readShare = createReadShare();
+  const readGate = createReadGate();
   function open() {
     return opened ??= initialize().catch((error) => {
       opened = undefined;
@@ -283,17 +285,26 @@ export function openPagesComments<Actor>(
     return readerJson(await page.withContext(() => answer(request, tail, page, authority)));
   } };
 
+  // Tails whose answer comes from the comments store: admitted reads and lifecycle chains, listings included.
+  // `/context` and `/labels` answer without it and are never gated; writes and the export return above.
+  const storeTail = (tail: string) => tail === '/threads/by-resource' || threadCommentsTail.test(tail) ||
+    readPath.test(tail) || lifecyclePath.test(tail);
+
   // The download makes many reads: each of them comes back here.
   function answer(request: MountRequest, tail: string, page: CommentsPage, authority: CommentsAuthority<Actor>) {
     const run = () => routePage(request, tail, page, authority);
     if (request.req.method !== 'GET' || tail === '/export') return run();
     const attempt = () => page.oneRead ? page.oneRead(run) : run();
+    // One gate place per attempt, held until that attempt settles, so the store never runs more than
+    // three reads of this pod at once; the wait counts in this request's own bounded time, above.
+    const gated = (signal?: AbortSignal) => storeTail(tail) ? readGate.run(attempt, signal) : attempt();
+    const idleOnly = storeTail(tail) ? () => readGate.idle() : undefined;
     const key = shareKeyFor(page, tail, request.target.slice(request.path.length));
-    if (!key) return retryRead(attempt, request.signal, request.arrived);
+    if (!key) return retryRead(() => gated(request.signal), request.signal, request.arrived, idleOnly);
     // The generation runs in this (the leader) member's page context and fresh oneRead, on a signal that
     // aborts only when every member has left; a member that left gets the same incomplete answer as a
     // stopped retry. Joiners never run `attempt` themselves.
-    return readShare.run(key, request.signal, (signal) => retryRead(attempt, signal, request.arrived))
+    return readShare.run(key, request.signal, (signal) => retryRead(() => gated(signal), signal, request.arrived, idleOnly))
       .catch((error) => {
         if (request.signal?.aborted) return Response.json({ code: 'incomplete' }, { status: 503 });
         throw error;

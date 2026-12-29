@@ -88,3 +88,16 @@ test('a read stopped by its time logs the cause it noted, not null', async (t) =
   assert.equal((await withinReadTime(arrived, async () => new Promise<Response>(() => {}), 100)).status, 503);
   assert.deepEqual(lines(), [{ event: 'comments_read_failed', attempts: null, errorClass: 'ReadTimeout', sqlState: null, condition: null }]);
 });
+
+test('under load a passing failure is answered at once; idle it is made again', async (t) => {
+  const log = t.mock.method(console, 'error', () => undefined);
+  const noWait = async () => undefined;
+  const busy = readOf(failure('57014'), failure('57014'), failure('57014'));
+  assert.equal((await retryRead(busy.read, undefined, undefined, () => false, noWait)).status, 503);
+  assert.equal(busy.runs(), 1, 'the gate is busy: a timeout under load adds no read');
+  assert.deepEqual(log.mock.calls.map(({ arguments: [line] }) => JSON.parse(line)), [
+    { event: 'comments_read_failed', attempts: 1, errorClass: 'Error', sqlState: '57014', condition: null }]);
+  const idle = readOf(failure('57014'));
+  assert.equal((await retryRead(idle.read, undefined, undefined, () => true, noWait)).status, 200);
+  assert.equal(idle.runs(), 2, 'the gate is idle: the isolated stall is made again');
+});
