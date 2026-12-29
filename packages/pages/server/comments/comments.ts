@@ -297,14 +297,14 @@ export function openPagesComments<Actor>(
     const attempt = () => page.oneRead ? page.oneRead(run) : run();
     // One gate place per attempt, held until that attempt settles, so the store never runs more than
     // three reads of this pod at once; the wait counts in this request's own bounded time, above.
-    const gated = (signal?: AbortSignal) => storeTail(tail) ? readGate.run(attempt, signal) : attempt();
+    const gated = (signal?: AbortSignal, begin?: () => void) => storeTail(tail) ? readGate.run(() => { begin?.(); return attempt(); }, signal) : attempt();
     const idleOnly = storeTail(tail) ? () => readGate.idle() : undefined;
     const key = shareKeyFor(page, tail, request.target.slice(request.path.length));
     if (!key) return retryRead(() => gated(request.signal), request.signal, request.arrived, idleOnly);
     // The generation runs in this (the leader) member's page context and fresh oneRead, on a signal that
     // aborts only when every member has left; a member that left gets the same incomplete answer as a
     // stopped retry. Joiners never run `attempt` themselves.
-    return readShare.run(key, request.signal, (signal) => retryRead(() => gated(signal), signal, request.arrived, idleOnly))
+    return readShare.run(key, request.signal, (signal, begin) => retryRead(() => gated(signal, begin), signal, request.arrived, idleOnly))
       .catch((error) => {
         if (request.signal?.aborted) return Response.json({ code: 'incomplete' }, { status: 503 });
         throw error;

@@ -26,7 +26,7 @@ async function untilSettled<T>(done: Promise<T>, signal?: AbortSignal, leave?: (
 }
 export interface ReadShare {
   /** Runs `work` as the leader of the generation for `key`, joins the pending one, or waits for the started one. */
-  run(key: string, signal: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<Response>): Promise<Response>;
+  run(key: string, signal: AbortSignal | undefined, work: (signal: AbortSignal, begin: () => void) => Promise<Response>): Promise<Response>;
   readonly size: number; // generations currently kept, so a settled one is provably gone
 }
 export function createReadShare(): ReadShare {
@@ -65,9 +65,8 @@ export function createReadShare(): ReadShare {
         const member = join(entry, key, signal);
         try {
           await Promise.resolve(); // one turn for the same burst to join, before the work is invoked
-          entry.started = true;
           if (!entry.members.size) throw abortError();
-          const shared = await materialise(await work(entry.controller.signal));
+          const shared = await materialise(await work(entry.controller.signal, () => { entry.started = true; }));
           if (entries.get(key) === entry) entries.delete(key);
           entry.resolve(shared);
           return mint(shared);

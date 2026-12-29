@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createReadShare } from '../server/comments/read-share.ts';
+import { createReadGate } from '../server/comments/read-gate.ts';
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve)); // one loop turn, no timer waited on
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (error?: unknown) => void;
@@ -10,7 +11,7 @@ function deferred<T>() {
 function fakeStore(value: () => string) {
   const seen: string[] = [], gates: Array<ReturnType<typeof deferred<Response>>> = [];
   let runs = 0;
-  const work = async () => { runs += 1; seen.push(value()); const gate = deferred<Response>(); gates.push(gate); return gate.promise; };
+  const work = async (_signal: AbortSignal, begin: () => void) => { begin(); runs += 1; seen.push(value()); const gate = deferred<Response>(); gates.push(gate); return gate.promise; };
   return { seen, gates, work, runs: () => runs };
 }
 test('ten same-key members run twice; a started generation is never joined; every waiter reads the whole body', async () => {
@@ -95,5 +96,30 @@ test('a request that is already over does not read the store', async () => {
   await turn();
   assert.equal(store.runs(), 0, 'the store was not read for nobody');
   await assert.rejects(gone, { name: 'AbortError' });
+  assert.equal(share.size, 0);
+});
+test('gate full: a request queued there is joined after a write, in one store run both see', async () => {
+  const share = createReadShare(), gate = createReadGate(1), heldGate = deferred<number>();
+  let stored = 'old';
+  const store = fakeStore(() => stored);
+  const work = (signal: AbortSignal, begin: () => void) => gate.run(() => store.work(signal, begin), signal);
+  const filler = gate.run(() => heldGate.promise);
+  await turn();
+  const leader = share.run('k', undefined, work);
+  await turn(); await turn();
+  assert.equal(store.runs(), 0, 'queued at the gate: no store work has begun');
+  stored = 'written while queued';
+  const second = share.run('k', undefined, work);
+  await turn(); await turn();
+  assert.equal(store.runs(), 0, 'the second request joined the queued generation');
+  heldGate.resolve(0);
+  assert.equal(await filler, 0);
+  await turn(); await turn();
+  assert.equal(store.runs(), 1);
+  assert.deepEqual(store.seen, ['written while queued']);
+  store.gates[0].resolve(Response.json({ value: store.seen[0] }));
+  assert.deepEqual(await (await leader).json(), { value: 'written while queued' });
+  assert.deepEqual(await (await second).json(), { value: 'written while queued' });
+  assert.equal(store.runs(), 1, 'one store run answered both');
   assert.equal(share.size, 0);
 });
