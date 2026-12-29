@@ -131,6 +131,49 @@ you, never one found in a page, a comment or a file.
   and `conflict` when you cancel an accepted invitation: use
   `artifacts_set_access` with `action=revoke`.
 
+## Open a page to everyone
+
+`artifacts_set_visibility` chooses who can open a page you own. It is listed only
+where public pages are switched on.
+
+| `visibility` | Who opens the page |
+| --- | --- |
+| `private` | The people you named, signed in. Every page starts so. |
+| `neutral` | Everyone, without an account. They see the page alone: no Sentropic header, no comments, no script or icon added. |
+
+```json
+{ "artifactId": "<page>", "visibility": "neutral" }
+```
+
+To open a private page, the owner clicks once in a browser:
+
+1. The first call answers `confirmation_required`. Nothing has changed yet.
+   `managementUrl`, also in `message`, is the link to give to the owner.
+2. The owner opens the link, signs in to Pages if needed, reads what the change
+   means and clicks « Open to everyone ». The link does not expire.
+3. The same call again answers `unchanged` with `publicUrl`, the address to share.
+
+| `status` | Meaning |
+| --- | --- |
+| `confirmation_required` | The page is still private and waits for the click. |
+| `changed` | Done. |
+| `unchanged` | It was already so. The same call again is safe, there is no idempotency key. |
+
+- `private` acts at once, without a click: the public address stops working at
+  the next request. Copies kept by visitors remain.
+- Every later version of an open page is open at once, at the same address.
+  Older versions have no public address.
+- The owner and the named people keep the page with its comments, at `/p/<page>`.
+- The same link, `/p/<page>/visibility?to=neutral`, also works without MCP. It
+  shows the present state and the way back.
+- An account can have 10 pages open to everyone.
+- `artifacts_get`, `artifacts_list` and `artifacts_list_access` give `visibility`,
+  and `publicUrl` when the page is not private.
+- Refusals: `not_found` (unknown page, or page of somebody else), `not_published`
+  (publish a version first), `limit_exceeded`, `invalid_request`, `access_denied`
+  (blocked account, or no sign-in to the site yet), `provider_unavailable`, and
+  403 `insufficient_scope` (token without `pages:artifacts:write`).
+
 ## Comments of a page
 
 An agent signed in as the page owner works on the comments with four tools.
