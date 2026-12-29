@@ -28,6 +28,7 @@ const fakeQuery = (seed: readonly SeedRow[], seen: string[][] = []): CmMailQuota
   seen.push([...values]);
   const limit = Number(/LIMIT (\d+)/.exec(text)![1]);
   const rows = seed
+    .filter(row => text.includes(`'${row.kind}'`))
     .filter(row => row.email === values[0] && row.createdAtMs >= Date.parse(values[1]!))
     .filter(row => !text.includes("state = 'pending'") || row.state === 'pending')
     .sort((left, right) => right.createdAtMs - left.createdAtMs)
@@ -125,6 +126,7 @@ describe('CM mail quota at the routes', () => {
       body: JSON.stringify({ email: 'person@example.com' }),
     });
     expect(response.status).toBe(429);
+    expect(response.headers.get('retry-after')).toBe('420');
     expect(await response.json()).toMatchObject({ error: { code: 'rate_limited', retryAfterSeconds: 420 } });
     expect(sent).toEqual([]);
   });

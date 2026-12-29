@@ -56,7 +56,9 @@ export const createCmMagicLinkHandlers = (
         headers: new Headers(staged.req.raw.headers),
         body: JSON.stringify({ email: parsed.data.email }),
       });
-      const response = await new Hono().all('*', handler).fetch(forwardReq);
+      // Without this, Hono answers a thrown refusal itself and its status is lost.
+      const response = await new Hono().onError(error => { throw error; })
+        .all('*', handler).fetch(forwardReq);
       if (!response.ok || !resolved.continuationUrl) return response;
 
       const mail = binding.deferredMail.find(entry => entry.kind === 'magic_link');
