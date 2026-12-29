@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.56.0
+
+- New entry `./domains`: people show what an app publishes on their own domain name. The app gives the DNS lines to add; one label in the DNS is the address and the proof, and decides which account holds the name.
+- `createDomainRegister` keeps each name from the request to its end, with DNS checks at planned times, one named problem, and limits on names and requests. Stores: memory and PostgreSQL (`assets/storage/postgres/domains/001-domains.sql`).
+- `createDomainsDns` reads the DNS, `createIngressRoutes` lists, creates and deletes one Kubernetes Ingress per name, and `readCertificateEnd` reads the end of the certificate on the entry point.
+- The `comments` and `feedbacks` modules accept cluster-mesh 0.56.
+
 ## 0.55.12
 
 - New `cluster-mesh pages follow` command: signed questions to Pages every 15 seconds; when a comment of the page owner waits on the page, one fixed notice is stored in the session h2a inbox (printed too, with `--once`, when it is written).
