@@ -115,6 +115,8 @@ is approved. Update the service and its readers together.
 
 Codex and Vibe need no installed evidence: the live process proves the conversation, and the
 digest in the agreement is checked again for each page. A version that was not tested stays closed.
+The page sends Codex, Vibe and Muse one plain line at a time, once their turn is over. Several
+lines, commands, questions and permissions stay at the workstation.
 Vibe pages can exceed the wire limit when a single tool result is large.
 
 ## Sharing every session at once
@@ -170,6 +172,33 @@ always begins with no share.
 Hosts call `runRemoteControlVerbAsync("on" | "off", { ...options, all: true })`
 without `session`, then print `message` as it is. Without `confirm: "on"`, `on` answers
 the preview with `ok: true`. It refuses only when the list cannot be read. The MCP tools have no `all`.
+
+## Arranging sessions by portfolio
+
+```sh
+cluster-mesh portfolio list [--json]
+cluster-mesh portfolio import --list <file> --layout <file> [--write]
+cluster-mesh portfolio names on|off
+```
+
+A private file, `remote-control/portfolios.json` beside `share-allowlist.json`, holds your
+portfolios, their repositories and the roles. Only this command writes it. `cluster-mesh
+portfolio` alone prints every word: create, rename, order, move, role and the others.
+
+* `import` fills the record from a list of portfolios and the output of `h2a layout ls --json`.
+  Without `--write` it only shows the result. It is refused once names are shown:
+  the record is then the source, and `export <file>` writes its changes back to the list.
+* `check --layout <file>` ends with code 1 when h2a shows other names, folders or another order.
+* `names on` shows what will leave the workstation and asks for a typed code at a terminal.
+  From then on, shared sessions carry their portfolio, repository and role, later changes
+  included. `names off` needs no code and applies at the next reading of the list.
+* Folders, conversation identifiers and commands are never sent. A session that is not
+  shared sends nothing. The names arrange your pages and give no right.
+* Above 200 shared sessions, the list has no room for these fields and leaves without them.
+
+Hosts can call `runPortfolioCommand(argv, { env, out, err })` from
+`@sentropic/cluster-mesh/workstation/portfolio`. It resolves to the exit code: 0 done,
+1 refused or different, 2 not understood.
 
 ## Starting Remote at login
 

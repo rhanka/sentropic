@@ -20,6 +20,7 @@ const USAGE_TEXT = `Usage: cluster-mesh <command>
   enable|disable|restart <module>    module: memory or messaging
   disable|restart remote             enable from a paired terminal with h2a remote autostart --confirm autostart
   memory <command>                   commands of the memory module
+  portfolio <command>                portfolios, repositories and roles shown on your Remote pages
   pages follow --site <origin> --page <artifactId> --as <instance> [--once] [--root <folder>]`;
 
 export interface LocalCliDeps {
@@ -56,6 +57,12 @@ async function runMemory(argv: readonly string[], deps: LocalCliDeps): Promise<n
 async function runPagesFollow(argv: readonly string[], deps: LocalCliDeps): Promise<number> {
   const { runPagesFollowCommand } = await import('../pages-follow/command.js');
   return runPagesFollowCommand(argv, deps);
+}
+
+/** The portfolio commands need no service, and they are loaded only when asked for. */
+async function runPortfolio(argv: readonly string[], { env, out, err }: LocalCliDeps): Promise<number> {
+  const { runPortfolioCommand } = await import('../portfolio/index.js');
+  return runPortfolioCommand(argv, { env, out, err });
 }
 
 /** SIGHUP too: a closed terminal must end the service cleanly, and never its sessions. */
@@ -190,6 +197,7 @@ export async function runLocalCli(argv: readonly string[], overrides: Partial<Lo
   try {
     if (command === 'memory') return await deps.memory(args, deps);
     if (command === 'pages' && args[0] === 'follow') return await deps.pagesFollow(args.slice(1), deps);
+    if (command === 'portfolio') return await runPortfolio(args, deps);
     if (command === 'serve' && args.length === 0) return await serve(deps);
     if (command === 'doctor' && args.length === 0) return await doctor(deps);
     if (command === 'status' && (args.length === 0 || (args.length === 1 && args[0] === '--json'))) {

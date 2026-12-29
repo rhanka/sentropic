@@ -373,6 +373,10 @@
       "types": "./dist/workstation/lane-pilot/index.d.ts",
       "import": "./dist/workstation/lane-pilot/index.js"
     },
+    "./workstation/portfolio": {
+      "types": "./dist/workstation/portfolio/index.d.ts",
+      "import": "./dist/workstation/portfolio/index.js"
+    },
     "./workstation/local/h2a": {
       "types": "./dist/workstation/local/h2a/index.d.ts",
       "import": "./dist/workstation/local/h2a/index.js"
