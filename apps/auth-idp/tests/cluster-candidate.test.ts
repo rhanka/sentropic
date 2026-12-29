@@ -15,6 +15,9 @@ import {
   type ClusterMeshHonoNamespaceModule,
 } from '@sentropic/cluster-mesh';
 
+// The IdP CI target selects this entry point explicitly.
+import './oauth-web-resume.test';
+
 const idpApp = new URL('../idp-app.ts', import.meta.url);
 
 const packedManifest = async () => {

@@ -15,6 +15,42 @@
 
 @custom-variant hover (&:hover);
 
+.st-alert {
+  --st-component-alert-accentWidth: 1px;
+  --st-component-alert-filetWidth: 0px;
+  --st-component-alert-infoBorder: var(--st-semantic-border-subtle);
+  --st-component-alert-successBorder: var(--st-semantic-border-subtle);
+  --st-component-alert-warningBorder: var(--st-semantic-border-subtle);
+  --st-component-alert-border: var(--st-semantic-border-subtle);
+  --st-component-alert-borderTop: 1px solid var(--st-component-alert-border);
+  --st-component-alert-borderRight: 1px solid var(--st-component-alert-border);
+  --st-component-alert-borderBottom: 1px solid var(--st-component-alert-border);
+}
+
+.st-alert--error {
+  --st-component-alert-border: var(--st-component-alert-errorBorder, var(--st-semantic-feedback-error));
+}
+
+.st-button.st-button--md {
+  --st-component-button-anatomy-density-md-controlHeight: 44px;
+}
+
+button.st-button.st-button--ghost {
+  border-color: var(--st-semantic-border-subtle);
+}
+
+.auth-page > div.auth-ui-login,
+.auth-page > div.auth-ui-register {
+  width: 100%;
+  padding-inline: 0;
+}
+
+@media (min-width: 768px) and (pointer: fine) {
+  .st-button.st-button--md {
+    --st-component-button-anatomy-density-md-controlHeight: 36px;
+  }
+}
+
 @layer base {
   *,
   ::after,

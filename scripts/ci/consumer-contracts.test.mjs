@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { computeLanes } from './ci-affected-set-lanes.mjs';
+import { selectAffected } from './ci-affected-set.mjs';
+import { computeLanes, repoGraph } from './ci-affected-set-lanes.mjs';
 import { classifyCompatibility } from './compatibility-classifier.mjs';
 import {
   contractTestsFor,
@@ -434,3 +435,62 @@ test('should require every covering validation for a private zero-edge package',
     assert.ok(missing.problems.some((p) => p.includes(job) && p.includes('not selected')), job);
   }
 });
+
+// A release of a package outside the api closure (PR 1427): package, manifest
+// and root lock change together. Dispatch and classification must agree.
+const releaseFiles = ['package-lock.json', 'packages/local-scheduler/package.json', 'packages/local-scheduler/src/runner.ts'];
+const releaseGraph = await repoGraph(root);
+const manifestOf = (version) => ({ ...JSON.parse(fs.readFileSync(
+  path.join(root, 'packages/local-scheduler/package.json'), 'utf8')), version });
+const lockOf = (version, edit = () => {}) => {
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  lock.packages['packages/local-scheduler'].version = version;
+  edit(lock.packages);
+  return lock;
+};
+const releaseWorkflow = { jobs: { changes: {},
+  'ci-gate': { needs: ['test-api-unit-integration', 'test-api-sut', 'test-ui', 'validate-local-scheduler'] },
+  ...Object.fromEntries(['test-api-unit-integration', 'test-api-sut', 'test-ui'].map((name) => [name,
+    { if: "needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'" }])),
+  'validate-local-scheduler': { if: "needs.changes.outputs.local_scheduler == 'true' || needs.changes.outputs.global == 'true'" } } };
+
+function dispatchRelease({ headLock, graph = releaseGraph, candidate = manifestOf('9.0.1') }) {
+  const { kind } = classifyCompatibility({ files: releaseFiles, boundaries,
+    packages: [{ slug: 'local-scheduler', scope: 'library', published: manifestOf('9.0.0'), candidate }] });
+  const lanes = computeLanes(selectAffected({ graph, changedFiles: releaseFiles,
+    baseLock: lockOf('9.0.0'), headLock }), { boundaries });
+  const verify = (changes) => verifyDispatch({ kind, slugs: ['local-scheduler'], boundaries,
+    workflow: releaseWorkflow, changes });
+  return { kind, lanes, verdict: verify(lanes), omitted: verify({ ...lanes, api: 'false', global: 'false' }) };
+}
+
+const withoutScheduler = { ...releaseGraph,
+  workspaceDirs: releaseGraph.workspaceDirs.filter((dir) => dir !== 'packages/local-scheduler') };
+const removeScheduler = (packages) => {
+  delete packages['packages/local-scheduler'];
+  delete packages['node_modules/@sentropic/local-scheduler'];
+};
+for (const [name, input, global] of [
+  ['its own version only (PR 1427)', { headLock: lockOf('9.0.1') }, 'false'],
+  ['its own version plus one external dependency', { headLock: lockOf('9.0.1', (packages) => {
+    packages['packages/local-scheduler'].dependencies = { 'fixture-external': '1.0.0' };
+    packages['node_modules/fixture-external'] = { version: '1.0.0', integrity: 'sha512-fixture' };
+  }) }, 'false'],
+  ['a version that differs from its manifest', { headLock: lockOf('9.0.2') }, 'false'],
+  ['a removed workspace', { headLock: lockOf('9.0.1', removeScheduler), graph: withoutScheduler, candidate: null }, 'true'],
+  ['an unreadable head lock', { headLock: null }, 'true'],
+]) {
+  test(`should require and select full integration for a root lock with ${name}`, () => {
+    const { kind, lanes, verdict, omitted } = dispatchRelease(input);
+    assert.equal(kind, input.candidate === null ? 'unknown' : 'root-lock-toolchain');
+    assert.equal(lanes.global, global);
+    assert.equal(lanes.api, 'true');
+    assert.equal(lanes.local_scheduler, 'true');
+    assert.equal(verdict.selection, 'full');
+    assert.equal(verdict.ok, true, JSON.stringify(verdict.problems));
+    // The verifier itself stays strict when the dispatch omits the lanes.
+    for (const job of ['test-api-unit-integration', 'test-api-sut', 'test-ui']) {
+      assert.ok(omitted.problems.some((row) => row.includes(job) && row.includes('not selected')), job);
+    }
+  });
+}
