@@ -175,79 +175,59 @@ async function liftPage(language: string | undefined, pages: PublicPages, artifa
 }
 
 /** The page follows the state read from the database. `to` only matters while the page is private. */
-async function statePage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor, to: 'private' | 'neutral') {
+async function statePage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor, to: 'private' | 'neutral') {
   const { title, visibility, isOwner, blocked, state, review, currentCheck, account } = await pages.look(artifactId, actor, to);
-  const name = quotedTitle(say, title, artifactId);
-  const open = say('Ouvrir à tout le monde', 'Open to everyone');
-  const block = (review ? decisions(say, review, visibility !== 'private') : '') + (actor.admin && !isOwner
-    ? paragraphs(say('Compte du propriétaire', 'Owner’s account'), `<a href="?to=block">${say('Bloquer le compte', 'Block the account')}</a>`) : '');
-  if (blocked) {
-    return formPage(say, say('Le propriétaire de cette page est bloqué', 'The owner of this page is blocked'),
-      paragraphs(name, say('Ses pages ouvertes à tous sont fermées.', 'Their public pages are closed.'),
-        `<a href="?to=unblock">${say('Débloquer le compte', 'Unblock the account')}</a>`));
+  const page = { title, fallbackTitle: artifactId };
+  if (blocked) return plainScreen(language, 'blocked', { ...page, actions: [{ code: 'unblock', href: '?to=unblock' }] });
+
+  const isOpen = visibility !== 'private';
+  const moderation: PlainAction[] = [];
+  if (review?.verdict && (refusedVersion(review) || isOpen)) {
+    const code = refusedVersion(review) ? 'accept' : 'refuse';
+    moderation.push({ code, href: decisionTarget(code, review.releaseId) });
   }
-  const close = closeButton(say);
-  const publicAddress = state?.publicReleaseId ? pages.publicUrl(artifactId, state.visibility) : undefined;
-  const publicLink = publicAddress ? addressLink(publicAddress) : '';
-  const currentStatus = paragraphs(publicAddress
-    ? state?.publicState === 'open' ? say('État actuel : Publique', 'Current status: Public')
-      : say('État actuel : Publique (version précédente)', 'Current status: Public (previous version)')
-    : say('État actuel : Fermée', 'Current status: Closed'));
+  if (actor.admin && !isOwner) moderation.push({ code: 'block', href: '?to=block' });
+
+  const address = state?.publicReleaseId ? pages.publicUrl(artifactId, state.visibility) : undefined;
+  const releases = address ? [view(address)] : [];
+  const previous = Boolean(address && state?.publicState !== 'open');
+  const reviewReason = review && !isOpen && refusedVersion(review) ? review.reasons[0] : undefined;
   if (account?.suspension) {
-    const lift = actor.admin && actor.emailVerified ? account.suspension.code === 'administrator_required'
-      ? paragraphs(`<a href="?to=lift">${liftLabel(say)}</a>`) : button('lift', liftLabel(say)) : '';
-    return formPage(say, suspendedTitle(say), paragraphs(name) + currentStatus +
-      suspensionText(say, account.suspension, account.next, pages.settings.contact) + publicLink +
-      refresh(say, to) + (visibility !== 'private' ? close : '') + block + lift + reportLink(say, artifactId, pages.settings.contact));
+    const { suspension } = account;
+    const actions = [...releases, refreshScreen(to), ...(isOpen ? [close] : []), ...moderation];
+    if (actor.admin && actor.emailVerified) actions.push(suspension.code === 'administrator_required'
+      ? { code: 'lift', href: '?to=lift' } : { code: 'lift', post: '?to=lift' });
+    return plainScreen(language, 'suspended', { ...page, address, previous, actions,
+      reason: refusalReasons(suspension)[0] ?? reviewReason, retryAfterSeconds: suspension.retryAfterSeconds,
+      administratorRequired: suspension.retryAfterSeconds === null });
   }
   if (visibility === 'private' && (currentCheck?.verdict === 'bad' || currentCheck?.verdict === 'refused')) {
-    return formPage(say, cannotOpen(say), paragraphs(name) + currentStatus + explained(say, currentCheck.reasons, pages.settings.contact, account?.next) +
-      refresh(say, to) + paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`) + block +
-      reportLink(say, artifactId, pages.settings.contact));
+    return plainScreen(language, 'refused', { ...page, reason: currentCheck.reasons[0] ?? reviewReason,
+      administratorRequired: currentCheck.reasons.some(({ code }) => code === 'administrator'),
+      actions: [refreshScreen(to), ...moderation] });
   }
   if (visibility !== 'private') {
-    const address = pages.publicUrl(artifactId, visibility);
     if (state?.publicState !== 'open') {
       const refused = state?.publicState === 'refused';
-      return formPage(say, refused ? cannotOpen(say) : say('Vérification en cours', 'Check in progress'), paragraphs(name) +
-        currentStatus + (refused ? explained(say, state?.reasons ?? [], pages.settings.contact, account?.next) : '') +
-        (state?.publicReleaseId ? paragraphs(previous(say)) + publicLink
-          : paragraphs(isOwner ? say("Votre page n'est pas encore ouverte.", 'Your page is not open yet.') : say("Cette page n'est pas encore ouverte.", 'This page is not open yet.'))) +
-        refresh(say, to) + close + block);
+      return plainScreen(language, refused ? 'refused' : 'checking', { ...page, previous, address,
+        reason: refused ? state.reasons[0] : undefined,
+        administratorRequired: refused && state.reasons.some(({ code }) => code === 'administrator'),
+        actions: [...releases, refreshScreen(to), close, ...moderation] });
     }
-    return formPage(say, isOwner ? say('Votre page est ouverte à tout le monde', 'Your page is open to everyone')
-      : say('Cette page est ouverte à tout le monde', 'This page is open to everyone'),
-    paragraphs(name) + currentStatus + paragraphs(`<a href="${address}">${address}</a>`) + close +
-    paragraphs(isOwner ? say("Seules les personnes que vous avez nommées pourront alors l'ouvrir.", 'Only the people you named will then be able to open it.')
-      : say("Seules les personnes nommées par son propriétaire pourront alors l'ouvrir.", 'Only the people named by its owner will then be able to open it.')) +
-    // An assistant gives the link with `neutral`.
-    (to === 'neutral' ? paragraphs(say("Vous pouvez retourner à votre assistant et lui dire que c'est fait.", 'You can go back to your assistant and say it is done.')) : '') + block);
+    const publicUrl = address ?? pages.publicUrl(artifactId, visibility);
+    return plainScreen(language, 'open', { ...page, address: publicUrl, actions: [view(publicUrl), close, ...moderation] });
   }
   if (to === 'private') {
-    const kept = say('Les copies déjà faites et les onglets déjà ouverts restent.', 'Copies already made and tabs already open remain.');
-    return isOwner
-      ? formPage(say, say('Votre page est privée', 'Your page is private'), paragraphs(name,
-        `${say("Seules les personnes que vous avez nommées peuvent l'ouvrir.", 'Only the people you named can open it.')} ${kept}`,
-        `<a href="?to=neutral">${open}</a>`, `<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`) + block)
-      : formPage(say, say('Cette page est privée', 'This page is private'), paragraphs(name,
-        say("Seules les personnes nommées par son propriétaire peuvent l'ouvrir.", 'Only the people named by its owner can open it.'),
-        say("Son propriétaire peut l'ouvrir de nouveau. Pour l'empêcher, bloquez son compte.",
-          'Its owner can reopen it. To prevent that, block their account.'), kept) + block);
+    const publish: PlainAction = { code: 'publish', href: '?to=neutral' };
+    return plainScreen(language, 'closed', { ...page, reason: reviewReason, actions: [...(isOwner ? [publish] : []), ...moderation] });
   }
-  return formPage(say, say('Ouvrir cette page à tout le monde ?', 'Open this page to everyone?'), paragraphs(name,
-    `${say('Future adresse publique :', 'Future public address:')} ${pages.publicUrl(artifactId, to)}`,
-    say("Aujourd'hui, seules les personnes que vous avez nommées peuvent l'ouvrir.", 'Today, only the people you named can open it.'),
-    say('Toute personne sur Internet pourra la lire et la copier, sans compte.', 'Anyone on the Internet will be able to read and copy it, without an account.'),
-    say("Chaque nouvelle version sera publique dès qu'elle est vérifiée.", 'Each new version will be public once it has been checked.'),
-    say('Les commentaires, les noms et les anciennes versions restent invisibles pour les visiteurs.', 'Comments, names and older versions stay hidden from visitors.'),
-    say('Vous pourrez la refermer à tout moment. Les copies déjà faites resteront.', 'You can close it at any time. Copies already made will remain.')) +
-    button(to, open) + paragraphs(`<a href="/p/${artifactId}">${say('Ne rien changer', 'Change nothing')}</a>`));
+  return plainScreen(language, 'question', { ...page, address: pages.publicUrl(artifactId, to),
+    actions: [{ code: 'publish', post: `?to=${to}` }, { code: 'cancel', href: `/p/${artifactId}` }] });
 }
 
 /** Where the owner opens a page to everyone, or closes it. The session of the browser is the only proof accepted. */
 export async function visibilityPage(pages: PublicPages, artifactId: string, { method, search, actor, readOnly, language, json = false }:
   { method: string; search: URLSearchParams; actor: SiteActor | null; readOnly: boolean; language?: string; json?: boolean }) {
-  const say = sayFor(language);
   if (json && !actor) return visibilityError(401, 'unauthorized');
   if (json && method !== 'GET' && method !== 'POST') return visibilityError(405, 'method_not_allowed');
   const to = json && method === 'GET' && search.size === 0 ? 'private' : search.get('to');
@@ -282,7 +262,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
     if (to === 'accept' || to === 'refuse') return await decisionPage(language, pages, artifactId, actor, to, version);
     if (to === 'lift') return await liftPage(language, pages, artifactId, actor);
     return to === 'block' || to === 'unblock' ? await accountPage(language, pages, artifactId, actor)
-      : await statePage(say, pages, artifactId, actor, to === 'neutral' ? to : 'private');
+      : await statePage(language, pages, artifactId, actor, to === 'neutral' ? to : 'private');
   } catch (cause) {
     if (json) {
       if (cause instanceof AccountRefused) return visibilityError(cause.status, cause.code, {
