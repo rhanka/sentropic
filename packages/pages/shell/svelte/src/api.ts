@@ -122,7 +122,14 @@ export const sharing = {
   lookupPeople: (pageId: string, q: string, signal: AbortSignal) =>
     json<SharePerson[]>('/api/artifacts_lookup_people?' + new URLSearchParams({ pageId, q }), undefined, signal),
   listAccess: (pageId: string) => json<PageAccessEntry[]>('/api/artifacts_list_access?' + new URLSearchParams({ pageId })),
-  setAccess: (pageId: string, change: PageAccessChange) => mutate('/api/artifacts_set_access', { pageId, ...change }),
+  async setAccess(pageId: string, change: PageAccessChange): Promise<boolean> {
+    const response = await send('/api/artifacts_set_access', { pageId, ...change });
+    await check(response);
+    // A receipt-less success does not distinguish a new grant from an existing one.
+    if (response.status === 204) return false;
+    const receipt = await response.json().catch(() => null);
+    return receipt?.changed === true;
+  },
 };
 
 export const pages: PagesApiPort = {

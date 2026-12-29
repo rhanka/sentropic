@@ -4,15 +4,17 @@ import { chromium } from 'playwright-core';
 import { longAddress, openShareWindow } from './fixtures/share-window.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
 
-test('a late directory answer cannot replace the complete address suggestion', async (t) => {
+test('a late directory answer cannot replace the complete address suggestion', { timeout: 10_000 }, async (t) => {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(2000);
   const { dialog } = await openShareWindow(page);
   const field = dialog.getByRole('combobox', { name: 'Nom ou e-mail' });
-  const requested = Promise.withResolvers<void>();
-  const answer = Promise.withResolvers<void>();
+  let requestStarted!: () => void;
+  let releaseAnswer!: () => void;
+  const requested = new Promise<void>((resolve) => { requestStarted = resolve; });
+  const answer = new Promise<void>((resolve) => { releaseAnswer = resolve; });
   // Exercise the stale-result guard even if the transport does not cancel the request.
   await page.evaluate(() => {
     const fetchRequest = window.fetch;
@@ -20,15 +22,15 @@ test('a late directory answer cannot replace the complete address suggestion', a
       ? { ...options, signal: undefined } : options);
   });
   await page.route('**/api/artifacts_lookup_people?*', async (route) => {
-    requested.resolve();
-    await answer.promise;
+    requestStarted();
+    await answer;
     await route.fulfill({ json: [{ userRef: 'directory-lea', displayName: 'Léa Morel', emailHint: 'lea@example.com' }] });
   });
   await field.fill('Léa');
-  await requested.promise;
+  await requested;
   await field.fill('jade@example.com');
   const results = page.waitForResponse('**/api/artifacts_lookup_people?*');
-  answer.resolve();
+  releaseAnswer();
   assert.equal(await (await results).finished(), null);
   const options = dialog.getByRole('listbox').getByRole('option');
   assert.equal(await options.count(), 1);

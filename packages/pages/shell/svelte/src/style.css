@@ -256,6 +256,7 @@ main.reader .reader-error a {
 }
 .share-owner-role { grid-column: 3 / -1; justify-self: end; }
 .access-list .st-button { min-width: 2.75rem; padding-inline: var(--st-spacing-2); }
+.access-list [data-remove][aria-hidden="true"] { visibility: hidden; }
 .share-removal {
   display: flex;
   flex-wrap: wrap;
@@ -267,6 +268,7 @@ main.reader .reader-error a {
   border-radius: var(--st-radius-md);
 }
 .share-removal p { flex-basis: 100%; }
+.share-status { overflow-wrap: anywhere; }
 .share-status:not(:empty) { margin-top: var(--st-spacing-2); }
 .share-footer {
   display: flex;
@@ -281,7 +283,11 @@ main.reader .reader-error a {
 
 @media (max-width: 35.99rem) {
   .share-form { grid-template-columns: minmax(0, 1fr) auto; }
-  .share-form .share-search { grid-column: 1 / -1; }
+  .share-form .share-search {
+    grid-column: 1 / -1;
+    --st-component-dropdown-selectedBackground: var(--st-semantic-surface-subtle);
+    --st-component-dropdown-selectedText: var(--st-semantic-text-primary);
+  }
   .access-list > li { grid-template-columns: auto minmax(0, 1fr) auto; }
   .share-identity { grid-column: 2 / -1; }
   .access-list .share-role { grid-column: 2; justify-self: start; }

@@ -8,6 +8,7 @@ test('a complete address can be shared directly and identical labels render alik
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
   const page = await browser.newPage();
+  page.setDefaultTimeout(2000);
   const { dialog, changes, lookups, setPending, refuse } = await openShareWindow(page);
   const field = dialog.getByRole('combobox', { name: 'Nom ou e-mail' });
   const share = dialog.getByRole('button', { name: 'Partager', exact: true });
@@ -59,14 +60,18 @@ test('a complete address can be shared directly and identical labels render alik
 test('keeping access restores focus and removing access advances it', async (t) => {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const { dialog, changes } = await openShareWindow(page, 'en');
   const remove = dialog.getByRole('button', { name: `Remove ${longAddress}`, exact: true });
   const next = dialog.getByRole('button', { name: 'Remove l••@example.com', exact: true });
   const group = dialog.getByRole('group', { name: `Remove access for ${longAddress}?` });
   const keep = group.getByRole('button', { name: 'Keep', exact: true });
+  const role = dialog.getByRole('combobox', { name: `Role for ${longAddress}` });
+  const before = await role.boundingBox();
+  assert.ok(before);
   await remove.click();
   await keep.and(page.locator(':focus')).waitFor();
+  assert.equal((await role.boundingBox())?.x, before.x);
   assert.equal(changes.length, 0);
   await keep.click();
   await remove.and(page.locator(':focus')).waitFor();

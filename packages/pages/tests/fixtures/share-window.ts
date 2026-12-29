@@ -8,7 +8,7 @@ const raw = shell.rawOrigin(pageId);
 export const longAddress = 'camille.rose-marie.invented.for.the.pages.sharing.window@example.com';
 const title = 'Carnet de voyage';
 
-export async function openShareWindow(page: Page, locale: 'fr' | 'en' = 'fr') {
+export async function openShareWindow(page: Page, locale: 'fr' | 'en' = 'fr', moderation = false) {
   const lookups: string[] = [];
   const changes: (PageAccessChange & { pageId: string })[] = [];
   let rows: (PageAccessEntry & { endedAt?: string })[] = [
@@ -23,7 +23,12 @@ export async function openShareWindow(page: Page, locale: 'fr' | 'en' = 'fr') {
   await page.addInitScript((language) => localStorage.setItem('locale', language), locale);
   await page.route('**/*', async (route) => {
     const { origin, pathname, searchParams } = new URL(route.request().url());
-    if (pathname === '/auth/me') return route.fulfill({ json: { displayName: 'Noémie', email: 'noemie@example.com' } });
+    if (pathname === '/auth/me') return route.fulfill({ json: {
+      displayName: 'Noémie', email: 'noemie@example.com', approved: true, admin: moderation,
+      ...(moderation ? { artifacts: true } : {}),
+    } });
+    if (moderation && pathname === '/api/pages') return route.fulfill({ json: [] });
+    if (moderation && pathname === '/admin/pages') return route.fulfill({ json: [{ id: pageId, title, createdAt: '2026-12-15' }] });
     if (pathname === '/reader-gate') return route.fulfill({ json: {
       releaseId: pageId, targetOrigin: raw, consentRequired: false, canShare: true,
       owner: { emailHint: 'noemie@example.com', isYou: true },
@@ -63,15 +68,20 @@ export async function openShareWindow(page: Page, locale: 'fr' | 'en' = 'fr') {
       }];
       return 'email' in change || 'userRef' in change ? route.fulfill({ json: { changed: true } }) : route.fulfill({ status: 204 });
     }
-    const response = await shell.render(pathname, pageId);
+    const response = await shell.render(pathname, moderation ? undefined : pageId);
     return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()),
       headers: Object.fromEntries(response.headers) }) : route.abort();
   });
-  await page.goto(`${site}/p/${pageId}`);
-  const menu = page.getByRole('button', { name: 'Menu', exact: true });
-  if (await menu.isVisible()) await menu.click();
-  await page.getByRole('button', { name: locale === 'fr' ? 'Partager' : 'Share', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: locale === 'fr' ? `Partager « ${title} »` : `Share “${title}”` });
+  await page.goto(moderation ? site : `${site}/p/${pageId}`);
+  if (moderation) {
+    await page.getByRole('button', { name: locale === 'fr' ? 'Toutes les pages' : 'All pages', exact: true }).click();
+    await page.getByRole('button', { name: locale === 'fr' ? 'Gérer les accès' : 'Manage access', exact: true }).click();
+  } else {
+    const menu = page.getByRole('button', { name: 'Menu', exact: true });
+    if (await menu.isVisible()) await menu.click();
+    await page.getByRole('button', { name: locale === 'fr' ? 'Partager' : 'Share', exact: true }).click();
+  }
+  const dialog = page.getByRole('dialog', { name: new RegExp(title) });
   await dialog.getByText(longAddress, { exact: true }).waitFor();
   return { dialog, lookups, changes, setPending: (value: boolean) => { pending = value; },
     refuse: () => { refused = true; },

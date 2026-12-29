@@ -4,7 +4,7 @@
   import { normalizeEmail } from '../../../core/src/email.ts';
   import type { PageAccessChange, PageAccessEntry, SharePerson, ShareRole } from '../../../core/src/ports/pages.ts';
   import { pageError, requestCode, sharing } from './api.ts';
-  import { translate } from './locale.ts';
+  import { locale, translate } from './locale.ts';
 
   // These props extend the pinned Combobox at build time.
   const DirectoryCombobox = Combobox as Component<ComponentProps<typeof Combobox> & {
@@ -42,6 +42,9 @@
   const recipient = $derived(picked?.recipient ?? (email ? { email } : undefined));
   const searching = $derived(!picked && !query.includes('@') && query.length >= 2 && query.length <= 120);
   const people = $derived(lookup?.query === query ? lookup.people : undefined);
+  const collator = $derived(new Intl.Collator($locale));
+  const orderedAccess = $derived([...access].sort((a, b) =>
+    collator.compare(a.displayName || a.emailHint, b.displayName || b.emailHint) || a.grantId.localeCompare(b.grantId)));
   const exactEmailRequired = $derived($translate(
     'Saisissez l’adresse e-mail exacte pour confirmer.', 'Enter the exact email address to confirm.',
   ));
@@ -137,15 +140,33 @@
     body?.querySelector<HTMLElement>('.share-search input, .share-access-label')?.focus();
   }
 
-  async function change(change: Exclude<PageAccessChange, { revoke: string }>, addedName?: string, control?: HTMLElement) {
+  function shareStatus(name: string, address: string | undefined, changed: boolean) {
+    if (changed) return $translate(`Accès donné à ${name}.`, `Access given to ${name}.`);
+    if (address) {
+      const matchesAddress = (label: string) => normalizeEmail(label) === address;
+      if (owner && matchesAddress(owner.emailHint)) {
+        return $translate(`Rôle actuel de ${name} : Propriétaire.`, `Current role for ${name}: Owner.`);
+      }
+      const matches = access.filter((entry) => matchesAddress(entry.displayName) || matchesAddress(entry.emailHint));
+      if (matches.length === 1) {
+        const [entry] = matches;
+        return entry.role === 'viewer'
+          ? $translate(`Rôle actuel de ${name} : Lecteur.`, `Current role for ${name}: Viewer.`)
+          : $translate(`Rôle actuel de ${name} : Commentateur.`, `Current role for ${name}: Commenter.`);
+      }
+    }
+    return $translate("Consultez le rôle actuel dans la liste d'accès.", 'Check the current role in the access list.');
+  }
+
+  async function change(change: Exclude<PageAccessChange, { revoke: string }>, control?: HTMLElement) {
     if (busy) return;
+    const shareName = query;
+    const address = 'email' in change ? change.email : picked ? normalizeEmail(picked.detail) : undefined;
     await run(async () => {
-      await sharing.setAccess(pageId, change);
+      const changed = await sharing.setAccess(pageId, change);
       if ('grantId' in change) {
         access = access.map((entry) => entry.grantId === change.grantId ? { ...entry, role: change.role } : entry);
-      }
-      if (addedName) {
-        status = $translate(`Accès donné à ${addedName}.`, `Access given to ${addedName}.`);
+      } else {
         selected = undefined;
         input = '';
         addRole = 'commenter';
@@ -153,25 +174,28 @@
       await refreshAfterWrite($translate(
         "L'accès est enregistré, mais la liste n'a pas pu être actualisée.",
         'The access is saved, but the list could not be refreshed.',
-      ));
+      ), 'grantId' in change ? undefined : () => { status = shareStatus(shareName, address, changed); });
     }, $translate('Impossible de modifier le partage.', 'Sharing could not be updated.'));
     await tick();
     if (control?.isConnected) control.focus();
     else if ('grantId' in change && removal === change.grantId) body?.querySelector<HTMLButtonElement>('.share-keep')?.focus();
-    else if ('grantId' in change && removeButton(change.grantId)) removeButton(change.grantId)?.focus();
-    else focusAccess();
+    else {
+      const remove = 'grantId' in change ? removeButton(change.grantId) : undefined;
+      if (remove) remove.focus();
+      else focusAccess();
+    }
   }
 
   function share(event: SubmitEvent) {
     event.preventDefault();
-    if (recipient) change({ ...recipient, role: addRole }, query);
+    if (recipient) void change({ ...recipient, role: addRole });
   }
 
   function updateRole(entry: PageAccessEntry, event: Event & { currentTarget: HTMLSelectElement }) {
     const role = event.currentTarget.value;
     // Keep showing the saved role until the new value is confirmed.
     event.currentTarget.value = entry.role;
-    if (role === 'viewer' || role === 'commenter') void change({ grantId: entry.grantId, role }, undefined, event.currentTarget);
+    if (role === 'viewer' || role === 'commenter') void change({ grantId: entry.grantId, role }, event.currentTarget);
   }
 
   function removeButton(grantId?: string) {
@@ -192,22 +216,22 @@
   }
 
   async function removeAccess(grantId: string, name: string) {
-    const next = access[access.findIndex((entry) => entry.grantId === grantId) + 1]?.grantId;
+    const next = orderedAccess[orderedAccess.findIndex((entry) => entry.grantId === grantId) + 1]?.grantId;
     const failure = $translate("Impossible de retirer l'accès.", 'Access could not be removed.');
     await run(async () => {
       try {
         await sharing.setAccess(pageId, { revoke: grantId });
       } catch (writeError) {
+        const writeMessage = requestCode(writeError) === 'page_not_found' ? failure : lookupMessage(writeError, failure);
         try {
           access = await sharing.listAccess(pageId);
           refreshWarning = undefined;
         } catch (readError) {
-          const writeMessage = requestCode(writeError) === 'page_not_found' ? failure : lookupMessage(writeError, failure);
           error = lookupMessage(readError, writeMessage);
           return;
         }
         if (access.some((entry) => entry.grantId === grantId)) {
-          error = requestCode(writeError) === 'page_not_found' ? failure : lookupMessage(writeError, failure);
+          error = writeMessage;
           return;
         }
         removal = undefined;
@@ -257,7 +281,9 @@
         clearLabel={$translate('Effacer', 'Clear')}
         listLabel={$translate('Résultats de recherche', 'Search results')}
         noResultsLabel={lookupError || (searching && !people ? $translate('Recherche…', 'Searching…')
-          : picked ? picked.label : $translate('Aucun résultat.', 'No results.'))}
+          : picked ? picked.label : !query || query.includes('@')
+            ? $translate('Saisissez un nom ou une adresse e-mail complète.', 'Enter a name or a complete email address.')
+            : $translate('Aucun résultat.', 'No results.'))}
         autocomplete="off"
         maxlength={254}
         disabled={busy}
@@ -294,7 +320,7 @@
           <Tag class="share-role share-owner-role">{$translate('Propriétaire', 'Owner')}</Tag>
         </li>
         {/if}
-        {#each access as entry (entry.grantId)}
+        {#each orderedAccess as entry (entry.grantId)}
           {@const identity = entry.displayName || entry.emailHint}
           <li>
             <Avatar name={identity} shape="circle" aria-hidden="true" />
@@ -307,7 +333,7 @@
             {#if moderation}
               {#if entry.role === 'commenter'}
                 <Button class="share-role" size="sm" variant="secondary" disabled={busy}
-                  onclick={(event) => change({ grantId: entry.grantId, role: 'viewer' }, undefined, event.currentTarget)}>
+                  onclick={(event) => change({ grantId: entry.grantId, role: 'viewer' }, event.currentTarget)}>
                   {$translate('Passer en lecteur', 'Change to viewer')}
                 </Button>
               {:else}
@@ -319,6 +345,10 @@
                 {@render roles()}
               </Select>
             {/if}
+            <Button size="sm" variant="secondary" data-remove={entry.grantId}
+              aria-hidden={removal === entry.grantId ? true : undefined} disabled={busy || removal === entry.grantId}
+              onclick={() => askToRemove(entry.grantId)}
+              aria-label={$translate(`Retirer ${identity}`, `Remove ${identity}`)}>{$translate('Retirer', 'Remove')}</Button>
             {#if removal === entry.grantId}
               <div class="share-removal" role="group" aria-labelledby="share-remove-question">
                 <p id="share-remove-question">{$translate(`Retirer l'accès de ${identity} ?`, `Remove access for ${identity}?`)}</p>
@@ -329,9 +359,6 @@
                   {$translate('Garder', 'Keep')}
                 </Button>
               </div>
-            {:else}
-              <Button size="sm" variant="secondary" data-remove={entry.grantId} disabled={busy} onclick={() => askToRemove(entry.grantId)}
-                aria-label={$translate(`Retirer ${identity}`, `Remove ${identity}`)}>{$translate('Retirer', 'Remove')}</Button>
             {/if}
           </li>
         {/each}

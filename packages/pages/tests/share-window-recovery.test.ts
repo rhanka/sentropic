@@ -72,3 +72,15 @@ for (const failure of ['missing-access', 'lost-answer', 'missing-page', 'retaine
     }
   });
 }
+
+test('moderation keeps focus on the row after Change to viewer becomes a tag', async (t) => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(2000);
+  const { dialog } = await openShareWindow(page, 'fr', true);
+  const row = dialog.getByRole('listitem').filter({ hasText: longAddress });
+  await row.getByRole('button', { name: 'Passer en lecteur', exact: true }).click();
+  await row.getByText('Lecteur', { exact: true }).waitFor();
+  await row.getByRole('button', { name: `Retirer ${longAddress}`, exact: true }).and(page.locator(':focus')).waitFor();
+});
