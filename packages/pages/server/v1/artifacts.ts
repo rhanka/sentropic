@@ -109,12 +109,12 @@ export function pagesBrowserUploadEnabled(value: string | undefined, limits?: Pa
  * The connections of the S3 client that serves published files. `requestTimeout` ends when S3 answers with
  * its headers (@smithy/node-http-handler 4.14.2), so it never cuts a body that waits for a slow reader. A
  * `socketTimeout` would: it stays off, and the inactivity guard of the download (stream.ts) closes the
- * connection. 50 connections is the default of the SDK, written down: ten more than the places of stream.ts,
- * for the connections that are closing.
+ * connection. 70 connections: the 40 places of signed-in readers (stream.ts), the 20 places of visitors without
+ * an account (reader.ts), and ten more for the connections that are closing.
  */
 export const readerRequestHandler = (requestTimeout = 5000) => ({
   connectionTimeout: 3000, requestTimeout, throwOnRequestTimeout: true, socketTimeout: 0,
-  httpAgent: { maxSockets: 50 }, httpsAgent: { maxSockets: 50 },
+  httpAgent: { maxSockets: 70 }, httpsAgent: { maxSockets: 70 },
 });
 
 export function openPagesArtifacts(env: Record<string, string | undefined>, log: (message: string) => void = console.error) {

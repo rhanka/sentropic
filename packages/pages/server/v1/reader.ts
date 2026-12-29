@@ -21,6 +21,7 @@ import { type Body, createByteBudget, createDownloadPlaces, type DownloadLimits,
   releasingBody, SMALL_FILE_BYTES, wholeBody } from '../stream.ts';
 import { GRANT_COOKIE_NAME } from '@sentropic/artifacts/content/headers';
 import { approvedImportQuery, type ImportApproval } from './cutover.ts';
+import type { PublicPage } from './public-pages.ts';
 import { finalizeClient, principalOf, type PagesSharingOptions } from './sharing.ts';
 
 export const readerScope = 'pages.read';
@@ -63,6 +64,8 @@ export type PagesReaderOptions = PagesSharingOptions & {
   profileDigest: string;
   /** Lowers the limits of the open downloads in tests. */
   downloads?: DownloadLimits;
+  /** Says whether a page is open to everyone. Absent: no page is. */
+  publicPage?: (artifactId: string) => Promise<PublicPage | undefined>;
 };
 
 export function createPagesReader(options: PagesReaderOptions, site: string, secret: Uint8Array, sessionPool = options.pool) {
@@ -265,7 +268,48 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
     }
   }
 
+  // Visitors without an account never use the places above. 48 answers at once hold 12 MiB of small files at most.
+  const takeVisitorPlace = createDownloadPlaces({ max: 20, perAccount: 10 });
+  const takeAnswer = createDownloadPlaces({ max: 48, perAccount: 48, queue: 0 });
+  const holdVisitorBytes = createByteBudget(48 * SMALL_FILE_BYTES);
+
+  /** The decision for a visitor without an account. An error means that the page is not open. */
+  async function publicPage(artifactId: string) {
+    try { return await options.publicPage?.(artifactId); } catch { return; }
+  }
+
+  /**
+   * Opens one file of the page that `publicPage` returned, under the page's own host name. The grant is made
+   * here for the owner and never leaves. Empty when the page has closed or changed its version meanwhile.
+   */
+  async function rawPublic({ artifactId, releaseId, ownerId }: PublicPage,
+    request: Omit<ContentRequest, 'host' | 'cookie' | 'actorId' | 'ticket'>, signal?: AbortSignal) {
+    const answer = await takeAnswer(artifactId, signal);
+    if (!answer) {
+      if (signal?.aborted) return;
+      throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
+    }
+    let stream: Body | undefined;
+    try {
+      const grant = grants.issue({ subjectId: ownerId, artifactId, releaseId });
+      const result = await deliver({ ...request, host: new URL(originFor(artifactId)).host, cookie: `${GRANT_COOKIE_NAME}=${grant}` }, {
+        account: artifactId, takePlace: takeVisitorPlace, holdBytes: holdVisitorBytes,
+        permitted: async () => (await publicPage(artifactId))?.releaseId === releaseId,
+        // As for a signed-in reader, a new version does not cut the download of this one.
+        entitled: async () => !!await publicPage(artifactId) && await content.lifecycle.getReleaseState(releaseId) === 'ready',
+      }, signal);
+      stream = result?.stream && releasingBody(result.stream, answer.release);
+      return result && { ...result, stream };
+    } finally {
+      if (!stream) answer.release();
+    }
+  }
+
+  const claimsOf = (token: string) => { try { return grants.verify(token); } catch { return; } };
+
   return {
+    /** Absent when no page can be open to everyone. */
+    visitors: options.publicPage && { publicPage, rawPublic, holdsGrant: (token: string) => !!claimsOf(token) },
     resolve, select, evaluateGate, issue, redeem, grantAge: CONTENT_GRANT_TTL_SECONDS,
     sessions: {
       async issue(id: string, session: SiteSession) {
@@ -378,8 +422,8 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
      * asks `permitted`, and only then gives the answer a status: S3 may have taken long to send it.
      */
     async raw(selector: string, request: ContentRequest, token: string, signal?: AbortSignal) {
-      let claims;
-      try { claims = grants.verify(token); } catch { return; }
+      const claims = claimsOf(token);
+      if (!claims) return;
       const permitted = async () => {
         const page = await select(selector, claims.subjectId);
         return page?.artifactId === claims.artifactId && page.releaseId === claims.releaseId &&
