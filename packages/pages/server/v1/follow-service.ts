@@ -113,7 +113,8 @@ export function createFollowService(deps: FollowServiceDeps) {
 
   // The follow tool: only the page owner accepts a key, checked through the
   // authority (the stored account of the page), never by a write right alone.
-  async function accept(input: { artifactId: string; key: string; actor: SiteActor }) {
+  async function accept(input: { artifactId: string; key: string; actor: SiteActor }):
+    Promise<{ ok: true; until: string; stopped: boolean } | { ok: false; code: 'not_found' | 'follow_limit' }> {
     const principal = principalOf(input.actor);
     if (!await deps.openAsPrincipal(principal, input.artifactId)) return { ok: false, code: 'not_found' } as const;
     const accepted = await deps.rows.accept({ artifactId: input.artifactId, key: input.key, principal });

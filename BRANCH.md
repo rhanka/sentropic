@@ -67,7 +67,7 @@
   - [ ] `GET /api/follow/<artifactId>` before sign-in and same-origin checks.
 - [x] **Lot 8 — The tool (S4)**
   - [ ] `artifacts_comments_follow`: write scope, page owner only.
-- [ ] **Lot 9 — Stop and state (S5)**
+- [x] **Lot 9 — Stop and state (S5)**
   - [ ] `POST /api/comments/<artifactId>/follow`; `follow` field of `/context` for the owner.
 - [ ] **Lot N — Final validation**
   - [ ] Independent review of the branch.

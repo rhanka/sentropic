@@ -14,6 +14,7 @@ import { commentPages } from './read.ts';
 import { noteFailure, retryRead } from './read-retry.ts';
 import { ATTRIBUTION, BODY_CODEC, pageResource, validateD1Creation, type D12Ctx } from './validate-d12.ts';
 import type { PageWrites } from './page-writes.ts';
+import type { FollowDisplay } from '../v1/follow-service.ts';
 import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION, originOf } from '../../core/src/review/origin.ts';
 
 // CP0 D5: ten frozen bounds, at or above the internal work profile.
@@ -46,6 +47,12 @@ export async function readerJson(response: Response): Promise<Response> {
 function cursorSecret(value: string): string {
   if (/^[0-9a-f]{64}$/i.test(value) || /^[A-Za-z0-9_-]{43}$/.test(value) || /^[A-Za-z0-9+/]{43}=$/.test(value)) return value;
   throw new Error('COMMENTS_CURSOR_KEY must encode 32 bytes in hex or base64');
+}
+
+/** The follow state and stop of a page, for whoever opens its context. */
+export interface FollowStatePort {
+  stateForDisplay(artifactId: string): Promise<FollowDisplay | null>;
+  setStopped(artifactId: string, principal: string, stopped: boolean): Promise<void>;
 }
 
 export type CommentsPorts = Required<Pick<CommentsServiceOptions, 'capabilities' | 'resolver' | 'decisions'>> &
@@ -199,9 +206,9 @@ export function openPagesComments<Actor>(
   env: Record<string, string | undefined>,
   ports: CommentsPorts,
   { clock = { now: () => Date.now() }, domainClock = { now: () => new Date().toISOString() },
-    assets, authority, readOnly = false, artifactAuthority = false, pageWrites }: {
+    assets, authority, readOnly = false, artifactAuthority = false, pageWrites, follow }: {
     clock?: CommentsServiceOptions['clock']; domainClock?: { now(): string }; authority?: CommentsAuthority<Actor>;
-    assets?: string; readOnly?: boolean; artifactAuthority?: boolean; pageWrites?: PageWrites;
+    assets?: string; readOnly?: boolean; artifactAuthority?: boolean; pageWrites?: PageWrites; follow?: FollowStatePort;
   } = {},
 ): PagesComments<Actor> {
   if (!pagesCommentsConfigured(env)) {
@@ -511,10 +518,27 @@ export function openPagesComments<Actor>(
   async function routePage({ req, origin, target, path, signal }: MountRequest, tail: string, page: CommentsPage, authority: CommentsAuthority<Actor>) {
     const query = target.slice(path.length);
     const { scope, resource, principal, canComment, releaseId } = page;
+    const isOwner = principal === scope.workspaceId.replace(/^personal:/, '');
     if (req.method === 'GET' && tail === '/context') return query ? invalid() :
+      // The follow state comes from memory and the stop row, never from a reading.
       Response.json({ scope, resource, principal, canComment: canComment && !readOnly,
         ...(artifactAuthority && { canModerate: page.canModerate === true && !readOnly }),
+        ...(artifactAuthority && { follow: isOwner && follow ? await follow.stateForDisplay(page.pageId) : null }),
         releaseId, bodyCodec: BODY_CODEC, attribution: ATTRIBUTION, lifecycle: artifactAuthority });
+    if (artifactAuthority && req.method === 'POST' && tail === '/follow') {
+      if (query) return invalid();
+      if (!isOwner) return Response.json({ code: 'forbidden' }, { status: 403 });
+      if (!follow) return commentsUnavailable();
+      const bytes = await readBytes(req);
+      if (!bytes) return Response.json({ code: 'body_too_large' }, { status: 413 });
+      let body: unknown;
+      try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { return invalid(); }
+      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1 ||
+          typeof (body as { stopped?: unknown }).stopped !== 'boolean') return invalid();
+      const stopped = (body as { stopped: boolean }).stopped;
+      await follow.setStopped(page.pageId, principal, stopped);
+      return Response.json({ stopped });
+    }
     if (req.method === 'GET' && tail === '/labels') {
       const params = new URLSearchParams(query);
       if ([...params.keys()].some((key) => key !== 'principal')) return invalid();

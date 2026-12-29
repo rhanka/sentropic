@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
+import { test } from 'node:test';
+import { commentsClient } from './fixtures/v0/comments-client.ts';
+import { startReaderStack } from './fixtures/v0/reader-stack.ts';
+import { publishAndRead, readPublishedPage, sameOrigin, site, testHtml } from './fixtures/v0/server-http.ts';
+
+const databaseUrl = process.env.DATABASE_URL;
+const { privateKey } = generateKeyPairSync('ed25519');
+const key = createPublicKey(privateKey).export({ format: 'jwk' }).x as string;
+
+test('the owner sees the follow state and stops it; another reader sees nothing and gets 403', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+  const { call, sign: signIn, idp } = await startReaderStack(t, 'pages_follow_stop');
+  const owner = await signIn('owner', 'Ada Owner');
+  const { artifactId, post } = await publishAndRead(call, owner, testHtml);
+  const guestCookie = await signIn('guest', 'Bob Guest');
+  assert.equal((await post('/api/artifacts_set_access', { pageId: artifactId, email: 'guest@example.test', role: 'commenter' })).status, 204);
+  await readPublishedPage(call, guestCookie, artifactId, { grantConsent: true, expectedHtml: testHtml });
+  const question = await (await commentsClient(call, owner, artifactId)).create('please change this');
+  const context = async (cookie: string) => JSON.parse((await call(`/api/comments/${artifactId}/context`,
+    { headers: { ...sameOrigin(site), Cookie: cookie } })).body);
+  const agent = async (tool: string, args: object = {}) => {
+    const token = await idp.accessToken({ sub: 'owner', aud: site + '/api/v1/mcp/apps/pages',
+      scope: 'pages:artifacts:read pages:artifacts:write', client_id: 'pages-mcp' });
+    const response = await call('/api/v1/mcp/apps/pages', { method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1,
+        method: 'tools/call', params: { name: `artifacts_comments_${tool}`, arguments: { artifactId, ...args } } }) });
+    return JSON.parse(response.body).result;
+  };
+  assert.equal((await agent('follow', { key })).structuredContent.stopped, false);
+  // No question yet: no line to show, and the context above read no comment to invent one.
+  assert.equal((await context(owner)).follow, null);
+  assert.equal((await context(guestCookie)).follow, null);
+  const ask = async (stored = '0') => {
+    const time = String(Date.now());
+    const instance = 'claude:pages-demo:0123456789ab';
+    const text = ['pages-follow-v1', 'GET', site, artifactId, instance, key, time, stored].join('\n');
+    return call(`/api/follow/${artifactId}`, { headers: { 'x-pages-follow-instance': instance, 'x-pages-follow-key': key,
+      'x-pages-follow-time': time, 'x-pages-follow-stored': stored,
+      'x-pages-follow-signature': sign(null, Buffer.from(text, 'utf8'), privateKey).toString('base64url') } });
+  };
+  assert.equal((await ask()).status, 200);
+  const shown = await context(owner);
+  assert.deepEqual(Object.keys(shown.follow).sort(), ['answeredAt', 'askedAt', 'instance', 'receivedAt', 'state', 'waiting']);
+  assert.deepEqual([shown.follow.state, shown.follow.instance, shown.follow.waiting],
+    ['on', 'claude:pages-demo:0123456789ab', 1]);
+  assert.equal(typeof shown.follow.askedAt, 'number');
+  // A write since the reading: the number is left out.
+  assert.equal((await agent('close', { threadId: question.threadId })).structuredContent.changed, true);
+  assert.equal((await context(owner)).follow.waiting, null);
+  // Another reader cannot stop; another site cannot either.
+  const guestPost = await call(`/api/comments/${artifactId}/follow`, { method: 'POST',
+    headers: { ...sameOrigin(site), Cookie: guestCookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ stopped: true }) });
+  assert.equal(guestPost.status, 403);
+  const crossSite = await call(`/api/comments/${artifactId}/follow`, { method: 'POST',
+    headers: { Cookie: owner, Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ stopped: true }) });
+  assert.equal(crossSite.status, 403);
+  // The owner stops and resumes; the stop survives a new acceptance.
+  const stop = async (stopped: boolean) => call(`/api/comments/${artifactId}/follow`, { method: 'POST',
+    headers: { ...sameOrigin(site), Cookie: owner, 'Content-Type': 'application/json' }, body: JSON.stringify({ stopped }) });
+  assert.deepEqual(JSON.parse((await stop(true)).body), { stopped: true });
+  assert.equal((await context(owner)).follow.state, 'stopped');
+  assert.equal((await agent('follow', { key })).structuredContent.stopped, true);
+  assert.deepEqual(JSON.parse((await ask()).body), { state: 'stopped', waiting: 0, latest: 0, stored: 0 });
+  assert.deepEqual(JSON.parse((await stop(false)).body), { stopped: false });
+  assert.equal((await context(owner)).follow.state, 'on');
+  const invalid = await call(`/api/comments/${artifactId}/follow`, { method: 'POST',
+    headers: { ...sameOrigin(site), Cookie: owner, 'Content-Type': 'application/json' }, body: JSON.stringify({ stopped: 'yes' }) });
+  assert.equal(invalid.status, 400);
+});

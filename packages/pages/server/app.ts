@@ -7,7 +7,7 @@ import { assertSafeId, createPageStore, createS3Clients, type FetchFn, releasePr
 import { createPageAccess } from './adapters/sharing-s3.ts';
 import { createZipReader } from './adapters/zip.ts';
 import { createV0CommentsAuthority } from './comments-authority-v0.ts';
-import { openPagesComments } from './comments/comments.ts';
+import { openPagesComments, type PagesComments } from './comments/comments.ts';
 import { createPageWrites } from './comments/page-writes.ts';
 import { withinReadTime } from './comments/read-retry.ts';
 import type { PageMetadata, SiteActor } from './ports.ts';
@@ -101,13 +101,17 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
       });
       const authority = createArtifactCommentsAuthority(host, reader);
       const pageWrites = createPageWrites();
+      // The follow reads through the comments service, and the comments
+      // service shows the follow state: each reaches the other later.
+      const commentsRef: { current?: PagesComments<SiteActor> } = {};
+      const followService = createFollowService({ rows: createFollowRows(registryPool!, scope), pageWrites,
+        readWaiting: (principal, pageId, signal) => commentsRef.current!.listArtifactCommentsAsPrincipal(principal, pageId, signal),
+        openAsPrincipal: (principal, pageId) => authority.openAsPrincipal(principal, pageId) });
       const comments = openPagesComments(options.comments, { capabilities: authority.capabilities, resolver: authority.resolver,
         authorship: authority.authorship, decisions: { resolve: async () => null } },
-      { assets, authority, readOnly, artifactAuthority: true, pageWrites });
+      { assets, authority, readOnly, artifactAuthority: true, pageWrites, follow: followService });
+      commentsRef.current = comments;
       onClose(() => comments.close().catch(() => log('Pages comments database shutdown failed')));
-      const followService = createFollowService({ rows: createFollowRows(registryPool!, scope), pageWrites,
-        readWaiting: (principal, pageId, signal) => comments.listArtifactCommentsAsPrincipal(principal, pageId, signal),
-        openAsPrincipal: (principal, pageId) => authority.openAsPrincipal(principal, pageId) });
       return {
         artifacts, probe: artifacts.ready,
         siteRoute: createSiteRouter({
