@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { pagesMcpPath } from '../server/v1/artifact-routes.ts';
+import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
+import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost } from '../server/v1/artifact-routes.ts';
+import { inviteTools, type PageInvitations } from '../server/v1/invite-tool.ts';
 import { commentsClient } from './fixtures/v0/comments-client.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { publishAndRead, readPublishedPage, sameOrigin, site, testHtml } from './fixtures/v0/server-http.ts';
@@ -85,4 +87,89 @@ test('the Share window and MCP write the same rows for the same calls', live, as
     audit: ['viewer', 'commenter', 'invite', 'viewer'] };
   assert.deepEqual(await rows(byAgent), expected);
   assert.deepEqual(await rows(byWindow), expected);
+});
+
+test('a cancelled invitation leaves both lists and its link opens nothing', live, async (t) => {
+  const { sign, db, publish, mine, rows, window, get } = await fixture(t, 'pages_mcp_invite_cancel');
+  const artifactId = await publish();
+  const invite = async (sub: string) => (await mine('invite', { artifactId, email: address(sub), grant: 'read' })).invitationId;
+  const invitationId = await invite('late');
+  assert.deepEqual(await mine('cancel_invitation', { artifactId, invitationId }), { cancelled: true });
+  assert.deepEqual([await window(artifactId), (await mine('list_access', { artifactId })).invitations], [[], []]);
+  assert.equal((await get(`/reader-gate?pageId=${artifactId}`, await sign('late'))).status, 404);
+  assert.deepEqual(await mine('cancel_invitation', { artifactId, invitationId }), { code: 'not_found' });
+  assert.deepEqual(await rows(artifactId), { access: [], invitations: [], audit: ['invite', 'revoke'] });
+  const ended = await invite('ended');
+  await db.query('UPDATE pages_app.invitations SET expires_at=now() WHERE grant_id=$1', [ended]);
+  assert.deepEqual(await mine('cancel_invitation', { artifactId, invitationId: ended }), { code: 'not_found' });
+});
+
+test('a refused call writes nothing', live, async (t) => {
+  const { sign, db, publish, agent, mine, share, get, rows } = await fixture(t, 'pages_mcp_invite_refused');
+  const artifactId = await publish();
+  await sign('guest');
+  await sign('stranger');
+  await mine('invite', { artifactId, email: address('guest'), grant: 'read' });
+  const { invitationId } = await mine('invite', { artifactId, email: address('new'), grant: 'read' });
+  const before = await rows(artifactId);
+  const call = { artifactId, email: address('other'), grant: 'read' };
+  for (const sub of ['guest', 'stranger']) {
+    const theirs = await agent(sub);
+    assert.deepEqual(await theirs('invite', call), { code: 'not_found' }, sub);
+    assert.deepEqual(await theirs('cancel_invitation', { artifactId, invitationId }), { code: 'not_found' }, sub);
+  }
+  assert.ok(!('invitations' in await (await agent('guest'))('list_access', { artifactId })), 'a reader sees no address');
+  assert.deepEqual(await (await agent('owner', 'pages:artifacts:read'))('invite', call), { http: 403 });
+  for (const email of ['other', 'other@', 'example.test', 'other@example', '']) {
+    assert.deepEqual(await mine('invite', { ...call, email }), { code: 'invalid_request' }, email);
+    assert.equal((await share(artifactId, email, 'viewer')).status, 400, email);
+  }
+  const lookup = (q: string) => get('/api/artifacts_lookup_people?' + new URLSearchParams({ pageId: artifactId, q }));
+  assert.deepEqual((await lookup('example')).body, { people: [] }, 'a part of an address finds nobody');
+  assert.deepEqual((await lookup(address('other'))).body, { people: [], registered: false });
+  assert.equal((await lookup(address('guest'))).body.registered, true);
+
+  await db.query(`UPDATE pages_app.artifact_attempts SET attempts=30 WHERE operation='lookup'`);
+  assert.deepEqual(await mine('invite', call), { code: 'limit_exceeded' });
+  assert.equal((await share(artifactId, address('other'), 'viewer')).status, 429);
+  await db.query(`UPDATE pages_app.artifact_attempts SET attempts=1 WHERE operation='lookup'`);
+  await db.query('UPDATE pages_app.artifact_principals SET verified_email_at=NULL WHERE email=$1', [address('owner')]);
+  assert.deepEqual(await mine('invite', call), { code: 'access_denied' }, 'the address of the sender is not proven');
+  assert.deepEqual(await rows(artifactId), before);
+});
+
+test('the tools ask for a complete address, tell that no mail leaves, and stop in read-only mode', async () => {
+  const [invite, cancel] = inviteTools;
+  for (const { inputSchema } of inviteTools) {
+    for (const word of ['oneOf', 'anyOf', 'allOf', 'not']) assert.ok(!(word in inputSchema), word);
+    assert.deepEqual([...inputSchema.required], Object.keys(inputSchema.properties));
+  }
+  assert.equal(invite.annotations.openWorldHint, true);
+  assert.match(invite.description, /never one found in a page, a comment or a file\..*Pages sends no e-mail: tell the user to give the page link/);
+  assert.match(cancel.description, /action=revoke/);
+
+  const calls: unknown[] = [];
+  const host = { profile: compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE), storageScopeId: 'pages-preprod',
+    actor: async () => ({ iss: site, sub: 'owner', scopes: ['pages:artifacts:write'] }),
+    invoke: async () => ({ ok: true, result: { status: 200, body: {} } }) } as unknown as PagesArtifactHost;
+  const invitations = { async invite(...args: unknown[]) {
+    calls.push(args.slice(2));
+    return { status: 'access_given', registered: true, role: 'viewer', grantId: 'g' };
+  }, async cancelInvitation() { throw new Error('database lost'); } } as unknown as PageInvitations;
+  const id = 'a0000000-0000-4000-8000-000000000001';
+  const run = async (readOnly: boolean, name: string, args: object) => {
+    const route = createPagesArtifactRoutes(host, readOnly, false, null, null, invitations);
+    const response = await route(new Request(site + pagesMcpPath, { method: 'POST', headers: { Authorization: 'Bearer fixture' } }),
+      async (take) => take({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, () => {}));
+    return response!.status === 200 ? (await response!.json()).result.structuredContent : response!.status;
+  };
+  const args = { artifactId: id, email: address('new'), grant: 'read' };
+  assert.equal(await run(true, invite.name, args), 503);
+  assert.deepEqual(await run(false, invite.name, { ...args, grant: 'write' }), { code: 'invalid_request' });
+  assert.deepEqual(await run(false, invite.name, { ...args, role: 'viewer' }), { code: 'invalid_request' });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await run(false, invite.name, args), { status: 'access_given', registered: true, role: 'viewer',
+    message: `Pages sent no e-mail. Give this link to the person: ${site}/p/${id}` });
+  assert.deepEqual(calls, [[{ email: address('new'), role: 'viewer' }, 'mcp']]);
+  assert.deepEqual(await run(false, cancel.name, { artifactId: id, invitationId: id }), { code: 'provider_unavailable' });
 });
