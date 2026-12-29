@@ -64,6 +64,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     // Without a name in the list, a live conversation is the one of Claude.
     return !unreadable && can().claude !== false && (feed.state === 'live' || (lived && ['connecting', 'offline'].includes(feed.state)));
   };
+  /** The workstation refuses this conversation of Claude. The other tools say it for a moment, and take a text all the same. */
+  const refusedHere = () => can().read === false && can().claude !== false;
   /** A conversation that cannot be read, and of which nothing else is said, takes no text blindly. */
   const takesText = () => can().send ?? (can().read === false ? false : undefined);
   const takes = (request: Permission) => (told() || can().answer !== false) && feed.takes(request);
@@ -80,7 +82,10 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     // The field opens once, when all of it is there: a button that closes under a finger drops its press.
     const late = feed.catchingUp && now === 'live';
     const state = feed.unseen || late ? 'connecting' : now;
-    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn: late ? undefined : turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place, doing: can().state };
+    const { state: doing = '' } = can();
+    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn: late ? undefined : turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place,
+      // Once it is refused, its last state is the one of the former conversation: nobody waits for its end.
+      doing: refusedHere() && !told() && ['working', 'waiting_background'].includes(doing) ? '' : doing };
   }, draw, () => log.latest());
   const panel = controls(parent, actions, agent);
 
@@ -103,7 +108,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
 
   /** How long the list has said that this conversation cannot be read. During a cut its last word is old, and proves nothing. */
   function heed() {
-    const refused = can().read === false;
+    const refused = refusedHere();
     if (!refused) unreadable = false;
     if (!refused || feed.state !== 'live') {
       clearTimeout(refusal);
@@ -133,6 +138,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
     else if (state === 'live' && waiting()) setText(banner, 'chat.waiting');
     // Never an empty thread for a session that works: its state is said, and the field says the rest.
+    else if (state === 'unavailable' && unreadable) setText(banner, 'chat.shareAgain');
     else if (state === 'unavailable' && takesText() !== undefined) {
       const { label = '', place } = can();
       setText(banner, 'chat.unread', { state: label.charAt(0).toUpperCase() + label.slice(1), place: place ? '\n' + place : '' });

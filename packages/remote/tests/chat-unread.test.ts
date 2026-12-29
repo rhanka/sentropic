@@ -89,7 +89,8 @@ test('the list tells of a question before the workstation closes the field', asy
 });
 
 test('the conversation of Claude closes when the list goes on saying that it cannot be read, and not for one failed check', async (t) => {
-  const row = { cliHost: 'claude', canRead: true, workStatus: 'unknown', summary: { activity: 'idle' } } as const;
+  // The site keeps the last state of the former conversation.
+  const row = { cliHost: 'claude', canRead: true, workStatus: 'unknown', summary: { activity: 'working' } } as const;
   const f = await conversation(t, { says: capabilities, locale: 'fr', row });
   const list = async (catSeq: number, canRead: boolean) => {
     f.socket.emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', removes: [], upserts: [{ ...work, ...row, canAnswer: false, canRead } as unknown as typeof work] });
@@ -104,7 +105,9 @@ test('the conversation of Claude closes when the list goes on saying that it can
   await list(5, false);
   await f.wait(UNREADABLE_MS);
   saysWhy(f, 'chat.unsendable');
-  assert.ok(f.root.textContent!.includes('Conversation non lisible ici. Ouvre-la sur ton poste.'));
+  assert.ok(f.root.textContent!.includes('Conversation non lisible ici. Partage-la de nouveau sur le poste pour l’ouvrir ici.'));
+  await list(6, true);
+  assert.deepEqual([f.field.readOnly, f.root.textContent!.includes('Conversation non lisible ici')], [false, false], 'and opens again with it');
 });
 
 test('a cut of the link is no refusal: the last word of the list is old, and the conversation of Claude keeps its field', async (t) => {

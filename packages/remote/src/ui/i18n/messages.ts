@@ -477,6 +477,11 @@ export const messages = {
     en: '{state} · Conversation not readable here. Open it on your workstation.{place}',
     fr: '{state} · Conversation non lisible ici. Ouvre-la sur ton poste.{place}',
   },
+  // It was read here, and then the workstation refused it: another conversation has begun there.
+  'chat.shareAgain': {
+    en: 'Conversation not readable here. Share it again on the workstation to open it here.',
+    fr: 'Conversation non lisible ici. Partage-la de nouveau sur le poste pour l’ouvrir ici.',
+  },
   'chat.unread.connecting': { en: 'Connecting to the session… Your text stays here.', fr: 'Liaison avec la session… Ton texte reste ici.' },
   'chat.unread.kept': { en: 'Not sent. Your text stays here.', fr: 'Non envoyé. Ton texte reste ici.' },
   'chat.unread.unconfirmed': {
