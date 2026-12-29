@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { noteFailure, retryRead, withinReadTime } from '../server/comments/read-retry.ts';
+import { noteFailure, noteWait, retryRead, withinReadTime } from '../server/comments/read-retry.ts';
 
 const failure = (code?: string) => Object.assign(new Error('Ada wrote: secret'), code && { code });
 /** A read that fails with each error in turn, then answers. */
@@ -100,4 +100,44 @@ test('under load a passing failure is answered at once; idle it is made again', 
   const idle = readOf(failure('57014'));
   assert.equal((await retryRead(idle.read, undefined, undefined, () => true, noWait)).status, 200);
   assert.equal(idle.runs(), 2, 'the gate is idle: the isolated stall is made again');
+});
+
+test('a second attempt that never ends still logs the first attempt cause', async (t) => {
+  const log = t.mock.method(console, 'error', () => undefined);
+  let runs = 0;
+  const read = (signal?: AbortSignal) => retryRead(async () => {
+    runs += 1;
+    if (runs === 1) {
+      try { return await noteFailure<Response>(async () => { throw failure('57014'); }); }
+      catch { return Response.json({ code: 'incomplete' }, { status: 503 }); }
+    }
+    return new Promise<Response>(() => {});
+  }, signal, undefined, undefined, async () => undefined);
+  const arrived = performance.now() - 60_000;
+  assert.equal((await withinReadTime(arrived, read, 100)).status, 503);
+  assert.equal(runs, 2, 'the first attempt was cancelled, the second never ends');
+  assert.deepEqual(log.mock.calls.map(({ arguments: [line] }) => JSON.parse(line)), [
+    { event: 'comments_read_failed', attempts: null, errorClass: 'Error', sqlState: '57014', condition: null }]);
+});
+
+test('a read stopped while waiting logs what it waited for; its noted cause still wins', async (t) => {
+  const log = t.mock.method(console, 'error', () => undefined);
+  const lines = () => log.mock.calls.map(({ arguments: [line] }) => JSON.parse(line));
+  const arrived = performance.now() - 60_000;
+  const stopped = async (wait?: string, error?: Error) => {
+    assert.equal((await withinReadTime(arrived, async () => {
+      if (error) { try { await noteFailure(async () => { throw error; }); } catch { /* the cause is noted below */ } }
+      noteWait(wait);
+      return new Promise<Response>(() => {});
+    }, 100)).status, 503);
+  };
+  await stopped('gate');
+  await stopped('shared');
+  await stopped();
+  await stopped('gate', Object.assign(new Error('slow'), { condition: 'timeout' }));
+  assert.deepEqual(lines(), [
+    { event: 'comments_read_failed', attempts: null, errorClass: 'ReadTimeout', sqlState: null, condition: 'gate' },
+    { event: 'comments_read_failed', attempts: null, errorClass: 'ReadTimeout', sqlState: null, condition: 'shared' },
+    { event: 'comments_read_failed', attempts: null, errorClass: 'ReadTimeout', sqlState: null, condition: null },
+    { event: 'comments_read_failed', attempts: null, errorClass: 'Error', sqlState: null, condition: 'timeout' }]);
 });

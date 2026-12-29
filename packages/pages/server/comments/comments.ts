@@ -11,7 +11,7 @@ import type { ListingPage, ListingReader } from './assemble.ts';
 import { EXPORT_FORMATS, commentsJson, commentsMarkdown, hasHiddenChars, type ExportFormat } from './export.ts';
 import { CommentsReadError, createReadBudget } from './read-budget.ts';
 import { commentPages } from './read.ts';
-import { noteFailure, retryRead } from './read-retry.ts';
+import { noteFailure, noteWait, retryRead } from './read-retry.ts';
 import { createReadShare } from './read-share.ts';
 import { createReadGate } from './read-gate.ts';
 import { ATTRIBUTION, BODY_CODEC, pageResource, validateD1Creation, type D12Ctx } from './validate-d12.ts';
@@ -297,18 +297,24 @@ export function openPagesComments<Actor>(
     const attempt = () => page.oneRead ? page.oneRead(run) : run();
     // One gate place per attempt, held until that attempt settles, so the store never runs more than
     // three reads of this pod at once; the wait counts in this request's own bounded time, above.
-    const gated = (signal?: AbortSignal, begin?: () => void) => storeTail(tail) ? readGate.run(() => { begin?.(); return attempt(); }, signal) : attempt();
+    const gated = (signal?: AbortSignal, begin?: () => void) => {
+      if (!storeTail(tail)) return attempt();
+      noteWait('gate');
+      return readGate.run(() => { noteWait(undefined); begin?.(); return attempt(); }, signal);
+    };
     const idleOnly = storeTail(tail) ? () => readGate.idle() : undefined;
+    const stopped = (error: unknown) => {
+      if (request.signal?.aborted) return Response.json({ code: 'incomplete' }, { status: 503 });
+      throw error;
+    };
     const key = shareKeyFor(page, tail, request.target.slice(request.path.length));
-    if (!key) return retryRead(() => gated(request.signal), request.signal, request.arrived, idleOnly);
+    if (!key) return retryRead(() => gated(request.signal), request.signal, request.arrived, idleOnly).catch(stopped);
     // The generation runs in this (the leader) member's page context and fresh oneRead, on a signal that
     // aborts only when every member has left; a member that left gets the same incomplete answer as a
     // stopped retry. Joiners never run `attempt` themselves.
+    noteWait('shared');
     return readShare.run(key, request.signal, (signal, begin) => retryRead(() => gated(signal, begin), signal, request.arrived, idleOnly))
-      .catch((error) => {
-        if (request.signal?.aborted) return Response.json({ code: 'incomplete' }, { status: 503 });
-        throw error;
-      });
+      .catch(stopped);
   }
 
   // Publisher read path: the same listing routes and visibility rule the
