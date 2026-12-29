@@ -66,6 +66,22 @@ locations convention. The IdP stores only the sha256 (`printf '%s'`, never `echo
 Re-run steps 1–5 with the previous secret value (kept in the 0600 recovery
 copy until the new secret is verified). The upsert restores the old hash.
 
+## Switch off one public client
+Switch off `pages-mcp` with the normal registration Job and this exact 0600 off file (no resource-indicators key: absent parses to `[]`, default-deny):
+```
+OAUTH_CLIENT_ID=pages-mcp
+OAUTH_CLIENT_NAME=Pages MCP
+OAUTH_CLIENT_TOKEN_AUTH=none
+OAUTH_CLIENT_GRANT_TYPES=authorization_code
+OAUTH_CLIENT_SCOPES=disabled
+OAUTH_CLIENT_REQUIRE_TENANT=false
+OAUTH_CLIENT_REDIRECT_URIS=https://pages.sent-tech.ca/mcp-disabled
+```
+Run `make oauth-register-client-job SECRET_FILE=<0600 off file> OAUTH_REGISTER_JOB_NAMESPACE=<ns> KUBECONFIG=<0600 kubeconfig> ENV=<env>`.
+Refused at once (the narrowing fires trigger `oauth_refresh_client_invalidate`, 0022, reason `policy_denied`): every former redirect (400, with or without `resource`), the Pages scopes (`invalid_scope` at the remaining redirect), every issued refresh token, and every issued offline code (deleted).
+Still valid: a plain code without `offline_access` issued just before exchanges for its remaining 60 s (mints a token to the sealed resource, no refresh token); an issued access token verifies statelessly until its `exp` (at most 3600 s).
+Restore: re-run the same Job with the original normal registration file (new sign-ins work, revoked families stay revoked). `OAUTH_CLIENT_ALLOWED_USER_IDS` need not be repeated — checked: the program preserves the stored allowlist when it is empty or absent (`resolvePolicyUpdate`); give it only to replace it.
+
 ## Account approval (governed Job path, `cm-account-approve-job`)
 
 Operator path to approve a `cm_identity` account or change its global role when
