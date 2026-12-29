@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { attachment, scenario, terminal } from './fixtures/broker/scenario.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
 import { menuReview } from './fixtures/ui/tape.ts';
 import { conversationSite, flow } from './fixtures/ui/site.ts';
@@ -108,6 +109,64 @@ test('a terminal that opens on another run than the one of the list takes no tex
       f.write('Autre chose');
       await f.arrives(change);
       assert.deepEqual(f.says(), ['Autre chose', false, 0], 'a text written for this run stays');
+    });
+  }
+});
+
+test('a share that is renewed for the same run takes no text of the former one, by the word of the site itself', async (t) => {
+  const s = scenario(t);
+  const node = s.node();
+  const tab = await s.browser();
+  let catSeq = 0;
+  /** What the site tells the page of its opening. The workstation gives no revision back, as an old one. */
+  const openedAs = (shareRevision?: string) => {
+    const snapId = 'share-' + ++catSeq;
+    node.receive({ v: 1, ch: 1, s: 2 * catSeq - 1, catSeq: 2 * catSeq - 1, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId, part: 0, rows: [{
+      sid: terminal.sid, operable: true, workStatus: 'working', generation: terminal.generation, incarnation: terminal.incarnation, ...(shareRevision && { shareRevision }) }] }, 300);
+    node.receive({ v: 1, ch: 1, s: 2 * catSeq, catSeq: 2 * catSeq, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId, partCount: 1, totalRows: 1, truncatedRows: 0 }, 180);
+    tab.open(10 + catSeq);
+    const { ch } = node.socket.last('term.open');
+    node.receive({ t: 'term.opened', ch, ...terminal, status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 } });
+    return tab.socket.last('term.opened');
+  };
+  assert.equal('shareRevision' in openedAs(), false, 'nothing is added for a workstation without revisions');
+  const former = openedAs('rev-1');
+  const renewed = openedAs('rev-2');
+  assert.deepEqual([former.shareRevision, renewed.shareRevision, former.generation, former.incarnation],
+    ['rev-1', 'rev-2', renewed.generation, renewed.incarnation]);
+  const f = await leaving(t, { generation: former.generation, incarnation: former.incarnation, shareRevision: former.shareRevision });
+  f.open(other);
+  f.open();
+  assert.deepEqual(f.says(), ['Bonjour', true, 2]);
+  await f.arrives({ ...renewed, sid: work.sid });
+  assert.deepEqual([f.says(), f.typed()], [['', false, 0], 1]);
+});
+
+test('what is written after another run has opened waits for the row of that run', async (t) => {
+  const former = { generation: '3', incarnation: 'one', shareRevision: 'first' };
+  const next = { generation: '4', incarnation: 'two', shareRevision: 'second' };
+  const publish = (f: Awaited<ReturnType<typeof leaving>>) =>
+    f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 4, nodeId: 'desk', upserts: [{ ...f.codex, ...next, generation: 4 }], removes: [] });
+  for (const [name, left, sent] of [['a draft', true, false], ['a doubt', true, true], ['a draft, the session still open', false, false]] as const) {
+    await t.test(name, async (t) => {
+      const f = await leaving(t, former);
+      f.open(other);
+      f.open();
+      await f.arrives(next);
+      f.write('Autre chose');
+      if (sent) {
+        f.field().closest('.compose')!.querySelector<HTMLButtonElement>('button:not([disabled])')!.click();
+        const { ch } = f.socket.sent.filter((record) => record.t === 'term.open').at(-1)!;
+        f.socket.emit({ ...address, ...next, ch, t: 'term.ctl.state', state: 'granted', epoch: 8 } as never);
+        await f.drawn();
+        assert.equal(f.typed(), 2);
+      }
+      if (left) f.open(other);
+      publish(f);
+      await f.drawn();
+      f.open();
+      await f.drawn();
+      assert.deepEqual(f.says(), ['Autre chose', sent, sent ? 2 : 0]);
     });
   }
 });
