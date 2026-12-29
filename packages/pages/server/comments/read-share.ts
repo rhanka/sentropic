@@ -31,11 +31,15 @@ export interface ReadShare {
 }
 export function createReadShare(): ReadShare {
   const entries = new Map<string, Entry>();
-  function join(entry: Entry, signal?: AbortSignal): Member {
+  function join(entry: Entry, key: string, signal?: AbortSignal): Member {
     let onAbort: (() => void) | undefined;
     const member: Member = { leave() {
       signal?.removeEventListener('abort', onAbort as () => void);
-      if (entry.members.delete(member) && entry.members.size === 0) entry.controller.abort(abortError());
+      if (entry.members.delete(member) && entry.members.size === 0) {
+        entry.controller.abort(abortError());
+        if (entries.get(key) === entry) entries.delete(key);
+        entry.reject(abortError());
+      }
     } };
     onAbort = () => member.leave(); entry.members.add(member);
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -47,7 +51,7 @@ export function createReadShare(): ReadShare {
         const existing = entries.get(key);
         if (existing?.started) { await untilSettled(existing.done.catch(() => undefined), signal); continue; }
         if (existing) {
-          const member = join(existing, signal);
+          const member = join(existing, key, signal);
           try { return mint(await untilSettled(existing.done, signal, () => member.leave())); }
           finally { member.leave(); }
         }
@@ -57,7 +61,7 @@ export function createReadShare(): ReadShare {
         done.catch(() => undefined);
         const entry: Entry = { started: false, members: new Set(), controller: new AbortController(), done, resolve, reject };
         entries.set(key, entry);
-        const member = join(entry, signal);
+        const member = join(entry, key, signal);
         try {
           await Promise.resolve(); // one turn for the same burst to join, before the work is invoked
           entry.started = true;

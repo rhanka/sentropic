@@ -70,3 +70,22 @@ test('a failed generation rejects every waiter and is gone afterwards', async ()
   await assert.rejects(joiner, (error: unknown) => error === failure);
   assert.equal(share.size, 0);
 });
+test('when every member leaves a read that never ends, the same key reads at once', async () => {
+  const share = createReadShare(), first = new AbortController(), second = new AbortController();
+  let composite: AbortSignal | undefined;
+  const leader = share.run('k', first.signal, async (signal) => { composite = signal; return new Promise<Response>(() => {}); });
+  const joiner = share.run('k', second.signal, async () => new Promise<Response>(() => {}));
+  await turn();
+  first.abort(); second.abort();
+  await assert.rejects(joiner, { name: 'AbortError' });
+  assert.equal(composite?.aborted, true);
+  assert.equal(share.size, 0, 'the lost generation is forgotten when its last member leaves');
+  void leader;
+  const store = fakeStore(() => 'fresh');
+  const next = share.run('k', undefined, store.work);
+  await turn();
+  assert.equal(store.runs(), 1, 'a reload reads at once instead of waiting for the lost read');
+  store.gates[0].resolve(Response.json({ value: 2 }));
+  assert.deepEqual(await (await next).json(), { value: 2 });
+  assert.equal(share.size, 0);
+});

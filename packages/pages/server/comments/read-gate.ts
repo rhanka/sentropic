@@ -5,7 +5,7 @@
 export interface ReadGate {
   /**
    * Runs `work` when a place is free, in arrival order. Aborting `signal` while queued drops the call;
-   * once running, the place is held until the work itself settles, however the caller has gone.
+   * once running, the place is held until the work settles or the held limit gives it back for a lost read.
    */
   run<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T>;
   readonly running: number;
@@ -14,7 +14,7 @@ export interface ReadGate {
   idle(): boolean;
 }
 
-export function createReadGate(limit = 3): ReadGate {
+export function createReadGate(limit = 3, heldMs = 30_000): ReadGate {
   let running = 0;
   const queue: Array<{ start(): void }> = [];
   const pump = () => {
@@ -37,8 +37,10 @@ export function createReadGate(limit = 3): ReadGate {
     } else {
       running += 1;
     }
-    try { return await work(); }
-    finally { running -= 1; pump(); }
+    let held = true;
+    const free = () => { if (held) { held = false; running -= 1; pump(); } };
+    const overdue = setTimeout(() => { console.error(JSON.stringify({ event: 'comments_read_place_overdue' })); free(); }, heldMs);
+    try { return await work(); } finally { clearTimeout(overdue); free(); }
   }
   return { run, idle: () => running === 0 && queue.length === 0,
     get running() { return running; }, get queued() { return queue.length } };
