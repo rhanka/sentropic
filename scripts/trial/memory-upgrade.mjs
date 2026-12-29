@@ -185,6 +185,30 @@ class Pair {
     return { ran, byId };
   }
 
+  /** The module's own error lines from the captured service output,
+   * consecutive repeats collapsed. The product prints stable reason
+   * codes only on this stream (module-process.ts `module start
+   * failed:`); lines naming an invented text are dropped regardless.
+   * Never a text, key or token. */
+  serveLogLines() {
+    const kept = [];
+    for (const raw of this.serveLog.split('\n')) {
+      const line = raw.trim();
+      if (!line || line.includes('MARQUEUR')) continue;
+      if (!/module start failed|memory store lost|sentropic-mesh|error|refused|failed|missing|not-installed/i.test(line)) continue;
+      const cut = line.slice(0, 240);
+      if (kept.length && kept[kept.length - 1].line === cut) kept[kept.length - 1].count += 1;
+      else kept.push({ line: cut, count: 1 });
+    }
+    return kept.slice(-12);
+  }
+
+  reportServeLog(where) {
+    for (const { line, count } of this.serveLogLines()) {
+      report(`SERVELOG ${this.name} ${where}: ${line}${count > 1 ? ` (x${count})` : ''}`);
+    }
+  }
+
   async waitServing(home, timeoutMs = 60_000) {
     const deadline = Date.now() + timeoutMs;
     let last = '';
@@ -195,6 +219,7 @@ class Pair {
       last = memory ? `${memory.state} failures=${memory.failures} reason=${memory.reason ?? ''}` : `status code=${ran.code}`;
       await sleep(500);
     }
+    this.reportServeLog('never served');
     throw new Error(`memory never served (${this.name}): last ${last}`);
   }
 
@@ -706,6 +731,7 @@ async function test6() {
     }
     await sleep(500);
   }
+  pair.reportServeLog('test6');
   check(!sawServing, `mismatched pair: memory never served (last state ${lastState})`);
   check(maxFailures >= 1, `mismatched pair: module failures counted (${maxFailures})`);
   const hook = await pair.hook(home, 'claude', ctx.roots.alpha, 'mis-claude-1',
