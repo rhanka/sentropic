@@ -2,7 +2,10 @@
 
 ## Objective
 - [x] Add `cluster-mesh pages follow` (W1-W4, cluster-mesh 0.55.12): signed questions to Pages, one notice in the session inbox when a comment of the page owner waits.
-- [ ] Add `remote on --all` and `remote off --all` (S2 to S7, same version): one code shares every listed session, one command stops them all.
+- [x] Add `remote on --all` and `remote off --all` (S2 to S7, same version): one code shares every listed session, one command stops them all.
+- [x] Read Codex, Vibe and Muse sessions as conversations, and send them one line only when the running conversation is proven and idle.
+- [x] Add the portfolio record (`cluster-mesh portfolio`): portfolios, repositories and roles; no name leaves the workstation before the yes of its owner.
+- [ ] Run the four trials on a workstation (one per tool) before the publication of 0.55.12.
 - [x] Keep the shared contract `pages-follow-v1` unchanged; it lives outside this branch.
 
 ## Scope / Guardrails
@@ -24,6 +27,8 @@
   - [x] `packages/cluster-mesh/src/workstation/local/cli.ts`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/**`
   - [x] `packages/cluster-mesh/src/workstation/conversation/**`
+  - [x] `packages/cluster-mesh/src/workstation/portfolio/**`
+  - [x] `packages/remote/src/**`, `packages/remote/tests/**` (catalogue fields and the `chat` field of the link)
   - [x] `packages/cluster-mesh/README.md`
   - [x] `packages/cluster-mesh/package.json`
   - [x] `packages/cluster-mesh/CHANGELOG.md`

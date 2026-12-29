@@ -7,6 +7,7 @@ import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/art
 import { ARTIFACT_COMMENTS_MAX_ROWS, boundArtifactComments, type ArtifactCommentRow } from '../server/comments/comments.ts';
 import { createPagesArtifactRoutes, type PagesArtifactHost } from '../server/v1/artifact-routes.ts';
 import { sameOrigin, site } from './fixtures/v0/server-http.ts';
+import { AI_ATTRIBUTION, PAGE_ATTRIBUTION } from '../core/src/review/origin.ts';
 
 const actor = {
   iss: 'https://issuer.example', sub: 'agent', email: '', emailVerified: true, name: '',
@@ -25,7 +26,7 @@ const profile = compileArtifactsProfile({
 const artifactId = randomUUID();
 const row = (n: number, extra: Partial<ArtifactCommentRow> = {}): ArtifactCommentRow => ({
   commentId: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, threadId: randomUUID(), anchor: 'D1', threadReleaseId: 'r1',
-  principal: 'human-principal', isOwner: true, attribution: { variant: 'human' }, archived: false, createdAt: Date.UTC(2026, 0, 1) + n * 60_000, editedAt: null, body: `c${n}`, ...extra,
+  principal: 'human-principal', isOwner: true, attribution: PAGE_ATTRIBUTION, revision: `rev${n}`, archived: false, createdAt: Date.UTC(2026, 0, 1) + n * 60_000, editedAt: null, body: `c${n}`, ...extra,
 });
 
 function setup({ write = true, found = true, enabled = true, readOnly = false, rows = [] as ArtifactCommentRow[],
@@ -70,14 +71,14 @@ test('tools/list shows the comments tool only with the read scope', async () => 
 });
 
 test('owner lists oldest first, pages with the cursor and sees edits again', async () => {
-  const rows = [row(3), row(1), row(2, { principal: 'agent-principal', attribution: { variant: 'ai' }, archived: true })];
+  const rows = [row(3), row(1), row(2, { principal: 'agent-principal', attribution: AI_ATTRIBUTION, archived: true })];
   const { list } = setup({ rows });
   const first = (await list({ limit: 2 })).structuredContent;
   assert.deepEqual(first.items.map((i: { body: string }) => i.body), ['c1', 'c2']);
-  assert.deepEqual(Object.keys(first.items[0]).sort(), ['anchor', 'archived', 'attribution', 'author', 'body', 'commentId', 'createdAt', 'editedAt',
-    'isOwner', 'principal', 'threadId', 'threadReleaseId', 'threadState', 'via']);
-  assert.deepEqual(first.items.map(({ author, via, threadState }: Record<string, string>) => [author, via, threadState]),
-    [['Ada', 'pages-browser-session', 'open'], ['Membre', 'pages-mcp', 'closed']]);
+  assert.deepEqual(Object.keys(first.items[0]).sort(), ['anchor', 'approval', 'archived', 'attribution', 'author', 'body', 'commentId', 'createdAt', 'editedAt',
+    'isOwner', 'origin', 'principal', 'revision', 'threadId', 'threadReleaseId', 'threadState', 'via']);
+  assert.deepEqual(first.items.map(({ author, via, threadState, origin, approval, revision }: Record<string, unknown>) => [author, via, threadState, origin, approval, revision]),
+    [['Ada', 'pages-browser-session', 'open', 'page', null, 'rev1'], ['Membre', 'pages-mcp', 'closed', 'ai', null, 'rev2']]);
   assert.equal(first.hasMore, true);
   assert.equal(first.truncated, false);
   const second = (await list({ since: first.nextCursor, limit: 2 })).structuredContent;
@@ -120,6 +121,10 @@ test('the thread tools need the write scope, stop during the read-only cutover a
     [names[0], { ...good, threadId: 'x' }], [names[0], { ...good, scope: 'x' }], [names[1], good], [names[2], { artifactId }]] as const) {
     assert.deepEqual((await send(owner, name, args)).structuredContent, { code: 'invalid_request' }, JSON.stringify([name, args]).slice(0, 200));
   }
+  const hidden = setup({ scopes: writeScopes });
+  assert.deepEqual((await send(hidden, names[0], { ...good, body: 'bad\u202Etext' })).structuredContent, { code: 'hidden_characters' });
+  assert.equal((await send(hidden, names[0], { ...good, body: 'a\r\nb', idempotencyKey: 'k2' })).isError, false);
+  assert.deepEqual(hidden.writes, [{ threadId, reply: 'a\r\nb', idempotencyKey: 'k2' }]);
   assert.deepEqual(owner.writes, []);
   for (const name of names) assert.equal((await send(owner, name, name === names[0] ? good : { artifactId, threadId })).isError, false);
   assert.deepEqual(owner.writes, [{ threadId, reply: 'done', idempotencyKey: 'k1' }, { threadId, state: 'closed' }, { threadId, state: 'open' }]);
