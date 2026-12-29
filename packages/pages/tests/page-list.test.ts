@@ -1,13 +1,43 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { chromium } from 'playwright-core';
 import { userKeyFor } from '../server/adapters/s3.ts';
+import { shell, site as fixtureSite } from './fixtures/refused-screen.ts';
+import { browserOptions } from './fixtures/static-page/browser.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { publishAndRead, site, testHtml } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
 type Row = { id: string; title: string; createdAt: string; lastPublishedAt?: string };
+
+test('a legacy page without a publication date still has its reader link and copy action', async (t) => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(2000);
+  const id = 'b0000000-0000-4000-8000-000000000001';
+  await page.route(fixtureSite + '/**', async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === '/auth/me') return route.fulfill({ json: {
+      displayName: 'Camille', email: 'camille@example.com', approved: true, admin: false,
+    } });
+    if (pathname === '/api/artifacts_list') return route.fulfill({ json: [{
+      id, title: 'Ancienne page', createdAt: new Date(2026, 10, 1, 12).toISOString(),
+    }] });
+    const asset = await shell.render(pathname);
+    return asset ? route.fulfill({ body: Buffer.from(await asset.arrayBuffer()),
+      headers: Object.fromEntries(asset.headers) }) : route.abort();
+  });
+  await page.goto(fixtureSite + '/');
+  const card = page.locator('.page-list > li');
+  await card.waitFor();
+  assert.match(await card.innerText(), /Page créée le 1 nov\. 2026/);
+  assert.doesNotMatch(await card.innerText(), /Pas encore publiée/);
+  assert.equal(await card.getByRole('link', { name: 'Ancienne page' }).getAttribute('href'), '/p/' + id);
+  assert.equal(await card.getByRole('button', { name: 'Copier le lien' }).isEnabled(), true);
+});
 
 test('the page list carries the date of the last published version, newest first, without any S3 read',
   { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {

@@ -187,10 +187,11 @@
       {#if entries.length}
         <ul class="page-list" role="list">
           {#each entries as entry (entry.id)}
+            {@const unpublished = account.artifacts && !entry.lastPublishedAt}
             <li>
               <Card class="page-card">
                 <h2>
-                  {#if entry.lastPublishedAt}
+                  {#if !unpublished}
                     <Link href={'/p/' + entry.id}>{entry.title}</Link>
                   {:else}
                     {entry.title}
@@ -205,11 +206,11 @@
                   {:else}
                     {$translate('Page créée le', 'Page created on')}
                     <time datetime={entry.createdAt}>{dateFormat.format(Date.parse(entry.createdAt))}</time>
-                    <span>· {$translate('Pas encore publiée', 'Not published yet')}</span>
+                    {#if unpublished}<span>· {$translate('Pas encore publiée', 'Not published yet')}</span>{/if}
                   {/if}
                 </p>
                 <div class="page-actions">
-                  {#if entry.lastPublishedAt}
+                  {#if !unpublished}
                     <Button size="sm" variant="secondary" onclick={() => copy(entry)}>{$translate('Copier le lien', 'Copy link')}</Button>
                   {/if}
                   {#if !adminView && (account.artifacts || !account.readOnly)}
