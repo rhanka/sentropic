@@ -51,8 +51,8 @@
 - [x] Single feature branch with atomic commits.
 
 ## UAT Management (in orchestration context)
-- [ ] Verify the regular, detached and temporary header at desktop, tablet and phone widths.
-- [ ] Inspect light and dark desktop and phone captures.
+- [x] Verify the regular, detached and temporary header at desktop, tablet and phone widths.
+- [x] Inspect light and dark desktop and phone captures.
 
 ## Plan / Todo (lot-based)
 - [x] Serve an account and artifact preference key and insert the page shortcut and touch script.
