@@ -135,12 +135,16 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   async function look(artifactId: string, actor: SiteActor, wanted: Visibility) {
     const page = await transaction(pool, async (client) => {
       const tx = finalizeClient(client);
-      const { principal, visibility } = await admit(tx, artifactId, actor, wanted, 'site', false);
+      const { principal, visibility, present } = await admit(tx, artifactId, actor, wanted, 'site', false);
       const { rows: [page] } = await tx.query<{ title: string | null; owner_id: string; blocked: boolean }>(
         `SELECT metadata->>'title' AS title, owner_id, NOT EXISTS (SELECT 1 FROM pages_app.artifact_principals p
           WHERE p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved) AS blocked
         FROM artifacts.artifacts a WHERE id=$1`, [artifactId]);
-      return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal, blocked: page.blocked };
+      // What an administrator decides on: the present version, with what was found in it.
+      const { rows: [check] } = await tx.query<{ verdict: Verdict | null; reasons: Reason[]; byPerson: boolean }>(
+        'SELECT verdict, reasons, decided_by IS NOT NULL AS "byPerson" FROM pages_app.public_checks WHERE release_id=$1', [present.releaseId]);
+      const review = actor.admin && actor.emailVerified && present.releaseId ? { verdict: null, reasons: [], byPerson: false, ...check, releaseId: present.releaseId } : undefined;
+      return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal, blocked: page.blocked, review };
     });
     // Without a state: private, or closed by a block.
     return { ...page, state: page.visibility === 'private' ? undefined : (await openAmong([artifactId])).get(artifactId) };

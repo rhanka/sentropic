@@ -10,6 +10,7 @@ import { send } from '../server/app.ts';
 import { createSiteRouter, errorFor, RequestError } from '../server/router.ts';
 import { deleteConfirmationPath } from '../server/v1/delete-confirmation.ts';
 import { CheckRefused, type PublicPages, type PublicState, type Visibility } from '../server/v1/public-pages.ts';
+import type { Verdict } from '../server/v1/public-rules.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
@@ -19,12 +20,13 @@ import { client, rawBase, sameOrigin, signIn, site } from './fixtures/v0/server-
 type SiteOptions = Parameters<typeof createSiteRouter>[0];
 const id = 'a0000000-0000-4000-8000-000000000001';
 const ref = 'b0000000-0000-4000-8000-000000000002';
+const version = 'd0000000-0000-4000-8000-000000000003';
 const path = (to: string) => `/p/${id}/visibility?to=${to}`;
 
 /** The real router and the real session over HTTP, with the headers of app.ts. One page and one deletion stand for the database. */
 async function fixture(t: TestContext, { readOnly = false, option = true, title = 'A <b>title</b>' } = {}) {
   const idp = await startFakeIdp(t, site);
-  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '', blocked: false, seen: {} as Partial<PublicState>, afterChange: () => {} };
+  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '', blocked: false, seen: {} as Partial<PublicState>, verdict: null as Verdict | null, afterChange: () => {} };
   const allow = (sub: string) => {
     if (state.refusal === 'lost') throw new Error('database lost');
     if (sub !== 'owner') throw new RequestError(404, 'page_not_found');
@@ -32,14 +34,19 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
     if (state.refusal === 'provider_unavailable') throw new RequestError(503, state.refusal);
     if (state.refusal) throw new RequestError(state.refusal === 'email_not_verified' ? 403 : 409, state.refusal);
   };
-  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'settings' | 'lookAtOwner' | 'setBlocked'> = {
+  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'settings' | 'lookAtOwner' | 'setBlocked' | 'setAccepted'> = {
     async look(_id, { sub, admin }) {
       if (!admin) allow(sub);
       return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked, state: state.visibility === 'private' ? undefined
-        : { visibility: state.visibility, publicState: 'open', publicReleaseId: id, reasons: [], ...state.seen } };
+        : { visibility: state.visibility, publicState: 'open', publicReleaseId: id, reasons: [], ...state.seen },
+        review: admin ? { releaseId: version, verdict: state.verdict, byPerson: false, reasons: state.verdict === 'refused' ? [{ code: 'password_field', path: 'index.html', line: 42 }] : [] } : undefined };
     },
     settings: { maxOpenPages: 10, contact: 'pages@example.test' },
     lookAtOwner: async () => ({ title, blocked: state.blocked }),
+    async setAccepted(artifactId, releaseId, { admin }, accepted) {
+      assert.deepEqual([artifactId, releaseId, admin], [id, version, true]);
+      state.verdict = accepted ? 'ok' : 'refused';
+    },
     async setBlocked(_id, _actor, wanted) { state.blocked = wanted; },
     async setVisibility(artifactId, { sub, admin }, wanted, via) {
       if (!admin) allow(sub);
@@ -115,6 +122,30 @@ test('an administrator closes the page, then blocks and unblocks the account of 
     await page.getByRole('heading', { name: heading }).waitFor();
     assert.equal(state.blocked, blocked);
   }
+});
+
+test('an administrator refuses the present version, then accepts it', async (t) => {
+  const { state, call, sign } = await fixture(t);
+  Object.assign(state, { visibility: 'neutral', verdict: 'ok' });
+  const [admin, owner] = [await sign('admin'), await sign('owner')];
+  const send = (to: string, Cookie = admin, method = 'POST') => call(path(to), { method, headers: { ...sameOrigin(site), Cookie } });
+  const show = async (Cookie = admin) => (await call(path('private'), { headers: { Cookie } })).body;
+  const form = (to: string, label: string) => `<form method="post" action="?to=${to}&amp;version=${version}"><button>${label}</button></form>`;
+  const [accept, refuse] = [form('accept', 'Accepter cette version (fausse alerte)'), form('refuse', 'Refuser cette version')];
+  let body = await show();
+  assert.deepEqual([body.includes(accept), body.includes(refuse)], [false, true]);
+  assert.doesNotMatch(await show(owner), /version=/, 'the owner decides nothing');
+  const { status, headers } = await send(`refuse&version=${version}`);
+  assert.deepEqual([status, headers.location, state.verdict], [303, path('private'), 'refused']);
+  state.visibility = 'private';
+  body = await show();
+  assert.deepEqual([body.includes(accept), body.includes(refuse), body.includes('Fichier index.html, ligne 42.')], [true, false, true]);
+  for (const [to, Cookie, method, expected] of [[`accept&version=${version}`, owner, 'POST', 400], [`accept&version=${version}`, admin, 'GET', 405],
+    ['accept', admin, 'POST', 400], ['accept&version=other', admin, 'POST', 400], [`accept&version=${version}&more=1`, admin, 'POST', 400]] as const) {
+    assert.equal((await send(to, Cookie, method)).status, expected, to);
+  }
+  assert.equal((await send(`accept&version=${version}`)).status, 303);
+  assert.equal(state.verdict, 'ok');
 });
 
 test('a page closed by a block is not shown as open, and an administrator can still close it for good', async (t) => {

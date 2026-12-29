@@ -1,3 +1,4 @@
+import { pageIdPattern } from '../../shell/svelte/host.ts';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { failurePage, formPage, plainLine, quotedTitle, readOnlyPage, type Say, sayFor, signedInAs } from './form-page.ts';
@@ -66,13 +67,22 @@ const explained = (say: Say, reasons: readonly Reason[], contact?: string) => pa
   reasons.some(({ code }) => code === 'administrator') ? reopenedByAdministrator(say, contact && plainLine(contact))
     : say('Corrigez-la, publiez une nouvelle version, puis réessayez.', 'Correct it, publish a new version, then try again.'));
 
+/** For an administrator, on the present version. A page that nobody opened and nothing refused has nothing to decide. */
+function decisions(say: Say, { releaseId, verdict, reasons, byPerson }: NonNullable<Awaited<ReturnType<PublicPages['look']>>['review']>, isOpen: boolean) {
+  const form = (to: 'accept' | 'refuse', label: string) => `<form method="post" action="?to=${to}&amp;version=${releaseId}"><button>${label}</button></form>`;
+  const closed = verdict === 'refused' || verdict === 'bad';
+  return (closed && !isOpen ? paragraphs(...reasons.map((reason) => reasonText(say, reason, plainLine))) : '') +
+    (closed ? form('accept', say('Accepter cette version (fausse alerte)', 'Accept this version (false alarm)')) : '') +
+    (isOpen && !(closed && byPerson) ? form('refuse', say('Refuser cette version', 'Refuse this version')) : '');
+}
+
 /** The page follows the state read from the database. `to` only matters while the page is private. */
 async function statePage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor, to: 'private' | 'neutral') {
-  const { title, visibility, isOwner, blocked, state } = await pages.look(artifactId, actor, to);
+  const { title, visibility, isOwner, blocked, state, review } = await pages.look(artifactId, actor, to);
   const name = quotedTitle(say, title, artifactId);
   const open = say('Ouvrir à tout le monde', 'Open to everyone');
-  const block = actor.admin && !isOwner
-    ? `<p><a href="?to=block">${say('Bloquer le compte de son propriétaire', 'Block the account of its owner')}</a></p>` : '';
+  const block = (review ? decisions(say, review, visibility !== 'private') : '') + (actor.admin && !isOwner
+    ? `<p><a href="?to=block">${say('Bloquer le compte de son propriétaire', 'Block the account of its owner')}</a></p>` : '');
   // Closed by the block, but its setting would open it again with the account.
   if (blocked && visibility !== 'private') {
     return formPage(say, say('Le propriétaire de cette page est bloqué', 'The owner of this page is blocked'),
@@ -101,7 +111,7 @@ async function statePage(say: Say, pages: PublicPages, artifactId: string, actor
     return isOwner
       ? formPage(say, say('Votre page est privée', 'Your page is private'), paragraphs(name,
         `${say("Seules les personnes que vous avez nommées peuvent l'ouvrir.", 'Only the people you named can open it.')} ${kept}`,
-        `<a href="?to=neutral">${open}</a>`, `<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`))
+        `<a href="?to=neutral">${open}</a>`, `<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`) + block)
       : formPage(say, say('Cette page est privée', 'This page is private'), paragraphs(name,
         `${say("Seules les personnes nommées par son propriétaire peuvent l'ouvrir.", 'Only the people named by its owner can open it.')} ${kept}`) + block);
   }
@@ -120,25 +130,29 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
   { method: string; search: URLSearchParams; actor: SiteActor | null; readOnly: boolean; language?: string }) {
   const say = sayFor(language);
   const to = search.get('to');
+  const version = search.get('version') ?? '';
+  const decision = actor?.admin === true && (to === 'accept' || to === 'refuse') && pageIdPattern.test(version);
   const account = actor?.admin === true && (to === 'block' || to === 'unblock');
-  const known = (account || to === 'private' || to === 'neutral') && search.size === 1;
-  if (!known || (method !== 'GET' && method !== 'POST')) {
+  const known = (decision && search.size === 2) || ((account || to === 'private' || to === 'neutral') && search.size === 1);
+  if (!known || (method !== 'GET' && method !== 'POST') || (decision && method === 'GET')) {
     return formPage(say, say('Ce lien est incomplet ou incorrect', 'This link is incomplete or incorrect'),
       paragraphs(say("Rien n'a changé.", 'Nothing has changed.')), known ? 405 : 400);
   }
-  const here = `/p/${artifactId}/visibility?to=${to}`;
+  // A decision is a click: its answer, and the link after a failure, are the page of the state.
+  const here = `/p/${artifactId}/visibility?to=${decision ? 'private' : to}`;
   const go = (location: string) => new Response(null, { status: 303, headers: { Location: location } });
   if (!actor) return go(`/auth/login?${new URLSearchParams({ return_to: here })}`);
   if (readOnly) return readOnlyPage(say);
   try {
     if (method === 'POST') {
-      if (to === 'block' || to === 'unblock') await pages.setBlocked(artifactId, actor, to === 'block');
+      if (to === 'accept' || to === 'refuse') await pages.setAccepted(artifactId, version, actor, to === 'accept');
+      else if (to === 'block' || to === 'unblock') await pages.setBlocked(artifactId, actor, to === 'block');
       else await pages.setVisibility(artifactId, actor, to, 'site');
       // The page that follows reads the state again.
       return go(here);
     }
     return to === 'block' || to === 'unblock' ? await accountPage(say, pages, artifactId, actor)
-      : await statePage(say, pages, artifactId, actor, to);
+      : await statePage(say, pages, artifactId, actor, to === 'neutral' ? to : 'private');
   } catch (cause) {
     if (!(cause instanceof RequestError)) return failurePage(say, method === 'POST', here);
     if (cause instanceof CheckRefused) return formPage(say, cannotOpen(say), explained(say, cause.reasons, pages.settings.contact) +
