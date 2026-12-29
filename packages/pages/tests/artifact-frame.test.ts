@@ -751,6 +751,107 @@ test('header pin distinguishes shell shortcuts, page shortcuts and authored fiel
   await pin.waitFor({ state: 'hidden' });
 });
 
+test('header pin preserves draft focus, selection, and storage under page requests', async t => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', selection: true, published: preview,
+    header: { key: headerKey } });
+  const { content, pin, storage, peek } = headerLocators(page);
+  const heading = content.getByRole('heading', { level: 1 });
+  await heading.evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    getSelection()?.addRange(range);
+  });
+  await pin.focus();
+  await page.keyboard.press('Alt+KeyH');
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await heading.evaluate(() => getSelection()?.toString()), 'Paths along the shore');
+  await peek.focus();
+  await page.keyboard.press('Enter');
+  await addFromBar(page);
+  await heading.click();
+  const draft = page.getByRole('dialog', { name: 'Nouveau commentaire' }).getByRole('textbox');
+  await draft.fill('A draft survives header requests');
+  await draft.evaluate(node => node.addEventListener('keydown', event => {
+    queueMicrotask(() => { node.dataset.cancelled = String(event.defaultPrevented); });
+  }));
+  await page.keyboard.press('Alt+KeyH');
+  assert.equal(await draft.getAttribute('data-cancelled'), 'false');
+  await content.locator('html').evaluate((_, siteOrigin) => {
+    for (let i = 0; i < 40; i++) {
+      for (const via of ['tap', 'shortcut', 'leave', 'pin']) {
+        parent.postMessage({ ns: 'sentropic.host.v2', type: 'page.peek-request', via }, siteOrigin);
+      }
+    }
+    parent.postMessage({ ns: 'sentropic.host.v2', type: 'page.hello' }, siteOrigin);
+  }, site);
+  assert.equal(await draft.evaluate(node => document.activeElement === node), true);
+  assert.equal(await draft.inputValue(), 'A draft survives header requests');
+  assert.equal(await storage(), 'detached');
+});
+
+test('header pin answers an early hello before the page has finished loading', async t => {
+  let releaseImage!: () => void;
+  const imagePending = new Promise<void>(resolve => { releaseImage = resolve; });
+  t.after(releaseImage);
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false,
+    published: Buffer.from(preview.toString().replace('</body>', '<img src="/slow.svg"></body>')),
+    header: { key: headerKey, setup: p => p.route('**/slow.svg', async route => {
+      await imagePending;
+      await route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
+    }) } });
+  const { content, pin } = headerLocators(page);
+  await content.locator('html[data-host-pinned=true]').waitFor();
+  assert.equal(await content.locator('html').evaluate(() => document.readyState), 'interactive');
+  await pin.click();
+  await content.locator('html[data-host-pinned=false]').waitFor();
+  releaseImage();
+  await content.locator('img').evaluate(image => (image as HTMLImageElement).decode());
+  await page.getByRole('button', { name: /Accéder à l.en-tête/ }).focus();
+  await page.keyboard.press('Enter');
+  await pin.click();
+  await content.locator('html[data-host-pinned=true]').waitFor();
+  const replies = await content.locator('html').evaluate(() => (window as Window & { headerMessages?: unknown[] }).headerMessages);
+  assert.deepEqual(replies, [true, false, true].map(pinned => ({ ns: 'sentropic.host.v2', type: 'host.state', pinned })));
+});
+
+test('header pin answers a replacement frame with the current detached state', async t => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', failAgent: '404', published: preview,
+    header: { key: headerKey, setup: p => p.clock.install() } });
+  const { content, frame, pin } = headerLocators(page);
+  await content.locator('html[data-host-pinned=true]').waitFor();
+  const original = await frame.elementHandle();
+  await pin.click();
+  await content.locator('html[data-host-pinned=false]').waitFor();
+  await page.clock.fastForward(4100);
+  await page.getByRole('button', { name: 'Recharger' }).click();
+  await content.locator('html[data-host-pinned=false]').waitFor();
+  assert.equal(await original?.evaluate(node => node.isConnected), false);
+});
+
+test('header pin stays out of standalone and yields to load errors and consent', async t => {
+  for (const mode of ['standalone', 'gateError', 'consentRequired', 'storageBlocked'] as const) {
+    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false, published: preview,
+      header: { key: headerKey, [mode]: true, readOnly: true, setup: p => p.addInitScript(({ choice, mode }) => {
+        if (mode === 'storageBlocked') {
+          Object.defineProperty(window, 'localStorage', { get() { throw new Error('unavailable'); } });
+        } else if (window === window.top) localStorage.setItem(choice, 'detached');
+      }, { choice: headerChoice, mode }) } });
+    const { content, pin, storage } = headerLocators(page);
+    const brand = page.getByRole('link', { name: 'Sentropic Pages' });
+    if (mode === 'standalone') {
+      await content.locator('html[data-host-pinned=false]').waitFor();
+      await content.getByRole('heading', { level: 1 }).click();
+      await page.keyboard.press('Alt+KeyH');
+      assert.equal(await brand.count(), 0);
+      assert.equal(await storage(), 'detached');
+    } else {
+      await brand.waitFor();
+      if (mode === 'storageBlocked') await pin.waitFor();
+      else assert.equal(await pin.count(), 0);
+    }
+  }
+});
+
 test('a failed reading of the comments is made again once by itself, and nobody sees an error', { timeout: 60_000 }, async (t) => {
   const { page, listings } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', failedListings: 1 });
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
