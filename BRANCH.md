@@ -1,30 +1,30 @@
-# Fix: Local scheduler stop before the child exists
+# Feature: Own domains in cluster-mesh 0.56.0
 
 ## Objective
-- [x] A stop always leaves one witness, also before the child process exists and while the witness is written.
+- [ ] Let the owner of a page serve it under a name that they own: a register of names, the proof in the DNS, and the route with its certificate, for any module of the instance.
+
+## Scope / Guardrails
+- [x] Scope limited to `packages/cluster-mesh`, the check of a module's own names in `apps/instance`, and the CI scope of the new tests.
+- [x] One new table, created by the host in a release step. No table is created at start.
+- [x] Nothing is served yet: Pages uses this version in a later branch.
+- [x] Make-only workflow, no direct Docker commands, `ENV=test-domains` as the last argument.
+- [x] Development in the isolated worktree `tmp/cm-domains` on branch `feat/cluster-mesh-domains`.
+- [x] All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `packages/local-scheduler/**`
-  - [x] `package-lock.json`
-  - [x] `spec/SPEC_EVOL_LOCAL_SCHEDULED_TASKS.md`
+  - [x] `packages/cluster-mesh/**`
+  - [x] `apps/instance/**`
+  - [x] `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (own version string)
 - [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `**/Makefile`
-  - [x] `**/Dockerfile*`
-  - [x] `**/docker-compose*.yml`
-  - [x] `**/ci.yml`
-  - [x] `scripts/ci/**` (except the files of BRLS-EX1)
-- [x] **Conditional Paths**:
-  - [x] BRLS-EX1: `scripts/ci/ci-affected-set-lanes{,.test}.mjs`, `scripts/ci/ci-affected-set-git.test.mjs`, `scripts/ci/consumer-contracts.test.mjs`. Rationale: a root lock change must select the lanes that `consumer-contracts` requires. Impact: the API lane runs for each root lock change. Rollback: revert these files.
+  - [x] `docker-compose*.yml`
+  - [x] `.cursor/rules/**`
+- [x] **Conditional Paths**: `Makefile`, one line (BR-DOM-EX1).
 
 ## Feedback Loop
-- [x] The check `validate-local-scheduler` failed twice on 2026-12-29 at `systemd-ci-suite.mjs:147`.
+- [x] BR-DOM-EX1: the PostgreSQL lane of the CI also runs `tests/domains-`. Impact: one more scope in an existing lane. Rollback: remove the line.
 
-## Orchestration Mode
-- [x] Mono-branch, two commits taken from the correction of 2026-12-23.
-
-## Plan / Todo
-- [x] Listen for a stop before the child exists, until its witness is written.
-- [x] Test the stop in that gap, in the unit suite and under systemd.
-- [ ] CI green on the current main.
+## Plan / Todo (lot-based)
+- [x] **Lot 1**: register, states, limits, DNS checks, certificate reading, route writer, tests on both stores.
+- [ ] **Lot 2**: CI green, review, publication on npm.
