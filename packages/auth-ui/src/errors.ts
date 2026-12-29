@@ -21,7 +21,7 @@ export const normalizeAuthEmail = (email: string): string => email.trim().toLowe
 /**
  * Fill a `{minutes}` label template from a server wait, rounded up to whole
  * minutes. Without a server wait, use the number-free fallback label instead
- * of inventing a one-minute wait.
+ * of inventing a wait.
  */
 export const formatRateLimitedRetry = (
   template: string, retryAfterSeconds: number | undefined, noWaitTemplate?: string,
@@ -29,7 +29,7 @@ export const formatRateLimitedRetry = (
   if (retryAfterSeconds === undefined) {
     return noWaitTemplate ?? template.replace(/\s*\{minutes\}/g, '').trim();
   }
-  const minutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
+  const minutes = Math.max(2, Math.ceil(retryAfterSeconds / 60));
   return template.replace('{minutes}', String(minutes));
 };
 

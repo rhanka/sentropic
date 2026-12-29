@@ -115,6 +115,7 @@ export const createDefaultAuthUiLabels = (overrides: Partial<AuthUiLabels> = {})
   identitiesLinkAnother: 'Link another account',
   identitiesLinkButton: 'Link {label}',
   ...overrides,
+  registerCodeDigitLabel: overrides.registerCodeDigitLabel ?? 'Digit {index} of {total}',
 });
 
 export const createFrenchAuthUiLabels = (overrides: Partial<AuthUiLabels> = {}): AuthUiLabels =>
@@ -230,6 +231,7 @@ export const createFrenchAuthUiLabels = (overrides: Partial<AuthUiLabels> = {}):
     identitiesLinkAnother: 'Lier un autre compte',
     identitiesLinkButton: 'Lier {label}',
     ...overrides,
+    registerCodeDigitLabel: overrides.registerCodeDigitLabel ?? 'Chiffre {index} sur {total}',
   });
 
 export const createDefaultAuthUiBranding = (overrides: Partial<AuthUiBranding> = {}): AuthUiBranding => {

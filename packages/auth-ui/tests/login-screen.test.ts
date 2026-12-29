@@ -448,6 +448,8 @@ describe('AuthRegister proof expiry', () => {
 
     target.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await until(() => target.querySelector('#auth-ui-code-5'));
+    expect([...target.querySelectorAll('.auth-ui-code-input')].map((input) => input.getAttribute('aria-label')))
+      .toEqual(Array.from({ length: 6 }, (_, index) => `Chiffre ${index + 1} sur 6`));
     for (let index = 0; index < 6; index += 1) {
       const input = target.querySelector(`#auth-ui-code-${index}`) as HTMLInputElement;
       input.value = String(index);

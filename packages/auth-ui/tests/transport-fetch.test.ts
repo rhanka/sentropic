@@ -132,6 +132,9 @@ describe('default fetch transport', () => {
     expect(formatRateLimitedRetry(labels.registerErrorRateLimited, 1800))
       .toBe("Trop d'essais. Réessayez dans environ 30 minutes.");
     expect(formatRateLimitedRetry(labels.registerErrorRateLimited, 61)).toContain('2 minutes');
+    expect(formatRateLimitedError(labels, 1)).toBe("Trop d'essais. Réessayez dans environ 2 minutes.");
+    expect(formatRateLimitedError(createDefaultAuthUiLabels(), 60))
+      .toBe('Too many attempts. Try again in about 2 minutes.');
     expect(formatRateLimitedRetry(
       labels.registerErrorRateLimited, undefined, labels.registerErrorRateLimitedNoWait))
       .toBe("Trop d'essais. Réessayez plus tard.");
@@ -143,6 +146,7 @@ describe('default fetch transport', () => {
     const english = createDefaultAuthUiLabels();
     expect(formatRateLimitedError(french, 5_400)).toBe("Trop d'essais. Réessayez dans environ 90 minutes.");
     expect(formatRateLimitedError(french, 5_401)).toBe("Trop d'essais. Réessayez dans environ 2 heures.");
+    expect(formatRateLimitedError(english, 5_401)).toBe('Too many attempts. Try again in about 2 hours.');
     expect(formatRateLimitedError(french, 86_400)).toBe("Trop d'essais. Réessayez dans environ 24 heures.");
     expect(formatRateLimitedError(english, 86_399)).toBe('Too many attempts. Try again in about 24 hours.');
     expect(formatRateLimitedError(english, 5_400)).toBe('Too many attempts. Try again in about 90 minutes.');

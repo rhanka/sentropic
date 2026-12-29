@@ -100,6 +100,7 @@ export interface AuthUiLabels {
   registerSendingCode: string;
   registerAlreadyHaveAccount: string;
   registerCodeLabel: string;
+  registerCodeDigitLabel?: string;
   registerCodeHelp: string;
   registerVerifyCode: string;
   registerVerifyingCode: string;
