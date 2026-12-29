@@ -32,7 +32,11 @@
   let words = $derived(sentences[$locale]);
 
   function focusNotice(node: HTMLElement) {
-    node.focus();
+    // Let the router finish restoring focus on a document reload first.
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === document.body) node.focus();
+    });
+    return { destroy: () => cancelAnimationFrame(frame) };
   }
 </script>
 

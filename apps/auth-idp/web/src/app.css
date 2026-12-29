@@ -39,8 +39,8 @@ button.st-button.st-button--ghost {
   border-color: var(--st-semantic-border-subtle);
 }
 
-.auth-page .auth-ui-login,
-.auth-page .auth-ui-register {
+.auth-page > div.auth-ui-login,
+.auth-page > div.auth-ui-register {
   width: 100%;
   padding-inline: 0;
 }

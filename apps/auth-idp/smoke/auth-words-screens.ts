@@ -17,7 +17,9 @@ async function checkExpiredScreen(page: Page, french: boolean): Promise<void> {
   const notice = page.getByRole('status').filter({ hasText: french ? expiredFr : expiredEn });
   assert.equal(await notice.locator('a, button').count(), 0);
   assert.equal(await notice.count(), 1);
-  assert.ok(await notice.evaluate((node) => node === document.activeElement));
+  await page.waitForFunction(() => document.activeElement?.matches('.auth-notice-copy[role="status"]'), null, {
+    timeout: 2000,
+  });
   await checkFrame(page.locator('.auth-notice'));
   assert.equal(await notice.getByRole('heading', { name: french ? 'Connexion' : 'Sign in' })
     .evaluate((node) => getComputedStyle(node).fontSize), '20px');
@@ -172,7 +174,9 @@ export async function runAuthWordsSmoke(baseURL: string): Promise<void> {
     await page.getByText(unavailableFr, { exact: true }).waitFor(deadline);
     const unavailable = page.getByRole('status').filter({ hasText: unavailableFr });
     assert.equal(await unavailable.count(), 1);
-    assert.ok(await unavailable.evaluate((node) => node === document.activeElement));
+    await page.waitForFunction(() => document.activeElement?.matches('.auth-notice-copy[role="status"]'), null, {
+      timeout: 2000,
+    });
     await checkFrame(page.locator('.auth-notice'));
     assert.equal(await page.getByText(expiredFr, { exact: true }).count(), 0);
     await page.getByRole('button', { name: 'Réessayer', exact: true }).waitFor(deadline);
