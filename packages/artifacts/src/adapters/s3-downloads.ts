@@ -20,7 +20,7 @@ export interface S3DownloadSignerOptions {
   bucket: string;
   /** The one storage scope this signer may sign keys for; any other scope is refused. */
   storageScopeId: string;
-  /** Host of `installation.conf`; a signed URL for any other host is refused. */
+  /** `$store_host` of `installation.conf`, with its port when it is not 443; a signed URL for any other host is refused. */
   storeHost: string;
 }
 

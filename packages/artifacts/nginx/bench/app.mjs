@@ -6,7 +6,7 @@ import { answerOf, CONTRACT, SOCKET } from './lib.mjs';
 import { AGENT, FILES, PAGES, SCRIPTS, findText, padPage } from './pages.mjs';
 import { presignGet, signedHeaders } from './sigv4.mjs';
 
-const STORE = { host: 'minio', accessKey: 'minioadmin', secret: 'minioadmin' };
+const STORE = { host: 'minio:9000', accessKey: 'minioadmin', secret: 'minioadmin' };
 let ready = process.env.SEED !== '1';
 
 function sign(path, range) {

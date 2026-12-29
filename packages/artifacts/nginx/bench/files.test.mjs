@@ -25,7 +25,7 @@ test('T3 the range is part of the signature: MinIO refuses another range, or non
   assert.equal(new URLSearchParams(address.split('?')[1]).get('X-Amz-SignedHeaders'), 'host;range');
   assert.equal(new URLSearchParams(address.split('?')[1]).get('X-Amz-Expires'), '60');
   const minio = (range) => new Promise((resolve, reject) => {
-    const headers = { Host: 'minio', ...(range && { Range: range }) };
+    const headers = { Host: 'minio:9000', ...(range && { Range: range }) };
     https.get({ host: 'minio', port: 9000, path: address, headers, ca: fs.readFileSync('/state/certs/ca.crt') }, (res) => resolve(res.resume().statusCode)).on('error', reject);
   });
   assert.deepEqual([await minio('bytes=0-4'), await minio('bytes=0-5'), await minio()], [206, 403, 400]); // 400: a signed header is missing

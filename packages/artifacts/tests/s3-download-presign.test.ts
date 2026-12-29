@@ -11,10 +11,10 @@ const KEY = `artifacts/scope-a/blobs/sha256/${'a'.repeat(64)}`;
 // The path and query shape of the first nginx map, copied from nginx.conf.
 const CONTRACT_OBJECT = /^\/[A-Za-z0-9._/-]+\?[A-Za-z0-9._~%&=+-]+$/;
 
-function signer(storeHost = 's3.example.test') {
+function signer(storeHost = 's3.example.test', endpoint = 'https://s3.example.test') {
   const client = new S3Client({
     region: 'us-east-1',
-    endpoint: 'https://s3.example.test',
+    endpoint,
     forcePathStyle: true,
     credentials: { accessKeyId: 'AKTEST', secretAccessKey: 'test-secret' },
   });
@@ -63,6 +63,11 @@ describe('signGet', () => {
 
   it('refuses when the signed URL host is not the store host', async () => {
     await expect(signer('other.example.test').signGet({ key: KEY })).rejects.toThrow();
+  });
+
+  it('keeps the port of the store in the host it compares, as nginx sends it', async () => {
+    await expect(signer('minio:9000', 'https://minio:9000').signGet({ key: KEY })).resolves.toMatch(CONTRACT_OBJECT);
+    await expect(signer('minio', 'https://minio:9000').signGet({ key: KEY })).rejects.toThrow();
   });
 
   it('refused signing leaks no address or credential in the error', async () => {

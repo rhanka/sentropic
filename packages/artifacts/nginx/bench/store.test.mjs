@@ -28,7 +28,7 @@ test('T5 with its own certificate the same store is accepted', async () => {
 
 test('T2 the store receives the signed address and nothing of the visitor', async () => {
   const headers = { Cookie: 'LEAK', Authorization: 'LEAK', Range: 'bytes=1-1', 'X-Forwarded-For': 'LEAK', 'X-Any': 'LEAK', 'Content-Length': 4 };
-  for (const [query, sent] of [['?admin=LEAK', ['Host', 'minio']], ['?range=bytes=0-4&admin=LEAK', ['Host', 'minio', 'Range', 'bytes=0-4']]]) {
+  for (const [query, sent] of [['?admin=LEAK', ['Host', 'minio:9000']], ['?range=bytes=0-4&admin=LEAK', ['Host', 'minio:9000', 'Range', 'bytes=0-4']]]) {
     assert.ok([200, 206].includes((await ask(`/file/double/ok${query}`, { headers, body: 'LEAK' })).status));
     assert.deepEqual(JSON.parse(rows('seen.jsonl').at(-1)), { method: 'GET', url: rows('signed.log').at(-1), headers: sent });
   }

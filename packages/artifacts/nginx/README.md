@@ -22,7 +22,8 @@ nginx copies these six names before the redirect and cannot remove them: they wo
 Everything that is not a valid yes gives `503 {"code":"storage_unavailable"}`. Header values are bytes: write UTF-8 text as latin1.
 
 Files: `nginx.conf` and `private-files.conf` are generic and mounted unchanged. `installation.conf` holds what depends on
-the place (DNS, certificates, store host, socket, ports); `installation.example.conf` is the one of Pages. The three files
+the place (DNS, certificates, store host, socket, ports); `$store_host` is the host the application signs, with its port
+when it is not 443, and nginx removes the port for TLS; `installation.example.conf` is the one of Pages. The three files
 form the whole `/etc/nginx`. `sndbuf=32k` in `listen` bounds the memory of slow visitors: keep it. The container keeps the start
 line and the stop signal of its image: no `command`, no `args`.
 `contract-vectors.json` holds valid and invalid answers for the tests of an application or of another engine.
