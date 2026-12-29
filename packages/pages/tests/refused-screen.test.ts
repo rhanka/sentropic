@@ -40,6 +40,7 @@ test('the refused document reads the account and offers to change it', async (t)
   assert.deepEqual(requests, ['/auth/me']);
   await change.click();
   await page.getByRole('status').filter({ hasText: 'Impossible de changer de compte. Réessayez.' }).waitFor();
+  assert.equal(await change.evaluate((button) => button === document.activeElement), true);
   await page.route('**/auth/logout', (route) => route.fulfill({ json: { url: '/' } }));
   await page.route(site + '/', (route) => route.fulfill({ contentType: 'text/html', body: '<h1>Mes pages</h1>' }));
   await change.click();
@@ -62,9 +63,15 @@ test('an account without email and an ended session show their English actions',
   await page.getByText('A page shared with another address opens only with that address.').waitFor();
   await page.getByText('If so, change account, then open the link again.').waitFor();
   await page.route('**/auth/me', (route) => route.fulfill({ status: 401, json: {} }));
-  await page.reload();
-  await page.locator('main').getByRole('button', { name: 'Sign in' }).waitFor();
+  await page.goto(site + refusedPath + '?view=page');
+  await page.getByRole('heading', { name: 'Your session has ended' }).waitFor();
+  await page.getByText('Sign in to open the page again.').waitFor();
+  assert.equal(await page.getByText(/another address|change account/i).count(), 0);
   assert.equal(await change.count(), 0);
+  await page.route('**/auth/login?*', (route) => route.fulfill({ contentType: 'text/html', body: '<h1>Sign-in</h1>' }));
+  await page.locator('main').getByRole('button', { name: 'Sign in' }).click();
+  await page.waitForURL('**/auth/login?*');
+  assert.equal(new URL(page.url()).searchParams.get('return_to'), refusedPath + '?view=page');
 });
 
 test('a reader refusal closes both frames and focuses the common refused screen', async (t) => {

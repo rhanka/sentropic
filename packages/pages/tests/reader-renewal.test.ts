@@ -107,10 +107,10 @@ test('a failed renewal recovers by itself instead of leaving a dead error screen
     assert.equal(await heading(page).count(), 1);
   });
 
-for (const [status, body, action] of [
-  [401, { code: 'unauthorized' }, 'Se connecter'],
-  [403, { code: 'forbidden' }, 'Changer de compte'],
-  [404, { code: 'page_not_found' }, 'Changer de compte'],
+for (const [status, body, title, action] of [
+  [401, { code: 'unauthorized' }, 'Votre session est terminée', 'Se connecter'],
+  [403, { code: 'forbidden' }, 'Page introuvable ou non partagée avec vous', 'Changer de compte'],
+  [404, { code: 'page_not_found' }, 'Page introuvable ou non partagée avec vous', 'Changer de compte'],
 ] as const) {
   test(`a renewal refused with ${status} ends the reading`,
     { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
@@ -121,7 +121,7 @@ for (const [status, body, action] of [
         return route.fulfill({ status, json: body });
       });
       await page.clock.fastForward(40_000);
-      const refused = page.getByRole('heading', { name: 'Page introuvable ou non partagée avec vous' });
+      const refused = page.getByRole('heading', { name: title });
       await refused.waitFor();
       assert.equal(await refused.evaluate((heading) => heading === document.activeElement), true);
       await page.locator('main').getByRole('button', { name: action }).waitFor();

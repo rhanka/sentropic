@@ -5,14 +5,17 @@
   import { loginUrl, logout, type SiteAccount } from './api.ts';
   import { translate } from './locale.ts';
 
-  let { accountReady, focusTitle = false }: {
+  let { accountReady, sessionEnded = false, focusTitle = false }: {
     accountReady: Promise<SiteAccount | null>;
+    // True when the reader already knows it, so the card never shows the other title first.
+    sessionEnded?: boolean;
     focusTitle?: boolean;
   } = $props();
   let title: HTMLHeadingElement;
   let loading = $state(true);
   let address = $state<string>();
-  let sessionEnded = $state(false);
+  let signedOut = $state(false);
+  const ended = $derived(sessionEnded || signedOut);
   let busy = $state(false);
   let changeFailed = $state(false);
 
@@ -20,7 +23,7 @@
     if (focusTitle) title.focus();
     void accountReady.then((account) => {
       address = account?.email;
-      sessionEnded = account === null;
+      signedOut = account === null;
     }, () => {}).finally(() => { loading = false; });
   });
 
@@ -32,6 +35,7 @@
       await logout();
     } catch {
       changeFailed = true;
+    } finally {
       busy = false;
     }
   }
@@ -40,25 +44,31 @@
 <main class="landing">
   <Card class="landing-card" aria-labelledby="refused-title">
     <h1 id="refused-title" bind:this={title} tabindex="-1">
-      {$translate('Page introuvable ou non partagée avec vous', 'Page not found, or not shared with you')}
+      {ended ? $translate('Votre session est terminée', 'Your session has ended')
+        : $translate('Page introuvable ou non partagée avec vous', 'Page not found, or not shared with you')}
     </h1>
-    {#if loading}
+    {#if ended}
+      <p>{$translate('Connectez-vous pour rouvrir la page.', 'Sign in to open the page again.')}</p>
+    {:else if loading}
       <p class="address" aria-hidden="true"></p>
     {:else if address}
       <p class="address">{$translate(`Vous êtes connecté avec ${address}.`, `You are signed in as ${address}.`)}</p>
     {/if}
-    <div>
-      <p>{$translate("Une page partagée avec une autre adresse s'ouvre seulement avec cette adresse.",
-        'A page shared with another address opens only with that address.')}</p>
-      <p>{$translate("Si c'est votre cas, changez de compte, puis rouvrez le lien.",
-        'If so, change account, then open the link again.')}</p>
-    </div>
+    {#if !ended}
+      <div>
+        <p>{$translate("Une page partagée avec une autre adresse s'ouvre seulement avec cette adresse.",
+          'A page shared with another address opens only with that address.')}</p>
+        <p>{$translate("Si c'est votre cas, changez de compte, puis rouvrez le lien.",
+          'If so, change account, then open the link again.')}</p>
+      </div>
+    {/if}
     <div>
       <div class="page-actions">
-        {#if sessionEnded}
+        {#if ended}
           <Button onclick={() => location.assign(loginUrl())}>{$translate('Se connecter', 'Sign in')}</Button>
         {:else}
-          <Button disabled={loading || busy} onclick={changeAccount}>{$translate('Changer de compte', 'Change account')}</Button>
+          <!-- Not disabled while busy: that would drop the keyboard focus before a failure is announced. -->
+          <Button disabled={loading} aria-busy={busy} onclick={changeAccount}>{$translate('Changer de compte', 'Change account')}</Button>
         {/if}
         <Link class="refused-back" href="/">{$translate('Voir mes pages', 'See my pages')}</Link>
       </div>

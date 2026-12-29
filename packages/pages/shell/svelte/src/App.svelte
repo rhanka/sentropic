@@ -33,6 +33,7 @@
   const canFold = $derived(!!gate && !gate.consentRequired && !headerRequired);
   const accountReady = reader && !artifactId ? Promise.resolve(null) : siteLogin.siteAccount();
   let refusedAccountReady = $state(accountReady);
+  let refusedSessionEnded = $state(false);
   let account = $state<SiteAccount | null>(null);
   let sharingOpen = $state(false);
   // Reader comments entry point: opening the panel through the header button
@@ -68,6 +69,7 @@
     sharingOpen = versionOpen = false;
     error = copyStatus = '';
     account = null;
+    refusedSessionEnded = sessionEnded;
     refusedAccountReady = sessionEnded ? Promise.resolve(null) : siteLogin.siteAccount();
     void refusedAccountReady.then((current) => { account = current; }, () => {});
     refused = true;
@@ -242,7 +244,7 @@
   {/if}
 
   {#if refused}
-    <Refused accountReady={refusedAccountReady} focusTitle={reader} />
+    <Refused accountReady={refusedAccountReady} sessionEnded={refusedSessionEnded} focusTitle={reader} />
   {:else if reader}
     <Reader bind:this={readerView} bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount}
       {accountReady} onLegacyAccount={(current) => { account = current; }}

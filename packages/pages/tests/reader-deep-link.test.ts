@@ -150,10 +150,10 @@ test('renewal-does-not-remount', { timeout: 60_000 }, async (t) => {
   assert.deepEqual(beats, { gate: 2, frames: 1, bridges: 2 });
 });
 
-for (const [status, body, message] of [
-  [401, { code: 'unauthorized' }, 'Votre session a expiré. Reconnectez-vous.'],
-  [403, { code: 'forbidden' }, 'Impossible de renouveler l’accès à la page.'],
-  [404, { code: 'page_not_found' }, 'Cette page est introuvable ou n’est plus partagée.'],
+for (const [status, body, title] of [
+  [401, { code: 'unauthorized' }, 'Votre session est terminée'],
+  [403, { code: 'forbidden' }, 'Page introuvable ou non partagée avec vous'],
+  [404, { code: 'page_not_found' }, 'Page introuvable ou non partagée avec vous'],
 ] as const) {
   test(`legacy-gate-refused-${status}-ends-reading`, { timeout: 60_000 }, async (t) => {
     const browser = await chromium.launch(await browserOptions(t));
@@ -190,7 +190,7 @@ for (const [status, body, message] of [
     assert.equal(await frame(page).count(), 1);
     const refused = page.waitForResponse((response) => new URL(response.url()).pathname === '/reader-gate' && response.status() === status);
     await Promise.all([refused, page.clock.fastForward(40_000)]);
-    await page.getByText(message).waitFor();
+    await page.getByRole('heading', { name: title }).waitFor();
     assert.equal(await frame(page).count(), 0);
     assert.equal(gateCalls, 2);
     // Renewal loop stopped: advancing well past 40 s issues no more gate reads.
