@@ -129,13 +129,13 @@ test('an agent signed in as the page owner reads all comments, answers, closes a
       since = nextCursor;
     }
     assert.equal(seen.size, 7);
-    // A reply and an approval keep Windows line endings; hidden characters stay refused, with their own code on the reply tool.
+    // Changing Windows line endings to LF leaves the approved words unchanged.
     assert.deepEqual(code(await mine('reply', { threadId, body: 'bad\u202Etext', idempotencyKey: 'hidden-1' })), [true, 'hidden_characters']);
     const crlf = await mine('reply', { threadId, body: 'line 1\r\nline 2', idempotencyKey: 'crlf-1' });
     assert.equal(crlf.isError, false, JSON.stringify(crlf));
     const crlfId = crlf.structuredContent.commentId;
     const crlfHead = JSON.parse((await inPage0.get(`/${crlfId}`)).body);
-    assert.equal((await inPage0.edit({ ...question, commentId: crlfId }, 'line 1\r\nline 2', crlfHead.hash, 'approve-crlf')).status, 200);
+    assert.equal((await inPage0.edit({ ...question, commentId: crlfId }, 'line 1\nline 2', crlfHead.hash, 'approve-crlf')).status, 200);
     const crlfItem = (await mine('list')).structuredContent.items.find((item: any) => item.commentId === crlfId);
     assert.deepEqual([crlfItem.origin, crlfItem.approval?.sameText], ['ai_approved', true]);
   });

@@ -18,14 +18,14 @@
 
   // `drafts`, `parked`, `orphans` and `focusKey` belong to the Reader: this
   // component is unmounted by every republication, the Reader is not.
-  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, drafts, retries, parked = $bindable(), orphans = $bindable([] as OrphanDraft[]), focusKey = $bindable(), writing, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
+  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, drafts, keptDraftVersion, retries, parked = $bindable(), orphans = $bindable([] as OrphanDraft[]), focusKey = $bindable(), writing, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
     onReady: () => void;
     pageOnly: boolean;
     rememberPin: (pin: HTMLElement) => void;
     frame?: HTMLIFrameElement; origin: string; source: CommentLayerFrameSource | null;
     comments: ReaderRow[]; author: CollaborationActor; canWrite: boolean;
     pageId: string; post: (payload: ReaderPost) => Promise<void>; panelOpen: boolean;
-    drafts: DraftStore; retries: Map<string, object>; parked?: ParkedDraft; orphans?: OrphanDraft[]; focusKey?: string; writing: number;
+    drafts: DraftStore; keptDraftVersion: number; retries: Map<string, object>; parked?: ParkedDraft; orphans?: OrphanDraft[]; focusKey?: string; writing: number;
     activeId: string | null;
     closePanel: () => void; startLegacyCapture: () => void;
     children: Snippet<[CommentLayerFrameSource | null, Snippet]>;
@@ -45,6 +45,11 @@
   let pickSerial = $state(0);
   let offerForKey = '';
   let offerAt = 0;
+  function isDraftKept(key: string) {
+    void keptDraftVersion;
+    void draftVersion;
+    return drafts.isKept(key);
+  }
   const orphanedDrafts = $derived.by(() => {
     void draftVersion;
     return orphans.filter(entry => entry.actorId === author.actorId)
@@ -128,6 +133,7 @@
     get pageDraftKey() { return pageDraftKey(pageId, author.actorId); },
     threadDraftKey: (threadId: string) => threadDraftKey(pageId, author.actorId, threadId),
     getDraftBody: (key: string) => { void draftVersion; return drafts.body(key); },
+    isDraftKept,
     setDraft: (key: string, text: string) => { drafts.save(key, text); draftVersion++; },
     clearDraft: (key: string) => { drafts.clear(key); draftVersion++; },
     get orphanedDrafts() { return orphanedDrafts; },
@@ -459,7 +465,7 @@
   {#if pick && canWrite}
     {#key pickSerial}
       <Draft bind:this={editor} bind:pick items={draftItems} {author} {submit} {close} lock={() => port?.stop()}
-        draftKey={pickKey} initialBody={drafts.body(pickKey)}
+        draftKey={pickKey} initialBody={drafts.body(pickKey)} kept={isDraftKept(pickKey)}
         onDraftChange={(text) => { drafts.save(pickKey, text); draftVersion++; }}/>
     {/key}
   {/if}

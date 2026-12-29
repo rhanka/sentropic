@@ -5,6 +5,7 @@
   import { MessageSquare, X } from '@lucide/svelte';
   import { translate } from '../locale.ts';
   import Byline from './Byline.svelte';
+  import DraftKept from './DraftKept.svelte';
   import Origin from './Origin.svelte';
   import { commentOriginContext, type CommentOriginView } from '../comment-labels.ts';
   import ReviewThreadView from './ThreadDetail.svelte';
@@ -24,6 +25,7 @@
     pageDraftKey: string;
     threadDraftKey: (id: string) => string;
     getDraftBody: (key: string) => string;
+    isDraftKept: (key: string) => boolean;
     setDraft: (key: string, text: string) => void;
     clearDraft: (key: string) => void;
     orphanedDrafts: { key: string; text: string; label: string }[];
@@ -70,6 +72,17 @@
   const missing = $derived(new Set(props.orphaned?.filter(row => !pageTarget(row)).map(row => row.threadId)));
   const rows = $derived([...props.threads, ...(props.orphaned ?? [])]);
   const active = $derived(rows.find(row => row.threadId === props.activeThreadId));
+  const hasKeptReply = (row: ReviewThread) =>
+    row.state !== 'closed' && review.isDraftKept(review.threadDraftKey(row.threadId));
+  const keptThread = $derived(active && hasKeptReply(active) ? active : rows.find(hasKeptReply));
+  const keptKey = $derived(keptThread ? review.threadDraftKey(keptThread.threadId) :
+    review.isDraftKept(review.pageDraftKey) ? review.pageDraftKey : undefined);
+  async function openKeptDraft(key: string) {
+    if (keptThread?.threadId !== active?.threadId) select(keptThread);
+    if (key === review.pageDraftKey) closed = false;
+    await tick();
+    panel?.querySelector<HTMLTextAreaElement>(`[data-draft-key="${CSS.escape(key)}"] textarea`)?.focus();
+  }
   const tabs = $derived([false,true].map(done => ({
     value:String(done), content:'',
     label:(done ? $translate('Résolus','Resolved') : $translate('Ouverts','Open')) +
@@ -119,6 +132,10 @@
       <h2>{active ? $translate('Fil nº ','Thread ')+review.number(active.threadId) : props.labels?.panelTitle}</h2>
       <IconButton size="sm" disabled={review.writing} aria-label={props.labels?.panelClose ?? $translate('Fermer','Close')} onclick={props.onClose}><X size={17}/></IconButton>
     </header>
+    {#if review.canWrite && keptKey}
+      {@const key = keptKey}
+      <DraftKept open={() => openKeptDraft(key)} disabled={review.writing}/>
+    {/if}
     {#if active}
       {#key active.threadId}
         <ReviewThreadView thread={active} {props} number={review.number(active.threadId)}

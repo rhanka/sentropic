@@ -13,7 +13,7 @@ import { CommentsReadError, createReadBudget } from './read-budget.ts';
 import { commentPages } from './read.ts';
 import { noteFailure, retryRead } from './read-retry.ts';
 import { ATTRIBUTION, BODY_CODEC, pageResource, validateD1Creation, type D12Ctx } from './validate-d12.ts';
-import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION, originOf } from '../../core/src/review/origin.ts';
+import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION, originOf, sameCommentText } from '../../core/src/review/origin.ts';
 
 // CP0 D5: ten frozen bounds, at or above the internal work profile.
 export const COMMENTS_CAPACITY: CapacityDescriptor = Object.freeze({
@@ -626,7 +626,7 @@ export function openPagesComments<Actor>(
               if (basis.expectedText === null) return Response.json({ code: 'conflict' }, { status: 409 });
               const text = envelope.content.body.text as string;
               if (hasHiddenChars(text)) return invalid();
-              const sameText = text === basis.expectedText &&
+              const sameText = sameCommentText(text, basis.expectedText) &&
                 (originOf(basis.expectedAttribution) === 'ai' ||
                   isDeepStrictEqual(basis.expectedAttribution, AI_APPROVED_SAME_TEXT_ATTRIBUTION));
               envelope.content.provenance.attribution = sameText

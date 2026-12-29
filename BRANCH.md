@@ -6,6 +6,9 @@
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
+  - [x] `packages/pages/core/src/review/origin.ts`
+  - [x] `packages/pages/server/comments/comments.ts`
+  - [x] `packages/pages/tests/comments-mcp-write.test.ts`
   - [x] `packages/pages/shell/svelte/src/**`
   - [x] `packages/pages/tests/comment-labels.test.ts`
   - [x] `packages/pages/tests/comments-ui.test.ts`
@@ -17,7 +20,6 @@
   - [x] `**/docker-compose*.yml`
   - [x] `**/ci.yml`
   - [x] `scripts/ci/**`
-  - [x] `packages/pages/server/**`
 - [x] **Conditional Paths**:
   - [x] None.
 
@@ -28,6 +30,9 @@
 - [x] Single screen branch with the drafts and comment-origin histories merged.
 
 ## Plan / Todo
+- [x] Offer direct draft access when refreshed AI text or approval changes the comments.
+- [x] Remove the unused pin positioning function.
+- [x] Confirm approval against the same words across LF and CRLF, preserving edited attribution.
 - [x] A3. Map the latest revision to localized origin labels and test the labels and reader view.
 - [x] A5. Approve the displayed text and revision through the reader client and test stale requests.
 - [x] A6. Add the owner action, status, and focus behavior.
