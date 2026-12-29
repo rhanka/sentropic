@@ -39,3 +39,24 @@ export interface Strike {
   /** A false alarm: the strike counts no more, as if it had never been. */
   readonly cancelledAt: string | null;
 }
+
+/** Where the uses and strikes of an account are kept. `app` separates the applications that share a store. */
+export interface SecurityAccount {
+  readonly app: string;
+  readonly account: string;
+}
+
+/** The present minute and day of an action that has no use left. A day is 24 hours from its first use. */
+export interface UsedUp {
+  readonly now: string;
+  readonly minuteStart: string;
+  readonly minuteUsed: number;
+  readonly dayStart: string;
+  readonly dayUsed: number;
+}
+
+/** The store gives the time: one clock for all copies of the application. */
+export interface SecurityStore {
+  /** Counts one use, or counts nothing and answers the present counts. Calls made together never pass a limit. */
+  count(use: SecurityAccount & { readonly action: string }, limits: ActionLimits): Promise<UsedUp | null>;
+}
