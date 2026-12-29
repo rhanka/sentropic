@@ -104,17 +104,19 @@ test('a click opens the page to everyone, another one closes it', { timeout: 60_
   const page = await browse('owner');
   await page.goto(site + path('neutral'));
   const text = await page.locator('main').innerText();
-  for (const part of ['"A <b>title</b>"\n', `Future public address: https://${id}.${rawBase}/`, 'read and copy it, without an account',
-    'once it has been checked', 'stay hidden from visitors', 'Copies already made will remain']) assert.ok(text.includes(part), text);
+  for (const part of ['A <b>title</b>\n', `https://${id}.${rawBase}/`, 'Anyone can read and copy this page.',
+    'Each checked version will be public.']) assert.ok(text.includes(part), text);
+  assert.equal(await page.locator('main > h1 + p > strong').innerText(), 'A <b>title</b>');
+  assert.equal(await page.locator('code.plain-value').innerText(), `https://${id}.${rawBase}/`);
   assert.equal(state.visibility, 'private', 'looking changes nothing');
-  await page.getByRole('button', { name: 'Open to everyone' }).click();
-  await page.getByRole('heading', { name: 'Your page is open to everyone' }).waitFor();
+  await page.getByRole('button', { name: 'Make public' }).click();
+  await page.getByRole('heading', { name: 'Public page' }).waitFor();
   assert.deepEqual([state.visibility, page.url()], ['neutral', site + path('neutral')]);
-  assert.equal(await page.getByRole('link').getAttribute('href'), `https://${id}.${rawBase}/`);
-  await page.getByRole('button', { name: 'Close the page' }).click();
-  await page.getByRole('heading', { name: 'Your page is private' }).waitFor();
+  assert.equal(await page.getByRole('link', { name: 'View' }).getAttribute('href'), `https://${id}.${rawBase}/`);
+  await page.getByRole('button', { name: 'Make private' }).click();
+  await page.getByRole('heading', { name: 'Private page' }).waitFor();
   assert.deepEqual([state.visibility, page.url()], ['private', site + path('private')]);
-  assert.equal(await page.getByRole('link', { name: 'View my page' }).getAttribute('href'), `/p/${id}`);
+  assert.equal(await page.getByRole('link', { name: 'Make public' }).getAttribute('href'), '?to=neutral');
 });
 
 test('an administrator closes the page, then blocks and unblocks the account of its owner', { timeout: 60_000 }, async (t) => {
@@ -122,15 +124,16 @@ test('an administrator closes the page, then blocks and unblocks the account of 
   state.visibility = 'neutral';
   const page = await browse('admin');
   await page.goto(site + path('private'));
-  await page.getByRole('button', { name: 'Close the page' }).click();
-  await page.getByRole('heading', { name: 'This page is private' }).waitFor();
+  await page.getByRole('button', { name: 'Make private' }).click();
+  await page.getByRole('heading', { name: 'Private page' }).waitFor();
   assert.equal(state.visibility, 'private');
-  assert.equal(await page.getByRole('link', { name: 'Open to everyone' }).count(), 0);
-  await page.getByRole('link', { name: 'Block the account' }).click();
-  await page.getByText('"A <b>title</b>"', { exact: true }).waitFor();
-  await page.getByText('A blocked account can no longer publish or open private pages. Its pages open to everyone close at once.').waitFor();
-  for (const [name, blocked, heading] of [['Block the account', true, 'The owner of this page is blocked'],
-    ['Unblock the account', false, 'Block the owner of this page?']] as const) {
+  assert.equal(await page.getByRole('link', { name: 'Make public' }).count(), 0);
+  await page.getByRole('link', { name: 'Block' }).click();
+  await page.getByText('A <b>title</b>', { exact: true }).waitFor();
+  await page.getByText('This account can no longer publish.').waitFor();
+  await page.getByText('Their public pages will close.').waitFor();
+  for (const [name, blocked, heading] of [['Block', true, 'Account blocked'],
+    ['Unblock', false, 'Block account?']] as const) {
     await page.getByRole('button', { name, exact: true }).click();
     await page.getByRole('heading', { name: heading }).waitFor();
     assert.equal(state.blocked, blocked);
@@ -143,12 +146,13 @@ test('an administrator refuses the present version, then accepts it', async (t) 
   const [admin, owner] = [await sign('admin'), await sign('owner')];
   const send = (to: string, Cookie = admin, method = 'POST') => call(path(to), { method, headers: { ...sameOrigin(site), Cookie } });
   const show = async (Cookie = admin) => (await call(path('private'), { headers: { Cookie } })).body;
-  const link = (to: string, label: string) => `<a href="?to=${to}&amp;version=${version}">${label}</a>`;
-  const form = (to: string, label: string) => `<form method="post" action="?to=${to}&amp;version=${version}"><button>${label}</button></form>`;
-  const accept = 'Accepter cette version (fausse alerte)';
-  const refuse = 'Refuser cette version';
+  const link = (to: string, label: string) => new RegExp(`<a href="\\?to=${to}&amp;version=${version}"[^>]*><svg[^>]*>.*?</svg>${label}</a>`);
+  const form = (to: string, label: string) =>
+    new RegExp(`<form method="post" action="\\?to=${to}&amp;version=${version}"><button><svg[^>]*>.*?</svg>${label}</button></form>`);
+  const accept = 'Accepter';
+  const refuse = 'Refuser';
   let body = await show();
-  assert.deepEqual([body.includes(accept), body.includes(link('refuse', refuse))], [false, true]);
+  assert.deepEqual([body.includes(accept), link('refuse', refuse).test(body)], [false, true]);
   assert.doesNotMatch(await show(owner), /version=/, 'the owner decides nothing');
   const decision = path(`refuse&version=${version}`);
   const login = `/auth/login?${new URLSearchParams({ return_to: decision })}`;
@@ -156,16 +160,16 @@ test('an administrator refuses the present version, then accepts it', async (t) 
   assert.deepEqual([signedOut.status, signedOut.headers.location], [303, login]);
   const confirmation = await send(`refuse&version=${version}`, admin, 'GET');
   assert.equal(confirmation.status, 200);
-  assert.ok(confirmation.body.includes(form('refuse', refuse)));
+  assert.match(confirmation.body, form('refuse', refuse));
   assert.equal(state.verdict, 'ok');
   const { status, headers } = await send(`refuse&version=${version}`);
   assert.deepEqual([status, headers.location, state.verdict], [303, path('private'), 'refused']);
   state.visibility = 'private';
   body = await show();
-  assert.deepEqual([body.includes(link('accept', accept)), body.includes(refuse), body.includes('Fichier index.html, ligne 42.')], [true, false, true]);
+  assert.deepEqual([link('accept', accept).test(body), body.includes(refuse), body.includes('>index.html:42</code>')], [true, false, true]);
   const acceptance = await send(`accept&version=${version}`, admin, 'GET');
-  assert.match(acceptance.body, /Fichier index.html, ligne 42\./);
-  assert.ok(acceptance.body.includes(form('accept', accept)));
+  assert.match(acceptance.body, />index\.html:42<\/code>/);
+  assert.match(acceptance.body, form('accept', accept));
   assert.equal(state.verdict, 'refused');
   for (const [to, Cookie, method, expected] of [[`accept&version=${version}`, owner, 'POST', 400], [`refuse&version=${version}`, admin, 'GET', 404],
     ['accept', admin, 'POST', 400], ['accept&version=other', admin, 'POST', 400], [`accept&version=${version}&more=1`, admin, 'POST', 400]] as const) {
@@ -180,11 +184,11 @@ test('a page closed by a block offers the administrator the unblock confirmation
   Object.assign(state, { visibility: 'private', blocked: true });
   const headers = { ...sameOrigin(site), Cookie: await sign('admin'), 'Accept-Language': 'en' };
   const { body } = await call(path('private'), { headers });
-  assert.match(body, /<h1>The owner of this page is blocked<\/h1>/);
+  assert.match(body, /<\/svg>Account blocked<\/h1>/);
   assert.doesNotMatch(body, /open to everyone|https:/);
-  assert.match(body, /<a href="\?to=unblock">Unblock the account<\/a>/);
+  assert.match(body, /<a href="\?to=unblock"[^>]*><svg[^>]*>.*?<\/svg>Unblock<\/a>/);
   assert.equal((await call(path('unblock'), { method: 'POST', headers })).status, 303);
-  assert.match((await call(path('private'), { headers })).body, /<h1>This page is private<\/h1>/);
+  assert.match((await call(path('private'), { headers })).body, /<\/svg>Private page<\/h1>/);
 });
 
 test('an open page tells when its present version waits or is refused, and what visitors see meanwhile', async (t) => {
@@ -192,24 +196,24 @@ test('an open page tells when its present version waits or is refused, and what 
   state.visibility = 'neutral';
   const [owner, admin] = [await sign('owner'), await sign('admin')];
   const show = async (Cookie = owner) => (await call(path('neutral'), { headers: { Cookie } })).body;
-  const [older, link] = [/<p>Les visiteurs voient encore la version précédente\.<\/p>/, `<a href="https://${id}.${rawBase}/">`];
+  const [older, link] = [/<p>L’ancienne version reste visible\.<\/p>/, `<a href="https://${id}.${rawBase}/"`];
   state.seen = { publicState: 'waiting', publicReleaseId: null };
   const waiting = await show();
-  assert.match(waiting, /<h1>Vérification en cours<\/h1>.*<p>Votre page n'est pas encore ouverte\.<\/p><p><a href="\?to=neutral">Actualiser<\/a>/);
-  assert.ok(!waiting.includes(link) && !older.test(waiting) && waiting.includes('Refermer la page'), waiting);
-  assert.match(await show(admin), /Cette page n'est pas encore ouverte\./);
+  assert.match(waiting, /<\/svg>Vérification…<\/h1>.*<p>Quelques secondes\.<\/p>.*<a href="\?to=neutral"[^>]*><svg[^>]*>.*?<\/svg>Actualiser<\/a>/);
+  assert.ok(!waiting.includes(link) && !older.test(waiting) && waiting.includes('Rendre privée'), waiting);
+  assert.match(await show(admin), /Quelques secondes\./);
   state.seen = { publicState: 'refused', reasons: [{ code: 'leaves_page', path: 'app.js', line: 3 }] };
   const refused = await show();
-  assert.match(refused, /<h1>Cette version ne peut pas être ouverte à tout le monde<\/h1>.*Fichier app\.js, ligne 3\./);
+  assert.match(refused, /<\/svg>Page refusée<\/h1>.*>app\.js:3<\/code>/);
   assert.ok(refused.includes(link) && older.test(refused), refused);
   state.seen = { publicState: 'refused', reasons: [{ code: 'administrator' }] };
-  assert.match(await show(), /Un administrateur l'a refusée\.<\/p><p>Seul un administrateur peut rouvrir : écrivez à pages@example\.test avec le lien de la page\./);
+  assert.match(await show(), /<p>Refus par un administrateur<\/p><p>Contactez un administrateur\.<\/p>/);
   for (const code of ['check_refused', 'provider_unavailable']) {
     state.refusal = code;
     const { body } = await call(path('neutral'), { method: 'POST', headers: { ...sameOrigin(site), Cookie: owner } });
-    assert.match(body, /Les visiteurs voient encore la version précédente\./);
+    assert.match(body, older);
     assert.ok(body.includes(link));
-    assert.match(body, /<button>Refermer la page<\/button>/);
+    assert.match(body, /<form method="post" action="\?to=private"><button><svg[^>]*>.*?<\/svg>Rendre privée<\/button>/);
   }
 });
 
@@ -217,7 +221,7 @@ test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
   const { state, browse } = await fixture(t);
   const page = await browse('owner');
   await page.goto(site + deleteConfirmationPath + ref);
-  await page.getByRole('button', { name: 'Delete permanently' }).click();
+  await page.getByRole('button', { name: 'Delete' }).click();
   await page.getByRole('heading', { name: 'Your approval is saved' }).waitFor();
   await page.reload();
   assert.match(await page.locator('main').innerText(), /not deleted yet\. Go back to your assistant/);
@@ -225,12 +229,12 @@ test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
 });
 
 test('the deletion page shows the title as plain text on one line, then the id', async (t) => {
-  for (const [title, name] of [[' Two\n lines\u202e <b>"x"</b> ', '<p>« Two lines &#60;b&#62;&#34;x&#34;&#60;/b&#62; »</p>'], [' ', '']]) {
+  for (const [title, name] of [[' Two\n lines\u202e <b>"x"</b> ', '<p><strong>Two lines &#60;b&#62;&#34;x&#34;&#60;/b&#62;</strong></p>'], [' ', '']]) {
     const { state, call, sign } = await fixture(t, { title });
     const Cookie = await sign('owner');
     for (const heading of ['Supprimer cette page ?', 'Votre accord est enregistré']) {
       const { body } = await call(deleteConfirmationPath + ref, { headers: { Cookie } });
-      assert.ok(body.includes(`<h1>${heading}</h1>${name}<p><small>${id}</small></p>`), body);
+      assert.ok(body.includes(`</svg>${heading}</h1>${name}<p><small>${id}</small></p>`), body);
       state.approved = 1;
     }
   }
@@ -241,7 +245,7 @@ test('the deletion page tells what to do when the link, the session or the datab
   const [owner, other] = [await sign('owner'), await sign('other')];
   const open = (Cookie?: string, method = 'GET', dest = 'document') => call(deleteConfirmationPath + ref, { method,
     headers: { ...sameOrigin(site), 'Sec-Fetch-Dest': dest, 'Accept-Language': 'fr', ...(Cookie && { Cookie }) } });
-  for (const [answer, status, text] of [[await open(), 401, 'Se connecter'], [await open(other), 404, 'Compte utilisé : other@example.test.'],
+  for (const [answer, status, text] of [[await open(), 401, 'Connexion'], [await open(other), 404, "n'est plus valable"],
     [await open(other, 'POST'), 404, "n'est plus valable"], [await open(owner), 200, 'Supprimer cette page ?']] as const) {
     assert.equal(answer.status, status, text);
     assert.ok(answer.body.includes(text), answer.body);
@@ -251,7 +255,7 @@ test('the deletion page tells what to do when the link, the session or the datab
   state.refusal = 'lost';
   const lost = await open(owner);
   assert.equal(lost.status, 503);
-  assert.match(lost.body, /L'état actuel n'a pas pu être lu/);
+  assert.match(lost.body, /État indisponible/);
 });
 
 test('the page speaks the language of the browser and writes the title on one line', async (t) => {
