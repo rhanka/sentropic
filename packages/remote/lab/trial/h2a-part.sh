@@ -3,7 +3,7 @@
 # Wanted: S      the `run` folder of the trial site (default $TRIAL_DIR/run)
 #         WALK   the command of the phone; the part is appended (default: make trial-walk … PART=)
 #         CLUSTER_MESH_TGZ  the package of cluster-mesh 0.55.12, or H2A_PFX  a folder that already holds rc22, rc28 and rc30
-# Optional: SWITCH=1 (instead of the long series: the switch of the evening in one go, and its way back, timed, with the central of h2a), RC30=<version on npm> (instead of the trial rc.30), FAKE_CLAUDE=1 (a fourth session), OUT (logs), BOX (the throwaway home; it must not exist), ONLY_DESK=1 (stops before the site).
+# Optional: RESCUE=1 with SWITCH=1 (the agent is frozen before each stop), SWITCH=1 (instead of the long series: the switch of the evening in one go, and its way back, timed, with the central of h2a), RC30=<version on npm> (instead of the trial rc.30), FAKE_CLAUDE=1 (a fourth session), OUT (logs), BOX (the throwaway home; it must not exist), ONLY_DESK=1 (stops before the site).
 # The four values are loaded, never printed. The confirmation codes are read on the terminal of the box and typed there.
 set -u; umask 077
 S=${S:-${TRIAL_DIR:?S or TRIAL_DIR is wanted}/run}
@@ -66,6 +66,22 @@ highest() { # the highest memory of the agent and of the serving central: to com
   # The new central does not carry the mark of the box: its pid comes from h2a.
   for one in /proc/[0-9]*; do { tr '\0' '\n' < "$one/environ"; } 2> /dev/null | grep -qx "H2A_BOX_TRIAL=$BOX" && grep -qz __runner-worker "$one/cmdline" && agent="$agent ${one#/proc/}"; done
   for one in $agent $central; do echo "$1, $([ "$one" = "$central" ] && echo central || echo 'Remote agent'), pid $one: $(($(sed -n 's/^VmHWM:[^0-9]*\([0-9]*\) kB/\1/p' "/proc/$one/status") / 1024)) MiB"; done | tee -a "$OUT/highest-memory"
+}
+agent_pid() { local one; for one in /proc/[0-9]*; do { tr '\0' '\n' < "$one/environ"; } 2> /dev/null | grep -qx "H2A_BOX_TRIAL=$BOX" && tr '\0' ' ' < "$one/cmdline" | grep -q ' remote __runner-worker ' && { echo "${one#/proc/}"; return; }; done; return 1; }
+stopped() { desk 60 'h2a remote down' > "$BOX/down.seen"; cat "$BOX/down.seen"; grep -q '"agentRunning": false' "$BOX/down.seen" && ! agent_pid || why 'the agent is not stopped'; }
+frozen() { local pid; pid=$(agent_pid) && kill -STOP "$pid" && echo "agent $pid is frozen" || why 'no agent'; }
+rescue() { # the emergency gesture of the owner, on a frozen agent: it cannot answer nor end by itself
+  cat > "$BOX/rescue.sh" <<'RESCUE'
+#!/bin/bash
+# rescue.sh <pid>: stops one Remote agent that `h2a remote down` could not stop. Touches no key, no approval, no other program.
+p=${1:?pid}; tr '\0' ' ' < "/proc/$p/cmdline" 2> /dev/null | grep -q ' remote __runner-worker ' || { echo "NOT DONE: $p is not a Remote agent (or it has already ended)"; exit 1; }
+[ -O "/proc/$p" ] || { echo "NOT DONE: $p is not yours"; exit 1; }
+kill -TERM "$p"; for _ in $(seq 15); do [ -d "/proc/$p" ] || break; sleep 1; done
+if [ -d "/proc/$p" ]; then kill -KILL "$p"; sleep 2; fi
+[ -d "/proc/$p" ] && { echo "NOT DONE: $p is still there"; exit 1; }
+echo "agent $p has ended"
+RESCUE
+  chmod 755 "$BOX/rescue.sh"; desk 60 "$BOX/rescue.sh $(agent_pid)" && stopped
 }
 clock() { local now; now=$(date +%s); echo "TIME $1: $((now - since)) s"; }
 use() { [ -x "$PFX/$1/bin/h2a" ] || { why "$1 is absent"; return 1; }; ln -sfn "$PFX/$1" "$BOX/cur"; echo "in use: $1"; }
@@ -225,7 +241,8 @@ switch() { # the evening of 29/12: the installed h2a is rc.28, the running agent
   step 'S0. the central of rc.28 in its loop' central_start || exit 1
   [ "${ONLY_DESK:-0}" = 1 ] || step 'S0. rc.28 reads the agent of rc.22' status
   since=$(date +%s)
-  [ "${ONLY_DESK:-0}" = 1 ] || step 'S4. rc.28 stops the agent of rc.22' desk 60 'h2a remote down' || exit 1
+  if [ "${ONLY_DESK:-0}" = 1 ]; then :; elif [ "${RESCUE:-0}" = 1 ]; then step 'S4. the agent of rc.22 is frozen' frozen && step 'S4. emergency stop, then down' rescue || exit 1
+  else step 'S4. rc.28 stops the agent of rc.22' stopped || exit 1; fi
   step 'S5. the two folders change places' exchange "$NEW" || exit 1
   step 'S5. handover to rc.30' handover "$NEW" || exit 1
   clock 'from the stop to the new central'
@@ -240,7 +257,10 @@ switch() { # the evening of 29/12: the installed h2a is rc.28, the running agent
   fi
   step 'S12. memory' highest rc.30
   since=$(date +%s)
-  [ "${ONLY_DESK:-0}" = 1 ] || step 'W1. the agent stops' desk 60 'h2a remote down'
+  if [ "${ONLY_DESK:-0}" != 1 ]; then
+    [ "${RESCUE:-0}" = 1 ] && step 'W1. the agent is frozen' frozen
+    step 'W1. down stops the agent' stopped
+  fi
   step 'W2. the two folders change places again' exchange 0.98.13-rc.28 || exit 1
   step 'W2. handover to rc.28' handover 0.98.13-rc.28
   if [ "${ONLY_DESK:-0}" != 1 ]; then
