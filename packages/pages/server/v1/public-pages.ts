@@ -24,14 +24,26 @@ export type VisibilityChange = { status: 'changed' | 'unchanged' | 'confirmation
 
 /** The present version was checked and stays closed. Nothing has changed. */
 export class CheckRefused extends RequestError {
-  constructor(readonly reasons: readonly Reason[], readonly counts = false, readonly next?: NextSuspension) {
+  readonly reasons: readonly Reason[];
+  readonly counts: boolean;
+  readonly next?: NextSuspension;
+  constructor(reasons: readonly Reason[], counts = false, next?: NextSuspension) {
     super(409, 'check_refused');
+    this.reasons = reasons;
+    this.counts = counts;
+    this.next = next;
   }
 }
 
 export class AccountRefused extends RequestError {
-  constructor(readonly refusal: Refusal, readonly next?: NextSuspension) {
+  readonly refusal: Refusal;
+  readonly next?: NextSuspension;
+  readonly counts: boolean;
+  constructor(refusal: Refusal, next?: NextSuspension, releaseId?: string) {
     super(refusal.code === 'rate_limited' ? 429 : 403, refusal.code, { retryAfter: refusal.retryAfterSeconds ?? undefined });
+    this.refusal = refusal;
+    this.next = next;
+    this.counts = Boolean(releaseId && refusal.reasons.some((reason) => reason.releaseId === releaseId));
   }
 }
 
@@ -115,17 +127,17 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
 
   /** Before a page opens, and outside of the transaction that opens it: a check takes seconds. */
   async function checkFirst(artifactId: string, actor: SiteActor, wanted: Visibility) {
-    const { visibility, present } = await transaction(pool, (client) => admit(finalizeClient(client), artifactId, actor, wanted, 'site', false));
+    const { present } = await transaction(pool, (client) => admit(finalizeClient(client), artifactId, actor, wanted, 'site', false));
     if (accounts) {
       const { suspension, next } = await accounts.state(present.ownerId);
-      if (suspension) throw new AccountRefused(suspension, next);
+      if (suspension) throw new AccountRefused(suspension, next, present.releaseId);
       const refused = await accounts.admit('open', present.ownerId);
       if (refused) throw new AccountRefused(refused, next);
     }
     const checked = await checks.check(present);
     if (checked?.verdict === 'refused' || checked?.verdict === 'bad') {
       const account = await accounts?.state(present.ownerId);
-      if (account?.suspension) throw new AccountRefused(account.suspension, account.next);
+      if (account?.suspension) throw new AccountRefused(account.suspension, account.next, present.releaseId);
       throw new CheckRefused(checked.reasons, Boolean(accounts && checked.verdict === 'bad'), account?.next);
     }
   }

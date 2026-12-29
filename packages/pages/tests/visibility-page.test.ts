@@ -100,7 +100,7 @@ test('a click opens the page to everyone, another one closes it', { timeout: 60_
   await page.goto(site + path('neutral'));
   const text = await page.locator('main').innerText();
   for (const part of ['"A <b>title</b>"\n', `Future public address: https://${id}.${rawBase}/`, 'read and copy it, without an account',
-    'as soon as it is checked', 'stay hidden from visitors', 'Copies already made will remain']) assert.ok(text.includes(part), text);
+    'once it has been checked', 'stay hidden from visitors', 'Copies already made will remain']) assert.ok(text.includes(part), text);
   assert.equal(state.visibility, 'private', 'looking changes nothing');
   await page.getByRole('button', { name: 'Open to everyone' }).click();
   await page.getByRole('heading', { name: 'Your page is open to everyone' }).waitFor();
@@ -186,7 +186,7 @@ test('an open page tells when its present version waits or is refused, and what 
   const [older, link] = [/<p>Les visiteurs voient encore la version précédente\.<\/p>/, `<a href="https://${id}.${rawBase}/">`];
   state.seen = { publicState: 'waiting', publicReleaseId: null };
   const waiting = await show();
-  assert.match(waiting, /<h1>Vérification en cours<\/h1>.*<p>Votre page n'est pas encore ouverte\.<\/p><p><a href="\?to=neutral">Voir l'état actuel<\/a>/);
+  assert.match(waiting, /<h1>Vérification en cours<\/h1>.*<p>Votre page n'est pas encore ouverte\.<\/p><p><a href="\?to=neutral">Actualiser<\/a>/);
   assert.ok(!waiting.includes(link) && !older.test(waiting) && waiting.includes('Refermer la page'), waiting);
   assert.match(await show(admin), /Cette page n'est pas encore ouverte\./);
   state.seen = { publicState: 'refused', reasons: [{ code: 'leaves_page', path: 'app.js', line: 3 }] };

@@ -101,10 +101,33 @@ async function accountPage(say: Say, pages: PublicPages, artifactId: string, act
 }
 
 const cannotOpen = (say: Say) => say('Cette version ne peut pas être ouverte à tout le monde', 'This version cannot be opened to everyone');
+const refresh = (say: Say, to: Visibility) => paragraphs(`<a href="?to=${to}">${say('Actualiser', 'Refresh')}</a>`);
+const previous = (say: Say) => say('Les visiteurs voient encore la version précédente.', 'Visitors can still see the previous version.');
+const duration = (say: Say, seconds: number) => {
+  if (seconds < 60) return `${seconds} s`;
+  if (seconds < 3600) return `${Math.ceil(seconds / 60)} min`;
+  if (seconds < 86400) return `${Math.ceil(seconds / 3600)} h`;
+  return say(`${Math.ceil(seconds / 86400)} j`, `${Math.ceil(seconds / 86400)} d`);
+};
+const nextWarning = (say: Say, next: NextSuspension) => 'minutes' in next
+  ? say(`Si une page envoie un mot de passe ou un numéro de carte vers un autre site, l'ouverture sera suspendue pendant ${duration(say, next.minutes * 60)}.`,
+    `If a page sends a password or card number to another site, opening will be suspended for ${duration(say, next.minutes * 60)}.`)
+  : say("Si une page envoie un mot de passe ou un numéro de carte vers un autre site, l'ouverture sera suspendue jusqu'à la réponse d'un administrateur.",
+    'If a page sends a password or card number to another site, opening will be suspended until an administrator responds.');
+const suspendedTitle = (say: Say) => say("L'ouverture à tous est suspendue", 'Opening to everyone is suspended');
+function suspensionText(say: Say, refusal: Refusal, next?: NextSuspension, contact?: string) {
+  const wait = refusal.retryAfterSeconds;
+  return paragraphs(...refusalReasons(refusal).map((reason) => reasonText(say, reason, plainLine)),
+    wait === null ? reopenedByAdministrator(say, contact && plainLine(contact))
+      : say(`Réessayez dans ${duration(say, wait)}.`, `Try again in ${duration(say, wait)}.`),
+    say('Vos pages privées restent disponibles.', 'Your private pages remain available.'),
+    ...(next ? [nextWarning(say, next)] : []));
+}
 /** Why, then what to do. */
-const explained = (say: Say, reasons: readonly Reason[], contact?: string) => paragraphs(...reasons.map((reason) => reasonText(say, reason, plainLine)),
+const explained = (say: Say, reasons: readonly Reason[], contact?: string, next?: NextSuspension) => paragraphs(...reasons.map((reason) => reasonText(say, reason, plainLine)),
   reasons.some(({ code }) => code === 'administrator') ? reopenedByAdministrator(say, contact && plainLine(contact))
-    : say('Corrigez-la, publiez une nouvelle version, puis réessayez.', 'Correct it, publish a new version, then try again.'));
+    : say('Corrigez-la, publiez une nouvelle version, puis réessayez.', 'Fix it, publish a new version, then try again.'),
+  ...(next && reasons.some(({ code }) => code === 'password_field' || code === 'card_field') ? [nextWarning(say, next)] : []));
 
 type Decision = 'accept' | 'refuse';
 type Review = NonNullable<Awaited<ReturnType<PublicPages['look']>>['review']>;
@@ -142,7 +165,7 @@ async function decisionPage(say: Say, pages: PublicPages, artifactId: string, ac
 
 /** The page follows the state read from the database. `to` only matters while the page is private. */
 async function statePage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor, to: 'private' | 'neutral') {
-  const { title, visibility, isOwner, blocked, state, review } = await pages.look(artifactId, actor, to);
+  const { title, visibility, isOwner, blocked, state, review, currentCheck, account } = await pages.look(artifactId, actor, to);
   const name = quotedTitle(say, title, artifactId);
   const open = say('Ouvrir à tout le monde', 'Open to everyone');
   const block = (review ? decisions(say, review, visibility !== 'private') : '') + (actor.admin && !isOwner
@@ -152,19 +175,33 @@ async function statePage(say: Say, pages: PublicPages, artifactId: string, actor
       paragraphs(name, say('Ses pages ouvertes à tous sont fermées.', 'Their public pages are closed.'),
         `<a href="?to=unblock">${say('Débloquer le compte', 'Unblock the account')}</a>`));
   }
+  const close = button('private', say('Refermer la page', 'Close the page'));
+  const publicAddress = state?.publicReleaseId ? pages.publicUrl(artifactId, state.visibility) : undefined;
+  const publicLink = publicAddress ? paragraphs(`<a href="${publicAddress}">${publicAddress}</a>`) : '';
+  const currentStatus = paragraphs(publicAddress
+    ? state?.publicState === 'open' ? say('État actuel : Publique', 'Current status: Public')
+      : say('État actuel : Publique (version précédente)', 'Current status: Public (previous version)')
+    : say('État actuel : Fermée', 'Current status: Closed'));
+  if (account?.suspension) return formPage(say, suspendedTitle(say), paragraphs(name) + currentStatus +
+    suspensionText(say, account.suspension, account.next, pages.settings.contact) + publicLink +
+    refresh(say, to) + (visibility !== 'private' ? close : '') + block);
+  if (visibility === 'private' && (currentCheck?.verdict === 'bad' || currentCheck?.verdict === 'refused')) {
+    return formPage(say, cannotOpen(say), paragraphs(name) + currentStatus + explained(say, currentCheck.reasons, pages.settings.contact, account?.next) +
+      refresh(say, to) + paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`) + block);
+  }
   if (visibility !== 'private') {
     const address = pages.publicUrl(artifactId, visibility);
     if (state?.publicState !== 'open') {
       const refused = state?.publicState === 'refused';
       return formPage(say, refused ? cannotOpen(say) : say('Vérification en cours', 'Check in progress'), paragraphs(name) +
-        (refused ? explained(say, state?.reasons ?? [], pages.settings.contact) : '') +
-        (state?.publicReleaseId ? paragraphs(say('Les visiteurs voient encore la version précédente.', 'Visitors still see the version before.'), `<a href="${address}">${address}</a>`)
+        currentStatus + (refused ? explained(say, state?.reasons ?? [], pages.settings.contact, account?.next) : '') +
+        (state?.publicReleaseId ? paragraphs(previous(say)) + publicLink
           : paragraphs(isOwner ? say("Votre page n'est pas encore ouverte.", 'Your page is not open yet.') : say("Cette page n'est pas encore ouverte.", 'This page is not open yet.'))) +
-        paragraphs(`<a href="?to=${to}">${say("Voir l'état actuel", 'See the current state')}</a>`) + button('private', say('Refermer la page', 'Close the page')) + block);
+        refresh(say, to) + close + block);
     }
     return formPage(say, isOwner ? say('Votre page est ouverte à tout le monde', 'Your page is open to everyone')
       : say('Cette page est ouverte à tout le monde', 'This page is open to everyone'),
-    paragraphs(name, `<a href="${address}">${address}</a>`) + button('private', say('Refermer la page', 'Close the page')) +
+    paragraphs(name) + currentStatus + paragraphs(`<a href="${address}">${address}</a>`) + close +
     paragraphs(isOwner ? say("Seules les personnes que vous avez nommées pourront alors l'ouvrir.", 'Only the people you named will then be able to open it.')
       : say("Seules les personnes nommées par son propriétaire pourront alors l'ouvrir.", 'Only the people named by its owner will then be able to open it.')) +
     // An assistant gives the link with `neutral`.
@@ -183,7 +220,7 @@ async function statePage(say: Say, pages: PublicPages, artifactId: string, actor
     `${say('Future adresse publique :', 'Future public address:')} ${pages.publicUrl(artifactId, to)}`,
     say("Aujourd'hui, seules les personnes que vous avez nommées peuvent l'ouvrir.", 'Today, only the people you named can open it.'),
     say('Toute personne sur Internet pourra la lire et la copier, sans compte.', 'Anyone on the Internet will be able to read and copy it, without an account.'),
-    say("Chaque nouvelle version sera publique dès qu'elle est vérifiée.", 'Each new version will be public as soon as it is checked.'),
+    say("Chaque nouvelle version sera publique dès qu'elle est vérifiée.", 'Each new version will be public once it has been checked.'),
     say('Les commentaires, les noms et les anciennes versions restent invisibles pour les visiteurs.', 'Comments, names and older versions stay hidden from visitors.'),
     say('Vous pourrez la refermer à tout moment. Les copies déjà faites resteront.', 'You can close it at any time. Copies already made will remain.')) +
     button(to, open) + paragraphs(`<a href="/p/${artifactId}">${say('Ne rien changer', 'Change nothing')}</a>`));
@@ -226,14 +263,14 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
   } catch (cause) {
     if (json) {
       if (cause instanceof AccountRefused) return visibilityError(cause.status, cause.code, {
-        ...refusalDetails(cause.refusal), reasons: refusalReasons(cause.refusal), ...(cause.next && { next: cause.next }),
+        ...refusalDetails(cause.refusal), reasons: refusalReasons(cause.refusal), counts: cause.counts, ...(cause.next && { next: cause.next }),
       }, cause.advice.retryAfter);
       if (cause instanceof CheckRefused) return visibilityError(cause.status, cause.code,
         { reasons: cause.reasons, counts: cause.counts, ...(cause.next && { next: cause.next }) });
       return cause instanceof RequestError ? visibilityError(cause.status, cause.code) : visibilityError(503, 'provider_unavailable');
     }
     if (!(cause instanceof RequestError)) return failurePage(say, method === 'POST', here);
-    if (cause instanceof CheckRefused) return formPage(say, cannotOpen(say), explained(say, cause.reasons, pages.settings.contact) +
+    if (cause instanceof CheckRefused) return formPage(say, cannotOpen(say), explained(say, cause.reasons, pages.settings.contact, cause.next) +
       paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`), cause.status);
     const [heading, text] = refusal(say, cause.code, actor, pages.settings.maxOpenPages);
     const link = cause.code === 'page_not_found'
