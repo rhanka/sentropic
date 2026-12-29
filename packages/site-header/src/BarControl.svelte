@@ -1,14 +1,15 @@
 <script lang="ts">
   import { ChevronDown } from '@lucide/svelte';
   import { tick } from 'svelte';
-  import { Menu, MenuPopover } from '@sentropic/design-system-svelte';
+  import { Menu, MenuPopover, Tooltip } from '@sentropic/design-system-svelte';
   import type { HeaderService } from './SharedHeader.svelte.js';
 
-  let { service, mutedSun, accountName, accountEmail }: {
+  let { service, mutedSun, accountName, accountEmail, compact = false }: {
     service: HeaderService;
     mutedSun?: boolean;
     accountName?: string;
     accountEmail?: string;
+    compact?: boolean;
   } = $props();
   let trigger = $state<HTMLButtonElement | null>(null);
   let open = $state(false);
@@ -69,18 +70,21 @@
   if (!service.panelId && open && event.key === 'Escape') close();
 }} />
 
-<span class="bar-control">
+{#snippet button()}
   <button type="button" bind:this={trigger} class="site-control"
     class:wide={!!service.count || !!service.text} class:language={!!service.text}
-    title={service.label} aria-label={service.accessibleName ?? service.label}
+    class:mobile-count={!!service.count && compact}
+    title={service.tooltip ? undefined : service.label} aria-label={service.accessibleName ?? service.label}
+    aria-pressed={service.pressed} aria-keyshortcuts={service.keyShortcuts}
+    data-header-pin={service.pin ? '' : undefined}
     aria-controls={service.panelId}
     aria-describedby={service.indicator ? indicatorId : undefined}
     aria-haspopup={service.items && !service.panelId ? 'menu' : service.popup}
     aria-expanded={service.items ? open : service.expanded}
     onkeydown={navigate}
-    onclick={() => {
+    onclick={(event) => {
       if (service.items) open = !open;
-      else service.onclick?.();
+      else service.onclick?.(event);
     }}>
     {#if service.initials}
       <span class="initials" aria-hidden="true">{service.initials}</span>
@@ -90,12 +94,20 @@
       <service.icon size={service.size ?? 16} aria-hidden="true" />
     {/if}
     {#if service.indicator}<span class="indicator" aria-hidden="true"></span><span hidden id={indicatorId}>{service.indicator}</span>{/if}
-    {#if service.count}<span aria-hidden="true" data-count>{service.count}</span>{/if}
+    {#if service.count}<span aria-hidden="true" data-count>{compact && service.count > 99 ? '99+' : service.count}</span>{/if}
     {#if service.text}
       <span aria-hidden="true">{service.text}</span>
       <ChevronDown size={12} strokeWidth={2.35} aria-hidden="true" />
     {/if}
   </button>
+{/snippet}
+
+<span class="bar-control">
+  {#if service.tooltip}
+    <Tooltip content={service.tooltip} placement="bottom" class={service.pin ? 'pin-tooltip' : undefined} clamp>{@render button()}</Tooltip>
+  {:else}
+    {@render button()}
+  {/if}
   {#if service.panelId && service.items}
     <div bind:this={panel} id={service.panelId} class="actions" hidden={!open}>
       {#if accountName}
@@ -179,6 +191,23 @@
   .site-control::after { content: ""; position: absolute; inset: -5px; }
   .wide { width: auto; padding-inline: .65rem; }
   .language { min-width: 4.8rem; }
+  @media (max-width: 767px) {
+    /* The tooltip has a box even at opacity zero. Anchor it inside the bar. */
+    .bar-control :global(.pin-tooltip .st-tooltip__content) {
+      left: auto;
+      right: 0;
+      transform: translateX(var(--st-tooltip-clampShift, 0px));
+    }
+    .mobile-count { width: 2.25rem; padding-inline: 0; }
+    .mobile-count [data-count] {
+      position: absolute;
+      inset: -.3rem -.25rem auto auto;
+      padding: .125rem .25rem;
+      border-radius: var(--st-radius-pill);
+      background: var(--st-semantic-surface-raised);
+      border: 1px solid var(--st-semantic-border-subtle);
+    }
+  }
   .language[aria-expanded="true"] :global(svg:last-child) { transform: rotate(180deg); }
   .site-control:is(:hover, :focus-visible, [aria-expanded="true"]) {
     color: var(--st-semantic-text-primary);

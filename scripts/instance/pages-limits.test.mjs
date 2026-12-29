@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const source = new URL('../../', import.meta.url);
 const pages = new URL('packages/pages/', source);
+const pagesAssets = '/workspace/host/assets/pages';
 const fromApi = createRequire(new URL('api/package.json', source));
 const read = path => readFileSync(path, 'utf8');
 const fixture = '/fixture';
@@ -59,7 +60,7 @@ async function seed() {
   const { Client } = fromApi('pg');
   const { buildInstallScript } = await import(new URL(entry + 'runner.ts', pages));
   const { v0ImportInstallScript } = await import(new URL(entry + 'v0-import.ts', pages));
-  const assets = '/workspace/host/assets/pages/';
+  const assets = pagesAssets + '/';
   const install = (schema, base, files, bootstrap) => buildInstallScript(schema,
     files.map(filename => ({ filename, sql: read(new URL(filename, base)) })), bootstrap);
   const bundle = new URL('file://' + assets);
@@ -192,8 +193,11 @@ async function scenario(t) {
   for (const sub of ['owner', 'reader']) {
     const session = await login(sub);
     const artifactId = await publish(session, await zip({ 'slow.css': asset(size) }));
+    // readPublishedPage requires both inline scripts exactly once before comparing the remaining HTML.
     const expectedHtml = html.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
-    const { host, grant } = await readPublishedPage(call, session, artifactId, { origin, grantConsent: true, expectedHtml });
+    const { host, grant } = await readPublishedPage(call, session, artifactId, {
+      origin, grantConsent: true, expectedHtml, headerAssets: pagesAssets,
+    });
     readers.push({ session, headers: { Host: host, Cookie: grant } });
   }
 
