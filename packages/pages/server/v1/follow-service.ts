@@ -12,6 +12,10 @@ import { principalOf } from './sharing.ts';
 // counter moved since the last good reading, or after ten minutes. A busy,
 // failed or unfinished reading keeps the last values.
 const READ_AGAIN_MS = 10 * 60_000;
+// A reading opens the page before the 45 s read budget starts, on a pool with
+// no query timeout: past this limit the page is freed and the late reading is
+// discarded, so a silent connection loss cannot hold the old values forever.
+const READ_LIMIT_MS = 60_000;
 
 export interface FollowServiceDeps {
   rows: FollowRows;
@@ -20,6 +24,8 @@ export interface FollowServiceDeps {
   clock?: { now(): number };
   /** How long a question waits for a reading before answering with the last values. */
   readWaitMs?: number;
+  /** How long a reading may run before it is given up and the page freed. */
+  readLimitMs?: number;
   /** The page of this account exists and belongs to it; null otherwise. */
   openAsPrincipal: (principal: string, artifactId: string) => Promise<object | null>;
 }
@@ -48,7 +54,8 @@ export function createFollowService(deps: FollowServiceDeps) {
       const noted = deps.pageWrites.count(artifactId);
       entry.reading = (async () => {
         try {
-          const read = await deps.readWaiting(entry.principal, artifactId);
+          const read = await withLimit(deps.readWaiting(entry.principal, artifactId),
+            deps.readLimitMs ?? READ_LIMIT_MS);
           if (read === null) { entry.denied = true; return; }
           const summary = waitingSummary(read.rows, clock.now());
           entry.waiting = summary.waiting; entry.latest = summary.latest; entry.answeredAt = summary.answeredAt;
@@ -58,6 +65,15 @@ export function createFollowService(deps: FollowServiceDeps) {
       })();
     }
     await within(entry.reading, deps.readWaitMs ?? 5_000);
+  }
+
+  async function withLimit<T>(work: Promise<T>, ms: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([work, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('follow reading timed out')), ms);
+      })]);
+    } finally { if (timer) clearTimeout(timer); }
   }
 
   // A question waits at most this long for its reading; the reading goes on.
