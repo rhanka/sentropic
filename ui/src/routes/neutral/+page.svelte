@@ -10,6 +10,7 @@
   import { _ } from 'svelte-i18n';
   import { goto } from '$app/navigation';
   import { apiGet } from '$lib/utils/api';
+  import { isGuest } from '$lib/stores/me';
   import { setWorkspaceScope, workspaceScope } from '$lib/stores/workspaceScope';
   import ViewTemplateRenderer from '$lib/components/ViewTemplateRenderer.svelte';
   import type { ViewTemplateDescriptor } from '$lib/types/view-template';
@@ -94,7 +95,8 @@
     columns: [],
     loading,
     emptyMessage: $_('neutral.emptyWorkspaces'),
-    fileMenu: {
+    // Creation is the only entry of this menu, so a guest has no menu.
+    fileMenu: $isGuest ? undefined : {
       showNew: true,
       showImport: false,
       showExport: false,

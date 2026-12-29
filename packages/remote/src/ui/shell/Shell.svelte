@@ -10,6 +10,7 @@
   import Conversation from '../chat/Conversation.svelte';
   import type { ConversationHandle, ConversationSession } from '../chat/contract.ts';
   import type { Locale } from '../i18n/text.ts';
+  import { nameGroups } from '../catalogue/below.ts';
 
   let { initialLocale }: { initialLocale: Locale } = $props();
   let locale = $state<Locale>(untrack(() => initialLocale));
@@ -30,10 +31,11 @@
   let pane = $state.raw<PortfolioPaneProps>();
   let panel = $state.raw<ReturnType<typeof PortfolioPane>>();
   let sections = $state(['portfolios']);
-  function requests(nodes: PaneItem[]): PaneItem[] {
+  /** What waits for the person, and where: its portfolio, then its repository. */
+  function requests(nodes: PaneItem[], place = ''): (PaneItem & { place: string })[] {
     return nodes.flatMap(node => [
-      ...(node.kind === 'agent' && node.canOpen && node.own === 'awaiting' ? [node] : []),
-      ...requests(node.children),
+      ...(node.kind === 'agent' && node.canOpen && node.own === 'awaiting' ? [{ ...node, place }] : []),
+      ...requests(node.children, node.kind === 'portfolio' ? node.label : node.kind === 'workspace' && place ? place + ' › ' + node.label : place),
     ]);
   }
   let catalogue = $state.raw<PaneItem[]>([]);
@@ -58,6 +60,11 @@
       }
     });
   }
+  // The pane is drawn again for a drawer, a rail or a section that opens: its lines then have their names alone.
+  $effect(() => {
+    void [navigation, sections];
+    if (pane && nodes) nameGroups(nodes, catalogue, pane.expanded ?? [], locale);
+  });
   export function focusSection(target: 'portfolios' | 'activity' | 'search') {
     return panel?.focusSection(target);
   }
@@ -89,13 +96,13 @@
 {#snippet search()}<Search size={16} aria-hidden="true" />{/snippet}
 {#snippet portfolios()}<Layers size={16} aria-hidden="true" />{/snippet}
 {#snippet activity()}<ListChecks size={16} aria-hidden="true" />{/snippet}
-{#snippet signal()}<PaneSign state="awaiting" labels={pane?.words?.signLabels} />{/snippet}
+{#snippet signal()}<PaneSign compact state="halted" labels={{ halted: navigation?.waiting }}/>{/snippet}
 
 {#snippet decisions()}
   {#each pending as item (item.key)}
     <button type="button" class="remote-request" onclick={() => pane?.onOpenConversation?.(item.key)}>
       <PaneSign compact state="halted" labels={{ halted: navigation?.waiting }}/>
-      <span>{[item.role, item.label].filter(Boolean).join(' · ')}</span>
+      <span>{[item.role, item.label].filter(Boolean).join(' · ')}{#if item.place}<small>{item.place}</small>{/if}</span>
       <ChevronRight size={14} aria-hidden="true" />
     </button>
   {/each}

@@ -39,7 +39,9 @@ export function createVibeAdapter(ports: typeof defaults = defaults): Adapter {
         if (!await current(first.owner, ports.read, signal)) return { state: 'unsupported' };
         const second = await resolve(root, signal);
         if (typeof second === 'string') return { state: second };
-        return same(root, first.binding, second.binding) ? { state: 'bound', binding: second.binding } : { state: 'changed' };
+        // discover() names a conversation only when the server holds one lock.
+        return same(root, first.binding, second.binding) ? { state: 'bound', binding: second.binding, alone: true }
+          : { state: 'changed' };
       } catch {
         signal.throwIfAborted();
         return { state: 'refused' };

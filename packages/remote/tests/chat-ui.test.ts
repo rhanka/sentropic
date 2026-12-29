@@ -45,7 +45,7 @@ async function fixture(t: TestContext, reply = 202, settings?: ModelSettings) {
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const [socket] = f.sockets;
   socket.ready();
-  const share = { ...work, summary: { model: 'claude-opus-4-6[1m]' } };
+  const share = { ...work, canAnswer: true, summary: { model: 'claude-opus-4-6[1m]' } };
   socket.emit(snapshotPart(1, 'desk', 'a', [share]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
   openConversation(f.root, work.name!).click();
@@ -193,7 +193,7 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   await f.paint();
   const card = f.card()!;
   assert.match(card.textContent!, /README/);
-  assert.match(card.textContent!, /Answer on your workstation/);
+  assert.match(card.textContent!, /Answer in the session, on your workstation\./);
   assert.doesNotMatch(card.outerHTML, /argsDigest|alias|a{64}/);
   assert.equal(card.querySelectorAll('button, input').length, 0);
   assert.doesNotMatch(f.root.textContent!, /Open the workstation view|terminal/i);

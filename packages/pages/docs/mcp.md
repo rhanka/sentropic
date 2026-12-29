@@ -60,6 +60,41 @@ follows, and sorting each answer alone would look like that order without
 being it. To get it, follow `nextCursor` to the end, then sort by
 `lastPublishedAt`.
 
+## Access to a page
+
+The page owner gives, changes and takes away access with `artifacts_set_access`.
+`artifacts_lookup_people` gives the `userRef` of a person, to send as
+`principalId`. `artifacts_list_access` lists the people and their `role`:
+`viewer` reads, `commenter` reads and comments. An entry whose account is
+suspended has no `role`.
+
+| Call | Effect |
+| --- | --- |
+| `grant=read`, person without access | Reads. |
+| `grant=comment`, person without access | Reads and comments. |
+| `grant=comment`, person who reads | Now comments, `changed: true`. |
+| `grant=read`, person who comments | Now only reads, `changed: true`. Earlier comments stay. |
+| The role the person already has | `changed: false`. |
+| `action=revoke`, without `grant` | No access any more; the role ends with it. |
+
+Give the right to comment, then go back to reading only:
+
+```json
+{ "artifactId": "<page>", "principalId": "<userRef>", "action": "grant", "grant": "comment", "idempotencyKey": "bob-1" }
+{ "artifactId": "<page>", "principalId": "<userRef>", "action": "grant", "grant": "read", "idempotencyKey": "bob-2" }
+```
+
+- Use a new `idempotencyKey` for each change. The same call sent again is
+  safe: it answers `replayed: true`. When the person has another role since, an
+  old key answers `conflict` and changes nothing.
+- The person comments in the page. A page already open shows the comment tools
+  after a reload. The comment tools below stay reserved to the page owner.
+- Refusals: `access_denied` (a reader who is not the owner), `not_found` (no
+  access to the page, or unknown page), `person_not_shareable` (person unknown
+  to Pages), `invalid_request` (`revoke` with a `grant`, `grant` missing or
+  another value), and 403 `insufficient_scope` (token without
+  `pages:artifacts:write`).
+
 ## Comments of a page
 
 An agent signed in as the page owner works on the comments with four tools.

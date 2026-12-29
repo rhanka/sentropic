@@ -2255,7 +2255,10 @@
     }
     try {
       const result = await apiPost('/queue/purge-mine', { status: 'all' });
-      addToast({ type: 'success', message: result.message });
+      addToast({
+        type: 'success',
+        message: $_('chat.queue.purged', { values: { count: result.purgedCount } }),
+      });
       await loadJobs();
     } catch (error) {
       console.error('Failed to purge my jobs:', error);

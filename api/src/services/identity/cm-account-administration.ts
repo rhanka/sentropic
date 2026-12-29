@@ -1,4 +1,4 @@
-import { createUserAccounts, IdentityCustodyErrorV1, IdentityNotFoundError,
+import { AccountTransitionError, createUserAccounts, IdentityCustodyErrorV1, IdentityNotFoundError,
   type GlobalRole } from '@sentropic/cluster-mesh';
 import { withAppCmAuth } from './cm-auth-runtime';
 import { CmIdentityForbiddenError } from './cm-deletion-authorization';
@@ -29,10 +29,11 @@ export const changeCmAccountAsAdmin = (input: {
       legacyAccountStatus: 'disabled_by_admin' });
     await binding.sessions.revokeAllSessions(input.userId);
   } else {
-    if (action.kind === 'approve') await accounts.approveAccount(input.userId, {
-      actorId: input.actorId, role: action.role ?? target.globalRole,
-    });
-    else await accounts.reactivateAccount(input.userId, input.actorId);
+    if (action.kind === 'approve') {
+      // An account whose approval delay has passed is stored with this same state.
+      if (target.accountStatus !== 'pending_admin_approval') throw new AccountTransitionError();
+      await accounts.approveAccount(input.userId, { actorId: input.actorId, role: action.role ?? target.globalRole });
+    } else await accounts.reactivateAccount(input.userId, input.actorId);
     await tx.custody.profiles.put({ ...profile, approvalDueAt: null, approvedAt: at,
       approvedByUserId: input.actorId, disabledAt: null, disabledReason: null, legacyAccountStatus: null });
   }

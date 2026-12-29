@@ -129,6 +129,8 @@ export interface Input extends BrowserTerminalAddress {
   ackThrough: number;
   origin: 'user' | 'terminal-reply';
   dataB64: string;
+  /** A message of the chat, or its Return: the workstation checks that no question is open. */
+  chat?: true;
 }
 export interface InputAck {
   t: 'term.in.ack';

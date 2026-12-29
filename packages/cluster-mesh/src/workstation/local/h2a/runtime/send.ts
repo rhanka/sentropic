@@ -49,6 +49,8 @@ export interface SendLocalMessageInput {
   readonly randomId?: () => string;
   /** Live MCP discussion refuses dormant recipients before any side effect. */
   readonly requireLive?: boolean;
+  /** Only the exact instance: no display name, alias or `~` handle is resolved. */
+  readonly exact?: boolean;
 }
 
 export interface SendLocalMessageResult {
@@ -101,7 +103,7 @@ function requiredText(value: string, label: string): string {
  * adapters share this primitive: resolution, signing and the
  * active-key check cannot drift between surfaces.
  */
-function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
+export function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
   const requestedRecipient = requiredText(input.to, "target").trim();
   const message = requiredText(input.message, "message");
   if (Buffer.byteLength(message, "utf8") > H2A_SEND_MAX_MESSAGE_BYTES) {
@@ -121,6 +123,11 @@ function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
   const { target, registeredName, resolution, recipient } = resolveSendRecipient(
     requestedRecipient, registrations, live, input.requireLive === true, knownRecipients
   );
+  if (input.exact && (requestedRecipient.includes("~") || registeredName.resolved
+    || (resolution.kind !== "deliver" && resolution.kind !== "deliver-dormant")
+    || canonicalAddress(recipient) !== canonicalAddress(requestedRecipient))) {
+    throw new Error(`h2a send: '${requestedRecipient}' is not the exact instance; address the full instance.`);
+  }
   if (input.requireLive &&
       (resolution.kind === "deliver" || resolution.kind === "deliver-dormant" ||
        (resolution.kind === "refuse" && resolution.candidates === undefined))) {

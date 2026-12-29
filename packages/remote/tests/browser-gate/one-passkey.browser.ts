@@ -107,9 +107,9 @@ for (const theme of ['light', 'dark'] as const) {
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       await page.screenshot({ path: `/shots/phone-${state}-fr-${theme}.png`, animations: 'disabled' });
     };
-    await page.getByRole('button', { name: title, exact: true }).waitFor();
+    await page.getByRole('button', { name: new RegExp('^' + title + ' · ') }).waitFor();
     await takeShot('sessions');
-    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: title, exact: true })).tap();
+    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + title + ' · ') })).tap();
     const conversation = page.locator('#conversation');
     await conversation.getByText('La reprise garde le curseur du terminal. J’ai ajouté un test qui coupe le broker et vérifie que la sortie reprend au bon endroit.', { exact: true }).waitFor();
     assert.equal(await page.locator('#terminal-panel').isVisible(), false, 'the conversation opens first');
@@ -163,7 +163,7 @@ test('a permission card uses the same signed-in control without opening a popup'
   let popups = 0;
   page.on('popup', () => { popups++; });
   const { acquires, answered } = await projection(page, false, true);
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: title, exact: true })).tap();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + title + ' · ') })).tap();
   const choice = page.locator('#conversation').getByRole('button', { name: words('fr').allow + ': Write', exact: true });
   await choice.waitFor();
   // The card ignores taps while it is still new under the finger.
@@ -178,7 +178,7 @@ test('a permission card uses the same signed-in control without opening a popup'
 test('a phone with no messages shows one centered state above the composer', async t => {
   const { page } = await liveBrowser(t, {}, 'fr', 'dark', { ...PHONE, viewport: { width: 390, height: 844 } });
   await projection(page, true);
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: title, exact: true })).tap();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + title + ' · ') })).tap();
   const conversation = page.locator('#conversation');
   const status = conversation.getByText(fr('chat.feed.live'), { exact: true });
   await status.waitFor();

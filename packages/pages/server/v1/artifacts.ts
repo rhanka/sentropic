@@ -25,10 +25,12 @@ import type { PrincipalDirectoryPort } from '@sentropic/artifacts/server/ports';
 import { DEFAULT_PUBLICATION_LIMITS, createGuardedPublicationService, createPostgresPublicationUnitWriter, createPublicationService } from '@sentropic/artifacts/server/publication';
 import pg from 'pg';
 import { normalizeEmail } from '../../core/src/email.ts';
+import type { ShareRole } from '../../core/src/ports/pages.ts';
 import { assetMime, maxFileBytes, maxFiles, maxReleaseBytes, reservedFirstSegments } from '../../core/src/ports/profile.ts';
 import { userKeyFor } from '../adapters/s3.ts';
 import { ARTIFACT_READ_SCOPE, ARTIFACT_WRITE_SCOPE, type ArtifactActor, type ReleaseFile, type SiteSession } from '../ports.ts';
 import { RequestError } from '../router.ts';
+import { splitAccess } from './access-tool.ts';
 import { createPagesArtifactApplication } from './artifact-application.ts';
 import { approvedImportQuery, approvedV0Import } from './cutover.ts';
 import type { PagesModerationOptions } from './moderation.ts';
@@ -195,6 +197,7 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
   }
   const invocation = new AsyncLocalStorage<{
     approved: ReadonlySet<string>; actorId: string; admin: boolean; artifactId?: string; createdBinding: boolean;
+    role?: ShareRole;
   }>();
   const directory: PrincipalDirectoryPort = {
     async searchPeople(scope, query, limit) {
@@ -290,7 +293,7 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
       async abandonAttempt() { /* Ensure stages no external objects. */ },
     },
     acls: store, lifecycle, sources: store,
-    management: { createUnit: createPagesManagementUnit },
+    management: { createUnit: (client) => createPagesManagementUnit(client, invocation.getStore()) },
     directory, readerConsent,
     sharingPolicy: { async getSharingPolicy() { return { allowPublicSharing: false, policyRevision }; } },
     isApprovedAccount: (actorId) => invocation.getStore()?.approved.has(actorId) === true,
@@ -429,9 +432,20 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
       (ctx) => app.execute({ ...request, actorId: ctx.actorId, storageScopeId }, ctx));
   }
 
-  function invoke(tool: ArtifactsToolName, args: unknown, actor: ArtifactActor) {
+  function invoke(tool: ArtifactsToolName, input: unknown, actor: ArtifactActor) {
+    const { args, role } = tool === 'artifacts_set_access' ? splitAccess(input) : { args: input, role: undefined };
     return dispatch(profile.selectedCapabilities.includes(tool) ? tool : undefined, args, actor, async (ctx) => {
+      invocation.getStore()!.role = role;
       const outcome = await tools.execute({ tool, args, invocation: ctx });
+      if (role && outcome.ok && outcome.replayed) {
+        // The stored answer of an old key says "done": refuse it when the person has another role since.
+        const { artifactId, principalId } = args as { artifactId: string; principalId: string };
+        if ((await rolesOf(artifactId)).get(principalId) !== role) {
+          return { ok: false, failure: classifyArtifactFailure(new ArtifactOperationError('command_conflict'),
+            { invocationId: ctx.invocationId, operation: 'set_access', phase: 'admit', commitState: 'not_committed' }) };
+        }
+      }
+      if (tool === 'artifacts_list_access') return withRoles(outcome);
       return tool === 'artifacts_list' ? withLastPublished(outcome) : outcome;
     });
   }
@@ -447,6 +461,22 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
     const published = new Map(rows.map((row) => [row.artifact_id, row.created_at.toISOString()]));
     return { ...outcome, result: { ...outcome.result, body: { ...outcome.result.body as object,
       artifacts: listed.map((entry) => ({ ...entry, lastPublishedAt: published.get(entry.artifactId) ?? null })) } } };
+  }
+
+  /** The package knows only the grant `read`: the role of each person, by userRef, comes from Pages. */
+  async function rolesOf(artifactId: string) {
+    const { rows } = await pool.query<{ user_ref: string; role: ShareRole }>(`SELECT p.user_ref, r.role
+      FROM pages_app.access_roles r JOIN pages_app.artifact_principals p ON p.actor_id = r.principal_id
+      WHERE r.artifact_id = $1 AND p.storage_scope_id = $2`, [artifactId, storageScopeId]);
+    return new Map(rows.map((row) => [row.user_ref, row.role]));
+  }
+
+  async function withRoles(outcome: Awaited<ReturnType<ArtifactApp['execute']>>): Promise<typeof outcome> {
+    if (!outcome.ok) return outcome;
+    const body = outcome.result.body as { artifactId: string; grants: { userRef: string }[] };
+    const roles = await rolesOf(body.artifactId);
+    return { ...outcome, result: { ...outcome.result, body: { ...body,
+      grants: body.grants.map((entry) => ({ ...entry, role: roles.get(entry.userRef) })) } } };
   }
 
   function publishUploadedFiles(artifactId: string, key: string, files: ReleaseFile[], actor: ArtifactActor,

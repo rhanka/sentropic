@@ -83,15 +83,19 @@ export function button(root: HTMLElement, label: string): HTMLButtonElement {
   // Recovery and stop-order scenarios use the command name from before the shared bar.
   if (label === 'Stop all') label = 'Disconnect Remote';
   flushSync();
-  const element = [...root.querySelectorAll('button')].find((item) => [item.getAttribute('aria-label'), item.textContent?.trim()].includes(label));
+  const element = [...root.querySelectorAll('button')].find((item) => [item.getAttribute('aria-label'), item.textContent?.trim()].includes(label) ||
+    (item.hasAttribute('data-session-id') && named(item, label)));
   if (!element) throw new Error('Missing button ' + label);
   return element;
 }
 
 /** Only an available row can open its conversation. Scoped to the list, even when names collide. */
+/** The spoken name of a session ends with its state. */
+const named = (row: Element, label: string) => row.getAttribute('aria-label')?.startsWith(label + ' · ') || row.getAttribute('aria-label') === label;
+
 export function openConversation(root: HTMLElement, label: string): HTMLButtonElement {
   const row = [...root.querySelectorAll<HTMLButtonElement>('button[data-session-id]:not([aria-disabled])')]
-    .find(button => button.getAttribute('aria-label') === label);
+    .find(button => named(button, label));
   if (!row) throw new Error('Missing available session ' + label);
   return row;
 }

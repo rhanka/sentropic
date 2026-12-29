@@ -8,7 +8,7 @@ const labels = {
     unconfirmed: 'Setting unknown. Check your workstation.',
     write: 'Write a message…', copy: 'Copy', copied: 'Copied', failed: 'Could not copy the message.',
     edit: 'Reuse in draft', allow: 'Allow once',
-    deny: 'Deny', answer: 'Answer', skip: 'Do not answer', unavailable: 'This request is read-only here.',
+    deny: 'Deny', answer: 'Answer', skip: 'Do not answer',
     unknown: 'Request', alternative: 'Or write your answer',
   },
   fr: {
@@ -18,7 +18,7 @@ const labels = {
     unconfirmed: 'Réglage inconnu. Vérifie sur ton poste.',
     write: 'Écrire un message…', copy: 'Copier', copied: 'Copié', failed: 'Impossible de copier le message.',
     edit: 'Reprendre dans le brouillon', allow: 'Autoriser une fois',
-    deny: 'Refuser', answer: 'Répondre', skip: 'Ne pas répondre', unavailable: 'Cette demande est en lecture seule ici.',
+    deny: 'Refuser', answer: 'Répondre', skip: 'Ne pas répondre',
     unknown: 'Demande', alternative: 'Ou écris ta réponse',
   },
 };
