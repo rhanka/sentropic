@@ -3738,6 +3738,7 @@ jobs:
           name: release-receipt
           path: release-receipt.json
           retention-days: 7
+          overwrite: true
           if-no-files-found: error
 
   # Q5 (stp-apps contract, owner decision « Les deux »): after the image publish
