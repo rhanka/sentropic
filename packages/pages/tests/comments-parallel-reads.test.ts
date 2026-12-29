@@ -5,6 +5,31 @@ import pg from 'pg';
 import { commentsClient } from './fixtures/v0/comments-client.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { publishAndRead, readPublishedPage, testHtml } from './fixtures/v0/server-http.ts';
+import { shareKeyFor } from '../server/comments/comments.ts';
+
+test('only the same browser reader, session, release, rights, page and query share a listing key', () => {
+  const pageId = '11111111-1111-4111-8111-111111111111', threadId = '22222222-2222-4222-8222-222222222222';
+  const scope = { tenantId: 'tenant', workspaceId: 'personal:owner' };
+  const pageFor = (shareId?: string, over: object = {}) => ({ shareId, pageId, releaseId: 'rel-1', scope,
+    resource: { scope, namespace: 'artifacts', kind: 'artifact', id: pageId }, ...over }) as unknown as Parameters<typeof shareKeyFor>[0];
+  const byResource = `?namespace=artifacts&kind=artifact&id=${pageId}&limit=100`;
+  const base = shareKeyFor(pageFor('reader-a'), '/threads/by-resource', byResource);
+  assert.ok(base);
+  assert.equal(shareKeyFor(pageFor('reader-a'), '/threads/by-resource', byResource), base);
+  assert.notEqual(shareKeyFor(pageFor('reader-b'), '/threads/by-resource', byResource), base, 'another person or session');
+  assert.notEqual(shareKeyFor(pageFor('reader-a'), '/threads/by-resource', byResource.replace('limit=100', 'limit=50')), base, 'another query');
+  assert.notEqual(shareKeyFor(pageFor('reader-a', { scope: { tenantId: 'other', workspaceId: scope.workspaceId } }),
+    '/threads/by-resource', byResource), base, 'another scope');
+  assert.equal(shareKeyFor(pageFor(undefined), '/threads/by-resource', byResource), null,
+    'no browser share id: trusted, principal and internal reads never share');
+  for (const tail of ['/context', '/labels', '/export', `/${threadId}`, `/threads/${threadId}`,
+    `/threads/${threadId}/lifecycle`, `/${threadId}/revisions`]) {
+    assert.equal(shareKeyFor(pageFor('reader-a'), tail, '?limit=100'), null, tail);
+  }
+  assert.ok(shareKeyFor(pageFor('reader-a'), `/threads/${threadId}/comments`, '?limit=100'), 'the per-thread listing shares');
+  assert.equal(shareKeyFor(pageFor('reader-a'), '/threads/by-resource',
+    '?namespace=artifacts&kind=artifact&id=99999999-9999-4999-8999-999999999999&limit=100'), null, 'a foreign resource is refused');
+});
 
 // 701 measured for one opening of a page with 4 comments; 1621 when the rights were asked again for each record.
 const QUERIES_PER_OPENING = 750;
@@ -33,9 +58,14 @@ test('several people opening a page at once all read its comments',
     const query = pg.Client.prototype.query as unknown as (...args: unknown[]) => unknown;
     // Holds the answer of the matching queries, this many times.
     let stall: { match: RegExp; left: number; ms: number } | undefined;
+    // Connections between BEGIN ISOLATION LEVEL SERIALIZABLE and COMMIT or ROLLBACK, in flight at once.
+    let openTx = 0;
+    let peakTx = 0;
     t.mock.method(pg.Client.prototype, 'query', function (this: unknown, ...args: unknown[]) {
       queries += 1;
       const text = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string })?.text ?? '';
+      if (/^BEGIN ISOLATION LEVEL SERIALIZABLE/.test(text)) peakTx = Math.max(peakTx, openTx += 1);
+      else if (/^(COMMIT|ROLLBACK)\b/.test(text)) openTx = Math.max(0, openTx - 1);
       if (refusal?.match.test(text)) {
         refusal.hits += 1;
         if ((refusal.left -= 1) >= 0) {
@@ -147,6 +177,28 @@ test('several people opening a page at once all read its comments',
     await delay(2500);
     assert.equal((await mine.get(listing)).status, 200);
     log.mock.restore();
+
+    // Identical listing reads of one reader share a generation; each member still opened the page itself.
+    // A comment just written is in the writer's next reads, and the guest reads for herself.
+    const fresh = await mine.create('in the shared reads');
+    const threadTail = `/threads/${fresh.threadId}/comments?limit=100`;
+    const pair = await Promise.all([mine.get(threadTail), mine.get(threadTail), guest.get(threadTail)]);
+    assert.deepEqual(pair.map((answer) => answer.status), [200, 200, 200]);
+    for (const answer of pair) assert.ok(answer.body.includes('in the shared reads'), 'a just-written comment is read back');
+
+    // Nine identical listings at once, the first BEGIN held 500 ms: sharing answers them in at most three
+    // store reads (nine without it), and never more than three transactions are open at once.
+    roundTrip = 0;
+    stall = { match: /^BEGIN ISOLATION LEVEL SERIALIZABLE/, left: 0, ms: 500 };
+    refusal = { match: grants, left: 0, hits: 0 };
+    peakTx = 0;
+    const nine = await Promise.all(Array.from({ length: 9 }, () => mine.get(listing)));
+    assert.deepEqual(nine.map(({ status }) => status), Array(9).fill(200));
+    assert.ok(refusal.hits <= 3, `${refusal.hits} grant inserts for nine identical listings`);
+    assert.ok(peakTx <= 3, `${peakTx} transactions open at once`);
+    t.diagnostic(`nine identical listings, first BEGIN held 500 ms: ${refusal.hits} grant inserts, ${peakTx} transactions at once`);
+    stall = undefined;
+    refusal = undefined;
 
     // A right that is removed is refused at the very next request.
     assert.deepEqual([...new Set(await open(guest))].filter((status) => !status.endsWith(' 200')), []);

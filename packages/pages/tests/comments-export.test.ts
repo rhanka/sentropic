@@ -181,7 +181,7 @@ test('reading keeps the newest comments within the row and text bounds, one list
     assert.equal(thread.closed, thread.threadId === 't3');
   }
   assert.equal(seen.length, 100);
-  assert.deepEqual([calls, peak], [20 + 100, 8]);
+  assert.deepEqual([calls, peak], [20 + 100, 3]);
 });
 
 test('a listing that never ends stops at the deadline, and its place is free', async () => {

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { CommentsPorts } from '../comments/comments.ts';
 import { pageResource } from '../comments/validate-d12.ts';
@@ -146,7 +147,12 @@ export function createArtifactCommentsAuthority({ pool, storageScopeId, director
     const ctx = { scope: { tenantId: storageScopeId, workspaceId: `personal:${selection.acl.ownerId}` },
       pageId, releaseId: selection.releaseId };
     const resource = pageResource(ctx);
-    return { ...ctx, resource, principal, consented, canComment, canModerate,
+    // Only a browser opening may share a generation: the digest binds principal, session, release,
+    // trust and rights, and never leaves this process. Trusted and principal openings get none.
+    const shareId = !trusted && actor?.sessionId ? createHash('sha256')
+      .update(JSON.stringify(['share-v1', principal, actor.sessionId, selection.releaseId, String(trusted), consented, canComment, canModerate]))
+      .digest('hex') : undefined;
+    return { ...ctx, resource, principal, consented, canComment, canModerate, ...(shareId && { shareId }),
       oneRead: <T>(run: () => Promise<T>) => oneRead.run({}, run),
       withContext: async <T>(run: () => Promise<T>) => {
         const request = { principal, actor, pageId, releaseId: selection.releaseId, resource, active: consented, trusted };

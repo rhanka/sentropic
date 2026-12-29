@@ -8,7 +8,8 @@ export interface ListedThread {
   reviewAnchor?: ReturnType<typeof reviewAnchorOf>;
 }
 
-const BATCH = 8;
+// One batch fills the three gate places and no more, so these long readings never queue behind themselves.
+const BATCH = 3;
 
 async function* follow(read: ListingReader, list: Parameters<ListingReader>[0], signal?: AbortSignal, first?: ListingPage): AsyncGenerator<ListingPage> {
   const seen = new Set<string>();
