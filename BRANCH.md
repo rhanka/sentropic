@@ -72,3 +72,4 @@
 - [x] Extend reader-header, head-prefix, artifact-frame and Remote header-ui coverage.
 - [x] Let standalone pages keep their native Alt+H behavior.
 - [x] Verify that the phone comment panel stays open when a temporary header closes.
+- [x] Mirror the production script inventory in the browser fixture for CSP and legacy encodings.

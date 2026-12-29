@@ -2520,7 +2520,8 @@ const rewrite = `<script type="module" nonce="own">/*${filler}*/
   ${allowed}</script>`;
 const meta = (policy: string) => `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
 function publishedWithReader(stored: Buffer, legacy = false) {
-  const { offset, bytes } = readerAgentInsertion(stored, readerLinkScript(site) + readerAgentTag, legacy);
+  const scripts = readerLinkScript(site) + readerAgentTag + readerHeaderScript(site);
+  const { offset, bytes } = readerAgentInsertion(stored, scripts, legacy);
   return Buffer.concat([stored.subarray(0, offset), bytes, stored.subarray(offset)]);
 }
 
