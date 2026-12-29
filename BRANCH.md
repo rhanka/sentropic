@@ -125,7 +125,7 @@
 - [ ] **Lot 9 — Server 2 review corrections (B1 to B6, other findings)**
   - [x] B1/B2: survey starts on the sweep timer and is retried each minute, bounded prefix read, current release first, deleted pages excluded, unusable entries counted unread
   - [x] B3: file check visitor signals, silence bound, per-variant cache keys, reader places, digest line, insertion mark copy
-  - [ ] B4/B5/B6: worker test cleanup, describe counter per grounds, local deferred helper (ES2023)
+  - [x] B4/B5/B6: worker test cleanup, describe counter per grounds, local deferred helper (ES2023)
   - [ ] C13a/C14: nginx cpu limit compared with its container, HEAD refusals without body, legacy describe test, changelog
   - [x] Real artifacts-host survey test on PostgreSQL with a store double
 - [ ] **Lot N — Final validation**

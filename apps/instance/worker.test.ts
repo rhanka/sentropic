@@ -170,10 +170,11 @@ test('a service without files gets no second socket', async t => {
   assert.deepEqual(await ask(socketPath), { status: 200, body: 'ok' });
 });
 
-test('the worker does not start when the files socket cannot be opened', async () => {
+test('the worker does not start when the files socket cannot be opened', async t => {
   const socketPath = path();
   const filesPath = filesOf(socketPath);
   await writeFile(filesPath, 'keep', { flag: 'wx' });
+  t.after(() => unlink(filesPath));
   const events: string[] = [];
   await assert.rejects(serveWorker({ socketPath, drainMs: 50, service: {
     handler: (_req, res) => res.end('http'), files: (_req, res) => res.end('files'),

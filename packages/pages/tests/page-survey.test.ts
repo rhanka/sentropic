@@ -6,6 +6,7 @@ import type { FilesReport } from '../server/app.ts';
 
 const page = (hex: string, size = 0): SurveyEntry => ({ pageId: `123e4567-e89b-42d3-a456-${hex.slice(0, 12)}`, hex, size, current: true });
 const okPage = Buffer.from('<!doctype html><head><title>SECRET_TITLE</title></head><body>SECRET_TEXT</body>');
+const deferred = () => { let resolve!: () => void; const promise = new Promise<void>((done) => { resolve = done; }); return { promise, resolve }; };
 
 test('totals: one page per case, each content once, and names sanitized and sorted', async () => {
   const events: FilesReport[] = [];
@@ -40,8 +41,8 @@ test('totals: one page per case, each content once, and names sanitized and sort
 });
 
 test('one read at a time: the next file waits for the blocked read', async () => {
-  const gate = Promise.withResolvers<void>();
-  const started = Promise.withResolvers<void>();
+  const gate = deferred();
+  const started = deferred();
   let active = 0, calls = 0, maxActive = 0;
   const survey = createPageSurvey({
     list: async () => [page('a'.repeat(64)), page('b'.repeat(64)), page('c'.repeat(64))],
@@ -67,8 +68,8 @@ test('one read at a time: the next file waits for the blocked read', async () =>
 });
 
 test('stop: a blocked run reports no totals and reads no further file; an aborted signal reads none', async () => {
-  const gate = Promise.withResolvers<void>();
-  const started = Promise.withResolvers<void>();
+  const gate = deferred();
+  const started = deferred();
   const events: FilesReport[] = [];
   let calls = 0;
   const survey = createPageSurvey({
