@@ -1,69 +1,75 @@
-# Fix: comments on every published page
+# Feature: Pin the Pages reader header
 
 ## Objective
-- [ ] Let an authorized reader always start a comment on the whole page, keep a draft until it is sent, and find every saved comment again.
+- [x] Implement the accepted Pages header behavior in SPEC-FINAL-A1.md.
 
 ## Scope / Guardrails
-- [x] Change the Pages reader only. No server API, database, access rule, screen, translation or package.
-- [x] An exact place inside a foreign or closed frame cannot be guaranteed. The reader offers the whole page there.
+- [x] Worktree pages-replay, branch feat/pages-header-pin, based on sentropic main at 4f30706602.
+- [x] Use the owner-provided host test lock and browser lock for targeted verification.
+- [x] Retain Remote behavior and keep page defaults and the design system Header outside A1.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
-  - [x] `packages/pages/core/src/review/selection-pin.ts`
-  - [x] `packages/pages/core/src/ports/pages.ts` (Lot 2: gate principal)
-  - [x] `packages/pages/server/router.ts` (Lot 2: legacy gate principal)
-  - [x] `packages/pages/server/v1/reader.ts` (Lot 2: gate principal)
-  - [x] `packages/pages/shell/svelte/src/**`
-  - [x] `packages/pages/tests/**`
   - [x] `BRANCH.md`
+  - [x] `packages/pages/core/src/header-contract.ts`
+  - [x] `packages/pages/server/reader-header-script.ts`
+  - [x] `packages/pages/server/router.ts`
+  - [x] `packages/pages/shell/svelte/build.mjs`
+  - [x] `packages/pages/shell/svelte/host.ts`
+  - [x] `packages/pages/shell/svelte/src/App.svelte`
+  - [x] `packages/pages/shell/svelte/src/FoldingHeader.svelte`
+  - [x] `packages/pages/shell/svelte/src/Reader.svelte`
+  - [x] `packages/pages/shell/svelte/src/main.ts`
+  - [x] `packages/pages/shell/svelte/src/locale.ts`
+  - [x] `packages/pages/shell/svelte/src/reader-header.ts`
+  - [x] `packages/pages/shell/svelte/src/reader-header-frame.ts`
+  - [x] `packages/pages/shell/svelte/src/reader-location.ts`
+  - [x] `packages/pages/shell/svelte/src/reader-navigation.ts`
+  - [x] `packages/pages/shell/svelte/src/style.css`
+  - [x] `packages/pages/tests/reader-header.test.ts`
+  - [x] `packages/pages/tests/static-page.test.ts`
+  - [x] `packages/pages/tests/artifact-frame.test.ts`
+  - [x] `packages/pages/tests/head-prefix.test.ts`
+  - [x] `packages/pages/tests/reader-agent.test.ts`
+  - [x] `packages/pages/tests/fixtures/counting-store.ts`
+  - [x] `packages/pages/tests/fixtures/v0/server-http.ts`
+  - [x] `packages/site-header/src/BarControl.svelte`
+  - [x] `packages/site-header/src/SharedHeader.svelte`
+  - [x] `packages/site-header/src/SharedHeader.svelte.d.ts`
+  - [x] `packages/remote/tests/header-ui.test.ts`
+  - [x] `scripts/instance/pages-limits.test.mjs`
+  - [x] `scripts/instance/check-image.mjs`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
-- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [x] `BR-COMMENTS-EX1`: `packages/remote/deploy/k8s/db/**`, `deploy/k8s/base/70-pgbackup-cronjob.yaml`, `deploy/k8s/README.md`; reason: owner request 28/12, nightly backups move to 04:00 and 03:45 Toronto time; impact: schedule and its text only, names stay in UTC and retention counts files; rollback: revert the commit.
+- [x] **Conditional Paths (allowed only with explicit exception)**:
+  - [x] `.github/workflows/**`
+- [x] **Exception process**:
+  - [x] Record reason, impact and rollback in the feedback loop.
 
 ## Feedback Loop
-- [x] A tap on Publish could keep the text without a send or a warning.
-- [x] The whole-page pin was missing when the page starts with a JSON script.
-- [x] Partial selections came back off centre, and very long pages lost their places.
+- [x] Local browser qualification uses Chromium. Windows Firefox and macOS Firefox and Safari require those platforms.
+- [x] PR 1418 review follow-up: protect peeks from repeated leave requests, handle taps on skip-link targets, and keep reveal available during gate and consent requests.
+- [x] PR 1418 CI follow-up: fit the full owner toolbar at phone widths and use the same compiled frame script in the instance worker and HTTP fixtures.
 
 ## AI Flaky tests
-- [x] No model call in this branch.
+- [x] No model calls.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick**
+- [x] Single feature branch with atomic commits.
 
 ## UAT Management (in orchestration context)
-- [ ] Design system session replays its 34 cases at both widths before the merge.
-- [ ] Repeat the comment trial on preproduction with the built image.
+- [x] Verify the regular, detached and temporary header at desktop, tablet and phone widths.
+- [x] Inspect light and dark desktop and phone captures.
+- [x] Verify the full signed-in owner toolbar at 390, 360 and 320 px in French and English, with and without comments.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 1 — Reader correction**
-  - [x] Keep the release pin and its size in the reader, and centre partial selections.
-  - [x] Keep the choice and the draft across a remount, and signal every refused pick.
-  - [x] Send once on a complete touch, and use the server's receipt without a new listing.
-  - [x] B1: a comment posted after a failed listing stays visible from its receipt row.
-  - [x] B2: the touch-send recovery covers the reply composer, not only new-thread drafts.
-  - [x] B3: a frame inserted after the tool is armed gets pointer routing until the tool stops; selection bundle pin updated.
-  - [x] O2: a first comment by an unlabelled reader is shown at once under the name « Vous ».
-  - [x] O1: receipt checks pin sequence, previous hash, hash type and body codec, with a listing/commit race test.
-  - [x] O8: a whole-page comment keeps its pin after a republish (release version equality dropped).
-  - [x] Review round 2: after a failed listing, a new comment asks for a listing again; an uncertain write and a mid-send release change relist too.
-  - [x] Review round 2: the back button is disabled while a reply is being sent.
-  - [x] Review round 2: the capture observer uses the browser's original MutationObserver; selection digest updated.
-  - [x] Review round 2: tests/reader-write.test.ts (source regex) replaced by browser cases in tests/any-page-fallback.test.ts.
-  - [ ] Independent review by another model family.
-  - [ ] Merge with every GitHub check green.
-- [ ] **Lot 2 — Drafts review fixes (findings 1–4, 6–8)**
-  - [x] Keep the draft store, parked draft, orphan draft and focus key in `Reader.svelte`; stash the pick at release change.
-  - [x] Count sends in the Reader (`writing`); defer a release change and pin taps while a send is in flight.
-  - [x] Return `principal` from the reader gate (v1 and legacy); drop every kept text when the signer changes.
-  - [x] Closing a block dialog no longer reopens it; a closed text or drawing is offered in the panel (neutral sentence, FR/EN).
-  - [x] Watch the parked block anchor too, so a block past the 96-block survey limit is not declared gone.
-  - [x] Route frames in shadow roots at arming; a moved frame keeps the pointer-events value recorded before our correction.
-  - [x] Keep reply retry ids across a version in the Reader; clear kept comments when only the comments access is refused.
-  - [x] Single-attempt focus restore on the keyed field; the panel never steals focus from another field or dialog.
-  - [x] Tests: `reader-drafts.test.ts` typed on `ReviewAnchor`; browser cases for closing with text, pin tap during a send, another signer, 100 blocks, whole-page draft, moved frame, click-through restored, comments-only refusal, focus guard.
-  - [ ] Refresh the selection digest pin from a `make build-pages` run (must come from a build; not done in this round).
-  - [ ] Lot gate: typecheck, lint and the scoped browser tests on `ENV=test-*` (not run in this round).
+- [x] Serve an account and artifact preference key and insert the page shortcut and touch script.
+- [x] Bind page requests and host state messages to the published frame.
+- [x] Add optional pressed state and tooltip to shared bar controls and keep the shell readable without storage.
+- [x] Add the Pages pin, focus handling, temporary display and feedback.
+- [x] Extend reader-header, head-prefix, artifact-frame and Remote header-ui coverage.
+- [x] Let standalone pages keep their native Alt+H behavior.
+- [x] Verify that the phone comment panel stays open when a temporary header closes.
+- [x] Mirror the production script inventory in the browser fixture for CSP and legacy encodings.
