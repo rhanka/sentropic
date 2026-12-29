@@ -27,10 +27,11 @@ onEachStore('checking a domain', (make) => {
       [nothing, 'records_missing'], [{ ...ok, address: 'elsewhere', seen }, 'points_elsewhere'],
       [{ ...ok, ipv6Elsewhere: true }, 'ipv6_points_elsewhere'], [right(), 'proof_missing'], [right('d-other'), 'proof_missing'],
       [right(label, 'd-other'), 'two_labels'], [{ ...ok, certificateAllowed: false }, 'certificate_not_allowed'],
+      [{ ...ok, address: 'elsewhere', seen }, 'points_elsewhere'], [silent, 'dns_silent'],
     ];
     for (const [sight, problem] of cases) {
       expect(await world.lookAfter(id, MINUTE, sight)).toMatchObject({ state: 'waiting_dns', problem, provedAt: null });
-      expect((await world.store.get(id))?.seen).toEqual(sight.status === 'answered' ? sight.seen : []);
+      expect((await world.store.get(id))?.seen).toEqual(sight.status === 'answered' ? sight.seen : seen);
     }
   });
 
@@ -44,28 +45,28 @@ onEachStore('checking a domain', (make) => {
     expect(world.looks).toBe(1);
   });
 
-  it('checks every 5 minutes for a day, then every hour, and ends after 7 days even in silence', async () => {
+  it('checks every 30 minutes for a day, then every 2 hours, and ends after 7 days even in silence', async () => {
     const world = createWorld(make());
     const { id, label } = await world.ask();
     const wait = (domain: { nextCheckAt: string | null }) => Date.parse(domain.nextCheckAt!) - world.now;
     expect(await world.register.due(10)).toEqual([]);
-    expect(wait(await world.lookAfter(id, 5 * MINUTE, nothing))).toBe(5 * MINUTE);
-    expect(wait(await world.lookAfter(id, DAY, silent))).toBe(HOUR);
-    world.now += HOUR;
+    expect(wait(await world.lookAfter(id, 30 * MINUTE, nothing))).toBe(30 * MINUTE);
+    expect(wait(await world.lookAfter(id, DAY, silent))).toBe(2 * HOUR);
+    world.now += 2 * HOUR;
     expect(await world.register.due(10)).toMatchObject([{ id }]);
     expect(await world.lookAfter(id, 6 * DAY, silent)).toMatchObject({ state: 'ended', endReason: 'expired' });
     expect(await world.register.due(10)).toEqual([]);
     expect((await world.ask()).label).toBe(label);
   });
 
-  it('goes back when the lines go before the certificate, and says when it is late', async () => {
+  it('never goes back when the lines go after the proof, and says when the certificate is late', async () => {
     const world = createWorld(make());
     const { id, label } = await world.ask();
-    await world.lookAfter(id, MINUTE, right(label));
+    const { provedAt } = await world.lookAfter(id, MINUTE, right(label));
     expect(await world.lookAfter(id, HOUR + 1, right(label))).toMatchObject({ problem: 'certificate_delayed' });
-    expect(await world.lookAfter(id, MINUTE, silent)).toMatchObject({ state: 'waiting_certificate' });
-    expect(await world.lookAfter(id, MINUTE, nothing)).toMatchObject({ state: 'waiting_dns', provedAt: null });
-    await world.lookAfter(id, MINUTE, right(label));
+    expect(await world.lookAfter(id, MINUTE, silent)).toMatchObject({ state: 'waiting_certificate', problem: 'dns_silent', provedAt });
+    expect(await world.lookAfter(id, MINUTE, nothing)).toMatchObject({ state: 'waiting_certificate', problem: 'records_missing', provedAt });
+    expect(await world.register.held()).toMatchObject([{ id }]);
     expect(await world.lookAfter(id, 7 * DAY, right(label))).toMatchObject({ state: 'ended', endReason: 'expired' });
   });
 
@@ -74,24 +75,30 @@ onEachStore('checking a domain', (make) => {
     const { id, label } = await world.activate();
     expect(await world.lookAfter(id, DAY, nothing)).toMatchObject({ state: 'active', problem: 'records_missing' });
     expect(await world.lookAfter(id, 30 * MINUTE, nothing)).toMatchObject({ state: 'active' });
-    expect(await world.lookAfter(id, 30 * MINUTE, silent)).toMatchObject({ state: 'active', problem: 'records_missing' });
-    expect(await world.lookAfter(id, MINUTE, nothing)).toMatchObject({
-      state: 'attention', endsAt: new Date(world.now + 14 * DAY).toISOString(),
+    expect(await world.lookAfter(id, 30 * MINUTE, silent)).toMatchObject({
+      state: 'attention', problem: 'dns_silent', endsAt: new Date(world.now + 14 * DAY).toISOString(),
     });
     expect(await world.register.held()).toHaveLength(1);
     expect(await world.lookAfter(id, DAY, right(label))).toMatchObject({ state: 'active', problem: null, endsAt: null });
     expect(await world.lookAfter(id, 2 * HOUR, nothing)).toMatchObject({ state: 'active' });
   });
 
-  it('ends after 14 days of attention, but never on a silent DNS', async () => {
+  it.each([['without its lines', nothing], ['on a silent DNS', silent]])('ends after 14 days of attention %s', async (_, sight) => {
     const world = createWorld(make());
     const { id } = await world.activate();
-    for (let n = 0; n < 5; n += 1) expect(await world.lookAfter(id, 10 * DAY, silent)).toMatchObject({ state: 'active', problemSince: null });
-    await world.lookAfter(id, DAY, nothing);
-    await world.lookAfter(id, HOUR, nothing);
-    expect(await world.lookAfter(id, 14 * DAY - 1, nothing)).toMatchObject({ state: 'attention' });
-    expect(await world.lookAfter(id, MINUTE, silent)).toMatchObject({ state: 'attention' });
-    expect(await world.lookAfter(id, MINUTE, nothing)).toMatchObject({ state: 'ended', endReason: 'lines_gone' });
+    await world.lookAfter(id, DAY, sight);
+    await world.lookAfter(id, HOUR, sight);
+    expect(await world.lookAfter(id, 14 * DAY - 1, sight)).toMatchObject({ state: 'attention' });
+    expect(await world.lookAfter(id, MINUTE, sight)).toMatchObject({ state: 'ended', endReason: 'lines_gone' });
+  });
+
+  it('checks an active name every day, and an hour later while it shows a problem', async () => {
+    const world = createWorld(make());
+    const { id, label } = await world.activate();
+    for (const [sight, wait] of [[right(label), DAY], [right(label, 'd-other'), HOUR], [silent, HOUR], [right(label), DAY]] as const) {
+      const { nextCheckAt } = await world.lookAfter(id, MINUTE, sight);
+      expect(Date.parse(nextCheckAt!) - world.now).toBe(wait);
+    }
   });
 
   it('warns 10 days before the end of the certificate, until a new one is seen', async () => {

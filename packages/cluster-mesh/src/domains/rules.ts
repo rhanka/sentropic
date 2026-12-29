@@ -28,13 +28,14 @@ export const certificateProblem = (record: DomainRecord, now: number): DomainPro
   return at(record.certificateUntil) - now < 10 * DAY ? 'certificate_expiring' : null;
 };
 
-/** Waiting: every 5 minutes for a day, then every hour. Active: every day, or an hour after a failure or a silence. */
-export const nextCheck = (record: DomainRecord, now: number, silent = false): string => {
-  if (isWaiting(record)) return iso(Math.min(endOf(record)!, now + (now - at(record.createdAt) < DAY ? 5 * MINUTE : HOUR)));
-  return iso(now + (record.state === 'active' && record.problemSince === null && !silent ? DAY : HOUR));
+/** Waiting: every 30 minutes for a day, then every 2 hours. Proved with its certificate: every day, or an hour later with a problem. */
+export const nextCheck = (record: DomainRecord, now: number): string => {
+  if (isWaiting(record)) return iso(Math.min(endOf(record)!, now + (now - at(record.createdAt) < DAY ? 30 * MINUTE : 2 * HOUR)));
+  return iso(now + (record.problem === null ? DAY : HOUR));
 };
 
-const problemIn = (label: string, sight: DomainSight & { status: 'answered' }): DomainProblem | null => {
+const problemIn = (label: string, sight: DomainSight): DomainProblem | null => {
+  if (sight.status === 'silent') return 'dns_silent';
   if (sight.address === 'missing') return 'records_missing';
   if (sight.address === 'elsewhere') return 'points_elsewhere';
   if (sight.ipv6Elsewhere) return 'ipv6_points_elsewhere';
@@ -48,10 +49,10 @@ export const ended = (record: DomainRecord, reason: DomainEndReason, now: number
 
 /** The record after one look at the DNS. */
 export const afterLook = (record: DomainRecord, sight: DomainSight, now: number): DomainRecord => {
-  const looked = { ...record, checkedAt: iso(now) };
-  if (sight.status === 'silent') return { ...looked, nextCheckAt: nextCheck(record, now, true) };
   const problem = problemIn(record.label, sight);
-  const next = { ...looked, problem, seen: sight.seen };
+  const labels = sight.status === 'silent' ? [] : sight.labels;
+  const next = { ...record, checkedAt: iso(now), problem, seen: sight.status === 'silent' ? record.seen : sight.seen };
+  if (record.provedAt !== null && labels.length > 0 && !labels.includes(record.label)) return ended(next, 'moved', now);
   const planned = (change: Partial<DomainRecord>): DomainRecord => {
     const changed = { ...next, ...change };
     return { ...changed, nextCheckAt: nextCheck(changed, now) };
@@ -61,7 +62,7 @@ export const afterLook = (record: DomainRecord, sight: DomainSight, now: number)
     if (record.state === 'waiting_dns') return planned({ state: 'waiting_certificate', provedAt: iso(now) });
     return planned({ state: record.state === 'attention' ? 'active' : record.state, problemSince: null });
   }
-  if (isWaiting(record)) return planned({ state: 'waiting_dns', provedAt: null });
+  if (isWaiting(record)) return planned({});
   if (record.state === 'attention') return now >= endOf(record)! ? ended(next, 'lines_gone', now) : planned({});
   if (record.problemSince === null) return planned({ problemSince: iso(now) });
   return now - at(record.problemSince) >= HOUR ? planned({ state: 'attention', problemSince: iso(now) }) : planned({});

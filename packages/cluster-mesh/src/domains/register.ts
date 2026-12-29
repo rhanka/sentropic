@@ -84,7 +84,7 @@ export const createDomainRegister = (options: DomainRegisterOptions): DomainRegi
       id: randomUUID(), scope, name, accountId: input.accountId, target: input.target,
       label: before?.label ?? newDomainLabel(),
       state: 'waiting_dns', problem: 'records_missing', seen: [], certificateUntil: null, provedAt: null, checkedAt: null,
-      nextCheckAt: iso(now + 5 * MINUTE), problemSince: null, createdAt: iso(now), endedAt: null, endReason: null,
+      nextCheckAt: iso(now + 30 * MINUTE), problemSince: null, createdAt: iso(now), endedAt: null, endReason: null,
     };
     return (await store.insert(record)) ? { status: 'added' as const, domain: shown(record, now) } : null;
   };

@@ -8,7 +8,7 @@ onEachStore('asking for a domain', (make) => {
     const domain = await world.ask('alice', 'page:1', 'WWW.Example.test.');
     expect(domain).toMatchObject({
       name: NAME, state: 'waiting_dns', problem: 'records_missing', checkedAt: null, provedAt: null,
-      nextCheckAt: new Date(START + 5 * MINUTE).toISOString(), endsAt: new Date(START + 7 * DAY).toISOString(),
+      nextCheckAt: new Date(START + 30 * MINUTE).toISOString(), endsAt: new Date(START + 7 * DAY).toISOString(),
     });
     expect(await world.register.ask({ accountId: 'alice', target: 'page:1', name: NAME })).toEqual({ status: 'unchanged', domain });
     expect(world.looks).toBe(0);

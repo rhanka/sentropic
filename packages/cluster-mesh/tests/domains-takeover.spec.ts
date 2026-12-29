@@ -27,6 +27,17 @@ onEachStore('two accounts and one domain', (make) => {
     expect(await world.register.held()).toMatchObject([{ id: bob.id }]);
   });
 
+  it.each(['waiting_certificate', 'active', 'attention'])('ends a name in %s when another label has replaced ours', async (state) => {
+    const world = createWorld(make());
+    const { id, label } = await world.ask('alice');
+    await world.lookAfter(id, MINUTE, right(label));
+    if (state !== 'waiting_certificate') await world.certificateFor(id);
+    if (state === 'attention') for (const wait of [DAY, HOUR]) await world.lookAfter(id, wait, nothing);
+    expect(await world.store.get(id)).toMatchObject({ state });
+    expect(await world.lookAfter(id, MINUTE, right('d-other'))).toMatchObject({ state: 'ended', endReason: 'moved' });
+    expect(await world.register.held()).toEqual([]);
+  });
+
   it('ends only the holder when the name moves', async () => {
     const world = createWorld(make());
     const alice = await world.activate('alice');

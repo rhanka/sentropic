@@ -7,11 +7,12 @@ export type DomainProblem =
   | 'points_elsewhere'
   | 'ipv6_points_elsewhere'
   | 'two_labels'
+  | 'dns_silent'
   | 'certificate_not_allowed'
   | 'certificate_delayed'
   | 'certificate_expiring';
 
-/** `expired`: no success in time. `lines_gone`: the DNS lines did not come back. `moved`: another account proved the name. */
+/** `expired`: no success in time. `lines_gone`: the DNS lines did not come back. `moved`: another account proved the name, or another label has replaced ours. */
 export type DomainEndReason = 'removed' | 'target_gone' | 'expired' | 'lines_gone' | 'moved';
 
 /** One value found in the DNS: an address, a host name, a label, or the fixed text `other value`. */
@@ -35,7 +36,7 @@ export interface DomainRecord {
   readonly problem: DomainProblem | null;
   readonly seen: readonly DomainSeen[];
   readonly certificateUntil: string | null;
-  /** Set while the account holds the name, and kept as history once ended. */
+  /** Set once, when the account proves the name, and kept as history once ended. */
   readonly provedAt: string | null;
   readonly checkedAt: string | null;
   readonly nextCheckAt: string | null;
