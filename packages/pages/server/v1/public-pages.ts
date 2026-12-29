@@ -6,13 +6,17 @@ import { RequestError } from '../router.ts';
 import { createDownloadPlaces } from '../stream.ts';
 import type { PagesArtifactsReaderHost } from './artifacts.ts';
 import { createPublicChecks, defaultProtection, type PublicChecksOptions, showAccepted, type Version } from './public-checks.ts';
-import { type Reason, rulesRevision } from './public-rules.ts';
+import { type Reason, rulesRevision, type Verdict } from './public-rules.ts';
 import { auditAccess, finalizeClient, principalOf, transaction } from './sharing.ts';
 
 /** `private`: the named people. `public`: everyone, with the Sentropic header. `neutral`: everyone, the page alone. */
 export type Visibility = 'private' | 'public' | 'neutral';
 export type OpenVisibility = Exclude<Visibility, 'private'>;
 export type PublicPage = { artifactId: string; releaseId: string; ownerId: string; visibility: OpenVisibility };
+/** What everyone sees of a page that its owner opened. `waiting`: its present version has no verdict yet. */
+export type PublicState = { visibility: OpenVisibility; publicState: 'open' | 'waiting' | 'refused';
+  /** The version that visitors see now. */ publicReleaseId: string | null;
+  /** Why the present version is refused. */ reasons: readonly Reason[] };
 export type VisibilityChange = { status: 'changed' | 'unchanged' | 'confirmation_required'; visibility: Visibility };
 export const { maxOpenPages } = defaultProtection;
 
@@ -167,11 +171,22 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
     });
   }
 
-  /** The choice of each page that everyone can open now. */
-  async function openAmong(ids: readonly string[]) {
-    const { rows } = await pool.query<{ artifact_id: string; visibility: OpenVisibility }>(
-      `SELECT v.artifact_id, v.visibility ${openPages} AND v.artifact_id = ANY($1::uuid[])`, [ids, storageScopeId]);
-    return new Map(rows.map((row) => [row.artifact_id, row.visibility]));
+  /** The state of each page that its owner opened, and that no block or deletion closes. */
+  async function openAmong(ids: readonly string[]): Promise<Map<string, PublicState>> {
+    const { rows } = await pool.query<{ artifact_id: string; visibility: OpenVisibility; present: string | null; shown: string | null; verdict: Verdict | null; reasons: Reason[] | null }>(
+      `SELECT v.artifact_id, v.visibility, c.release_id AS present, r.id AS shown, k.verdict, k.reasons FROM pages_app.public_pages v
+      JOIN artifacts.artifacts a ON a.id=v.artifact_id
+      JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
+      LEFT JOIN artifacts.artifact_current c ON c.artifact_id=a.id
+      LEFT JOIN pages_app.public_checks k ON k.release_id=c.release_id
+      LEFT JOIN pages_app.public_checks s ON s.release_id=v.release_id AND s.verdict='ok'
+      LEFT JOIN artifacts.releases r ON r.id=s.release_id AND r.artifact_id=a.id AND r.state='ready'
+      WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL AND v.artifact_id = ANY($1::uuid[])`, [ids, storageScopeId]);
+    return new Map(rows.map(({ artifact_id, visibility, present, shown, verdict, reasons }) => {
+      const refused = verdict === 'refused' || verdict === 'bad';
+      return [artifact_id, { visibility, publicState: refused ? 'refused' : shown && shown === present ? 'open' : 'waiting',
+        publicReleaseId: shown, reasons: refused ? reasons ?? [] : [] }];
+    }));
   }
 
   /** Checks a version of a page already open, and shows it when it is accepted. */
@@ -204,6 +219,8 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
 
   return {
     publicPage, setVisibility, look, openAmong, setBlocked,
+    /** What the owner may be told: the number of open pages, and where to write. */
+    settings: { maxOpenPages: checks.protection.maxOpenPages, contact: checks.protection.contact },
     /** For an administrator: the title of the page, and whether the account of its owner is blocked. */
     async lookAtOwner(artifactId: string, actor: SiteActor) {
       const { title, blocked } = await ownerOf(finalizeClient(pool), artifactId, actor);

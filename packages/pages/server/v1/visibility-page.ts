@@ -1,10 +1,31 @@
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { failurePage, formPage, quotedTitle, readOnlyPage, type Say, sayFor, signedInAs } from './form-page.ts';
+import { defaultProtection } from './public-checks.ts';
 import { maxOpenPages, type PublicPages, type Visibility } from './public-pages.ts';
+import type { Reason, ReasonCode } from './public-rules.ts';
 
 export const visibilityPath = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visibility$/;
 export const visibilityUrl = (site: string, artifactId: string, to: Visibility) => `${site}/p/${artifactId}/visibility?to=${to}`;
+
+const reasonWords: Record<ReasonCode, (say: Say, maxMiB?: number) => string> = {
+  password_field: (say) => say('Elle demande un mot de passe ou un code.', 'It asks for a password or a code.'),
+  card_field: (say) => say('Elle demande un numéro de carte.', 'It asks for a card number.'),
+  program_link: (say) => say('Elle propose un programme à installer ou une commande à coller.', 'It offers a program to install or a command to paste.'),
+  leaves_page: (say) => say('Elle envoie le visiteur vers un autre site sans clic.', 'It sends the visitor to another site without a click.'),
+  hidden_code: (say) => say('Une partie de son code est cachée.', 'A part of its code is hidden.'),
+  secret: (say) => say('Elle contient une clé secrète.', 'It contains a secret key.'),
+  too_large: (say, n = defaultProtection.check.maxTextMiB) => say(`Elle est trop grande pour être vérifiée : ${n} Mo de texte au plus.`, `It is too large to be checked: ${n} MB of text at most.`),
+  collects: (say) => say("Elle demande un mot de passe ou une carte pour l'envoyer à un autre site.", 'It asks for a password or a card to send it to another site.'),
+  administrator: (say) => say("Un administrateur l'a refusée.", 'An administrator refused it.'),
+  not_checked: (say) => say("Elle n'a pas pu être vérifiée.", 'It could not be checked.'),
+};
+/** One reason, then its file and its line. The path is written as it was published: HTML needs it escaped. */
+export const reasonText = (say: Say, { code, path, line, maxMiB }: Reason, plain = (text: string) => text) => reasonWords[code](say, maxMiB) + (path === undefined ? ''
+  : line === undefined ? say(` Fichier ${plain(path)}.`, ` File ${plain(path)}.`) : say(` Fichier ${plain(path)}, ligne ${line}.`, ` File ${plain(path)}, line ${line}.`));
+export const reopenedByAdministrator = (say: Say, contact?: string) => contact
+  ? say(`Seul un administrateur peut rouvrir : écrivez à ${contact} avec le lien de la page.`, `Only an administrator can reopen: write to ${contact} with the link of the page.`)
+  : say('Seul un administrateur peut rouvrir.', 'Only an administrator can reopen.');
 
 const button = (to: Visibility | 'block' | 'unblock', label: string) => `<form method="post" action="?to=${to}"><button>${label}</button></form>`;
 const paragraphs = (...texts: string[]) => texts.map((text) => `<p>${text}</p>`).join('');

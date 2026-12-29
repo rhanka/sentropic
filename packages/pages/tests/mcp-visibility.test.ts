@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
 import { RequestError } from '../server/router.ts';
 import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost } from '../server/v1/artifact-routes.ts';
-import type { PublicPages, VisibilityChange } from '../server/v1/public-pages.ts';
-import { visibilityTool } from '../server/v1/visibility-tool.ts';
+import type { PublicPages, PublicState, VisibilityChange } from '../server/v1/public-pages.ts';
+import { visibilityTool, withVisibility } from '../server/v1/visibility-tool.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { rawBase, sameOrigin, site, testHtml } from './fixtures/v0/server-http.ts';
@@ -13,11 +13,13 @@ const profile = compileArtifactsProfile({ ...RADAR_ARTIFACTS_PROFILE,
   selectedCapabilities: [...new Set([...RADAR_ARTIFACTS_PROFILE.selectedCapabilities, 'artifacts_list_access'] as const)] });
 const live = { skip: !process.env.DATABASE_URL && 'Run test-pages-db', timeout: 240_000 };
 const [id, shut] = ['a0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000002'];
-const open = { visibility: 'neutral', publicUrl: `https://${id}.${rawBase}/` };
+const version = 'b0000000-0000-4000-8000-000000000001';
+const open = { visibility: 'neutral', publicState: 'open', publicReleaseId: version, publicUrl: `https://${id}.${rawBase}/` };
 const click = `${site}/p/${id}/visibility?to=neutral`;
 
 function fixture(body: object = {}, scopes = ['pages:artifacts:read', 'pages:artifacts:write'], readOnly = false) {
-  const state = { answer: undefined as VisibilityChange | Error | undefined, calls: [] as unknown[], lost: false };
+  const state = { answer: undefined as VisibilityChange | Error | undefined, calls: [] as unknown[], lost: false,
+    seen: { visibility: 'neutral', publicState: 'open', publicReleaseId: version, reasons: [] } as PublicState };
   const pages = {
     async setVisibility(artifactId: string, _actor: unknown, wanted: string, via: string) {
       state.calls.push([artifactId, wanted, via]);
@@ -25,7 +27,8 @@ function fixture(body: object = {}, scopes = ['pages:artifacts:read', 'pages:art
       return state.answer;
     },
     publicUrl: (artifactId: string) => `https://${artifactId}.${rawBase}/`,
-    async openAmong() { if (state.lost) throw new Error('database lost'); return new Map([[id, 'neutral']]); },
+    async openAmong() { if (state.lost) throw new Error('database lost'); return new Map([[id, state.seen]]); },
+    settings: { maxOpenPages: 10, contact: 'pages@example.test' },
   } as unknown as PublicPages;
   const host = { profile, storageScopeId: 'pages-preprod',
     actor: async () => ({ iss: site, sub: 'owner', scopes }),
@@ -38,7 +41,7 @@ function fixture(body: object = {}, scopes = ['pages:artifacts:read', 'pages:art
     const { structuredContent } = (await response!.json()).result;
     return structuredContent.output ?? structuredContent;
   };
-  return { state, run };
+  return { state, run, pages };
 }
 
 test('the tool gives the link of the click, the public address or the refusal', async () => {
@@ -81,6 +84,28 @@ test('the three read tools give the visibility of each page', async () => {
   for (const tool of ['artifacts_get', 'artifacts_list_access']) {
     assert.deepEqual(await fixture({ artifactId: id, title: 'T' }).run(tool, { artifactId: id }), { artifactId: id, title: 'T', ...open });
   }
+});
+
+test('the read tools and the publications say what visitors see, and why a version is refused', async () => {
+  const { state, run, pages } = fixture();
+  const seen = async (tool: string) => {
+    const outcome = await withVisibility('artifacts_' + tool, { ok: true, result: { status: 200, body: { artifactId: id } } } as never, pages);
+    return outcome.ok && outcome.result.body as { artifactId: string; message?: string };
+  };
+  const waiting = { visibility: 'neutral', publicState: 'waiting', publicReleaseId: null } as const;
+  state.seen = { ...waiting, reasons: [] };
+  assert.deepEqual(await seen('get'), { artifactId: id, ...waiting, message: 'The present version is being checked. The page is not open yet. Read the page again in a minute.' }, 'no address yet');
+  state.seen = { visibility: 'neutral', publicState: 'refused', publicReleaseId: version, reasons: [{ code: 'password_field', path: 'index.html', line: 42 }] };
+  for (const tool of ['publish', 'publish_bundle', 'publish_bundle_v2', 'revert']) {
+    const { message = '', ...rest } = await seen(tool) || {};
+    assert.deepEqual(rest, { artifactId: id, ...state.seen, publicUrl: open.publicUrl }, tool);
+    assert.match(message, /It asks for a password or a code\. File index\.html, line 42\. Visitors still see the version before\./);
+  }
+  state.answer = { status: 'unchanged', visibility: 'neutral' };
+  state.seen = { ...state.seen, publicReleaseId: null, reasons: [{ code: 'administrator' }] };
+  const { message, publicUrl } = await run(visibilityTool.name, { artifactId: id, visibility: 'neutral' });
+  assert.equal(publicUrl, undefined);
+  assert.match(message, /write to pages@example\.test with the link of the page/);
 });
 
 test('an agent asks, the owner clicks, the agent gets the address, then closes the page', live, async (t) => {
