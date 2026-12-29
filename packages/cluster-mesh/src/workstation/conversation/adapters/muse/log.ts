@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { screened } from '../../masking.js';
+import { wireToolName } from '../../wire-text.js';
+import type { Item } from '../contract.js';
 import { digest } from '../codex/rollout.js';
 
 /** Every record name of the Muse 1.5.5 log, as seen on throwaway sessions. */
@@ -56,6 +59,19 @@ export function isMain(line: string, nativeId: string, cwd: string): boolean {
     /^(side_?of|(parent|root|sub_?agent|agent)(_?(session|run|agent))?_?id|is_?sub_?agent)$/i.test(key));
 }
 
+function safeText(raw: string): string {
+  // Screen the whole text before bounding its size. Remove standalone local paths.
+  return screened(raw).replace(/(^|[\s"'\x60=(])(?:file:\/\/|~)?\/(?!\/)[^\s"'\x60<>]+/gm, '$1[hidden path]')
+    .slice(0, 24_000);
+}
+
+/** What the person typed, without the context that Muse adds for its model. */
+function typed(payload: Fields): string {
+  const blocks = Array.isArray(payload.refill_blocks) ? payload.refill_blocks.map(object) : [];
+  return blocks.filter(block => block?.kind === 'text' && typeof block.text === 'string')
+    .map(block => block?.text as string).join('');
+}
+
 /** The event of a turn and its run. A reminder or a sub-agent writes in its own stream. */
 function runEvent(entry: Entry) {
   if (entry.type !== NAMES.event || entry.payload.kind !== NAMES.run) return;
@@ -67,7 +83,7 @@ function runEvent(entry: Entry) {
   return { event, kind, run };
 }
 
-/** What the paged reader needs, for one conversation. */
+/** The two functions that the paged reader needs, for one conversation. */
 export function museProjector(nativeId: string) {
   const own = (text: string) => decode(text).filter(entry => entry.stream === nativeId);
 
@@ -79,5 +95,55 @@ export function museProjector(nativeId: string) {
     }).at(-1);
   }
 
-  return { readMarker };
+  function project(lines: { start: number; text: string }[], seed: Projection, sourceKey: string) {
+    let view: Projection = { ...seed };
+    const items: Item[] = [];
+    const accepted = new Map<unknown, string>();
+    const prompts = new Map<unknown, string>();
+    const hash = (...parts: string[]) => digest(JSON.stringify([sourceKey, ...parts]));
+    const say = (kind: 'user' | 'text', key: string, turn: string, text: unknown) => {
+      if (typeof text === 'string' && text.trim()) items.push({ kind, key, turn, text: safeText(text) });
+    };
+    const end = (run: string, reason: 'stop' | 'unknown') => {
+      items.push({ kind: 'end', key: hash(run, 'end'), turn: hash(run), reason });
+      view = { state: 'idle' };
+    };
+    for (const entry of lines.flatMap(line => own(line.text))) {
+      const key = hash(entry.id);
+      const found = runEvent(entry);
+      if (!found) {
+        const { payload } = entry;
+        const outcome = object(payload.outcome);
+        if (entry.type === NAMES.accepted) accepted.set(payload.intent_id, typed(payload));
+        else if (entry.type === NAMES.materialized && outcome) {
+          const text = accepted.get(payload.intent_id);
+          if (outcome.kind === NAMES.newTurn) prompts.set(outcome.run_id, text ?? '');
+          // A text sent during a turn joins that turn.
+          else if (view.active && outcome.run_id === view.active) say('user', key, hash(view.active), text);
+        } else if (entry.type === NAMES.closed && view.active) end(view.active, 'unknown');
+        continue;
+      }
+      const { event, kind, run } = found;
+      const turn = hash(run);
+      if (kind === NAMES.ended) {
+        // Another run does not end this turn.
+        if (!view.active || view.active === run) end(run, event.terminal === NAMES.completed ? 'stop' : 'unknown');
+        continue;
+      }
+      if (view.active && view.active !== run) end(view.active, 'unknown');
+      view = { active: run, state: 'busy' };
+      if (kind === NAMES.started) say('user', key, turn, prompts.get(run) || event.prompt);
+      else if (kind === NAMES.text) say('text', key, turn, event.text);
+      else for (const [index, value] of (Array.isArray(event.tool_calls) ? event.tool_calls : []).entries()) {
+        // The name only: no input and no output leaves the workstation.
+        const name = object(value)?.name;
+        const call = hash(entry.id, String(index));
+        items.push({ kind: 'call', key: call, turn, call, name: wireToolName(typeof name === 'string' ? name : 'tool'), args: '' },
+          { kind: 'result', key: hash(call, 'result'), turn, call, output: '', error: false });
+      }
+    }
+    return { items, state: view.state, partial: false };
+  }
+
+  return { project, readMarker };
 }
