@@ -288,6 +288,7 @@
       stopReview?.();
       agentPresence.reset();
       clearTimeout(renewal);
+      clearTimeout(commentsLate);
       replies.stop();
       handleMessage?.stop();
       window.removeEventListener('message', onMessage);
