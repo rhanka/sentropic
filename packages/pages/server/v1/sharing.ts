@@ -80,7 +80,8 @@ export const finalizeClient = (client: Pick<PoolClient, 'query'>): FinalizeTxCli
 });
 
 export function auditAccess(client: FinalizeTxClient, id: string, actor: string,
-  action: 'invite' | 'redeem' | 'revoke' | 'withdraw' | 'public' | 'neutral' | 'private' | 'block' | 'unblock' | ShareRole, grantId: string | null = null) {
+  action: 'invite' | 'redeem' | 'revoke' | 'withdraw' | 'public' | 'neutral' | 'private' | 'block' | 'unblock' |
+    'accept' | 'refuse' | ShareRole, grantId: string | null = null) {
   return client.query('INSERT INTO pages_app.access_audit (artifact_id, actor_id, action, grant_id) VALUES ($1,$2,$3,$4)',
     [id, actor, action, grantId]);
 }
