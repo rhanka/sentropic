@@ -1,37 +1,34 @@
-# nginx private-files pattern (contract private-files/1)
+# Private files through nginx (contract `private-files/1`)
 
-The application answers a file request either with its own complete answer
-(no `X-Accel-Redirect`, passed unchanged — including every HEAD), or with a
-yes: status 200, empty body, `X-Accel-Redirect: @private_file_1`, a 60-second
-signed path+query in `X-Object`, the 64-hex account in `X-Object-Account`,
-and the visitor headers (`Content-Type`, `Cache-Control`, CSP required;
-disposition, Vary, frame/CORP/permissions, Accept-Ranges when present).
-HTML additionally requires `X-Object-Find`/`X-Object-Replace` and forbids
-`X-Object-Range`; other types forbid Find/Replace. Full text: DESIGN.md
-section 3 of the lot-0 brief; vectors: `contract-vectors.json`.
+The application decides, nginx sends. For each request nginx asks the application. A **no** is any answer without
+`X-Accel-Redirect`: the visitor receives it unchanged. A **yes** makes nginx fetch the file from the store and send it.
 
-Files: `nginx.conf` + `private-files.conf` are the generic pattern (one
-added guard: a yes refused unless the app status is exactly 200);
-`installation.conf` is per-installation (DNS, CA file, store host, socket,
-ports). The store host must equal the host the app signs for.
+A yes is a 200 to a GET, with an empty body and these headers:
 
-Header bytes: HTTP header values carry latin1 bytes in node. An app sending
-UTF-8 Find/Replace text refolds it (utf8 bytes seen as latin1) so nginx
-inserts the original UTF-8 bytes; the bench app does this and T7 proves it.
+| Header | Rule |
+|---|---|
+| `X-Accel-Redirect` | `@private_file_1` |
+| `X-Object-Contract` | `1` |
+| `X-Object` | signed path and query, never a host; signed for the host of `installation.conf` |
+| `X-Object-Account` | 64 lower-case hexadecimal characters |
+| `X-Object-Type`, `X-Object-Cache` | required; the visitor receives them as `Content-Type` and `Cache-Control` |
+| `X-Object-Disposition` | optional; the visitor receives it as `Content-Disposition` |
+| `X-Object-Range` | optional, `bytes=a-b`, part of the signature; forbidden for `text/html` |
+| `X-Object-Find`, `X-Object-Replace` | required for `text/html`, forbidden otherwise: the first occurrence of Find becomes Replace |
+| `Content-Security-Policy` | required, sent as given; `Vary`, `X-Frame-Options`, `Cross-Origin-Resource-Policy`, `Permissions-Policy` if present |
 
-Bench (lot 0, proof before any server change):
+A yes never carries `Content-Type`, `Cache-Control`, `Content-Disposition`, `Accept-Ranges`, `Expires` or `Set-Cookie`.
+nginx copies these six names before the redirect and cannot remove them: they would stay in a refusal. It refuses such a yes.
+Everything that is not a valid yes gives `503 {"code":"storage_unavailable"}`. Header values are bytes: write UTF-8 text as latin1.
+
+Files: `nginx.conf` and `private-files.conf` are generic and mounted unchanged. `installation.conf` holds what depends on
+the place (DNS, certificates, store host, socket, ports); `installation.example.conf` is the one of Pages. The three files
+form the whole `/etc/nginx`. The container keeps the start line and the stop signal of its image: no `command`, no `args`.
+`contract-vectors.json` holds valid and invalid answers for the tests of an application or of another engine.
+
+Bench, without any service of the repository (phases: load, files, store, absent, ceilings, stop):
 
     make -f packages/artifacts/nginx/bench.mk test-private-files ENV=test-ci-private-files
 
-Pinned images only: `ghcr.io/rhanka/base/web` (nginx), node-dev (app,
-store double, tests), Chainguard MinIO. Tests T1–T10 are in `bench/`
-(`run.sh` orchestrates: T1 config load, T10 graceful stop; `files.test.mjs`
-T2–T4; `contract.test.mjs` T5–T6; `pages.test.mjs` T7 in Chromium via
-Playwright 1.60.0, the version pinned in `e2e/package-lock.json`;
-`limits-logs.test.mjs` T8–T9). The bench app seeds MinIO itself; the store
-double (`bench/store.mjs`) takes MinIO's DNS name for what MinIO cannot do
-(redirects, error codes, cut/slow/wrong-size transfers, bad certificate).
-Bench simplifications vs production: Find is computed by `bench/pages-lib.mjs`
-for pages with an explicit head start tag (parse5-grade choice is the
-production insertion lot, not this pattern), and the store double does not
-verify signatures (MinIO phase does).
+It uses the pinned nginx image, MinIO behind a TLS front, a store double for what MinIO cannot do, and a small application on
+a Unix socket. The double checks no signature. The bench receives the insertion place of each page; computing it is the application's work.

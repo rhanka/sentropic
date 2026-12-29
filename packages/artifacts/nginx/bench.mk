@@ -1,10 +1,6 @@
-# Lot-0 bench for the nginx private-files pattern. Run from the repository
-# root, ENV last:
-#   make -f packages/artifacts/nginx/bench.mk test-private-files ENV=test-ci-private-files
-ENV ?=
-BENCH_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
-.PHONY: test-private-files check-bench-env
-check-bench-env:
-	@case "$(ENV)" in test-*) ;; *) echo 'ENV=test-... required' >&2; exit 1 ;; esac
-test-private-files: check-bench-env
-	@bash "$(BENCH_DIR)/bench/run.sh" "$(ENV)"
+# Private files bench. From the repository root, ENV last; PHASE is optional (load files store absent ceilings stop):
+#   make -f packages/artifacts/nginx/bench.mk test-private-files PHASE=files ENV=test-ci-private-files
+BENCH := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))/bench
+.PHONY: test-private-files
+test-private-files:
+	@bash "$(BENCH)/run.sh" "$(ENV)" $(PHASE)

@@ -1,7 +1,5 @@
-// Bench certificates minted in pure JS: no pinned image ships openssl, and
-// node:crypto already in the bench images can build and sign X.509 DER.
-// Writes ca.{crt,key}, minio.{crt,key}, badca.{crt,key}, bad.{crt,key},
-// public.crt/private.key (MinIO's file names) into the output directory.
+// Certificates of the bench, written in DER with node:crypto: no pinned image ships openssl.
+// ca.crt is the authority nginx trusts. minio is valid; wrong-ca, wrong-name and expired each break one thing.
 import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,7 +37,7 @@ const pem = (label, der) => `-----BEGIN ${label}-----\n${der.toString('base64').
 const extBC = (ca) => seq(oid(OID_BC), octetString(ca ? seq(boolTrue) : seq()));
 const extSAN = (dns) => seq(oid(OID_SAN), octetString(seq(tlv(0x82, Buffer.from(dns, 'ascii')))));
 
-function makeCert({ serial, issuerCN, issuerKey, subjectCN, subjectKey, isCA, san }) {
+function makeCert({ serial, issuerCN, issuerKey, subjectCN, subjectKey, isCA, san, days = 2 }) {
   const now = Date.now();
   const extensions = [extBC(isCA)];
   if (san) extensions.push(extSAN(san));
@@ -48,7 +46,7 @@ function makeCert({ serial, issuerCN, issuerKey, subjectCN, subjectKey, isCA, sa
     intDer(Buffer.from([serial])),
     algId(OID_SHA256_RSA),
     name(issuerCN),
-    seq(utc(new Date(now - 3600e3)), utc(new Date(now + 2 * 86400e3))),
+    seq(utc(new Date(now - 10 * 86400e3)), utc(new Date(now + days * 86400e3))),
     name(subjectCN),
     subjectKey.export({ type: 'spki', format: 'der' }),
     ctx(3, seq(...extensions)),
@@ -58,18 +56,15 @@ function makeCert({ serial, issuerCN, issuerKey, subjectCN, subjectKey, isCA, sa
 }
 
 const rsa = () => generateKeyPairSync('rsa', { modulusLength: 2048 });
-const ca = rsa(); const leaf = rsa(); const badca = rsa();
-const pub = (k) => k.export({ type: 'pkcs8', format: 'pem' });
-const caCrt = makeCert({ serial: 1, issuerCN: 'bench-ca', issuerKey: ca.privateKey, subjectCN: 'bench-ca', subjectKey: ca.publicKey, isCA: true });
-const leafCrt = makeCert({ serial: 2, issuerCN: 'bench-ca', issuerKey: ca.privateKey, subjectCN: 'minio', subjectKey: leaf.publicKey, isCA: false, san: 'minio' });
-const badcaCrt = makeCert({ serial: 1, issuerCN: 'bad-ca', issuerKey: badca.privateKey, subjectCN: 'bad-ca', subjectKey: badca.publicKey, isCA: true });
-const badCrt = makeCert({ serial: 2, issuerCN: 'bad-ca', issuerKey: badca.privateKey, subjectCN: 'minio', subjectKey: leaf.publicKey, isCA: false, san: 'minio' });
-const w = (file, data) => fs.writeFileSync(path.join(out, file), data);
-const leafPem = pem('CERTIFICATE', leafCrt);
-const leafKeyPem = pub(leaf.privateKey);
-w('ca.crt', pem('CERTIFICATE', caCrt)); w('ca.key', pub(ca.privateKey));
-w('minio.crt', leafPem); w('minio.key', leafKeyPem);
-w('badca.crt', pem('CERTIFICATE', badcaCrt)); w('badca.key', pub(badca.privateKey));
-w('bad.crt', pem('CERTIFICATE', badCrt)); w('bad.key', leafKeyPem);
-w('public.crt', leafPem); w('private.key', leafKeyPem);
-console.log('certs written to', out, '(bench-ca, minio leaf, bad-ca leaf)');
+const ca = rsa(), otherCa = rsa(), leaf = rsa();
+const write = (file, data) => fs.writeFileSync(path.join(out, file), data);
+const authority = (cn, keys) => makeCert({ serial: 1, issuerCN: cn, issuerKey: keys.privateKey, subjectCN: cn, subjectKey: keys.publicKey, isCA: true });
+function endpoint(name, serial, { issuerCN = 'bench-ca', issuer = ca, san = 'minio', days }) {
+  write(`${name}.crt`, pem('CERTIFICATE', makeCert({ serial, issuerCN, issuerKey: issuer.privateKey, subjectCN: san, subjectKey: leaf.publicKey, isCA: false, san, days })));
+  write(`${name}.key`, leaf.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+}
+write('ca.crt', pem('CERTIFICATE', authority('bench-ca', ca)));
+endpoint('minio', 2, {});
+endpoint('wrong-ca', 3, { issuerCN: 'other-ca', issuer: otherCa });
+endpoint('wrong-name', 4, { san: 'elsewhere' });
+endpoint('expired', 5, { days: -1 });
