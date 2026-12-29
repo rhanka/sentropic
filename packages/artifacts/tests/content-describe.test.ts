@@ -143,6 +143,7 @@ describe('content describe', () => {
     const described = await handler.describe(request);
     expect(openVersionStream).not.toHaveBeenCalled();
     expect(statVersion).not.toHaveBeenCalled();
+    expect(described.versionId).toBe('v1');
     expect(described.status).toBe(200);
     expect(described.key).toBe(`artifacts/scope/blobs/sha256/${'a'.repeat(64)}`);
     expect(described.size).toBe(bytes.length);
@@ -192,6 +193,7 @@ describe('content describe', () => {
     expect(openBlobBody).not.toHaveBeenCalled();
     expect(openVersionStream).not.toHaveBeenCalled();
     expect(described.status).toBe(200);
+    expect(described.versionId).toBeUndefined();
     expect(described.key).toBe(`artifacts/scope/blobs/sha256/${'a'.repeat(64)}`);
     expect(described.digest).toBe('a'.repeat(64));
     expect(described.size).toBe(bytes.length);

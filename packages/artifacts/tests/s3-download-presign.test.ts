@@ -37,6 +37,14 @@ describe('signGet', () => {
     expect(new URLSearchParams(object.split('?')[1]).get('X-Amz-SignedHeaders')).toContain('range');
   });
 
+  it('signs the pinned version, still inside the nginx pattern, and refuses one that pins nothing', async () => {
+    const object = await signer().signGet({ key: KEY, versionId: "3/L4kqtJl+a'(b)", range: 'bytes=2-5' });
+    expect(object).toMatch(CONTRACT_OBJECT);
+    expect(new URLSearchParams(object.split('?')[1]).get('versionId')).toBe("3/L4kqtJl+a'(b)");
+    expect(await signer().signGet({ key: KEY })).not.toContain('versionId');
+    for (const versionId of ['', 'null', 'a b']) await expect(signer().signGet({ key: KEY, versionId })).rejects.toThrow();
+  });
+
   it('refuses keys outside the contract alphabet', async () => {
     const bad = [
       ` ${KEY}`, `${KEY} `, KEY.replace('scope-a', 'scope a'), `/${KEY}`, KEY.replace('artifacts/', 'other/'),

@@ -13,6 +13,7 @@
  */
 import { GetObjectCommand, type S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { isImmutableVersionId } from '../content/versioned-ref.js';
 
 export interface S3DownloadSignerOptions {
   client: S3Client;
@@ -27,6 +28,8 @@ export interface SignGetInput {
   key: string;
   /** Signed range, `bytes=a-b` only. */
   range?: string;
+  /** The version `describe()` gives for a pinned file; absent, the store serves its current object. */
+  versionId?: string;
 }
 
 export interface DownloadSignerPort {
@@ -63,10 +66,14 @@ export function createS3DownloadSigner(options: S3DownloadSignerOptions): Downlo
     async signGet(input) {
       assertDownloadKey(input.key, options.storageScopeId);
       if (input.range !== undefined) assertRange(input.range);
+      if (input.versionId !== undefined && !isImmutableVersionId(input.versionId)) {
+        throw new Error('invalid version for a signed GET');
+      }
       const command = new GetObjectCommand({
         Bucket: options.bucket,
         Key: input.key,
         ...(input.range === undefined ? {} : { Range: input.range }),
+        ...(input.versionId === undefined ? {} : { VersionId: input.versionId }),
       });
       const url = await getSignedUrl(options.client, command, {
         expiresIn: DOWNLOAD_EXPIRES_SECONDS,

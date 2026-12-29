@@ -65,6 +65,8 @@ export interface ContentDescription extends ContentResponse {
   size?: number;
   mimeType?: string;
   digest?: string;
+  /** The pinned version `handle` reads; sign it with the key. Absent on a file without a verified version. */
+  versionId?: string;
   /** Signed range form `bytes=a-b`, present only on a 206 description. */
   range?: string;
 }
@@ -621,13 +623,14 @@ export function createContentHandler(deps: ContentHandlerDeps) {
         deps.metrics.emit({ name: 'content_range_requests', labels: { result } });
       }
     };
-    const describeSize = (size: number): ContentDescription => {
+    const describeSize = (size: number, versionId?: string): ContentDescription => {
+      const file = { key, size, mimeType, digest: hex, ...(versionId === undefined ? {} : { versionId }) };
       const plan = rangePlan({ size, rangeHeader, emitRange,
         headersFor: (length) => contentHeaders({ mimeType, size: length,
           assetCacheSeconds: deps.assetCacheSeconds, mode, scriptHashes }) });
-      if (plan.status === 416) return { ...plan.response, key, size, mimeType, digest: hex };
+      if (plan.status === 416) return { ...plan.response, ...file };
       if (plan.range) emitRange('206');
-      return { status: plan.status, headers: plan.headers, key, size, mimeType, digest: hex,
+      return { status: plan.status, headers: plan.headers, ...file,
         ...(plan.range ? { range: `bytes=${plan.range.start}-${plan.range.endInclusive}` } : {}) };
     };
     if (deps.versions !== undefined) {
@@ -653,7 +656,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
       }
       if (ref === undefined) return fail(404);
       if (typeof file.size === 'number' && file.size !== ref.byteLength) return fail(404);
-      return describeSize(ref.byteLength);
+      return describeSize(ref.byteLength, ref.versionId);
     }
     return typeof file.size === 'number' ? describeSize(file.size) : fail(404);
   }
