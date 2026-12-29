@@ -773,18 +773,6 @@
         "delete": "Failed to delete configuration",
         "save": "Failed to save configuration"
       }
-    },
-    "admin": {
-      "resetDescription": "This section resets the application completely. All data (organizations, folders, initiatives) will be permanently deleted.",
-      "confirmResetAll": "Are you sure you want to delete ALL data? This action is irreversible.",
-      "reset": "Delete all data",
-      "resetting": "Deleting…",
-      "toast": {
-        "resetDone": "All data has been deleted successfully!"
-      },
-      "errors": {
-        "reset": "Error while deleting data"
-      }
     }
   },
   "usecase": {

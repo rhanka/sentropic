@@ -106,7 +106,6 @@
     token: string;
   }
 
-  let isResetting = false;
   let chromeExtensionDownloadMetadata: ChromeExtensionDownloadMetadata | null = null;
   let chromeExtensionDownloadError = '';
   let isLoadingChromeExtensionDownload = false;
@@ -1065,33 +1064,6 @@
 	              isPurgingQueue = false;
 	            }
 	          };
-
-	  const resetAllData = async () => {
-	    if (!confirm(get(_)('settings.admin.confirmResetAll'))) {
-	      return;
-	    }
-
-    isResetting = true;
-    try {
-      await apiPost('/admin/reset');
-
-	      addToast({
-	        type: 'success',
-	        message: get(_)('settings.admin.toast.resetDone')
-	      });
-
-	      // Redirect to home
-	      goto('/');
-	    } catch (error) {
-	      console.error('Failed to reset data:', error);
-	      addToast({
-	        type: 'error',
-	        message: get(_)('settings.admin.errors.reset')
-	      });
-	    } finally {
-	      isResetting = false;
-	    }
-	  };
 </script>
 
 <section class="space-y-6">
@@ -1896,22 +1868,6 @@
     <!-- Interface admin (utilisateurs) - intégrée dans Paramètres -->
     <AdminUsersPanel embeddedTitle={$_('adminUsers.embeddedTitle.approvals')} />
   {/if}
-
-  <!-- Section Administration -->
-  <div class="rounded border border-red-200 bg-red-50 p-6">
-    <h2 class="text-lg font-semibold text-red-800 mb-4">{$_('settings.dangerZone')}</h2>
-	    <p class="text-red-700 mb-4">
-	      {$_('settings.admin.resetDescription')}
-	    </p>
-    
-    <button 
-      class="rounded bg-red-600 px-4 py-2 text-white hover:bg-red-700 disabled:opacity-50"
-      on:click={resetAllData}
-      disabled={isResetting}
-	    >
-	      {isResetting ? $_('settings.admin.resetting') : $_('settings.admin.reset')}
-	    </button>
-  </div>
 
   <!-- Section Informations système -->
   <div class="rounded border border-blue-200 bg-blue-50 p-6">

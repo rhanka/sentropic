@@ -773,18 +773,6 @@
         "delete": "Échec de la suppression de la configuration",
         "save": "Échec de l'enregistrement de la configuration"
       }
-    },
-    "admin": {
-      "resetDescription": "Cette section permet de réinitialiser complètement l'application. Toutes les données (entreprises, dossiers, initiatives) seront définitivement supprimées.",
-      "confirmResetAll": "Êtes-vous sûr de vouloir supprimer TOUTES les données ? Cette action est irréversible.",
-      "reset": "Supprimer toutes les données",
-      "resetting": "Suppression en cours…",
-      "toast": {
-        "resetDone": "Toutes les données ont été supprimées avec succès !"
-      },
-      "errors": {
-        "reset": "Erreur lors de la suppression des données"
-      }
     }
   },
   "usecase": {
