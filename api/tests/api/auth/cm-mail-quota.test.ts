@@ -2,12 +2,16 @@ import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../src/config/env', () => ({ env: { DISABLE_RATE_LIMIT: undefined } }));
-const harness = vi.hoisted(() => ({ binding: undefined as never, tx: undefined as never, events: [] as string[] }));
+const harness = vi.hoisted(() => ({ binding: undefined as never, tx: undefined as never, events: [] as string[], repeat: false }));
 vi.mock('../../../src/services/identity/cm-auth-runtime', () => ({
   withAppCmAuth: (operation: (runner: unknown) => Promise<unknown>) => operation({
     request: async (work: never) => work(harness.binding, harness.tx),
     complete: async (_flow: string, work: never) => {
-      try { return { committed: true, value: await work(harness.binding, harness.tx) }; }
+      try {
+        // A serialization conflict runs the whole work again for the same request.
+        if (harness.repeat) await work(harness.binding, harness.tx);
+        return { committed: true, value: await work(harness.binding, harness.tx) };
+      }
       catch (error) { harness.events.push('rollback'); throw error; }
     },
   }),
@@ -98,7 +102,7 @@ describe('CM mail quota at the routes', () => {
     } as never;
   };
 
-  beforeEach(() => { harness.events.length = 0; });
+  beforeEach(() => { harness.events.length = 0; harness.repeat = false; });
 
   it('refuses a code request under the mailbox lock and sends nothing', async () => {
     const sent: string[] = [];
@@ -158,6 +162,32 @@ describe('CM mail quota at the routes', () => {
     }
     expect(sent).toHaveLength(20);
     expect((await ask('/code', 'tagged.other+1@example.com')).status).toBe(200);
+  });
+
+  it.each([
+    ['codes', cmEmailHandlers.requestEmailCode!, 'daily-code@example.com'],
+    ['links', cmMagicLinkHandlers.requestMagicLink!, 'daily-link@example.com'],
+  ])('counts for the day only the admitted requests, once each: %s', async (_kind, handler, email) => {
+    const app = new Hono().post('/mail', handler);
+    const ask = () => app.request('/mail', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email }),
+    });
+    const sent: string[] = [];
+    setup(recentFull().map(row => ({ ...row, email })), sent);
+    for (let press = 0; press < 25; press += 1) {
+      const refused = await ask();
+      expect(refused.status).toBe(429);
+      expect(refused.headers.get('retry-after')).toBe('420');
+    }
+    expect(sent).toEqual([]);
+
+    // The wait is over: all twenty requests of the day are left, even when a transaction repeats.
+    setup([], sent);
+    harness.repeat = true;
+    for (let request = 0; request < 20; request += 1) expect((await ask()).status).toBe(200);
+    const spent = await ask();
+    expect(spent.status).toBe(429);
+    expect(Number(spent.headers.get('retry-after'))).toBeGreaterThan(86_000);
   });
 
   it('lets another mailbox through when one mailbox is full', async () => {

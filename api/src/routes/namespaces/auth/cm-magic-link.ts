@@ -8,10 +8,9 @@ import {
   saveMagicLinkContinuation,
 } from '../../../services/auth/magic-link-continuation';
 import { sha256Hex } from '../../../services/identity/cm-proofs';
-import { enforceCmMailQuota } from '../../../services/identity/cm-mail-quota';
 import { createSentropicOAuthStateCodec } from '../../auth/oauth';
-import { admitMailRequest } from './cm-email';
-import { refuseCmRateLimited, runCmAuthHttp } from './cm-http';
+import { admitCmMail } from './cm-email';
+import { runCmAuthHttp } from './cm-http';
 
 const requestMagicLinkInputSchema = z.object({
   email: z.string().email(),
@@ -44,10 +43,10 @@ export const createCmMagicLinkHandlers = (
         return staged.json({ error: { code: resolved.code, message: resolved.message } }, 400);
       }
 
-      // Quota D is counted under the mailbox lock, before the service sends.
+      // Counted under the mailbox lock, before the service sends.
       const handler = createAuthMagicLinkRouteHandlers({ service: {
         requestMagicLink: async input => {
-          await enforceCmMailQuota(tx, input.email, binding.ports.clock.now().getTime(), refuseCmRateLimited);
+          await admitCmMail(c.req.raw, tx, input.email, binding.ports.clock.now().getTime());
           return binding.magicLink.requestMagicLink(input);
         },
         verifyMagicLink: input => binding.magicLink.verifyMagicLink(input),
@@ -77,7 +76,7 @@ export const createCmMagicLinkHandlers = (
         });
       }
       return response;
-    }), undefined, { admit: admitMailRequest }),
+    })),
 
   verifyMagicLink: c => runCmAuthHttp(c, 'magic_link', (binding, tx) => new Hono().all('*', async staged => {
     let issued: AuthHonoSessionTokens | undefined;

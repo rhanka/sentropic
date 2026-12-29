@@ -2,6 +2,7 @@ import { createAuthEmailRouteHandlers, type AuthHonoRouteHandlers } from '@sentr
 import { Hono } from 'hono';
 import { refuseCmRateLimited, runCmAuthHttp } from './cm-http';
 import { enforceCmMailQuota } from '../../../services/identity/cm-mail-quota';
+import type { CmIdentityTransaction } from '../../../services/identity/cm-transaction';
 import {
   createRefusalLogger, emailCodeAnswerLimiter, mailboxCountKey, mailRequestLimiter,
   type EmailCodeAnswerLimiter,
@@ -34,26 +35,38 @@ export const admitEmailCodeAnswer = (
   refuseCmRateLimited(hit.retryAfterSeconds);
 };
 
-/** Count one mail request (code or link) for the mailbox behind every `+tag` form. */
-export const admitMailRequest = (body: ArrayBuffer | undefined): void => {
-  const email = bodyEmail(body);
-  if (email === undefined) return;
+/** Requests already counted for the day; an entry goes away with its request. */
+const countedRequests = new WeakSet<Request>();
+
+/**
+ * Admit one mail request (code or link): quota D first, then the daily count of the
+ * mailbox behind every `+tag` form. A request that quota D refuses is not counted.
+ * Runs inside the transaction, so the request marks what is already counted: a repeated
+ * transaction does not count again.
+ */
+export const admitCmMail = async (
+  request: Request, tx: CmIdentityTransaction, email: string, nowMs: number,
+): Promise<void> => {
+  await enforceCmMailQuota(tx, email, nowMs, refuseCmRateLimited);
+  if (countedRequests.has(request)) return;
   const hit = mailRequestLimiter.consume(mailboxCountKey(email));
-  if (hit.allowed) return;
-  logRequestRefusal(hit);
-  refuseCmRateLimited(hit.retryAfterSeconds);
+  if (!hit.allowed) {
+    logRequestRefusal(hit);
+    refuseCmRateLimited(hit.retryAfterSeconds);
+  }
+  countedRequests.add(request);
 };
 
 export const cmEmailHandlers: AuthHonoRouteHandlers = {
   requestEmailCode: c => runCmAuthHttp(c, 'email_code_issue', (binding, tx) =>
     new Hono().all('*', createAuthEmailRouteHandlers({ service: {
-      // Quota D is counted under the mailbox lock, before the service sends.
+      // Counted under the mailbox lock, before the service sends.
       requestEmailCode: async input => {
-        await enforceCmMailQuota(tx, input.email, binding.ports.clock.now().getTime(), refuseCmRateLimited);
+        await admitCmMail(c.req.raw, tx, input.email, binding.ports.clock.now().getTime());
         return binding.emailVerification.requestEmailCode(input);
       },
       verifyEmailCode: input => binding.emailVerification.verifyEmailCode(input),
-    } }).requestEmailCode!), undefined, { admit: admitMailRequest }),
+    } }).requestEmailCode!)),
   verifyEmailCode: c => runCmAuthHttp(c, 'email_code', binding =>
     new Hono().all('*', createAuthEmailRouteHandlers({ service: binding.emailVerification }).verifyEmailCode!),
   undefined, { admit: body => admitEmailCodeAnswer(body) }),
