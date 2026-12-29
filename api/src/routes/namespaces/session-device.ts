@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { logger } from '../../logger';
 import { env } from '../../config/env';
 import {
-  createFixedWindowCounter, registerRateLimitedBody, type RateLimitHit,
+  createFixedWindowCounter, createRefusalLogger, registerRateLimitedBody, type RateLimitHit,
 } from '../../middleware/auth-rate-limiters';
 import { findSessionUser } from '../../services/auth/session-adapter';
 import { clusterMeshAdapter } from '../../services/cluster-mesh-adapter';
@@ -25,7 +25,7 @@ export const consumeDeviceApproval = (userId: string): RateLimitHit =>
     ? { allowed: true, retryAfterSeconds: 0 }
     : deviceApprovalCounter(userId, DEVICE_APPROVAL_LIMIT_PER_10_MIN);
 
-const warnedDeviceApprovalWindows = new Set<string>();
+const logDeviceApprovalRefusal = createRefusalLogger('device_approval', 'Device approval refusal');
 
 export const sessionDeviceHandlers: DeviceRouteHandlers = {
   async issue(c) {
@@ -98,15 +98,7 @@ export const sessionDeviceHandlers: DeviceRouteHandlers = {
       const gate = consumeDeviceApproval(session.userId);
       if (!gate.allowed) {
         const refusal = registerRateLimitedBody(gate.retryAfterSeconds);
-        const windowEnd = String(Math.floor(Date.now() / 1000) + refusal.error.retryAfterSeconds);
-        if (!warnedDeviceApprovalWindows.has(windowEnd)) {
-          warnedDeviceApprovalWindows.add(windowEnd);
-          for (const seen of warnedDeviceApprovalWindows) {
-            if (Number(seen) < Math.floor(Date.now() / 1000)) warnedDeviceApprovalWindows.delete(seen);
-          }
-          logger.warn({ limiter: 'device_approval', retryAfterSeconds: refusal.error.retryAfterSeconds },
-            'Device approval refusal');
-        }
+        logDeviceApprovalRefusal(gate);
         return c.json(refusal, 429, { 'Retry-After': String(refusal.error.retryAfterSeconds) });
       }
       const result = clusterMeshAdapter.devices.approveDeviceCode(

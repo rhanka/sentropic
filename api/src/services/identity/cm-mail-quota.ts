@@ -1,8 +1,5 @@
-import { createHash } from 'node:crypto';
-
 import { env } from '../../config/env';
-import { logger } from '../../logger';
-import type { RateLimitHit } from '../../middleware/auth-rate-limiters';
+import { createRefusalLogger, type RateLimitHit } from '../../middleware/auth-rate-limiters';
 import type { CmIdentityTransaction } from './cm-transaction';
 
 export const CM_MAIL_RECENT_WINDOW_MS = 600_000;
@@ -13,10 +10,8 @@ export const CM_MAIL_UNANSWERED_LIMIT = 10;
 export type CmMailQuotaQuery = (text: string, values: readonly string[]) =>
   Promise<{ readonly rows: readonly Record<string, unknown>[] }>;
 
-const waitSeconds = (createdAt: unknown, windowMs: number, nowMs: number): number => {
-  const createdMs = createdAt instanceof Date ? createdAt.getTime() : new Date(String(createdAt)).getTime();
-  return Math.max(1, Math.ceil((createdMs + windowMs - nowMs) / 1000));
-};
+const windowEnd = (createdAt: unknown, windowMs: number): number =>
+  (createdAt instanceof Date ? createdAt.getTime() : new Date(String(createdAt)).getTime()) + windowMs;
 
 /**
  * Mail quota D counted on the proof rows themselves: every mail sent (codes and
@@ -34,9 +29,9 @@ export const checkCmMailQuota = async (
      ORDER BY created_at DESC, proof_id DESC LIMIT ${CM_MAIL_RECENT_LIMIT}`,
     [normalized, new Date(nowMs - CM_MAIL_RECENT_WINDOW_MS).toISOString()],
   );
-  const waits: number[] = [];
+  const ends: number[] = [];
   if (recent.rows.length >= CM_MAIL_RECENT_LIMIT) {
-    waits.push(waitSeconds(recent.rows[CM_MAIL_RECENT_LIMIT - 1]?.['created_at'], CM_MAIL_RECENT_WINDOW_MS, nowMs));
+    ends.push(windowEnd(recent.rows[CM_MAIL_RECENT_LIMIT - 1]?.['created_at'], CM_MAIL_RECENT_WINDOW_MS));
   }
   const unanswered = await query(
     `SELECT created_at FROM cm_identity.identity_single_use_proofs
@@ -45,14 +40,14 @@ export const checkCmMailQuota = async (
     [normalized, new Date(nowMs - CM_MAIL_UNANSWERED_WINDOW_MS).toISOString()],
   );
   if (unanswered.rows.length >= CM_MAIL_UNANSWERED_LIMIT) {
-    waits.push(waitSeconds(unanswered.rows[CM_MAIL_UNANSWERED_LIMIT - 1]?.['created_at'], CM_MAIL_UNANSWERED_WINDOW_MS, nowMs));
+    ends.push(windowEnd(unanswered.rows[CM_MAIL_UNANSWERED_LIMIT - 1]?.['created_at'], CM_MAIL_UNANSWERED_WINDOW_MS));
   }
-  return waits.length
-    ? { allowed: false, retryAfterSeconds: Math.max(...waits) }
-    : { allowed: true, retryAfterSeconds: 0 };
+  if (!ends.length) return { allowed: true, retryAfterSeconds: 0 };
+  const windowEndMs = Math.max(...ends);
+  return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((windowEndMs - nowMs) / 1000)), windowEndMs };
 };
 
-const warnedWindows = new Set<string>();
+const logMailRefusal = createRefusalLogger('cm_mail_quota', 'CM mail quota refusal');
 
 /**
  * Take the mailbox lock, then count the rows under it. This is the one count
@@ -71,15 +66,6 @@ export const enforceCmMailQuota = async (
     (text, values) => tx.hostTransaction.query(text, [...values]), normalized, nowMs,
   );
   if (hit.allowed) return;
-  const windowEnd = String(Math.floor((nowMs + hit.retryAfterSeconds * 1000) / 1000));
-  const key = `${createHash('sha256').update(normalized).digest('hex')}:${windowEnd}`;
-  if (!warnedWindows.has(key)) {
-    warnedWindows.add(key);
-    for (const seen of warnedWindows) {
-      if (Number(seen.split(':').pop()) < Math.floor(nowMs / 1000)) warnedWindows.delete(seen);
-    }
-    logger.warn({ limiter: 'cm_mail_quota', retryAfterSeconds: hit.retryAfterSeconds },
-      'CM mail quota refusal');
-  }
+  logMailRefusal(hit, nowMs);
   refuse(hit.retryAfterSeconds);
 };

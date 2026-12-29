@@ -30,7 +30,23 @@ export const registerRateLimitedBody = (retryAfterSeconds: number) => ({
 });
 
 interface FixedWindowBucket { start: number; count: number }
-export interface RateLimitHit { allowed: boolean; retryAfterSeconds: number }
+export type RateLimitHit =
+  | { allowed: true; retryAfterSeconds: 0 }
+  | { allowed: false; retryAfterSeconds: number; windowEndMs: number };
+
+/**
+ * Log each refusal window once. The key is the exact end of the window: the wait
+ * is rounded at each refusal, so an end rebuilt from it can differ by a second.
+ */
+export const createRefusalLogger = (limiter: string, message: string) => {
+  const loggedEnds = new Set<number>();
+  return (hit: Extract<RateLimitHit, { allowed: false }>, nowMs: number = Date.now()): void => {
+    for (const end of loggedEnds) if (end < nowMs) loggedEnds.delete(end);
+    if (loggedEnds.has(hit.windowEndMs)) return;
+    loggedEnds.add(hit.windowEndMs);
+    logger.warn({ limiter, retryAfterSeconds: hit.retryAfterSeconds }, message);
+  };
+};
 
 /** Fixed-window counter (same in-memory, per-process model as hono-rate-limiter). */
 export const createFixedWindowCounter = (windowMs: number, now: () => number = () => Date.now()) => {
@@ -46,7 +62,8 @@ export const createFixedWindowCounter = (windowMs: number, now: () => number = (
       buckets.set(key, bucket);
     }
     if (bucket.count >= limit) {
-      return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((bucket.start + windowMs - at) / 1000)) };
+      const windowEndMs = bucket.start + windowMs;
+      return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((windowEndMs - at) / 1000)), windowEndMs };
     }
     bucket.count += 1;
     return { allowed: true, retryAfterSeconds: 0 };
@@ -57,6 +74,9 @@ export const AUTH_ALL_LIMIT_PER_MIN = 600;
 export const AUTH_LOGIN_LIMIT_PER_MIN = 120;
 export const AUTH_MAIL_REQUEST_LIMIT_PER_10_MIN = 60;
 export const AUTH_CODE_ANSWER_SHARED_LIMIT_PER_10_MIN = 120;
+
+/** Set by the first (tightest) cap of a request, so a wider one does not replace its header. */
+const POLICY_KEY = 'authRateLimitPolicy';
 
 const isOAuthPath = (path: string): boolean => /(?:^|\/)oauth(?:\/|$)/.test(path);
 
@@ -75,8 +95,13 @@ export const createSharedAuthRateLimiter = (options: {
   return async (c, next) => {
     const at = options.now?.() ?? Date.now();
     if (!bucket || at - bucket.start >= options.windowMs) bucket = { start: at, count: 0 };
-    c.header('ratelimit-policy', `${options.limit};w=${windowSeconds}`);
+    const policy = `${options.limit};w=${windowSeconds}`;
+    if (c.get(POLICY_KEY) === undefined) {
+      c.set(POLICY_KEY, policy);
+      c.header('ratelimit-policy', policy);
+    }
     if (bucket.count >= options.limit) {
+      c.header('ratelimit-policy', policy);
       const retryAfterSeconds = Math.max(1, Math.ceil((bucket.start + options.windowMs - at) / 1000));
       if (!warnedStarts.has(bucket.start)) {
         warnedStarts.add(bucket.start);

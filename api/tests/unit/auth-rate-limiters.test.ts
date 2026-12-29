@@ -5,8 +5,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/config/env', () => ({ env: { DISABLE_RATE_LIMIT: undefined } }));
 
+import { logger } from '../../src/logger';
 import {
   applyAuthRateLimiters,
+  createFixedWindowCounter,
+  createRefusalLogger,
   createSharedAuthRateLimiter,
   createVerifiedRegisterLimiter,
 } from '../../src/middleware/auth-rate-limiters';
@@ -91,6 +94,45 @@ describe('auth rate limiter bindings', () => {
       expect((await app.request('/api/v1/auth/register/options', { method: 'POST' })).status).toBe(200);
       expect((await app.request('/api/v1/auth/register/verify', { method: 'POST' })).status).toBe(200);
     }
+  });
+});
+
+describe('auth rate limit reporting', () => {
+  it.each([
+    ['/api/v1/auth/login/options', '120;w=60'],
+    ['/api/v1/auth/email/verify-request', '60;w=600'],
+    ['/api/v1/auth/email/verify-code', '120;w=600'],
+    ['/api/v1/auth/register/options', '600;w=60'],
+  ])('announces the tightest cap of %s', async (path, policy) => {
+    const app = new Hono();
+    applyAuthRateLimiters(app);
+    app.all('*', (c) => c.json({ ok: true }));
+
+    expect((await app.request(path, { method: 'POST' })).headers.get('ratelimit-policy')).toBe(policy);
+  });
+
+  it('logs one refusal window once, whatever the moment of each refusal', () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    let at = 1_000_400;
+    const count = createFixedWindowCounter(60_000, () => at);
+    const log = createRefusalLogger('test_window', 'Test refusal');
+    const refuse = () => {
+      const hit = count('key', 1);
+      if (!hit.allowed) log(hit, at);
+      return hit.allowed;
+    };
+
+    expect(refuse()).toBe(true);
+    for (const later of [100, 700, 1_300, 59_000]) {
+      at = 1_000_400 + later;
+      expect(refuse()).toBe(false);
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    at = 1_060_400;
+    expect(refuse()).toBe(true);
+    expect(refuse()).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
   });
 });
 

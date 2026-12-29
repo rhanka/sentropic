@@ -48,14 +48,14 @@ describe('CM mail quota', () => {
       seed({ kind: 'email_code', state: 'consumed', createdAtMs: at(4) }),
     ];
     await expect(checkCmMailQuota(fakeQuery(rows), 'person@example.com', NOW))
-      .resolves.toEqual({ allowed: false, retryAfterSeconds: 360 });
+      .resolves.toEqual({ allowed: false, retryAfterSeconds: 360, windowEndMs: at(-6) });
   });
 
   it('refuses the 11th unanswered mail in 24 hours, with the exact wait', async () => {
     const rows = Array.from({ length: 10 }, (_, index) =>
       seed({ createdAtMs: at(60 * (index + 1)) }));
     await expect(checkCmMailQuota(fakeQuery(rows), 'person@example.com', NOW))
-      .resolves.toEqual({ allowed: false, retryAfterSeconds: 14 * 3600 });
+      .resolves.toEqual({ allowed: false, retryAfterSeconds: 14 * 3600, windowEndMs: at(-14 * 60) });
   });
 
   it('ignores answered mails for the 24 hour cap and normalizes the address', async () => {
