@@ -83,6 +83,20 @@ it.each(four)('leaves out a %s conversation that changed during the question', a
   expect(entries().map(entry => entry.sid)).not.toContain(sid(tool));
 });
 
+it('takes an unknown tool from the one finder that answers, and says why another session has no conversation', async () => {
+  live.set(sid('one'), { tools: ['vibe'], page: () => [text] });
+  live.set(sid('two'), { tools: ['vibe', 'codex'], page: () => [text] });
+  live.set(sid('large'), { tools: ['agy'], page: () => [gap] });
+  live.set(sid('old'), { tools: ['codex'], state: 'unsupported' });
+  const { state, on, entries } = setup([row('one'), row('two'), row('none'), row('large'), row('old', 'codex')]);
+  expect(await on()).toMatchObject({ message: 'Shared 5 sessions (1 with their conversation).' });
+  expect(state.shown[0]!.split('\n').filter(line => /^ {2}\d\. /.test(line))).toEqual(['  1. conversation  vibe  one',
+    '  2. no conversation  unknown  two: several conversations', '  3. no conversation  unknown  none: cannot be verified',
+    '  4. no conversation  agy  large: too large or in an unknown form', '  5. no conversation  codex  old: other version']);
+  expect(entries().filter(entry => entry.captureConsent)).toHaveLength(1);
+  expect(await on({ liveChat: false })).toMatchObject({ message: 'All 5 sessions are already shared. Nothing changed.' });
+});
+
 describe('why a conversation is not readable', () => {
   const find = (fake: Fake, tool: Exclude<Cli, 'claude'> = 'codex') => { live.set(sid('s'), fake); return findCapture(tool, sid('s'), row('s'), 'revision'); };
 
