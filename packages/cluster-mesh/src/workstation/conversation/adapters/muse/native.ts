@@ -6,7 +6,9 @@ import { readRange, withFile } from '../../transcript-file.js';
 import { digest } from '../codex/rollout.js';
 import { rolloutSource } from '../codex/source.js';
 import { isMain, museProjector, namesConversation } from './log.js';
-import { discover, type Owner } from './process.js';
+import { sharedReading } from '../shared-reading.js';
+import { holders } from './proc.js';
+import { discover, isMuse, type Others, type Owner } from './process.js';
 
 const VERSION = '1.5.5-R11585.1';
 const HEADER_LIMIT = 256 * 1024;
@@ -20,8 +22,8 @@ function sameBinding(a: Binding, b: Binding) {
     a.cwd === b.cwd && a.nativeId === b.nativeId && a.version === b.version;
 }
 
-/** Bind the live process, its open log and the first record that names the conversation. */
-export function createMuseNativeAdapter(ports: Ports = defaults): Adapter {
+/** Bind the live process, its open log and the first record that names the conversation. Without `others`, each search reads afresh. */
+export function createMuseNativeAdapter(ports: Ports = defaults, others?: Others): Adapter {
   async function header(fd: FileHandle, size: number, signal: AbortSignal) {
     signal.throwIfAborted();
     const head = await readRange(fd, 0, Math.min(size, HEADER_LIMIT));
@@ -45,7 +47,7 @@ export function createMuseNativeAdapter(ports: Ports = defaults): Adapter {
   async function probe(root: Root, prior: Binding | null, signal: AbortSignal): Promise<Probe> {
     signal.throwIfAborted();
     try {
-      const found = await ports.discover(root, signal);
+      const found = await ports.discover(root, signal, others);
       if (found.state !== 'found') return found.state === 'absent' && prior ? { state: 'changed' } : found;
       const { owner } = found;
       if (owner.version !== VERSION) return { state: 'unsupported' };
@@ -75,7 +77,7 @@ export function createMuseNativeAdapter(ports: Ports = defaults): Adapter {
       outer.addEventListener('abort', () => abort.abort(outer.reason), { once: true, signal });
       return rolloutSource(binding, abort, async use => {
         signal.throwIfAborted();
-        const found = await ports.discover(binding.root, signal);
+        const found = await ports.discover(binding.root, signal, others);
         if (found.state !== 'found') throw new Error('Muse owner unavailable');
         const { owner } = found;
         const result = await ports.withFile(owner.file, async (fd, size) => {
@@ -93,4 +95,7 @@ export function createMuseNativeAdapter(ports: Ports = defaults): Adapter {
   };
 }
 
-export const adapter: Adapter = createMuseNativeAdapter();
+/** One table of the Muse processes for all the pages and summaries of this agent. */
+const table = sharedReading(signal => holders('/proc', process.getuid!(), isMuse, signal));
+
+export const adapter: Adapter = { ...createMuseNativeAdapter(), polled: createMuseNativeAdapter(defaults, table) };

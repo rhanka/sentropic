@@ -10,6 +10,7 @@ export { readRoot } from '../claude-session.js';
 function leasedOrLive(leased: Adapter, live: Adapter): Adapter {
   return {
     cli: leased.cli,
+    ...(live.polled ? { polled: leasedOrLive(leased, live.polled) } : {}),
     async probe(root, prior, signal) {
       const first = await leased.probe(root, prior, signal);
       if (first.state !== 'unsupported' && !(prior && first.state === 'changed')) return first;

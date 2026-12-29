@@ -54,6 +54,11 @@ export interface Adapter {
   cli: Cli
   probe(root: Root, prior: Binding | null, signal: AbortSignal): Promise<Probe>
   open(binding: Binding, signal: AbortSignal): Promise<Source>
+  /**
+   * The same reader for the pages and the summaries, which ask all the time: what it reads of the
+   * other processes can be two seconds old. This adapter itself reads afresh, as before typing.
+   */
+  polled?: Adapter
 }
 
 export interface Source {

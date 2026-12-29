@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Root } from '../../../src/workstation/conversation/adapters/contract.js';
-import { createMuseNativeAdapter } from '../../../src/workstation/conversation/adapters/muse/native.js';
+import { adapter as shipped, createMuseNativeAdapter } from '../../../src/workstation/conversation/adapters/muse/native.js';
 import type { Discovery } from '../../../src/workstation/conversation/adapters/muse/process.js';
 import { identifyFile, withFile } from '../../../src/workstation/conversation/transcript-file.js';
 
@@ -39,7 +39,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
-const adapter = createMuseNativeAdapter({
+const ports: NonNullable<Parameters<typeof createMuseNativeAdapter>[0]> = {
   discover: async (_root, _signal, others) => {
     if (others !== null) searches++;
     if (failure) return failure;
@@ -54,7 +54,8 @@ const adapter = createMuseNativeAdapter({
     return value;
   }),
   now: () => performance.now(),
-});
+};
+const adapter = createMuseNativeAdapter(ports);
 
 async function open() {
   const probe = await adapter.probe(root, null, signal.signal);
@@ -92,6 +93,24 @@ describe('Muse native capture', () => {
     await source.summary();
     expect(searches).toBe(3);
     await source.close();
+  });
+
+  it('gives its table to each search of the pages, and none to a reader that asks afresh', async () => {
+    await writeFile(path, meta() + run('started', { prompt: 'Question' }));
+    const given: unknown[] = [];
+    const seen: typeof ports = { ...ports, discover: async (at, end, others) => { given.push(others); return ports.discover(at, end, others); } };
+    const table = async () => [];
+    for (const others of [table, undefined]) {
+      given.length = 0;
+      const reader = createMuseNativeAdapter(seen, others);
+      const probe = await reader.probe(root, null, signal.signal);
+      if (probe.state !== 'bound') throw new Error(probe.state);
+      const source = await reader.open(probe.binding, signal.signal);
+      await source.summary();
+      await source.close();
+      expect(given).toEqual([others, null, others, null, others, null]);
+    }
+    expect([shipped.cli, shipped.polled?.cli, shipped.polled?.polled]).toEqual(['muse', 'muse', undefined]);
   });
 
   it('refuses a sub-agent, another version and an unproven owner', async () => {
