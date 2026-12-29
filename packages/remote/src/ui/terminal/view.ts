@@ -613,9 +613,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /**
    * Runs now, or as soon as control is there. A refusal, a cut or a change of mind drops it, and so does a repair: at its
-   * end the screen says something else, that nobody has seen yet.
+   * end the screen says something else, that nobody has seen yet. `looked`: this same gesture settles a doubt.
    */
-  function withControl(run: () => void, dropped: () => void, afterEpoch?: number) {
+  function withControl(run: () => void, dropped: () => void, afterEpoch?: number, looked = false) {
     // Each gesture has its own words.
     answering = false;
     const held = canType();
@@ -623,7 +623,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (held && !fresh) { run(); return; }
     if (fresh && !canAsk()) { dropped(); return; }
     const free = snapshot().canAcquire;
-    if (uncertain || catchingUp() || (!fresh && !free && !acquiring())) { dropped(); return; }
+    if ((uncertain && !looked) || catchingUp() || (!fresh && !free && !acquiring())) { dropped(); return; }
+    if (uncertain && epoch !== undefined) {
+      trust();
+      if (canType()) run(); else dropped();
+      return;
+    }
     const before = wish;
     wish = { run, dropped };
     delivery.textContent = '';
@@ -1249,8 +1254,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       // The bar on top and the words above the keys have their size by now: the place of the keys is known.
       promptBar.reveal();
     },
-    /** A text of the conversation, which shows by itself what Claude asks: it does not wait for the lines of this terminal. */
-    submit: (text: string, done: (outcome: Outcome, reason?: string) => void) => submit(text, done, canType, true),
+    /** A text of the conversation, which shows by itself what Claude asks: it does not wait for the lines of this terminal. `takes` is asked again before its return. */
+    submit: (text: string, done: (outcome: Outcome, reason?: string) => void, takes = () => true) => submit(text, done, () => canType() && takes(), true),
     interrupt,
     /** Another way in may have reached the terminal: the person looks at it before anything else leaves. */
     doubt() {
