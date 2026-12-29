@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTaskLockSummary, readTaskManifest, readTaskWitness } from '../../dist/index.js';
@@ -27,6 +27,10 @@ const passHost = () => {};
 const adapter = createSystemdUserAdapterInternal({ stateDir, envFilePath, hostPidGuard: passHost });
 
 const systemctl = (args) => execFileSync('systemctl', ['--user', ...args], { encoding: 'utf8' });
+/** Living processes of the task that never ends by itself. */
+const hanging = () => readdirSync('/proc').filter((pid) => {
+  try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').slice(1, 3).join(' ') === `${taskOk} hang`; } catch { return false; }
+});
 const makeSpec = (taskId, args, extra = {}) => ({
   v: 1, taskId, owner: 'ci', description: `CI task ${taskId}`,
   schedule: { onCalendar: 'daily', persistent: true },
@@ -147,7 +151,19 @@ try {
   assert.equal(stopSt.witness?.outcome, 'interrupted');
   assert.equal(stopSt.systemd.serviceActive, 'inactive');
   assert.equal(stopSt.systemd.serviceResult, 'success');
+  assert.deepEqual(hanging(), []);
   await adapter.uninstall('ci-stop', { unitDir, stateDir, runtime: true, purgeState: true });
+
+  // 4b. A stop that arrives before the child exists: same witness, and no child is left
+  await adapter.enable(makeSpec('ci-stop-early', [taskOk, 'hang']), makePolicy([ciRunner, taskOk], [ciRunner, taskOk]));
+  try { systemctl(['start', '--', 'sentropic-task-ci-stop-early.service']); } catch { /* the stop cancels the start */ }
+  systemctl(['stop', '--', 'sentropic-task-ci-stop-early.service']);
+  const earlySt = await adapter.status('ci-stop-early', { stateDir });
+  assert.equal(earlySt.witness?.outcome, 'interrupted');
+  assert.equal(earlySt.systemd.serviceActive, 'inactive');
+  assert.equal(earlySt.systemd.serviceResult, 'success');
+  assert.deepEqual(hanging(), []);
+  await adapter.uninstall('ci-stop-early', { unitDir, stateDir, runtime: true, purgeState: true });
 
   // 5. ExecMainStatus=203 and both ExecMainStatus=77 branches (m-28(a))
   const fakeBin = path.join(workDir, 'missing-bin');
