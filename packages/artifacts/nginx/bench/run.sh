@@ -50,6 +50,7 @@ start_store() { # $1 cert $2 key
 }
 start_minio() {
   docker run -d --name "$PFX-minio" --network "$NET" --network-alias minio --user 1000 \
+    -e HOME=/home/nonroot \
     -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin -e MINIO_SERVER_URL=https://minio:9000 \
     -v "$STATE/certs:/home/nonroot/.minio/certs:ro" -v "$STATE/certs:/root/.minio/certs:ro" -v "$STATE/minio-data:/data" \
     -p 127.0.0.1:19000:9000 "$MINIO" server /data --address :9000 --console-address :9001 >/dev/null
@@ -76,9 +77,10 @@ echo '== certificates (minted by certs.mjs; no pinned image ships openssl)'
 docker run --rm --user 1000 -v "$NGX:/pkg:ro" -v "$STATE:/state" "$NODE" node /pkg/bench/certs.mjs /state/certs
 start_minio
 ready=
-for _ in $(seq 1 60); do
-  if docker run --rm --network "$NET" -v "$STATE:/state" -e NODE_EXTRA_CA_CERTS=/state/certs/ca.crt "$NODE" \
-    node -e "fetch('https://minio:9000/minio/health/live').then((r)=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then ready=1; break; fi
+for i in $(seq 1 60); do
+  out=$(docker run --rm --network "$NET" -v "$STATE:/state" -e NODE_EXTRA_CA_CERTS=/state/certs/ca.crt "$NODE" \
+    node -e "fetch('https://minio:9000/minio/health/live').then((r)=>process.exit(r.status===200?0:1)).catch((e)=>{console.error('probe:',e.cause?.code||e.message);process.exit(1)})" 2>&1) && { ready=1; break; }
+  [ "$i" -le 3 ] && echo "MinIO probe attempt $i: $out"
   sleep 1
 done
 [ -n "$ready" ] || { echo 'MinIO never became ready'; exit 1; }
