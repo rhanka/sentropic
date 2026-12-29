@@ -47,11 +47,11 @@ node scripts/memory-mcp-e2-manifest.mjs \
   --attestations-json /tmp/e2-0.21.1-attestations.json \
   --host-tuple /path/to/e2-host-tuple.json \
   --p1-manifest /path/to/p1/pre-candidate-manifest.json \
-  --p1-sha256 68181613ff36b601d7f6bb62550294fdcd2c0ad26f2ed25cc1ad2fa633fafd5a \
+  --p1-sha256 02f3168974ad6c834fd0e95a41608fed0f3d2a0dd3ab9f05e75e1c801c65a4a6 \
   --output-dir /path/to/lot2-bundle
 ```
 
-Generate a draft offline (P1 digest `68181613ff36b601d7f6bb62550294fdcd2c0ad26f2ed25cc1ad2fa633fafd5a`
+Generate a draft offline (P1 digest `02f3168974ad6c834fd0e95a41608fed0f3d2a0dd3ab9f05e75e1c801c65a4a6`
 is passed as a parameter at bind time, never prefilled in the script):
 
 ```sh

@@ -87,8 +87,8 @@ test('should reproduce qualified E2 candidate bytes while refusing stable-releas
   assert.equal(first.slots.length, 21);
   assert.equal(first.backend.sha256, first.files[first.backend.archive].sha256);
   assert.equal(first.neutralContract.path, 'neutral-contract-1.0.0.jcs.json');
-  assert.equal(first.neutralContract.sha256, '55f8d4572db7100e4dba0a135331cdeb1186458711f0c7202e5f0cd93a6dc759');
-  assert.equal(first.neutralContract.contractDigest, 'sha256:dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee');
+  assert.equal(first.neutralContract.sha256, '726dea02bc7d8ae54fcd0be726a37a3d09df35f93637c293ef8e78c616965368');
+  assert.equal(first.neutralContract.contractDigest, 'sha256:56225f52c736ecc90ffe25dca7fee7cce144f75bf43bed4c7ab5190b79dd3cd9');
   assert.equal(first.engram.version, '0.21.3');
   assert.equal(first.backend.version, '0.24.0-dev.7');
   assert.equal(first.neutralContract.version, '1.0.0');

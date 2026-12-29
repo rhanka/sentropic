@@ -48,7 +48,7 @@ describe('G1 SQLite registration against the installed substrate', () => {
     expect(registration.descriptor.contractVersion).toBe(MEMORY_CONTRACT_VERSION);
     expect(registration.descriptor.contractDigest).toBe(MEMORY_CONTRACT_DIGEST);
     expect(registration.descriptor.contractDigest).toBe(
-      'sha256:dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee',
+      'sha256:56225f52c736ecc90ffe25dca7fee7cce144f75bf43bed4c7ab5190b79dd3cd9',
     );
     expect(registration.qualification.engineFloor).toBe(MEMORY_SQLITE_ENGINE_FLOOR);
     expect(registration.qualification.journalMode).toBe('WAL');
