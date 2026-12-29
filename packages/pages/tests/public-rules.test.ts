@@ -78,6 +78,18 @@ test('short, hand-written fixtures with Vite and esbuild output shapes remain re
   assert.equal(await codes(esbuild, 'esbuild.js'), '');
 });
 
+test('ordinary routes, timer callbacks and local location names pass', async () => {
+  for (const script of [
+    'function a(t){const e=decodeURIComponent(t);return e}function b(e){el.innerHTML=e}',
+    'location.href = decodeURIComponent(next)', 'const url = decodeURIComponent(next); window.location.href = url',
+    'import(decodeURIComponent(modulePath))', 'const path = decodeURIComponent(modulePath); import(path)',
+    'const image = atob(text); setTimeout(() => show(image), 0)', 'const image = atob(text); setInterval(show, 100, image)',
+    'var location = "https://other.site"', 'function read(location = "https://other.site") { return location }',
+    'const { location = "https://other.site" } = settings', 'class Office { location = "https://other.site" }',
+  ]) assert.equal(await codes(script, 'app.js'), '', script);
+  assert.equal(await codes('const source = atob(text); setTimeout(source, 0)', 'app.js'), 'hidden_code');
+});
+
 test('a field for a password or a card, with another site named to receive it, is bad', async () => {
   const field = '<input type=password>';
   for (const html of [`<form action="https://other.site/in" method=post>${field}</form>`, `${field}<button formaction="//other.site">x</button>`,

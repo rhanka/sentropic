@@ -24,7 +24,10 @@ const raw = String.raw;
 const pattern = (source: string) => new RegExp(source, 'gi');
 const quote = raw`\\{0,3}["'\x60]`;
 const set = raw`(?:${quote})?\s{0,20}(?:[:=](?!=)|,)\s{0,20}`;
-const place = raw`(?<![\w$.])(?<!(?:let|const)\s{1,9})(?:(?:window|document|self|top|parent|globalThis)\s{0,9}(?:\.\s{0,9}|\[\s{0,9}["'\x60]))?location(?:["'\x60]\s{0,9}\])?`;
+const globalLocation = raw`(?<![\w$.])(?:window|document|self|top|parent|globalThis)\s{0,9}(?:\.\s{0,9}location|\[\s{0,9}["'\x60]location["'\x60]\s{0,9}\])`;
+const place = raw`(?:${globalLocation}|(?<![\w$.])location)`;
+// A bare assignment in the middle of a script can also declare a parameter or a class field.
+const locationTarget = raw`(?:${place}\s{0,9}\.\s{0,9}href|${globalLocation}|(?<=(?:^|\0)\s{0,20})location)`;
 const card = raw`cc-?(?:number|num|exp|csc)|card[-_ ]?(?:number|num|exp)|credit[-_ ]?card|cvv2?|cvc2?|num[ée]ro de (?:la )?carte`;
 
 const masked = pattern(raw`(?<![\w-])(?:-webkit-text-security|text-security|webkitTextSecurity)${set}(?:${quote})?(?:disc|circle|square)`);
@@ -56,15 +59,19 @@ const encoded: Patterns<Finding> = [
   [pattern(raw`(?<![\w-])base64\s{1,9}(?:-d|--decode)(?![\w-])[^\n|]{0,120}${shell}`), 'program_link'],
 ];
 
-const decoder = raw`(?<![\w$])(?:atob|unescape|decodeURIComponent|fromCharCode|fromCodePoint)(?![\w$])`;
-/** What turns a text into page or script: by a call, or by an assignment. */
-const calls = raw`(?<![\w$])(?:eval|Function|setTimeout|setInterval|import|document\s{0,9}\.\s{0,9}write(?:ln)?|insertAdjacentHTML|createContextualFragment)\s{0,9}\(`;
-const assigns = raw`(?:\.\s{0,9}(?:innerHTML|outerHTML|srcdoc)|${place}(?:\s{0,9}\.\s{0,9}href)?)\s{0,9}\+?=(?!=)`;
+const decoder = (url: boolean) => raw`(?<![\w$])(?:atob|unescape|fromCharCode|fromCodePoint${url ? '' : '|decodeURIComponent'})(?![\w$])`;
+const codeCalls = raw`(?<![\w$])(?:eval|Function|document\s{0,9}\.\s{0,9}write(?:ln)?|insertAdjacentHTML|createContextualFragment)\s{0,9}\([^;\n{}>]{0,120}?`;
+const timers = raw`(?<![\w$])(?:setTimeout|setInterval)\s{0,9}\(\s{0,9}`;
+const assigns = (target: string) => raw`${target}\s{0,9}\+?=(?!=)\s{0,9}`;
+const decodePrefix = raw`(?:(?:window|String)\s{0,9}\.\s{0,9})?`;
+const markupSink = raw`(?:${codeCalls}|${assigns(raw`\.\s{0,9}(?:innerHTML|outerHTML|srcdoc)`)})`;
+const addressSink = raw`(?:(?<![\w$])import\s{0,9}\(\s{0,9}|${assigns(locationTarget)})`;
+const heldThen = (sink: string, url: boolean) => pattern(raw`(?<![\w$.])(?<held>[\w$]{1,60})\s{0,9}=\s{0,9}${decodePrefix}${decoder(url)}[^{}\0]{0,200}?(?:${sink})(?<![\w$])\k<held>(?![\w$])`);
 const hidden: Patterns<Finding> = [
-  [pattern(raw`${calls}[^;\n{}>]{0,120}?${decoder}`), 'hidden_code'],
-  [pattern(raw`${assigns}[^;,\n{}]{0,120}?${decoder}`), 'hidden_code'],
-  // By a variable, just after.
-  [pattern(raw`(?<![\w$.])(?<held>[\w$]{1,60})\s{0,9}=\s{0,9}(?:(?:window|String)\s{0,9}\.\s{0,9})?${decoder}[^\0]{0,200}?(?:${calls}[^;\n{}]{0,60}?|${assigns}\s{0,9})(?<![\w$])\k<held>(?![\w$])`), 'hidden_code'],
+  [pattern(raw`(?:${markupSink}|${timers})${decodePrefix}${decoder(false)}`), 'hidden_code'],
+  [pattern(raw`${addressSink}${decodePrefix}${decoder(true)}`), 'hidden_code'],
+  [heldThen(raw`${markupSink}|${timers}(?=\k<held>\s{0,9}[,)])`, false), 'hidden_code'],
+  [heldThen(addressSink, true), 'hidden_code'],
 ];
 
 /** An address of another site, written in full. The names kept for examples receive nothing. */
@@ -79,7 +86,7 @@ const receivers: Patterns<Finding> = [
   [pattern(raw`(?<![\w$])open\s{0,9}\(\s{0,9}["'\x60](?:POST|PUT|PATCH)["'\x60]\s{0,9},${remote}`), 'receiver'],
   [pattern(raw`(?<![\w$])fetch\s{0,9}\(${remote}[^;\0]{0,400}?(?<![\w$])(?:body\s{0,9}[:,}]|method["']?\s{0,9}:\s{0,9}["'\x60](?:POST|PUT|PATCH))`), 'receiver'],
   [pattern(raw`(?<![\w$])(?:form)?action(?:\s{0,9}=(?!=)|["'\x60]\s{0,9},)${remote}`), 'receiver'],
-  [pattern(raw`${place}(?:\s{0,9}\.\s{0,9}href\s{0,9}=|\s{0,9}=|\s{0,9}\.\s{0,9}(?:assign|replace)\s{0,9}\()${remote}[^"'\x60\n$]{0,200}(?:["'\x60]\s{0,9}\+|\$\{)`), 'receiver'],
+  [pattern(raw`(?:${locationTarget}\s{0,9}=|${place}\s{0,9}\.\s{0,9}(?:assign|replace)\s{0,9}\()${remote}[^"'\x60\n$]{0,200}(?:["'\x60]\s{0,9}\+|\$\{)`), 'receiver'],
 ];
 
 const command = raw`(?:\b(?:mshta|powershell|pwsh|cmd|certutil|bitsadmin|rundll32|regsvr32|osascript)(?:\.exe)?\s{1,9}["']?(?:[-/]|https?:)|\b(?:curl|wget)\s[^"'\x60\n|]{0,200}${shell})`;
@@ -103,7 +110,7 @@ const scriptPatterns: Patterns<Finding> = [
   [masked, 'password_field'],
   [pattern(raw`(?<![\w$])autocomplete${set}${quote}(?:[\w-]{1,40}\s{1,9}){0,4}cc-[\w-]{1,30}(?![\w-])`), 'card_field'],
   [pattern(raw`(?:<input\b[^<>\n]{0,200}?|\(\s{0,9}${quote}input${quote}\s{0,9},\s{0,9}\{[^{}\n]{0,200}?)${cardName}`), 'card_field'],
-  [pattern(raw`${place}(?:\s{0,20}\.\s{0,20}href)?\s{0,20}=(?!=)${siteLiteral}`), 'leaves_page'],
+  [pattern(raw`${locationTarget}\s{0,20}=(?!=)${siteLiteral}`), 'leaves_page'],
   [pattern(raw`${place}\s{0,20}\.\s{0,20}(?:assign|replace)\s{0,20}\(${siteLiteral}`), 'leaves_page'],
   [pattern(raw`(?<![\w$.])(?:window\s{0,9}\.\s{0,9})?navigation\s{0,9}\.\s{0,9}navigate\s{0,9}\(${siteLiteral}`), 'leaves_page'],
 ];
