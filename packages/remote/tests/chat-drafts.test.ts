@@ -121,6 +121,20 @@ function clipboard({ window }: { window: ReturnType<typeof browserFixture>['wind
   return copied;
 }
 
+test('the text of a session that closed is given back once, and goes to no other session', async (t) => {
+  const f = await leaving(t);
+  const copied = clipboard(f);
+  const back = () => [...f.root.querySelectorAll<HTMLButtonElement>('aside button')].find(({ textContent }) => textContent === 'Take my text back');
+  assert.equal(back(), undefined);
+  f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 4, nodeId: 'desk', upserts: [], removes: [work.sid] });
+  await f.drawn();
+  f.open(other);
+  assert.deepEqual([f.fields()[0].value, copied], ['', []]);
+  back()!.click();
+  await f.drawn();
+  assert.deepEqual([copied, back(), f.typed()], [['Bonjour'], undefined, 1]);
+});
+
 /** The openings of one run before and after its share is renewed, as the real broker tells them. The workstation gives no revision back. */
 async function renewal(t: TestContext) {
   const s = scenario(t);

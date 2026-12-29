@@ -96,6 +96,16 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   reconnect.hidden = true;
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
   notice.append(status, reconnect);
+  // What was written for a session that closed. It goes to no other session by itself: the person copies it.
+  let lost = '';
+  const copy = action(notice, 'chat.takeBack', async () => {
+    try {
+      await doc.defaultView!.navigator.clipboard.writeText(lost);
+      lost = '';
+      syncPane();
+    } catch { setText(status, 'empty.textKept'); }
+  });
+  copy.remove();
   list.prepend(header, notice);
   const empty = sessionEmptyState(doc);
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
@@ -155,7 +165,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
   const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
-  const drafts = draftBook();
+  const drafts = draftBook((text) => { lost += (lost && '\n\n') + text; });
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
@@ -186,7 +196,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       setText(status, row && openable(row) ? 'sessions.replaced' : 'sessions.gone', { name: left.name });
     } else if (ready && (catalogue.announced || !catalogue.size)) status.textContent = '';
     else if (ready) setText(status, 'sessions.loading');
-    notice.classList.toggle('st-navShell__body', status.textContent !== '');
+    if (lost && !closed) notice.append(copy); else copy.remove();
+    notice.classList.toggle('st-navShell__body', status.textContent !== '' || copy.isConnected);
     station.textContent = station.title = catalogue.station;
     if (isWide() && drawer) {
       drawer = false;
@@ -405,6 +416,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       left = undefined;
       drafts.clear();
       closeTerminal();
+      lost = '';
       catalogue.clear(false);
       if (row) previous?.send({ t: 'term.close', ch: row.ch, sid: row.sid });
     } else {

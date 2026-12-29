@@ -270,6 +270,7 @@ export const messages = {
   },
   'empty.copy': { en: 'Copy', fr: 'Copier' },
   'empty.copied': { en: 'Commands copied', fr: 'Commandes copiées' },
+  'empty.textKept': { en: 'Could not copy your text.', fr: 'Impossible de copier ton texte.' },
   'empty.copyFailed': { en: 'Select the commands and copy them manually.', fr: 'Sélectionne les commandes et copie-les manuellement.' },
   'empty.select': { en: 'Select a session', fr: 'Sélectionner une session' },
   'empty.open': { en: 'Select a shared session to open its conversation.', fr: 'Sélectionne une session partagée pour ouvrir sa conversation.' },

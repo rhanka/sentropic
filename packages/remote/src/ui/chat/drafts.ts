@@ -16,10 +16,11 @@ export interface Draft { text: string; sent?: Sent; /** The person took back a t
 export interface Drafts { readonly conversation: Draft; readonly terminal: Draft }
 
 /**
+ * `lose` receives a text whose session closed: it is for no other one, and it stays with the person.
  * The texts that were not sent, for each session: leaving one for another, or for the list, loses none.
  * They stay in the memory of this page only, and leave it with the session, its share or the account.
  */
-export function draftBook() {
+export function draftBook(lose: (text: string) => void = () => {}) {
   const kept = new Map<string, Drafts & { readonly run: string }>();
   const key = (nodeId: string, sid: string) => JSON.stringify([nodeId, sid]);
   return {
@@ -28,6 +29,7 @@ export function draftBook() {
       const found = kept.get(key(nodeId, sid));
       // The same session can come back with another run or another share: this text was not for it.
       if (found?.run === run) return found;
+      if (found?.conversation.text) lose(found.conversation.text);
       const fresh = { run, conversation: { text: '' }, terminal: { text: '' } };
       kept.set(key(nodeId, sid), fresh);
       return fresh;
@@ -36,6 +38,7 @@ export function draftBook() {
     forget(nodeId: string, sid: string) {
       const found = kept.get(key(nodeId, sid));
       if (found) {
+        if (found.conversation.text) lose(found.conversation.text);
         found.conversation.text = found.terminal.text = '';
         found.conversation.sent = found.conversation.unsure = undefined;
       }
