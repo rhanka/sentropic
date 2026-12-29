@@ -14,8 +14,8 @@ function procStat(raw: string) {
 
 export const gone = (error: unknown) => ['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '');
 
-export async function processAt(pid: number, uid: number, signal: AbortSignal) {
-  const path = join('/proc', String(pid));
+export async function processAt(pid: number, uid: number, signal: AbortSignal, proc = '/proc') {
+  const path = join(proc, String(pid));
   if ((await stat(path)).uid !== uid) return null;
   return { path, pid, ...procStat(await readFile(join(path, 'stat'), { encoding: 'utf8', signal })) };
 }
@@ -34,8 +34,8 @@ export async function children(path: string, signal: AbortSignal): Promise<numbe
   return [...all];
 }
 
-export async function foregroundVibe(root: Root, signal: AbortSignal) {
-  const initial = await processAt(root.pid, root.uid, signal);
+export async function foregroundVibe(root: Root, signal: AbortSignal, proc = '/proc') {
+  const initial = await processAt(root.pid, root.uid, signal, proc);
   if (!initial) return 'refused' as const;
   if (initial.start !== root.start) return 'changed' as const;
   const queue = [{ process: initial, parent: initial.parent }];
@@ -58,7 +58,7 @@ export async function foregroundVibe(root: Root, signal: AbortSignal) {
     const childPids = await children(entry.path, signal);
     if (childPids.length + queue.length + seen.size > MAX_PROCESSES) return 'ambiguous' as const;
     for (const pid of childPids) {
-      const child = await processAt(pid, root.uid, signal).catch(error => {
+      const child = await processAt(pid, root.uid, signal, proc).catch(error => {
         if (gone(error)) return null;
         throw error;
       });

@@ -17,10 +17,10 @@ export type Owner = Store & {
   identity: string;
 };
 export type Discovery = Owner | Exclude<Probe['state'], 'bound'>;
-export type Discover = (root: Root, signal: AbortSignal) => Promise<Discovery>;
+export type Discover = (root: Root, signal: AbortSignal, proc?: string, path?: string) => Promise<Discovery>;
 
-async function launcher(signal: AbortSignal): Promise<string | undefined> {
-  for (const directory of (process.env.PATH ?? '').split(delimiter).filter(isAbsolute)) {
+async function launcher(path: string, signal: AbortSignal): Promise<string | undefined> {
+  for (const directory of path.split(delimiter).filter(isAbsolute)) {
     signal.throwIfAborted();
     const candidate = join(directory, 'vibe');
     if (await access(candidate, constants.X_OK).then(() => true, () => false)) return realpath(candidate);
@@ -48,16 +48,16 @@ async function privatePipes(tui: string, server: string, signal: AbortSignal) {
 
 // The 3.2.7 wheel execs vibe/_bin/vibe-rs and gives it its sibling app-server script.
 // Accept only a direct, private stdio server from this install holding the native flock.
-export const discover: Discover = async (root, signal) => {
+export const discover: Discover = async (root, signal, proc = '/proc', path = process.env.PATH ?? '') => {
   if (process.platform !== 'linux') return 'unsupported';
   if (!Number.isSafeInteger(root.pid) || root.pid <= 1 || root.uid !== process.getuid?.()) return 'refused';
   try {
-    const candidate = await foregroundVibe(root, signal);
+    const candidate = await foregroundVibe(root, signal, proc);
     if (typeof candidate === 'string') return candidate;
     const { process: tui, exe } = candidate;
     const sites = dirname(dirname(dirname(exe)));
     const install = dirname(dirname(dirname(sites)));
-    if (await launcher(signal) !== join(install, 'bin', 'vibe')) return 'unsupported';
+    if (await launcher(path, signal) !== join(install, 'bin', 'vibe')) return 'unsupported';
     const terminal = await fdLink(tui.path, '0');
     if (!/^\/dev\/pts\/\d+$/.test(terminal) || await fdLink(tui.path, '1') !== terminal) return 'unsupported';
     const tuiArgs = (await readFile(join(tui.path, 'cmdline'), { encoding: 'utf8', signal })).split('\0');
@@ -67,14 +67,14 @@ export const discover: Discover = async (root, signal) => {
     if (!version.includes(`\nVersion: ${VERSION}\n`) || !version.includes('\nName: mistral-vibe\n')) return 'unsupported';
     const entry = join(install, 'bin', 'vibe-app-server');
     const python = await realpath(join(install, 'bin', 'python'));
-    const boot = (await readFile('/proc/sys/kernel/random/boot_id', { encoding: 'utf8', signal })).trim();
+    const boot = (await readFile(join(proc, 'sys/kernel/random/boot_id'), { encoding: 'utf8', signal })).trim();
     const cwd = await readlink(join(tui.path, 'cwd'));
     if (await realpath(cwd) !== cwd) return 'refused';
     const childPids = await children(tui.path, signal);
     if (childPids.length > MAX_PROCESSES) return 'ambiguous';
     const owners: Owner[] = [];
     for (const pid of childPids) {
-      const server = await processAt(pid, root.uid, signal);
+      const server = await processAt(pid, root.uid, signal, proc);
       if (!server || server.parent !== tui.pid || await readlink(join(server.path, 'exe')) !== python) continue;
       const args = (await readFile(join(server.path, 'cmdline'), { encoding: 'utf8', signal })).split('\0').filter(Boolean);
       if (args[1] !== entry || args.includes('--multiplex') || !await privatePipes(tui.path, server.path, signal)) continue;
@@ -101,13 +101,13 @@ export const discover: Discover = async (root, signal) => {
         if (!stored) continue;
         if (!stored.isDirectory() || Number(stored.uid) !== root.uid || (stored.mode & 0o077n) ||
           await realpath(directory) !== directory) return 'refused';
-        const confirmed = await processAt(pid, root.uid, signal);
+        const confirmed = await processAt(pid, root.uid, signal, proc);
         if (!confirmed || confirmed.start !== server.start || confirmed.parent !== tui.pid) return 'changed';
         owners.push({ pid: tui.pid, start: tui.start!, cwd, nativeId, version: VERSION, directory,
           storeKey: fileKey(stored), identity: JSON.stringify([boot, pid, server.start, fileKey(lock)]) });
       }
     }
-    const confirmed = await foregroundVibe(root, signal);
+    const confirmed = await foregroundVibe(root, signal, proc);
     if (typeof confirmed === 'string') return confirmed;
     if (confirmed.process.pid !== tui.pid || confirmed.process.start !== tui.start || confirmed.exe !== exe ||
       await readlink(join(tui.path, 'cwd')) !== cwd) return 'changed';
