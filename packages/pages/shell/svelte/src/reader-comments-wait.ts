@@ -6,7 +6,9 @@ export const COMMENTS_QUIET_MS = 4_500;
 export const COMMENTS_LIMIT_MS = 30_000;
 
 export interface CommentsWait {
-  /** Wait for a context or a listing. A wait already running keeps its times. */
+  /** Wait for a context or a listing: each one has its whole time, also after a late one.
+   * For each version the page starts one listing by itself, after its context; any other
+   * needs an act of the reader, so no chain of them can hide a failure for ever. */
   begin(): void;
   /** An answer of the current reading arrived: wait again from now, up to the limit. */
   answered(): void;
@@ -31,7 +33,7 @@ export function createCommentsWait(onLate: () => void): CommentsWait {
   };
   return {
     begin() {
-      if (state !== 'idle') return;
+      clear();
       state = 'waiting';
       quiet = setTimeout(late, COMMENTS_QUIET_MS);
       limit = setTimeout(late, COMMENTS_LIMIT_MS);

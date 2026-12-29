@@ -102,6 +102,7 @@
     commentError = commentsLoadError(undefined);
     commentsFailed = true;
     retryComments = lateRetry;
+    commentsRetrying = false;
   });
   let reviewMode = $state<ReviewMode>('view');
   // Write callbacks stay withheld unless the context grants them: read-only
@@ -570,11 +571,13 @@
     commentsWait.begin();
   }
 
+  // A try that is late gives the button back, so an older try can end during the current one.
+  let lastTry = 0;
   async function tryCommentsAgain() {
     if (!retryComments || commentsRetrying) return;
-    const generation = reviewGeneration;
+    const turn = ++lastTry;
     commentsRetrying = true;
-    try { await retryComments(); } finally { if (generation === reviewGeneration) commentsRetrying = false; }
+    try { await retryComments(); } finally { if (turn === lastTry) commentsRetrying = false; }
   }
 
   async function reloadComments(afterApproval = false) {
@@ -890,7 +893,6 @@
       try {
         const context = await retryCommentRead(() => fetchCommentsContext(id, access.releaseId), awaited);
         if (!awaited()) return;
-        commentsWait.answered();
         if (context.releaseId === access.releaseId) {
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
           commentsClient = openReaderComments(id, access.releaseId, context, retryDrafts);

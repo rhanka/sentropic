@@ -24,13 +24,32 @@ test('each answer starts the waiting time again', (t) => {
   assert.equal(late(), 1);
 });
 
-test('another reading that begins does not start the time again', (t) => {
+test('another reading that begins has its whole time, both the waiting time and the limit', (t) => {
   const { wait, late, forward } = start(t);
+  const answerFor = (ms: number) => { for (let spent = 0; spent < ms; spent += 1000) { forward(1000); wait.answered(); } };
   wait.begin();
   forward(COMMENTS_QUIET_MS - 1);
   wait.begin();
-  forward(1);
+  forward(COMMENTS_QUIET_MS - 1);
+  assert.equal(late(), 0);
+  wait.answered();
+  answerFor(COMMENTS_LIMIT_MS - 10_000);
+  wait.begin();
+  answerFor(COMMENTS_LIMIT_MS - 1000);
+  assert.equal(late(), 0);
+  forward(1000);
   assert.equal(late(), 1);
+});
+
+test('a reading that begins once late can be late again', (t) => {
+  const { wait, late, forward } = start(t);
+  wait.begin();
+  forward(COMMENTS_QUIET_MS);
+  wait.begin();
+  forward(COMMENTS_QUIET_MS - 1);
+  assert.equal(late(), 1);
+  forward(1);
+  assert.equal(late(), 2);
 });
 
 test('answers without end are late at the limit, once', (t) => {
