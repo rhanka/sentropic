@@ -119,6 +119,7 @@
 - [x] **Lot 8 — Content handler (C14a, C14b)**
   - [x] C14a: size, range, 416 and headers of compatibility and pinned serving become one plan without I/O; no behaviour change, existing suites unchanged
   - [x] C14b: `describe(request)` with the checks of `handle` gives status, headers, key, size and range, and opens nothing; a ticket is never redeemed
+  - [x] C14b tests (1): same headers as `handle` for every type, range, 416 and HEAD, with a read counter at zero (`content-describe.test.ts`)
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI
