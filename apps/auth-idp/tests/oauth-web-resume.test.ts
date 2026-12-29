@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 
+import { redirectWithOAuthError } from '../../../packages/auth-hono/src/oauth/http-utils';
 import { oauthWebResume } from '../oauth-web-resume';
 
 const path = '/authorize';
@@ -12,6 +13,10 @@ const createApp = () => {
   app.use(path, oauthWebResume);
   app.get(path, (c) => {
     if (c.req.query('continue') === 'expired') return c.json({ error: 'invalid_request' }, 400);
+    const refusal = c.req.query('refusal');
+    if (refusal) {
+      return redirectWithOAuthError(callback, refusal, 'original+state', c.req.url, 'https://idp.example.com');
+    }
     c.header('Cache-Control', 'private');
     c.header('Set-Cookie', 'fixture=1; HttpOnly');
     return c.redirect(callback, 302);
@@ -42,5 +47,15 @@ describe('IdP web continuation', () => {
     expect(response.status).toBe(400);
     expect(response.headers.has('Location')).toBe(false);
     await expect(response.json()).resolves.toEqual({ error: 'invalid_request' });
+  });
+
+  it.each(['access_denied', 'invalid_scope'])('preserves the native OAuth redirect for %s', async (error) => {
+    const app = createApp();
+    const url = `${path}?continue=active&refusal=${error}`;
+    const native = await app.request(url);
+    const resumed = await app.request(url, web);
+    expect(native.status).toBe(302);
+    expect(resumed.status).toBe(200);
+    expect(resumed.headers.get('Location')).toBe(native.headers.get('Location'));
   });
 });

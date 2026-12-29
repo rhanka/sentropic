@@ -20,6 +20,7 @@ async function checkExpiredScreen(page: Page, french: boolean): Promise<void> {
   await page.waitForFunction(() => document.activeElement?.matches('.auth-notice-copy[role="status"]'), null, {
     timeout: 2000,
   });
+  assert.equal(await notice.evaluate((node) => getComputedStyle(node).outlineStyle), 'none');
   await checkFrame(page.locator('.auth-notice'));
   assert.equal(await notice.getByRole('heading', { name: french ? 'Connexion' : 'Sign in' })
     .evaluate((node) => getComputedStyle(node).fontSize), '20px');
@@ -96,7 +97,16 @@ export async function runAuthWordsSmoke(baseURL: string): Promise<void> {
         await page.getByRole('button', { name: createFr, exact: true }).click(deadline);
         await page.getByText(newKeyFr, { exact: true }).waitFor(deadline);
         assert.equal(await page.getByText('Votre compte est créé.', { exact: true }).count(), 0);
+        const continueButton = page.getByRole('button', { name: 'Continuer', exact: true });
+        await continueButton.waitFor(deadline);
         await fixture.capture('lost-device-end', width);
+        await page.reload();
+        await page.getByText(newKeyFr, { exact: true }).waitFor(deadline);
+        await continueButton.click(deadline);
+        await page.waitForURL('**/auth/signed-in', deadline);
+        await page.goBack();
+        await continueButton.waitFor(deadline);
+        assert.equal(await page.getByText(unavailableFr, { exact: true }).count(), 0);
       }
 
       await page.goto('/auth/login?continue=expired&returnUrl=https%3A%2F%2Fexample.com%2Funsafe');
@@ -169,6 +179,11 @@ export async function runAuthWordsSmoke(baseURL: string): Promise<void> {
     await page.getByRole('button', { name: 'Réessayer', exact: true }).click(deadline);
     await page.waitForURL('**/auth/oauth/consent?state=fixture', deadline);
     assert.deepEqual(fixture.counts(), [1, 1]);
+    await page.goBack();
+    await page.getByText(createdFr, { exact: true }).waitFor(deadline);
+    assert.equal(await page.getByText(unavailableFr, { exact: true }).count(), 0);
+    await page.getByRole('button', { name: 'Continuer', exact: true }).click(deadline);
+    await page.waitForURL('**/auth/oauth/consent?state=fixture', deadline);
 
     await page.goto('/auth/login?continue=unknown-client');
     await page.getByText(unavailableFr, { exact: true }).waitFor(deadline);
@@ -179,7 +194,12 @@ export async function runAuthWordsSmoke(baseURL: string): Promise<void> {
     });
     await checkFrame(page.locator('.auth-notice'));
     assert.equal(await page.getByText(expiredFr, { exact: true }).count(), 0);
-    await page.getByRole('button', { name: 'Réessayer', exact: true }).waitFor(deadline);
+    const retry = page.getByRole('button', { name: 'Réessayer', exact: true });
+    await page.keyboard.press('Tab');
+    assert.ok(await retry.evaluate((node) => {
+      const { outlineStyle, boxShadow } = getComputedStyle(node);
+      return node.matches(':focus-visible') && (outlineStyle !== 'none' || boxShadow !== 'none');
+    }));
 
     await page.goto('/auth/login?cancelled=1');
     await page.getByRole('button', { name: loginFr, exact: true }).click(deadline);
@@ -190,6 +210,13 @@ export async function runAuthWordsSmoke(baseURL: string): Promise<void> {
     await page.waitForURL('**/auth/oauth/consent?state=fixture', deadline);
     await page.getByRole('button', { name: 'Autoriser', exact: true }).waitFor(deadline);
     assert.deepEqual(fixture.counts(), [2, 1]);
+
+    fixture.reset('lost-session');
+    await page.goto('/auth/login?continue=lost-session&login_hint=auth-smoke%40example.com');
+    await page.waitForURL('**/auth/login?continue=lost-session', deadline);
+    await page.getByRole('button', { name: loginFr, exact: true }).waitFor(deadline);
+    assert.equal(await page.getByText(unavailableFr, { exact: true }).count(), 0);
+    assert.deepEqual(fixture.counts(), [3, 1]);
 
     await page.goto('/auth/register?unsupported=1');
     await page.getByText("Ce navigateur ne gère pas les clés d'accès. Ouvrez le lien dans Chrome, Edge, Firefox ou Safari, à jour.", { exact: true }).waitFor(deadline);
@@ -209,6 +236,6 @@ export async function runAuthWordsSmoke(baseURL: string): Promise<void> {
     await checkExpiredScreen(page, false);
     await page.goto('/auth/register?unsupported=1');
     await page.getByText('This browser does not support passkeys. Open the link in an up-to-date Chrome, Edge, Firefox or Safari.', { exact: true }).waitFor(deadline);
-    console.log('AUTH WORDS SMOKE PASS: 16 capture states and 14 additional browser cases');
+    console.log('AUTH WORDS SMOKE PASS: 16 capture states and 18 additional browser cases');
   });
 }

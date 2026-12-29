@@ -35,13 +35,14 @@
   let notice = $state<OAuthResumeNotice | null>(null);
   let registered = $state(false);
   let retrying = $state(false);
+  let redirectTimer: ReturnType<typeof setTimeout> | undefined;
   // SvelteKit restores the result on reload for this history entry.
   export const snapshot = {
     capture: () => registered ? { notice } : null,
     restore: (completed: { notice: OAuthResumeNotice | null } | null) => {
       if (!completed) return;
       registered = true;
-      notice = completed.notice ?? (oauthContinuation ? 'unavailable' : null);
+      notice = completed.notice;
     },
   };
 
@@ -54,13 +55,17 @@
     void fetchFederationProviders(initialSearch).then((providers) => {
       federationProviders = providers;
     });
-    if (!registered) void tryContinuation();
+    if (oauthContinuation && !registered) void tryContinuation();
+    return () => clearTimeout(redirectTimer);
   });
 
   async function tryContinuation() {
-    if (!oauthContinuation || retrying) return;
+    if (retrying) return;
     retrying = true;
-    if (registered) {
+    if (!oauthContinuation) {
+      clearTimeout(redirectTimer);
+      await goto(resolveSafeReturnUrl(params.get('returnUrl')));
+    } else if (registered) {
       notice = await resumeOAuthContinuation(oauthContinuation);
     } else {
       const policy = await fetchOAuthLoginPolicy(oauthContinuation);
@@ -78,10 +83,7 @@
       await tryContinuation();
       return;
     }
-    const returnUrl = resolveSafeReturnUrl(params.get('returnUrl'));
-    setTimeout(() => {
-      void goto(returnUrl);
-    }, 2000);
+    redirectTimer = setTimeout(tryContinuation, 2000);
   }
 </script>
 

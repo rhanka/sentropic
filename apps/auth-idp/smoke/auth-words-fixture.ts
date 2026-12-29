@@ -5,7 +5,7 @@ import { chromium, type Page } from 'playwright';
 
 export const email = 'auth-smoke@example.com';
 
-type Phase = 'active' | 'expired' | 'late' | 'unsafe';
+type Phase = 'active' | 'expired' | 'late' | 'unsafe' | 'lost-session';
 export interface AuthWordsFixture {
   capture(name: string, width: number, lang?: string): Promise<void>;
   reset(phase?: Phase): void;
@@ -71,6 +71,9 @@ export async function withAuthWordsFixture(
           authorizeRequests++;
           assert.equal(route.request().headers()['x-idp-web-resume'], '1');
           if (phase === 'late') return send(expired, 400);
+          if (phase === 'lost-session') {
+            return route.fulfill({ status: 200, headers: { Location: '/auth/login?continue=lost-session' } });
+          }
           return route.fulfill({
             status: 200,
             headers: { Location: phase === 'unsafe' ? 'javascript:void(0)' : '/auth/oauth/consent?state=fixture' },

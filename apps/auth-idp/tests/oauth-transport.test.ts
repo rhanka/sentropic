@@ -54,20 +54,22 @@ describe('IdP OAuth resume', () => {
     await expect(resumeOAuthContinuation('fixture')).resolves.toBe('unavailable');
   });
 
-  it.each(['/auth/login?continue=fixture', 'https://example.com/callback?error=access_denied'])(
-    'does not navigate to an authorize refusal at %s', async (location) => {
+  it.each(['access_denied', 'invalid_scope'])(
+    'delivers %s and the original state to the application', async (error) => {
       const assign = vi.fn();
       vi.stubGlobal('window', { location: { origin: 'https://idp.example.com', assign } });
+      const location = `https://example.com/callback?error=${error}&iss=https%3A%2F%2Fidp.example.com&state=original%2Bstate`;
       request.mockResolvedValueOnce(policy()).mockResolvedValueOnce(new Response(null, {
         headers: { Location: location },
       }));
-      await expect(resumeOAuthContinuation('fixture')).resolves.toBe('unavailable');
-      expect(assign).not.toHaveBeenCalled();
+      await expect(resumeOAuthContinuation('fixture')).resolves.toBeNull();
+      expect(assign).toHaveBeenCalledExactlyOnceWith(location);
     },
   );
 
   it.each([
     ['/auth/oauth/consent?state=fixture', 'https://idp.example.com/auth/oauth/consent?state=fixture'],
+    ['/auth/login?continue=fixture', 'https://idp.example.com/auth/login?continue=fixture'],
     ['https://example.com/callback', 'https://example.com/callback'],
     ['http://127.0.0.1:5399/callback', 'http://127.0.0.1:5399/callback'],
   ])('resumes to the validated authorize destination %s', async (location, absolute) => {

@@ -19,6 +19,7 @@
       expired: 'Ce lien de connexion a expiré. Rouvrez la page que vous vouliez voir.',
       unavailable: 'Connexion impossible pour le moment. Réessayez dans quelques minutes.',
       retry: 'Réessayer',
+      continue: 'Continuer',
     },
     en: {
       title: 'Sign in',
@@ -27,6 +28,7 @@
       expired: 'This sign-in link has expired. Open the page you wanted to see again.',
       unavailable: 'Sign-in is not available for now. Try again in a few minutes.',
       retry: 'Retry',
+      continue: 'Continue',
     },
   };
   let words = $derived(sentences[$locale]);
@@ -46,8 +48,10 @@
     {#if registered}<p>{newKey ? words.newKey : words.registered}</p>{/if}
     {#if notice}<p>{words[notice]}</p>{/if}
   </div>
-  {#if notice === 'unavailable'}
-    <Button variant="secondary" type="button" aria-disabled={retrying} onclick={onRetry}>{words.retry}</Button>
+  {#if notice === 'unavailable' || (registered && !notice)}
+    <Button variant="secondary" type="button" aria-disabled={retrying} onclick={onRetry}>
+      {notice ? words.retry : words.continue}
+    </Button>
   {/if}
 </Card>
 
@@ -65,6 +69,9 @@
     display: grid;
     gap: var(--st-spacing-4);
     font-size: 1rem;
+  }
+  .auth-notice-copy:focus {
+    outline: none;
   }
   h1 {
     font-family: var(--st-font-display);

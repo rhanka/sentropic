@@ -98,10 +98,6 @@ export const resumeOAuthContinuation = async (continuation: string): Promise<OAu
       target.origin === window.location.origin || ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)
     );
     if (target.protocol !== 'https:' && !allowedHttp) return 'unavailable';
-    if (target.searchParams.has('error') && !target.searchParams.has('code')) return 'unavailable';
-    if (target.origin === window.location.origin && ['/auth/login', '/auth/register'].includes(target.pathname)) {
-      return 'unavailable';
-    }
     window.location.assign(target.href);
     return null;
   } catch {
