@@ -31,6 +31,14 @@ export type PublicPagesOptions = Pick<PagesSharingOptions, 'storageScopeId'> & {
   log(message: string): void;
 };
 
+/** The pages open now, for the storage scope $2: active, with a published version and an owner who is not blocked. */
+const openPages = `FROM pages_app.public_pages v
+  JOIN artifacts.artifacts a ON a.id=v.artifact_id
+  JOIN artifacts.artifact_current c ON c.artifact_id=a.id
+  JOIN artifacts.releases r ON r.id=c.release_id AND r.artifact_id=a.id AND r.state='ready'
+  JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
+  WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`;
+
 /** The only place that decides whether everyone can open a page. */
 export function createPublicPages({ pool, storageScopeId, site, base, readOnly, assets, log }: PublicPagesOptions) {
   // Applied at start. After a failure every page stays private, and the next change tries again.
@@ -52,13 +60,7 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
     if (!turn) return;
     try {
       const { rows } = await pool.query<PublicPage>(`SELECT v.artifact_id AS "artifactId", r.id AS "releaseId",
-          a.owner_id AS "ownerId", v.visibility
-        FROM pages_app.public_pages v
-        JOIN artifacts.artifacts a ON a.id=v.artifact_id
-        JOIN artifacts.artifact_current c ON c.artifact_id=a.id
-        JOIN artifacts.releases r ON r.id=c.release_id AND r.artifact_id=a.id AND r.state='ready'
-        JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
-        WHERE v.artifact_id=$1 AND a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`,
+          a.owner_id AS "ownerId", v.visibility ${openPages} AND v.artifact_id=$1`,
       [artifactId, storageScopeId]);
       return rows[0];
     } catch {
@@ -118,9 +120,11 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
     return transaction(pool, async (client) => {
       const tx = finalizeClient(client);
       const { principal, visibility } = await admit(tx, artifactId, actor, wanted, 'site', false);
-      const { rows: [page] } = await tx.query<{ title: string | null; owner_id: string }>(
-        `SELECT metadata->>'title' AS title, owner_id FROM artifacts.artifacts WHERE id=$1`, [artifactId]);
-      return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal };
+      const { rows: [page] } = await tx.query<{ title: string | null; owner_id: string; blocked: boolean }>(
+        `SELECT metadata->>'title' AS title, owner_id, NOT EXISTS (SELECT 1 FROM pages_app.artifact_principals p
+          WHERE p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved) AS blocked
+        FROM artifacts.artifacts a WHERE id=$1`, [artifactId]);
+      return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal, blocked: page.blocked };
     });
   }
 
@@ -151,10 +155,10 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
     });
   }
 
-  /** The choice of each page that is not private. */
+  /** The choice of each page that everyone can open now. */
   async function openAmong(ids: readonly string[]) {
     const { rows } = await pool.query<{ artifact_id: string; visibility: OpenVisibility }>(
-      'SELECT artifact_id, visibility FROM pages_app.public_pages WHERE artifact_id = ANY($1::uuid[])', [ids]);
+      `SELECT v.artifact_id, v.visibility ${openPages} AND v.artifact_id = ANY($1::uuid[])`, [ids, storageScopeId]);
     return new Map(rows.map((row) => [row.artifact_id, row.visibility]));
   }
 

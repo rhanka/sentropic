@@ -39,11 +39,16 @@ async function accountPage(say: Say, pages: PublicPages, artifactId: string, act
 
 /** The page follows the state read from the database. `to` only matters while the page is private. */
 async function statePage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor, to: 'private' | 'neutral') {
-  const { title, visibility, isOwner } = await pages.look(artifactId, actor, to);
+  const { title, visibility, isOwner, blocked } = await pages.look(artifactId, actor, to);
   const name = quotedTitle(say, title, artifactId);
   const open = say('Ouvrir à tout le monde', 'Open to everyone');
   const block = actor.admin && !isOwner
     ? `<p><a href="?to=block">${say('Bloquer le compte de son propriétaire', 'Block the account of its owner')}</a></p>` : '';
+  // Closed by the block, but its setting would open it again with the account.
+  if (blocked && visibility !== 'private') {
+    return formPage(say, say('Le propriétaire de cette page est bloqué', 'The owner of this page is blocked'),
+      paragraphs(name) + button('private', say('Refermer la page', 'Close the page')) + block);
+  }
   if (visibility !== 'private') {
     const address = pages.publicUrl(artifactId, visibility);
     return formPage(say, isOwner ? say('Votre page est ouverte à tout le monde', 'Your page is open to everyone')

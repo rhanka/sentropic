@@ -33,7 +33,7 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
   const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'lookAtOwner' | 'setBlocked'> = {
     async look(_id, { sub, admin }) {
       if (!admin) allow(sub);
-      return { title, visibility: state.visibility, isOwner: !admin };
+      return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked };
     },
     lookAtOwner: async () => ({ title, blocked: state.blocked }),
     async setBlocked(_id, _actor, wanted) { state.blocked = wanted; },
@@ -111,6 +111,18 @@ test('an administrator closes the page, then blocks and unblocks the account of 
     await page.getByRole('heading', { name: heading }).waitFor();
     assert.equal(state.blocked, blocked);
   }
+});
+
+test('a page closed by a block is not shown as open, and an administrator can still close it for good', async (t) => {
+  const { state, call, sign } = await fixture(t);
+  Object.assign(state, { visibility: 'neutral', blocked: true });
+  const headers = { ...sameOrigin(site), Cookie: await sign('admin'), 'Accept-Language': 'en' };
+  const { body } = await call(path('private'), { headers });
+  assert.match(body, /<h1>The owner of this page is blocked<\/h1>/);
+  assert.doesNotMatch(body, /open to everyone|https:/);
+  assert.match(body, /<button>Close the page<\/button>/);
+  assert.equal((await call(path('private'), { method: 'POST', headers })).status, 303);
+  assert.match((await call(path('private'), { headers })).body, /<h1>This page is private<\/h1>/);
 });
 
 test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
