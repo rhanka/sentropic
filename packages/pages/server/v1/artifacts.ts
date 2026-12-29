@@ -206,8 +206,7 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
       const folded = query.normalize('NFD').replace(/[\u0300-\u036f]/gu, '').toLowerCase();
       const { rows } = await pool.query(`SELECT user_ref AS "userRef", display_name AS "displayName", email
         FROM pages_app.artifact_principals WHERE storage_scope_id = $1 AND approved
-        AND (($4::text IS NULL AND (strpos(lower(regexp_replace(normalize(display_name, NFD), '[\u0300-\u036f]', '', 'g')), $2) > 0
-          OR strpos(lower(regexp_replace(normalize(email, NFD), '[\u0300-\u036f]', '', 'g')), $2) > 0))
+        AND (($4::text IS NULL AND strpos(lower(regexp_replace(normalize(display_name, NFD), '[\u0300-\u036f]', '', 'g')), $2) > 0)
           OR (email = $4 AND verified_email_at <= statement_timestamp() AND
             verified_email_at > statement_timestamp() - interval '720 hours'))
         ORDER BY display_name, user_ref LIMIT $3`, [scope, folded, limit, exactEmail]);

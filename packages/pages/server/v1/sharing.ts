@@ -5,7 +5,7 @@ import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contra
 import { ArtifactOperationError } from '@sentropic/artifacts/server/outcome-contract';
 import { maskEmailHint, type PrincipalDirectoryPort } from '@sentropic/artifacts/server/ports';
 import { normalizeEmail } from '../../core/src/email.ts';
-import type { PageAccessChange, PageAccessEntry, ShareRole } from '../../core/src/ports/pages.ts';
+import type { PageAccessChange, PageAccessEntry, PeopleLookup, ShareRole } from '../../core/src/ports/pages.ts';
 import { userKeyFor } from '../adapters/s3.ts';
 import type { SiteActor, SiteSession } from '../ports.ts';
 import { RequestError } from '../router.ts';
@@ -91,6 +91,13 @@ type AccessStatus = 'invited' | 'access_given' | 'role_changed' | 'unchanged';
 /** No `grantId`: the address of the owner, who needs no access. `expiresAt`: only for an invitation. */
 export type InviteResult = { status: AccessStatus; registered: boolean; role: ShareRole; grantId?: string; expiresAt?: string };
 
+/** The invitations still open. `registered`: Pages knows the address, whatever the age of its last sign-in. */
+export async function pendingInvitations(tx: FinalizeTxClient, id: string, storageScopeId: string) {
+  return (await tx.query<Invitation & { registered: boolean }>(`SELECT i.*, EXISTS (SELECT 1 FROM pages_app.artifact_principals p
+      WHERE p.storage_scope_id=$2 AND p.email=i.email) AS registered FROM pages_app.invitations i
+    WHERE i.artifact_id=$1 AND i.expires_at>clock_timestamp() ORDER BY i.grant_id`, [id, storageScopeId])).rows;
+}
+
 export function createPagesSharing({ pool, storageScopeId, directory, approved, verifiedEmailMatches,
   countLookup, policyRevision }: PagesSharingOptions) {
   async function manager(tx: FinalizeTxClient, id: string, actor: SiteActor, lock = false, proven = actor.emailVerified) {
@@ -153,12 +160,14 @@ export function createPagesSharing({ pool, storageScopeId, directory, approved, 
   /** The only place that gives access by address, for the Share window and for MCP. */
   async function invite(id: string, actor: SiteActor, person: { email: string; role?: ShareRole },
     via: 'site' | 'mcp'): Promise<InviteResult> {
+    const email = normalizeEmail(person.email);
+    await transaction(pool, (client) => sender(finalizeClient(client), id, actor, via));
+    if (!email) throw new RequestError(400, 'invalid_email');
+    await countLookup(principalOf(actor));
     return transaction(pool, async (client) => {
       const tx = finalizeClient(client);
-      const email = normalizeEmail(person.email);
-      const matches = email ? await verifiedEmailMatches(email, tx) : [];
+      const matches = await verifiedEmailMatches(email, tx);
       const { unit, principal } = await sender(tx, id, actor, via, true);
-      if (!email) throw new RequestError(400, 'invalid_email');
       if (matches.length > 1) throw notShareable();
       const [recipient] = matches;
       if (recipient) {
@@ -194,37 +203,37 @@ export function createPagesSharing({ pool, storageScopeId, directory, approved, 
 
   return {
     invite,
-    async lookup(id: string, actor: SiteActor, query: string) {
+    async lookup(id: string, actor: SiteActor, query: string): Promise<PeopleLookup> {
       await transaction(pool, (client) => manager(finalizeClient(client), id, actor));
       await countLookup(principalOf(actor));
       const search = query.trim();
       const exactEmail = normalizeEmail(search);
-      if (!exactEmail && (search.length < 2 || search.length > 120 || search.includes('@'))) return [];
+      if (!exactEmail && (search.length < 2 || search.length > 120 || search.includes('@'))) return { people: [] };
       const candidates = await directory.searchPeople(storageScopeId, exactEmail ?? search, 10);
       const rows = exactEmail ? candidates.filter(({ email }) => normalizeEmail(email) === exactEmail) : candidates;
       const projected = rows.map(({ userRef, displayName, email }) =>
         ({ userRef, displayName, emailHint: email ? maskEmailHint(email) : '' }));
-      return projected.map((person) => ({
+      const people = projected.map((person) => ({
         ...person,
         ...(projected.some((other) => other !== person && other.displayName === person.displayName &&
           other.emailHint === person.emailHint) && { requiresEmail: true as const }),
       }));
+      return exactEmail ? { people, registered: await isRegistered(finalizeClient(pool), exactEmail) } : { people };
     },
     async list(id: string, actor: SiteActor): Promise<PageAccessEntry[]> {
       const { roles, pending } = await transaction(pool, async (client) => {
-        await manager(finalizeClient(client), id, actor, true);
+        const tx = finalizeClient(client);
+        await manager(tx, id, actor, true);
         const roles = await client.query<RoleRow>('SELECT * FROM pages_app.access_roles WHERE artifact_id=$1 ORDER BY grant_id', [id]);
-        const pending = await client.query<Invitation>(`SELECT * FROM pages_app.invitations
-          WHERE artifact_id=$1 AND expires_at>clock_timestamp() ORDER BY grant_id`, [id]);
-        return { roles: roles.rows, pending: pending.rows };
+        return { roles: roles.rows, pending: await pendingInvitations(tx, id, storageScopeId) };
       });
       const bound = await Promise.all(roles.map(async ({ grant_id, principal_id, role }) => {
         const person = await directory.describePrincipal(storageScopeId, principal_id);
         return { grantId: grant_id, role, pending: false, displayName: person?.displayName ?? 'Membre',
           emailHint: person?.email ? maskEmailHint(person.email) : '' };
       }));
-      return [...bound, ...pending.map(({ grant_id, role, email }) =>
-        ({ grantId: grant_id, role, displayName: '', emailHint: maskEmailHint(email), pending: true }))];
+      return [...bound, ...pending.map(({ grant_id, role, email, registered }) =>
+        ({ grantId: grant_id, role, displayName: '', emailHint: maskEmailHint(email), pending: true, registered }))];
     },
     async change(id: string, actor: SiteActor, change: PageAccessChange) {
       if ('email' in change) {

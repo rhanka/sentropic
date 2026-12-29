@@ -920,7 +920,7 @@ export function createSiteRouter(options: SiteOptions) {
     const page = await requirePageManager(params.get('pageId'), actor);
     if (!lookup) return Response.json(await access.listAccess(page.id, ownerPrincipal(page)));
     countLegacyLookup(actor);
-    return Response.json(await access.lookupPeople(params.get('q') ?? ''));
+    return Response.json({ people: await access.lookupPeople(params.get('q') ?? '') });
   }
 
   async function setAccess(route: Route, actor: SiteActor, store: LegacySite) {
