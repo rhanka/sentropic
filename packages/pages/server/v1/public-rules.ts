@@ -11,8 +11,8 @@ export type ReasonCode = 'password_field' | 'card_field' | 'program_link' | 'lea
 export type Reason = { code: ReasonCode; path?: string; line?: number; maxMiB?: number };
 export type VersionFile = { path: string; mimeType: string; size: number; read(): Promise<Uint8Array> };
 
-/** `clipboard` and `command` are refused together, in the scripts of one file. `receiver`: another site named to receive data. */
-type Finding = ReasonCode | 'clipboard' | 'command' | 'receiver';
+/** A receiver is another site named to receive data. */
+type Finding = ReasonCode | 'receiver';
 const maxReasons = 20;
 /** A text inside a text inside a text. Deeper, nobody can tell what the browser shows. */
 const maxDepth = 3;
@@ -63,13 +63,19 @@ const receivers: Patterns<Finding> = [
   [pattern(raw`${place}(?:\s{0,9}\.\s{0,9}href\s{0,9}=|\s{0,9}=|\s{0,9}\.\s{0,9}(?:assign|replace)\s{0,9}\()${remote}[^"'\x60\n$]{0,200}(?:["'\x60]\s{0,9}\+|\$\{)`), 'receiver'],
 ];
 
+const command = raw`(?:\b(?:mshta|powershell|pwsh|cmd|certutil|bitsadmin|rundll32|regsvr32|osascript)(?:\.exe)?\s{1,9}["']?(?:[-/]|https?:)|\b(?:curl|wget)\s[^"'\x60\n|]{0,200}${shell})`;
+const copyValue = raw`(?<copyQuote>["'\x60])[^"'\x60\n]{0,80}?${command}[^"'\x60\n]{0,200}\k<copyQuote>`;
+const click = raw`(?:onclick["']?\s{0,9}[:=]|addEventListener\s{0,9}\(\s{0,9}["']click["']\s{0,9},)[^;\n]{0,55}`;
+const clipboard: Patterns<Finding> = [
+  [pattern(raw`\bclipboard\s{0,9}\??\.\s{0,9}writeText(?<!${click}clipboard\s{0,9}\??\.\s{0,9}writeText)\s{0,9}\(\s{0,9}${copyValue}`), 'program_link'],
+  [pattern(raw`\.value\s{0,9}=\s{0,9}${copyValue}[^}\n]{0,100}?\bexecCommand\s{0,9}\(\s{0,9}["']copy["']`), 'program_link'],
+];
+
 const scriptPatterns: Patterns<Finding> = [
   ...hidden, ...receivers,
   ...encoded,
   [pattern(raw`(?<![\w.%-])[\w.%-]{1,200}${program}(?=["'\x60?#])`), 'program_link'],
-  [pattern(raw`(?<![\w$])(?:clipboard\s{0,9}\??\.\s{0,9}write(?:Text)?|clipboardData\s{0,9}\??\.\s{0,9}setData|execCommand\s{0,9}\(\s{0,9}["'\x60]copy)(?![\w$])`), 'clipboard'],
-  [pattern(raw`(?<![\w-])(?:mshta|powershell|pwsh|cmd|certutil|bitsadmin|rundll32|regsvr32|osascript)(?:\.exe)?\s{1,9}["']?(?:[-/]|https?:)`), 'command'],
-  [pattern(raw`(?<![\w-])(?:curl|wget)\s[^\n|]{0,200}${shell}`), 'command'],
+  ...clipboard,
   [pattern(raw`(?<![\w$[])type(?:(?:${quote})?\s{0,20}(?:[:=](?!=)\s{0,20}${quote}|=)|${quote}\s{0,20},\s{0,20}${quote})password(?![\w-])`), 'password_field'],
   [pattern(raw`(?<![\w-])(?:one-time-code|current-password|new-password)(?![\w-])`), 'password_field'],
   [masked, 'password_field'],
@@ -164,14 +170,8 @@ export async function checkVersion(files: readonly VersionFile[], { maxTextMiB }
   let asks = false;
   let receiver: Pick<Reason, 'path' | 'line'> | undefined;
   const findings: Findings = { file: (path) => {
-    const copied: { clipboard?: number; command?: number } = {};
     return function note(finding, line) {
       const at = () => typeof line === 'number' ? line : line();
-      if (finding === 'clipboard' || finding === 'command') {
-        copied[finding] ??= at();
-        if (copied.clipboard && copied.command) note('program_link', copied.command);
-        return;
-      }
       if (finding === 'receiver') {
         receiver ??= { path, line: at() };
         return;
