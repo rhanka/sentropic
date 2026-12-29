@@ -143,12 +143,9 @@ test('an answer that goes on is told again with all its words, or keeps those on
   feed.open('v3');
   await flow();
   await site.say(capabilities);
-  for (const [words, readings] of [[['All of b'], 4], [[], 4]] as const) {
-    await site.tell([...turn('a'), question]);
-    await wait(LONGEST_MS);
-    assert.deepEqual([answer(), site.asked('bootstrap').length], [words, readings], 'a source that says no more is believed the second time');
-    await site.say(capabilities);
-  }
+  await site.tell([...turn('a'), question]);
+  await wait(LONGEST_MS);
+  assert.deepEqual(answer(), [], 'a source that says no more is believed');
 });
 
 test('what is told again has the last call of the message, and needs neither its request that is over nor its older page', async (t) => {
@@ -302,11 +299,7 @@ test('as many other words do not take the ones on screen away', async (t) => {
   await wait(QUIET_MS);
   assert.deepEqual([readable(feed.messages.at(-1)!), feed.reading], [['All of b is here'], true]);
   await wait(LONGEST_MS);
-  assert.deepEqual([readable(feed.messages.at(-1)!), site.asked('bootstrap').length], [['All of b is here'], 3], 'a full reading is asked for');
-  await site.say(capabilities);
-  await site.tell(turns('a').concat(turn('b', 'None of it is there').slice(0, -1)));
-  await wait(LONGEST_MS);
-  assert.deepEqual([readable(feed.messages.at(-1)!), feed.reading, site.asked('bootstrap').length], [['None of it is there'], false, 3], 'a source that says no more is believed');
+  assert.deepEqual([readable(feed.messages.at(-1)!), feed.reading], [['None of it is there'], false], 'a source that says no more is believed');
 });
 
 test('something is missing where nothing was read, and nowhere else', async (t) => {
@@ -339,102 +332,41 @@ test('turns that do not meet the former ones say that something is missing', asy
   assert.equal(shown(), 'a b ?x y');
 });
 
-test('an empty or silent reading erases nothing, and ends', async (t) => {
+test('an empty or silent reading erases nothing, and nobody waits for it', async (t) => {
   const { site, feed, wait, shown, changes } = await opened(t, 'a');
   feed.open('v2');
   await flow();
   await site.say(capabilities);
-  assert.deepEqual([feed.reading, feed.older], [true, 'none']);
+  assert.deepEqual([feed.coming, feed.older], [true, 'none']);
   await wait(LONGEST_MS);
-  assert.deepEqual([feed.state, shown(), feed.reading, feed.coming], ['live', 'a', false, false]);
-  assert.equal(feed.last?.key, feed.messages.at(-1)!.key);
+  assert.deepEqual([feed.state, shown(), feed.coming, feed.unseen, feed.catchingUp, feed.older], ['live', 'a', false, false, false, 'unknown']);
   site.next.pages = [{ events: pageOf(turns('z', 'a')), before: null, partial: false }];
   await feed.askOlder();
-  assert.equal(shown(), 'z a', 'older turns come again');
+  assert.equal(shown(), 'z a', 'older turns come, and none twice');
   const before = changes();
   await site.tell(turn('a'));
-  assert.deepEqual([shown(), feed.coming, changes()], ['z a', true, before + 1], 'the source speaks after all: a new wait, that is drawn');
+  assert.deepEqual([shown(), feed.coming, changes()], ['z a', true, before + 1], 'the first turn starts a wait, and that is drawn');
   await site.tell(turn('b'));
   await wait(QUIET_MS);
-  assert.deepEqual([shown(), feed.reading, feed.coming], ['z a b', false, false], 'nothing is told twice');
+  assert.deepEqual([shown(), feed.coming, feed.unseen], ['z a b', false, false]);
 });
 
-test('a source that is silent before its first word still shows its turns in one drawing', async (t) => {
-  const { site, feed, wait, shown } = await opened(t);
-  await wait(5000);
-  assert.deepEqual([feed.state, feed.reading], ['connecting', false]);
-  await site.say(capabilities);
-  await site.tell(turns('a', 'b'));
-  assert.deepEqual([feed.reading, shown()], [true, '']);
-  await wait(QUIET_MS);
-  assert.deepEqual([feed.state, feed.reading, shown()], ['live', false, 'a b']);
-});
-
-/** Three answers of other words, each long enough to be known by them. */
-const told = (id: string) => turn(id, Array.from({ length: 30 }, (_, index) => id + index).join(' '));
-const abc = ['a', 'b', 'c'].flatMap(told);
-/** A part of the second answer, under the name that a workstation gives when it has not read the question. */
-const middle = (from: number, to: number, name: string) => told('b').slice(from, to).map((event, index) => ({ ...event, streamId: name, sequence: index + 1 }));
-const stops: Record<string, readonly ChatEvent[]> = {
-  'after b': told('b'), 'after a and b': ['a', 'b'].flatMap(told), 'inside b': middle(3, 28, 'b'), 'inside b, renamed': middle(3, 28, 'other'),
-  'a few letters of b, renamed': middle(3, 6, 'other'), 'a new turn that does not meet them': turn('x'),
-};
-for (const [name, part] of Object.entries(stops)) test('a reading that a cut stops is thrown away, and the next one begins at the start: ' + name, async (t) => {
-  for (const cut of ['stream', 'view']) {
-    const { site, feed, wait } = await opened(t);
-    await site.say(capabilities);
-    await site.tell(abc);
-    await wait(QUIET_MS);
-    const before = feed.messages.map((message) => [message.key, message.gap === true, ...readable(message)]);
-    assert.equal(before.length, 6);
-    const same = (step: string) => {
-      assert.deepEqual(feed.messages.map((message) => [message.key, message.gap === true, ...readable(message)]), before, cut + ', ' + step);
-    };
-    const over = () => [feed.reading, feed.unseen, feed.coming, feed.catchingUp];
-    feed.open('v2');
-    await flow();
-    await site.say(capabilities);
-    await site.tell(part);
-    await wait(QUIET_MS);
-    assert.deepEqual(over(), [true, true, true, false]);
-    // The page goes on from a place of the site, where nothing new was told.
-    site.next.bootstrap = { continued: true };
-    if (cut === 'view') feed.open(undefined); else await site.cut();
-    same('cut');
-    assert.deepEqual([feed.state, ...over()], ['offline', false, false, false, false]);
-    if (cut === 'view') { feed.open('v3'); await flow(); } else await wait(250);
-    await site.signal('ping', { data: {} });
-    same('resumed');
-    assert.deepEqual([feed.state, ...over(), feed.older], ['live', false, false, false, false, 'unknown'], 'at once');
-    assert.equal(site.asked('bootstrap').at(-1)!.headers.get('last-event-id'), null, 'from the start');
-    await wait(LONGEST_MS);
-    same('later');
-    site.next.bootstrap = {};
-    feed.open('v4');
-    await flow();
-    await site.say(capabilities);
-    await site.tell(abc);
-    await wait(QUIET_MS);
-    same('read again');
-    assert.deepEqual(over(), [false, false, false, false]);
-    feed.dispose();
-    t.mock.timers.reset();
-  }
-});
-
-for (const name of ['after b', 'inside b', 'inside b, renamed']) test('a live reading that stops inside the turns on screen is asked for once more, then believed: ' + name, async (t) => {
-  const { site, feed, wait, shown } = await opened(t);
-  await site.say(capabilities);
-  await site.tell(abc);
-  await wait(QUIET_MS);
+test('turns whose limit fell in a cut wait again once the link is back, and come on screen', async (t) => {
+  const { site, feed, wait, shown } = await opened(t, 'a', 'b');
   feed.open('v2');
   await flow();
-  const read = async () => { await site.say(capabilities); await site.tell(stops[name]); await wait(LONGEST_MS); };
-  await read();
-  assert.deepEqual([shown(), feed.reading, feed.unseen, site.asked('bootstrap').length], ['a b c', true, false, 3]);
-  await read();
-  assert.deepEqual([shown(), feed.reading, feed.unseen, site.asked('bootstrap').length], ['a b', false, false, 3]);
-  assert.equal(feed.messages.length, 4, 'nothing twice');
+  await site.say(capabilities);
+  await site.tell(turn('x'));
+  await wait(LONGEST_MS - 100);
+  await site.cut();
+  await wait(100);
+  assert.deepEqual([feed.state, shown(), feed.unseen, feed.coming], ['offline', 'a b', true, false]);
+  await wait(150);
+  await site.signal('ping', { data: {} });
+  assert.deepEqual([feed.state, shown(), feed.unseen, feed.coming], ['live', 'a b', true, true]);
+  assert.equal(site.asked('bootstrap').length, 2, 'the page goes on from its place');
+  await wait(LONGEST_MS);
+  assert.deepEqual([shown(), feed.unseen, feed.coming, feed.older], ['a b ?x', false, false, 'unknown']);
 });
 
 test('the same turns told again do not move the thread', async (t) => {

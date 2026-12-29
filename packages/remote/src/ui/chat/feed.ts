@@ -130,7 +130,9 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
   function settle() {
     clearTimeout(quiet);
     quiet = setTimeout(() => replace(false), QUIET_MS);
-    limit ??= setTimeout(() => { limit = undefined; replace(true); changed(); }, owed || messages().length ? LONGEST_MS : FIRST_MS);
+    if (limit !== undefined) return;
+    limit = setTimeout(() => { limit = undefined; replace(true); changed(); }, owed || messages().length ? LONGEST_MS : FIRST_MS);
+    changed();
   }
 
   /** Without one more of them for a while, nobody waits for the others. A live event looks like one of them: it never moves the limit. */
@@ -210,6 +212,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
       if (value === 'closed') closing = setTimeout(() => { erase(); state = 'closed'; changed(); }, CLOSED_MS);
       state = value === 'closed' ? 'offline' : value;
       empty ||= value === 'unavailable' && !messages().length;
+      // Its limit fell in the cut: these turns wait for the screen again, and end live.
+      if (value === 'live' && incoming?.messages.length && limit === undefined && !owed) settle();
       changed();
     },
     start({ continued, truncated, events }: { readonly continued: boolean; readonly truncated: boolean; readonly events: readonly ChatEvent[] }) {
@@ -235,11 +239,13 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     receipt,
   };
 
+  /** A reading that told no turn in its time stays ready for the first one. Nobody waits for it. */
+  const awaited = () => incoming !== undefined && (incoming.messages.length > 0 || limit !== undefined || owed > 0);
   const older = (): OlderState => {
     const [top] = messages();
     if (!top || top.key === first) return 'none';
     if (answer === 'refused') return 'refused';
-    if (state !== 'live' || incoming || before === null) return 'none';
+    if (state !== 'live' || awaited() || before === null) return 'none';
     if (asking && shown) return 'loading';
     return answer ?? (before === undefined ? 'unknown' : 'offered');
   };
@@ -292,8 +298,10 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
           break;
         }
         before = page.before;
-        if (!page.messages.length) continue;
-        pages = [page.messages, ...pages];
+        // Beside a reading without a turn, the site does not know what is on screen: its page can hold a part of it.
+        const turns = incoming ? page.messages.filter(({ key }) => !live.messages.some((message) => message.key === key)) : page.messages;
+        if (!turns.length) continue;
+        pages = [turns, ...pages];
         if (earlier.messages.length) earlier = above(earlier.shown, joined([...pages, live.messages]));
         if (!earlier.messages.length && (!covered || messages()[0].key !== top.key)) break;
       }
