@@ -99,9 +99,10 @@ test('an agent asks, the owner clicks, the agent gets the address, then closes t
   assert.equal(asked.status, 'confirmation_required');
   assert.deepEqual([await rows(), (await tool('artifacts_get', { artifactId })).visibility], [[], 'private']);
   const page = await openPagesBrowser(t, port, cookie);
+  await page.setExtraHTTPHeaders({ 'Accept-Language': 'en' });
   await page.goto(asked.managementUrl);
   await page.getByRole('button', { name: 'Open to everyone' }).click();
-  await page.getByRole('heading', { name: 'Everyone can open this page' }).waitFor();
+  await page.getByRole('heading', { name: 'Your page is open to everyone' }).waitFor();
   const { status, publicUrl } = await set('neutral');
   assert.deepEqual([status, publicUrl], ['unchanged', `https://${artifactId}.${rawBase}/`]);
   const { artifacts } = await tool('artifacts_list', {});

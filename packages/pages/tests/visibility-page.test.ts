@@ -79,14 +79,15 @@ test('a click opens the page to everyone, another one closes it', { timeout: 60_
   const page = await browse('owner');
   await page.goto(site + path('neutral'));
   const text = await page.locator('main').innerText();
-  for (const part of ['A <b>title</b>', `https://${id}.${rawBase}/`, 'read and copy it', 'Every later version is public at once']) assert.ok(text.includes(part), text);
+  for (const part of ['"A <b>title</b>"\n', `Future public address: https://${id}.${rawBase}/`, 'read and copy it, without an account',
+    'as soon as it is published', 'stay hidden from visitors', 'Copies already made will remain']) assert.ok(text.includes(part), text);
   assert.equal(state.visibility, 'private', 'looking changes nothing');
   await page.getByRole('button', { name: 'Open to everyone' }).click();
-  await page.getByRole('heading', { name: 'Everyone can open this page' }).waitFor();
+  await page.getByRole('heading', { name: 'Your page is open to everyone' }).waitFor();
   assert.deepEqual([state.visibility, page.url()], ['neutral', site + path('neutral')]);
   assert.equal(await page.getByRole('link').getAttribute('href'), `https://${id}.${rawBase}/`);
-  await page.getByRole('button', { name: 'Make private' }).click();
-  await page.getByRole('heading', { name: 'This page is private' }).waitFor();
+  await page.getByRole('button', { name: 'Close the page' }).click();
+  await page.getByRole('heading', { name: 'Your page is closed' }).waitFor();
   assert.deepEqual([state.visibility, page.url()], ['private', site + path('private')]);
 });
 
@@ -95,10 +96,10 @@ test('an administrator closes the page, then blocks and unblocks the account of 
   state.visibility = 'neutral';
   const page = await browse('admin');
   await page.goto(site + path('private'));
-  await page.getByRole('button', { name: 'Make private' }).click();
-  await page.getByRole('heading', { name: 'This page is private' }).waitFor();
+  await page.getByRole('button', { name: 'Close the page' }).click();
+  await page.getByRole('heading', { name: 'This page is closed' }).waitFor();
   assert.equal(state.visibility, 'private');
-  assert.equal(await page.getByRole('link', { name: 'Open it to everyone' }).count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'Open to everyone' }).count(), 0);
   await page.getByRole('link', { name: 'Block the account of its owner' }).click();
   for (const [name, blocked, heading] of [['Block the account', true, 'The owner of this page is blocked'],
     ['Unblock the account', false, 'Block the owner of this page?']] as const) {

@@ -36,27 +36,41 @@ async function accountPage(say: Say, pages: PublicPages, artifactId: string, act
     : formPage(say, say('Bloquer le propriétaire de cette page ?', 'Block the owner of this page?'), text + button('block', say('Bloquer le compte', 'Block the account')));
 }
 
-const english: Say = (_fr, en) => en;
-
-async function statePage(pages: PublicPages, artifactId: string, actor: SiteActor, to: 'private' | 'neutral') {
+/** The page follows the state read from the database. `to` only matters while the page is private. */
+async function statePage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor, to: 'private' | 'neutral') {
   const { title, visibility, isOwner } = await pages.look(artifactId, actor, to);
-  const name = `<p>Page: <strong>${plainLine(title) || artifactId}</strong></p>`;
-  const link = (url: string) => `<a href="${url}">${url}</a>`;
-  if (to === 'private') {
-    const block = actor.admin && !isOwner ? '<p><a href="?to=block">Block the account of its owner</a></p>' : '';
-    const named = 'Only the people named by its owner can open a private page, signed in.';
-    return visibility === 'private'
-      ? formPage(english, 'This page is private', `${name}<p>${named}</p>${isOwner ? '<p><a href="?to=neutral">Open it to everyone</a></p>' : ''}${block}`)
-      : formPage(english, 'Make this page private?', `${name}<p>Everyone can open it now: ${link(pages.publicUrl(artifactId, visibility))}</p>
-        <p>${named} Copies kept by visitors remain.</p>${button('private', 'Make private')}${block}`);
+  const line = plainLine(title) || artifactId;
+  const name = say(`« ${line} »`, `"${line}"`);
+  const open = say('Ouvrir à tout le monde', 'Open to everyone');
+  const block = actor.admin && !isOwner
+    ? `<p><a href="?to=block">${say('Bloquer le compte de son propriétaire', 'Block the account of its owner')}</a></p>` : '';
+  if (visibility !== 'private') {
+    const address = pages.publicUrl(artifactId, visibility);
+    return formPage(say, isOwner ? say('Ta page est ouverte à tout le monde', 'Your page is open to everyone')
+      : say('Cette page est ouverte à tout le monde', 'This page is open to everyone'),
+    paragraphs(name, `<a href="${address}">${address}</a>`) + button('private', say('Refermer la page', 'Close the page')) +
+    paragraphs(isOwner ? say("Seules les personnes que tu as nommées pourront alors l'ouvrir.", 'Only the people you named will then be able to open it.')
+      : say("Seules les personnes nommées par son propriétaire pourront alors l'ouvrir.", 'Only the people named by its owner will then be able to open it.')) +
+    // An assistant gives the link with `neutral`.
+    (to === 'neutral' ? paragraphs(say("Tu peux retourner à ton assistant et lui dire que c'est fait.", 'You can go back to your assistant and say it is done.')) : '') + block);
   }
-  const address = pages.publicUrl(artifactId, to);
-  return visibility === to
-    ? formPage(english, 'Everyone can open this page', `${name}<p>Public address: ${link(address)}</p>
-      <p>Every later version is public at once.</p>${button('private', 'Make private')}`)
-    : formPage(english, 'Open this page to everyone?', `${name}<p>It is ${visibility} now. Its public address will be <code>${address}</code></p>
-      <p>Everyone on the Internet can read and copy it, without an account.</p><p>Every later version is public at once.</p>
-      ${button(to, 'Open to everyone')}<p>You can make it private again here at any time.</p>`);
+  if (to === 'private') {
+    const kept = say('Les copies déjà faites et les onglets déjà ouverts restent.', 'Copies already made and tabs already open remain.');
+    return isOwner
+      ? formPage(say, say('Ta page est refermée', 'Your page is closed'), paragraphs(name,
+        `${say("Seules les personnes que tu as nommées peuvent l'ouvrir.", 'Only the people you named can open it.')} ${kept}`,
+        `<a href="?to=neutral">${open}</a>`))
+      : formPage(say, say('Cette page est refermée', 'This page is closed'), paragraphs(name,
+        `${say("Seules les personnes nommées par son propriétaire peuvent l'ouvrir.", 'Only the people named by its owner can open it.')} ${kept}`) + block);
+  }
+  return formPage(say, say('Ouvrir cette page à tout le monde ?', 'Open this page to everyone?'), paragraphs(name,
+    `${say('Future adresse publique :', 'Future public address:')} ${pages.publicUrl(artifactId, to)}`,
+    say("Aujourd'hui, seules les personnes que tu as nommées peuvent l'ouvrir.", 'Today, only the people you named can open it.'),
+    say('Toute personne sur Internet pourra la lire et la copier, sans compte.', 'Anyone on the Internet will be able to read and copy it, without an account.'),
+    say('Chaque nouvelle version sera publique dès sa publication.', 'Each new version will be public as soon as it is published.'),
+    say('Les commentaires, les noms et les anciennes versions restent invisibles pour les visiteurs.', 'Comments, names and older versions stay hidden from visitors.'),
+    say('Tu pourras la refermer à tout moment. Les copies déjà faites resteront.', 'You can close it at any time. Copies already made will remain.')) +
+    button(to, open) + paragraphs(`<a href="/p/${artifactId}">${say('Ne rien changer', 'Change nothing')}</a>`));
 }
 
 /** Where the owner opens a page to everyone, or closes it. The session of the browser is the only proof accepted. */
@@ -82,7 +96,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
       return go(here);
     }
     return to === 'block' || to === 'unblock' ? await accountPage(say, pages, artifactId, actor)
-      : await statePage(pages, artifactId, actor, to);
+      : await statePage(say, pages, artifactId, actor, to);
   } catch (cause) {
     if (!(cause instanceof RequestError)) return failurePage(say, method === 'POST', here);
     const [heading, text] = refusal(say, cause.code, actor);
