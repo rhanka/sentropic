@@ -3,7 +3,7 @@
   import { Alert, Avatar, Button, Combobox, Modal, Select, Tag, type ComboboxOption } from '@sentropic/design-system-svelte';
   import { normalizeEmail } from '../../../core/src/email.ts';
   import type { PageAccessChange, PageAccessEntry, SharePerson, ShareRole } from '../../../core/src/ports/pages.ts';
-  import { pageError, sharing } from './api.ts';
+  import { pageError, requestCode, sharing } from './api.ts';
   import { translate } from './locale.ts';
 
   // These props extend the pinned Combobox at build time.
@@ -32,6 +32,7 @@
   let error = $state('');
   let lookupError = $state('');
   let status = $state('');
+  let refreshWarning = $state<{ message: string; afterRefresh?: () => void }>();
   let removal = $state<string>();
   let body: HTMLDivElement | undefined;
 
@@ -107,21 +108,58 @@
     void run(async () => { access = await sharing.listAccess(pageId); }, $translate('Impossible de charger les accès.', 'Access could not be loaded.'));
   });
 
+  async function refreshAfterWrite(message: string, afterRefresh?: () => void) {
+    try {
+      access = await sharing.listAccess(pageId);
+    } catch {
+      refreshWarning = { message, afterRefresh };
+      return;
+    }
+    refreshWarning = undefined;
+    afterRefresh?.();
+  }
+
+  async function retryRefresh(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    const button = event.currentTarget;
+    const warning = refreshWarning;
+    if (!warning) return;
+    await run(() => refreshAfterWrite(warning.message, warning.afterRefresh), warning.message);
+    await tick();
+    if (refreshWarning) button.focus();
+    else body?.querySelector<HTMLElement>('.share-access-label')?.focus();
+  }
+
   function selectRecipient(value: string) {
     selected = options.find((option) => option.value === value && !option.disabled);
   }
 
-  function change(change: PageAccessChange, addedName?: string) {
-    void run(async () => {
+  function focusAccess() {
+    body?.querySelector<HTMLElement>('.share-search input, .share-access-label')?.focus();
+  }
+
+  async function change(change: Exclude<PageAccessChange, { revoke: string }>, addedName?: string, control?: HTMLElement) {
+    if (busy) return;
+    await run(async () => {
       await sharing.setAccess(pageId, change);
+      if ('grantId' in change) {
+        access = access.map((entry) => entry.grantId === change.grantId ? { ...entry, role: change.role } : entry);
+      }
       if (addedName) {
         status = $translate(`Accès donné à ${addedName}.`, `Access given to ${addedName}.`);
         selected = undefined;
         input = '';
         addRole = 'commenter';
       }
-      access = await sharing.listAccess(pageId);
+      await refreshAfterWrite($translate(
+        "L'accès est enregistré, mais la liste n'a pas pu être actualisée.",
+        'The access is saved, but the list could not be refreshed.',
+      ));
     }, $translate('Impossible de modifier le partage.', 'Sharing could not be updated.'));
+    await tick();
+    if (control?.isConnected) control.focus();
+    else if ('grantId' in change && removal === change.grantId) body?.querySelector<HTMLButtonElement>('.share-keep')?.focus();
+    else if ('grantId' in change && removeButton(change.grantId)) removeButton(change.grantId)?.focus();
+    else focusAccess();
   }
 
   function share(event: SubmitEvent) {
@@ -133,7 +171,7 @@
     const role = event.currentTarget.value;
     // Keep showing the saved role until the new value is confirmed.
     event.currentTarget.value = entry.role;
-    if (role === 'viewer' || role === 'commenter') change({ grantId: entry.grantId, role });
+    if (role === 'viewer' || role === 'commenter') void change({ grantId: entry.grantId, role }, undefined, event.currentTarget);
   }
 
   function removeButton(grantId?: string) {
@@ -155,13 +193,35 @@
 
   async function removeAccess(grantId: string, name: string) {
     const next = access[access.findIndex((entry) => entry.grantId === grantId) + 1]?.grantId;
+    const failure = $translate("Impossible de retirer l'accès.", 'Access could not be removed.');
     await run(async () => {
-      await sharing.setAccess(pageId, { revoke: grantId });
+      try {
+        await sharing.setAccess(pageId, { revoke: grantId });
+      } catch (writeError) {
+        try {
+          access = await sharing.listAccess(pageId);
+          refreshWarning = undefined;
+        } catch (readError) {
+          const writeMessage = requestCode(writeError) === 'page_not_found' ? failure : lookupMessage(writeError, failure);
+          error = lookupMessage(readError, writeMessage);
+          return;
+        }
+        if (access.some((entry) => entry.grantId === grantId)) {
+          error = requestCode(writeError) === 'page_not_found' ? failure : lookupMessage(writeError, failure);
+          return;
+        }
+        removal = undefined;
+        status = $translate('Cet accès était déjà retiré.', 'This access was already removed.');
+        return;
+      }
       removal = undefined;
       access = access.filter((entry) => entry.grantId !== grantId);
       status = $translate(`Accès retiré à ${name}.`, `Access removed for ${name}.`);
-      access = await sharing.listAccess(pageId);
-    }, $translate("Impossible de retirer l'accès.", 'Access could not be removed.'));
+      await refreshAfterWrite($translate(
+        "L'accès est retiré, mais la liste n'a pas pu être actualisée.",
+        'Access is removed, but the list could not be refreshed.',
+      ));
+    }, failure);
     await tick();
     if (removal === grantId) body?.querySelector<HTMLButtonElement>('.share-confirm')?.focus();
     else (removeButton(next) ?? body?.querySelector<HTMLElement>('.share-search input, .share-access-label'))?.focus();
@@ -246,7 +306,8 @@
             </div>
             {#if moderation}
               {#if entry.role === 'commenter'}
-                <Button class="share-role" size="sm" variant="secondary" disabled={busy} onclick={() => change({ grantId: entry.grantId, role: 'viewer' })}>
+                <Button class="share-role" size="sm" variant="secondary" disabled={busy}
+                  onclick={(event) => change({ grantId: entry.grantId, role: 'viewer' }, undefined, event.currentTarget)}>
                   {$translate('Passer en lecteur', 'Change to viewer')}
                 </Button>
               {:else}
@@ -275,7 +336,10 @@
           </li>
         {/each}
       </ul>
-      <p class="share-status field-hint" role="status">{status}</p>
+      <p class="share-status field-hint" role="status">{refreshWarning?.message ?? status}</p>
+      {#if refreshWarning}
+        <Button variant="secondary" disabled={busy} onclick={retryRefresh}>{$translate('Actualiser', 'Refresh')}</Button>
+      {/if}
     </section>
   </div>
   {#snippet footer()}
