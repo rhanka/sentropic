@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.9
+
+- Accept `http://127.0.0.1/<path>/{callback-id}` as a registered redirect of a public client: at request time the marker stands for exactly 22 base64url characters. `matchesRegisteredRedirectUri` takes a third argument, `publicClient`, `false` by default.
+- Announce `refresh_token` and `offline_access` in the metadata when the request names no client. With `client_id`, the answer stays specific to that client.
+- Ignore `offline_access` instead of refusing the sign-in when the client may not renew. No refresh token is issued and the token answer omits the scope.
+- Log a known client id that contains `/`.
+
 ## 0.19.8
 
 - Add `readSessionForRestriction` for the host's emergency stop only, including during revocation-store outages.
