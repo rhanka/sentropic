@@ -51,8 +51,10 @@ const answered = <T>(work: Promise<T>) => work.catch((cause: unknown) => {
   throw new NoAnswer('No answer', { cause });
 });
 
-export const lastDecision = (artifactId: '$1' | 'a.id') =>
-  `SELECT verdict FROM pages_app.public_checks WHERE artifact_id=${artifactId} AND decided_by IS NOT NULL ORDER BY checked_at DESC LIMIT 1`;
+/** A declaration, not a constant: public-pages.ts uses it while the two modules load. */
+export function lastDecision(artifactId: '$1' | 'a.id') {
+  return `SELECT verdict FROM pages_app.public_checks WHERE artifact_id=${artifactId} AND decided_by IS NOT NULL ORDER BY checked_at DESC LIMIT 1`;
+}
 /** Shows the present version of a page if it was accepted. Any other one, even a later answer, stays hidden. */
 export const showAccepted = (tx: FinalizeTxClient, artifactId: string) => tx.query(`UPDATE pages_app.public_pages v
   SET release_id=c.release_id FROM artifacts.artifact_current c JOIN pages_app.public_checks k ON k.release_id=c.release_id AND k.verdict='ok'
