@@ -43,6 +43,19 @@ export function matches(pattern: string, name: string) {
   const labels = pattern.split('.');
   return parts.length === labels.length && labels.every((p, i) => p === '{uuid}' ? uuid.test(parts[i]) : p === parts[i]);
 }
+export const anyDomain = '{domain}';
+// At least two parts, and a last part that starts with a letter: no address, no local name.
+const domain = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+/** Whether {domain} may take a name: never one of another pattern, nor of the domain of a fixed host, on any port. */
+export function isOwnDomain(name: string, patterns: Iterable<string>) {
+  if (!domain.test(name)) return false;
+  for (const pattern of patterns) {
+    if (pattern === anyDomain) continue;
+    const base = pattern.split('.').filter(p => p !== '{uuid}').slice(-2).join('.');
+    if (matches(pattern, name) || name === base || name.endsWith('.' + base)) return false;
+  }
+  return true;
+}
 function overlaps(a: string, b: string) {
   const other = b.split('.');
   return a.split('.').length === other.length && a.split('.').every((p, i) =>
@@ -70,6 +83,7 @@ function parseSlot(value: unknown, catalog: ReadonlyMap<string, Entry>, replicas
   const use = id(m.use, 'use');
   check(m.mode === 'local' || m.mode === 'worker', 'mode');
   const hosts = list(m.hosts, 'hosts').map(name => {
+    if (name === anyDomain) return anyDomain;
     check(typeof name === 'string' && name.replace('{uuid}', 'x'.repeat(36)).length <= 253 &&
       name.split('.').every(p => label.test(p) || p === '{uuid}') && name.split('{uuid}').length <= 2, 'hosts');
     return name;
@@ -131,6 +145,7 @@ export function parseConfig(text: string, catalog = registry) {
     for (const name of m.hosts) {
       for (const key of claims.keys()) check(key === name || !overlaps(key, name), 'hosts');
       const group = claims.get(name) ?? [];
+      check(name !== anyDomain || !group.length, 'hosts');
       for (const s of group) {
         check(s.port === m.port && s !== m, 'hosts');
         const a = s.mount + '/', b = m.mount + '/';

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { IncomingMessage, Server, STATUS_CODES, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
 import { getRequestListener } from '@hono/node-server';
-import { matches, type Config, type Slot } from './config.ts';
+import { anyDomain, isOwnDomain, matches, type Config, type Slot } from './config.ts';
 import { createClusterMeshPlugin, createClusterMeshRuntime, createClusterMeshUpgradeBridge } from './mesh.mjs';
 import { health } from './health.ts';
 import type { Factory, Service } from './registry.ts';
@@ -350,7 +350,8 @@ export async function serve(config: Config, {
         if (signal.aborted) return 503;
         const name = authority(req, port);
         if (!name || name.includes('{')) return 421;
-        const group = groups.find(([pattern]) => matches(pattern, name))?.[1];
+        const group = groups.find(([pattern]) => matches(pattern, name))?.[1] ??
+          (isOwnDomain(name, config.claims.keys()) ? groups.find(([pattern]) => pattern === anyDomain)?.[1] : undefined);
         if (!group) return 421;
         const path = req.url!.split('?', 1)[0];
         const slot = group.find(s => s.mount === '/' || path === s.mount || path.startsWith(s.mount + '/'));
