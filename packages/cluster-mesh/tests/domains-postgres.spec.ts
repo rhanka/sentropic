@@ -6,11 +6,11 @@ import type { DomainRecord } from '../src/domains/contract.js';
 const time = '2026-12-29T10:00:00.000Z';
 const record: DomainRecord = {
   id: '11111111-2222-4333-8444-555555555555', scope: 'prod', name: 'www.example.test', accountId: 'alice', target: 'page:1',
-  label: 'd-x', redirectTo: null, state: 'waiting_dns', problem: 'records_missing', seen: [{ name: 'www.example.test', type: 'A', value: '192.0.2.9' }],
+  label: 'd-x', state: 'waiting_dns', problem: 'records_missing', seen: [{ name: 'www.example.test', type: 'A', value: '192.0.2.9' }],
   certificateUntil: null, provedAt: null, checkedAt: time, nextCheckAt: time, problemSince: null, createdAt: time, endedAt: null, endReason: null,
 };
 const row = {
-  id: record.id, scope: 'prod', name: record.name, account_id: 'alice', target: 'page:1', label: 'd-x', redirect_to: null,
+  id: record.id, scope: 'prod', name: record.name, account_id: 'alice', target: 'page:1', label: 'd-x',
   state: 'waiting_dns', problem: 'records_missing', seen: record.seen, certificate_until: null, proved_at: null, checked_at: new Date(time),
   next_check_at: new Date(time), problem_since: null, created_at: new Date(time), ended_at: null, end_reason: null,
 };

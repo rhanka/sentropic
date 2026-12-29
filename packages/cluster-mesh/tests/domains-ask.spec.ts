@@ -74,25 +74,12 @@ onEachStore('asking for a domain', (make) => {
     expect((await world.ask()).label).not.toBe(label);
   });
 
-  it('shares the label in a pair, and ends the pair with its main name', async () => {
-    const world = createWorld(make());
-    await expect(world.ask('alice', 'page:1', 'example.test', NAME)).rejects.toMatchObject({ code: 'main_name_missing' });
-    const main = await world.ask('alice', 'page:1');
-    const other = await world.ask('alice', 'page:1', 'example.test', NAME);
-    expect(other).toMatchObject({ label: main.label, redirectTo: NAME });
-    await expect(world.ask('alice', 'page:1', 'third.example.test', NAME)).rejects.toMatchObject({ code: 'target_has_domain' });
-    expect(await world.lookAfter(other.id, MINUTE, right(main.label))).toMatchObject({ state: 'waiting_certificate' });
-    expect(await world.lookAfter(main.id, 7 * DAY, right(main.label))).toMatchObject({ state: 'ended', endReason: 'expired' });
-    expect(await world.register.check(other.id)).toMatchObject({ state: 'ended', endReason: 'expired' });
-  });
-
-  it('ends all names of a target that is gone', async () => {
+  it('ends the name of a target that is gone', async () => {
     const world = createWorld(make());
     await world.activate('alice', 'page:1');
-    await world.ask('alice', 'page:1', 'example.test', NAME);
     await world.ask('alice', 'page:2', 'two.example.test');
     expect((await world.register.endTarget('page:1')).map(({ name, endReason }) => [name, endReason]))
-      .toEqual([['example.test', 'target_gone'], [NAME, 'target_gone']]);
+      .toEqual([[NAME, 'target_gone']]);
     expect(await world.registerFor('preprod').endTarget('page:2')).toEqual([]);
   });
 });

@@ -30,8 +30,8 @@ export const createWorld = (store: DomainsStore = createMemoryDomainsStore()) =>
     dns: { look: async () => { world.looks += 1; await world.during(); return world.sight; } },
   });
   const register = registerFor('prod');
-  const ask = async (accountId = 'alice', target = `page:${accountId}`, name = NAME, redirectTo?: string) =>
-    (await register.ask({ accountId, target, name, ...(redirectTo ? { redirectTo } : {}) })).domain;
+  const ask = async (accountId = 'alice', target = `page:${accountId}`, name = NAME) =>
+    (await register.ask({ accountId, target, name })).domain;
   const lookAfter = async (id: string, wait: number, sight: DomainSight) => {
     world.now += wait;
     world.sight = sight;

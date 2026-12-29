@@ -11,15 +11,13 @@ export const createMemoryDomainsStore = (): DomainsStore => {
   const live = (): DomainRecord[] => [...records.values()].filter((record) => record.endedAt === null);
   const isHeld = (record: DomainRecord): boolean => record.provedAt !== null;
   const byName = (a: DomainRecord, b: DomainRecord): number => (a.name < b.name ? -1 : 1);
-  const redirectsOf = (main: DomainRecord): DomainRecord[] => live().filter((record) =>
-    record.redirectTo === main.name && record.scope === main.scope && record.accountId === main.accountId);
   const end = (record: DomainRecord, reason: DomainRecord['endReason'], now: string | null): DomainRecord =>
     put({ ...record, state: 'ended', nextCheckAt: null, endedAt: now, endReason: reason });
 
   return Object.freeze<DomainsStore>({
     async insert(record) {
       if (live().some((other) => (other.name === record.name && other.accountId === record.accountId)
-        || (record.redirectTo === null && other.redirectTo === null && other.scope === record.scope && other.target === record.target))) return false;
+        || (other.scope === record.scope && other.target === record.target))) return false;
       put(record);
       return true;
     },
@@ -45,14 +43,13 @@ export const createMemoryDomainsStore = (): DomainsStore => {
         || now.certificateUntil !== previous.certificateUntil) return null;
       if (previous.provedAt === null && next.provedAt !== null) {
         const holder = live().find((record) => record.name === now.name && isHeld(record));
-        if (holder) for (const record of [holder, ...redirectsOf(holder)]) end(record, 'moved', next.provedAt);
+        if (holder) end(holder, 'moved', next.provedAt);
       }
-      if (next.endedAt !== null) for (const record of redirectsOf(now)) end(record, next.endReason, next.endedAt);
       return put(next);
     },
     async end({ scope, target, only }, reason, now) {
       return live().filter((record) => record.scope === scope && record.target === target && (!only
-        || (record.accountId === only.accountId && (record.name === only.name || record.redirectTo === only.name))))
+        || (record.accountId === only.accountId && record.name === only.name)))
         .sort(byName).map((record) => end(record, reason, now));
     },
   });

@@ -27,16 +27,15 @@ onEachStore('two accounts and one domain', (make) => {
     expect(await world.register.held()).toMatchObject([{ id: bob.id }]);
   });
 
-  it('moves the redirect of the holder too, and leaves the requests of others', async () => {
+  it('ends only the holder when the name moves', async () => {
     const world = createWorld(make());
     const alice = await world.activate('alice');
-    const redirect = await world.ask('alice', 'page:alice', 'example.test', NAME);
-    await world.ask('carol');
-    const waiting = await world.ask('carol', 'page:carol', 'example.test', NAME);
+    const other = await world.activate('alice', 'page:2', 'example.test');
+    const waiting = await world.ask('carol');
     const bob = await world.ask('bob');
     await world.lookAfter(bob.id, MINUTE, right(bob.label));
     expect(await world.store.get(alice.id)).toMatchObject({ endReason: 'moved' });
-    expect(await world.store.get(redirect.id)).toMatchObject({ endReason: 'moved' });
+    expect(await world.store.get(other.id)).toMatchObject({ state: 'active' });
     expect(await world.store.get(waiting.id)).toMatchObject({ state: 'waiting_dns' });
   });
 

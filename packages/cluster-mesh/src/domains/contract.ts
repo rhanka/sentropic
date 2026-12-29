@@ -31,8 +31,6 @@ export interface DomainRecord {
   /** What the name shows. Only the host knows its meaning. */
   readonly target: string;
   readonly label: string;
-  /** The main name of a pair, or null when this is a main name. */
-  readonly redirectTo: string | null;
   readonly state: DomainState;
   readonly problem: DomainProblem | null;
   readonly seen: readonly DomainSeen[];
@@ -69,7 +67,7 @@ export interface DomainLookup {
 
 /** Records are never deleted. A "live" record is one that has not ended. */
 export interface DomainsStore {
-  /** False when a live record has the same name and account, or is the main name of the same target. */
+  /** False when a live record has the same name and account, or the same scope and target. */
   insert(record: DomainRecord): Promise<boolean>;
   get(id: string): Promise<DomainRecord | null>;
   /** The last record of each scope and name of the account: live, or ended after `endedAfter`. */
@@ -80,11 +78,10 @@ export interface DomainsStore {
   listHeld(scope: string): Promise<readonly DomainRecord[]>;
   /**
    * Writes `next` over `previous`, or answers null when the record changed meanwhile.
-   * In the same transaction: when `next` is newly proved, the present holder of the name
-   * ends as `moved`; when a main name ends, its redirects end too.
+   * In the same transaction: when `next` is newly proved, the present holder of the name ends as `moved`.
    */
   save(previous: DomainRecord, next: DomainRecord): Promise<DomainRecord | null>;
-  /** Ends the live records of a target, or one name of one account with its redirects. Answers what it ended. */
+  /** Ends the live records of a target, or only one name of one account. Answers what it ended. */
   end(
     filter: { readonly scope: string; readonly target: string; readonly only?: { readonly accountId: string; readonly name: string } },
     reason: DomainEndReason,
@@ -97,7 +94,6 @@ export type DomainErrorCode =
   | 'domain_not_allowed'
   | 'target_has_domain'
   | 'domain_on_other_target'
-  | 'main_name_missing'
   | 'limit_exceeded';
 
 export class DomainError extends Error {

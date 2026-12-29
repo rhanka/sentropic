@@ -3,7 +3,7 @@ import { DomainError, type DomainLookup, type DomainRecord, type DomainsStore } 
 import { isDomainWithin, newDomainLabel, requireDomainName, RESERVED_DOMAIN_ENDINGS } from './name.js';
 import { afterLook, at, certificateProblem, ended, endOf, iso, isWaiting, LABEL_LIFE, MINUTE, nextCheck, STORED_ANSWER } from './rules.js';
 
-/** Own names of one account, the other name of a pair not counted. */
+/** Own names of one account at once. */
 export const DOMAINS_PER_ACCOUNT = 10;
 
 /** A record as answered: `problem` also covers the certificate, `endsAt` is the end if nothing gets better. */
@@ -15,8 +15,6 @@ export interface DomainAsk {
   readonly accountId: string;
   readonly target: string;
   readonly name: string;
-  /** The main name, already asked for the same target. The pair shares its label. */
-  readonly redirectTo?: string;
 }
 
 export interface DomainRegisterOptions {
@@ -70,26 +68,21 @@ export const createDomainRegister = (options: DomainRegisterOptions): DomainRegi
     return record?.scope === scope ? record : null;
   };
 
-  const tryAsk = async (input: DomainAsk, name: string, redirectTo: string | null) => {
+  const tryAsk = async (input: DomainAsk, name: string) => {
     const now = time();
     const known = await store.listAccount(input.accountId, iso(now - LABEL_LIFE));
     const live = known.filter((record) => record.endedAt === null);
     const same = live.find((record) => record.name === name);
     if (same && (same.scope !== scope || same.target !== input.target)) throw new DomainError('domain_on_other_target', same);
-    if (same && same.redirectTo === redirectTo) return { status: 'unchanged' as const, domain: shown(same, now) };
+    if (same) return { status: 'unchanged' as const, domain: shown(same, now) };
     const inScope = live.filter((record) => record.scope === scope);
-    const ofTarget = inScope.filter((record) => record.target === input.target);
-    const main = ofTarget.find((record) => record.redirectTo === null);
-    const inTheWay = same ?? (redirectTo === null ? main : ofTarget.find((record) => record.redirectTo !== null));
+    const inTheWay = inScope.find((record) => record.target === input.target);
     if (inTheWay) throw new DomainError('target_has_domain', inTheWay);
-    if (redirectTo !== null && main?.name !== redirectTo) throw new DomainError('main_name_missing');
-    if (redirectTo === null && inScope.filter((record) => record.redirectTo === null).length >= DOMAINS_PER_ACCOUNT) {
-      throw new DomainError('limit_exceeded');
-    }
+    if (inScope.length >= DOMAINS_PER_ACCOUNT) throw new DomainError('limit_exceeded');
     const before = known.find((record) => record.scope === scope && record.name === name);
     const record: DomainRecord = {
-      id: randomUUID(), scope, name, accountId: input.accountId, target: input.target, redirectTo,
-      label: redirectTo === null ? before?.label ?? newDomainLabel() : main!.label,
+      id: randomUUID(), scope, name, accountId: input.accountId, target: input.target,
+      label: before?.label ?? newDomainLabel(),
       state: 'waiting_dns', problem: 'records_missing', seen: [], certificateUntil: null, provedAt: null, checkedAt: null,
       nextCheckAt: iso(now + 5 * MINUTE), problemSince: null, createdAt: iso(now), endedAt: null, endReason: null,
     };
@@ -99,10 +92,9 @@ export const createDomainRegister = (options: DomainRegisterOptions): DomainRegi
   return Object.freeze<DomainRegister>({
     async ask(input) {
       const name = requireDomainName(input.name);
-      const redirectTo = input.redirectTo === undefined ? null : requireDomainName(input.redirectTo);
       if (isDomainWithin(name, options.refused) || isDomainWithin(name, reserved)) throw new DomainError('domain_not_allowed');
       // A second try reads what another call wrote meanwhile.
-      const result = (await tryAsk(input, name, redirectTo)) ?? (await tryAsk(input, name, redirectTo));
+      const result = (await tryAsk(input, name)) ?? (await tryAsk(input, name));
       // Only a name of another account on the same target is left.
       if (!result) throw new DomainError('target_has_domain');
       return result;
