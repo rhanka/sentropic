@@ -239,6 +239,7 @@ main.reader .reader-error a {
 }
 .share-search .st-combobox__option { min-height: var(--pages-control-height); overflow-wrap: anywhere; }
 .share-detail { display: block; color: var(--st-semantic-text-secondary); font-size: .875rem; }
+.share-search .st-combobox__option[aria-selected="true"] .share-detail { color: inherit; }
 .share-access-label {
   margin: 0;
   color: var(--st-semantic-text-secondary);
