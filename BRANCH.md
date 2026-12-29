@@ -3,7 +3,7 @@
 ## Objective
 - [ ] nginx sends the private files of Pages; the application only checks the right.
 - [ ] First server part only: C1 to C6b bench files, C7 CI lane, C8 signGet, C9 proxy-answer, C10 insertion-mark.
-- [x] Second server part on top of C1 to C10: C11b, C11c, C11a, C12a, C12b, C13a, C14a, C14b only. Not C13b, C15 or later; no yes is given yet.
+- [x] Second server part on top of C1 to C10: C11b, C11c, C11a, C12a, C12b, C13a, C14a, C14b only. Not C15 or later; no yes is given yet. C13b added by Lot 8b.
 - [ ] Nothing built here is called by the running server yet: new modules only.
 
 ## Scope / Guardrails
@@ -37,6 +37,8 @@
   - [x] `apps/instance/worker.ts`
   - [x] `apps/instance/relay.ts`
   - [x] `apps/instance/deploy/rollout.mjs`
+  - [x] `apps/instance/deploy/render.mjs`
+  - [x] `apps/instance/deploy/files.mjs`
   - [x] `apps/instance/products.test.ts`
   - [x] `apps/instance/worker.test.ts`
   - [x] `apps/instance/relay.test.ts`
@@ -67,6 +69,7 @@
 - [x] `BRPF-EX3`: `scripts/ci/ci-static.test.mjs`; reason: the static test counts the artifact lanes and must count the new `private-files` lane (six, eleven members with the static tools); impact: expectation only; rollback: restore the five-lane counts with the lane removal.
 - [x] `BRPF-EX4`: `packages/artifacts/CHANGELOG.md`, `packages/artifacts/src/mcp-core.ts`, `api/src/services/mcp/cluster-registry.ts`, `api/tests/api/app-mcp-installed.test.ts`, `api/tests/api/app-mcp-registry.test.ts`, `package-lock.json`, `api/package-lock.json`; reason: `enforce-package-bump` requires the 0.2.38 bump with its provider version, digest expectations and lock entries in the part that changes `packages/artifacts/src/**`; impact: version strings and the superseded-digest expectation only, the APP-P1 digest value stays stale until regenerated (see build report); rollback: revert the bump files together.
 - [x] `BRPF-EX5`: `scripts/ci/ci-affected-set-lanes.mjs`, `scripts/ci/ci-affected-set-lanes.test.mjs`; reason: the `private-files` lane must start only when `packages/artifacts/nginx/**` or the contract modules it proves change, plus on global changes; impact: one computed `private_files` output read by the bench step only; rollback: remove the output and the step condition.
+- [x] `BRPF-EX6`: `Makefile` (`test-instance` and `test-instance-render` only); reason: C13b `render.mjs` reads `packages/artifacts/nginx/nginx.conf` and `private-files.conf`, which those two targets did not mount; impact: one extra read-only mount `packages/artifacts/nginx:/workspace/packages/artifacts/nginx:ro` in those two targets only, no other target or compose file changes; rollback: remove that mount line (form B rendering then has no generic files in those targets).
 
 ## AI Flaky tests
 - [x] No model call in this branch.
@@ -122,6 +125,10 @@
   - [x] C14b: `describe(request)` with the checks of `handle` gives status, headers, key, size and range, and opens nothing; a ticket is never redeemed
   - [x] C14b tests (1): same headers as `handle` for every type, range, 416 and HEAD, with a read counter at zero (`content-describe.test.ts`)
   - [x] C14b tests (2): missing and anonymous refusals, a ticket is never redeemed, a pinned file is described without opening its stream
+- [x] **Lot 8b — Renderer of the third container (C13b)**
+  - [x] C13b: `files.mjs` (container, ConfigMap with its computed name, Service, policy); `render.mjs` reads `files/<tier>/installation.conf` and the two generic nginx files; without the tier file the rendered bytes are unchanged; no tier file added
+  - [x] C13b tests: every field of STP-APPS.md section 1, computed ConfigMap name, `emerg`, `sndbuf=32k`, no `command` or `args`; form B with an invented tier file, exact form A bytes after its removal
+  - [x] `BRPF-EX6`: one read-only `packages/artifacts/nginx` mount for `test-instance` and `test-instance-render` only
 - [ ] **Lot 9 — Server 2 review corrections (B1 to B6, other findings)**
   - [x] B1/B2: survey starts on the sweep timer and is retried each minute, bounded prefix read, current release first, deleted pages excluded, unusable entries counted unread
   - [x] B3: file check visitor signals, silence bound, per-variant cache keys, reader places, digest line, insertion mark copy
