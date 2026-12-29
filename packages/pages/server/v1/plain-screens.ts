@@ -205,3 +205,89 @@ function retry(say: Say, seconds: number) {
 const reportSubject = (id: string) => `[Signalement Pages] ${id}`;
 export const reportUrl = (contact: string, id: string) =>
   `mailto:${encodeURIComponent(contact)}?subject=${encodeURIComponent(reportSubject(id))}`;
+
+function screenText(say: Say, screen: PlainScreen, values: Values) {
+  switch (screen) {
+    case 'question': return [
+      say('Tout le monde pourra lire et copier cette page.', 'Anyone can read and copy this page.'),
+      say('Chaque nouvelle version vérifiée sera publique.', 'Each checked version will be public.'),
+    ];
+    case 'checking': return [say('Quelques secondes.', 'A few seconds.')];
+    case 'suspended': return values.retryAfterSeconds == null ? [] : [retry(say, values.retryAfterSeconds)];
+    case 'rate_limited': return [retry(say, values.retryAfterSeconds ?? 0)];
+    case 'provider_unavailable': return [say('Réessayez plus tard.', 'Try again later.')];
+    case 'email_not_verified': return [say('Votre adresse e-mail n’est pas vérifiée.', 'Your email address is unverified.')];
+    case 'limit_exceeded': return [say(`Vous avez atteint la limite de ${values.maxOpenPages} pages publiques.`,
+      `You’ve reached the limit of ${values.maxOpenPages} public pages.`)];
+    case 'pages_read_only': return [say('Les pages sont en lecture seule.', 'Pages are read-only.')];
+    case 'not_confirmed': return [say('Le changement reste à confirmer.', 'The change is unconfirmed.')];
+    case 'not_published': return [say('Cette page n’a aucune version publiée.', 'This page has no published version.')];
+    case 'own_account': return [say('Un autre administrateur doit agir.', 'Another administrator must act.')];
+    case 'block': return [say('Ce compte ne pourra plus publier.', 'This account can no longer publish.'),
+      say('Ses pages publiques seront fermées.', 'Their public pages will close.')];
+    case 'blocked': return [say('Ce compte pourra publier de nouveau.', 'This account can publish again.')];
+    case 'accept': return [values.publicAcceptance
+      ? say('Les visiteurs verront cette version.', 'Visitors will see this version.')
+      : say('Le propriétaire pourra la rendre publique.', 'The owner can make it public.')];
+    case 'refuse': return [say('Cette version sera refusée.', 'This version will be refused.'),
+      ...(values.refusalSuspends ? [say('La publication sera aussi suspendue.', 'Publishing will also be suspended.')] : [])];
+    case 'lift': return [say('Le compte pourra réessayer.', 'The account can try again.')];
+    case 'delete_sign_in': return [say("L'adresse e-mail de votre compte doit être vérifiée.",
+      'The email address of your account must be verified.')];
+    case 'delete_approved': return [say(
+      "La page n'est pas encore supprimée. Retournez à votre assistant et dites-lui que c'est fait : il terminera la suppression.",
+      'The page is not deleted yet. Go back to your assistant and say it is done: it will finish the deletion.')];
+    case 'delete': return [say("L'accès à la page et à toutes ses versions sera retiré définitivement.",
+      'This permanently removes access to the page and all its versions.')];
+    default: return [];
+  }
+}
+
+function rootText(say: Say, contact: string) {
+  const url = reportUrl(contact, '<page id>').replace('%40', '@');
+  const link = `<a href="${attribute(url)}">${escaped(plainLine(contact))}</a>`;
+  const subject = escaped(reportSubject('<page id>'));
+  return paragraph(say('Sentropic héberge ces pages. Leurs propriétaires les écrivent.',
+    'Sentropic hosts these pages. Their owners write them.')) + paragraph(say(
+    `Un problème avec une page ? Écrivez à ${link} en collant son lien.`,
+    `A problem with a page? Write to ${link} and paste the page link.`)) + paragraph(say(
+    `Utilisez l’objet <code>${subject}</code> en remplaçant <code>&lt;page id&gt;</code> par l’identifiant de la page.`,
+    `Use the subject <code>${subject}</code> and replace <code>&lt;page id&gt;</code> with the page ID.`));
+}
+
+function renderAction(say: Say, action: PlainAction) {
+  const [fr, en, name] = controls[action.code];
+  const label = icon(name) + say(fr, en);
+  if ('href' in action) {
+    const secondary = action.code === 'publish' ? '' : ' secondary';
+    return `<a href="${attribute(action.href)}" class="plain-button${secondary}">${label}</a>`;
+  }
+  const target = action.post === null ? '' : ` action="${attribute(action.post)}"`;
+  return `<form method="post"${target}><button>${label}</button></form>`;
+}
+
+export function plainScreen(language: string | null | undefined, screen: PlainScreen, values: Values = {}, status = 200) {
+  const lang = locale(language);
+  const say: Say = (fr, en) => lang === 'fr' ? fr : en;
+  const [fr, en, name] = headings[screen];
+  const heading = say(fr, en);
+  const title = plainLine(values.title ?? '') || values.fallbackTitle;
+  const reason = values.reason;
+  const notes = screenText(say, screen, values);
+  const body = (title ? paragraph(`<strong>${escaped(title)}</strong>`) : '') +
+    (values.artifactId ? paragraph(`<small>${escaped(values.artifactId)}</small>`) : '') +
+    (reason ? paragraph(say(...reasonLabels[reason.detail ?? reason.code])) : '') +
+    notes.map(paragraph).join('') +
+    (values.administratorRequired ? paragraph(say('Contactez un administrateur.', 'Contact an administrator.')) : '') +
+    (reason?.path === undefined ? '' : codeBox(plainLine(reason.path) + (reason.line === undefined ? '' : `:${reason.line}`))) +
+    (values.previous ? paragraph(say('L’ancienne version reste visible.', 'The previous version stays visible.')) : '') +
+    (values.address ? codeBox(values.address) : '') +
+    (screen === 'public_root' ? rootText(say, values.contact ?? '') : '') +
+    (values.actions?.length ? `<div class="plain-actions">${values.actions.map((action) => renderAction(say, action)).join('')}</div>` : '');
+  return new Response(
+    `<!doctype html><html lang="${lang}"><meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><title>${heading}</title><style>${style}</style>
+  ${brand}<main><h1 class="plain-title">${icon(name)}${heading}</h1>${body}</main></html>`,
+    { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Referrer-Policy': 'same-origin', 'Cache-Control': 'no-store',
+      'Content-Security-Policy': policy } });
+}
