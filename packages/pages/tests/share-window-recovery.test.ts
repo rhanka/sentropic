@@ -16,12 +16,18 @@ test('saved writes remain successful when the list refresh fails and Refresh onl
   const role = list.getByRole('combobox', { name: `Role for ${longAddress}` });
   const saved = 'The access is saved, but the list could not be refreshed.';
 
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} } });
+  });
   failRefresh(true);
   await field.fill('jade@example.com');
   await dialog.getByRole('button', { name: 'Share', exact: true }).click();
   await dialog.getByText(saved, { exact: true }).waitFor();
   await field.and(page.locator(':focus')).waitFor();
   assert.equal(await list.getByText('jade@example.com').count(), 0);
+  await dialog.getByRole('button', { name: 'Copy link', exact: true }).click();
+  await dialog.getByRole('status').filter({ hasText: 'Link copied.' }).waitFor();
+  assert.equal(await dialog.getByText(saved, { exact: true }).isVisible(), true);
   await refresh.click();
   await refresh.waitFor();
   assert.equal(changes.length, 1);
@@ -66,10 +72,44 @@ for (const failure of ['missing-access', 'lost-answer', 'missing-page', 'retaine
       await dialog.getByText(longAddress, { exact: true }).waitFor({ state: 'hidden' });
       assert.equal(await dialog.getByRole('alert').count(), 0);
     } else {
-      const message = failure === 'missing-page' ? 'Cette page est introuvable ou n’est plus partagée.' : 'Access could not be removed.';
+      const message = failure === 'missing-page'
+        ? 'The removal could not be confirmed. Try again.'
+        : 'Access could not be removed.';
       await dialog.getByRole('alert').filter({ hasText: message }).waitFor();
       await confirm.and(page.locator(':focus')).waitFor();
     }
+  });
+}
+
+for (const result of ['gone', 'saved', 'unchanged'] as const) {
+  test(`a failed role change reports what the refreshed list shows when the access is ${result}`, async (t) => {
+    const browser = await chromium.launch(await browserOptions(t));
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(2000);
+    const { dialog } = await openShareWindow(page, 'en');
+    const role = dialog.getByRole('combobox', { name: `Role for ${longAddress}` });
+    const actualRole = result === 'saved' ? 'viewer' : 'commenter';
+    let reads = 0;
+    await page.route('**/api/artifacts_list_access?*', (route) => {
+      reads++;
+      return route.fulfill({ json: result === 'gone' ? [] : [
+        { grantId: 'camille', displayName: longAddress, emailHint: '', role: actualRole, pending: false },
+      ] });
+    });
+    await page.route('**/api/artifacts_set_access', (route) => result === 'gone'
+      ? route.fulfill({ status: 404, json: { code: 'page_not_found' } })
+      : route.abort());
+    await role.selectOption('viewer');
+    if (result === 'gone') {
+      await dialog.getByRole('status').filter({ hasText: 'This access was already removed.' }).waitFor();
+      await role.waitFor({ state: 'hidden' });
+    } else {
+      await dialog.getByRole('status').filter({ hasText: result === 'saved' ? 'Current role: Viewer.' : 'Current role: Commenter.' }).waitFor();
+      assert.equal(await role.inputValue(), actualRole);
+    }
+    assert.equal(reads, 1);
+    assert.equal(await dialog.getByRole('alert').count(), 0);
   });
 }
 

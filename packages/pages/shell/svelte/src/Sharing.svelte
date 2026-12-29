@@ -111,22 +111,24 @@
     void run(async () => { access = await sharing.listAccess(pageId); }, $translate('Impossible de charger les accès.', 'Access could not be loaded.'));
   });
 
-  async function refreshAfterWrite(message: string, afterRefresh?: () => void) {
+  async function refreshAccess(warning?: NonNullable<typeof refreshWarning>) {
     try {
       access = await sharing.listAccess(pageId);
     } catch {
-      refreshWarning = { message, afterRefresh };
-      return;
+      if (warning) refreshWarning = warning;
+      return false;
     }
     refreshWarning = undefined;
-    afterRefresh?.();
+    if (removal && !access.some((entry) => entry.grantId === removal)) removal = undefined;
+    warning?.afterRefresh?.();
+    return true;
   }
 
   async function retryRefresh(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
     const button = event.currentTarget;
     const warning = refreshWarning;
     if (!warning) return;
-    await run(() => refreshAfterWrite(warning.message, warning.afterRefresh), warning.message);
+    await run(async () => { await refreshAccess(warning); }, warning.message);
     await tick();
     if (refreshWarning) button.focus();
     else body?.querySelector<HTMLElement>('.share-access-label')?.focus();
@@ -140,14 +142,14 @@
     body?.querySelector<HTMLElement>('.share-search input, .share-access-label')?.focus();
   }
 
-  function shareStatus(name: string, address: string | undefined, changed: boolean) {
+  function shareStatus(name: string, address: string | undefined, changed: boolean | undefined) {
     if (changed) return $translate(`Accès donné à ${name}.`, `Access given to ${name}.`);
     if (address && !/[*•]/u.test(address)) {
       const matchesAddress = (label: string) => normalizeEmail(label) === address;
       if (owner && matchesAddress(owner.emailHint)) {
         return $translate(`Rôle actuel de ${name} : Propriétaire.`, `Current role for ${name}: Owner.`);
       }
-      const matches = access.filter((entry) => matchesAddress(entry.displayName) || matchesAddress(entry.emailHint));
+      const matches = access.filter((entry) => matchesAddress(entry.emailHint || entry.displayName));
       if (matches.length === 1) {
         const [entry] = matches;
         return entry.role === 'viewer'
@@ -155,27 +157,61 @@
           : $translate(`Rôle actuel de ${name} : Commentateur.`, `Current role for ${name}: Commenter.`);
       }
     }
-    return $translate('Partage enregistré. Consultez le rôle actuel dans la liste.', 'Sharing saved. Check the current role in the list.');
+    if (changed !== undefined) {
+      return $translate('Partage enregistré. Consultez le rôle actuel dans la liste.', 'Sharing saved. Check the current role in the list.');
+    }
   }
 
-  async function change(change: Exclude<PageAccessChange, { revoke: string }>, control?: HTMLElement) {
-    if (busy) return;
-    const shareName = query;
+  async function writeAccess(change: PageAccessChange, name: string) {
+    const revoking = 'revoke' in change;
+    const failure = revoking
+      ? $translate("Impossible de retirer l'accès.", 'Access could not be removed.')
+      : $translate('Impossible de modifier le partage.', 'Sharing could not be updated.');
     const address = 'email' in change ? change.email : undefined;
     await run(async () => {
-      const changed = await sharing.setAccess(pageId, change);
-      if ('grantId' in change) {
+      let changed: boolean;
+      try {
+        changed = await sharing.setAccess(pageId, change);
+      } catch (cause) {
+        const refreshed = await refreshAccess();
+        const grantId = revoking ? change.revoke : 'grantId' in change ? change.grantId : undefined;
+        const entry = access.find((row) => row.grantId === grantId);
+        if (refreshed && grantId && !entry) {
+          status = $translate('Cet accès était déjà retiré.', 'This access was already removed.');
+        } else if (refreshed && entry && !revoking) {
+          status = entry.role === 'viewer' ? $translate('Rôle actuel : Lecteur.', 'Current role: Viewer.')
+            : $translate('Rôle actuel : Commentateur.', 'Current role: Commenter.');
+        } else {
+          status = refreshed && !grantId ? shareStatus(name, address, undefined) ?? '' : '';
+          if (!status) error = !refreshed && revoking
+            ? $translate("Le retrait n'a pas pu être confirmé. Réessayez.", 'The removal could not be confirmed. Try again.')
+            : requestCode(cause) === 'page_not_found' ? failure : lookupMessage(cause, failure);
+        }
+        return;
+      }
+      if (revoking) {
+        removal = undefined;
+        access = access.filter((entry) => entry.grantId !== change.revoke);
+        status = $translate(`Accès retiré à ${name}.`, `Access removed for ${name}.`);
+      } else if ('grantId' in change) {
         access = access.map((entry) => entry.grantId === change.grantId ? { ...entry, role: change.role } : entry);
       } else {
         selected = undefined;
         input = '';
         addRole = 'commenter';
       }
-      await refreshAfterWrite($translate(
-        "L'accès est enregistré, mais la liste n'a pas pu être actualisée.",
-        'The access is saved, but the list could not be refreshed.',
-      ), 'grantId' in change ? undefined : () => { status = shareStatus(shareName, address, changed); });
-    }, $translate('Impossible de modifier le partage.', 'Sharing could not be updated.'));
+      await refreshAccess({
+        message: revoking
+          ? $translate("L'accès est retiré, mais la liste n'a pas pu être actualisée.", 'Access is removed, but the list could not be refreshed.')
+          : $translate("L'accès est enregistré, mais la liste n'a pas pu être actualisée.", 'The access is saved, but the list could not be refreshed.'),
+        afterRefresh: revoking || 'grantId' in change ? undefined : () => { status = shareStatus(name, address, changed) ?? ''; },
+      });
+    }, failure);
+  }
+
+  async function change(change: Exclude<PageAccessChange, { revoke: string }>, control?: HTMLElement) {
+    if (busy) return;
+    await writeAccess(change, query);
     await tick();
     if (control?.isConnected) control.focus();
     else if ('grantId' in change && removal === change.grantId) body?.querySelector<HTMLButtonElement>('.share-keep')?.focus();
@@ -216,36 +252,9 @@
   }
 
   async function removeAccess(grantId: string, name: string) {
+    if (busy) return;
     const next = orderedAccess[orderedAccess.findIndex((entry) => entry.grantId === grantId) + 1]?.grantId;
-    const failure = $translate("Impossible de retirer l'accès.", 'Access could not be removed.');
-    await run(async () => {
-      try {
-        await sharing.setAccess(pageId, { revoke: grantId });
-      } catch (writeError) {
-        const writeMessage = requestCode(writeError) === 'page_not_found' ? failure : lookupMessage(writeError, failure);
-        try {
-          access = await sharing.listAccess(pageId);
-          refreshWarning = undefined;
-        } catch (readError) {
-          error = lookupMessage(readError, writeMessage);
-          return;
-        }
-        if (access.some((entry) => entry.grantId === grantId)) {
-          error = writeMessage;
-          return;
-        }
-        removal = undefined;
-        status = $translate('Cet accès était déjà retiré.', 'This access was already removed.');
-        return;
-      }
-      removal = undefined;
-      access = access.filter((entry) => entry.grantId !== grantId);
-      status = $translate(`Accès retiré à ${name}.`, `Access removed for ${name}.`);
-      await refreshAfterWrite($translate(
-        "L'accès est retiré, mais la liste n'a pas pu être actualisée.",
-        'Access is removed, but the list could not be refreshed.',
-      ));
-    }, failure);
+    await writeAccess({ revoke: grantId }, name);
     await tick();
     if (removal === grantId) body?.querySelector<HTMLButtonElement>('.share-confirm')?.focus();
     else (removeButton(next) ?? body?.querySelector<HTMLElement>('.share-search input, .share-access-label'))?.focus();
