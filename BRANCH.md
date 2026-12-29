@@ -4,23 +4,26 @@
 - [ ] The owner of a page opens it to everyone, without a Sentropic header, or closes it, with `artifacts_set_visibility` and one click in a browser.
 
 ## Scope / Guardrails
-- [x] Scope limited to `packages/pages` and to the Pages part of `apps/instance`.
+- [x] Scope limited to Pages and its instance and joint configuration.
 - [x] One migration, `packages/pages/server/v1/migrations/0010_public_pages.sql`, applied by a step of the release and never by the server.
 - [x] Without `PAGES_PUBLIC_BASE`, nothing changes and the tool is not listed.
 - [x] Make-only workflow, no direct Docker commands, `ENV=test-pages-public` as the last argument.
-- [x] Development in the isolated worktree `tmp/pages-public` on branch `feat/pages-public`.
+- [x] Development in the isolated worktree `tmp/pages-domain` on branch `feat/pages-public-domain`.
 - [x] All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
   - [x] `packages/pages/server/**`
+  - [x] `packages/pages/shell/svelte/host.ts`
   - [x] `packages/pages/tests/**`
   - [x] `packages/pages/docs/mcp.md`
   - [x] `packages/pages/deploy/db.md`
   - [x] `apps/instance/uses/pages.ts`
   - [x] `apps/instance/deploy/**`
   - [x] `apps/instance/examples/**`
+  - [x] `apps/instance/instance.test.ts`
+  - [x] `apps/joint/src/config.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -42,6 +45,11 @@
 - [ ] After the preproduction release, open one page from an MCP client, read it without an account, then close it.
 
 ## Plan / Todo (lot-based)
+- [ ] **Separate public domain**
+  - [x] A8. Separate public hosts, canonical redirects and cookie-free reading.
+  - [x] A9. Reporting and shared public 404.
+  - [x] A10. Preproduction configuration, rendering and operator handoff.
+  - [x] A14. Production example in the final patch.
 - [ ] **Lot 1 — Build**
   - [x] Migration, decision, option.
   - [x] Page of the click, and the page that confirms a deletion.

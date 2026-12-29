@@ -20,8 +20,8 @@ export function createShell(siteOrigin: string, rawBase: string, mode: 'pg0' | '
   const rawOrigin = (id: string) => `https://${id}.${rawHost}`;
   const csp = (id?: string) => `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; frame-src ${id ? rawOrigin(id) : "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
 
-  function artifactId(host = ''): string | undefined {
-    const suffix = '.' + site.host;
+  function artifactId(host = '', base = site.host): string | undefined {
+    const suffix = '.' + base;
     const label = host.endsWith(suffix) ? host.slice(0, -suffix.length) : '';
     return pageIdPattern.test(label) ? label : undefined;
   }

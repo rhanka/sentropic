@@ -47,9 +47,9 @@ test('the server creates nothing: public pages wait for the step of the release,
       },
     };
   };
-  /** A server started later on the same database and store. */
+  /** A server started later on the same database and store. It erases the secrets of what it is given: a copy. */
   const start = async (options: Record<string, string>) => {
-    const next = createPagesServer({ env: options }).listen(0, '127.0.0.1');
+    const next = createPagesServer({ env: { ...options } }).listen(0, '127.0.0.1');
     t.after(() => { next.close(); next.closeAllConnections(); });
     await once(next, 'listening');
     return use(client((next.address() as AddressInfo).port));
