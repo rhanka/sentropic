@@ -93,6 +93,9 @@ function refusal(say: Say, code: string, actor: SiteActor, maxOpenPages: number)
 
 const decisionTarget = (to: Decision, releaseId: string) => `?${new URLSearchParams({ to, version: releaseId })}`;
 const cancel: PlainAction = { code: 'cancel', href: '?to=private' };
+const close: PlainAction = { code: 'close', post: '?to=private' };
+const refreshScreen = (to: Visibility): PlainAction => ({ code: 'refresh', href: `?to=${to}` });
+const view = (href: string): PlainAction => ({ code: 'view', href });
 
 /** For an administrator: blocks or unblocks the account that owns the page. */
 async function accountPage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor) {
@@ -256,8 +259,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
   const permitted = known && !(actor && !actor.admin && (decision || account));
   if (!permitted || (method !== 'GET' && method !== 'POST')) {
     if (json) return visibilityError(400, 'invalid_request');
-    return formPage(say, say('Ce lien est incomplet ou incorrect', 'This link is incomplete or incorrect'),
-      paragraphs(say("Rien n'a changé.", 'Nothing has changed.')), permitted ? 405 : 400);
+    return plainScreen(language, 'invalid_request', {}, permitted ? 405 : 400);
   }
   // A decision is a click: its answer, and the link after a failure, are the page of the state.
   const here = `/p/${artifactId}/visibility?to=${decision || to === 'lift' ? 'private' : to}`;
@@ -266,7 +268,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
     const returnTo = method === 'GET' ? `/p/${artifactId}/visibility?${search}` : here;
     return go(`/auth/login?${new URLSearchParams({ return_to: returnTo })}`);
   }
-  if (readOnly && (!json || method === 'POST')) return json ? visibilityError(503, 'pages_read_only') : readOnlyPage(say);
+  if (readOnly && (!json || method === 'POST')) return json ? visibilityError(503, 'pages_read_only') : plainScreen(language, 'pages_read_only', {}, 503);
   try {
     if (method === 'POST') {
       if (to === 'accept' || to === 'refuse') await pages.setAccepted(artifactId, version, actor, to === 'accept');
@@ -292,46 +294,38 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
         cause.code === 'limit_exceeded' ? { maxOpenPages: pages.settings.maxOpenPages } : {});
       return visibilityError(503, 'provider_unavailable');
     }
-    if (!(cause instanceof RequestError)) return failurePage(say, method === 'POST', here);
+    const failed = () => plainScreen(language, method === 'POST' ? 'not_confirmed' : 'unreadable',
+      { actions: [{ code: 'refresh', href: here }] }, 503);
+    if (!(cause instanceof RequestError)) return failed();
     if (cause instanceof AccountRefused) {
-      const { refusal, next } = cause;
+      const { refusal } = cause;
       if (refusal.code === 'rate_limited' && refusal.limit) {
-        const { per, action, uses } = refusal.limit;
-        const wait = duration(say, refusal.retryAfterSeconds ?? 0);
-        const period = per === 'minute' ? say('une minute', 'one minute') : say('une journée', 'one day');
-        const publish = action === 'publish';
-        return formPage(say, publish ? say('Trop de publications', 'Too many publications') : say("Trop d'ouvertures", 'Too many openings'),
-          paragraphs(publish ? say(`Vous avez publié ${uses} fois en ${period}, c'est la limite. Réessayez dans ${wait}.`,
-            `You published ${uses} times in ${period}. That is the limit. Try again in ${wait}.`)
-            : say(`Vous avez ouvert ${uses} pages en ${period}, c'est la limite. Réessayez dans ${wait}.`,
-              `You opened ${uses} pages in ${period}. That is the limit. Try again in ${wait}.`)), cause.status);
+        return plainScreen(language, 'rate_limited', { retryAfterSeconds: refusal.retryAfterSeconds }, cause.status);
       }
-      return formPage(say, suspendedTitle(say), suspensionText(say, refusal, next, pages.settings.contact) + refresh(say, 'private'), cause.status);
+      return plainScreen(language, 'suspended', { reason: refusalReasons(refusal)[0], retryAfterSeconds: refusal.retryAfterSeconds,
+        administratorRequired: refusal.retryAfterSeconds === null, actions: [refreshScreen('private')] }, cause.status);
     }
-    if (cause.code === 'provider_unavailable' && method === 'POST' && to === 'neutral') {
+    if ((cause.code === 'provider_unavailable' && method === 'POST' && to === 'neutral') || cause instanceof CheckRefused) {
       const page = await pages.look(artifactId, actor, 'private').catch(() => undefined);
-      const text = page?.state?.publicReleaseId ? say('La vérification ne répond pas. Les visiteurs voient encore la version précédente. Réessayez plus tard.',
-        'The check is not responding. Visitors can still see the previous version. Try again later.')
-        : say("La vérification ne répond pas. Rien n'a changé : votre page n'est pas ouverte. Réessayez plus tard.",
-          'The check is not responding. Nothing has changed: your page is not open. Try again later.');
-      const visible = page?.state?.publicReleaseId
-        ? addressLink(pages.publicUrl(artifactId, page.state.visibility)) + closeButton(say) : '';
-      return formPage(say, say('Vérification indisponible', 'Check unavailable'), paragraphs(text) +
-        button('neutral', say('Réessayer', 'Try again')) + visible, cause.status);
+      const address = page?.state?.publicReleaseId ? pages.publicUrl(artifactId, page.state.visibility) : undefined;
+      const visible = address ? [view(address), close] : [];
+      const values = { title: page?.title, fallbackTitle: artifactId, address, previous: Boolean(address) };
+      if (cause.code === 'provider_unavailable') {
+        return plainScreen(language, 'provider_unavailable', { ...values, actions: [{ code: 'retry', post: '?to=neutral' }, ...visible] }, cause.status);
+      }
+      if (cause instanceof CheckRefused) return plainScreen(language, 'refused', { ...values, reason: cause.reasons[0],
+        administratorRequired: cause.reasons.some(({ code }) => code === 'administrator'),
+        actions: [...visible, refreshScreen('private')] }, cause.status);
     }
-    if (cause.code === 'provider_unavailable') return failurePage(say, method === 'POST', here);
-    if (cause instanceof CheckRefused) {
-      const page = await pages.look(artifactId, actor, 'private').catch(() => undefined);
-      const visible = page?.state?.publicReleaseId
-        ? paragraphs(previous(say)) + addressLink(pages.publicUrl(artifactId, page.state.visibility)) + closeButton(say) : '';
-      return formPage(say, cannotOpen(say), paragraphs(quotedTitle(say, page?.title ?? null, artifactId)) +
-        explained(say, cause.reasons, pages.settings.contact, cause.next) + visible + refresh(say, 'private') +
-        paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`), cause.status);
+    switch (cause.code) {
+      case 'provider_unavailable': return failed();
+      case 'email_not_verified':
+      case 'not_published':
+      case 'own_account': return plainScreen(language, cause.code, {}, cause.status);
+      case 'limit_exceeded': return plainScreen(language, cause.code, { maxOpenPages: pages.settings.maxOpenPages,
+        actions: [{ code: 'my_pages', href: '/' }] }, cause.status);
+      default: return plainScreen(language, 'page_not_found', { actions: cause.code === 'page_not_found'
+        ? [{ code: 'switch', href: `/auth/login?${new URLSearchParams({ return_to: here, prompt: 'select_account' })}` }] : [] }, cause.status);
     }
-    const [heading, text] = refusal(say, cause.code, actor, pages.settings.maxOpenPages);
-    const link = cause.code === 'page_not_found'
-      ? `<a href="/auth/login?${new URLSearchParams({ return_to: here, prompt: 'select_account' }).toString().replace('&', '&amp;')}">${say('Changer de compte', 'Switch accounts')}</a>`
-      : cause.code === 'limit_exceeded' ? `<a href="/">${say('Voir mes pages', 'See my pages')}</a>` : '';
-    return formPage(say, heading, paragraphs(text) + (link ? paragraphs(link) : ''), cause.status);
   }
 }
