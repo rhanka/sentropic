@@ -198,6 +198,7 @@ test('an admin can reduce and revoke access from the page list without opening t
   assert.equal(await dialog.getByRole('button', { name: 'Share', exact: true }).count(), 0);
   assert.equal(await dialog.getByRole('combobox').count(), 0);
   await dialog.getByRole('button', { name: 'Remove Named reader' }).click();
+  await dialog.getByRole('button', { name: 'Remove access', exact: true }).click();
   await dialog.getByText('Named reader', { exact: true }).waitFor({ state: 'hidden' });
   assert.deepEqual(changes, [{ pageId: id, grantId, role: 'viewer' }, { pageId: id, revoke: grantId }]);
   assert.deepEqual(readerVisits, []);

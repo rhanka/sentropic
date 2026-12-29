@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, type Component, type ComponentProps, type Snippet } from 'svelte';
+  import { onMount, tick, type Component, type ComponentProps, type Snippet } from 'svelte';
   import { Alert, Avatar, Button, Combobox, Modal, Select, Tag, type ComboboxOption } from '@sentropic/design-system-svelte';
   import { normalizeEmail } from '../../../core/src/email.ts';
   import type { PageAccessChange, PageAccessEntry, SharePerson, ShareRole } from '../../../core/src/ports/pages.ts';
@@ -32,6 +32,8 @@
   let error = $state('');
   let lookupError = $state('');
   let status = $state('');
+  let removal = $state<string>();
+  let body: HTMLDivElement | undefined;
 
   const query = $derived(input.trim());
   const email = $derived(normalizeEmail(query));
@@ -105,14 +107,8 @@
     void run(async () => { access = await sharing.listAccess(pageId); }, $translate('Impossible de charger les accès.', 'Access could not be loaded.'));
   });
 
-  // Select from the list the user actually saw: writing the chosen label into the
-  // input invalidates `options` (the lookup no longer matches the query), whatever
-  // order the pinned Combobox notifies in.
-  let shownOptions: Suggestion[] = [];
-  $effect(() => { shownOptions = options; });
-
   function selectRecipient(value: string) {
-    selected = shownOptions.find((option) => option.value === value && !option.disabled);
+    selected = options.find((option) => option.value === value && !option.disabled);
   }
 
   function change(change: PageAccessChange, addedName?: string) {
@@ -140,6 +136,37 @@
     if (role === 'viewer' || role === 'commenter') change({ grantId: entry.grantId, role });
   }
 
+  function removeButton(grantId?: string) {
+    return Array.from(body?.querySelectorAll<HTMLButtonElement>('button[data-remove]') ?? [])
+      .find((button) => button.dataset.remove === grantId);
+  }
+
+  async function askToRemove(grantId: string) {
+    removal = grantId;
+    await tick();
+    body?.querySelector<HTMLButtonElement>('.share-keep')?.focus();
+  }
+
+  async function keepAccess(grantId: string) {
+    removal = undefined;
+    await tick();
+    removeButton(grantId)?.focus();
+  }
+
+  async function removeAccess(grantId: string, name: string) {
+    const next = access[access.findIndex((entry) => entry.grantId === grantId) + 1]?.grantId;
+    await run(async () => {
+      await sharing.setAccess(pageId, { revoke: grantId });
+      removal = undefined;
+      access = access.filter((entry) => entry.grantId !== grantId);
+      status = $translate(`Accès retiré à ${name}.`, `Access removed for ${name}.`);
+      access = await sharing.listAccess(pageId);
+    }, $translate("Impossible de retirer l'accès.", 'Access could not be removed.'));
+    await tick();
+    if (removal === grantId) body?.querySelector<HTMLButtonElement>('.share-confirm')?.focus();
+    else (removeButton(next) ?? body?.querySelector<HTMLElement>('.share-search input, .share-access-label'))?.focus();
+  }
+
   async function copyLink() {
     status = '';
     error = '';
@@ -160,7 +187,7 @@
 <Modal open class="share-dialog" title={moderation ? $translate(`Gérer les accès à « ${title} »`, `Manage access to “${title}”`) :
   $translate(`Partager « ${title} »`, `Share “${title}”`)}
   closeLabel={$translate('Fermer', 'Close')} {onclose}>
-  <div class="share-body">
+  <div class="share-body" bind:this={body}>
     {#if !moderation}
     <form class="share-form" onsubmit={share}>
       <DirectoryCombobox
@@ -177,7 +204,7 @@
         bind:value={input}
         {options}
         filterOptions={false}
-        onchange={selectRecipient}
+        onselect={selectRecipient}
       >
         {#snippet optionContent(option)}
           {@const suggestion = options.find(({ value }) => value === option.value)}
@@ -195,23 +222,23 @@
 
     {#if error}<Alert tone="error" title={error} />{/if}
     <section aria-labelledby="share-access-label">
-      <h3 class="share-access-label" id="share-access-label">{$translate('Accès', 'Access')}</h3>
+      <h3 class="share-access-label" id="share-access-label" tabindex="-1">{$translate('Accès', 'Access')}</h3>
       <ul class="access-list" role="list" aria-labelledby="share-access-label">
         {#if owner && author}
         <li>
           <Avatar name={author} shape="circle" aria-hidden="true" />
-          <div>
+          <div class="share-identity">
             <span>{author}{owner.isYou ? ` ${$translate('(vous)', '(you)')}` : ''}</span>
             {#if owner.emailHint}<span class="share-detail">{owner.emailHint}</span>{/if}
           </div>
-          <Tag class="share-owner-role">{$translate('Propriétaire', 'Owner')}</Tag>
+          <Tag class="share-role share-owner-role">{$translate('Propriétaire', 'Owner')}</Tag>
         </li>
         {/if}
         {#each access as entry (entry.grantId)}
           {@const identity = entry.displayName || entry.emailHint}
           <li>
             <Avatar name={identity} shape="circle" aria-hidden="true" />
-            <div>
+            <div class="share-identity">
               <span>{identity}</span>
               {#if entry.displayName && entry.emailHint && entry.emailHint !== identity}
                 <span class="share-detail">{entry.emailHint}</span>
@@ -219,25 +246,37 @@
             </div>
             {#if moderation}
               {#if entry.role === 'commenter'}
-                <Button size="sm" variant="secondary" disabled={busy} onclick={() => change({ grantId: entry.grantId, role: 'viewer' })}>
+                <Button class="share-role" size="sm" variant="secondary" disabled={busy} onclick={() => change({ grantId: entry.grantId, role: 'viewer' })}>
                   {$translate('Passer en lecteur', 'Change to viewer')}
                 </Button>
               {:else}
-                <Tag>{$translate('Lecteur', 'Viewer')}</Tag>
+                <Tag class="share-role">{$translate('Lecteur', 'Viewer')}</Tag>
               {/if}
             {:else}
-              <Select size="sm" aria-label={$translate(`Rôle de ${identity}`, `Role for ${identity}`)} value={entry.role}
+              <Select class="share-role" size="sm" aria-label={$translate(`Rôle de ${identity}`, `Role for ${identity}`)} value={entry.role}
                 disabled={busy} onchange={(event) => updateRole(entry, event)}>
                 {@render roles()}
               </Select>
             {/if}
-            <Button size="sm" variant="ghost" disabled={busy} onclick={() => change({ revoke: entry.grantId })}
-              aria-label={$translate(`Retirer ${identity}`, `Remove ${identity}`)}><span aria-hidden="true">✕</span></Button>
+            {#if removal === entry.grantId}
+              <div class="share-removal" role="group" aria-labelledby="share-remove-question">
+                <p id="share-remove-question">{$translate(`Retirer l'accès de ${identity} ?`, `Remove access for ${identity}?`)}</p>
+                <Button class="share-confirm" variant="danger" disabled={busy} onclick={() => removeAccess(entry.grantId, identity)}>
+                  {$translate("Retirer l'accès", 'Remove access')}
+                </Button>
+                <Button class="share-keep" variant="secondary" disabled={busy} onclick={() => keepAccess(entry.grantId)}>
+                  {$translate('Garder', 'Keep')}
+                </Button>
+              </div>
+            {:else}
+              <Button size="sm" variant="secondary" data-remove={entry.grantId} disabled={busy} onclick={() => askToRemove(entry.grantId)}
+                aria-label={$translate(`Retirer ${identity}`, `Remove ${identity}`)}>{$translate('Retirer', 'Remove')}</Button>
+            {/if}
           </li>
         {/each}
       </ul>
+      <p class="share-status field-hint" role="status">{status}</p>
     </section>
-    <p class="share-status field-hint" role="status">{status}</p>
   </div>
   {#snippet footer()}
     <div class="share-footer">

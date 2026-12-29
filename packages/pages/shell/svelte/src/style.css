@@ -206,6 +206,16 @@ main.reader .reader-error a {
 .reader-surface .header-feedback { bottom: var(--st-spacing-4); }
 .header-feedback { z-index: 31; }
 
+.share-dialog {
+  --st-component-button-anatomy-density-md-controlHeight: var(--pages-control-height);
+  --st-component-control-mdHeight: var(--pages-control-height);
+  --st-component-control-smHeight: var(--pages-control-height);
+}
+.share-dialog .st-modal__close {
+  width: var(--pages-control-height);
+  height: var(--pages-control-height);
+  flex-shrink: 0;
+}
 .share-body { display: grid; gap: var(--st-spacing-4); }
 .share-form {
   position: relative;
@@ -216,10 +226,19 @@ main.reader .reader-error a {
 }
 .share-form .share-search { position: static; max-width: none; }
 .share-search .st-combobox__toggle { display: none; }
-.share-form :is(.st-combobox, .st-select) { min-height: var(--pages-control-height); }
-.share-search .st-combobox__control { padding-inline: var(--st-spacing-2); }
-.share-search .st-combobox__option { overflow-wrap: anywhere; }
-.share-detail { display: block; color: var(--st-semantic-text-secondary); font-size: .8125rem; }
+.share-search .st-combobox__control {
+  min-height: calc(var(--pages-control-height) - 2px);
+  padding-inline: var(--st-spacing-2);
+}
+.share-search .st-combobox__clear {
+  align-self: stretch;
+  height: auto;
+  min-width: var(--pages-control-height);
+  min-height: var(--pages-control-height);
+  margin-block: -1px;
+}
+.share-search .st-combobox__option { min-height: var(--pages-control-height); overflow-wrap: anywhere; }
+.share-detail { display: block; color: var(--st-semantic-text-secondary); font-size: .875rem; }
 .share-access-label {
   margin: 0;
   color: var(--st-semantic-text-secondary);
@@ -236,6 +255,18 @@ main.reader .reader-error a {
 }
 .share-owner-role { grid-column: 3 / -1; justify-self: end; }
 .access-list .st-button { min-width: 2.75rem; padding-inline: var(--st-spacing-2); }
+.share-removal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--st-spacing-2);
+  grid-column: 2 / -1;
+  padding: var(--st-spacing-2);
+  border: 1px solid var(--st-semantic-border-subtle);
+  border-radius: var(--st-radius-md);
+}
+.share-removal p { flex-basis: 100%; }
+.share-status:not(:empty) { margin-top: var(--st-spacing-2); }
 .share-footer {
   display: flex;
   flex-wrap: wrap;
@@ -246,11 +277,14 @@ main.reader .reader-error a {
   border-top: 1px solid var(--st-semantic-border-subtle);
   padding-top: var(--st-spacing-3);
 }
-.share-footer [role="status"] { flex-basis: 100%; }
 
-@media (max-width: 25rem) {
-  .share-form { gap: var(--st-spacing-1); }
-  .share-form > .st-button { padding-inline: var(--st-spacing-2); }
+@media (max-width: 35.99rem) {
+  .share-form { grid-template-columns: minmax(0, 1fr) auto; }
+  .share-form .share-search { grid-column: 1 / -1; }
+  .access-list > li { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .share-identity { grid-column: 2 / -1; }
+  .access-list .share-role { grid-column: 2; justify-self: start; }
+  .access-list > li > [data-remove] { grid-column: 3; justify-self: end; }
 }
 
 .landing {
