@@ -38,6 +38,7 @@
 ## Feedback Loop
 - [x] `BR1414-EX1`: `packages/pages/server/router.ts`, `packages/pages/server/app.ts`; reason: the follow address and its wiring (counter, service, comments option) live there; impact: routing and construction only, no other route changes; rollback: revert the wiring lines.
 - [x] `BR1414-EX2`: `packages/pages/docs/mcp.md`; reason: the document of the tools must name `waiting` and the follow tool; impact: text only; rollback: revert.
+- [x] `BR1414-EX3`: `packages/pages/deploy/v1/k8s/base/ingress.yaml`; reason: the follow address is public on the site host like `api/comments`, which the same rule already lists; impact: one `api/follow` alternative in that rule only, overlays replace the host argument unchanged; rollback: remove the alternative.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
