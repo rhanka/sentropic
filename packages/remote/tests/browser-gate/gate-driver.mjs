@@ -55,7 +55,7 @@ assert.notEqual(origin, issuerOrigin);
 
 const workspaceHeading = (page, shell) => page.getByRole('button', { name: shell.workspace, exact: true });
 const workspaceSessions = (page, shell) => workspaceHeading(page, shell).locator('xpath=ancestor::li[1]').getByRole('list');
-const sessionRow = (page, shell) => workspaceSessions(page, shell).getByRole('button', { name: shell.name, exact: true });
+const sessionRow = (page, shell) => workspaceSessions(page, shell).getByRole('button', { name: new RegExp('^' + shell.name + ' · ') });
 
 const field = '#conversation textarea';
 const sendButton = page => page.getByRole('button', { name: 'Send message', exact: true });
@@ -195,7 +195,7 @@ async function signIn(page) {
     assert.equal(await workspaceHeading(page, shell).isVisible(), true, `${shell.workspace} is visible`);
     assert.equal(await sessionRow(page, shell).isVisible(), true, `${shell.name} is listed under ${shell.workspace}`);
   }
-  const sameNamedRows = page.getByRole('button', { name: shells.main.name, exact: true });
+  const sameNamedRows = page.getByRole('button', { name: new RegExp('^' + shells.main.name + ' · ') });
   assert.equal(await sameNamedRows.count(), 2);
   // Unknown tools carry no approved symbol and cannot contribute a label.
   const row = sessionRow(page, shells.main);

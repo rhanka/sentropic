@@ -51,13 +51,13 @@ for (const theme of ['light', 'dark'] as const) {
       await route.fulfill({ json: { events: pageOf(past.events), before: null, partial: false } });
     });
     await workstation(t, live, [sid], 'state.active', { workspaceId: 'ws-live', name: title }, menuReview());
-    const row = page.getByRole('button', { name: title, exact: true });
+    const row = page.getByRole('button', { name: new RegExp('^' + title + ' · ') });
     await row.waitFor();
     assert.equal(await page.locator('.remote-station').innerText(), station);
     assert.deepEqual(await overflowing(page), []);
     await shoot(page, 'list');
 
-    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: title, exact: true })).click();
+    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + title + ' · ') })).click();
     const conversation = page.locator('#conversation');
     const said = (text: string) => conversation.getByText(text);
     await said('All three checks passed.').waitFor();

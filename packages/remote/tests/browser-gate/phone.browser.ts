@@ -24,7 +24,7 @@ async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (pag
   const { live, page } = browser;
   await ready(page);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name, ...(shareRevision && { shareRevision }) }, events);
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).tap();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + name + ' · ') })).tap();
   const conversation = page.locator('#conversation');
   const thread = conversation.getByRole('log');
   const call = (tool: string) => conversation.locator('.st-collapsible').filter({ has: page.getByRole('button', { name: new RegExp(`^${tool} ·`) }) });
@@ -851,7 +851,7 @@ async function listed(t: TestContext, rows: Record<string, { readonly name: stri
   const { live, page } = await liveBrowser(t, {}, 'fr-CA', 'light', { ...PHONE, viewport: { width: 360, height: 800 } });
   await relay(page, rows);
   const desk = await workstation(t, live, Object.keys(rows).sort(), 'state.active', { workspaceId: 'ws-live' });
-  const row = (sid: string) => page.locator('[data-session-id]').and(page.getByRole('button', { name: rows[sid].name, exact: true }));
+  const row = (sid: string) => page.locator('[data-session-id]').and(page.getByRole('button', { name: new RegExp('^' + rows[sid].name + ' · ') }));
   await desk.next('term.open', frame => frame.sid === 'waiting' && frame.mode === 'observe');
   await page.getByRole('button', { name: fr('pane.navigation') }).tap();
   await row(Object.keys(rows)[0]).waitFor();
@@ -973,7 +973,7 @@ test('should move for a session at work alone, tell red without its colour, and 
     // The overflow shadow follows the finger. Only automatic motion should stop under reduced motion.
     .filter(animation => animation.timeline === document.timeline)
     .map(({ effect }) => (effect as KeyframeEffect).target!.closest('button')!.getAttribute('aria-label')));
-  assert.deepEqual(await moving(), [sessions.working.name]);
+  assert.deepEqual(await moving(), [sessions.working.name + ' · ' + fr('work.working')]);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.deepEqual(await moving(), [], 'a person who asks for less motion sees the sign at rest');
   await row('finished').tap({ force: true });

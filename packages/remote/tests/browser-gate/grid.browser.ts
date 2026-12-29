@@ -32,7 +32,7 @@ async function terminal(t: TestContext, conversation: readonly ChatEvent[]) {
   const desk = await workstation(t, live, ['shell-1', 'shell-2'], 'state.active', undefined, conversation, () => GRID);
   /** Another session, by its name in the list. */
   async function open(sid: string) {
-    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: 'Work in ' + sid, exact: true })).click();
+    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^Work in ' + sid + ' · ') })).click();
     await desk.opening();
   }
   await open('shell-1');
