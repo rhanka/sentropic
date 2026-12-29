@@ -214,7 +214,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
     const { ownerId, version, ...details } = page;
     const account: AccountState | undefined = page.blocked ? undefined : await accounts?.state(ownerId);
     const causedSuspension = Boolean(version && account?.suspension?.reasons.some((reason) => reason.releaseId === version));
-    return { ...details, account, causedSuspension };
+    return { ...details, checkedReleaseId: version ?? null, account, causedSuspension };
   }
 
   /** An administrator accepts or refuses a version, on their own account too. */

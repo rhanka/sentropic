@@ -19,13 +19,13 @@ export const visibilityError = (status: number, code: string, details = {}, retr
     headers: { ...jsonHeaders, ...(retryAfter !== undefined && { 'Retry-After': String(retryAfter) }) } });
 
 async function visibilityJson(pages: PublicPages, artifactId: string, actor: SiteActor) {
-  const { visibility, state, isOwner, blocked, currentCheck, account, causedSuspension } = await pages.look(artifactId, actor, 'private');
+  const { visibility, state, isOwner, blocked, currentCheck, checkedReleaseId, account, causedSuspension } = await pages.look(artifactId, actor, 'private');
   const refused = currentCheck?.verdict === 'refused' || currentCheck?.verdict === 'bad';
   const publicReleaseId = state?.publicReleaseId ?? null;
   const contact = pages.settings.contact;
   return Response.json({
     state: blocked ? 'private' : account?.suspension ? 'suspended' : windowState(state?.publicState ?? (refused ? 'refused' : 'private')),
-    visibility: blocked ? 'private' : visibility, publicReleaseId, isOwner, blocked,
+    visibility: blocked ? 'private' : visibility, publicReleaseId, checkedReleaseId, isOwner, blocked,
     publicUrl: pages.publicUrl(artifactId, visibility === 'private' || blocked ? 'neutral' : visibility),
     reasons: blocked ? [] : account?.suspension ? refusalReasons(account.suspension) : state?.reasons ?? (refused ? currentCheck?.reasons : undefined) ?? [],
     counts: Boolean(account && currentCheck?.verdict === 'bad'),

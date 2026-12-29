@@ -44,7 +44,7 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
       return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked, state: state.visibility === 'private' ? undefined
         : { visibility: state.visibility, publicState: 'open', publicReleaseId: id, reasons: [], ...state.seen },
         currentCheck: state.verdict ? { verdict: state.verdict, reasons: [] } : undefined,
-        account: state.account, causedSuspension: state.causedSuspension,
+        checkedReleaseId: version, account: state.account, causedSuspension: state.causedSuspension,
         review: admin ? { releaseId: version, verdict: state.verdict, reasons: state.verdict === 'refused' ? [{ code: 'password_field', path: 'index.html', line: 42 }] : [] } : undefined };
     },
     settings: { maxOpenPages: 10, contact: 'pages@example.test' },
@@ -372,7 +372,7 @@ test('the sharing window reads the future address and receives the resulting sta
   const read = () => call(`/p/${id}/visibility`, { headers });
   const response = await read();
   assert.equal(response.status, 200);
-  assert.deepEqual(JSON.parse(response.body), { state: 'private', visibility: 'private', publicReleaseId: null, isOwner: true, blocked: false,
+  assert.deepEqual(JSON.parse(response.body), { state: 'private', visibility: 'private', publicReleaseId: null, checkedReleaseId: version, isOwner: true, blocked: false,
     publicUrl: `https://${id}.${rawBase}/`, reasons: [], counts: false, causedSuspension: false, contact: 'pages@example.test',
     reportUrl: `mailto:pages%40example.test?subject=%5BSignalement%20Pages%5D%20${id}` });
   state.seen = { publicState: 'waiting', publicReleaseId: null };
