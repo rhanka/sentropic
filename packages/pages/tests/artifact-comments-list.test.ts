@@ -165,8 +165,8 @@ test('comments disabled answers a typed error, and the tool survives the read-on
   const off = await setup({ enabled: false }).list({});
   assert.equal(off.isError, true);
   assert.equal(off.structuredContent.code, 'comments_unavailable');
-  assert.equal(off.structuredContent.retryable, true);
-  assert.match(off.structuredContent.message, /Retry the same call/);
+  assert.equal(off.structuredContent.retryable, false);
+  assert.match(off.structuredContent.message, /switched off/);
   const cutover = setup({ readOnly: true, rows: [row(1)] });
   assert.ok((await cutover.rpc('tools/list')).tools.some(({ name }: { name: string }) => name === 'artifacts_comments_list'));
   assert.equal((await cutover.list({})).structuredContent.items.length, 1);

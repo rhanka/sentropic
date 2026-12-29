@@ -72,7 +72,7 @@ export function matchesSchema(value: unknown, schema: ArtifactSchema): boolean {
   return true;
 }
 
-const shownField = (key: string): string => /^[^\s]{1,64}$/.test(key) ? key : 'arguments';
+const shownField = (key: string): string => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key) ? key : 'arguments';
 
 /** The rule a value broke, in fixed words drawn from the schema; the value itself is never included. */
 function ruleReason(value: unknown, schema: ArtifactSchema): string {
@@ -116,6 +116,11 @@ function schemaViolation(args: Record<string, unknown>, schema: ArtifactSchema):
   for (const [key, propertySchema] of Object.entries(properties)) {
     if (Object.hasOwn(args, key) && !matchesSchema(args[key], propertySchema)) return { field: key, reason: ruleReason(args[key], propertySchema) };
   }
+  // The publish forms: one content source, or at least one for a bundle.
+  if (Array.isArray(schema.oneOf) && Object.hasOwn(properties, 'edits')) {
+    return { field: Object.hasOwn(args, 'edits') ? 'edits' : 'files', reason: 'send exactly one of files or edits' };
+  }
+  if (Array.isArray(schema.anyOf) && Object.hasOwn(properties, 'assets')) return { field: 'files', reason: 'send at least one of files or assets' };
   if (Array.isArray(schema.oneOf)) return { field: 'arguments', reason: 'must match exactly one allowed combination' };
   if (Array.isArray(schema.anyOf)) return { field: 'arguments', reason: 'must match at least one allowed combination' };
   return { field: 'arguments', reason: 'does not match the required shape' };

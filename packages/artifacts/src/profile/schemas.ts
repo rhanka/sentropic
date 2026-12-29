@@ -109,7 +109,9 @@ export function capabilitySchema(name: ArtifactCapabilityName, profile: Effectiv
         expectedCurrentReleaseId: { ...id, type: ['string', 'null'], description: 'Compare the current release atomically; null requires an unpublished artifact.' },
         profile: { ...primitiveRecord, default: config.defaults.profile },
         ...(part1 ? metadata : {}) }, ['artifactId', 'idempotencyKey', ...(!part1 ? ['files'] : []),
-        ...(profile.requireExpectedCurrentReleaseId ? ['expectedCurrentReleaseId'] : [])]) };
+        ...(profile.requireExpectedCurrentReleaseId ? ['expectedCurrentReleaseId'] : [])]),
+        oneOf: [{ required: ['files'], not: { required: ['edits'] } },
+          { required: ['edits'], not: { required: ['files'] } }] };
     }
     case 'list': return obj({ limit: { ...integer(limits.listLimitMin, limits.listLimitMax), default: config.defaults.limit },
       offset: { ...integer(0), default: config.defaults.offset } });
@@ -188,7 +190,8 @@ export function capabilitySchema(name: ArtifactCapabilityName, profile: Effectiv
           description: 'Compare the current release atomically; null requires an unpublished artifact. Always required for this tool.' },
         profile: { ...primitiveRecord, default: config.defaults.profile },
         ...(part1 ? metadata : {}) },
-        ['artifactId', 'idempotencyKey', 'expectedCurrentReleaseId']) };
+        ['artifactId', 'idempotencyKey', 'expectedCurrentReleaseId']),
+        anyOf: [{ required: ['files'] }, { required: ['assets'] }] };
     }
     case 'publish_bundle_v2': {
       // V2 carries everything v1 has, plus copy/carry asset forms and the
@@ -238,7 +241,8 @@ export function capabilitySchema(name: ArtifactCapabilityName, profile: Effectiv
           description: 'Carry every path of expectedCurrentReleaseId not overridden by an explicit file or asset.' },
         profile: { ...primitiveRecord, default: config.defaults.profile },
         ...(part1 ? metadata : {}) },
-        ['artifactId', 'idempotencyKey', 'expectedCurrentReleaseId']) };
+        ['artifactId', 'idempotencyKey', 'expectedCurrentReleaseId']),
+        anyOf: [{ required: ['files'] }, { required: ['assets'] }] };
     }
     case 'set_access': return { ...obj({ artifactId: id, action: { type: 'string', enum: ['grant', 'revoke'] },
       principalId: { ...str, maxLength: 256 }, grant: { type: 'string', enum: ['read'] }, idempotencyKey: key },

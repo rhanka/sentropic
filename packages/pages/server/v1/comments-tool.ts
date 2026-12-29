@@ -114,14 +114,16 @@ export interface CommentsToolDeps<Comments = ArtifactComments> {
 
 /** Input refusal naming the field and the rule only; values are never echoed. */
 const invalid = (field: string, reason: string) => ({ ok: false as const, body: { code: 'invalid_request', field, reason } });
-/** The store gives no fixed delay here (disabled deployment or a passing driver failure), so none is promised. */
+/** A passing failure of the store: it gives no delay, so none is promised. */
 const unavailable = () => ({ ok: false as const, body: { code: 'comments_unavailable', retryable: true,
-  message: 'Comments are temporarily unavailable. Retry the same call later: the comments store may be disabled by the deployment or briefly unreachable.' } });
+  message: 'Comments are temporarily unavailable. Retry the same call later.' } });
+const switchedOff = () => ({ ok: false as const, body: { code: 'comments_unavailable', retryable: false,
+  message: 'Comments are switched off on this site.' } });
 const notFound = () => ({ ok: false as const, body: projectArtifactHttpOutcome({ ok: false, failure: classifyArtifactFailure(
   new ArtifactOperationError('not_found'),
   { invocationId: randomUUID(), operation: 'comments_list', phase: 'admit', commitState: 'not_committed' }) }, true).body });
 
-const shownKey = (key: string): string => /^[^\s]{1,64}$/.test(key) ? key : 'arguments';
+const shownKey = (key: string): string => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key) ? key : 'arguments';
 function checkedArguments(raw: unknown, allowed: readonly string[]):
   | { ok: true; args: Record<string, unknown> }
   | { ok: false; outcome: ReturnType<typeof invalid> } {
@@ -146,14 +148,14 @@ export async function runCommentsWrite(name: CommentsWriteToolName, rawArgs: unk
   if (!checked.ok) return checked.outcome;
   const { artifactId, threadId, body, idempotencyKey } = checked.args;
   if (!isUuid(artifactId)) return invalid('artifactId', 'must be an artifact id');
-  if (!isUuid(threadId)) return invalid('threadId', 'must be an artifact id');
+  if (!isUuid(threadId)) return invalid('threadId', 'must be a thread id');
   if (replying) {
     if (typeof body !== 'string' || !body.trim()) return invalid('body', 'must be a non-blank string');
     if (Buffer.byteLength(body) > COMMENT_MAX_BYTES) return invalid('body', 'must be at most 8192 bytes of UTF-8');
     if (typeof idempotencyKey !== 'string' || idempotencyKey.length === 0) return invalid('idempotencyKey', 'must be a non-blank string');
     if (idempotencyKey.length > 256) return invalid('idempotencyKey', 'must be at most 256 characters');
   }
-  if (!deps.comments?.enabled) return unavailable();
+  if (!deps.comments?.enabled) return switchedOff();
   const refused = await refusal(artifactId, deps);
   if (refused) return refused;
   try {
@@ -181,7 +183,7 @@ export async function runCommentsList(rawArgs: unknown, actor: SiteActor,
     cursor = typeof since === 'string' && since.length <= 512 ? decode(since) : null;
     if (!cursor) return invalid('since', 'must be a valid cursor');
   }
-  if (!deps.comments?.enabled) return unavailable();
+  if (!deps.comments?.enabled) return switchedOff();
   const refused = await refusal(artifactId, deps);
   if (refused) return refused;
   let read: ArtifactCommentsRead | null;
