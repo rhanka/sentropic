@@ -120,6 +120,43 @@ current `evidence(target)` callback receives no share revision. The host integra
 release qualification for these readers are pending. Vibe pages can also exceed the
 wire limit when a single tool result is large.
 
+## Sharing every session at once
+
+With Remote running, use a local terminal on the workstation:
+
+```sh
+h2a remote on --all --confirm on --live-chat
+h2a remote off --all
+```
+
+`on --all` lists every running session of every folder and asks for one code.
+Nothing is shared without that code. A session marked `conversation` also shares
+its messages, under the same terms as a single `on`. This needs a verified Claude
+session. Every other session is marked `terminal`. Without `--live-chat`, all of
+them are terminals.
+
+* Excluded sessions, and sessions stopped one by one with `off <session>`, are
+  left out and named. Run `h2a remote on <session> --confirm on` to bring a
+  stopped session back.
+* A session that closes or changes while you read the list is skipped and named.
+  If the share list changes, or Remote stops, nothing is shared.
+* Sessions opened later are not shared. Run the command again to list only those.
+* When a busy workstation cannot give its whole list of sessions, the command
+  reads it again for a few seconds, then stops without sharing anything.
+
+`off --all` asks nothing. It ends every share and keeps the sessions stopped one
+by one as they are. If the running agent does not confirm within 10 seconds,
+Remote is blocked until `h2a remote down`, then `h2a remote up --confirm up`.
+Under an agent too old to read the current share list, both forms of `off` stop
+every share.
+
+After an automatic start, shares return as described below. The phone can read
+them but cannot answer until `on --all` is run again. Starting Remote by hand
+always begins with no share.
+
+Hosts call `runRemoteControlVerbAsync("on" | "off", { ...options, all: true })`
+without `session`, then print `message` as it is. The MCP tools have no `all`.
+
 ## Starting Remote at login
 
 The optional Remote module uses the existing `sentropic-mesh` user service.

@@ -8,6 +8,7 @@ import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remot
 import { runRemoteControlVerb, runRemoteControlVerbAsync } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { disableRemoteControlServing } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { shareEverySession } from '../../src/workstation/local/h2a/runtime/remote-agent/share-all.js';
+import { verifyAutomaticShares } from '../../src/workstation/local/h2a/runtime/remote-agent/resume-shares.js';
 import {
   clearShareOptIn, readShareAllowlist, revokeAllShareOptIns, setShareOptIn,
 } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
@@ -163,4 +164,22 @@ it('a name draws neither a line nor a code', async () => {
   expect(shown).not.toMatch(/ABCDEF|\u001b|\u202e/);
   expect(shown).toContain(`  1. terminal  codex  ${sid(names[0]!)}\n`);
   expect(shown.split('\n').filter(line => /^ {2}\d\. /.test(line))).toHaveLength(names.length);
+});
+
+it('survives an automatic restart: conversation, terminal and stopped session, then asks again', async () => {
+  const { box, state, options, on, shared } = setup();
+  expect((await on()).ok).toBe(true);
+  expect(clearShareOptIn(sid('b'), box).ok).toBe(true);
+  state.lock.release();
+  // Later than every agreement above, even on a coarse clock.
+  await new Promise(resolve => { setTimeout(resolve, 5); });
+  state.agent();
+  state.rows = [row('a'), row('b'), row('claude-d')];
+  const accepted = await verifyAutomaticShares({ complete: true, sessions: state.rows }, { ...options, find: options.findConversation,
+    read: options.readNativeInventory, current: () => true, aliases: () => [], revoked: () => false });
+  expect([...accepted.keys()].sort()).toEqual(sids('a', 'claude-d'));
+  expect(shared()).toEqual(sids('a', 'claude-d'));
+  expect(await on()).toMatchObject({ ok: true,
+    message: 'Shared 2 sessions (1 with their conversation).\nLeft out: b (stopped one by one)' });
+  expect(await on()).toMatchObject({ message: 'All 2 sessions are already shared. Nothing changed.\nLeft out: b (stopped one by one)' });
 });
