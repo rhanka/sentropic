@@ -50,7 +50,7 @@ test('the Pages service routes the old host and the site to the canonical page h
 
   const root = await call('/', { host: publicBase });
   assert.equal(root.status, 200);
-  assert.match(root.body, /Sentropic héberge ces pages\. Leurs propriétaires les écrivent\./);
+  assert.match(root.body, /Chaque page est écrite par son propriétaire\./);
   assert.ok(root.body.includes(`mailto:reports%2Bpages@example.test?subject=${encodeURIComponent('[Signalement Pages] <page id>')}`));
   assert.doesNotMatch(root.body, /<script|<form/);
   assert.match(String(root.headers['content-security-policy']), /^default-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'sha256-/);

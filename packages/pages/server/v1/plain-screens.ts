@@ -24,10 +24,11 @@ header {
 }
 header small { display: block; margin-top: .125rem; font-size: .75rem; font-weight: 600; }
 header svg { flex: none; width: 2rem; height: 2rem; fill: var(--logo); }
-main { display: grid; gap: .75rem; width: calc(100% - 2rem); min-width: 0; max-width: 34rem; margin: 2rem auto; padding: 2rem; background: var(--card); border: 1px solid var(--line); border-radius: .5rem; }
+main { display: grid; gap: .75rem; width: calc(100% - 2rem); min-width: 0; max-width: 34rem; margin: 2rem auto; padding: 2rem; background: var(--card); border: 1px solid var(--line); border-radius: .5rem; text-align: center; }
 h1 { margin-bottom: .25rem; font-size: 1.375rem; line-height: 1.25; }
-.plain-title { display: flex; align-items: baseline; gap: .625rem; }
-.plain-title .icon { align-self: center; width: 1.25rem; height: 1.25rem; }
+/* A question, a message or a refusal is centred. A form with a field stays at the left: none on these pages. */
+.plain-title { display: flex; flex-direction: column; align-items: center; gap: .5rem; }
+.plain-title .icon { width: 1.25rem; height: 1.25rem; }
 .icon {
   width: 1rem; height: 1rem; flex: none; fill: none; stroke: currentColor;
   stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
@@ -38,7 +39,7 @@ h1 { margin-bottom: .25rem; font-size: 1.375rem; line-height: 1.25; }
   background: var(--page); border: 1px solid var(--line); border-radius: .375rem;
   font-family: ui-monospace, monospace;
 }
-.plain-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .25rem; }
+.plain-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; margin-top: .25rem; }
 form { margin: 0; }
 a { display: inline-block; color: var(--link); text-underline-offset: .15em; }
 button, .plain-button {
@@ -59,6 +60,8 @@ form[action="?to=block"] button:hover, form:not([action]) button:hover { backgro
   main { margin-block: 1rem; padding: 1.25rem; }
   a:not(.plain-button) { padding: .625rem 0; }
   button, .plain-button { min-height: 2.75rem; }
+  .plain-actions > * { flex: 1 1 auto; }
+  .plain-actions button { width: 100%; }
 }
 @media (pointer: coarse) {
   button, .plain-button { min-height: 2.75rem; }
@@ -110,20 +113,19 @@ const headings = {
   provider_unavailable: ['Vérification indisponible', 'Check unavailable', 'alert'],
   email_not_verified: publishingFailed,
   limit_exceeded: publishingFailed,
-  pages_read_only: ['Publication impossible', 'Publishing failed', 'lock'],
+  pages_read_only: ['Action impossible', 'Action unavailable', 'lock'],
   not_confirmed: ['État indisponible', 'Status unavailable', 'alert'],
   not_published: publishingFailed,
-  own_account: publishingFailed,
+  own_account: ['Action impossible', 'Action unavailable', 'alert'],
   blocked: ['Compte bloqué', 'Account blocked', 'lock'],
   block: ['Bloquer le compte ?', 'Block account?', 'lock'],
   accept: ['Accepter la version ?', 'Accept this version?', 'accept'],
   refuse: ['Refuser la version ?', 'Refuse this version?', 'alert'],
   lift: ['Lever la suspension ?', 'Lift the suspension?', 'clock'],
-  delete_sign_in: ['Connectez-vous pour confirmer cette suppression', 'Sign in to confirm this deletion', 'account'],
-  delete_invalid: ["Ce lien n'est plus valable, ou appartient à un autre compte",
-    'This link is no longer valid, or belongs to another account', 'alert'],
-  delete_approved: ['Votre accord est enregistré', 'Your approval is saved', 'accept'],
-  delete: ['Supprimer cette page ?', 'Delete this page?', 'alert'],
+  delete_sign_in: ['Connexion requise', 'Sign-in required', 'account'],
+  delete_invalid: ['Lien non valable', 'Invalid link', 'alert'],
+  delete_approved: ['Accord enregistré', 'Approval saved', 'accept'],
+  delete: ['Supprimer la page ?', 'Delete the page?', 'alert'],
   visitor_closed: ['Page indisponible', 'Page unavailable', 'lock'],
   public_root: ['Sentropic Pages', 'Sentropic Pages', 'open'],
 } satisfies Record<string, Label>;
@@ -232,13 +234,12 @@ function screenText(say: Say, screen: PlainScreen, values: Values) {
     case 'refuse': return [say('Cette version sera refusée.', 'This version will be refused.'),
       ...(values.refusalSuspends ? [say('La publication sera aussi suspendue.', 'Publishing will also be suspended.')] : [])];
     case 'lift': return [say('Le compte pourra réessayer.', 'The account can try again.')];
-    case 'delete_sign_in': return [say("L'adresse e-mail de votre compte doit être vérifiée.",
-      'The email address of your account must be verified.')];
-    case 'delete_approved': return [say(
-      "La page n'est pas encore supprimée. Retournez à votre assistant et dites-lui que c'est fait : il terminera la suppression.",
-      'The page is not deleted yet. Go back to your assistant and say it is done: it will finish the deletion.')];
-    case 'delete': return [say("L'accès à la page et à toutes ses versions sera retiré définitivement.",
-      'This permanently removes access to the page and all its versions.')];
+    case 'delete_sign_in': return [say('Votre adresse e-mail doit être vérifiée.', 'Your email address must be verified.')];
+    case 'delete_invalid': return [say('Utilisez un nouveau lien ou un autre compte.', 'Use a new link or another account.')];
+    case 'delete_approved': return [say('La page n’est pas encore supprimée.', 'The page is not deleted yet.'),
+      say('Dites à votre assistant de terminer.', 'Tell your assistant to finish.')];
+    case 'delete': return [say('Plus personne n’aura accès à la page.', 'No one will have access to the page.'),
+      say('C’est définitif.', 'This is permanent.')];
     default: return [];
   }
 }
@@ -246,13 +247,8 @@ function screenText(say: Say, screen: PlainScreen, values: Values) {
 function rootText(say: Say, contact: string) {
   const url = reportUrl(contact, '<page id>').replace('%40', '@');
   const link = `<a href="${attribute(url)}">${escaped(plainLine(contact))}</a>`;
-  const subject = escaped(reportSubject('<page id>'));
-  return paragraph(say('Sentropic héberge ces pages. Leurs propriétaires les écrivent.',
-    'Sentropic hosts these pages. Their owners write them.')) + paragraph(say(
-    `Un problème avec une page ? Écrivez à ${link} en collant son lien.`,
-    `A problem with a page? Write to ${link} and paste the page link.`)) + paragraph(say(
-    `Utilisez l’objet <code>${subject}</code> en remplaçant <code>&lt;page id&gt;</code> par l’identifiant de la page.`,
-    `Use the subject <code>${subject}</code> and replace <code>&lt;page id&gt;</code> with the page ID.`));
+  return paragraph(say('Chaque page est écrite par son propriétaire.', 'Each page is written by its owner.')) + paragraph(say(
+    `Pour en signaler une, envoyez son lien à ${link}.`, `To report one, send its link to ${link}.`));
 }
 
 function renderAction(say: Say, action: PlainAction) {

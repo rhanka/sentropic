@@ -222,9 +222,9 @@ test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
   const page = await browse('owner');
   await page.goto(site + deleteConfirmationPath + ref);
   await page.getByRole('button', { name: 'Delete' }).click();
-  await page.getByRole('heading', { name: 'Your approval is saved' }).waitFor();
+  await page.getByRole('heading', { name: 'Approval saved' }).waitFor();
   await page.reload();
-  assert.match(await page.locator('main').innerText(), /not deleted yet\. Go back to your assistant/);
+  assert.match(await page.locator('main').innerText(), /not deleted yet\.\s+Tell your assistant to finish\./);
   assert.equal(state.approved, 1, 'the result can be read again without a second click');
 });
 
@@ -232,7 +232,7 @@ test('the deletion page shows the title as plain text on one line, then the id',
   for (const [title, name] of [[' Two\n lines\u202e <b>"x"</b> ', '<p><strong>Two lines &#60;b&#62;&#34;x&#34;&#60;/b&#62;</strong></p>'], [' ', '']]) {
     const { state, call, sign } = await fixture(t, { title });
     const Cookie = await sign('owner');
-    for (const heading of ['Supprimer cette page ?', 'Votre accord est enregistré']) {
+    for (const heading of ['Supprimer la page ?', 'Accord enregistré']) {
       const { body } = await call(deleteConfirmationPath + ref, { headers: { Cookie } });
       assert.ok(body.includes(`</svg>${heading}</h1>${name}<p><small>${id}</small></p>`), body);
       state.approved = 1;
@@ -245,8 +245,8 @@ test('the deletion page tells what to do when the link, the session or the datab
   const [owner, other] = [await sign('owner'), await sign('other')];
   const open = (Cookie?: string, method = 'GET', dest = 'document') => call(deleteConfirmationPath + ref, { method,
     headers: { ...sameOrigin(site), 'Sec-Fetch-Dest': dest, 'Accept-Language': 'fr', ...(Cookie && { Cookie }) } });
-  for (const [answer, status, text] of [[await open(), 401, 'Connexion'], [await open(other), 404, "n'est plus valable"],
-    [await open(other, 'POST'), 404, "n'est plus valable"], [await open(owner), 200, 'Supprimer cette page ?']] as const) {
+  for (const [answer, status, text] of [[await open(), 401, 'Connexion'], [await open(other), 404, 'Lien non valable'],
+    [await open(other, 'POST'), 404, 'Lien non valable'], [await open(owner), 200, 'Supprimer la page ?']] as const) {
     assert.equal(answer.status, status, text);
     assert.ok(answer.body.includes(text), answer.body);
   }
@@ -276,8 +276,8 @@ test('the plain page authorizes only its own stylesheet and fixes the logo size'
   const css = /<style>([\s\S]*?)<\/style>/.exec(body)?.[1];
   assert.ok(css);
   assert.match(body, /<svg class="brand-logo" width="32" height="32" viewBox="0 0 229\.5 229\.5" aria-hidden="true">/);
-  assert.equal(createHash('sha256').update(css).digest('base64'), 'oiTz+P3Dgb/TX9MeEGkfSK6wEaQPi2VvDuuBquouXdE=');
-  assert.ok(String(headers['content-security-policy']).includes("style-src 'sha256-oiTz+P3Dgb/TX9MeEGkfSK6wEaQPi2VvDuuBquouXdE='"));
+  assert.equal(createHash('sha256').update(css).digest('base64'), 'NQQcZh4ZpoFuU2wQoG3+QO8UQbGPYqzWxRDyqUS7mgQ=');
+  assert.ok(String(headers['content-security-policy']).includes("style-src 'sha256-NQQcZh4ZpoFuU2wQoG3+QO8UQbGPYqzWxRDyqUS7mgQ='"));
   assert.doesNotMatch(body, /<script|<link|\sstyle=/i);
 });
 
@@ -356,7 +356,7 @@ test('only the signed-in owner, from the site itself, makes the change', async (
     ['check_refused', 409, 'Page refusée',
       '<p>Champ de mot de passe</p><code class="plain-value" tabindex="0" title="&#60;a&#62;.html:42">&#60;a&#62;.html:42</code>'],
     ['provider_unavailable', 503, 'Vérification indisponible', 'Réessayez plus tard.'],
-    ['own_account', 409, 'Publication impossible', 'Un autre administrateur doit agir.'],
+    ['own_account', 409, 'Action impossible', 'Un autre administrateur doit agir.'],
     ['lost', 503, 'État indisponible', 'Le changement reste à confirmer.']] as const) {
     state.refusal = refusal;
     const { status: found, body } = await post({ ...sameOrigin(site), Cookie: owner });
