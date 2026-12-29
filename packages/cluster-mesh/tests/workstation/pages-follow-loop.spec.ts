@@ -20,7 +20,7 @@ function harness(answers: readonly FollowAnswer[], opts: { once?: boolean; failW
   let attempts = 0;
   let failuresLeft = opts.failWrites ?? 0;
   const controller = new AbortController();
-  const run = () => runFollow({
+  const run = async () => (await runFollow({
     now: () => time,
     wait: async (ms) => { delays.push(ms); time += ms; },
     ask: async (stored) => {
@@ -37,7 +37,7 @@ function harness(answers: readonly FollowAnswer[], opts: { once?: boolean; failW
     once: opts.once,
     onNotice: (notice) => { notices.push(notice); },
     onFirstContact: (answer) => { contacts.push(answer.kind); }
-  });
+  })).code;
   return { run, asked, delays, writes, notices, contacts, attempts: () => attempts };
 }
 

@@ -21,30 +21,30 @@ const ok = (waiting, latest, stored) => ({ kind: 'ok', state: 'on', waiting, lat
 if (mode === 'once') {
   const answers = [ok(1, LATEST, 0), ok(1, LATEST, LATEST)];
   let index = 0;
-  process.exitCode = await runFollow({
+  process.exitCode = (await runFollow({
     once: true, signal: controller.signal,
     ask: async () => answers[index++] ?? ok(1, LATEST, LATEST),
     write: () => {}
-  });
+  })).code;
 } else if (mode === 'limit') {
   let time = 1700000000000;
-  process.exitCode = await runFollow({
+  process.exitCode = (await runFollow({
     now: () => time,
     wait: async (ms) => { time += ms; },
     signal: controller.signal,
     ask: async () => ok(0, 0, 0),
     write: () => {}
-  });
+  })).code;
 } else if (mode === 'wait') {
   let asked = false;
-  process.exitCode = await runFollow({
+  process.exitCode = (await runFollow({
     signal: controller.signal,
     ask: async () => {
       if (!asked) { asked = true; process.stdout.write('ready\n'); }
       return ok(0, 0, 0);
     },
     write: () => {}
-  });
+  })).code;
 } else {
   process.exitCode = await runFollow({
     signal: controller.signal,
