@@ -35,6 +35,7 @@ import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
 import type { createPagesModeration } from './v1/moderation.ts';
 import type { PublicPages } from './v1/public-pages.ts';
+import { visibilityPage, visibilityPath } from './v1/visibility-page.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
 // @sentropic/design-system-review-core 0.2.2, ./agent export (22,754 bytes).
@@ -1118,6 +1119,8 @@ export function createSiteRouter(options: SiteOptions) {
     const id = path.startsWith('/p/') ? path.slice(3) : '';
     const actor = await auth.session(webRequest(route));
     if (method === 'GET' && pageIdPattern.test(id)) return pageShell(route, id, actor);
+    const choice = visibilityPath.exec(path);
+    if (choice && v1?.publicPages) return visibilityPage(v1.publicPages, choice[1], { method, search: query(route), actor, readOnly });
     const readerNote: ReaderNote = {};
     const dispatch = async (): Promise<Response> => {
       const artifactResponse = await artifactReaderRoute(endpoint, route, actor, readerNote);

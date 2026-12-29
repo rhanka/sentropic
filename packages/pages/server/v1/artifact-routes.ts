@@ -13,6 +13,7 @@ import { COMMENTS_LIST_TOOL_NAME, commentsListTool, commentsWriteTools, runComme
   type ArtifactComments, type CommentsWriteToolName } from './comments-tool.ts';
 import { inviteTools, isInviteTool, runInviteTool, type PageInvitations } from './invite-tool.ts';
 import { verifyPagesMcpActor } from './mcp-auth.ts';
+import { formPageHeaders } from './visibility-page.ts';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const uploadIdPattern = new RegExp(`^${uuid}$`);
@@ -348,8 +349,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         <main><h1>Delete this page?</h1><p>Page <code>${challenge.artifactId}</code></p>
         <p>This permanently removes access to the page and all its versions.</p>
         <form method="post"><button>Confirm deletion</button></form></main></html>`, {
-        headers: { 'Content-Type': 'text/html; charset=utf-8',
-          'Content-Security-Policy': "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" },
+        headers: formPageHeaders,
       });
     }
     if (method !== (name === 'artifacts_get' ? 'GET' : 'POST')) return error(405, 'method_not_allowed');

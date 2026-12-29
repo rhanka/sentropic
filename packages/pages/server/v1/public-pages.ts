@@ -103,8 +103,20 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
     });
   }
 
+  /** The page as shown to somebody who may make this change. */
+  async function look(artifactId: string, actor: SiteActor, wanted: Visibility) {
+    await migrated();
+    return transaction(pool, async (client) => {
+      const tx = finalizeClient(client);
+      const { principal, visibility } = await admit(tx, artifactId, actor, wanted, 'site', false);
+      const { rows: [page] } = await tx.query<{ title: string | null; owner_id: string }>(
+        `SELECT metadata->>'title' AS title, owner_id FROM artifacts.artifacts WHERE id=$1`, [artifactId]);
+      return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal };
+    });
+  }
+
   return {
-    publicPage, setVisibility,
+    publicPage, setVisibility, look,
     publicUrl: (artifactId: string, visibility: OpenVisibility) =>
       visibility === 'neutral' ? `https://${artifactId}.${base}/` : `${site}/p/${artifactId}`,
   };
