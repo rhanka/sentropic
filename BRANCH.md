@@ -70,9 +70,9 @@
   - [x] `question.ts`: signature, request, sorting of the answers (W2a).
   - [x] `follow.ts`: clock, wait, question and write from outside; `stored` rules and every ending (W2b).
   - [x] `pages-follow-ends.spec.ts` and child fixture: ends by itself after `--once`, after the limit, within 2 s of SIGTERM during a wait and during a question (W2c).
-- [ ] **Lot 3 — W3 the start checks and the command**
-  - [ ] `start.ts`: every start check refuses alone, prints no key, creates no file (W3a).
-  - [ ] `command.ts`, `cli.ts` routing loaded only when asked, `README.md` (W3b).
+- [x] **Lot 3 — W3 the start checks and the command**
+  - [x] `start.ts`: every start check refuses alone, prints no key, creates no file (W3a).
+  - [x] `command.ts`, `cli.ts` routing loaded only when asked, `README.md` (W3b).
 - [ ] **Lot 4 — W4 version 0.55.12**
   - [ ] `package.json`, `CHANGELOG.md`, `host-entry.ts`, gemini extension, registry and package-surface specs, selected fixture manifest, remote candidate (BR01-EX1).
   - [ ] Lock files through `make lock-root` and `make lock-api` only (BR01-EX2), run by the conductor.
