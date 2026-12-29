@@ -17,12 +17,17 @@ const ROWS = 5;
 /** Keep the visible button and the command's delivery status in sync, including after a reconnect. */
 export function controlState(doc: Document, commands: Commands, closed: boolean, hasStatus: boolean) {
   const label = (value: string) => {
-    const key = SHARED[value] ?? `chat.${value}`;
+    const own = `chat.unread.${value}`;
+    const key = (commands.unread || (commands.told && value === 'connecting')) && Object.hasOwn(messages, own) ? own : SHARED[value] ?? `chat.${value}`;
     return Object.hasOwn(messages, key) ? t(doc, key as MessageKey) : '';
   };
   const { draft, outcome, reach, running, stopping } = commands;
-  const reason = commands.blocked();
-  const reasonText = hasStatus ? '' : label(reason);
+  const held = commands.blocked();
+  // Without a thread, what was cut is the session itself.
+  const reason = commands.told && hasStatus && held === 'cut' ? 'connecting' : held;
+  // An empty thread says « no messages yet », and not why a text cannot leave.
+  const own = ['unsendable', 'unstated', 'busy'].includes(reason) || (commands.told && reason === 'connecting');
+  const reasonText = hasStatus && !own ? '' : label(reason);
   // A receipt for an earlier message must not suggest a pending approval succeeded.
   const hint = (outcome === 'applied' && reason === 'approval') ||
     (outcome === 'kept' && (reasonText || (hasStatus && reason === 'waiting'))) ?
@@ -31,9 +36,9 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
     reach === 'asking' ? 'chat.sending' : 'chat.send';
   return {
     draft, running, actionKey, hint, controlNotice: commands.controlNotice,
-    disabled: closed && !draft, readOnly: closed || outcome === 'uncertain',
+    disabled: closed && !draft, readOnly: closed || outcome === 'uncertain' || commands.shut,
     blocked: closed || reach === 'off' || reach === 'over' ||
-      (running ? stopping : reach === 'asking' || !!reason || !draft.trim()),
+      commands.shut || (running ? stopping : reach === 'asking' || !!reason || !draft.trim()),
   };
 }
 

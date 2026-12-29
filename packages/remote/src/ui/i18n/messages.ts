@@ -140,6 +140,7 @@ export const messages = {
   'pane.navigation': { en: 'Portfolios and conversations', fr: 'Portefeuilles et conversations' },
   'pane.title': { en: 'Portfolios', fr: 'Portefeuilles' },
   'pane.shared': { en: 'Shared sessions', fr: 'Sessions partagées' },
+  'pane.outside': { en: 'Outside portfolios', fr: 'Hors portefeuille' },
   'pane.expand': { en: 'Expand', fr: 'Développer' },
   'pane.collapse': { en: 'Collapse', fr: 'Réduire' },
   'pane.open': { en: 'Open conversation', fr: 'Ouvrir la conversation' },
@@ -205,7 +206,16 @@ export const messages = {
   'sessions.seats': { en: 'On one workstation, same seat means same quota.', fr: 'Sur un même poste, même siège veut dire même quota.' },
   'sessions.requestsOne': { en: '{count} request', fr: '{count} demande' },
   'sessions.requests': { en: '{count} requests', fr: '{count} demandes' },
-  'sessions.sharingOff': { en: 'Sharing off', fr: 'Partage désactivé' },
+  'sessions.sharingOff': { en: 'Not shared', fr: 'Non partagée' },
+  'sessions.unreadable': { en: 'Not readable', fr: 'Non lisible' },
+  'sessions.unreadableOne': {
+    en: '1 conversation cannot be read here: open it on your workstation.',
+    fr: '1 conversation ne se lit pas ici : ouvre-la sur ton poste.',
+  },
+  'sessions.unreadableMany': {
+    en: '{count} conversations cannot be read here: open them on your workstation.',
+    fr: '{count} conversations ne se lisent pas ici : ouvre-les sur ton poste.',
+  },
   'sessions.unavailable': { en: 'Unavailable', fr: 'Indisponible' },
   'sessions.omittedOne': { en: '{count} session omitted', fr: '{count} session omise' },
   'sessions.omitted': { en: '{count} sessions omitted', fr: '{count} sessions omises' },
@@ -375,8 +385,8 @@ export const messages = {
   // Why the site refuses, one sentence for each reason
   'refused.not-available': { en: 'The site cannot open this session for now.', fr: 'Le site ne peut pas ouvrir cette session pour le moment.' },
   'refused.capacity': {
-    en: 'Too many terminals are open at once. Close one in another tab or on another device.',
-    fr: 'Trop de terminaux sont ouverts en même temps. Ferme celui d’un autre onglet ou d’un autre appareil.',
+    en: 'Too many conversations are open at once. Close one in another tab or on another device.',
+    fr: 'Trop de conversations sont ouvertes en même temps. Fermes-en une dans un autre onglet ou sur un autre appareil.',
   },
   'refused.stale-incarnation': { en: 'This session restarted or was shared again on the workstation. Open it again from the list.', fr: 'Cette session a redémarré ou a été repartagée sur le poste. Rouvre-la depuis la liste.' },
   'refused.excluded': { en: 'This session is no longer shared. Share it again on the workstation to open it here.', fr: 'Cette session n’est plus partagée. Partage-la de nouveau sur le poste pour l’ouvrir ici.' },
@@ -439,7 +449,7 @@ export const messages = {
   'chat.ask.unknown': { en: 'The details are on your workstation.', fr: 'Le détail est sur ton poste.' },
   // Under a text that ends with « … »: the workstation sends no more of it.
   'chat.ask.cut': { en: 'The rest is on your workstation.', fr: 'La suite est sur ton poste.' },
-  'chat.ask.terminal': { en: 'Answer on your workstation.', fr: 'Réponds sur ton poste.' },
+  'chat.ask.terminal': { en: 'Answer in the session, on your workstation.', fr: 'Réponds dans la session, sur ton poste.' },
   // Answered here, with one tap
   'chat.unseen': { en: 'unseen character {code}', fr: 'caractère invisible {code}' },
   'chat.answer.once': { en: 'Yes, this time', fr: 'Oui, cette fois' },
@@ -456,6 +466,16 @@ export const messages = {
   'chat.feed.connecting': { en: 'Connecting…', fr: 'Connexion…' },
   // The site does not tell a session without a message from one whose chat is not shared.
   'chat.feed.unavailable': { en: 'This session has no conversation available here.', fr: 'Cette session ne propose pas de conversation ici.' },
+  // The workstation says so itself.
+  'chat.unread': {
+    en: '{state} · Conversation not readable here. Open it on your workstation.',
+    fr: '{state} · Conversation non lisible ici. Ouvre-la sur ton poste.',
+  },
+  'chat.unread.connecting': { en: 'Connecting to the session… Your text stays here.', fr: 'Liaison avec la session… Ton texte reste ici.' },
+  'chat.unread.kept': { en: 'Not sent. Your text stays here.', fr: 'Non envoyé. Ton texte reste ici.' },
+  'chat.unread.applied': { en: 'Sent to the session.', fr: 'Envoyé à la session.' },
+  'chat.unstated': { en: 'The state of this session is unknown. Write on your workstation.', fr: 'L’état de cette session est inconnu. Écris sur ton poste.' },
+  'chat.unsendable': { en: 'This session does not take messages from here. Write on your workstation.', fr: 'Cette session ne prend pas de message d’ici. Écris sur ton poste.' },
   'chat.feed.closed': { en: 'Conversation closed.', fr: 'Conversation fermée.' },
   'chat.feed.live': { en: 'No messages yet', fr: 'Aucun message pour le moment' },
   'chat.feed.waiting': { en: 'Waiting for your answer', fr: 'En attente de ta réponse' },
@@ -464,7 +484,7 @@ export const messages = {
   'chat.cut': { en: 'The link is cut. Your text stays here.', fr: 'Liaison coupée. Ton texte reste ici.' },
   'chat.approval': { en: 'A permission is pending.', fr: 'Une autorisation est en attente.' },
   'chat.waiting': { en: 'This session is waiting for your answer on your workstation.', fr: 'Cette session attend ta réponse sur ton poste.' },
-  'chat.busy': { en: 'Waiting for the agent to accept input.', fr: 'En attente que l’agent accepte ta saisie.' },
+  'chat.busy': { en: 'The agent is working. Wait until it has finished.', fr: 'L’agent travaille. Attends qu’il ait fini.' },
   'chat.late': { en: 'Wait for the workstation to catch up.', fr: 'Attends que le poste rattrape son retard.' },
   'chat.pending': { en: 'Waiting for workstation confirmation…', fr: 'En attente de confirmation du poste…' },
   'chat.sending': { en: 'Sending…', fr: 'Envoi…' },

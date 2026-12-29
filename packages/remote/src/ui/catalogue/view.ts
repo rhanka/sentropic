@@ -196,7 +196,9 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
       const { nodeId, row, requests } = active;
       const model = published.get(nodeId)?.offline === false ? measured(row).model : undefined;
       const title = nameOf(doc, active);
-      return { ...captionOf(row, title), title, model, agent: agentOf(row), state: stateOf({ row, away: published.get(nodeId)?.offline !== false, pending: requests }) };
+      return { ...captionOf(row, title), title, model, agent: agentOf(row),
+        can: { read: row.canRead, send: row.canSend, answer: row.canAnswer },
+        state: stateOf({ row, away: published.get(nodeId)?.offline !== false, pending: requests }) };
     },
     /** The other sessions that wait for an answer. */
     get waiting() { return entries.filter((entry) => needsYou(entry) && !isActive(entry.nodeId, entry.row.sid)).length; },

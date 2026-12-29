@@ -19,6 +19,12 @@ interface Context {
   readonly waiting: boolean;
   /** The turn that goes on. */
   readonly turn: Message | undefined;
+  /** Its workstation knows that this session waits for a text. Without its word, nothing says so. */
+  readonly sends?: boolean;
+  /** Whether its requests are answered here, when its workstation says it. */
+  readonly answers?: boolean;
+  /** The sign of the session in the list. */
+  readonly doing?: string;
 }
 
 /** What the person writes, sends and stops in the conversation. */
@@ -32,21 +38,31 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   let outcome = '';
 
   /** The program takes this text by itself. Any other text is typed in its terminal, as from a keyboard. */
-  const direct = () => context().capabilities?.literalInput === qualified && !/[\t\n]/.test(draft.text);
+  const direct = () => context().state === 'live' && context().capabilities?.literalInput === qualified && !/[\t\n]/.test(draft.text);
 
   /** The turn that keeps the button for its stop. One that was stopped and says nothing more leaves it. */
   function running(): Message | undefined {
-    const { turn } = context();
-    return turn && !(halt?.turn === turn.key && halt.silent === turn.version) ? turn : undefined;
+    const { state, turn } = context();
+    return turn && state !== 'unavailable' && !(halt?.turn === turn.key && halt.silent === turn.version) ? turn : undefined;
+  }
+
+  /** The conversation cannot be read, and its workstation says whether it takes a text all the same. */
+  const unread = () => context().state === 'unavailable' && context().sends !== undefined && !terminal.snapshot().refused;
+  /** Nobody sees here what this session asks: the list can know of a question before its workstation closes the field. */
+  function closedFor({ sends, doing = '' }: Context): string {
+    if (['waiting', 'blocked', 'stuck'].includes(doing)) return 'waiting';
+    if (['working', 'waiting_background', 'stalled'].includes(doing)) return 'busy';
+    return sends ? '' : ['open', 'unknown'].includes(doing) ? 'unstated' : 'unsendable';
   }
 
   /** What keeps a text here, whoever has control. */
   function blocked(): string {
-    const { state, capabilities: caps, requests, waiting } = context();
+    const { state, capabilities: caps, requests, waiting, sends } = context();
     const { mapped, view, unsure, catchingUp } = terminal.snapshot();
     if (state === 'offline') return 'cut';
     if (state === 'connecting' || !mapped) return 'connecting';
-    if (state !== 'live' || !view) return 'unavailable';
+    // Without a conversation to read, only the word of the workstation opens the field.
+    if ((state !== 'live' || !view) && !unread()) return 'unavailable';
     if (current) return outcome;
     // A text of this field has its own sentence for it.
     if (unsure) return outcome === 'unconfirmed' ? outcome : 'unsure';
@@ -54,6 +70,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     if (waiting) return 'waiting';
     if (running()) return 'working';
     if (catchingUp) return 'late';
+    if (unread() || sends === false) return closedFor(context());
     if (!direct()) return '';
     return caps!.readyForInput === true && Number.isSafeInteger(caps!.revision) ? '' : 'busy';
   }
@@ -135,6 +152,14 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
 
   return {
     blocked, reconcile,
+    get unread() { return unread(); },
+    /** Its workstation says what this session takes. */
+    get told() { return context().sends !== undefined; },
+    /** Nothing leaves, a stop neither: its key would refuse a request that is only answered on the workstation. */
+    get shut() {
+      const now = context();
+      return (now.answers === false && now.requests > 0) || (unread() && !current && closedFor(now) !== '');
+    },
     fenceRevision() {
       fencedEpoch = terminal.snapshot().epoch;
       if (current?.key) finish('uncertain');
@@ -169,7 +194,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     /** Stops the answer that goes on, and leaves the draft alone. */
     stop() {
       const turn = running();
-      if (!turn || this.stopping) return;
+      if (!turn || this.stopping || this.shut) return;
       forgetHalt();
       outcome = '';
       terminal.withControl(() => {

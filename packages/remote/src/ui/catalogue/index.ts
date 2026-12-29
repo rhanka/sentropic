@@ -309,6 +309,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       },
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
+      can() {
+        const session = catalogue.current();
+        return { ...session?.can, state: session?.state, label: session && statusLabels(doc)[session.state] };
+      },
       panes(supported, count) {
         available = supported;
         pending = count;
