@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import type { Page } from 'playwright-core';
+import type { PageAccessChange, PageAccessEntry } from '../../core/src/ports/pages.ts';
+import { shell, site } from './refused-screen.ts';
+
+const pageId = 'b0000000-0000-4000-8000-000000000001';
+const raw = shell.rawOrigin(pageId);
+export const longAddress = 'camille.rose-marie.invented.for.the.pages.sharing.window@example.com';
+const title = 'Carnet de voyage';
+
+export async function openShareWindow(page: Page, locale: 'fr' | 'en' = 'fr') {
+  const lookups: string[] = [];
+  const changes: (PageAccessChange & { pageId: string })[] = [];
+  let rows: (PageAccessEntry & { endedAt?: string })[] = [
+    { grantId: 'camille', role: 'commenter', displayName: longAddress, emailHint: '', pending: true,
+      endedAt: '2027-01-27T08:00:00.000Z' },
+    { grantId: 'lea', role: 'viewer', displayName: '', emailHint: 'l••@example.com', pending: true },
+  ];
+  let pending = false;
+  let refused = false;
+  await page.addInitScript((language) => localStorage.setItem('locale', language), locale);
+  await page.route('**/*', async (route) => {
+    const { origin, pathname, searchParams } = new URL(route.request().url());
+    if (pathname === '/auth/me') return route.fulfill({ json: { displayName: 'Noémie', email: 'noemie@example.com' } });
+    if (pathname === '/reader-gate') return route.fulfill({ json: {
+      releaseId: pageId, targetOrigin: raw, consentRequired: false, canShare: true,
+      owner: { emailHint: 'noemie@example.com', isYou: true },
+      page: { title, author: 'Noémie', createdAt: '2026-12-15' },
+    } });
+    if (pathname === '/reader-activation') return route.fulfill({ json: { targetOrigin: raw } });
+    if (origin === raw && pathname === '/_reader/bridge') return route.fulfill({
+      contentType: 'text/html',
+      body: `<script>parent.postMessage({type:'reader-nonce',nonce:'${'A'.repeat(43)}'}, '${site}');
+      onmessage = () => parent.postMessage({type:'reader-active'}, '${site}');</script>`,
+    });
+    if (origin === raw && pathname === '/index.html') return route.fulfill({
+      contentType: 'text/html', body: '<h1>Carnet de voyage</h1>',
+    });
+    if (pathname === '/api/artifacts_lookup_people') {
+      lookups.push(searchParams.get('q') ?? '');
+      return route.fulfill({ json: [{ userRef: 'directory-lea', displayName: 'Léa Morel', emailHint: 'lea@example.com' }] });
+    }
+    if (pathname === '/api/artifacts_list_access') return route.fulfill({ json: rows });
+    if (pathname === '/api/artifacts_set_access') {
+      const change = route.request().postDataJSON() as typeof changes[number];
+      assert.equal(change.pageId, pageId);
+      changes.push(change);
+      if (refused) return route.fulfill({ status: 400, json: { code: 'person_not_shareable' } });
+      if ('revoke' in change) rows = rows.filter((row) => row.grantId !== change.revoke);
+      if ('email' in change) rows = [...rows.filter((row) => row.grantId !== 'new'), {
+        grantId: 'new', displayName: change.email, emailHint: '', role: change.role ?? 'commenter', pending,
+      }];
+      return route.fulfill({ status: 204 });
+    }
+    const response = await shell.render(pathname, pageId);
+    return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()),
+      headers: Object.fromEntries(response.headers) }) : route.abort();
+  });
+  await page.goto(`${site}/p/${pageId}`);
+  const menu = page.getByRole('button', { name: 'Menu', exact: true });
+  if (await menu.isVisible()) await menu.click();
+  await page.getByRole('button', { name: locale === 'fr' ? 'Partager' : 'Share', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: locale === 'fr' ? `Partager « ${title} »` : `Share “${title}”` });
+  await dialog.getByText(longAddress, { exact: true }).waitFor();
+  return { dialog, lookups, changes, setPending: (value: boolean) => { pending = value; },
+    refuse: () => { refused = true; } };
+}
