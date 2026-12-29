@@ -5,6 +5,7 @@
 - [x] Add `remote on --all` and `remote off --all` (S2 to S7, same version): one code shares every listed session, one command stops them all.
 - [x] Read Codex, Vibe and Muse sessions as conversations, and send them one line only when the running conversation is proven and idle.
 - [x] Add the portfolio record (`cluster-mesh portfolio`): portfolios, repositories and roles; no name leaves the workstation before the yes of its owner.
+- [ ] Carry the Remote screen for a whole portfolio (PR 1423): list, unread conversations, sending rules and their reasons.
 - [ ] Run the four trials on a workstation (one per tool) before the publication of 0.55.12.
 - [x] Keep the shared contract `pages-follow-v1` unchanged; it lives outside this branch.
 

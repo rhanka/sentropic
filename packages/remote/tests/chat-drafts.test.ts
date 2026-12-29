@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
-import { browserFixture, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
 import { menuReview } from './fixtures/ui/tape.ts';
 import { conversationSite, flow } from './fixtures/ui/site.ts';
@@ -43,6 +43,64 @@ test('a text that was not sent waits in its session, whatever the person opens m
   assert.deepEqual(open(), ['Now the month\nby week']);
   assert.deepEqual(open(other), ['Send it on Friday']);
   assert.equal(window.localStorage.length + window.sessionStorage.length, 0, 'the memory of the page alone holds it');
+});
+
+/** A text on its way to a session of one plain line, without an answer yet. */
+async function leaving(t: TestContext) {
+  const codex = { ...work, cliHost: 'codex', canRead: false, canSend: true, workStatus: 'unknown', summary: { activity: 'idle' } } as typeof work;
+  const f = await page(t);
+  const socket = f.sockets[0];
+  const ch = () => socket.sent.filter((record) => record.t === 'term.open').at(-1)!.ch;
+  const drawn = async () => { await flow(); await new Promise<void>((resolve) => { f.window.requestAnimationFrame(() => resolve()); }); };
+  const field = () => f.fields()[0];
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [codex], removes: [] });
+  f.open();
+  const arrives = async () => { socket.emit({ ...opened, ch: ch(), chatViewRef: 'v'.repeat(32) }); await drawn(); };
+  await arrives();
+  f.write('Bonjour');
+  field().closest('.compose')!.querySelector<HTMLButtonElement>('button:not([disabled])')!.click();
+  socket.emit({ ...address, ch: ch(), t: 'term.ctl.state', state: 'granted', epoch: 7 } as never);
+  await drawn();
+  const typed = () => socket.sent.filter((record) => record.t === 'term.in').length;
+  assert.deepEqual([typed(), field().readOnly], [1, true]);
+  return { ...f, codex, socket, field, arrives, drawn, typed, says: () => [field().value, field().readOnly, f.root.querySelectorAll('.doubt button').length] };
+}
+
+test('a text in doubt waits in its session, whatever the person opens meanwhile, and never leaves by itself', async (t) => {
+  const f = await leaving(t);
+  f.open(other);
+  await f.drawn();
+  assert.deepEqual(f.says(), ['', false, 0], 'the other session has its own field');
+  f.open();
+  await f.drawn();
+  assert.deepEqual(f.says(), ['Bonjour', true, 2]);
+  await f.arrives();
+  assert.deepEqual([f.says(), f.typed()], [['Bonjour', true, 2], 1]);
+  button(f.root, 'Clear here').click();
+  await f.drawn();
+  assert.deepEqual([f.says(), f.typed()], [['', false, 0], 1]);
+});
+
+test('another run or another share of the session has a free field, without the text in doubt', async (t) => {
+  for (const change of [{ generation: 'g-new' }, { incarnation: 'i-new' }, { shareRevision: 's-new' }]) {
+    await t.test(Object.keys(change)[0], async (t) => {
+      const f = await leaving(t);
+      f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 4, nodeId: 'desk', upserts: [{ ...f.codex, ...change }], removes: [] });
+      await f.drawn();
+      f.open();
+      await f.drawn();
+      assert.deepEqual([f.says(), f.typed()], [['', false, 0], 1]);
+    });
+  }
+});
+
+test('a page that is loaded again has a free field, and sends nothing', async (t) => {
+  const f = await leaving(t);
+  f.app.dispose();
+  assert.equal(f.window.localStorage.length + f.window.sessionStorage.length, 0);
+  const again = await page(t);
+  assert.deepEqual([again.open(), again.fields()[0].readOnly], [[''], false]);
+  assert.equal(again.sockets[0].sent.some((record) => record.t === 'term.in' || record.t === 'term.ctl'), false);
 });
 
 test('only the confirmed draft leaves the composer', async t => {

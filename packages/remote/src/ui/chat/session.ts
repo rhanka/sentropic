@@ -2,6 +2,7 @@ import { setText } from '../i18n/text.ts';
 import type { Questions, openTerminal } from '../terminal/view.ts';
 import { sessionAnswers } from './answers.ts';
 import { commands } from './commands.ts';
+import type { Abilities } from './contract.ts';
 import { controls } from './controls.ts';
 import type { Draft } from './drafts.ts';
 import { conversationFeed } from './feed.ts';
@@ -22,6 +23,7 @@ interface Options {
   agent(): string;
   /** The list says that this session waits for the person. */
   waiting(): boolean;
+  can?(): Abilities;
   /** Whether a conversation can be read here, and how many requests wait in it. */
   panes(available: boolean, requests: number): void;
 }
@@ -33,7 +35,7 @@ const waitingIn = (message?: Message) =>
 const requestsOf = (message?: Message) => waitingIn(message).filter(block => block.expiresAt > Date.now());
 
 /** The conversation of the open session, and the field to answer. A cut takes nothing off the screen. */
-export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, panes }: Options) {
+export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, panes, can = () => ({}) }: Options) {
   const doc = parent.ownerDocument;
   const win = doc.defaultView!;
   const banner = Object.assign(doc.createElement('p'), { slot: 'status' });
@@ -45,23 +47,32 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   let silent = false;
   let frame = 0;
   let disposed = false;
+  let lived = false;
   let discovery: ReturnType<typeof setTimeout> | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
   // Many events of one moment make one drawing.
   const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
-  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
+  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, said: (text) => actions.said(text) });
+  /** What Claude tells is here: it decides alone, whatever the list says. A cut takes nothing back. */
+  const told = () => {
+    if (feed.state === 'live') lived = true;
+    return can().claude === true && (feed.state === 'live' || (lived && ['connecting', 'offline'].includes(feed.state)));
+  };
+  /** A conversation that cannot be read, and of which nothing else is said, takes no text blindly. */
+  const takesText = () => can().send ?? (can().read === false ? false : undefined);
+  const takes = (request: Permission) => (told() || can().answer !== false) && feed.takes(request);
   /** The requests that wait. Of what was asked before a cut, nobody knows whether it still does. */
   const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading ? requestsOf(current(messages.at(-1))) : [];
   const given = sessionAnswers(sid, fetcher, terminal, () => ({
-    requests: parent.closest('[hidden], [inert]') ? [] : asking(feed.messages).filter(feed.takes), revision: feed.capabilities?.revision,
+    requests: parent.closest('[hidden], [inert]') ? [] : asking(feed.messages).filter(takes), revision: feed.capabilities?.revision,
   }), draw);
   const log = threadView(parent, (byHand) => void feed.askOlder(byHand), given.choose);
   const actions = commands(sid, fetcher, terminal, draft, () => {
     const turn = current(feed.messages.at(-1));
     // Nobody answers what the screen does not show yet.
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
-    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
+    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place, doing: can().state };
   }, draw, () => log.latest());
   const panel = controls(parent, actions, agent);
 
@@ -84,6 +95,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
 
   function stateNow(empty: boolean): FeedState {
     const { state } = feed;
+    if (can().read === false && state !== 'closed' && !told()) return 'unavailable';
     const { mapped, view: shared } = terminal.snapshot();
     if (state !== 'connecting' && state !== 'offline') return state;
     // The workstation opened the terminal and gives no conversation with it, or nobody speaks of one.
@@ -93,12 +105,19 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   /** What the page says above the turns: nothing while they come. */
   function say(state: FeedState, empty: boolean) {
     banner.toggleAttribute('data-empty', empty);
-    if (terminal.snapshot().refused) setText(banner, 'chat.feed.unavailable');
+    // The site has its own reason, in the language of the page.
+    const { refused, status } = terminal.snapshot();
+    if (refused) { if (banner.textContent !== status) banner.textContent = status; }
     else if (state === 'live' && given.detachedUnknown(feed.messages.flatMap(message =>
       message.blocks.filter((block): block is Permission => block.type === 'permission')))) setText(banner, 'chat.answer.uncertain');
     else if (state === 'live' && !empty) banner.textContent = '';
     else if (state === 'live' && waiting()) setText(banner, 'chat.waiting');
     else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
+    // Never an empty thread for a session that works: its state is said, and the field says the rest.
+    else if (state === 'unavailable' && takesText() !== undefined) {
+      const { label = '', place } = can();
+      setText(banner, 'chat.unread', { state: label.charAt(0).toUpperCase() + label.slice(1), place: place ? '\n' + place : '' });
+    }
     else setText(banner, `chat.feed.${state === 'connecting' && !empty ? 'offline' : state}`);
   }
 
@@ -110,7 +129,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const state = stateNow(!messages.length);
     const turn = current(messages.at(-1));
     const requests = asking(messages);
-    const answerable = requests.filter(feed.takes);
+    const answerable = requests.filter(takes);
     given.keep(answerable);
     if (state !== 'live') actions.freeze();
     // Keep the transcript through a cut. Only a live feed can confirm a pending request.
@@ -123,7 +142,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       requests: shown, answerable, given: given.of }));
     // The composer reads the catalogue's pending count through waiting().
     panes(available, requests.length);
-    panel.render(state === 'closed', !messages.length && banner.textContent !== '', state === 'live');
+    panel.render(state === 'closed', !messages.length && banner.textContent !== '' && !actions.unread, state === 'live');
     clearTimeout(expiry);
     const next = Math.min(...requests.map(({ expiresAt }) => expiresAt));
     if (Number.isFinite(next)) expiry = setTimeout(draw, Math.min(next - now, 2 ** 31 - 1));

@@ -23,11 +23,6 @@ export interface SessionSummary {
 }
 export type SessionRow = CatalogueRow & {
   readonly summary?: SessionSummary;
-  // Optional display metadata. Never infer membership from a label.
-  readonly portfolioId?: string;
-  readonly portfolioName?: string;
-  readonly parentSid?: string;
-  readonly role?: string;
 };
 
 /** An explicit role or session name can precede a distinct conversation title. */
@@ -93,6 +88,12 @@ const same = (left: string, right: string) => {
 
 export const workspaceOf = (row: SessionRow) =>
   readable(row.workspaceName, row.workspaceId) || readable(row.workspaceLabel, row.workspaceId);
+
+/** Where a session stands on its workstation: its portfolio, then its repository. Nothing without a portfolio. */
+export function placeOf(row: SessionRow): string {
+  const portfolio = readable(row.portfolioName, row.portfolioId);
+  return portfolio && [portfolio, workspaceOf(row)].filter(Boolean).join(' › ');
+}
 
 /** Claude, Codex… and any other tool as its workstation names it. */
 export function agentOf(row: SessionRow): string {

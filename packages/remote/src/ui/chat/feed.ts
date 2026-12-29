@@ -27,6 +27,8 @@ interface Options {
   changed(): void;
   /** Each status and each receipt, once. */
   receipt(data: Fields): void;
+  /** A new message of the person has just come, live: no older page and no reading that is told again. */
+  said?(text: string): void;
 }
 
 /**
@@ -34,13 +36,14 @@ interface Options {
  * or a long absence the site tells the last turns again, and they take the place of the former ones at
  * once, under the older turns that are already read.
  */
-export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
+export function conversationFeed({ sid, fetcher, changed, receipt, said }: Options) {
   let state: FeedState = 'connecting';
   let view: string | undefined;
   // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
   // former one counts: another program can be there by now, and the site forgot these handles.
   let word: Fields | undefined;
   let generation = 0;
+  let place = {};
   // A complete replay may contain the same handle and revision. It must not
   // inherit a gesture still waiting for the previous view's control grant.
   const offerVersion = () => generation + '/' + (Number.isSafeInteger(word?.revision) ? word!.revision : '');
@@ -143,6 +146,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
 
   function forgetWord() {
     generation++;
+    place = {};
     word = undefined;
     handles = new Set();
   }
@@ -183,7 +187,12 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       for (const event of events) apply(event);
       if (incoming) settle();
     },
-    apply,
+    apply(event: ChatEvent) {
+      const fresh = event.type === 'status' && event.data.state === 'user_message' && event.data.truncated !== true && !incoming &&
+        !messages().some(({ key }) => key === 'user:' + event.streamId);
+      apply(event);
+      if (fresh) said?.(String((event.data.message as Fields).content));
+    },
     receipt,
   };
 
@@ -253,6 +262,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       changed();
     },
     get messages() { return messages(); },
+    /** Another object as soon as the conversation is read again. */
+    get place() { return place; },
     /** The last message that came, also when it is not on screen yet. */
     get last() { return (incoming?.messages.length ? incoming : live).messages.at(-1); },
     get older() { return older(); },

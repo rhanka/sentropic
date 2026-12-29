@@ -28,6 +28,8 @@
   let thread = $state.raw<ThreadProperties>();
   let jump = $state(false);
   let unsure = $state(false);
+  let doubt = $state(false);
+  let retries = $state(false);
   let unavailable = $state(false);
   let news = $state(false);
   let jumpButton = $state.raw<HTMLButtonElement>();
@@ -60,7 +62,9 @@
             const metadata = props.metadata?.();
             const state = props.terminal.snapshot();
             info = live && !state.refused ? metadata : { ...metadata, model: undefined };
-            unsure = state.unsure && state.canAcquire;
+            unsure = state.unsure && state.canAcquire && !commands.seen;
+            doubt = commands.doubt;
+            retries = commands.retries;
             unavailable = state.refused || commands.blocked() === 'unavailable';
             refresh = () => { controls = controlState(parent.ownerDocument, commands, closed, hasStatus); };
             if (closed) flushSync(refresh);
@@ -104,7 +108,12 @@
         onclick={() => surface?.thread.scrollToLatest({ focus: true })}>{news ? thread.labels.newActivity : thread.labels.latest}</button>
     {/if}
   </div>
-  {#if unsure}
+  {#if doubt}
+    <div class="doubt">
+      <button type="button" disabled={!retries} onclick={() => actions?.retry()}>{messages['chat.retry'][props.locale]}</button>
+      <button type="button" onclick={() => actions?.clear()}>{messages['chat.clear'][props.locale]}</button>
+    </div>
+  {:else if unsure}
     <button type="button" onclick={() => { if (props.terminal.snapshot().unsure) props.terminal.acquire(); }}>
       {messages['control.checked'][props.locale]}
     </button>
@@ -128,12 +137,13 @@
     display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto auto;
   }
   .status :global(p) { margin: .5rem; text-align: center; font-size: .8125rem; }
+  .status :global(p[data-empty]) { white-space: pre-line; }
   .status :global(p:empty) { display: none; }
   .column:has(> .status > :global(p[data-empty]:not(:empty))) {
     grid-template-rows: minmax(0, 1fr) 0 auto auto;
   }
   .status :global(p[data-empty]:not(:empty)) {
-    display: grid; height: 100%; place-content: center; margin: 0;
+    display: grid; height: 100%; box-sizing: border-box; padding: 0 .75rem; place-content: center; margin: 0;
   }
   @media (any-pointer: coarse) {
     .timeline :global(.compact:has(.chat-message-action-button)) { gap: 18px; }
@@ -165,4 +175,6 @@
     background: var(--st-semantic-surface-default); font-size: .75rem; cursor: pointer; }
   .latest { position: absolute; right: 1rem; bottom: .5rem; }
   .older { align-self: center; }
+  .doubt { display: grid; grid-template-columns: 1fr 1fr; }
+  @media (any-pointer: coarse) { .doubt button { min-height: 44px; } }
 </style>
