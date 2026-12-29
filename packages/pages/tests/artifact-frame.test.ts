@@ -644,6 +644,113 @@ test('header pin uses the stored choice on the first paint, before the gate retu
   }
 });
 
+test('header pin closes touch peeks on Escape, page scroll or timeout and waits for modal menus', async t => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false, hasTouch: true,
+    viewport: { width: 390, height: 844 }, header: { key: headerKey, setup: async p => {
+      await p.addInitScript(key => { if (window === top) localStorage.setItem(key, 'detached'); }, headerChoice);
+      await p.clock.install();
+    } },
+    published: Buffer.from(preview.toString().replace('</body>', `<button id="blocked">Action</button>
+      <span style="position:absolute;left:0;top:0;width:100px;height:40px" data-st-no-peek></span>
+      <script>addEventListener('click', e => { if (e.clientX < 170) e.preventDefault(); });</script></body>`)) });
+  const { content, pin, storage } = headerLocators(page);
+  await content.getByRole('heading', { level: 1 }).waitFor();
+  await content.getByRole('button', { name: 'Action' }).tap();
+  await page.touchscreen.tap(50, 20);
+  await page.touchscreen.tap(150, 20);
+  assert.equal(await pin.isVisible(), false);
+  async function open() {
+    await page.clock.fastForward(1100);
+    await page.touchscreen.tap(200, 20);
+    await pin.waitFor();
+  }
+  await open();
+  await page.keyboard.press('Escape');
+  await pin.waitFor({ state: 'hidden' });
+  await open();
+  await content.locator('html').evaluate(() => window.scrollTo(0, 75));
+  await pin.waitFor({ state: 'hidden' });
+  await open();
+  await page.clock.fastForward(5100);
+  await pin.waitFor({ state: 'hidden' });
+  await open();
+  await page.getByRole('button', { name: 'Menu', exact: true }).tap();
+  const drawer = page.getByRole('dialog', { name: 'Menu du site' });
+  await drawer.waitFor();
+  await page.clock.fastForward(5100);
+  assert.equal(await pin.isVisible(), true);
+  await drawer.getByRole('button', { name: 'Fermer', exact: true }).tap();
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await storage(), 'detached');
+});
+
+
+test('header pin distinguishes shell shortcuts, page shortcuts and authored fields', async t => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false, published: preview,
+    header: { key: headerKey } });
+  const { content, frame, peek, pin, storage } = headerLocators(page);
+  const heading = content.getByRole('heading', { level: 1 });
+  const field = content.getByRole('textbox', { name: 'Search the notes' });
+  await heading.click();
+  await page.keyboard.press('h');
+  assert.equal(await pin.getAttribute('aria-pressed'), 'true');
+  await field.focus();
+  await field.evaluate(node => node.addEventListener('keydown', event => {
+    queueMicrotask(() => { node.dataset.cancelled = String(event.defaultPrevented); });
+  }));
+  await page.keyboard.press('Alt+KeyH');
+  assert.equal(await field.getAttribute('data-cancelled'), 'false');
+  await heading.evaluate(node => {
+    const claim = (event: KeyboardEvent) => {
+      if (event.code === 'KeyH' && event.altKey) {
+        event.preventDefault();
+        node.dataset.claimed = 'yes';
+        window.removeEventListener('keydown', claim);
+      }
+    };
+    window.addEventListener('keydown', claim);
+  });
+  await heading.click();
+  await page.keyboard.press('Alt+KeyH');
+  assert.equal(await heading.getAttribute('data-claimed'), 'yes');
+  assert.equal(await pin.getAttribute('aria-pressed'), 'true');
+  await page.keyboard.press('Alt+KeyH');
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await storage(), null);
+  assert.equal(await page.evaluate(() => localStorage.getItem('pages.header-tip.v1.0123456789abcdef')), null);
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await pin.waitFor();
+  await heading.waitFor();
+  await page.getByRole('link', { name: 'Sentropic Pages' }).focus();
+  await page.keyboard.press('Alt+KeyH');
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await storage(), 'detached');
+  assert.equal(await frame.evaluate(node => document.activeElement === node), true);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await heading.waitFor();
+  assert.equal(await pin.isVisible(), false);
+  await page.keyboard.press('Tab');
+  assert.equal(await peek.evaluate(node => document.activeElement === node), true);
+  await page.keyboard.press('Enter');
+  await pin.waitFor();
+  assert.equal(await pin.evaluate(node => document.activeElement === node), true);
+  await page.keyboard.press('Alt+KeyH');
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await frame.evaluate(node => document.activeElement === node), true);
+  await page.keyboard.press('Alt+KeyH');
+  await pin.waitFor();
+  assert.equal(await pin.evaluate(node => document.activeElement === node), true);
+  await page.keyboard.press('Escape');
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await frame.evaluate(node => document.activeElement === node), true);
+  await peek.focus();
+  await page.keyboard.press('Enter');
+  await pin.waitFor();
+  await frame.focus();
+  await pin.waitFor({ state: 'hidden' });
+});
+
 test('a failed reading of the comments is made again once by itself, and nobody sees an error', { timeout: 60_000 }, async (t) => {
   const { page, listings } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', failedListings: 1 });
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
