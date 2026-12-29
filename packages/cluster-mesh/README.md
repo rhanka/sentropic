@@ -3,6 +3,20 @@
 Injectable Cluster Mesh control-plane contracts and a functional single-instance
 runtime.
 
+## Following a page's comments
+
+`cluster-mesh pages follow --site <origin> --page <artifactId> --as <instance> [--once] [--root <folder>]`
+asks Pages every 15 seconds whether a comment of the page owner waits on the
+page. Questions are signed with the session's h2a key; no new secret is
+created. When a comment waits, the command stores one fixed notice in the
+session's h2a inbox; with `--once` it also prints the notice and ends after
+the receipt. Before the first question it checks the store, the instance,
+its key and a dry-run send, and refuses to start when delivery could not
+work. If the key is not accepted yet it prints the public key and the
+`artifacts_comments_follow` call to make. The command always ends by
+itself: after `--once` and its receipt, after 110 minutes at most, or at
+once on SIGTERM, SIGINT or SIGHUP.
+
 ## Sharing a Claude conversation with Remote
 
 The workstation asks for consent before sharing existing and future exchanges

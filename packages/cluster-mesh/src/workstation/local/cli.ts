@@ -19,7 +19,8 @@ const USAGE_TEXT = `Usage: cluster-mesh <command>
   doctor                             check the folders, the service and its modules
   enable|disable|restart <module>    module: memory or messaging
   disable|restart remote             enable from a paired terminal with h2a remote autostart --confirm autostart
-  memory <command>                   commands of the memory module`;
+  memory <command>                   commands of the memory module
+  pages follow --site <origin> --page <artifactId> --as <instance> [--once] [--root <folder>]`;
 
 export interface LocalCliDeps {
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -28,6 +29,8 @@ export interface LocalCliDeps {
   readonly err: (line: string) => void;
   /** Runs `cluster-mesh memory ...`. */
   readonly memory: (argv: readonly string[], deps: LocalCliDeps) => Promise<number>;
+  /** Runs `cluster-mesh pages follow ...`. */
+  readonly pagesFollow: (argv: readonly string[], deps: LocalCliDeps) => Promise<number>;
   /** Ends `serve`. */
   readonly stop: () => AbortSignal;
 }
@@ -47,6 +50,12 @@ async function runMemory(argv: readonly string[], deps: LocalCliDeps): Promise<n
       return memory.degraded && memory.state !== 'serving' ? 'degraded' : memory.state;
     },
   }, { ...MEMORY_COMMANDS, recall, ...createAttachCommands({ home: deps.env.HOME ?? homedir(), env: deps.env }) });
+}
+
+/** The follow command belongs to the pages-follow folder, so it is loaded only when asked for. */
+async function runPagesFollow(argv: readonly string[], deps: LocalCliDeps): Promise<number> {
+  const { runPagesFollowCommand } = await import('../pages-follow/command.js');
+  return runPagesFollowCommand(argv, deps);
 }
 
 /** SIGHUP too: a closed terminal must end the service cleanly, and never its sessions. */
@@ -173,13 +182,14 @@ async function doctor(deps: LocalCliDeps): Promise<number> {
 
 export async function runLocalCli(argv: readonly string[], overrides: Partial<LocalCliDeps> = {}): Promise<number> {
   const deps: LocalCliDeps = {
-    env: process.env, uid: process.getuid?.() ?? -1, memory: runMemory, stop: stopOnSignal,
+    env: process.env, uid: process.getuid?.() ?? -1, memory: runMemory, pagesFollow: runPagesFollow, stop: stopOnSignal,
     out: (line) => { process.stdout.write(`${line}\n`); }, err: (line) => { process.stderr.write(`${line}\n`); },
     ...overrides,
   };
   const [command, ...args] = argv;
   try {
     if (command === 'memory') return await deps.memory(args, deps);
+    if (command === 'pages' && args[0] === 'follow') return await deps.pagesFollow(args.slice(1), deps);
     if (command === 'serve' && args.length === 0) return await serve(deps);
     if (command === 'doctor' && args.length === 0) return await doctor(deps);
     if (command === 'status' && (args.length === 0 || (args.length === 1 && args[0] === '--json'))) {
