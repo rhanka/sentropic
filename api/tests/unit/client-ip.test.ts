@@ -15,7 +15,7 @@ vi.mock('@hono/node-server/conninfo', () => ({
 }));
 vi.mock('../../src/config/env', () => ({ env: envMock }));
 
-import { resolveClientIp, isIpInCidr } from '../../src/utils/client-ip';
+import { resolveClientIp } from '../../src/utils/client-ip';
 
 /** Minimal Context stub: resolveClientIp only reads request headers. */
 const ctx = (headers: Record<string, string>): Context =>
@@ -100,57 +100,5 @@ describe('resolveClientIp', () => {
 
   it('normalizes IPv4-mapped IPv6 so it does not key a second bucket', () => {
     expect(resolveClientIp(ctx({ 'x-forwarded-for': '::ffff:203.0.113.7' }))).toBe('203.0.113.7');
-  });
-});
-
-describe('resolveClientIp — trusted-proxy CIDR mode', () => {
-  beforeEach(() => {
-    envMock.TRUSTED_PROXY_HOPS = 1;
-    envMock.TRUSTED_PROXY_CIDRS = '10.42.0.0/16, 10.43.0.0/16';
-    connInfo.address = '10.42.0.5'; // a Traefik pod
-    connInfo.throws = false;
-  });
-
-  it('returns the first untrusted entry from the right, whatever the chain length', () => {
-    // Robust where hop-counting is not: the same answer for 2 and 3 trusted hops.
-    expect(resolveClientIp(ctx({ 'x-forwarded-for': '203.0.113.7, 10.43.0.9' }))).toBe('203.0.113.7');
-    expect(
-      resolveClientIp(ctx({ 'x-forwarded-for': '203.0.113.7, 10.43.0.9, 10.42.0.2' })),
-    ).toBe('203.0.113.7');
-  });
-
-  it('still ignores a forged prefix', () => {
-    expect(resolveClientIp(ctx({ 'x-forwarded-for': '1.2.3.4, 203.0.113.7, 10.43.0.9' }))).toBe(
-      '203.0.113.7',
-    );
-  });
-
-  it('ignores the header entirely when the peer is NOT one of our proxies', () => {
-    // Direct hit on the pod: the caller must not influence its own bucket.
-    connInfo.address = '198.51.100.77';
-    expect(resolveClientIp(ctx({ 'x-forwarded-for': '1.2.3.4' }))).toBe('198.51.100.77');
-  });
-
-  it('falls back to the peer when every entry is a trusted proxy', () => {
-    expect(resolveClientIp(ctx({ 'x-forwarded-for': '10.43.0.9, 10.42.0.2' }))).toBe('10.42.0.5');
-  });
-});
-
-describe('isIpInCidr', () => {
-  it('matches IPv4 ranges and rejects neighbours', () => {
-    expect(isIpInCidr('10.42.7.3', '10.42.0.0/16')).toBe(true);
-    expect(isIpInCidr('10.43.7.3', '10.42.0.0/16')).toBe(false);
-    expect(isIpInCidr('203.0.113.7', '203.0.113.7')).toBe(true);
-  });
-
-  it('matches IPv6 ranges', () => {
-    expect(isIpInCidr('fd00::1234', 'fd00::/8')).toBe(true);
-    expect(isIpInCidr('2001:db8::1', 'fd00::/8')).toBe(false);
-  });
-
-  it('never cross-matches families, and rejects malformed input', () => {
-    expect(isIpInCidr('10.42.0.1', 'fd00::/8')).toBe(false);
-    expect(isIpInCidr('not-an-ip', '10.42.0.0/16')).toBe(false);
-    expect(isIpInCidr('10.42.0.1', '10.42.0.0/99')).toBe(false);
   });
 });

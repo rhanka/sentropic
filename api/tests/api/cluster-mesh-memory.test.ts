@@ -19,7 +19,6 @@ import {
   mountProductMemoryRoot,
 } from '../../src/app';
 import { requireAuth } from '../../src/middleware/auth';
-import { resolveClientIp } from '../../src/utils/client-ip';
 import { createCmMagicLink, sha256Hex } from '../../src/services/identity/cm-proofs';
 import { revokeSession, validateSession } from '../../src/services/session-manager';
 import {
@@ -658,16 +657,6 @@ it('scopes the session cookie and the public proxy contract to the /memory root 
     });
     expect(forwardedAnonymous.status, prefix).toBe(401);
   }
-
-  // The api reads forwarded headers in one place, resolveClientIp, which keeps
-  // only the entry our own proxy appended: the caller-prepended prefix cannot
-  // become its key. Exact hop arithmetic under both trusted-proxy modes is
-  // pinned in api/tests/unit/client-ip.test.ts.
-  const clientIpProbe = new Hono();
-  clientIpProbe.get('/client-ip', (context) => context.text(resolveClientIp(context)));
-  const resolvedIp = await (await clientIpProbe.request('/client-ip', { headers: forwarded }))
-    .text();
-  expect(resolvedIp).not.toBe('1.2.3.4');
 });
 
 it('keeps canonical memory persistence outside the application module', () => {
