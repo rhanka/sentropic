@@ -2,7 +2,8 @@
  * Private files through nginx (DESIGN sections 6, 7 and 12) — the page survey.
  *
  * Once per start the worker applies the insertion-mark rule to the first
- * 64 KiB of every distinct HTML content of its ready releases, one file at a
+ * 64 KiB of every distinct HTML content of the ready releases of pages that
+ * are not deleted, one file at a
  * time, and drops each prefix after use. Only totals, page identifiers and
  * store header names leave this module: no value, title, text or address is
  * ever reported. An empty page counts as served (section 6 answers it with
@@ -16,6 +17,8 @@ export interface SurveyEntry {
   hex: string;
   size: number;
   current: boolean;
+  /** No usable size or digest in the manifest: counted in `unread`, never read. */
+  unusable?: boolean;
 }
 
 export interface PageSurveyDeps {
@@ -40,8 +43,12 @@ export function createPageSurvey(deps: PageSurveyDeps) {
   async function run(signal?: AbortSignal): Promise<void> {
     if (halted(signal)) return;
     const distinct = new Map<string, SurveyEntry>();
-    for (const entry of await deps.list()) if (!distinct.has(entry.hex)) distinct.set(entry.hex, entry);
-    let files = 0, ok = 0, utf16Count = 0, noText = 0, unread = 0;
+    let unread = 0;
+    for (const entry of await deps.list()) {
+      if (entry.unusable) { unread += 1; continue; }
+      if (!distinct.has(entry.hex)) distinct.set(entry.hex, entry);
+    }
+    let files = 0, ok = 0, utf16Count = 0, noText = 0;
     for (const entry of distinct.values()) {
       if (halted(signal)) return;
       files += 1;

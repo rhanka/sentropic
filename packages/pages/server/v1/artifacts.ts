@@ -31,6 +31,7 @@ import { userKeyFor } from '../adapters/s3.ts';
 import { ARTIFACT_READ_SCOPE, ARTIFACT_WRITE_SCOPE, type ArtifactActor, type ReleaseFile, type SiteSession } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { splitAccess } from './access-tool.ts';
+import { readBody } from '../stream.ts';
 import type { FilesReport } from '../app.ts';
 import { createPagesArtifactApplication } from './artifact-application.ts';
 import { approvedImportQuery, approvedV0Import } from './cutover.ts';
@@ -119,9 +120,10 @@ export const readerRequestHandler = (requestTimeout = 5000) => ({
   httpAgent: { maxSockets: 50 }, httpsAgent: { maxSockets: 50 },
 });
 
-export function openPagesArtifacts(env: Record<string, string | undefined>, log: (message: string) => void = console.error) {
+export function openPagesArtifacts(env: Record<string, string | undefined>, log: (message: string) => void = console.error,
+  report?: (event: FilesReport) => void) {
   const options = parseArtifactOptions(env);
-  return options && createPagesArtifacts(options, log);
+  return options && createPagesArtifacts(options, log, report);
 }
 
 export function parseArtifactOptions(env: Record<string, string | undefined>, mode = pagesArtifactsMode(env.PAGES_ARTIFACTS),
@@ -535,19 +537,25 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
   }
 
   async function listSurveyEntries(): Promise<SurveyEntry[]> {
-    const { rows } = await pool.query<{ page_id: string; digest: string; size: number; current: boolean }>(`
+    const { rows } = await pool.query<{ page_id: string; digest: string | null; size: number | null; current: boolean | null }>({
+      text: `
       SELECT a.id AS page_id, f->>'digest' AS digest, (f->>'size')::integer AS size, c.release_id = r.id AS current
       FROM artifacts.releases r
       JOIN artifacts.artifacts a ON a.id = r.artifact_id AND a.storage_scope_id = $1
       LEFT JOIN artifacts.artifact_current c ON c.artifact_id = a.id
       CROSS JOIN LATERAL jsonb_array_elements(r.manifest::jsonb -> 'files') f
-      WHERE r.state = 'ready' AND lower(f->>'mimeType') LIKE 'text/html%'
-      ORDER BY a.id, r.created_at, f->>'path'`, [storageScopeId]);
+      WHERE r.state = 'ready' AND a.terminal_deleted_at IS NULL
+        AND a.lifecycle_state NOT IN ('deleted', 'purged') AND lower(f->>'mimeType') LIKE 'text/html%'
+      ORDER BY (c.release_id = r.id) IS TRUE DESC, a.id, r.created_at, f->>'path'`,
+      values: [storageScopeId], query_timeout: 5000,
+    });
     const entries: SurveyEntry[] = [];
     for (const row of rows) {
-      const hex = row.digest.startsWith('sha256:') ? row.digest.slice(7) : row.digest;
-      if (!/^[0-9a-f]{64}$/.test(hex) || !Number.isSafeInteger(row.size) || row.size < 0) continue;
-      entries.push({ pageId: row.page_id, hex, size: row.size, current: row.current === true });
+      const raw = typeof row.digest === 'string' ? row.digest : '';
+      const hex = raw.startsWith('sha256:') ? raw.slice(7) : raw;
+      if (!/^[0-9a-f]{64}$/.test(hex) || typeof row.size !== 'number' || !Number.isSafeInteger(row.size) || row.size < 0)
+        entries.push({ pageId: row.page_id, hex, size: -1, current: row.current === true, unusable: true });
+      else entries.push({ pageId: row.page_id, hex, size: row.size, current: row.current === true });
     }
     return entries;
   }
@@ -557,43 +565,21 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
     const key = `artifacts/${storageScopeId}/blobs/sha256/${entry.hex}`;
     const opened = await rawReader.openBlobBody(key,
       entry.size > 64 * 1024 ? { start: 0, endInclusive: 64 * 1024 - 1 } : undefined);
-    if (signal?.aborted) {
-      await opened.cancel().catch(() => undefined);
-      throw Error('page survey stopped');
-    }
-    const chunks: Buffer[] = [];
-    try {
-      for await (const chunk of opened.stream) {
-        if (signal?.aborted) throw Error('page survey stopped');
-        chunks.push(Buffer.from(chunk));
-        if (chunks.reduce((sum, part) => sum + part.length, 0) >= 64 * 1024) break;
-      }
-      return Buffer.concat(chunks).subarray(0, 64 * 1024);
-    } finally {
-      await opened.cancel().catch(() => undefined);
-    }
+    return readBody(Object.assign(opened.stream, { cancel: () => opened.cancel() }), 64 * 1024, signal);
   }
 
-  // Once per start, after the import check, without slowing the start: the survey runs in the background,
-  // one file at a time, and close() stops it first.
+  // The survey starts from the sweep timer, never from the constructor: close() must not wait behind
+  // the import check, a failed check is tried again at the next minute, and the count runs in the
+  // background, one file at a time. close() stops it first.
   const survey = createPageSurvey({ list: listSurveyEntries, readPrefix: readSurveyPrefix,
     report: reportFiles, names: () => storeHeaderNames });
   const surveySignal = new AbortController();
   onClose(() => { survey.stop(); surveySignal.abort(); });
-  const surveyRun = (async () => {
-    try {
-      await ready();
-    } catch {
-      return;
-    }
-    try {
-      await survey.run(surveySignal.signal);
-    } catch {
-      log('Pages Artifacts page survey failed');
-    }
-  })();
+  let surveyed = false;
 
   let timer = mode === 'on' ? setInterval(() => {
+    if (!surveyed) { surveyed = true; void ready().then(() => survey.run(surveySignal.signal)
+      .catch(() => log('Pages Artifacts page survey failed')), () => { surveyed = false; }); }
     sweep ??= ready().then(() => sweeper.sweep(undefined, scopes)).catch(() => log('Pages Artifacts upload sweep failed'))
       .finally(() => { sweep = undefined; });
   }, 60_000) : undefined;
@@ -605,7 +591,8 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
   timer?.unref();
 
   return {
-    ready, storageScopeId, profile, recordSignIn, execute, invoke, directory, readerConsent, uploadPages, publishUploadedFiles, browserUpload,
+    ready, runSurvey: () => survey.run(surveySignal.signal),
+    storageScopeId, profile, recordSignIn, execute, invoke, directory, readerConsent, uploadPages, publishUploadedFiles, browserUpload,
     async countUpload(actor: SiteSession) {
       const principal = principalOf(actor);
       if (!await readerHost.approved(principal)) throw new RequestError(403, 'forbidden');
@@ -619,7 +606,6 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
       surveySignal.abort();
       try {
         if (sweep) await sweep;
-        await surveyRun;
       } finally {
         await shutdown.close();
       }

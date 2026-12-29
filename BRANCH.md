@@ -28,6 +28,7 @@
   - [x] `packages/pages/tests/insertion-mark.test.ts`
   - [x] `packages/pages/server/app.ts` (report dependency only)
   - [x] `packages/pages/server/v1/artifacts.ts` (report argument, header names, survey start and stop)
+  - [x] `packages/pages/tests/artifacts-host.test.ts` (page survey on real PostgreSQL)
   - [x] `packages/pages/server/v1/page-survey.ts`
   - [x] `packages/pages/server/v1/file-check.ts`
   - [x] `packages/pages/tests/page-survey.test.ts`
@@ -121,6 +122,12 @@
   - [x] C14b: `describe(request)` with the checks of `handle` gives status, headers, key, size and range, and opens nothing; a ticket is never redeemed
   - [x] C14b tests (1): same headers as `handle` for every type, range, 416 and HEAD, with a read counter at zero (`content-describe.test.ts`)
   - [x] C14b tests (2): missing and anonymous refusals, a ticket is never redeemed, a pinned file is described without opening its stream
+- [ ] **Lot 9 — Server 2 review corrections (B1 to B6, other findings)**
+  - [x] B1/B2: survey starts on the sweep timer and is retried each minute, bounded prefix read, current release first, deleted pages excluded, unusable entries counted unread
+  - [ ] B3: file check visitor signals, silence bound, per-variant cache keys, reader places, digest line, insertion mark copy
+  - [ ] B4/B5/B6: worker test cleanup, describe counter per grounds, local deferred helper (ES2023)
+  - [ ] C13a/C14: nginx cpu limit compared with its container, HEAD refusals without body, legacy describe test, changelog
+  - [ ] Real artifacts-host survey test on PostgreSQL with a store double
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI
