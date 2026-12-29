@@ -57,15 +57,11 @@
 
   const resolvedLabels = $derived(createDefaultAuthUiLabels(labels ?? {}));
 
-  // BR-39r L4 (C3, invite fall-through): only a SYNTACTIC `sit_`-prefixed preset token is treated as
+  // BR-39r L4 (C3, invite fall-through): only a SYNTACTIC `sit_`-prefixed token is treated as
   // an invite. When the server later rejects the invite it answers with the GENERIC
   // `email_verification_required` (never an `invalid_invite` signal); the component then silently
   // falls back to the cold email-first register, indistinguishable from a normal registration.
   const INVITE_TOKEN_PREFIX = 'sit_';
-  const isInvitePreset =
-    skipEmailVerification &&
-    typeof presetVerificationToken === 'string' &&
-    presetVerificationToken.startsWith(INVITE_TOKEN_PREFIX);
 
   // The fetch transport surfaces the raw server payload `{ error: { code, message } }` in
   // `AuthUiError.cause`; the generic invalid-invite outcome is `error.code === 'email_verification_required'`.
@@ -204,15 +200,17 @@
   }
 
   // An expired or consumed proof collapses into the generic
-  // `email_verification_required`: go back to the email step (silently for an
-  // invitation, with the expired-code label otherwise) so a fresh code finishes.
+  // `email_verification_required`: go back to the email step (silently when the
+  // dropped proof is an invitation, with the expired-code label when it came from
+  // a mailed code) so a fresh code finishes.
   function backToEmailForExpiredProof(err: AuthUiError): boolean {
     if (!isEmailVerificationRequired(err)) return false;
+    const droppedInvite = verificationToken.startsWith(INVITE_TOKEN_PREFIX);
     verificationToken = '';
     codeDigits = ['', '', '', '', '', ''];
     step = 'email';
     success = '';
-    error = isInvitePreset ? '' : resolvedLabels.registerErrorCodeExpired;
+    error = droppedInvite ? '' : resolvedLabels.registerErrorCodeExpired;
     return true;
   }
 

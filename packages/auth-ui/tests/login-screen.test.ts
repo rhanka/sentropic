@@ -14,6 +14,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 type Mount = (props: Record<string, unknown>) => HTMLElement;
 type Mounted = {
   mount: Mount; mountVerify: Mount; mountMagicLink: Mount; mountDevices: Mount; mountIdentities: Mount;
+  mountRegister: Mount;
   flush: () => void;
 };
 let client: Mounted;
@@ -33,6 +34,7 @@ const compileClient = async (): Promise<Mounted> => {
         import AuthMagicLinkVerify from './src/components/AuthMagicLinkVerify.svelte';
         import AuthDevices from './src/components/AuthDevices.svelte';
         import AuthLinkedIdentities from './src/components/AuthLinkedIdentities.svelte';
+        import AuthRegister from './src/components/AuthRegister.svelte';
         const mountIn = component => props => {
           const target = document.createElement('div');
           document.body.append(target);
@@ -45,6 +47,7 @@ const compileClient = async (): Promise<Mounted> => {
         export const mountMagicLink = mountIn(AuthMagicLinkVerify);
         export const mountDevices = mountIn(AuthDevices);
         export const mountIdentities = mountIn(AuthLinkedIdentities);
+        export const mountRegister = mountIn(AuthRegister);
         export const flush = () => flushSync();`,
       resolveDir: root,
     },
@@ -405,6 +408,52 @@ describe('localized refusals on the other screens', () => {
       });
       expect(screen.textContent).not.toContain('rate_limited');
     }
+  });
+});
+
+describe('AuthRegister proof expiry', () => {
+  it('should stay silent for a dropped invitation and explain an expired mailed code', async () => {
+    const labels = createFrenchAuthUiLabels();
+    const expired = createAuthUiError('transport_error', 'Verify your email before registering a device.', {
+      cause: { error: { code: 'email_verification_required' } },
+    });
+    const createPasskeyRegistrationOptions = vi.fn().mockResolvedValue({ ok: false, error: expired });
+    const target = client.mountRegister({
+      transport: {
+        createPasskeyRegistrationOptions,
+        requestEmailCode: vi.fn().mockResolvedValue({ ok: true, value: { delivery: 'email' } }),
+        verifyEmailCode: vi.fn().mockResolvedValue({ ok: true, value: { verificationToken: 'mailed-proof' } }),
+      },
+      labels, skipEmailVerification: true, presetEmail: 'guest@example.com', presetVerificationToken: 'sit_invitation',
+      onRegistered: () => undefined,
+    });
+    const until = (check: () => unknown) => vi.waitFor(() => {
+      client.flush();
+      expect(check()).toBeTruthy();
+    });
+    const registerDevice = async () => {
+      const find = () => [...target.querySelectorAll('button')]
+        .find((button) => button.textContent?.trim() === labels.registerPasskeyButton);
+      await until(find);
+      find()!.click();
+      await until(() => target.querySelector('#auth-ui-register-email'));
+    };
+
+    await registerDevice();
+    expect(target.textContent).not.toContain(labels.registerErrorCodeExpired);
+
+    target.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await until(() => target.querySelector('#auth-ui-code-5'));
+    for (let index = 0; index < 6; index += 1) {
+      const input = target.querySelector(`#auth-ui-code-${index}`) as HTMLInputElement;
+      input.value = String(index);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    await registerDevice();
+
+    expect(createPasskeyRegistrationOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ verificationToken: 'mailed-proof' }));
+    expect(target.textContent).toContain(labels.registerErrorCodeExpired);
   });
 });
 
