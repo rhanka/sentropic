@@ -87,6 +87,23 @@ phase_limits() {
   local cpus; store double; app
   for cpus in 0.1 0.5 2; do start etc --cpus "$cpus"; check "ready with $cpus CPU" expect served; check "120 files with $cpus CPU" tests limits; measure "$cpus CPU"; retire; done
 }
+phase_probe() {
+  local name visit group; store double; app
+  for name in designed k64 k32 k32off; do
+    etc "$name" "$HERE/installation.conf"
+    case $name in k64) k=64k ;; k32*) k=32k ;; *) k= ;; esac
+    [ -z "$k" ] || { sed -i "s/listen 8082;/listen 8082 sndbuf=$k;/" "$STATE/$name/installation.conf"; sed -i "1i proxy_socket_rcvbuf $k;" "$STATE/$name/private-files.conf"; }
+    [ "$name" != k32off ] || sed -i '1i proxy_buffering off;' "$STATE/$name/private-files.conf"
+    for visit in '500 1' '100 4000000' '1 100000000'; do
+      start "$name" --memory 2g --memory-swap 2g; check "$name ready" expect served
+      group=/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' "$P-nginx").scope
+      docker run -d --name "$P-visitors" "${VISITOR[@]}" "$NODE" node /pkg/bench/probe.mjs $visit >/dev/null
+      for _ in $(seq 150); do docker logs "$P-visitors" 2>&1 | grep -q stalled && break; sleep 0.2; done; sleep 2
+      echo "PROBE $name visitors and bytes read [$visit]: $(docker logs "$P-visitors" 2>&1 | tail -1); current $(($(cat "$group/memory.current") >> 10)) KiB, peak $(($(cat "$group/memory.peak") >> 10)) KiB, $(grep -E '^(anon|sock|slab|shmem) ' "$group/memory.stat" | awk '{printf "%s %d KiB, ", $1, $2 / 1024}')"
+      docker rm -f "$P-visitors" >/dev/null; retire
+    done
+  done
+}
 phase_stop() {
   local visitors from took
   store double; app; start etc; check 'ready' expect served
