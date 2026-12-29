@@ -1,11 +1,68 @@
 import { describe, expect, it } from 'vitest';
 
+import { createOAuthHmacStateCodec, createOAuthRouter, type AuthHonoPorts } from '../src/index.js';
 import {
   authorizePath,
   createOauthClient,
   createOauthPorts,
   createOauthRouterForTest,
+  oauthNow,
 } from './__fixtures__/oauth-fixtures.js';
+
+const TWO_HOURS = 2 * 60 * 60;
+const stateCodec = createOAuthHmacStateCodec({ secret: 'test-oauth-state-secret' });
+const routerWaiting = (ports: AuthHonoPorts, signInTtlSeconds?: number) =>
+  createOAuthRouter({
+    consentUrl: 'http://localhost:5397/auth/oauth/consent',
+    issuer: 'http://localhost:9197',
+    loginUrl: 'http://localhost:5397/auth/login',
+    ports,
+    signInTtlSeconds,
+    stateCodec,
+  });
+
+describe('OAuth sign-in waiting time', () => {
+  it('accepts a return after 1 h 59 and refuses it after 2 h 01', async () => {
+    const { ports, store } = await createOauthPorts();
+    const initial = await routerWaiting(ports, TWO_HOURS).request(authorizePath());
+    const continuation = new URL(initial.headers.get('location') ?? '').searchParams.get('continue') ?? '';
+
+    const returnAfter = async (minutes: number) => {
+      const { ports: signedIn } = await createOauthPorts({ authenticated: true, store });
+      signedIn.clock = { ...signedIn.clock, now: () => new Date(oauthNow.getTime() + minutes * 60_000) };
+      return routerWaiting(signedIn, TWO_HOURS)
+        .request(`/oauth/authorize?continue=${encodeURIComponent(continuation)}`);
+    };
+
+    const accepted = await returnAfter(119);
+    expect(accepted.status).toBe(302);
+    const consent = new URL(accepted.headers.get('location') ?? '');
+    expect(consent.pathname).toBe('/auth/oauth/consent');
+    // The consent step that follows has its own ten minutes, counted from the return.
+    const sealed = await stateCodec.unseal(consent.searchParams.get('state') ?? '');
+    expect(sealed?.expiresAt).toBe('2026-01-01T02:09:00.000Z');
+
+    expect((await returnAfter(121)).status).toBe(400);
+  });
+
+  it('applies the longer time only to a request that waits for a person who is not signed in', async () => {
+    const minutes = async (authenticated: boolean, input: Record<string, string>, signInTtlSeconds?: number) => {
+      const { ports } = await createOauthPorts({ authenticated });
+      const response = await routerWaiting(ports, signInTtlSeconds).request(authorizePath(input));
+      const params = new URL(response.headers.get('location') ?? '').searchParams;
+      const payload = await stateCodec.unseal(params.get('continue') ?? params.get('state') ?? '');
+      return (Date.parse(payload?.expiresAt ?? '') - oauthNow.getTime()) / 60_000;
+    };
+
+    expect({
+      signedOut: await minutes(false, {}, TWO_HOURS),
+      signedOutByDefault: await minutes(false, {}),
+      signedOutForced: await minutes(false, { prompt: 'login' }, TWO_HOURS),
+      signedInForced: await minutes(true, { prompt: 'login' }, TWO_HOURS),
+      consent: await minutes(true, {}, TWO_HOURS),
+    }).toEqual({ signedOut: 120, signedOutByDefault: 10, signedOutForced: 10, signedInForced: 10, consent: 10 });
+  });
+});
 
 describe('OAuth authorize and consent handlers', () => {
   it('redirects unauthenticated browser authorization to login with a sealed continuation', async () => {

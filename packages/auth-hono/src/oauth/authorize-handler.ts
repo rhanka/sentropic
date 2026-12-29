@@ -22,6 +22,11 @@ export interface OAuthAuthorizeHandlerOptions {
    * Falls back to `loginUrl` when not provided.
    */
   registerUrl?: string;
+  /**
+   * Life of a request that waits for a person who is not signed in. The consent step and a forced
+   * new sign-in use `stateTtlSeconds`, which is also the default here.
+   */
+  signInTtlSeconds?: number;
   stateCodec: OAuthContinuationCodec;
   stateTtlSeconds?: number;
 }
@@ -244,6 +249,11 @@ const resumeLoginContinuation = async (
   const scopeResult = validateScope(payload.scope, client, payload.redirectUri, payload.state, c.req.url, options.issuer);
   if (scopeResult instanceof Response) return scopeResult;
 
+  // The resource, like the scopes, follows the allowlist of the client at the time of the return.
+  const resourceResult = validateResource(payload.resource ? [payload.resource] : [], client, payload.redirectUri,
+    payload.state, c.req.url, options.issuer);
+  if (resourceResult instanceof Response) return resourceResult;
+
   const session = await resolveOAuthSession(c.req.raw, options.ports);
   // C2: close the silent-resume gap. With no session, OR when force-reauth was sealed AND the
   // resolved session is still the SAME pre-existing session (the user did not actually re-auth),
@@ -461,7 +471,12 @@ const sealContinuation = async (
   forceReauth?: Pick<OAuthContinuationState, 'forceReauth' | 'forceReauthSessionId'>
 ): Promise<string> => {
   const now = options.ports.clock.now();
-  const expiresAt = options.ports.clock.addSeconds(now, options.stateTtlSeconds ?? 10 * 60);
+  const stateTtlSeconds = options.stateTtlSeconds ?? 10 * 60;
+  const waitsForSignIn = !session && !forceReauth?.forceReauth;
+  const expiresAt = options.ports.clock.addSeconds(
+    now,
+    waitsForSignIn ? options.signInTtlSeconds ?? stateTtlSeconds : stateTtlSeconds
+  );
 
   // BR-39e: derive the tenant bound to this auth code from the user's VALIDATED membership,
   // never from the raw client/param. Legacy behavior (client tenant) when no tenancy spine is

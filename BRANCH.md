@@ -52,6 +52,7 @@
   - [x] `api/tests/unit/device-route.test.ts`
   - [x] `api/tests/unit/numeric-code.test.ts`
   - [x] `api/tests/unit/oauth-register-client.test.ts`
+  - [x] `api/tests/unit/oauth-state-secret.test.ts`
   - [x] `apps/auth-idp/web/package-lock.json`
   - [x] `deploy/k8s/base/36-oauth-register-client-job.yaml`
   - [x] `docs/oauth-client-rotation.md`
@@ -63,6 +64,8 @@
   - [x] `packages/auth-hono/src/oauth/redirect-utils.ts`
   - [x] `packages/auth-hono/src/oauth/wellknown-handler.ts`
   - [x] `packages/auth-hono/tests/oauth-audit.test.ts`
+  - [x] `packages/auth-hono/tests/oauth-authorize.test.ts`
+  - [x] `packages/auth-hono/tests/oauth-resource-indicator.test.ts`
   - [x] `packages/auth-hono/tests/oauth/authorize-offline-access.test.ts`
   - [x] `packages/auth-hono/tests/oauth/callback-id-redirect.test.ts`
   - [x] `packages/auth-ui/README.md`
@@ -126,6 +129,9 @@
   - [x] Mail count per mailbox and day, only for admitted requests.
   - [x] Limits on code answers, registration and device approvals.
   - [x] Late sign-in brought back to its page.
+  - [x] Two hours to sign in; ten minutes for the consent step and a forced new sign-in.
+  - [x] Resource checked on return from the sign-in, as the scopes are.
+  - [x] Tests: `oauth-authorize.test.ts`, `oauth-resource-indicator.test.ts`, `oauth-state-secret.test.ts`.
 - [x] **Lot 3 — Consent texts**
   - [x] Each access shown once, in French and English; technical details folded.
   - [x] Waits and refusals shown in the language of the page.

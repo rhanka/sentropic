@@ -152,6 +152,35 @@ describe('BR-39l Lot 2 — RFC 8707 resource indicator → variable aud', () => 
     expect(new URL(emptyDenied.headers.get('location') ?? '').searchParams.get('error')).toBe('invalid_target');
   });
 
+  // T4b — The return from the sign-in applies the allowlist the client has at that time.
+  it('T4b: the resource follows the allowlist of the client on return from the sign-in', async () => {
+    const { ports, store } = await createOauthPorts({ clients: [resourceClient] });
+    const { router, stateCodec } = createOauthRouterForTest({ ports });
+    const { ports: signedIn } = await createOauthPorts({ authenticated: true, store });
+    const { router: signedInRouter } = createOauthRouterForTest({ ports: signedIn, stateCodec });
+    const start = async (input: Record<string, string>) => {
+      const response = await router.request(authorizePath(input));
+      return new URL(response.headers.get('location') ?? '').searchParams.get('continue') ?? '';
+    };
+    const finish = async (continuation: string) => {
+      const response = await signedInRouter.request(`/oauth/authorize?continue=${encodeURIComponent(continuation)}`);
+      return new URL(response.headers.get('location') ?? '');
+    };
+    const withResource = await start({ resource: mcpResource });
+    const withoutResource = await start({});
+
+    const listed = await finish(withResource);
+    expect(listed.pathname).toBe('/auth/oauth/consent');
+    expect((await stateCodec.unseal(listed.searchParams.get('state') ?? ''))?.resource).toBe(mcpResource);
+
+    store.upsertClient(createOauthClient({ resourceIndicators: [] }));
+    const unlisted = await finish(withResource);
+    expect(unlisted.pathname).toBe('/callback');
+    expect(unlisted.searchParams.get('error')).toBe('invalid_target');
+    expect(unlisted.searchParams.get('state')).toBe('rp-state');
+    expect((await finish(withoutResource)).pathname).toBe('/auth/oauth/consent');
+  });
+
   // T5 — Token-leg resource ≠ the value sealed at authorize ⇒ invalid_grant (downgrade/upgrade rejection).
   it('T5: token-leg resource mismatching the sealed value ⇒ invalid_grant', async () => {
     const { ports, store } = await createOauthPorts({ authenticated: true, clients: [resourceClient] });

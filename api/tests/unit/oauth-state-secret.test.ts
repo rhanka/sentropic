@@ -98,6 +98,14 @@ describe('OAuth continuation state key separation', () => {
   });
 });
 
+describe('OAuth sign-in waiting time', () => {
+  it('gives two hours to sign in and leaves the other steps at the package default', () => {
+    const options = createSentropicOAuthOptions();
+    expect(options.signInTtlSeconds).toBe(7200);
+    expect(options).not.toHaveProperty('stateTtlSeconds');
+  });
+});
+
 describe('session-token secret resolution', () => {
   afterEach(() => {
     env.JWT_SECRET = originalJwtSecret;
