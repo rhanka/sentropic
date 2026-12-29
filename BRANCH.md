@@ -103,6 +103,7 @@
   - [x] C11b: fixed `report` shapes from Pages to one JSON line on stdout; `log() {}` stays
   - [x] C11b tests: real instance wiring with a stand-in Pages server (`products.test.ts`)
   - [x] C11c survey module: totals, per-page reasons, header names only, one read at a time, stop
+  - [x] C11c wiring: starts after the import check in the background, stops with the server, store header names by `deserialize`
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI

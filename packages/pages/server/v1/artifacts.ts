@@ -36,6 +36,7 @@ import { createPagesArtifactApplication } from './artifact-application.ts';
 import { approvedImportQuery, approvedV0Import } from './cutover.ts';
 import type { PagesModerationOptions } from './moderation.ts';
 import { MissingBlobError, type PagesReaderOptions } from './reader.ts';
+import { createPageSurvey, surveyHeaderName, type SurveyEntry } from './page-survey.ts';
 import { createPagesManagementUnit, finalizeClient, principalOf, transaction } from './sharing.ts';
 
 export type PagesArtifactsReaderHost = PagesReaderOptions & PagesModerationOptions & {
@@ -177,6 +178,32 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
   onClose(() => writer.destroy());
   const reader = new S3Client({ ...s3Config, requestHandler: readerRequestHandler(), credentials: readerCredentials });
   onClose(() => reader.destroy());
+  // Store header names only (DESIGN section 12): never a value. The SDK types this stack for its generated
+  // commands, so the registration goes through unknown; only the names of each response are read.
+  const storeHeaderNames = new Set<string>();
+  const reportedHeaderNames = new Set<string>();
+  let surveyedNames: ReadonlySet<string> | undefined;
+  function reportFiles(event: FilesReport) {
+    if (event.kind === 'survey') surveyedNames = new Set(event.names);
+    report(event);
+  }
+  function noteStoreHeaders(names: Iterable<string>) {
+    for (const raw of names) {
+      const name = surveyHeaderName(raw);
+      storeHeaderNames.add(name);
+      if (surveyedNames && !surveyedNames.has(name) && !reportedHeaderNames.has(name)) {
+        reportedHeaderNames.add(name);
+        reportFiles({ kind: 'store-header', name });
+      }
+    }
+  }
+  (reader.middlewareStack as unknown as { add(middleware: unknown, options: { step: string; name: string }): void })
+    .add((next: (args: { input: unknown }) => Promise<{ response: { headers?: Record<string, string> } }>) =>
+      async (args: { input: unknown }) => {
+        const result = await next(args);
+        if (result.response?.headers) noteStoreHeaders(Object.keys(result.response.headers));
+        return result;
+      }, { step: 'deserialize', name: 'pages-store-header-names' });
   const blobs = createS3BlobStore({ client: writer, bucket });
   const rawBlobs = createS3BlobStore({ client: reader, bucket });
   const staging = createS3StagingStore({ client: writer, bucket });
@@ -507,6 +534,65 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
     });
   }
 
+  async function listSurveyEntries(): Promise<SurveyEntry[]> {
+    const { rows } = await pool.query<{ page_id: string; digest: string; size: number; current: boolean }>(`
+      SELECT a.id AS page_id, f->>'digest' AS digest, (f->>'size')::integer AS size, c.release_id = r.id AS current
+      FROM artifacts.releases r
+      JOIN artifacts.artifacts a ON a.id = r.artifact_id AND a.storage_scope_id = $1
+      LEFT JOIN artifacts.artifact_current c ON c.artifact_id = a.id
+      CROSS JOIN LATERAL jsonb_array_elements(r.manifest::jsonb -> 'files') f
+      WHERE r.state = 'ready' AND lower(f->>'mimeType') LIKE 'text/html%'
+      ORDER BY a.id, r.created_at, f->>'path'`, [storageScopeId]);
+    const entries: SurveyEntry[] = [];
+    for (const row of rows) {
+      const hex = row.digest.startsWith('sha256:') ? row.digest.slice(7) : row.digest;
+      if (!/^[0-9a-f]{64}$/.test(hex) || !Number.isSafeInteger(row.size) || row.size < 0) continue;
+      entries.push({ pageId: row.page_id, hex, size: row.size, current: row.current === true });
+    }
+    return entries;
+  }
+
+  async function readSurveyPrefix(entry: SurveyEntry, signal?: AbortSignal): Promise<Buffer> {
+    if (entry.size === 0) return Buffer.alloc(0);
+    const key = `artifacts/${storageScopeId}/blobs/sha256/${entry.hex}`;
+    const opened = await rawReader.openBlobBody(key,
+      entry.size > 64 * 1024 ? { start: 0, endInclusive: 64 * 1024 - 1 } : undefined);
+    if (signal?.aborted) {
+      await opened.cancel().catch(() => undefined);
+      throw Error('page survey stopped');
+    }
+    const chunks: Buffer[] = [];
+    try {
+      for await (const chunk of opened.stream) {
+        if (signal?.aborted) throw Error('page survey stopped');
+        chunks.push(Buffer.from(chunk));
+        if (chunks.reduce((sum, part) => sum + part.length, 0) >= 64 * 1024) break;
+      }
+      return Buffer.concat(chunks).subarray(0, 64 * 1024);
+    } finally {
+      await opened.cancel().catch(() => undefined);
+    }
+  }
+
+  // Once per start, after the import check, without slowing the start: the survey runs in the background,
+  // one file at a time, and close() stops it first.
+  const survey = createPageSurvey({ list: listSurveyEntries, readPrefix: readSurveyPrefix,
+    report: reportFiles, names: () => storeHeaderNames });
+  const surveySignal = new AbortController();
+  onClose(() => { survey.stop(); surveySignal.abort(); });
+  const surveyRun = (async () => {
+    try {
+      await ready();
+    } catch {
+      return;
+    }
+    try {
+      await survey.run(surveySignal.signal);
+    } catch {
+      log('Pages Artifacts page survey failed');
+    }
+  })();
+
   let timer = mode === 'on' ? setInterval(() => {
     sweep ??= ready().then(() => sweeper.sweep(undefined, scopes)).catch(() => log('Pages Artifacts upload sweep failed'))
       .finally(() => { sweep = undefined; });
@@ -529,8 +615,11 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
     handle: async (...args: Parameters<typeof execute>) => projectArtifactHttpOutcome(await execute(...args), true),
     async close() {
       stopSweep();
+      survey.stop();
+      surveySignal.abort();
       try {
         if (sweep) await sweep;
+        await surveyRun;
       } finally {
         await shutdown.close();
       }
