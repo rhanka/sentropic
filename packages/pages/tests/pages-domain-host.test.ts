@@ -41,6 +41,8 @@ test('the Pages service routes the old host and the site to the canonical page h
   assert.deepEqual([closed.status, closed.body, closed.headers['content-type']],
     [404, unknown.body, 'text/html; charset=utf-8']);
   assert.equal(unknown.status, 404);
+  assert.match(closed.body, /<\/svg>Page indisponible<\/h1>/);
+  assert.match((await call('/', { host, headers: { 'Accept-Language': 'en' } })).body, /<\/svg>Page unavailable<\/h1>/);
   for (const name of [host, `other.${publicBase}`, `${artifactId}.${publicBase}.example.test`]) {
     const response = await call('/', { host: name, headers: document });
     assert.deepEqual([response.status, response.headers.location, response.headers['set-cookie']], [404, undefined, undefined]);
@@ -51,6 +53,8 @@ test('the Pages service routes the old host and the site to the canonical page h
   assert.match(root.body, /Sentropic héberge ces pages\. Leurs propriétaires les écrivent\./);
   assert.ok(root.body.includes(`mailto:reports%2Bpages@example.test?subject=${encodeURIComponent('[Signalement Pages] <page id>')}`));
   assert.doesNotMatch(root.body, /<script|<form/);
+  assert.match(String(root.headers['content-security-policy']), /^default-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'sha256-/);
+  assert.equal(root.headers['referrer-policy'], 'no-referrer');
   assert.equal(root.headers['set-cookie'], undefined);
   assert.deepEqual([(await call('/', { host: publicBase, method: 'HEAD' })).body,
     (await call('/', { host: publicBase, method: 'POST' })).status,
