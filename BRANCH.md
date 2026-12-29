@@ -44,6 +44,7 @@
 
 ## Feedback Loop
 - [x] Local browser qualification uses Chromium. Windows Firefox and macOS Firefox and Safari require those platforms.
+- [x] PR 1418 review follow-up: protect peeks from repeated leave requests, handle taps on skip-link targets, and keep reveal available during gate and consent requests.
 
 ## AI Flaky tests
 - [x] No model calls.

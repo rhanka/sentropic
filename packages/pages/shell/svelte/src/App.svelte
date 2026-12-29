@@ -61,7 +61,7 @@
   void accountReady.then((current) => { account = current; }, () => {});
   $effect(() => { document.documentElement.lang = $locale; });
   $effect(() => {
-    if (!canFold) shown = null;
+    if (headerRequired) shown = null;
   });
 
   function choosePin(next: boolean, pointer = false) {
@@ -78,7 +78,7 @@
 
   function onHeaderRequest(via: PeekRequest['via']) {
     if (!canFold) return;
-    if (via === 'leave') return folding?.leavePage();
+    if (via === 'leave') return folding?.leavePage(true);
     if (via === 'tap') return folding?.show('tap');
     if (pinned) {
       folding?.detach(false);
@@ -208,7 +208,7 @@
       onSignIn={() => location.assign(loginUrl())} onSignOut={signOut} {services} />
   {/snippet}
   {#if reader && !standalone}
-    <FoldingHeader bind:this={folding} {pinned} {shown} {shortcut} enabled={canFold} {tipSeen}
+    <FoldingHeader bind:this={folding} {pinned} {shown} {shortcut} canDetach={canFold} {tipSeen}
       onTip={() => {
         tipSeen = true;
         if (!detachedForVisit) preference?.markTipSeen();

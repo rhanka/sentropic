@@ -575,6 +575,9 @@ const loadFailure = 'Les commentaires n’ont pas pu être chargés.';
 
 const headerKey = `0123456789abcdef.${id}`;
 const headerChoice = 'pages.header.v1.' + headerKey;
+const saveDetachedHeader = (page: Page) => page.addInitScript(key => {
+  if (window === top) localStorage.setItem(key, 'detached');
+}, headerChoice);
 const preview = Buffer.from(`<!doctype html><html><head><meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   ${readerHeaderScript(site)}${readerAgentTag}
@@ -645,6 +648,65 @@ test('header pin uses the stored choice on the first paint, before the gate retu
   }
 });
 
+test('header pin stays usable during repeated page leave messages', async t => {
+  for (const input of ['keyboard', 'touch'] as const) await t.test(input, async t => {
+    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false,
+      hasTouch: input === 'touch', viewport: { width: 390, height: 844 }, published: preview,
+      header: { key: headerKey, setup: async page => {
+        await saveDetachedHeader(page);
+        await page.clock.install();
+      } } });
+    const { content, peek, pin, storage } = headerLocators(page);
+    await content.getByRole('heading', { level: 1 }).waitFor();
+    await page.evaluate(() => {
+      let leaves = 0;
+      addEventListener('message', event => {
+        if (event.data?.via === 'leave') document.body.dataset.leaves = String(++leaves);
+      });
+    });
+    await content.locator('html').evaluate((_, origin) => {
+      setInterval(() => parent.postMessage({ ns: 'sentropic.host.v2', type: 'page.peek-request', via: 'leave' }, origin), 20);
+    }, site);
+    if (input === 'keyboard') {
+      await peek.focus();
+      await page.keyboard.press('Enter');
+    } else await page.touchscreen.tap(200, 20);
+    await page.clock.runFor(100);
+    await page.locator('body[data-leaves]').waitFor({ state: 'attached' });
+    assert.equal(await pin.isVisible(), true);
+    if (input === 'keyboard') await page.keyboard.press('Enter');
+    else await pin.tap();
+    assert.equal(await storage(), 'pinned');
+  });
+});
+
+test('header pin can be revealed while the reader gate or consent is pending', async t => {
+  for (const pending of ['gate', 'consent'] as const) await t.test(pending, async t => {
+    const request = pending === 'gate' ? '**/reader-gate?*' : '**/reader-consents/grant';
+    let requested!: () => void;
+    const pendingRequest = new Promise<void>(resolve => { requested = resolve; });
+    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false,
+      header: { key: headerKey, consentRequired: pending === 'consent', setup: async page => {
+        await saveDetachedHeader(page);
+        await page.route(request, requested);
+      } } });
+    const { frame, peek, storage } = headerLocators(page);
+    await pendingRequest;
+    assert.equal(await frame.count(), 0);
+    assert.equal(await peek.count(), 1);
+    await peek.focus();
+    await page.keyboard.press('Enter');
+    const brand = page.getByRole('link', { name: 'Sentropic Pages' });
+    await brand.waitFor();
+    assert.equal(await brand.evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Escape');
+    await brand.waitFor({ state: 'hidden' });
+    await page.keyboard.press('Alt+KeyH');
+    await brand.waitFor();
+    assert.equal(await storage(), 'detached');
+  });
+});
+
 test('header pin closes touch peeks on Escape, page scroll or timeout and waits for modal menus', async t => {
   const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false, hasTouch: true,
     viewport: { width: 390, height: 844 }, header: { key: headerKey, setup: async p => {
@@ -654,7 +716,7 @@ test('header pin closes touch peeks on Escape, page scroll or timeout and waits 
     published: Buffer.from(preview.toString().replace('<body>', '<body><main tabindex="-1">').replace('</body>', `<button id="blocked">Action</button>
       <span style="position:absolute;left:0;top:0;width:100px;height:40px" data-st-no-peek></span>
       <script>addEventListener('click', e => { if (e.clientX < 170) e.preventDefault(); });</script></main></body>`)) });
-  const { content, pin, storage } = headerLocators(page);
+  const { content, frame, pin, storage } = headerLocators(page);
   await content.getByRole('heading', { level: 1 }).waitFor();
   await content.getByRole('button', { name: 'Action' }).tap();
   await page.clock.runFor(50);
@@ -668,14 +730,22 @@ test('header pin closes touch peeks on Escape, page scroll or timeout and waits 
     await pin.waitFor();
   }
   await open();
+  await page.clock.fastForward(1100);
   await page.keyboard.press('Escape');
-  await pin.waitFor({ state: 'hidden' });
+  await pin.waitFor({ state: 'hidden', timeout: 1000 });
   await open();
+  await page.clock.fastForward(1100);
   await content.locator('html').evaluate(() => window.scrollTo(0, 75));
-  await pin.waitFor({ state: 'hidden' });
+  await pin.waitFor({ state: 'hidden', timeout: 1000 });
   await open();
+  await page.clock.fastForward(1100);
+  await page.touchscreen.tap(200, 130);
+  await pin.waitFor({ state: 'hidden', timeout: 1000 });
+  await open();
+  await pin.focus();
   await page.clock.fastForward(5100);
   await pin.waitFor({ state: 'hidden' });
+  assert.equal(await frame.evaluate(node => document.activeElement === node), true);
   await open();
   await page.getByRole('button', { name: 'Menu', exact: true }).tap();
   const drawer = page.getByRole('dialog', { name: 'Menu du site' });
@@ -690,7 +760,7 @@ test('header pin closes touch peeks on Escape, page scroll or timeout and waits 
 
 test('header pin distinguishes shell shortcuts, page shortcuts and authored fields', async t => {
   const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false, published: preview,
-    header: { key: headerKey } });
+    header: { key: headerKey, setup: p => p.clock.install() } });
   const { content, frame, peek, pin, storage } = headerLocators(page);
   const heading = content.getByRole('heading', { level: 1 });
   const field = content.getByRole('textbox', { name: 'Search the notes' });
@@ -755,6 +825,7 @@ test('header pin distinguishes shell shortcuts, page shortcuts and authored fiel
   await peek.focus();
   await page.keyboard.press('Enter');
   await pin.waitFor();
+  await page.clock.fastForward(1100);
   await page.mouse.move(250, 300);
   await page.mouse.wheel(0, 120);
   await pin.waitFor({ state: 'hidden' });
@@ -813,12 +884,12 @@ test('header pin answers an early hello before the page has finished loading', a
   assert.equal(await content.locator('html').evaluate(() => document.readyState), 'interactive');
   await pin.click();
   await content.locator('html[data-host-pinned=false]').waitFor();
-  releaseImage();
-  await content.locator('img').evaluate(image => (image as HTMLImageElement).decode());
   await page.getByRole('button', { name: /Accéder à l.en-tête/ }).focus();
   await page.keyboard.press('Enter');
   await pin.click();
   await content.locator('html[data-host-pinned=true]').waitFor();
+  releaseImage();
+  await content.locator('img').evaluate(image => (image as HTMLImageElement).decode());
   const replies = await content.locator('html').evaluate(() => (window as Window & { headerMessages?: unknown[] }).headerMessages);
   assert.deepEqual(replies, [true, false, true].map(pinned => ({ ns: 'sentropic.host.v2', type: 'host.state', pinned })));
 });
@@ -930,7 +1001,7 @@ test('header pin geometry and temporary reveal at desktop, tablet and touch widt
         assert.match(await tooltip.textContent() ?? '', /Alt\+H pour masquer/);
         await page.waitForFunction(() => getComputedStyle(document.querySelector('[role=tooltip]')!).opacity === '1');
         await shot('tooltip');
-        if (hasTouch) await page.touchscreen.tap(width / 2, 130);
+        if (hasTouch) await page.keyboard.press('Escape');
         else await page.mouse.move(width / 2, height - 30);
         await pin.waitFor({ state: 'hidden' });
         if (width === 390) {

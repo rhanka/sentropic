@@ -9,10 +9,10 @@
   import { matchesToggleShortcut, TOGGLE_SHORTCUT } from '../../../core/src/header-contract.ts';
   import { locale, translate } from './locale.ts';
 
-  let { pinned, shown, enabled, tipSeen, shortcut, onTip, onShow, onClose, onShortcut, focusFrame, children }: {
+  let { pinned, shown, canDetach, tipSeen, shortcut, onTip, onShow, onClose, onShortcut, focusFrame, children }: {
     pinned: boolean;
     shown: PeekMode | null;
-    enabled: boolean;
+    canDetach: boolean;
     tipSeen: boolean;
     shortcut: string;
     onTip: () => void;
@@ -30,6 +30,7 @@
   let tip = $state(false);
   let shieldHeight = $state(0);
   let hovered = false;
+  let ignorePageLeaveUntil = 0;
   let restoreFocus: HTMLElement | undefined;
   let edgeTimer: ReturnType<typeof setTimeout> | undefined;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -42,12 +43,17 @@
   }
 
   export function show(mode: PeekMode) {
-    if (!hidden || !enabled || popupOpen()) return;
+    if (!hidden || popupOpen()) return;
+    // Give readers time to reach the pin even if the published page keeps posting leave.
+    if (mode !== 'edge') ignorePageLeaveUntil = performance.now() + 1000;
     if (mode === 'keyboard') {
       const active = document.activeElement;
       restoreFocus = active instanceof HTMLElement && !active.closest('.header-access') ? active : undefined;
       void tick().then(() => {
-        if (shown === 'keyboard') header?.querySelector<HTMLElement>('[data-header-pin]')?.focus({ preventScroll: true });
+        if (shown === 'keyboard') {
+          const target = header?.querySelector<HTMLElement>('[data-header-pin]') ?? header?.querySelector('a');
+          target?.focus({ preventScroll: true });
+        }
       });
     }
     onShow(mode);
@@ -56,15 +62,22 @@
   function close() {
     if (!shown || popupOpen()) return;
     const active = document.activeElement;
-    const restore = shown === 'keyboard' && (active === document.body || header?.contains(active));
-    const previous = restoreFocus;
+    const restore = header?.contains(active) || (shown === 'keyboard' && active === document.body);
+    const previous = shown === 'keyboard' ? restoreFocus : undefined;
     restoreFocus = undefined;
     hovered = false;
     onClose();
     if (restore) {
       if (previous?.isConnected && previous !== document.body && !previous.closest('[inert]')) {
         previous.focus({ preventScroll: true });
-      } else focusFrame();
+      } else {
+        focusFrame();
+        void tick().then(() => {
+          if (document.activeElement === document.body) {
+            document.querySelector<HTMLButtonElement>('.header-access button')?.focus({ preventScroll: true });
+          }
+        });
+      }
     }
   }
 
@@ -72,7 +85,8 @@
     return hovered || (mouse.current && header?.matches(':hover'));
   }
 
-  export function leavePage() {
+  export function leavePage(fromFrame = false) {
+    if (fromFrame && performance.now() < ignorePageLeaveUntil) return;
     if (shown && shown !== 'edge' && !underMouse()) close();
   }
 
@@ -117,7 +131,6 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (!enabled) return;
     if (event.key === 'Escape' && shown && event.isTrusted && !event.defaultPrevented && !popupOpen()) {
       event.preventDefault();
       close();
@@ -125,6 +138,7 @@
     }
     if (!matchesToggleShortcut(event, TOGGLE_SHORTCUT) || event.composedPath().some(node =>
       node instanceof Element && node.matches(popupSelector + ', .st-review-composer')) || popupOpen()) return;
+    if (pinned && !canDetach) return;
     event.preventDefault();
     if (pinned) onShortcut();
     else if (shown) close();
@@ -140,7 +154,7 @@
     if (pinned) {
       clearTimeout(tipTimer);
       tip = false;
-    } else if (enabled && !tipSeen) {
+    } else if (canDetach && !tipSeen) {
       tip = true;
       onTip();
       tipTimer = setTimeout(() => { tip = false; }, 6000);
@@ -153,8 +167,8 @@
   });
 </script>
 
-<svelte:window onkeydowncapture={keydown} onscroll={leavePage} onblur={() => { void tick().then(focusChanged); }} />
-{#if hidden && enabled}
+<svelte:window onkeydowncapture={keydown} onscroll={() => leavePage()} onblur={() => { void tick().then(focusChanged); }} />
+{#if hidden}
   <div class="header-access">
     <Button size="sm" onclick={() => show('keyboard')}>{$translate("Accéder à l’en-tête", 'Go to the header')}</Button>
   </div>
@@ -164,7 +178,7 @@
   onpointerleave={pointerLeft} onfocusout={() => { void tick().then(focusChanged); }}>
   {@render children()}
 </div>
-{#if hidden && enabled && mouse.current}
+{#if hidden && mouse.current}
   <div class="header-edge" role="presentation" aria-hidden="true" onpointermove={edgeMove} onpointerleave={clearEdge}
     onpointerdown={clearEdge}></div>
 {/if}
@@ -172,7 +186,7 @@
   <div class="header-shield" aria-hidden="true" style:height={shieldHeight + 'px'}
     onpointerdown={(event) => event.preventDefault()}></div>
 {/if}
-{#if tip && !pinned && enabled}
+{#if tip && !pinned && canDetach}
   <div class="header-tip">
     <Notification locale={$locale} dismissible onDismiss={() => { tip = false; }} title={mouse.current
       ? $translate(`Pour revoir l’en-tête, laissez la souris tout en haut ou appuyez sur ${shortcut}.`,

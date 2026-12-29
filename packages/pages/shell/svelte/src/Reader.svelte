@@ -209,6 +209,8 @@
   }
   const replies = headerReplies(headerTarget, () => !standalone && headerPinned);
   const allowPeek = peekLimiter();
+  // Leave traffic must not consume the frame's reveal budget.
+  const allowLeave = peekLimiter();
   $effect(() => { replies.changed(!standalone && headerPinned); });
 
   function receiveHeaderRequest(event: MessageEvent) {
@@ -219,7 +221,10 @@
     });
     if (request === 'hello') return replies.hello(target);
     if (!request || standalone) return;
-    if (request === 'leave') return onHeaderRequest?.(request);
+    if (request === 'leave') {
+      if (allowLeave(performance.now())) onHeaderRequest?.(request);
+      return;
+    }
     if (request === 'shortcut' && document.activeElement !== target.frame) return;
     if (request === 'tap' && headerPinned) return;
     if (allowPeek(performance.now())) onHeaderRequest?.(request);
