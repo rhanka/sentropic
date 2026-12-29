@@ -2,12 +2,14 @@
 
 import type { Binding, Cli } from './contract.js';
 
-/** The exact versions whose process, files and records the readers were tested with. */
+/**
+ * The exact versions whose process, files and records the readers were tested with.
+ * Not agy: no reader proves which of its loaded conversations is displayed.
+ */
 const tested: Partial<Record<Cli, string>> = {
   codex: '0.177.1',
   vibe: '3.2.7',
   muse: '1.5.5-R11585.1',
-  agy: '1.6.4',
 };
 
 /**
