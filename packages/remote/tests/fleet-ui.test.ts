@@ -228,6 +228,16 @@ test('a folded portfolio, repository or conductor says that a session in it wait
   assert.deepEqual(said()[0], 'Portefeuille 0', 'an open line leaves it to its rows');
 });
 
+test('a folded line counts every session that its sign stands for, also those that a search leaves out', async (t) => {
+  const asks = { summary: { activity: 'waiting_human' } } as const;
+  const f = page(t, [at('a', 0, 1, asks), at('b', 0, 1, asks), at('z', 0, 1)]);
+  await f.search('session z');
+  assert.equal(f.sessions().length, 1);
+  f.line('depot-1').click();
+  const line = f.root.querySelector('.groupLine .group[aria-label^="depot-1"]')!;
+  assert.equal(line.getAttribute('aria-label'), 'depot-1, 2 sessions attendent ta réponse');
+});
+
 test('the search finds a portfolio, a repository, a role and a tool, without case or accents, in seventy sessions', async (t) => {
   const all = [...fleet.desk, ...fleet.away];
   const f = page(t, all);

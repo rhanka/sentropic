@@ -63,7 +63,7 @@
   // The pane is drawn again for a drawer, a rail or a section that opens: its lines then have their names alone.
   $effect(() => {
     void [navigation, sections];
-    if (pane && nodes) nameGroups(nodes, pane.nodes, pane.expanded ?? [], locale);
+    if (pane && nodes) nameGroups(nodes, catalogue, pane.expanded ?? [], locale);
   });
   export function focusSection(target: 'portfolios' | 'activity' | 'search') {
     return panel?.focusSection(target);

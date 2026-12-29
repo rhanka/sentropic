@@ -13,12 +13,12 @@ const count = (nodes: readonly PaneItem[], own: PaneItem['own']): number =>
 /** What a folded line says aloud after its name: its sign alone does not reach a person who listens. */
 export function saidBelow(name: string, children: readonly PaneItem[], signal: PaneItem['decision'], locale: Locale): string {
   if (signal !== 'awaiting' && signal !== 'blocking') return name;
-  // A search can hide the session that the sign stands for.
-  const sessions = Math.max(1, count(children, signal));
+  const sessions = count(children, signal);
   return name + ', ' + messages[WORDS[signal][sessions === 1 ? 0 : 1]][locale].replace('{count}', String(sessions));
 }
 
-/** Gives their spoken names to the lines of the groups. The open ones keep their name alone. */
+/** Gives their spoken names to the lines of the groups. The open ones keep their name alone. `nodes`: the whole tree, as for the
+ * signs. A search hides some lines, and takes nothing from the count. */
 export function nameGroups(root: Element, nodes: readonly PaneItem[], open: readonly string[], locale: Locale): void {
   const lines = new Map([...root.querySelectorAll<HTMLElement>('[data-row]')].map(line => [line.dataset.row, line]));
   (function walk(list: readonly PaneItem[]) {
