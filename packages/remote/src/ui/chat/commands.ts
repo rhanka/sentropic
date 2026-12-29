@@ -8,7 +8,13 @@ const qualified = 'installed-qualified';
 /** An answer that goes on this long after its stop, and says nothing: the stop is not confirmed. */
 export const STOP_MS = 10_000;
 
-export type Reach = Pick<ReturnType<typeof openTerminal>, 'snapshot' | 'withControl' | 'submit' | 'interrupt' | 'doubt'>;
+export type Reach = Pick<ReturnType<typeof openTerminal>, 'snapshot' | 'withControl' | 'submit' | 'interrupt' | 'doubt' | 'acquire'>;
+/** What the workstation can say when it refuses a text before it types it. */
+const REASONS = ['question-open', 'session-busy', 'state-unknown', 'text-not-plain', 'text-left'];
+/** These tools read such a first sign as a command, and after such a last word the return takes the first line of a list. */
+const SIGN = /^[/!@#$?]/;
+const LIST = /(?:^|\s)([@$]\S*)$/;
+const LINE_BYTES = 4095;
 interface Context {
   readonly state: FeedState;
   /** What the workstation said that this session accepts. */
@@ -23,6 +29,10 @@ interface Context {
   readonly sends?: boolean;
   /** Whether its requests are answered here, when its workstation says it. */
   readonly answers?: boolean;
+  /** Its tool takes one plain line and no stop from here. */
+  readonly plain?: boolean;
+  /** The last text of the person that the conversation shows. */
+  readonly last?: { readonly key: string; readonly text: string };
   /** The sign of the session in the list. */
   readonly doing?: string;
 }
@@ -36,6 +46,26 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   let halt: { readonly turn: string; silent?: string; timer?: ReturnType<typeof setTimeout> } | undefined;
   let fencedEpoch: number | undefined;
   let outcome = '';
+  /** Why the workstation refused the last text. */
+  let why = '';
+  /** What was typed and is not confirmed, and the last message before it. */
+  let typed: { readonly text: string; readonly after?: string } | undefined;
+  /** This text leaves again as soon as control is back. */
+  let again: string | undefined;
+
+  /** A phone adds a line end after the last word: this one alone is not a line. */
+  const line = () => context().plain && !direct() ? draft.text.replace(/\n$/, '') : draft.text;
+  /** What a tool of one line would take for something else than a message, and the words that show it. */
+  function misread(): { key: string; sign?: string; word?: string } | undefined {
+    if (!context().plain || direct()) return undefined;
+    const text = line();
+    if (text.includes('\n')) return { key: 'oneLine' };
+    if (text.includes('\t')) return { key: 'noTab' };
+    const sign = SIGN.exec(text.trim())?.[0];
+    if (sign) return { key: 'firstSign', sign };
+    const word = LIST.exec(text.trim())?.[1];
+    return word === undefined ? undefined : { key: 'lastWord', word: word.length > 30 ? word.slice(0, 30) + '…' : word };
+  }
 
   /** The program takes this text by itself. Any other text is typed in its terminal, as from a keyboard. */
   const direct = () => context().state === 'live' && context().capabilities?.literalInput === qualified && !/[\t\n]/.test(draft.text);
@@ -68,15 +98,16 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     if (unsure) return outcome === 'unconfirmed' ? outcome : 'unsure';
     if (requests) return 'approval';
     if (waiting) return 'waiting';
-    if (running()) return 'working';
+    if (running()) return context().plain ? 'busy' : 'working';
     if (catchingUp) return 'late';
     if (unread() || sends === false) return closedFor(context());
-    if (!direct()) return '';
+    if (!direct()) return misread()?.key ?? '';
     return caps!.readyForInput === true && Number.isSafeInteger(caps!.revision) ? '' : 'busy';
   }
 
-  function finish(value: string) {
+  function finish(value: string, reason = '') {
     if (!current) return;
+    why = value === 'kept' && REASONS.includes(reason) ? reason : '';
     clearTimeout(deadline);
     request?.abort();
     request = undefined;
@@ -133,8 +164,9 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       return;
     }
     current = { content };
+    typed = { text: line(), after: context().last?.key };
     outcome = 'pending';
-    const left = terminal.submit(content, (result) => finish(result === 'sent' ? 'applied' : result === 'refused' ? 'kept' : 'unconfirmed'));
+    const left = terminal.submit(typed.text, (result, reason) => finish(result === 'sent' ? 'applied' : result === 'refused' ? 'kept' : 'unconfirmed', reason));
     if (!left) finish('kept');
     changed();
   }
@@ -154,7 +186,31 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     blocked, reconcile,
     get unread() { return unread(); },
     /** Its workstation says what this session takes. */
-    get told() { return context().sends !== undefined; },
+    get says() { return context().sends !== undefined; },
+    get why() { return outcome === 'kept' ? why : ''; },
+    get misread() { return misread(); },
+    /** A text of one line that may be in the session: the same one can leave again, or it goes from this field. */
+    get doubt() { return !!context().plain && outcome === 'unconfirmed' && draft.text !== ''; },
+    /** The conversation shows the text that was not confirmed: it arrived, and it does not leave twice. */
+    told() {
+      const { plain, last } = context();
+      if (!plain || outcome !== 'unconfirmed' || !typed || !last || last.key === typed.after || last.text.trim() !== typed.text.trim()) return;
+      draft.text = '';
+      outcome = 'applied';
+    },
+    retry() {
+      if (!this.doubt) return;
+      again = draft.text;
+      terminal.acquire();
+    },
+    /** Only this field forgets it. What the session holds stays there. */
+    clear() {
+      if (!this.doubt) return;
+      draft.text = '';
+      terminal.acquire();
+      outcome = 'cleared';
+      changed();
+    },
     /** Nothing leaves, a stop neither: its key would refuse a request that is only answered on the workstation. */
     get shut() {
       const now = context();
@@ -171,18 +227,26 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     get draft() { return draft.text; },
     /** What a tap does now: it can take control first. */
     get reach() { return terminal.snapshot().send; },
-    get running() { return running() !== undefined; },
+    get running() { return !context().plain && running() !== undefined; },
     /** The stop left, and the answer has not ended yet. */
     get stopping() { return halt !== undefined && halt.silent === undefined && context().turn?.key === halt.turn; },
     edit(value: string) {
       if (current && outcome === 'uncertain') return;
       draft.text = value;
+      again = undefined;
       if (!current) outcome = '';
     },
     send(message: string) {
       if (blocked() || message !== draft.text || !message.trim()) { changed(); return; }
       if (new TextEncoder().encode(message).length > 8192 || /[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u.test(message)) {
         outcome = 'invalid';
+        changed();
+        return;
+      }
+      const size = context().plain && !direct() ? new TextEncoder().encode(line()).length : 2;
+      // One sign alone reads as a key.
+      if (size < 2 || size > LINE_BYTES) {
+        outcome = size < 2 ? 'short' : 'oversize';
         changed();
         return;
       }
@@ -194,7 +258,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     /** Stops the answer that goes on, and leaves the draft alone. */
     stop() {
       const turn = running();
-      if (!turn || this.stopping || this.shut) return;
+      if (!turn || this.stopping || this.shut || context().plain) return;
       forgetHalt();
       outcome = '';
       terminal.withControl(() => {
@@ -220,8 +284,14 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       if (outcome !== 'uncertain' && outcome !== 'unconfirmed') return;
       current = undefined;
       outcome = '';
+      if (again === undefined) return;
+      const text = again;
+      again = undefined;
+      // The terminal ends its own step first.
+      queueMicrotask(() => { if (draft.text === text) this.send(text); });
     },
     dispose() {
+      again = undefined;
       clearTimeout(deadline);
       forgetHalt();
       request?.abort();

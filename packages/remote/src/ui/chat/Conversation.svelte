@@ -28,6 +28,7 @@
   let thread = $state.raw<ThreadProperties>();
   let jump = $state(false);
   let unsure = $state(false);
+  let doubt = $state(false);
   let unavailable = $state(false);
   let news = $state(false);
   let jumpButton = $state.raw<HTMLButtonElement>();
@@ -61,6 +62,7 @@
             const state = props.terminal.snapshot();
             info = live && !state.refused ? metadata : { ...metadata, model: undefined };
             unsure = state.unsure && state.canAcquire;
+            doubt = commands.doubt;
             unavailable = state.refused || commands.blocked() === 'unavailable';
             refresh = () => { controls = controlState(parent.ownerDocument, commands, closed, hasStatus); };
             if (closed) flushSync(refresh);
@@ -104,7 +106,12 @@
         onclick={() => surface?.thread.scrollToLatest({ focus: true })}>{news ? thread.labels.newActivity : thread.labels.latest}</button>
     {/if}
   </div>
-  {#if unsure}
+  {#if unsure && doubt}
+    <div class="doubt">
+      <button type="button" onclick={() => actions?.retry()}>{messages['chat.retry'][props.locale]}</button>
+      <button type="button" onclick={() => actions?.clear()}>{messages['chat.clear'][props.locale]}</button>
+    </div>
+  {:else if unsure}
     <button type="button" onclick={() => { if (props.terminal.snapshot().unsure) props.terminal.acquire(); }}>
       {messages['control.checked'][props.locale]}
     </button>
@@ -165,4 +172,6 @@
     background: var(--st-semantic-surface-default); font-size: .75rem; cursor: pointer; }
   .latest { position: absolute; right: 1rem; bottom: .5rem; }
   .older { align-self: center; }
+  .doubt { display: grid; grid-template-columns: 1fr 1fr; }
+  @media (any-pointer: coarse) { .doubt button { min-height: 44px; } }
 </style>

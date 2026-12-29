@@ -18,25 +18,26 @@ const ROWS = 5;
 export function controlState(doc: Document, commands: Commands, closed: boolean, hasStatus: boolean) {
   const label = (value: string) => {
     const own = `chat.unread.${value}`;
-    const key = (commands.unread || (commands.told && value === 'connecting')) && Object.hasOwn(messages, own) ? own : SHARED[value] ?? `chat.${value}`;
-    return Object.hasOwn(messages, key) ? t(doc, key as MessageKey) : '';
+    const key = value === 'unconfirmed' && commands.doubt ? 'chat.unconfirmed'
+      : (commands.unread || (commands.says && value === 'connecting') || (value === 'kept' && commands.why)) && Object.hasOwn(messages, own) ? own : SHARED[value] ?? `chat.${value}`;
+    return Object.hasOwn(messages, key) ? t(doc, key as MessageKey, { sign: '', word: '', ...commands.misread }) : '';
   };
   const { draft, outcome, reach, running, stopping } = commands;
   const held = commands.blocked();
   // Without a thread, what was cut is the session itself.
-  const reason = commands.told && hasStatus && held === 'cut' ? 'connecting' : held;
+  const reason = commands.says && hasStatus && held === 'cut' ? 'connecting' : held;
   // An empty thread says « no messages yet », and not why a text cannot leave.
-  const own = ['unsendable', 'unstated', 'busy'].includes(reason) || (commands.told && reason === 'connecting');
+  const own = ['unsendable', 'unstated', 'busy', commands.misread?.key].includes(reason) || (commands.says && reason === 'connecting');
   const reasonText = hasStatus && !own ? '' : label(reason);
   // A receipt for an earlier message must not suggest a pending approval succeeded.
-  const hint = (outcome === 'applied' && reason === 'approval') ||
+  const hint = commands.why ? label('kept') + ' ' + label('why.' + commands.why) : (outcome === 'applied' && reason === 'approval') ||
     (outcome === 'kept' && (reasonText || (hasStatus && reason === 'waiting'))) ?
     reasonText : label(outcome) || reasonText;
   const actionKey: MessageKey = stopping ? 'chat.stopping' : running ? 'chat.stop' :
     reach === 'asking' ? 'chat.sending' : 'chat.send';
   return {
     draft, running, actionKey, hint, controlNotice: commands.controlNotice,
-    disabled: closed && !draft, readOnly: closed || outcome === 'uncertain' || commands.shut,
+    disabled: closed && !draft, readOnly: closed || outcome === 'uncertain' || commands.doubt || commands.shut,
     blocked: closed || reach === 'off' || reach === 'over' ||
       commands.shut || (running ? stopping : reach === 'asking' || !!reason || !draft.trim()),
   };

@@ -476,6 +476,31 @@ export const messages = {
   'chat.unread.applied': { en: 'Sent to the session.', fr: 'Envoyé à la session.' },
   'chat.unstated': { en: 'The state of this session is unknown. Write on your workstation.', fr: 'L’état de cette session est inconnu. Écris sur ton poste.' },
   'chat.unsendable': { en: 'This session does not take messages from here. Write on your workstation.', fr: 'Cette session ne prend pas de message d’ici. Écris sur ton poste.' },
+  // Codex, Vibe and Muse take one plain line.
+  'chat.oneLine': { en: 'Put your text on one line: the session would send each line separately.', fr: 'Mets ton texte sur une seule ligne : la session enverrait chaque ligne à part.' },
+  'chat.noTab': { en: 'Remove the tab: the session would take it as a key.', fr: 'Enlève la tabulation : la session la prendrait pour une touche.' },
+  'chat.firstSign': { en: 'Start with a word: the session would take "{sign}" as a command.', fr: 'Commence par un mot : la session prendrait « {sign} » pour une commande.' },
+  'chat.lastWord': { en: 'Add a word after "{word}": otherwise the session would open a list.', fr: 'Ajoute un mot après « {word} » : sinon la session ouvrirait une liste.' },
+  'chat.short': { en: 'Write at least two characters.', fr: 'Écris au moins deux caractères.' },
+  'chat.unconfirmed': {
+    en: 'It is not known whether your text arrived. You can try again: the workstation avoids writing it twice.',
+    fr: 'On ne sait pas si ton texte est arrivé. Tu peux réessayer : le poste évite de l’écrire deux fois.',
+  },
+  'chat.retry': { en: 'Try again', fr: 'Réessayer' },
+  'chat.clear': { en: 'Clear here', fr: 'Effacer ici' },
+  'chat.cleared': {
+    en: 'Cleared here. If it was already written in the session, it stays there.',
+    fr: 'Effacé ici. S’il était déjà écrit dans la session, il y reste.',
+  },
+  // Why the workstation refused a text, after « Not sent »
+  'chat.why.question-open': { en: 'The session is waiting for an answer to its question.', fr: 'La session attend une réponse à sa question.' },
+  'chat.why.session-busy': { en: 'The session is working or waiting for a permission.', fr: 'La session travaille ou attend une permission.' },
+  'chat.why.state-unknown': { en: 'The state of this session is unknown.', fr: 'L’état de cette session est inconnu.' },
+  'chat.why.text-not-plain': { en: 'Write a single line of plain text.', fr: 'Écris une seule ligne de texte simple.' },
+  'chat.why.text-left': {
+    en: 'Another text is already waiting in the session. Send it or clear it on your workstation.',
+    fr: 'Un autre texte attend déjà dans la session. Envoie-le ou efface-le sur ton poste.',
+  },
   'chat.feed.closed': { en: 'Conversation closed.', fr: 'Conversation fermée.' },
   'chat.feed.live': { en: 'No messages yet', fr: 'Aucun message pour le moment' },
   'chat.feed.waiting': { en: 'Waiting for your answer', fr: 'En attente de ta réponse' },

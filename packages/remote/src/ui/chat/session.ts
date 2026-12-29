@@ -34,6 +34,12 @@ const waitingIn = (message?: Message) =>
   (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome);
 const requestsOf = (message?: Message) => waitingIn(message).filter(block => block.expiresAt > Date.now());
 
+/** The last text of the person that the conversation shows. */
+function lastOf(messages: readonly Message[]) {
+  const last = messages.filter(({ role }) => role === 'user').at(-1);
+  return last && { key: last.key, text: last.blocks.map((block) => block.type === 'text' ? block.text : '').join('') };
+}
+
 /** The conversation of the open session, and the field to answer. A cut takes nothing off the screen. */
 export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, panes, can = () => ({}) }: Options) {
   const doc = parent.ownerDocument;
@@ -66,7 +72,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const turn = current(feed.messages.at(-1));
     // Nobody answers what the screen does not show yet.
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
-    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn, sends: takesText(), answers: can().answer, doing: can().state };
+    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn, sends: takesText(), answers: can().answer, plain: can().plain, last: lastOf(feed.messages), doing: can().state };
   }, draw, () => log.latest());
   const panel = controls(parent, actions, agent);
 
@@ -126,6 +132,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const answerable = requests.filter(takes);
     given.keep(answerable);
     if (state !== 'live') actions.freeze();
+    actions.told();
     // Keep the transcript through a cut. Only a live feed can confirm a pending request.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);

@@ -19,6 +19,8 @@ export interface Abilities {
   readonly read?: boolean;
   readonly send?: boolean;
   readonly answer?: boolean;
+  /** Its tool takes one plain line and no stop from here: Codex, Vibe, Muse. */
+  readonly plain?: boolean;
   /** The sign of the session in the list, and its name. */
   readonly state?: string;
   readonly label?: string;
