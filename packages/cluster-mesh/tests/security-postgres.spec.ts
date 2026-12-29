@@ -40,6 +40,7 @@ describe('security PostgreSQL store', () => {
     await store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 });
     await store.addStrike(alice, { ref: 'v1', reasons: strike.reasons });
     await store.strikes(alice);
+    await store.readSuspension(alice, { stepsMinutes: [5], rememberHours: 24 });
     await store.cancel(alice, 'v1', 'admin');
     await store.lift(alice, {
       from: { id: '7', at: time, ref: 'v1', reasons: strike.reasons, liftedAt: null, cancelledAt: null }, through: '7',
@@ -49,7 +50,7 @@ describe('security PostgreSQL store', () => {
       expect(used).toEqual(values.map((_, index) => index + 1));
       expect(text).toContain('"order".security_');
     }
-    expect(statements).toHaveLength(5);
+    expect(statements).toHaveLength(6);
   });
 
   it('lets an error of the database through', async () => {

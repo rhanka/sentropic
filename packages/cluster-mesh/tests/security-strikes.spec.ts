@@ -31,6 +31,21 @@ onEachStore('security strikes', (open) => {
     expect((await security.strike('alice', bad('v2')))!.retryAfterSeconds).toBeGreaterThan(14 * 60);
   });
 
+  it('reads the current step after a large expired history and skips old traces', async () => {
+    const world = open();
+    const account = { app: 'pages', account: 'alice' };
+    const settings = { stepsMinutes: [1, 5], rememberHours: 24 };
+    await Promise.all(Array.from({ length: 96 }, (_, index) => world.store.addStrike(account, bad(`old-${index}`))));
+    await world.wait(26 * HOUR);
+    expect((await world.store.readSuspension(account, settings)).last).toBeUndefined();
+    const security = securityOn(world, { suspension: settings });
+    expect(await security.strike('alice', bad('current'))).toMatchObject({ code: 'suspended' });
+    await world.store.addStrike(account, bad('trace'));
+    const { last } = await world.store.readSuspension(account, settings);
+    expect(last).toMatchObject({ step: 1, strike: { ref: 'current' } });
+    expect(await security.status('alice')).toMatchObject({ reasons: bad('current').reasons });
+  });
+
   it('waits for an administrator after the last step, then opens at once and remembers the step', async () => {
     const world = open();
     const security = securityOn(world, { suspension: { stepsMinutes: [1] } });

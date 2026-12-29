@@ -67,8 +67,8 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
     },
     async addStrike({ app, account }, { ref, reasons }) {
       await run(`WITH request AS (SELECT $1::text AS app, $2::text AS account)
-        INSERT INTO ${strikes} (app, account, ref, reasons)
-        SELECT request.app, request.account, $3, $4::jsonb FROM request
+        INSERT INTO ${strikes} (app, account, ref, reasons, at)
+        SELECT request.app, request.account, $3, $4::jsonb, date_trunc('milliseconds', clock_timestamp()) FROM request
         CROSS JOIN LATERAL ${lock}(request.app, request.account)`,
         [app, account, ref, JSON.stringify(reasons)]);
     },
@@ -78,6 +78,28 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
         `SELECT clock.now, s.* FROM (SELECT clock_timestamp() AS now) clock LEFT JOIN ${strikes} s` +
         ' ON s.app = $1 AND s.account = $2 ORDER BY s.at, s.id', [app, account]);
       return { now: time(rows[0]!.now), strikes: rows.filter((row) => row.id != null).map(strikeOf) };
+    },
+    async readSuspension({ app, account }, { stepsMinutes, rememberHours }) {
+      const [row] = await run(`
+        WITH request AS MATERIALIZED (
+          SELECT $1::text AS app, $2::text AS account, $3::integer[] AS steps, $4::integer AS remember,
+                 date_trunc('milliseconds', clock_timestamp()) AS now
+        )
+        SELECT request.now, state.step, NULLIF(state.ends_at, 'infinity') AS ends_at, s.*,
+          CASE WHEN s.id IS NOT NULL THEN (
+            SELECT max(id) FROM ${strikes} WHERE app = request.app AND account = request.account AND cancelled_at IS NULL
+          ) END AS through
+        FROM request LEFT JOIN LATERAL "${schema}".security_last_strike(
+          request.app, request.account, request.steps, request.remember, request.now
+        ) AS state ON true LEFT JOIN ${strikes} AS s ON s.id = state.strike_id`,
+      [app, account, `{${stepsMinutes.join(',')}}`, rememberHours]);
+      return {
+        now: time(row!.now),
+        last: row!.id == null ? undefined : {
+          end: row!.ends_at == null ? Infinity : Date.parse(time(row!.ends_at)),
+          step: Number(row!.step), strike: strikeOf(row!), through: String(row!.through),
+        },
+      };
     },
     async cancel({ app, account }, ref, by) {
       await run(`WITH request AS (SELECT $1::text AS app, $2::text AS account, $3::text AS ref, $4::text AS operated_by)
@@ -89,9 +111,10 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
       await run(`WITH request AS MATERIALIZED (
         SELECT $1::text AS app, $2::text AS account, $3::bigint AS from_id, $4::bigint AS through_id, $5::text AS operated_by
       ), guarded AS MATERIALIZED (
-        SELECT request.* FROM request CROSS JOIN LATERAL ${lock}(request.app, request.account)
+        SELECT request.*, date_trunc('milliseconds', clock_timestamp()) AS now
+        FROM request CROSS JOIN LATERAL ${lock}(request.app, request.account)
       )
-      UPDATE ${strikes} AS s SET lifted_at = clock_timestamp(), lifted_by = guarded.operated_by
+      UPDATE ${strikes} AS s SET lifted_at = guarded.now, lifted_by = guarded.operated_by
       FROM guarded JOIN ${strikes} AS first ON first.id = guarded.from_id
         AND first.app = guarded.app AND first.account = guarded.account
       WHERE s.app = guarded.app AND s.account = guarded.account

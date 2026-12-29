@@ -1,5 +1,5 @@
 import type { ActionLimits, Reason, Refusal, SecuritySettings, SecurityStore, UsedUp } from './contract.js';
-import { suspensionOf } from './suspension.js';
+import { activeSuspension } from './suspension.js';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -55,12 +55,10 @@ const required = (value: string, name: string): string => {
 export const createSecurity = ({ app, settings, store }: SecurityOptions): Security => {
   required(app, 'app');
   const of = (account: string) => ({ app, account: required(account, 'account') });
-  const look = async (account: string) => {
-    const { now, strikes } = await store.strikes(of(account));
-    return { now, strikes, suspension: suspensionOf(strikes, settings.suspension, now) };
-  };
+  const look = (account: string) => store.readSuspension(of(account), settings.suspension);
   const status = async (account: string): Promise<Refusal | undefined> => {
-    const { now, suspension } = await look(account);
+    const { now, last } = await look(account);
+    const suspension = activeSuspension(last, now);
     if (!suspension) return undefined;
     const reasons = [...suspension.strike.reasons];
     if (suspension.until === null) return { code: 'administrator_required', reasons, retryAt: null, retryAfterSeconds: null };
@@ -82,10 +80,10 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
     cancel: async (account, ref, by) => store.cancel(of(account), required(ref, 'ref'), required(by, 'by')),
     async lift(account, by) {
       required(by, 'by');
-      const { strikes, suspension } = await look(account);
-      if (!suspension) return;
-      const through = strikes.reduce((last, strike) => BigInt(strike.id) > BigInt(last) ? strike.id : last, suspension.strike.id);
-      await store.lift(of(account), { from: suspension.strike, through }, by);
+      const { now, last } = await look(account);
+      if (last && Date.parse(now) < last.end) {
+        await store.lift(of(account), { from: last.strike, through: last.through }, by);
+      }
     },
   });
 };

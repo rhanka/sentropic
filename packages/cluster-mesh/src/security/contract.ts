@@ -1,3 +1,5 @@
+import type { SuspensionStep } from './suspension.js';
+
 /** Why something was refused: a code, with details such as a path and a line. Never the content itself. */
 export type Reason = { code: string; [detail: string]: string | number };
 
@@ -50,6 +52,11 @@ export interface StrikeRange {
   readonly through: string;
 }
 
+export interface SuspensionSnapshot {
+  readonly now: string;
+  readonly last: (SuspensionStep<StoredStrike> & { readonly through: string }) | undefined;
+}
+
 /** Where the uses and strikes of an account are kept. `app` separates the applications that share a store. */
 export interface SecurityAccount {
   readonly app: string;
@@ -73,6 +80,8 @@ export interface SecurityStore {
   addStrike(of: SecurityAccount, bad: { readonly ref: string; readonly reasons: readonly Reason[] }): Promise<void>;
   /** Every strike of the account, oldest first, with the present time. */
   strikes(of: SecurityAccount): Promise<{ readonly now: string; readonly strikes: readonly StoredStrike[] }>;
+  /** The latest step still in force or remembered, and the last strike identity visible in that read. */
+  readSuspension(of: SecurityAccount, settings: SuspensionSettings): Promise<SuspensionSnapshot>;
   /** Cancels the strikes given for this `ref`. One already cancelled keeps its first name and time. */
   cancel(of: SecurityAccount, ref: string, by: string): Promise<void>;
   /** Lifts from the strike that closed the account, through the last identity seen in the snapshot. */

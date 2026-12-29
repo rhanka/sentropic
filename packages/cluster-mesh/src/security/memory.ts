@@ -1,4 +1,5 @@
 import type { SecurityAccount, SecurityStore, StoredStrike } from './contract.js';
+import { lastSuspensionStep } from './suspension.js';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -43,6 +44,12 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
     strikes: async (of) => ({
       now: now().toISOString(), strikes: structuredClone([...(strikes.get(keyOf(of)) ?? [])].sort(compareStrikes)),
     }),
+    async readSuspension(of, settings) {
+      const nowAt = now().toISOString();
+      const history = strikes.get(keyOf(of)) ?? [];
+      const last = lastSuspensionStep([...history].sort(compareStrikes), settings, nowAt);
+      return { now: nowAt, last: last && { ...last, strike: structuredClone(last.strike), through: history.at(-1)!.id } };
+    },
     async cancel(of, ref) {
       change(of, (strike, time) => (strike.ref === ref && strike.cancelledAt === null ? { ...strike, cancelledAt: time } : strike));
     },
