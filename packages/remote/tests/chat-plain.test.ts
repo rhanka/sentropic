@@ -4,8 +4,9 @@ import type { TestContext } from 'node:test';
 import type { SessionRow } from '../src/ui/catalogue/naming.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { address, button, work } from './fixtures/ui/browser.ts';
-import { LONGEST_MS, OWED_MS } from '../src/ui/chat/feed.ts';
+import { LONGEST_MS, OWED_MS, QUIET_MS } from '../src/ui/chat/feed.ts';
 import { conversation, readOnly } from './fixtures/ui/conversation.ts';
+import { capabilities } from './fixtures/ui/site.ts';
 import { tape } from './fixtures/ui/tape.ts';
 
 const says = (key: keyof typeof messages) => messages[key].fr;
@@ -77,19 +78,22 @@ test('only Claude has a stop: the others say that they work', async (t) => {
   assert.equal(f.root.querySelector('.chat-composer-stop-button'), null);
 });
 
-test('while the former turns still come the button stays closed, then it opens once and its press leaves', async (t) => {
+test('the former turns show in one drawing, once they are all there: until then the page connects and the button is closed', async (t) => {
   const turns = ['un', 'deux', 'trois'].map((id) => { const turn = tape(id); turn.user('Question ' + id); turn.words('Réponse'); turn.done(); return turn.events; });
   const says0 = { ...readOnly, liveBoundary: 1 + turns.flat().length };
   for (const cliHost of ['codex', 'claude']) {
     await t.test(cliHost, async (t) => {
       const f = await session(t, { cliHost }, { says: says0, story: turns[0] });
-      assert.match(f.root.textContent!, /Question un/, 'the first ones are on screen');
+      const drawn = () => [f.root.querySelectorAll('#conversation article').length > 0, f.root.querySelector('.status p')!.textContent];
       f.write('La suite');
       for (const event of turns.slice(1).flat()) {
-        assert.deepEqual([f.main().disabled, f.root.querySelector('.chat-composer-stop-button')], [true, null], event.type);
+        assert.deepEqual([...drawn(), f.main().disabled, f.root.querySelector('.chat-composer-stop-button'), f.hint()],
+          [false, says('chat.feed.connecting'), true, null, says('chat.connecting')], event.type);
         await f.site.tell([event]);
-        await f.wait();
+        await f.wait(QUIET_MS);
       }
+      assert.deepEqual(drawn(), [true, '']);
+      for (const id of ['un', 'deux', 'trois']) assert.ok(f.root.textContent!.includes('Question ' + id));
       assert.deepEqual([f.main().disabled, f.hint(), f.typed()], [false, '', []]);
       f.main().click();
       f.grant();
@@ -103,6 +107,24 @@ test('while the former turns still come the button stays closed, then it opens o
     assert.deepEqual([f.main().disabled, f.hint()], [true, says('chat.unread.connecting')]);
     await f.wait(LONGEST_MS);
     assert.deepEqual([f.main().disabled, f.hint()], [false, '']);
+    assert.match(f.root.textContent!, /Question un/);
+  });
+  await t.test('a source that tells nothing at all', async (t) => {
+    const f = await session(t, undefined, { says: says0 });
+    assert.ok(f.root.textContent!.includes(says('chat.feed.connecting')), 'it is not said to be empty');
+    await f.wait(LONGEST_MS);
+    assert.ok(f.root.textContent!.includes(says('chat.feed.live')));
+  });
+  await t.test('a source that needs longer shows what is there, with its button still closed', async (t) => {
+    const f = await session(t, undefined, { says: says0, story: turns[0] });
+    await f.wait(LONGEST_MS - 1000 - QUIET_MS - 1);
+    assert.doesNotMatch(f.root.textContent!, /Question un/);
+    await f.site.tell(turns[1].slice(0, 1));
+    await f.wait(1);
+    assert.match(f.root.textContent!, /Question un.*Question deux/s);
+    assert.deepEqual([f.main().disabled, f.hint()], [true, ''], 'no line that would go with the end of the history');
+    f.write('La suite');
+    assert.deepEqual([f.main().disabled, f.hint()], [true, says('chat.unread.connecting')]);
   });
 });
 
@@ -193,6 +215,62 @@ test('what is cleared here goes from the field alone', async (t) => {
   await f.send('Autre chose');
   await f.answer(3, 'refused', 'text-left');
   assert.deepEqual([f.field.value, f.hint()], ['Autre chose', says('chat.unread.kept') + ' ' + says('chat.why.text-left')]);
+});
+
+test('a late answer to a text that was cleared here does not touch the next one, and brings nothing back', async (t) => {
+  for (const [result, reason] of [['applied'], ['uncertain'], ['refused', 'not-controller']] as const) {
+    await t.test(result, async (t) => {
+      const f = await session(t);
+      await f.send('Bonjour');
+      await f.wait(30_000);
+      button(f.root, says('chat.clear')).click();
+      await f.send('Autre chose');
+      await f.answer(1, result, reason);
+      assert.deepEqual([f.field.value, f.root.querySelectorAll('.doubt button').length, f.hint()], ['Autre chose', 0, says('chat.pending')]);
+      await f.applied(2);
+      await f.applied(3);
+      assert.deepEqual([f.typed(), f.field.value, f.hint()], [['Bonjour', 'Autre chose', '\r'], '', says('chat.applied')]);
+      assert.equal(f.socket.sent.some((record) => record.t === 'term.ctl' && record.action === 'release'), false);
+    });
+  }
+  await t.test('before the next one', async (t) => {
+    const f = await session(t);
+    await f.send('Bonjour');
+    await f.wait(30_000);
+    button(f.root, says('chat.clear')).click();
+    await f.answer(1, 'uncertain');
+    assert.deepEqual([f.field.value, f.field.readOnly, f.root.querySelectorAll('.doubt button').length, f.hint()], ['', false, 0, says('chat.cleared')]);
+    assert.equal(f.root.textContent!.includes(says('control.checked')), false);
+  });
+});
+
+test('a text in doubt comes back to the field: it can change, the doubt stays said, and nothing leaves without a tap', async (t) => {
+  const f = await doubted(t);
+  button(f.root, says('chat.takeBack')).click();
+  await f.wait();
+  assert.deepEqual([f.field.value, f.field.readOnly, f.main().disabled, f.hint()], ['Bonjour', false, false, says('terminal.send.uncertain')]);
+  assert.equal(f.root.querySelectorAll('.doubt button').length, 0);
+  f.write('Bonjour encore');
+  assert.equal(f.hint(), says('terminal.send.uncertain'));
+  assert.equal(f.typed().length, 2);
+  f.main().click();
+  await f.wait();
+  await f.applied(3);
+  await f.applied(4);
+  assert.deepEqual([f.typed().slice(2), f.field.value, f.hint()], [['Bonjour encore', '\r'], '', says('chat.applied')]);
+});
+
+test('a message without an answer in time comes back to the field too, next to the check of the workstation', async (t) => {
+  const f = await session(t, { cliHost: 'claude' }, { says: capabilities });
+  await f.send('Bonjour');
+  assert.equal(f.site.asked('messages').length, 1);
+  await f.wait(30_000);
+  const buttons = () => [...f.root.querySelectorAll('.doubt button')].map((node) => node.textContent!.trim());
+  assert.deepEqual([buttons(), f.field.readOnly, f.hint()], [[says('control.checked'), says('chat.takeBack')], true, says('chat.uncertain')]);
+  button(f.root, says('chat.takeBack')).click();
+  await f.wait();
+  assert.deepEqual([buttons(), f.field.value, f.field.readOnly, f.main().disabled, f.hint()], [[], 'Bonjour', false, false, says('terminal.send.uncertain')]);
+  assert.equal(f.site.asked('messages').length, 1, 'nothing leaves by itself');
 });
 
 test('a text that the conversation shows meanwhile does not leave twice', async (t) => {

@@ -20,6 +20,10 @@ export interface Entry {
   readonly unread?: boolean;
   /** The requests read in the open conversation. */
   readonly pending?: number;
+  /** Its conversation is on screen, whatever the list says. */
+  readonly read?: boolean;
+  /** Its conversation was read here, under this same share. */
+  readonly known?: boolean;
 }
 
 // The sign of each state, as in the pane of h2a, and its name. Red is « needs you », and nothing else is red.
@@ -90,15 +94,23 @@ function noteOf(doc: Document, { row, away }: Entry, state: State): string {
   return key ? t(doc, key) : WORDS.has(word) ? '' : word;
 }
 
-/** A session that runs, that opens, and whose conversation its workstation does not give. */
-const unreadable = (entry: Entry) => entry.row.canRead === false && !closed(entry) && !entry.away && stateOf(entry) !== 'finished';
+/** The tools whose conversation can be read here. */
+const READS = /^(claude|codex|vibe|muse)$/i;
+/** A session that runs, and that opens. */
+const runs = (entry: Entry) => !closed(entry) && !entry.away && stateOf(entry) !== 'finished';
+/** Its workstation refuses its conversation. */
+const unreadable = (entry: Entry) => entry.row.canRead === false && !entry.read && runs(entry);
+/** Its workstation has not said yet. One that says nothing of any session is not judged. */
+const unconfirmed = (entry: Entry) => entry.row.canRead === undefined && entry.row.canSend !== undefined && !entry.known &&
+  READS.test(agentOf(entry.row)) && runs(entry);
 
 /** What the person has to know before a tap. A finished session and one of an absent workstation have their own look. */
 function markOf(doc: Document, entry: Entry, state: State): ChatSession['mark'] {
   if (entry.row.excluded) return { text: t(doc, 'sessions.sharingOff'), alone: true };
   if (state === 'finished' || entry.away) return undefined;
   if (!openable(entry.row)) return { text: t(doc, 'sessions.unavailable'), alone: true };
-  return unreadable(entry) ? { text: t(doc, 'sessions.unreadable'), alone: state === 'unknown' } : undefined;
+  if (unreadable(entry)) return { text: t(doc, 'sessions.unreadable'), alone: state === 'unknown', shown: 'wide' };
+  return unconfirmed(entry) ? { text: t(doc, 'sessions.unconfirmed'), alone: false, shown: 'never' } : undefined;
 }
 
 /** The means of a session and the work around it. A finished one has none any more, and nobody follows one that does not open. */
