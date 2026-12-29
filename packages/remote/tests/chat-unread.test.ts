@@ -35,7 +35,7 @@ test('a text that the workstation refuses stays in the field', async (t) => {
       await f.wait();
       f.socket.emit({ ...address, t: 'term.in.ack', inSeq: 1, result: 'refused', reason });
       await f.wait();
-      assert.deepEqual([f.typed(), f.field.value, f.hint()], [['Bonjour'], 'Bonjour', says('chat.unread.kept')]);
+      assert.deepEqual([f.typed(), f.field.value, f.hint()], [['Bonjour'], 'Bonjour', [says('chat.unread.kept'), ...reason ? [says('chat.why.question-open')] : []].join(' ')]);
       const released = f.socket.sent.filter((record) => record.t === 'term.ctl' && record.action === 'release').length;
       assert.equal(released, gives, 'a question that opened takes no control away');
       if (gives) return;
