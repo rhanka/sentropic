@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { projectArtifactHttpOutcome, type ArtifactApp } from '@sentropic/artifacts/http';
 import { ARTIFACTS_TOOL_DEFINITIONS, createArtifactsManifest, type ArtifactsToolName } from '@sentropic/artifacts/mcp-core';
 import { parseUploadPageCookie, renderUploadPageDocument } from '@sentropic/artifacts/server/upload-page';
@@ -64,77 +65,84 @@ function confirmationLocale(header: string | null): 'fr' | 'en' {
   return 'fr';
 }
 
-type ConfirmationState = 'question' | 'allowed' | 'gone' | 'signIn';
+const confirmationCss = `:root{color-scheme:light dark;--bg:#f8fafc;--card:#fff;--text:#0f172a;--soft:#475569;--line:#e2e8f0;--edge:#94a3b8;--link:oklch(50% .134 242.749);--danger:#dc2626}
+@media (prefers-color-scheme:dark){:root{--bg:oklch(15% .012 250);--card:oklch(21% .015 250);--text:oklch(96% .005 250);--soft:oklch(78% .012 250);--line:oklch(28% .014 250);--edge:oklch(42% .016 250);--link:oklch(72% .13 242)}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:1rem/1.5 Inter,system-ui,-apple-system,'Segoe UI',sans-serif}
+main{max-width:32rem;margin:clamp(1rem,8vh,5rem) auto;padding:1.5rem;background:var(--card);border:1px solid var(--line);border-radius:.375rem}
+@media (max-width:36rem){body{background:var(--card)}main{margin:0;border:0;border-radius:0;padding:1.25rem 1rem}}
+h1{margin:0 0 .75rem;font-size:1.25rem;line-height:1.35;text-wrap:balance;overflow-wrap:anywhere}p,ul{margin:0 0 1rem}ul{padding-left:1.25rem}li+li{margin-top:.25rem}
+.soft{color:var(--soft);font-size:.875rem}a{color:var(--link)}
+.actions{display:flex;flex-wrap:wrap;gap:.75rem;margin:1.25rem 0 0}form{margin:0;display:contents}
+.button{display:inline-flex;align-items:center;justify-content:center;min-height:2.75rem;padding:.5rem 1rem;border:1px solid var(--edge);border-radius:.375rem;background:transparent;color:var(--text);font-family:inherit;font-size:.9375rem;font-weight:600;line-height:1.2;text-decoration:none;cursor:pointer}
+.danger{background:var(--danger);border-color:var(--danger);color:#fff}.primary{background:var(--link);border-color:var(--link);color:var(--card)}
+:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+@media (max-width:36rem){.actions .button{width:100%}}`;
+const confirmationStyleHash = createHash('sha256').update(confirmationCss).digest('base64');
+
+type ConfirmationState = 'question' | 'allowed' | 'gone' | 'signIn' | 'readOnly';
 type ConfirmationPageParams = { title?: string; artifactId?: string; releaseId?: string | null;
   expiresAt?: Date; path?: string };
 
-/** One readable page per confirmation outcome, in the signed-in language: question, allowed, gone, sign-in. Plain, no script. */
+/** One readable page per confirmation outcome, in the browser's language: question, allowed, gone, sign-in, read-only. Plain, no script. */
 function confirmationPage(language: 'fr' | 'en', status: number, state: ConfirmationState,
   params: ConfirmationPageParams = {}): Response {
   const fr = language === 'fr';
   const title = escapeHtml(params.title ?? '');
-  const time = params.expiresAt ? params.expiresAt.toISOString().slice(11, 16) : '';
-  const heading = state === 'question' ? (fr ? 'Supprimer cette page ?' : 'Delete this page?')
+  const heading = state === 'question' ? (fr ? `Supprimer « ${title} » ?` : `Delete “${title}”?`)
     : state === 'allowed' ? (fr ? 'Suppression autorisée' : 'Deletion allowed')
     : state === 'gone' ? (fr ? 'Cette demande n’est plus valable' : 'This request is no longer valid')
-    : (fr ? 'Connexion nécessaire' : 'Sign-in needed');
+    : state === 'signIn' ? (fr ? 'Connectez-vous pour continuer' : 'Sign in to continue')
+    : (fr ? 'Pages en lecture seule pour le moment' : 'Pages is read-only for now');
+  const minutes = params.expiresAt ? Math.max(1, Math.ceil((params.expiresAt.getTime() - Date.now()) / 60_000)) : 1;
+  const minuteWord = `minute${minutes > 1 ? 's' : ''}`;
   let body = '';
   if (state === 'question') {
-    const expiresAt = params.expiresAt!;
-    const minutes = Math.max(1, Math.ceil((expiresAt.getTime() - Date.now()) / 60_000));
     const version = params.releaseId == null ? (fr ? 'aucune (page jamais publiée)' : 'none (never published)')
-      : `<code>${escapeHtml(params.releaseId.slice(0, 8))}</code>`;
-    const lost = fr ? ['Le lien stable de la page et les liens vers chaque version cesseront de fonctionner.',
-        'Toutes les versions de la page seront supprimées.',
-        'Les commentaires de la page ne seront plus accessibles.',
-        'Cette suppression est définitive : il n’y aura pas de retour en arrière.']
-      : ['The stable link of the page and the links to each version will stop working.',
-        'All versions of the page will be deleted.', 'The page’s comments will no longer be reachable.',
-        'This deletion is permanent: there is no way back.'];
-    body = `<p>${fr ? `Une IA connectée à votre compte demande à supprimer « <a href="/p/${escapeHtml(params.artifactId ?? '')}">${title}</a> ». Lisez ce qui va disparaître, puis confirmez ou revenez en arrière.`
-      : `An AI signed in to your account asks to delete "<a href="/p/${escapeHtml(params.artifactId ?? '')}">${title}</a>". Read what will be lost, then confirm or go back.`}</p>
-<h2>${fr ? 'Ce qui sera perdu' : 'What will be lost'}</h2>
+      : escapeHtml(params.releaseId.slice(0, 8));
+    body = `<p>${fr ? 'Une IA connectée à votre compte le demande.' : 'An AI connected to your account is asking for this.'} <a href="/p/${escapeHtml(params.artifactId ?? '')}">${fr ? 'Voir la page' : 'View the page'}</a></p>
 <ul>
-${lost.map((item) => `<li>${item}</li>`).join('\n')}
+<li>${fr ? 'Son lien et toutes ses versions disparaîtront.' : 'Its link and all its versions will be gone.'}</li>
+<li>${fr ? 'Ses commentaires ne seront plus accessibles.' : 'Its comments will no longer be available.'}</li>
+<li>${fr ? 'Personne ne pourra la récupérer.' : 'No one will be able to recover it.'}</li>
 </ul>
-<p>${fr ? `Cette demande est encore valable ${minutes} minute${minutes > 1 ? 's' : ''} (jusqu’à <time datetime="${expiresAt.toISOString()}">${time} UTC</time>).`
-  : `This request is still valid for ${minutes} minute${minutes > 1 ? 's' : ''} (until <time datetime="${expiresAt.toISOString()}">${time} UTC</time>).`}</p>
-<p>${fr ? `Version actuelle de la page : ${version}` : `Current version of the page: ${version}`}</p>
-<p>${fr ? 'Vous confirmez avec le compte connecté à ce site. Personne d’autre ne peut confirmer à votre place.'
-  : 'You confirm with the account signed in to this site. No one else can confirm in your place.'}</p>
-<p>${fr ? 'Ce bouton donne votre accord ; il ne supprime pas encore la page. Revenez ensuite dans votre conversation avec l’IA et écrivez-lui « J’ai confirmé » : elle terminera la suppression.'
-  : 'This button gives your approval; it does not delete the page yet. Then go back to your chat with the AI and write "I confirmed": it will finish the deletion.'}</p>
-<form method="post"><button type="submit">${fr ? 'Autoriser la suppression définitive' : 'Allow permanent deletion'}</button></form>`;
+<p><strong>${fr ? 'Ce bouton donne votre accord. Il ne supprime pas encore la page.' : 'This button gives your approval. It does not delete the page yet.'}</strong> ${fr ? 'Écrivez ensuite « J’ai confirmé » à l’IA : elle terminera la suppression.' : 'Then write “I confirmed” to the AI, and it will finish the deletion.'}</p>
+<p class="soft">${fr ? `La demande se terminera d’elle-même dans ${minutes} ${minuteWord}. Version de la page : ${version}.` : `The request will end by itself in ${minutes} ${minuteWord}. Page version: ${version}.`}</p>
+<div class="actions">
+<form method="post"><button class="button danger" type="submit">${fr ? 'Autoriser la suppression' : 'Allow the deletion'}</button></form>
+<a href="/">${fr ? 'Ne pas supprimer' : 'Do not delete'}</a>
+</div>`;
   } else if (state === 'allowed') {
-    body = `<p>${fr ? `La page « ${title} » n’est pas encore supprimée. Revenez dans votre conversation avec l’IA et écrivez-lui « J’ai confirmé ». Votre accord est valable jusqu’à ${time} (UTC) ; ensuite, il faudra refaire la demande.`
-      : `The page "${title}" is not deleted yet. Go back to your chat with the AI and write "I confirmed". Your approval is valid until ${time} UTC; after that you must ask again.`}</p>`;
+    body = `<p><strong>${fr ? `« ${title} » n’est pas encore supprimée.` : `“${title}” is not deleted yet.`}</strong> ${fr ? 'Retournez dans votre conversation et écrivez « J’ai confirmé » à l’IA : elle terminera la suppression.' : 'Go back to your conversation and write “I confirmed” to the AI. It will finish the deletion.'}</p>
+<p class="soft">${fr ? `Accord valable encore ${minutes} ${minuteWord}. Ensuite, il faudra refaire la demande.` : `Approval valid for ${minutes} more ${minuteWord}. After that, the request must be made again.`}</p>
+<div class="actions"><a class="button" href="/">${fr ? 'Voir vos pages' : 'View your pages'}</a></div>`;
   } else if (state === 'gone') {
-    body = `<p>${fr ? 'Elle a expiré, elle a déjà servi, la page a changé depuis, ou le compte connecté ici n’est pas celui de la demande. Si la page existe encore, redemandez sa suppression à l’IA : elle donnera un nouveau lien.'
-      : 'It expired, was already used, the page changed since, or the account signed in here did not make it. If the page still exists, ask the AI again for a new link.'}</p>`;
+    body = `<p>${fr ? 'Elle a expiré, elle a déjà servi, la page a changé, ou elle vient d’un autre compte.' : 'It expired, it was already used, the page changed, or it belongs to another account.'}</p>
+<p>${fr ? 'Si la page existe encore, redemandez sa suppression à l’IA. Elle vous donnera un nouveau lien.' : 'If the page still exists, ask the AI again to delete it. It will give you a new link.'}</p>
+<div class="actions"><a class="button" href="/">${fr ? 'Voir vos pages' : 'View your pages'}</a></div>`;
+  } else if (state === 'signIn') {
+    body = `<p>${fr ? 'Une IA demande la suppression d’une page. Connectez-vous avec le compte utilisé par cette IA : vous reviendrez ici pour décider.' : 'An AI is asking to delete a page. Sign in with the account that AI uses. You will come back here to decide.'}</p>
+<div class="actions"><a class="button primary" href="/auth/login?return_to=${escapeHtml(encodeURIComponent(params.path ?? '/'))}">${fr ? 'Se connecter' : 'Sign in'}</a><a class="button" href="/">${fr ? 'Voir vos pages' : 'View your pages'}</a></div>`;
   } else {
-    body = `<p>${fr ? 'Connectez-vous avec le compte qui a demandé la suppression, puis revenez ici pour donner votre accord.'
-      : 'Sign in with the account that asked for the deletion, then come back here to give your approval.'}</p>
-<p><a href="/auth/login?return_to=${escapeHtml(encodeURIComponent(params.path ?? '/'))}">${fr ? 'Se connecter' : 'Sign in'}</a></p>`;
+    body = `<p>${fr ? 'La suppression est temporairement impossible. Réessayez plus tard.' : 'Deletion is temporarily unavailable. Try again later.'}</p>
+<div class="actions"><a class="button" href="/">${fr ? 'Voir vos pages' : 'View your pages'}</a></div>`;
   }
   return new Response(`<!doctype html>
 <html lang="${language}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
 <title>${heading}</title>
-<style>body{font-family:system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem;line-height:1.55;background:Canvas;color:CanvasText}button{font:inherit;padding:.6rem 1rem;cursor:pointer}code{font-size:.9em}</style>
+<style>${confirmationCss}</style>
 </head>
 <body>
 <main>
 <h1>${heading}</h1>
 ${body}
-<p><a href="/">${fr ? 'Retour à la liste de vos pages' : 'Back to your pages'}</a></p>
 </main>
 </body>
 </html>`, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
     'Referrer-Policy': 'same-origin',
-    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" } });
+    'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${confirmationStyleHash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'` } });
 }
 
 /** What a call asks of the stored files. Only this stays in the heap while the call waits: its JSON is parsed again after. */
@@ -167,7 +175,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   // Pages-local descriptions for clients that ignore `instructions`; the shared definitions stay frozen.
   const localDescriptions: Partial<Record<ArtifactsToolName, string>> = {
     artifacts_ensure: 'Pages: create a new page or find the existing page with the same bindingName. '
-      + 'Give bindingName and idempotencyKey; a new page also takes a title. The same bindingName always returns the same page.',
+      + 'Give bindingName and idempotencyKey; a new page also takes a title. The same bindingName returns the same page; '
+      + 'if that page was deleted the answer is gone: use a new bindingName.',
     artifacts_delete: 'Pages: ask to permanently delete a page. Call with artifactId, expectedCurrentReleaseId '
       + '(the current release) and idempotencyKey: the answer is confirmation_required with a managementUrl. '
       + 'Give that URL to the user and wait: only the user may open it and approve, never you, even with a browser tool. '
@@ -444,7 +453,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     }
     if (uploadMatch || confirmationMatch) {
       if (!actor.scopes.includes(writeScope)) return error(403, 'forbidden');
-      if (readOnly) return error(503, 'pages_read_only');
+      if (readOnly) return navigation ? confirmationPage(language, 503, 'readOnly') : error(503, 'pages_read_only');
       if (uploadMatch) return browserUpload ? upload(request, actor, uploadMatch, read, turn) : error(503, 'browser_upload_unavailable');
       const ref = confirmationMatch![1];
       const actorId = userKeyFor(actor.iss, actor.sub);
