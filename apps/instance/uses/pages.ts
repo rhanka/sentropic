@@ -1,5 +1,6 @@
 import { readBindings, strings } from '../bindings.ts';
 import type { Entry } from '../registry.ts';
+import type { FilesReport } from '../../../packages/pages/server/app.ts';
 
 export const files = {
   session: ['SESSION_ENCRYPTION_KEY', 'READER_TICKET_HMAC_KEY'],
@@ -10,6 +11,36 @@ export const files = {
     'PAGES_V1_S3_WRITER_ACCESS_KEY', 'PAGES_V1_S3_WRITER_SECRET_KEY',
     'PAGES_V1_S3_READER_ACCESS_KEY', 'PAGES_V1_S3_READER_SECRET_KEY'],
 };
+const headerName = /^[a-z0-9-]{1,64}$/;
+const pageId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const isName = (value: unknown): value is string =>
+  typeof value === 'string' && (headerName.test(value) || value === 'other');
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+/** One fixed JSON line on stdout per accepted shape (DESIGN section 7); anything else writes nothing. */
+function report(event: FilesReport) {
+  const line = event as unknown as Record<string, unknown>;
+  if (!line || typeof line !== 'object' || Array.isArray(line)) return;
+  const exact = (...keys: string[]) =>
+    Object.keys(line).length === keys.length && keys.every(key => Object.hasOwn(line, key));
+  let fields: Record<string, unknown> | undefined;
+  if (line.kind === 'survey' && exact('kind', 'files', 'ok', 'utf16', 'no_text', 'unread', 'names') &&
+      ['files', 'ok', 'utf16', 'no_text', 'unread'].every(key => isCount(line[key])) &&
+      Array.isArray(line.names) && line.names.length <= 256 && line.names.every(isName))
+    fields = { files: line.files, ok: line.ok, utf16: line.utf16, no_text: line.no_text, unread: line.unread, names: line.names };
+  else if (line.kind === 'no-place' && exact('kind', 'pageId', 'reason', 'current') &&
+      typeof line.pageId === 'string' && pageId.test(line.pageId) &&
+      (line.reason === 'utf-16' || line.reason === 'no-text') && typeof line.current === 'boolean')
+    fields = { pageId: line.pageId, reason: line.reason, current: line.current };
+  else if (line.kind === 'digest' && exact('kind', 'digest') &&
+      typeof line.digest === 'string' && /^[0-9a-f]{12}$/.test(line.digest))
+    fields = { digest: line.digest };
+  else if (line.kind === 'store-header' && exact('kind', 'name') && isName(line.name))
+    fields = { name: line.name };
+  if (fields) process.stdout.write(JSON.stringify({ event: 'files', kind: line.kind, ...fields }) + '\n');
+}
+
 export const pages: Entry = {
   namespace: '/pages', contract: 1, bindings: Object.keys(files), migration: true,
   parse(input, hosts, mount) {
@@ -31,6 +62,6 @@ export const pages: Entry = {
     const { parsePagesOptions, createPagesService } = await import('../../../packages/pages/server/app.ts');
     const options = parsePagesOptions({ ...slot.options as Record<string, string>, ...Object.fromEntries(values),
       PAGES_SESSION_DATABASE_URL: values.get('DATABASE_URL') });
-    return createPagesService(options, { assets, log() {} });
+    return createPagesService(options, { assets, log() {}, report });
   }
 };

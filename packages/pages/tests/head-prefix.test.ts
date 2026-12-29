@@ -5,6 +5,7 @@ import { publishedIcon } from '../server/favicon.ts';
 import { MAX_PREFIX, parseHeadPrefix } from '../server/head-prefix.ts';
 import { readerLinkScript } from '../server/reader-links.ts';
 import { readerHeaderScript } from '../server/reader-header-script.ts';
+import { readerAgentTag } from '../server/reader-agent-payload.ts';
 import { readerAgentInsertion } from '../server/router.ts';
 import { insertedBody } from '../server/stream.ts';
 const tag = '<script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>';
@@ -79,6 +80,14 @@ test('injection bytes match the full-parse result on every corpus case and encod
   for (const e of ['utf-8', 'utf-16le', 'utf-16be'] as const) {
     for (const source of [corpus[0], corpus[1], corpus[6], corpus[12]]) assert.deepEqual(injectReaderAgent(encoded(source, e)), injectFullParse(encoded(source, e)), `${e} ${source}`);
   }
+});
+
+test('the scripts of a page fit in one header line, as nginx receives them', () => {
+  const site = 'https://pages.example.org';
+  const scripts = readerLinkScript(site) + readerAgentTag + readerHeaderScript(site);
+  assert.match(scripts, /^<script>[\x20-\x7e]+<\/script>$/);
+  // nginx reads the headers of an answer into 16 KiB (proxy_buffer_size); the signed address needs about 1 KiB.
+  assert.ok(scripts.length < 8 * 1024, `${scripts.length} bytes of scripts`);
 });
 
 test('header gesture injection is ASCII and retains UTF-16 byte order and the legacy charset window', () => {

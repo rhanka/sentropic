@@ -5,6 +5,8 @@ import { readerAgentPath, readerAgentTag, readerSelectionPath } from './reader-a
 import { prepareReaderScript } from './reader-script-response.ts';
 import type { IncomingMessage } from 'node:http';
 import { maskEmailHint, type KeyMutex } from '@sentropic/artifacts/server/ports';
+import { isPageType } from '@sentropic/artifacts/content/headers';
+import { ProxyYesTooLargeError, proxyAnswerHeaders } from '@sentropic/artifacts/content/proxy-answer';
 import { projectArtifactHttpOutcome } from '@sentropic/artifacts/http';
 import { validateFileBytes } from '@sentropic/artifacts/server/mime';
 import { defaultTreeAdapter } from 'parse5';
@@ -30,7 +32,7 @@ import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost, type R
 import { readerLinkScript } from './reader-links.ts';
 import { readerHeaderScript } from './reader-header-script.ts';
 import { principalOf } from './v1/sharing.ts';
-import type { createPagesReader, ReaderGrantResult } from './v1/reader.ts';
+import type { createPagesReader, FileAddress, ReaderGrantResult, SignGet } from './v1/reader.ts';
 import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
 import type { createPagesModeration } from './v1/moderation.ts';
@@ -160,7 +162,9 @@ type Route = { req: IncomingMessage; origin: string; target: string; path: strin
   /** Aborts when the answer is no longer awaited. */
   signal?: AbortSignal;
   /** When the request arrived (performance.now()). */
-  arrived?: number };
+  arrived?: number;
+  /** Only the files socket can hand off a published file to nginx. */
+  signGet?: SignGet };
 
 const sameOrigin = ({ req, origin }: Route) =>
   req.headers.origin === origin && req.headers['sec-fetch-site'] === 'same-origin';
@@ -168,7 +172,7 @@ const sameOrigin = ({ req, origin }: Route) =>
 const mutation = (method: string | undefined) => method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
 
 /** Runs `answer` with a signal that aborts when the client leaves before the answer. */
-async function whileConnected<T>({ req: { socket } }: Route, answer: (signal: AbortSignal) => Promise<T>) {
+export async function whileConnected<T>({ req: { socket } }: Pick<Route, 'req'>, answer: (signal: AbortSignal) => Promise<T>) {
   const gone = new AbortController();
   const leave = () => gone.abort();
   if (socket.destroyed) leave();
@@ -360,7 +364,7 @@ type LegacyRaw = { reader: ReleaseReaderPort; verifier: ReaderGrantVerifier; acc
   currentReleaseId(id: string): Promise<string | null>; readOnly: boolean };
 type PagesReader = ReturnType<typeof createPagesReader>;
 type RawOptions = {
-  artifactReader: Pick<PagesReader, 'redeem' | 'raw' | 'grantAge'> & Partial<Pick<PagesReader, 'visitors'>>;
+  artifactReader: Pick<PagesReader, 'redeem' | 'raw' | 'address' | 'grantAge'> & Partial<Pick<PagesReader, 'visitors'>>;
 } | LegacyRaw;
 
 export function createRawRouter(site: string, options: RawOptions & { assets?: string; commentsEnabled: boolean; log?: (message: string) => void;
@@ -434,6 +438,35 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     return Response.json({ nonce }, { headers: { 'Set-Cookie': rawCookie(nonceCookie, nonce) } });
   }
 
+  function fileHeaders(result: { status: number; headers: Record<string, string> }, neutral = false) {
+    const headers = new Headers(result.headers);
+    if (neutral) headers.set('X-Robots-Tag', 'noindex');
+    const page = isPageType(headers.get('Content-Type') ?? '');
+    if (page) {
+      headers.delete('X-Frame-Options');
+      headers.set('Content-Security-Policy', neutral ? neutralCsp(site) : rawCsp(site));
+      if (!neutral && result.status === 200) headers.delete('Content-Length');
+    }
+    return { headers, page };
+  }
+
+  /** The answer to nginx for one file (contract private-files/1): a yes without a body, or a complete no. */
+  function fileAddress(result: FileAddress | undefined, method: string) {
+    if (!result) return notFound();
+    const { headers } = fileHeaders(result);
+    if (method === 'HEAD') return new Response(null, { status: result.status, headers });
+    if (result.empty) return new Response(scripts, { status: result.status, headers });
+    // The scripts are never left out: this door uses 422 for nothing else.
+    if (result.noPlace) return errorResponse(422, 'no_place_for_scripts');
+    if (!result.file) return Response.json(result.body, { status: result.status, headers });
+    const { object, account, range, mark } = result.file;
+    // Header values are bytes: the text of the page goes as latin1.
+    const find = mark?.find.toString('latin1');
+    return new Response(null, { headers: proxyAnswerHeaders({ headers: Object.fromEntries(headers), object, account, range,
+      csp: headers.get('Content-Security-Policy') ?? rawCsp(site), find,
+      replace: find && (mark?.after ? scripts + find : find + scripts) }) });
+  }
+
   /**
    * The answer for an opened file, or nothing when the right to read it has gone. `neutral`: the published
    * bytes alone, for a visitor without an account.
@@ -442,18 +475,9 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     if (!result) return;
     let { stream } = result;
     try {
-      const headers = new Headers(result.headers);
-      // One name is shared by all the pages of this host: search engines stay out of it.
-      if (neutral) headers.set('X-Robots-Tag', 'noindex');
-      if (headers.get('Content-Type')?.split(';', 1)[0] === 'text/html') {
-        headers.delete('X-Frame-Options');
-        headers.set('Content-Security-Policy', neutral ? neutralCsp(site) : rawCsp(site));
-        if (!neutral && result.status === 200) {
-          // The stored length no longer holds: the answer is chunked.
-          headers.delete('Content-Length');
-          if (stream) stream = insertedBody(stream, start => readerAgentInsertion(start, scripts));
-        }
-      }
+      const { headers, page } = fileHeaders(result, neutral);
+      if (!neutral && page && result.status === 200 && stream)
+        stream = insertedBody(stream, start => readerAgentInsertion(start, scripts));
       if (stream) {
         const primed = await primedBody(stream, signal, options.sourceMs);
         if (!primed) return;
@@ -495,16 +519,30 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       const { visitors } = artifactReader;
       const grantOf = () => readCookie(route.req, grantCookie);
       if (visitors && (document(route) || !visitors.holdsGrant(grantOf()))) {
+        // The signed-file contract requires script insertion for HTML and cannot carry X-Robots-Tag.
         const answer = await neutralFile(route, method, id, visitors);
         if (answer) return answer;
       }
       if (document(route)) return new Response(null, { status: 302, headers: { Location: `${site}/p/${id}` } });
       const token = grantOf();
       // A client who leaves before the answer starts gives up its place, and closes S3, at once.
-      return whileConnected(route, async (signal) => await fileAnswer(method,
-        await artifactReader.raw(id, { method, host: new URL(route.origin).host, path: route.path,
-          cookie: `${grantCookie}=${token}`, range: route.req.headers.range, accept: route.req.headers.accept }, token, signal),
-        signal) ?? notFound());
+      return whileConnected(route, async (signal) => {
+        const request = { method, host: new URL(route.origin).host, path: route.path,
+          cookie: `${grantCookie}=${token}`, range: route.req.headers.range, accept: route.req.headers.accept };
+        if (route.signGet) {
+          const result = await artifactReader.address(id, request, token, route.signGet, signal);
+          if (!result?.useHandle) {
+            try {
+              return fileAddress(result, method);
+            } catch (error) {
+              if (!(error instanceof ProxyYesTooLargeError)) throw error;
+              // The proxy would have sent HTML whole so the scripts could be inserted.
+              if (isPageType(result?.headers['content-type'] ?? '')) request.range = undefined;
+            }
+          }
+        }
+        return await fileAnswer(method, await artifactReader.raw(id, request, token, signal), signal) ?? notFound();
+      });
     }
     if (!legacy || (!legacy.readOnly && method !== 'GET')) return notFound();
     if (legacy.readOnly && route.path === '/') {

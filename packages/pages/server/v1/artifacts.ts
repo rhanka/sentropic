@@ -10,6 +10,7 @@ import { createPostgresCommitExecutor } from '@sentropic/artifacts/adapters/post
 import { createPostgresReaderConsentStore } from '@sentropic/artifacts/adapters/postgres-reader-consent';
 import { createPostgresUploadPageStore, createPostgresUploadSessionStore } from '@sentropic/artifacts/adapters/postgres-uploads';
 import { createS3BlobStore } from '@sentropic/artifacts/adapters/s3';
+import { createS3DownloadSigner } from '@sentropic/artifacts/adapters/s3-downloads';
 import { createS3StagingStore, createS3UploadSigner } from '@sentropic/artifacts/adapters/s3-uploads';
 import { isArtifactId } from '@sentropic/artifacts/contracts';
 import { projectArtifactHttpOutcome, type ArtifactApp, type HttpRequest } from '@sentropic/artifacts/http';
@@ -31,10 +32,13 @@ import { userKeyFor } from '../adapters/s3.ts';
 import { ARTIFACT_READ_SCOPE, ARTIFACT_WRITE_SCOPE, type ArtifactActor, type ReleaseFile, type SiteSession } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { splitAccess } from './access-tool.ts';
+import { readBody } from '../stream.ts';
+import type { FilesReport } from '../app.ts';
 import { createPagesArtifactApplication } from './artifact-application.ts';
 import { approvedImportQuery, approvedV0Import } from './cutover.ts';
 import type { PagesModerationOptions } from './moderation.ts';
 import { MissingBlobError, type PagesReaderOptions } from './reader.ts';
+import { createPageSurvey, surveyHeaderName, type SurveyEntry } from './page-survey.ts';
 import { createPagesManagementUnit, finalizeClient, pendingInvitations, principalOf, transaction } from './sharing.ts';
 
 export type PagesArtifactsReaderHost = PagesReaderOptions & PagesModerationOptions & {
@@ -117,9 +121,10 @@ export const readerRequestHandler = (requestTimeout = 5000) => ({
   httpAgent: { maxSockets: 70 }, httpsAgent: { maxSockets: 70 },
 });
 
-export function openPagesArtifacts(env: Record<string, string | undefined>, log: (message: string) => void = console.error) {
+export function openPagesArtifacts(env: Record<string, string | undefined>, log: (message: string) => void = console.error,
+  report?: (event: FilesReport) => void) {
   const options = parseArtifactOptions(env);
-  return options && createPagesArtifacts(options, log);
+  return options && createPagesArtifacts(options, log, report);
 }
 
 export function parseArtifactOptions(env: Record<string, string | undefined>, mode = pagesArtifactsMode(env.PAGES_ARTIFACTS),
@@ -154,11 +159,13 @@ export function parseArtifactOptions(env: Record<string, string | undefined>, mo
 
 type ArtifactOptions = NonNullable<ReturnType<typeof parseArtifactOptions>>;
 
-export function createPagesArtifacts(options: ArtifactOptions, log: (line: string) => void) {
-  return constructPages((onClose, shutdown) => buildArtifacts(options, log, onClose, shutdown));
+export function createPagesArtifacts(options: ArtifactOptions, log: (line: string) => void,
+  report: (event: FilesReport) => void = () => undefined) {
+  return constructPages((onClose, shutdown) => buildArtifacts(options, log, report, onClose, shutdown));
 }
 
-function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, onClose: OnClose, shutdown: PagesLifecycle) {
+function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
+  report: (event: FilesReport) => void, onClose: OnClose, shutdown: PagesLifecycle) {
   const { mode, browserUpload, site, storageScopeId, rawBase, issuer, maxPages, uploadAttempts, lookups,
     connectionString, approvalParams, endpoint, cookieSecret, region, bucket, writerCredentials, readerCredentials } = options;
   const s3Config = { endpoint, region, forcePathStyle: true,
@@ -174,10 +181,38 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
   onClose(() => writer.destroy());
   const reader = new S3Client({ ...s3Config, requestHandler: readerRequestHandler(), credentials: readerCredentials });
   onClose(() => reader.destroy());
+  // Store header names only (DESIGN section 12): never a value. The SDK types this stack for its generated
+  // commands, so the registration goes through unknown; only the names of each response are read.
+  const storeHeaderNames = new Set<string>();
+  const reportedHeaderNames = new Set<string>();
+  let surveyedNames: ReadonlySet<string> | undefined;
+  function reportFiles(event: FilesReport) {
+    if (event.kind === 'survey') surveyedNames = new Set(event.names);
+    report(event);
+  }
+  function noteStoreHeaders(names: Iterable<string>) {
+    for (const raw of names) {
+      const name = surveyHeaderName(raw);
+      storeHeaderNames.add(name);
+      if (surveyedNames && !surveyedNames.has(name) && !reportedHeaderNames.has(name)) {
+        reportedHeaderNames.add(name);
+        reportFiles({ kind: 'store-header', name });
+      }
+    }
+  }
+  (reader.middlewareStack as unknown as { add(middleware: unknown, options: { step: string; name: string }): void })
+    .add((next: (args: { input: unknown }) => Promise<{ response: { headers?: Record<string, string> } }>) =>
+      async (args: { input: unknown }) => {
+        const result = await next(args);
+        if (result.response?.headers) noteStoreHeaders(Object.keys(result.response.headers));
+        return result;
+      }, { step: 'deserialize', name: 'pages-store-header-names' });
   const blobs = createS3BlobStore({ client: writer, bucket });
   const rawBlobs = createS3BlobStore({ client: reader, bucket });
   const staging = createS3StagingStore({ client: writer, bucket });
   const signer = createS3UploadSigner({ client: writer, bucket });
+  // Not in readerHost: app.ts gives it to the door of nginx alone.
+  const { signGet } = createS3DownloadSigner({ client: reader, bucket, storageScopeId, storeHost: new URL(endpoint).host });
   const db = finalizeClient(pool);
   const store = createPostgresArtifactStore(pool);
   const executor = createPostgresCommitExecutor(pool);
@@ -368,7 +403,7 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
     },
   };
   const readerHost: PagesArtifactsReaderHost = {
-    pool, storageScopeId, directory, coordinator, profileDigest: profile.profileDigest,
+    pool, storageScopeId, directory, coordinator, profileDigest: profile.profileDigest, report: reportFiles,
     content: { acls: store, lifecycle, publication, blobs: rawReader }, recordSignIn,
     async approved(principalId, tx) {
       const { rows } = await (tx ?? db).query<{ approved: boolean }>(`SELECT approved FROM pages_app.artifact_principals
@@ -508,7 +543,50 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
     });
   }
 
+  async function listSurveyEntries(): Promise<SurveyEntry[]> {
+    // pg reads query_timeout but its types leave it out of a literal: hence the constant, as for approvalQuery.
+    const listing = { text: `
+      SELECT a.id AS page_id, f->>'digest' AS digest, (f->>'size')::integer AS size, c.release_id = r.id AS current
+      FROM artifacts.releases r
+      JOIN artifacts.artifacts a ON a.id = r.artifact_id AND a.storage_scope_id = $1
+      LEFT JOIN artifacts.artifact_current c ON c.artifact_id = a.id
+      CROSS JOIN LATERAL jsonb_array_elements(r.manifest::jsonb -> 'files') f
+      WHERE r.state = 'ready' AND a.terminal_deleted_at IS NULL
+        AND a.lifecycle_state NOT IN ('deleted', 'purged') AND lower(f->>'mimeType') LIKE 'text/html%'
+      ORDER BY (c.release_id = r.id) IS TRUE DESC, a.id, r.created_at, f->>'path'`,
+      values: [storageScopeId], query_timeout: 5000 };
+    const { rows } = await pool.query<{ page_id: string; digest: string | null; size: number | null; current: boolean | null }>(listing);
+    const entries: SurveyEntry[] = [];
+    for (const row of rows) {
+      const raw = typeof row.digest === 'string' ? row.digest : '';
+      const hex = raw.startsWith('sha256:') ? raw.slice(7) : raw;
+      if (!/^[0-9a-f]{64}$/.test(hex) || typeof row.size !== 'number' || !Number.isSafeInteger(row.size) || row.size < 0)
+        entries.push({ pageId: row.page_id, hex, size: -1, current: row.current === true, unusable: true });
+      else entries.push({ pageId: row.page_id, hex, size: row.size, current: row.current === true });
+    }
+    return entries;
+  }
+
+  async function readSurveyPrefix(entry: SurveyEntry, signal?: AbortSignal): Promise<Buffer> {
+    if (entry.size === 0) return Buffer.alloc(0);
+    const key = `artifacts/${storageScopeId}/blobs/sha256/${entry.hex}`;
+    const opened = await rawReader.openBlobBody(key,
+      entry.size > 64 * 1024 ? { start: 0, endInclusive: 64 * 1024 - 1 } : undefined);
+    return readBody(Object.assign(opened.stream, { cancel: () => opened.cancel() }), 64 * 1024, signal);
+  }
+
+  // The survey starts from the sweep timer, never from the constructor: close() must not wait behind
+  // the import check, a failed check is tried again at the next minute, and the count runs in the
+  // background, one file at a time. close() stops it first.
+  const survey = createPageSurvey({ list: listSurveyEntries, readPrefix: readSurveyPrefix,
+    report: reportFiles, names: () => storeHeaderNames });
+  const surveySignal = new AbortController();
+  onClose(() => { survey.stop(); surveySignal.abort(); });
+  let surveyed = false;
+
   let timer = mode === 'on' ? setInterval(() => {
+    if (!surveyed) { surveyed = true; void ready().then(() => survey.run(surveySignal.signal)
+      .catch(() => log('Pages Artifacts page survey failed')), () => { surveyed = false; }); }
     sweep ??= ready().then(() => sweeper.sweep(undefined, scopes)).catch(() => log('Pages Artifacts upload sweep failed'))
       .finally(() => { sweep = undefined; });
   }, 60_000) : undefined;
@@ -520,16 +598,19 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
   timer?.unref();
 
   return {
-    ready, storageScopeId, profile, recordSignIn, execute, invoke, directory, readerConsent, uploadPages, publishUploadedFiles, browserUpload,
+    ready, runSurvey: () => survey.run(surveySignal.signal),
+    storageScopeId, profile, recordSignIn, execute, invoke, directory, readerConsent, uploadPages, publishUploadedFiles, browserUpload,
     async countUpload(actor: SiteSession) {
       const principal = principalOf(actor);
       if (!await readerHost.approved(principal)) throw new RequestError(403, 'forbidden');
       if (!await countAttempt(principal, 'upload', uploadAttempts)) throw new RequestError(429, 'rate_limited');
     },
-    confirmation, upload, readerHost, rawBlobs: rawReader,
+    confirmation, upload, readerHost, rawBlobs: rawReader, signGet,
     handle: async (...args: Parameters<typeof execute>) => projectArtifactHttpOutcome(await execute(...args), true),
     async close() {
       stopSweep();
+      survey.stop();
+      surveySignal.abort();
       try {
         if (sweep) await sweep;
       } finally {
