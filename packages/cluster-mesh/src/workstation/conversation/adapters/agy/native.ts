@@ -5,11 +5,15 @@ import { createReadStream } from 'node:fs';
 import { readlink, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, relative } from 'node:path';
-import type { Probe, Root } from '../contract.js';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+import type { Adapter, Probe, Root } from '../contract.js';
 import { fileKey, identifyFile } from '../../transcript-file.js';
+import { recordAdapter } from '../gemini/record-adapter.js';
 import { digest } from '../gemini/record-input.js';
 import type { RecordOwner } from '../gemini/record-owner.js';
 import { foreground, gone, held, procText, shared } from '../muse/proc.js';
+import { projectAgy } from './records.js';
 
 const VERSION = '1.6.4';
 const DATABASE = /^conversations\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.db$/;
@@ -31,6 +35,26 @@ async function programDigest(path: string, signal: AbortSignal): Promise<string>
   const value = hash.digest('hex');
   versions.set(key, value);
   return value;
+}
+
+/** The summary of the tool names the workspace and, for a sub-agent, the parent conversation. */
+async function isMain(folder: string, id: string, cwd: string): Promise<boolean> {
+  const path = join(folder, 'conversation_summaries.db');
+  if (!await identifyFile(path)) return false;
+  const url = pathToFileURL(path);
+  // Without its two side files, a live connection would create them. Read the last checkpoint instead.
+  if (!await identifyFile(path + '-wal') || !await identifyFile(path + '-shm')) url.searchParams.set('immutable', '1');
+  const db = new DatabaseSync(url, { readOnly: true });
+  try {
+    db.exec('PRAGMA trusted_schema=OFF');
+    const row = db.prepare('SELECT workspace_uris, parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?')
+      .get(id);
+    if (!row || row.parent_conversation_id || typeof row.workspace_uris !== 'string') return false;
+    const workspaces: unknown = JSON.parse(row.workspace_uris);
+    return Array.isArray(workspaces) && workspaces.includes(pathToFileURL(cwd).href);
+  } finally {
+    db.close();
+  }
 }
 
 const defaults = { proc: '/proc', folder: () => join(homedir(), '.gemini', 'antigravity-cli'), programs };
@@ -64,7 +88,8 @@ export async function discover(root: Root, signal: AbortSignal, ports: typeof de
     const { nativeId } = conversation;
     const version = ports.programs[await programDigest(join(proc, String(pid), 'exe'), signal)];
     if (version !== VERSION) return { state: 'unsupported' };
-    if (await shared(proc, [pid], root.uid, conversation, isAgy, signal)) return { state: 'refused' };
+    if (await shared(proc, [pid], root.uid, conversation, isAgy, signal) ||
+        !await isMain(folder, nativeId, cwd)) return { state: 'refused' };
     if (JSON.stringify(await inspect(folder)) !== JSON.stringify(first)) return { state: 'changed' };
     const path = transcript(folder, nativeId);
     const file = await identifyFile(path);
@@ -78,3 +103,14 @@ export async function discover(root: Root, signal: AbortSignal, ports: typeof de
     return { state: gone(error) ? 'ended' : 'refused' };
   }
 }
+
+export function createAgyNativeAdapter(ports: typeof defaults = defaults): Adapter {
+  return recordAdapter({
+    cli: 'agy',
+    version: VERSION,
+    matches: ({ binding, directory, path }) => path === transcript(directory, binding.nativeId),
+    project: projectAgy,
+  }, { owner: (root, _cli, signal) => discover(root, signal, ports) });
+}
+
+export const adapter: Adapter = createAgyNativeAdapter();
