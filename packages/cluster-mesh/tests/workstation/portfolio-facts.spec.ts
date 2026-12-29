@@ -1,6 +1,7 @@
 import { mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { placeSessions } from '../../src/workstation/portfolio/placement.js';
 import type { PortfolioRecord } from '../../src/workstation/portfolio/record.js';
 import * as register from '../../src/workstation/portfolio/register.js';
 import { SessionFactsReader } from '../../src/workstation/portfolio/session-facts.js';
@@ -13,12 +14,11 @@ function setup() {
   const claude = fakeClaude([]);
   mkdirSync(join(claude.proc, '50'));
   symlinkSync('/other', join(claude.proc, '50', 'cwd'));
-  const read = vi.spyOn(register, 'readRegister').mockResolvedValue({
-    conversations: new Map([['main', 'former'], ['tool', 'talk-2']]), parents: new Map([['tool', 'main']]) });
+  const read = vi.spyOn(register, 'readParents').mockResolvedValue(new Map([['tool', 'main']]));
   let time = 0;
   const reader = new SessionFactsReader('/root', claude.env, claude.proc, () => time);
   const rows = [{ sid: 'n-1', nativeId: 'main', pid: claude.pid, tool: 'claude' },
-    { sid: 'n-2', nativeId: 'tool', pid: 50, tool: 'codex' }, { sid: 'p-3' }];
+    { sid: 'n-2', nativeId: 'tool', pid: 50, tool: 'codex', conversationId: 'talk-2' }, { sid: 'p-3' }];
   return { claude, read, reader, rows, later: () => { time += 30_000; } };
 }
 
@@ -41,7 +41,19 @@ it('keeps the sessions when the register or a process cannot be read', async () 
   const { reader, rows, read } = setup();
   read.mockRejectedValue(new Error('not registered'));
   const sessions = [rows[1]!, { sid: 'n-4', nativeId: 'gone', pid: 51, tool: 'claude' }];
-  await vi.waitFor(() => expect(reader.collect(record, sessions)).toEqual([{ sid: 'n-2', folder: '/other' }, { sid: 'n-4' }]));
+  await vi.waitFor(() => expect(reader.collect(record, sessions)).toEqual([{ sid: 'n-2', folder: '/other', conversationId: 'talk-2' }, { sid: 'n-4' }]));
+});
+
+it('takes the role away after /new, when the proof of the chat is gone', async () => {
+  const { reader, rows } = setup();
+  const seated: PortfolioRecord = { ...record, workspaces: [{ id: 'garden', portfolioId: 'tools', label: 'garden', order: 0, active: true,
+    folder: '/other', seats: [{ role: 'CONDUCTOR', conversationId: 'talk-2' }] }] };
+  const place = (conversationId?: string) =>
+    placeSessions(seated, reader.collect(seated, [{ ...rows[1]!, conversationId }])).get('n-2');
+  const repo = { repoId: 'garden', repoOrder: 0, workspaceLabel: 'garden' };
+  await vi.waitFor(() => expect(place('talk-2')).toEqual({ ...repo, role: 'conductor' }));
+  expect(place()).toEqual(repo);
+  expect(place('talk-3')).toEqual(repo);
 });
 
 it('reads nothing before the yes or above 200 rows', () => {

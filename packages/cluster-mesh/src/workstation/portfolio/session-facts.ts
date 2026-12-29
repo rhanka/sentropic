@@ -4,8 +4,8 @@ import { findClaudeSession } from '../conversation/claude-session.js';
 import { durableWorkspaceIdAsync } from '../local/h2a/runtime/identity/workspace-id.js';
 import { PLACEMENT_MAX_ROWS, type SessionFacts } from './placement.js';
 import type { PortfolioRecord } from './record.js';
-import { readRegister, type Register } from './register.js';
-import { readToolProcess } from './tool-process.js';
+import { readParents } from './register.js';
+import { readToolFolder } from './tool-process.js';
 
 /** One row of the list. The terminal host gives the name and the first process, never the h2a register. */
 export interface LiveSession {
@@ -13,6 +13,8 @@ export interface LiveSession {
   readonly nativeId?: string;
   readonly pid?: number;
   readonly tool?: string | null;
+  /** The conversation proven for the chat. For Claude, its own record is read here. */
+  readonly conversationId?: string;
 }
 
 interface Live {
@@ -29,7 +31,7 @@ const BATCH = 8;
 /** Keep one instance for the life of the list. */
 export class SessionFactsReader {
   private readonly live = new Map<string, Live>();
-  private register: Register = { conversations: new Map(), parents: new Map() };
+  private parents: ReadonlyMap<string, string> = new Map();
   private registerAt = -Infinity;
   private running = false;
 
@@ -47,12 +49,12 @@ export class SessionFactsReader {
       void this.refresh(record, sessions).catch(() => {}).finally(() => { this.running = false; });
     }
     const sids = new Map(sessions.flatMap(({ sid, nativeId }) => nativeId ? [[nativeId, sid] as const] : []));
-    return sessions.map(({ sid, nativeId, pid }) => {
+    return sessions.map(({ sid, nativeId, pid, conversationId: proven }) => {
       if (!nativeId) return { sid };
       const known = this.live.get(nativeId);
       const live = known?.pid === pid ? known : undefined;
-      const conversationId = live?.conversationId ?? this.register.conversations.get(nativeId);
-      const parentSid = sids.get(this.register.parents.get(nativeId) ?? '');
+      const conversationId = live?.conversationId ?? proven;
+      const parentSid = sids.get(this.parents.get(nativeId) ?? '');
       return { sid, ...(live?.folder ? { folder: live.folder } : {}), ...(live?.gitId ? { gitId: live.gitId } : {}),
         ...(live && conversationId ? { conversationId } : {}), ...(parentSid ? { parentSid } : {}) };
     });
@@ -64,7 +66,7 @@ export class SessionFactsReader {
     const now = this.now();
     if (now - this.registerAt >= FACTS_AGE_MS) {
       this.registerAt = now;
-      this.register = await readRegister(this.root, this.env).catch(() => this.register);
+      this.parents = await readParents(this.root, this.env).catch(() => this.parents);
     }
     const due = sessions.flatMap(({ nativeId, pid, tool }) => {
       const known = nativeId ? this.live.get(nativeId) : undefined;
@@ -81,8 +83,8 @@ export class SessionFactsReader {
   private async look(record: PortfolioRecord, pid: number, tool?: string | null): Promise<Omit<Live, 'pid' | 'at'>> {
     const claude = tool && tool !== 'claude' ? null
       : await findClaudeSession(pid, { env: this.env, proc: this.proc }).catch(() => null);
-    const found = claude ? { folder: claude.cwd, conversationId: claude.sessionId } : await readToolProcess(pid, this.proc);
-    const { folder } = found;
+    const folder = claude ? claude.cwd : await readToolFolder(pid, this.proc);
+    const found = { ...(folder ? { folder } : {}), ...(claude ? { conversationId: claude.sessionId } : {}) };
     // Git decides only for a folder that was renamed: no repository encloses it, and a recorded folder is gone.
     if (!folder || record.workspaces.some(item => folder === item.folder || folder.startsWith(`${item.folder}/`))) return found;
     const gone = record.workspaces.filter(item => item.gitId && !existsSync(item.folder));

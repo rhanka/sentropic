@@ -1,7 +1,7 @@
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { readToolProcess } from '../../src/workstation/portfolio/tool-process.js';
+import { readToolFolder } from '../../src/workstation/portfolio/tool-process.js';
 import { temporaryFolder } from './conversation/fixtures.js';
 
 const TALK = '11111111-2222-4333-8444-555555555555';
@@ -17,16 +17,15 @@ function processes(rows: readonly (readonly [pid: number, cwd: string, argv: rea
   return proc;
 }
 
-it('finds the tool behind its launcher, with the conversation of its command line', async () => {
+it('finds the tool behind its launcher', async () => {
   const proc = processes([[10, '/home', ['bash'], '11 12 '], [11, '/a', ['sleep', '5'], ''],
     [12, '/work/atlas', ['node', '/opt/bin/codex', 'resume', TALK], '13 '], [13, '/other', ['codex'], '']]);
-  expect(await readToolProcess(10, proc)).toEqual({ folder: '/work/atlas', conversationId: TALK });
+  expect(await readToolFolder(10, proc)).toBe('/work/atlas');
 });
 
-it('ignores an identifier that is not a conversation to open again', async () => {
-  const proc = processes([[10, '/a', ['muse', '--session', TALK], ''], [11, '/b', ['node', '/lib/claude-code/cli.js', `--resume=${TALK}`], ''], [12, '/c', ['bash', TALK], '']]);
-  expect(await readToolProcess(10, proc)).toEqual({ folder: '/a' });
-  expect(await readToolProcess(11, proc)).toEqual({ folder: '/b', conversationId: TALK });
-  expect(await readToolProcess(12, proc)).toEqual({ folder: '/c' });
-  expect(await readToolProcess(99, proc)).toEqual({});
+it('gives the folder of the first process without a known tool', async () => {
+  const proc = processes([[10, '/a', ['muse'], ''], [12, '/c', ['bash'], '']]);
+  expect(await readToolFolder(10, proc)).toBe('/a');
+  expect(await readToolFolder(12, proc)).toBe('/c');
+  expect(await readToolFolder(99, proc)).toBeUndefined();
 });

@@ -17,6 +17,7 @@ import { identifyFile } from '../../../src/workstation/conversation/transcript-f
 import { createCatalogueProjector } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
 import { captureBindingProof, captureShareBinding, captureShareIdentity } from '../../../src/workstation/local/h2a/runtime/remote-agent/launch-share.js';
 import { runRemoteControlVerbAsync } from '../../../src/workstation/local/h2a/runtime/remote-agent/service.js';
+import { writePortfolioRecord } from '../../../src/workstation/portfolio/store.js';
 import { clearShareOptIn, readShareOptIn, reserveShareRevision, setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { nativeCatalogueSid } from '../../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
 import { createRemoteAgentSandbox } from '../fixtures/remote-agent-sandbox.js';
@@ -60,7 +61,7 @@ const place = { sid, generation: 'g1', incarnation: 'i1' };
 const row = (type: string, payload: object) => JSON.stringify({ type, payload }) + '\n';
 const says = (text: string) => row('event_msg', { type: 'agent_message', message: text });
 
-async function shared(tool: 'codex' | 'vibe') {
+async function shared(tool: 'codex' | 'vibe', summaries = false) {
   const box = createRemoteAgentSandbox();
   onTestFinished(() => { host.reading = undefined; box.dispose(); });
   const path = join(realpathSync(box.base), 'rollout.jsonl');
@@ -79,7 +80,8 @@ async function shared(tool: 'codex' | 'vibe') {
   const revision = readShareOptIn({ ...box, sid })!.shareRevision;
   const catalogue = createCatalogueProjector({ ...box, readPresences: () => [], readNativeInventory, pollIntervalMs: 10 });
   onTestFinished(() => catalogue.stopWatch());
-  catalogue.startWatch(() => {});
+  if (summaries) catalogue.startWatch(() => {}, () => true, async () => true);
+  else catalogue.startWatch(() => {});
   await expect.poll(() => catalogue.getProjection()?.rows[0]?.shareRevision).toBe(revision);
   const root = (await readRoot(sid, captureShareIdentity(place, revision), process.pid))!;
   const found = await (await createRegistry()(tool))!.probe(root, null, new AbortController().signal);
@@ -112,6 +114,21 @@ it.each(['codex', 'vibe'] as const)('opens an agreed %s conversation found in it
     expect(await catalogue.captureInstalled(sid, revision, { ...binding, ...change }), JSON.stringify(change)).toBe(false);
   }
   expect(await catalogue.captureInstalled(sid, 'another-revision', binding)).toBe(false);
+});
+
+it('gives the role of a Codex conversation only while its proof lasts', async () => {
+  const { box, catalogue } = await shared('codex', true);
+  const portfolioId = '01JGAAAAAAAAAAAAAAAAAAAAAA';
+  writePortfolioRecord({ version: 1, revision: 0, namesAllowedAt: '2026-01-01T00:00:00.000Z',
+    portfolios: [{ id: portfolioId, name: 'Tools', order: 0 }],
+    workspaces: [{ id: '01JGBBBBBBBBBBBBBBBBBBBBBB', portfolioId, label: 'garden', order: 0, active: true,
+      folder: realpathSync(process.cwd()), seats: [{ role: 'CONDUCTOR', conversationId: nativeId }] }] }, box);
+  const shown = () => catalogue.getProjection()?.rows[0];
+  await expect.poll(shown).toMatchObject({ workspaceLabel: 'garden', role: 'conductor', canSend: true, canRead: true });
+  host.codex = async () => ({ state: 'absent' });
+  await expect.poll(() => shown()?.canRead).toBe(false);
+  expect(shown()).toMatchObject({ workspaceLabel: 'garden', canSend: false });
+  expect(shown()).not.toHaveProperty('role');
 });
 
 it.each<[string, boolean]>([['0.177.1', true], ['0.177.2', false]])('gives an agreed Codex %s the answer %s', async (version, open) => {

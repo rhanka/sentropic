@@ -78,6 +78,8 @@ interface RowMemory {
   facts?: SessionFacts;
   allowed?: boolean;
   installed?: boolean;
+  /** The conversation of the last proof, except for Claude, whose own record gives it. */
+  conversationId?: string;
   plugin?: boolean;
 }
 
@@ -357,7 +359,8 @@ export function createCatalogueProjector(
       const nativeId = finished.matches(row) ? undefined : privateIndex.get(row.sessionId)?.nativeId;
       if (nativeId) memory.nativeId = nativeId;
       const pid = nativeId ? natives.get(nativeId)?.[0]?.pid : undefined;
-      return { memory, pid, session: { sid: row.sessionId, nativeId: memory.nativeId, pid, tool: toolOf(row) } };
+      return { memory, pid, session: { sid: row.sessionId, nativeId: memory.nativeId, pid, tool: toolOf(row),
+        conversationId: memory.conversationId } };
     });
     const facts = sessionFacts.collect(record, live.map(item => item.session));
     for (const [index, { memory, pid }] of live.entries()) {
@@ -1037,7 +1040,11 @@ export function createCatalogueProjector(
         const memory = memoryOf(row);
         return [{ sid, pid, shareRevision, visible, cliHost: tool,
           bindingAllowed: binding => captureBindingAllowed(sid, shareRevision, binding),
-          captureInstalled: async binding => memory.installed = await captureInstalled(sid, shareRevision, binding),
+          captureInstalled: async binding => {
+            const installed = memory.installed = await captureInstalled(sid, shareRevision, binding);
+            memory.conversationId = installed ? binding.nativeId : undefined;
+            return installed;
+          },
           identity: captureShareIdentity({ sid, generation, incarnation }, shareRevision),
           env: env ?? process.env,
           sampledAt: now,
@@ -1058,6 +1065,8 @@ export function createCatalogueProjector(
             const allowed = visible() && await conversationAllowed(sid, shareRevision, generation, incarnation, tool, source);
             if (!visible()) return false;
             memory.allowed = allowed;
+            // Another conversation in the terminal fails here, before the check above.
+            if (!allowed) memory.conversationId = undefined;
             if (allowed && source && !("cli" in source)) {
               void readPane(env ?? process.env, source.sessionId, source.pid, source.procStart)
                 .then(facts => { memory.plugin = facts !== undefined; });
