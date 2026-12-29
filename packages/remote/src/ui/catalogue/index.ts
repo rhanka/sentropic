@@ -336,7 +336,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       row[name] !== undefined && frame[name] !== undefined && String(row[name]) !== String(frame[name]));
     if (!differs) return;
     activeRow.foreign = true;
-    drafts.forget(nodeId, sid);
+    drafts.forget(nodeId, sid, frame);
   }
 
   function closeTerminal() {
@@ -531,7 +531,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
                     currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
                     currentRow.shareRevision !== row.shareRevision) {
                   left = { nodeId: frame.nodeId, sid: activeRow.sid, name: named };
-                  drafts.forget(frame.nodeId, activeRow.sid);
+                  // What was written for the run that opened waits for its row.
+                  if (!activeRow.foreign || !currentRow || !openable(currentRow)) drafts.forget(frame.nodeId, activeRow.sid);
                   closeTerminal();
                 } else active?.back();
                 chat?.changed();
