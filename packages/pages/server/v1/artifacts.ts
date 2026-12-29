@@ -30,6 +30,7 @@ import { assetMime, maxFileBytes, maxFiles, maxReleaseBytes, reservedFirstSegmen
 import { userKeyFor } from '../adapters/s3.ts';
 import { ARTIFACT_READ_SCOPE, ARTIFACT_WRITE_SCOPE, type ArtifactActor, type ReleaseFile, type SiteSession } from '../ports.ts';
 import { RequestError } from '../router.ts';
+import { splitAccess } from './access-tool.ts';
 import { createPagesArtifactApplication } from './artifact-application.ts';
 import { approvedImportQuery, approvedV0Import } from './cutover.ts';
 import type { PagesModerationOptions } from './moderation.ts';
@@ -196,6 +197,7 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
   }
   const invocation = new AsyncLocalStorage<{
     approved: ReadonlySet<string>; actorId: string; admin: boolean; artifactId?: string; createdBinding: boolean;
+    role?: ShareRole;
   }>();
   const directory: PrincipalDirectoryPort = {
     async searchPeople(scope, query, limit) {
@@ -430,9 +432,19 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
       (ctx) => app.execute({ ...request, actorId: ctx.actorId, storageScopeId }, ctx));
   }
 
-  function invoke(tool: ArtifactsToolName, args: unknown, actor: ArtifactActor) {
+  function invoke(tool: ArtifactsToolName, input: unknown, actor: ArtifactActor) {
+    const { args, role } = tool === 'artifacts_set_access' ? splitAccess(input) : { args: input, role: undefined };
     return dispatch(profile.selectedCapabilities.includes(tool) ? tool : undefined, args, actor, async (ctx) => {
+      invocation.getStore()!.role = role;
       const outcome = await tools.execute({ tool, args, invocation: ctx });
+      if (role && outcome.ok && outcome.replayed) {
+        // The stored answer of an old key says "done": refuse it when the person has another role since.
+        const { artifactId, principalId } = args as { artifactId: string; principalId: string };
+        if ((await rolesOf(artifactId)).get(principalId) !== role) {
+          return { ok: false, failure: classifyArtifactFailure(new ArtifactOperationError('command_conflict'),
+            { invocationId: ctx.invocationId, operation: 'set_access', phase: 'admit', commitState: 'not_committed' }) };
+        }
+      }
       if (tool === 'artifacts_list_access') return withRoles(outcome);
       return tool === 'artifacts_list' ? withLastPublished(outcome) : outcome;
     });

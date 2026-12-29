@@ -27,8 +27,8 @@ const denied = () => new RequestError(403, 'forbidden');
 const missing = () => new RequestError(404, 'page_not_found');
 const notShareable = () => new RequestError(400, 'person_not_shareable');
 
-/** `call`: a grant through MCP. The receipt then carries the role of each person. */
-export function createPagesManagementUnit(tx: FinalizeTxClient, call?: { actorId: string }) {
+/** `call`: a change through MCP. A grant then sets the role, and the receipt carries the role of each person. */
+export function createPagesManagementUnit(tx: FinalizeTxClient, call?: { actorId: string; role?: ShareRole }) {
   const unit = createPostgresManagementUnit(tx);
   return {
     ...unit,
@@ -40,9 +40,15 @@ export function createPagesManagementUnit(tx: FinalizeTxClient, call?: { actorId
       }
       const output = await unit.setAccess(...args);
       if (!call) return output;
-      const { rows } = await tx.query<RoleRow>('SELECT * FROM pages_app.access_roles WHERE artifact_id=$1', [args[0]]);
-      const roles = new Map(rows.map((row) => [row.principal_id, row.role]));
-      return { ...output, grants: output.grants.map((grant) => ({ ...grant, role: roles.get(grant.principalId) })) };
+      const [id, principal, action] = args;
+      const role = action === 'grant' ? call.role : undefined;
+      const moved = role ? (await tx.query(`UPDATE pages_app.access_roles SET role=$3
+        WHERE artifact_id=$1 AND principal_id=$2 AND role<>$3`, [id, principal, role])).rowCount : 0;
+      const changed = output.changed || moved > 0;
+      const { rows } = await tx.query<RoleRow>('SELECT * FROM pages_app.access_roles WHERE artifact_id=$1', [id]);
+      const roles = new Map(rows.map((row) => [row.principal_id, row]));
+      if (role && changed) await auditAccess(tx, id, call.actorId, role, roles.get(principal)?.grant_id);
+      return { ...output, changed, grants: output.grants.map((grant) => ({ ...grant, role: roles.get(grant.principalId)?.role })) };
     },
   };
 }

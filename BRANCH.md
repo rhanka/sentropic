@@ -39,7 +39,7 @@
 ## Plan / Todo (lot-based)
 - [ ] **Lot 1 — Build**
   - [x] Role of each person in the answers of both tools.
-  - [ ] `grant=comment` and back to `grant=read`.
+  - [x] `grant=comment` and back to `grant=read`.
   - [ ] Section "Access to a page" in `docs/mcp.md`.
 - [ ] **Lot 2 — Final validation**
   - [ ] `make -f packages/pages/Makefile test-pages-db SCOPE="tests/mcp-access-role.test.ts" ENV=test-mcp-access`
