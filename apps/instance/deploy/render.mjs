@@ -1,9 +1,10 @@
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { readRemoteConfig } from '../../../packages/remote/src/config/startup.ts';
 import { parsePagesPublicSettings } from '../../../packages/pages/server/validation.ts';
 import { decode, parseConfig } from '../config.ts';
 import { remoteSettings } from '../uses/remote.ts';
+import { filesPart, readNginxFiles } from './files.mjs';
 import { migration } from './migration.mjs';
 import { rollout } from './rollout.mjs';
 
@@ -89,9 +90,14 @@ function bundle(options) {
     throw new Invalid(field ?? 'config');
   }
   const namespace = 'sentropic-apps-remote-' + tier;
+  let files;
+  try {
+    const texts = readNginxFiles(tier);
+    files = texts ? filesPart(namespace, texts, dirname(config.modules[1].relay.socketPath)) : undefined;
+  } catch { throw new Invalid('files'); }
   return {
     'migration.yaml': migration(namespace, config.migrations),
-    'rollout.yaml': rollout(namespace, digest, text, config),
+    'rollout.yaml': rollout(namespace, digest, text, config, files),
   };
 }
 

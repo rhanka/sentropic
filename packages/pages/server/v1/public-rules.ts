@@ -248,6 +248,6 @@ export async function checkVersion(files: readonly VersionFile[], { maxTextMiB }
       add('too_large', file.path, { line: cause.line, detail: 'markup_limit' });
     }
   }
-  if (asks && receiver) return { verdict: 'bad', reasons: [{ code: 'collects', ...receiver }, ...reasons.values()].slice(0, maxReasons) };
-  return { verdict: reasons.size ?'refused' : 'ok', reasons: [...reasons.values()] };
+  if (asks && receiver) return { verdict: 'bad', reasons: [{ code: 'collects' as const, ...receiver }, ...reasons.values()].slice(0, maxReasons) };
+  return { verdict: reasons.size ? 'refused' : 'ok', reasons: [...reasons.values()] };
 }

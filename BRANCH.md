@@ -8,7 +8,8 @@
 - [x] One migration, `packages/pages/server/v1/migrations/0010_public_pages.sql`, applied by a step of the release and never by the server.
 - [x] Without `PAGES_PUBLIC_BASE`, nothing changes and the tool is not listed.
 - [x] Make-only workflow, no direct Docker commands, `ENV=test-pages-public` as the last argument.
-- [x] Development in the isolated worktree `tmp/pages-domain` on branch `feat/pages-public-domain`.
+- [x] A second migration, `0011_public_checks.sql`, stores the answer of the check, applied by the same step of the release.
+- [x] Development in the isolated worktree `tmp/mesh-levels` on branch `feat/pages-public-checks`, with `feat/pages-public-domain` and `feat/pages-nginx` joined.
 - [x] All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -50,6 +51,9 @@
   - [x] A9. Reporting and shared public 404.
   - [x] A10. Preproduction configuration, rendering and operator handoff.
   - [x] A14. Production example in the final patch.
+- [ ] **Automatic check before a page opens**
+  - [x] Rules, scanner, stored answers, periodic work, administrator decisions, plain pages and the JSON answers of the sharing window.
+  - [ ] Account limits and suspension stay off here: `protection.accounts` is not provided.
 - [ ] **Lot 1 — Build**
   - [x] Migration, decision, option.
   - [x] Page of the click, and the page that confirms a deletion.

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
+import type { FilesReport } from '../server/app.ts';
 import { userKeyFor } from '../server/adapters/s3.ts';
 import { createPagesArtifactRoutes } from '../server/v1/artifact-routes.ts';
 import { MissingBlobError } from '../server/v1/reader.ts';
@@ -12,9 +14,9 @@ import { sameOrigin, site } from './fixtures/v0/server-http.ts';
 
 const testDatabaseUrl = process.env.DATABASE_URL;
 
-test('Pages pins artifacts 0.2.34 and detects browser upload by capability, not by version string', async () => {
+test('Pages pins artifacts 0.2.38 and detects browser upload by capability, not by version string', async () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.dependencies['@sentropic/artifacts'], '0.2.34');
+  assert.equal(manifest.dependencies['@sentropic/artifacts'], '0.2.38');
   const { pagesBrowserUploadCapable, pagesBrowserUploadEnabled } = await import('../server/v1/artifacts.ts');
   const { maxFileBytes, maxFiles, maxReleaseBytes } = await import('../core/src/ports/profile.ts');
   // The installed package admits the advertised budgets.
@@ -239,4 +241,136 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
     assert.equal(deleted.structuredContent.output.terminal, true);
     assert.equal((await confirm('POST'))?.status, 404);
   });
+});
+
+test('the page survey counts the current release first, unusable entries and new store header names', {
+  skip: !testDatabaseUrl && 'needs the pinned Pages PostgreSQL runner',
+}, async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] }); // the 60 s survey/sweep interval is ticked by hand below
+  const { openPagesArtifacts } = await import('../server/v1/artifacts.ts');
+  const { Pool } = createRequire(new URL('../package.json', import.meta.url))('pg') as typeof import('pg');
+  const admin = new Pool({ connectionString: testDatabaseUrl });
+  try {
+    await admin.query('CREATE DATABASE pages_pa2');
+  } finally {
+    await admin.end();
+  }
+  const databaseUrl = new URL('/pages_pa2', testDatabaseUrl).href;
+  const db = new Pool({ connectionString: databaseUrl });
+  t.after(() => db.end());
+  const importEnv = await importEmptyPreprod(db);
+
+  const objects = new Map<string, Buffer>();
+  let probeHeader = false;
+  const s3 = createServer(async (req, res) => {
+    const key = new URL(req.url!, 'http://storage').pathname;
+    if (req.method === 'PUT') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      objects.set(key, Buffer.concat(chunks));
+      res.end();
+    } else if (req.method === 'GET' && objects.has(key)) {
+      if (probeHeader) res.setHeader('x-survey-probe', '1');
+      res.end(objects.get(key));
+    } else {
+      res.writeHead(404, { 'Content-Type': 'application/xml' }).end('<Error><Code>NoSuchKey</Code></Error>');
+    }
+  }).listen(0, '127.0.0.1');
+  t.after(() => { s3.close(); });
+  await once(s3, 'listening');
+  const address = s3.address();
+  assert.ok(address && typeof address !== 'string');
+
+  const reports: FilesReport[] = [];
+  const logs: string[] = [];
+  const env = {
+    PAGES_ARTIFACTS: 'on', DATABASE_URL: databaseUrl, ...importEnv,
+    PUBLIC_URL: 'https://preprod.pages.sent-tech.ca', OIDC_ISSUER: 'https://auth.sent-tech.ca',
+    READER_TICKET_HMAC_KEY: 'ab'.repeat(32),
+    PAGES_V1_S3_ENDPOINT: `http://127.0.0.1:${address.port}`, PAGES_V1_S3_REGION: 'bhs', PAGES_V1_S3_BUCKET: 'pages',
+    PAGES_V1_S3_WRITER_ACCESS_KEY: 'writer', PAGES_V1_S3_WRITER_SECRET_KEY: 'test-writer-secret',
+    PAGES_V1_S3_READER_ACCESS_KEY: 'reader', PAGES_V1_S3_READER_SECRET_KEY: 'test-reader-secret',
+  };
+  const host = openPagesArtifacts(env, (line) => logs.push(line), (event) => reports.push(event));
+  assert.ok(host);
+  t.after(() => host.close());
+  await host.ready();
+  const actor = {
+    iss: env.OIDC_ISSUER, sub: 'survey-owner', name: 'Owner', email: 'owner@example.test', emailVerified: true,
+    exp: Math.floor(Date.now() / 1000) + 600, admin: false, scopes: ['pages:artifacts:read', 'pages:artifacts:write'],
+  };
+  await host.recordSignIn(actor);
+  const ensured = await host.handle({ method: 'POST', path: '/ensure',
+    body: { bindingName: 'survey-page', idempotencyKey: 'survey-ensure' } }, actor);
+  assert.equal(ensured.status, 201, JSON.stringify(ensured.body));
+  const { artifactId } = (ensured.body as { output: { artifactId: string } }).output;
+  const noPlace = ' <p>survey</p>';
+  const publish = async (idempotencyKey: string, expectedCurrentReleaseId: string | null) => {
+    const result = await host.handle({ method: 'POST', path: '/publish', body: { artifactId, idempotencyKey,
+      expectedCurrentReleaseId, files: [{ path: 'index.html', mimeType: 'text/html', text: noPlace }] } }, actor);
+    assert.equal(result.status, 201, JSON.stringify(result.body));
+    return (result.body as { output: { releaseId: string } }).output.releaseId;
+  };
+  const first = await publish('survey-first', null);
+  await publish('survey-second', first);
+  const manifest = JSON.parse((await db.query<{ manifest: string }>(
+    'SELECT manifest FROM artifacts.releases WHERE id = $1', [first])).rows[0].manifest);
+  manifest.files.push({ path: 'extra.html', mimeType: 'text/html' });
+  await db.query('UPDATE artifacts.releases SET manifest = $1 WHERE id = $2', [JSON.stringify(manifest), first]);
+
+  await host.runSurvey();
+  const hex = createHash('sha256').update(noPlace).digest('hex');
+  assert.deepEqual(reports.filter(event => event.kind === 'no-place'),
+    [{ kind: 'no-place', pageId: artifactId, reason: 'no-text', current: true }]);
+  const survey = reports.find(event => event.kind === 'survey');
+  assert.ok(survey?.kind === 'survey');
+  assert.deepEqual({ files: survey.files, ok: survey.ok, utf16: survey.utf16, no_text: survey.no_text, unread: survey.unread },
+    { files: 1, ok: 0, utf16: 0, no_text: 1, unread: 1 });
+  assert.ok(survey.names.includes('date'), survey.names.join(','));
+
+  probeHeader = true;
+  const opened = await host.rawBlobs.openBlobBody(`artifacts/pages-preprod/blobs/sha256/${hex}`);
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of opened.stream) chunks.push(chunk);
+  assert.deepEqual(Buffer.concat(chunks), Buffer.from(noPlace));
+  assert.deepEqual(reports.filter(event => event.kind === 'store-header'),
+    [{ kind: 'store-header', name: 'x-survey-probe' }]);
+
+  await db.query(`UPDATE artifacts.artifacts SET terminal_deleted_at = statement_timestamp(),
+    lifecycle_state = 'deleted' WHERE id = $1`, [artifactId]);
+  reports.length = 0;
+  await host.runSurvey();
+  assert.deepEqual(reports.map(event => event.kind), ['survey']);
+  const afterDelete = reports[0];
+  assert.ok(afterDelete.kind === 'survey' && afterDelete.files === 0 && afterDelete.unread === 0, JSON.stringify(afterDelete));
+
+  // The production start: only the 60 s interval reaching the survey counts here.
+  reports.length = 0;
+  logs.length = 0;
+  const surveys = () => reports.filter(event => event.kind === 'survey').length;
+  const turn = () => new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 1000 && !done(); i += 1) await turn();
+  };
+  await db.query(`UPDATE pages_app.v0_import_completions SET page_count = page_count + 1
+    WHERE storage_scope_id = 'pages-preprod'`);
+  t.mock.timers.tick(60_000);
+  await until(() => logs.includes('Pages Artifacts upload sweep failed'));
+  for (let i = 0; i < 50; i += 1) await turn();
+  assert.equal(surveys(), 0, 'a failed ready() starts no survey');
+  await db.query(`UPDATE pages_app.v0_import_completions SET page_count = page_count - 1
+    WHERE storage_scope_id = 'pages-preprod'`);
+  t.mock.timers.tick(60_000);
+  await until(() => surveys() === 1);
+  assert.equal(surveys(), 1, 'the next tick retries ready() and counts once');
+  const counted = reports[0];
+  assert.ok(counted.kind === 'survey' && counted.files === 0 && counted.unread === 0, JSON.stringify(counted));
+  t.mock.timers.tick(60_000);
+  for (let i = 0; i < 50; i += 1) await turn();
+  assert.equal(surveys(), 1, 'later ticks never count a second time');
+
+  await host.close();
+  const seen = reports.length;
+  await host.runSurvey();
+  assert.equal(reports.length, seen, 'a stopped survey reports nothing');
 });

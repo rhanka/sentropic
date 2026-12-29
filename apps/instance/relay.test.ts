@@ -356,6 +356,29 @@ test('a disconnected reader cancels the worker response after upload completion'
   await closed.promise;
 });
 
+for (const name of ['x-accel-redirect', 'x-object', 'x-object-contract', 'x-object-account', 'x-object-range',
+  'x-object-find', 'x-object-replace', 'x-object-type', 'x-object-cache', 'x-object-disposition', 'x-object-extra'])
+  test('the relay refuses a worker answer carrying ' + name + ' and closes it', async t => {
+    const closed = Promise.withResolvers<void>();
+    let calls = 0;
+    const { get } = await setup(t, (_req, res) => {
+      calls += 1;
+      if (calls > 1) return res.end('ok');
+      res.writeHead(200, { [name]: 'secret-value' });
+      res.write('secret-bytes');
+      res.once('close', () => closed.resolve());
+    });
+    const refused = await get();
+    assert.equal(refused.statusCode, 503);
+    assert.equal(refused.headers[name], undefined);
+    assert.ok(!Object.keys(refused.headers).some(key => key.startsWith('x-object')));
+    let body = '';
+    for await (const part of refused) body += part;
+    assert.equal(body, '');
+    await closed.promise;
+    assert.equal((await get()).statusCode, 200);
+  });
+
 test('invalid budgets and ambiguous connection fields are refused', async t => {
   for (const [connections, bufferKiB] of [[0, 1], [97, 1], [1, 0], [1, 65]]) {
     assert.throws(() => createRelay({ socketPath: '/unused', connections, bufferKiB }));
