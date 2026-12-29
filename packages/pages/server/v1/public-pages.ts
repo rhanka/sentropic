@@ -5,7 +5,8 @@ import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { createDownloadPlaces } from '../stream.ts';
 import type { PagesArtifactsReaderHost } from './artifacts.ts';
-import { createPublicChecks, decide, type PublicChecksOptions, showAccepted, type Version } from './public-checks.ts';
+import { type AccountState, administratorReason, createPublicChecks, decide, type NextSuspension, type PublicChecksOptions, type Refusal,
+  showAccepted, type Version } from './public-checks.ts';
 import { type Reason, rulesRevision, type Verdict } from './public-rules.ts';
 import { auditAccess, finalizeClient, principalOf, transaction } from './sharing.ts';
 
@@ -23,10 +24,14 @@ export type VisibilityChange = { status: 'changed' | 'unchanged' | 'confirmation
 
 /** The present version was checked and stays closed. Nothing has changed. */
 export class CheckRefused extends RequestError {
-  readonly reasons: readonly Reason[];
-  constructor(reasons: readonly Reason[]) {
+  constructor(readonly reasons: readonly Reason[], readonly counts = false, readonly next?: NextSuspension) {
     super(409, 'check_refused');
-    this.reasons = reasons;
+  }
+}
+
+export class AccountRefused extends RequestError {
+  constructor(readonly refusal: Refusal, readonly next?: NextSuspension) {
+    super(refusal.code === 'rate_limited' ? 429 : 403, refusal.code, { retryAfter: refusal.retryAfterSeconds ?? undefined });
   }
 }
 
@@ -53,6 +58,7 @@ const openPages = `FROM pages_app.public_pages v
 /** The only place that decides whether everyone can open a page. */
 export function createPublicPages({ pool, storageScopeId, content, protection, publications, site, base, log = console.error }: PublicPagesOptions) {
   const checks = createPublicChecks({ pool, storageScopeId, content, protection, log });
+  const { accounts } = checks.protection;
   // A step of the release creates the table (migrations/deploy.ts). Without it every page stays private, every
   // change fails, and this line tells the operator why.
   void pool.query('SELECT 1 FROM pages_app.public_pages LIMIT 0')
@@ -110,8 +116,18 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   /** Before a page opens, and outside of the transaction that opens it: a check takes seconds. */
   async function checkFirst(artifactId: string, actor: SiteActor, wanted: Visibility) {
     const { visibility, present } = await transaction(pool, (client) => admit(finalizeClient(client), artifactId, actor, wanted, 'site', false));
-    const checked = visibility === 'private' ? await checks.check(present) : undefined;
-    if (checked && checked.verdict !== 'ok') throw new CheckRefused(checked.reasons);
+    if (accounts) {
+      const { suspension, next } = await accounts.state(present.ownerId);
+      if (suspension) throw new AccountRefused(suspension, next);
+      const refused = await accounts.admit('open', present.ownerId);
+      if (refused) throw new AccountRefused(refused, next);
+    }
+    const checked = await checks.check(present);
+    if (checked?.verdict === 'refused' || checked?.verdict === 'bad') {
+      const account = await accounts?.state(present.ownerId);
+      if (account?.suspension) throw new AccountRefused(account.suspension, account.next);
+      throw new CheckRefused(checked.reasons, Boolean(accounts && checked.verdict === 'bad'), account?.next);
+    }
   }
 
   /** `via`: a call through MCP cannot open a private page, its owner does it in a browser. */
@@ -147,21 +163,28 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
         'SELECT verdict, reasons, decided_by IS NOT NULL AS "byPerson" FROM pages_app.public_checks WHERE release_id=$1', [present.releaseId]);
       const review = actor.admin && actor.emailVerified && present.releaseId ? { verdict: null, reasons: [], byPerson: false, ...check, releaseId: present.releaseId } : undefined;
       return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal, blocked: page.blocked, review,
+        ownerId: page.owner_id, version: present.releaseId,
         currentCheck: check?.verdict ? { verdict: check.verdict, reasons: check.reasons } : undefined };
     });
     // Without a state: private, or closed by a block.
-    return { ...page, state: page.visibility === 'private' ? undefined : (await openAmong([artifactId])).get(artifactId) };
+    const { ownerId, version, ...details } = page;
+    const account: AccountState | undefined = page.blocked ? undefined : await accounts?.state(ownerId);
+    const causedSuspension = Boolean(version && account?.suspension?.reasons.some((reason) => reason.releaseId === version));
+    return { ...details, account, causedSuspension, state: page.visibility === 'private' ? undefined : (await openAmong([artifactId])).get(artifactId) };
   }
 
   /** An administrator accepts or refuses a version, on their own account too. */
   async function setAccepted(artifactId: string, releaseId: string, actor: SiteActor, accepted: boolean) {
-    await transaction(pool, async (client) => {
+    const { principal, ownerId } = await transaction(pool, async (client) => {
       const tx = finalizeClient(client);
       const { principal, present, visibility } = await admit(tx, artifactId, actor, 'private', 'site', true);
       if (!actor.admin || !actor.emailVerified || releaseId !== present.releaseId || (!accepted && visibility === 'private')) throw missing();
       await decide(tx, { artifactId, releaseId }, principal, accepted);
       await auditAccess(tx, artifactId, principal, accepted ? 'accept' : 'refuse');
+      return { principal, ownerId: present.ownerId };
     });
+    if (accepted) await accounts?.cancel(ownerId, releaseId, principal);
+    else await checks.strike(ownerId, releaseId, [administratorReason]);
   }
 
   /** For an administrator: the account that owns a page, deleted or not. */
@@ -220,9 +243,10 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   }
 
   /** The site lists private pages too, including the result of a failed first opening. */
-  async function listStates(ids: readonly string[]): Promise<Map<string, WindowState>> {
+  async function listStates(ids: readonly string[], actor: SiteActor): Promise<Map<string, WindowState>> {
+    const suspended = ids.length > 0 && await accounts?.status(principalOf(actor));
     return new Map((await readStates(ids)).map(({ artifact_id, visibility, present, shown, verdict }) => [artifact_id,
-      verdict === 'refused' || verdict === 'bad' ? 'refused' : !visibility ? 'private' : shown && shown === present ? 'open' : 'checking']));
+      suspended ? 'suspended' : verdict === 'refused' || verdict === 'bad' ? 'refused' : !visibility ? 'private' : shown && shown === present ? 'open' : 'checking']));
   }
 
   /** Checks a version of a page already open, and shows it when it is accepted. */

@@ -40,7 +40,7 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
       if (!admin) allow(sub);
       return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked, state: state.visibility === 'private' ? undefined
         : { visibility: state.visibility, publicState: 'open', publicReleaseId: id, reasons: [], ...state.seen },
-        currentCheck: undefined,
+        currentCheck: undefined, account: undefined, causedSuspension: false,
         review: admin ? { releaseId: version, verdict: state.verdict, byPerson: false, reasons: state.verdict === 'refused' ? [{ code: 'password_field', path: 'index.html', line: 42 }] : [] } : undefined };
     },
     settings: { maxOpenPages: 10, contact: 'pages@example.test' },

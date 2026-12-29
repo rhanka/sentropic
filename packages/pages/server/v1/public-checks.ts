@@ -11,6 +11,8 @@ import { finalizeClient, transaction } from './sharing.ts';
 
 export type Refusal = { code: 'rate_limited' | 'suspended' | 'administrator_required'; reasons: { code: string; [detail: string]: string | number }[];
   retryAt: string | null; retryAfterSeconds: number | null; limit?: { action: string; uses: number; per: 'minute' | 'day' } };
+export type NextSuspension = { minutes: number } | { administrator: true };
+export type AccountState = { suspension: Refusal | undefined; next: NextSuspension };
 
 /** The settings of public pages, with the limits and the suspension of the accounts. */
 export type Protection = {
@@ -22,7 +24,8 @@ export type Protection = {
   accounts?: {
     admit(action: 'publish' | 'open', account: string): Promise<Refusal | undefined>;
     status(account: string): Promise<Refusal | undefined>;
-    strike(account: string, bad: { ref: string; reasons: Reason[] }): Promise<Refusal | undefined>;
+    state(account: string): Promise<AccountState>;
+    strike(account: string, bad: { ref: string; reasons: Refusal['reasons'] }): Promise<Refusal | undefined>;
     cancel(account: string, ref: string, by: string): Promise<void>;
     lift(account: string, by: string): Promise<void>;
     /** What an assistant reads. */
@@ -55,7 +58,7 @@ export const showAccepted = (tx: FinalizeTxClient, artifactId: string) => tx.que
     AND 'bad' IS DISTINCT FROM (SELECT verdict FROM pages_app.public_checks WHERE artifact_id=$1 AND decided_by IS NOT NULL
       ORDER BY checked_at DESC LIMIT 1)`, [artifactId]);
 
-const administrator: Reason = { code: 'administrator' };
+export const administratorReason: Reason = { code: 'administrator' };
 /**
  * The decision of a person on a version, inside the change of the page. It holds whatever the rules say later. After a refusal
  * the other versions of the page stay closed too, else the same files would come back at once: until a person accepts one.
@@ -64,12 +67,12 @@ const administrator: Reason = { code: 'administrator' };
 export async function decide(tx: FinalizeTxClient, { artifactId, releaseId }: Omit<Version, 'ownerId'>, by: string, accepted: boolean) {
   await tx.query(`INSERT INTO pages_app.public_checks (release_id, artifact_id, verdict, reasons, decided_by) VALUES ($1,$2,$3,$4,$5)
     ON CONFLICT (release_id) DO UPDATE SET verdict=excluded.verdict, reasons=excluded.reasons, decided_by=excluded.decided_by, tries=0, checked_at=clock_timestamp()`,
-  [releaseId, artifactId, accepted ? 'ok' : 'bad', JSON.stringify(accepted ? [] : [administrator]), by]);
+  [releaseId, artifactId, accepted ? 'ok' : 'bad', JSON.stringify(accepted ? [] : [administratorReason]), by]);
   if (accepted) await tx.query(`UPDATE pages_app.public_checks SET verdict=NULL, reasons='[]' WHERE artifact_id=$1 AND decided_by IS NULL AND reasons @> $2`,
-    [artifactId, JSON.stringify([administrator])]);
+    [artifactId, JSON.stringify([administratorReason])]);
   else {
     await tx.query(`UPDATE pages_app.public_checks SET verdict='refused', reasons=$2 WHERE artifact_id=$1 AND decided_by IS NULL AND verdict='ok'`,
-      [artifactId, JSON.stringify([administrator])]);
+      [artifactId, JSON.stringify([administratorReason])]);
     await tx.query('UPDATE pages_app.public_pages SET release_id=NULL WHERE artifact_id=$1', [artifactId]);
   }
   await showAccepted(tx, artifactId);
@@ -77,6 +80,7 @@ export async function decide(tx: FinalizeTxClient, { artifactId, releaseId }: Om
 
 export function createPublicChecks({ pool, storageScopeId, content, protection = defaultProtection, log = console.error }: PublicChecksOptions) {
   const { maxTextMiB, maxSeconds, atOnce } = protection.check;
+  const { accounts } = protection;
   const takePlace = createDownloadPlaces({ max: atOnce, perAccount: 1, waitMs: 60_000 });
   const running = new Map<string, Promise<Checked | undefined>>();
   const asked = new Map<string, number>();
@@ -103,8 +107,8 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
     } })), { maxTextMiB });
   }
 
-  async function settle({ artifactId, releaseId }: Version, found: Checked) {
-    await transaction(pool, async (client) => {
+  async function settle({ artifactId, releaseId, ownerId }: Version, found: Checked) {
+    const struck = await transaction(pool, async (client) => {
       const tx = finalizeClient(client);
       // One change of the page at a time, a publication included.
       await createPostgresManagementUnit(tx).lock(artifactId);
@@ -112,13 +116,24 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
         WHERE artifact_id=$1 AND decided_by IS NOT NULL ORDER BY checked_at DESC LIMIT 1`, [artifactId]);
       const closed = last?.verdict === 'bad';
       const verdict = closed && found.verdict === 'ok' ? 'refused' : found.verdict;
-      const reasons = closed ? [administrator, ...found.reasons] : found.reasons;
-      await tx.query(`UPDATE pages_app.public_checks SET verdict=$2, reasons=$3, rules=$4, tries=0, checked_at=clock_timestamp()
+      const reasons = closed ? [administratorReason, ...found.reasons] : found.reasons;
+      const { rows: [before] } = accounts && verdict === 'bad'
+        ? await tx.query<{ verdict: Verdict | null }>('SELECT verdict FROM pages_app.public_checks WHERE release_id=$1', [releaseId])
+        : { rows: [] };
+      const { rowCount } = await tx.query(`UPDATE pages_app.public_checks SET verdict=$2, reasons=$3, rules=$4, tries=0, checked_at=clock_timestamp()
         WHERE release_id=$1 AND decided_by IS NULL`, [releaseId, verdict, JSON.stringify(reasons), rulesRevision]);
       await showAccepted(tx, artifactId);
+      return verdict === 'bad' && rowCount && before && before.verdict !== 'bad';
     });
-    return known(releaseId);
+    if (struck && accounts) await strike(ownerId, releaseId, found.reasons);
+    const checked = await known(releaseId);
+    // A human acceptance can commit between the verdict and the strike.
+    if (struck && checked?.verdict === 'ok') await accounts?.cancel(ownerId, releaseId, 'pages');
+    return checked;
   }
+
+  const strike = (ownerId: string, releaseId: string, reasons: Reason[]) =>
+    accounts?.strike(ownerId, { ref: releaseId, reasons: reasons.map((reason) => ({ ...reason, releaseId })) });
 
   async function run(version: Version) {
     const { artifactId, releaseId, ownerId } = version;
@@ -162,6 +177,7 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
 
   return {
     protection,
+    strike,
     /** The verdict of a version. Undefined after `maxSeconds`, or when it is not its turn: the work goes on. */
     async check(version: Version): Promise<Checked | undefined> {
       let timer: NodeJS.Timeout | undefined;

@@ -1104,7 +1104,7 @@ export function createSiteRouter(options: SiteOptions) {
       case 'GET /api/pages': {
         if (!actor) return unauthorized();
         const owned = await moderation.listOwned(actor);
-        const states = await v1.publicPages?.listStates(owned.map(({ id }) => id));
+        const states = await v1.publicPages?.listStates(owned.map(({ id }) => id), actor);
         return Response.json(states ? owned.map((page) => ({ ...page, state: states.get(page.id) ?? 'private' })) : owned);
       }
       case 'POST /admin/pages/delete': {
