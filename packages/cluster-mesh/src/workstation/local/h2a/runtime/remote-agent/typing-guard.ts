@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Adapter, Binding, Cli, Root } from "../../../../conversation/adapters/contract.js";
 import { createRegistry, readRoot } from "../../../../conversation/adapters/registry.js";
+import { findClaudeSession, type ClaudeSession } from "../../../../conversation/claude-session.js";
+import { readPage } from "../../../../conversation/snapshot.js";
+import { waiting } from "../../../../conversation/wait-notices.js";
 import { captureShareIdentity } from "./launch-share.js";
 import { TERMINAL_INPUT_MAX_BYTES } from "./types.js";
 
@@ -67,6 +70,7 @@ export interface TypingStatePorts {
   installed(target: TypingTarget, binding: Binding): Promise<boolean>;
   readonly adapterFor?: (tool: Cli) => Promise<Adapter | null>;
   readonly inspect?: typeof readRoot;
+  readonly findClaude?: (pid: number) => Promise<ClaudeSession | null>;
 }
 
 /** Longer than this, the answer is no: a person waits, and the state gets old. */
@@ -81,7 +85,19 @@ const UNKNOWN: TypingState = { refused: "state-unknown" };
  * What the agreed conversation does right now. Every doubt is "state-unknown":
  * another process or conversation, several of them loaded, no proof, too slow.
  */
-export function createTypingState({ installed, adapterFor = createRegistry(), inspect = readRoot }: TypingStatePorts) {
+export function createTypingState({ installed, adapterFor = createRegistry(), inspect = readRoot,
+  findClaude = pid => findClaudeSession(pid, { env: process.env }) }: TypingStatePorts) {
+  /** Only an open question refuses. What cannot be read changes nothing for Claude. */
+  async function readClaude({ pid }: TypingTarget): Promise<TypingState> {
+    const session = pid ? await findClaude(pid) : null;
+    if (!session) return {};
+    if (waiting(session)) return { refused: "question-open" };
+    if (!session.transcript) return { last: "" };
+    const page = await readPage(session.transcript, session.sessionId, undefined, undefined, undefined, session.cwd);
+    const prompts = page?.verified ? page.events.filter(event => event.kind === "status" && event.data.status === "user_message") : [];
+    return { last: prompts.at(-1)?.turnId };
+  }
+
   // Not `probeRoot`: it does not hand on `alone`. The digest of the agreement
   // covers the terminal process and every field of the binding.
   async function prove(target: TypingTarget, root: Root, adapter: Adapter, prior: Binding | null, signal: AbortSignal) {
@@ -122,8 +138,9 @@ export function createTypingState({ installed, adapterFor = createRegistry(), in
       resolve(state);
       abort.abort();
     };
-    const late = setTimeout(() => end(UNKNOWN), TYPING_CHECK_MS);
-    read(target, tool, abort.signal).then(end, () => end(UNKNOWN));
+    const claude = tool === "claude";
+    const late = setTimeout(() => end(claude ? {} : UNKNOWN), TYPING_CHECK_MS);
+    (claude ? readClaude(target) : read(target, tool, abort.signal)).then(end, () => end(claude ? {} : UNKNOWN));
   });
 }
 
@@ -135,7 +152,8 @@ export type TypingVerdict = { readonly refused: TypingRefusal } | {
   note(step: "writing" | "applied" | "refused"): void;
 };
 
-export type TypingGuard = (target: TypingTarget, text: string) => Promise<TypingVerdict>;
+/** `chat`: the page says that these bytes are a message of the chat, or its Return. */
+export type TypingGuard = (target: TypingTarget, text: string, chat: boolean) => Promise<TypingVerdict>;
 
 export interface TypingGuardPorts {
   /** The tool of the owner's agreement. Null: it covers no conversation. Undefined: it cannot be read. */
@@ -154,19 +172,21 @@ export function createTypingGuard({ agreed, state }: TypingGuardPorts): TypingGu
   /** Terminals where the next record can be the end of a refused long text. */
   const cut = new Set<string>();
 
-  return async (target, text) => {
+  return async (target, text, chat) => {
     const tool = agreed(target);
-    if (tool === null || (tool && !LINE_TOOLS.has(tool))) return { note() {} };
+    const lines = tool === undefined || LINE_TOOLS.has(tool);
     const id = JSON.stringify([target.sid, target.generation, target.incarnation]);
-    const kind = typedKind(text);
+    const typed = typedKind(text);
+    const kind = chat && typed === "key" ? "text" : typed;
     // Its end can start with a tab or a line feed, never with another control sign.
     const rest = cut.delete(id) && !/^(?![\t\n])\p{Cc}/u.test(text);
-    if (mayBeCut(text)) cut.add(id);
+    if (lines && mayBeCut(text)) cut.add(id);
     if (rest) return { refused: "text-not-plain" };
-    if (kind === "key" || (kind === "return" && !left.has(id))) {
+    // Without `chat`, only a text for one of the three tools and its Return are looked at.
+    if (!chat && (!lines || kind === "key" || (kind === "return" && !left.has(id)))) {
       return { note(step) { if (step === "applied") left.delete(id); } };
     }
-    if (kind === "text" && !plainLine(text)) return { refused: text === PAGE_STOP ? "state-unknown" : "text-not-plain" };
+    if (lines && kind === "text" && !plainLine(text)) return { refused: text === PAGE_STOP ? "state-unknown" : "text-not-plain" };
     const now = tool ? await state(target, tool) : UNKNOWN;
     if (now.refused) return { refused: now.refused };
     if (kind === "return") return { note(step) { if (step === "applied") left.delete(id); } };
@@ -175,12 +195,14 @@ export function createTypingGuard({ agreed, state }: TypingGuardPorts): TypingGu
     const prior = left.get(id);
     // A new user message took the text with it.
     if (prior && last !== undefined && prior.last === last) {
-      return prior.text === digest ? { waits: true, note() {} } : { refused: "text-left" };
+      if (prior.text === digest) return { waits: true, note() {} };
+      if (lines) return { refused: "text-left" };
     }
     return { note(step) {
       // Kept before the bytes leave: without an answer from the host, they can be in the line.
-      if (step === "writing") left.set(id, { text: digest, last });
-      if (step === "refused") left.delete(id);
+      // Only Claude gets a text in several records: its parts are typed each time.
+      if (step === "writing" && !mayBeCut(text)) left.set(id, { text: digest, last });
+      else if (step !== "applied") left.delete(id);
     } };
   };
 }

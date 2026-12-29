@@ -27,6 +27,7 @@
  */
 
 import { readLauncherCaptureEvidence } from "./capture-launcher.js";
+import { findClaudeSession } from "../../../../conversation/claude-session.js";
 import { createConversationModule } from "../../../../conversation/index.js";
 import type { CatalogueProjector } from "./catalogue-watch.js";
 import { createLeaseDeadlineClock, readProcUptime, type LeaseDeadlineClock } from "./lease-deadline.js";
@@ -206,9 +207,11 @@ export function createRemoteUpNativeEffects(
       const shares = readShareAllowlist(options);
       if (!shares.ok) return undefined;
       // Without an agreement there is no chat, and the share gate still decides on the terminal.
-      return shares.file.entries.find(entry => entry.sid === sid)?.captureConsent?.tool ?? null;
+      const grant = shares.file.entries.find(entry => entry.sid === sid);
+      return grant?.captureConsent?.tool ?? (grant?.liveChatRevision === undefined ? null : "claude");
     },
     state: createTypingState({
+      findClaude: pid => findClaudeSession(pid, { env: options.env ?? process.env }),
       installed: async ({ sid, shareRevision }, binding) => shareRevision !== undefined &&
         await options.catalogue.captureInstalled?.(sid, shareRevision, binding) === true
     })

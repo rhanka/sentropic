@@ -1293,7 +1293,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     }
 
     const typing = rec.origin === "user" && options.typingGuard
-      ? await options.typingGuard(chState, decodedText).catch(() => ({ refused: "state-unknown" as const }))
+      ? await options.typingGuard(chState, decodedText, rec.chat === true).catch(() => ({ refused: "state-unknown" as const }))
       : undefined;
     // The control can be lost during the wait above.
     if (typing && !stillControls(chState, lease, rec)) return;

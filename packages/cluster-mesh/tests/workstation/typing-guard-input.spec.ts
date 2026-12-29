@@ -29,8 +29,8 @@ async function typing(tool: Cli | null | undefined = 'codex') {
     epoch++;
     inSeq = 0;
   }
-  async function type(text: string) {
-    link.send({ ...identity, ch: 2, v: 1, s: 1, t: 'term.in', epoch, inSeq: ++inSeq, ackThrough: 0, origin: 'user', dataB64: base64(text) });
+  async function type(text: string, chat?: true) {
+    link.send({ ...identity, ch: 2, v: 1, s: 1, t: 'term.in', epoch, inSeq: ++inSeq, ackThrough: 0, origin: 'user', dataB64: base64(text), chat });
     await settle();
     const { result, reason } = link.frames.at(-1)!;
     return reason ?? result;
