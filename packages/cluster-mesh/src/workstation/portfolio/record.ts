@@ -1,6 +1,6 @@
 /** The private record of portfolios, workspaces and seats. It arranges a display and grants no right. */
 import { isAbsolute, resolve } from 'node:path';
-import { trunkLabelJcsBytes, trunkLabelUtf8Bytes, TRUNK_LABEL_MAX_JCS_BYTES, TRUNK_LABEL_MAX_UTF8_BYTES } from '../../trunk/labels.js';
+import { trunkLabelJcsBytes, trunkLabelUtf8Bytes, TRUNK_LABEL_MAX_JCS_BYTES, TRUNK_LABEL_MAX_UTF8_BYTES } from '../../trunk/index.js';
 import { H2A_ROLES, type H2ARole } from '../local/h2a/types.js';
 
 export type Role = H2ARole;

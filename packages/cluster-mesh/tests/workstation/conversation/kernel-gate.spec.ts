@@ -232,7 +232,7 @@ it('reads the pages of another tool with its own two functions', async () => {
   const binding: Binding = { root: { sid, identity: 'fixture', pid: 4200, start: '15', uid: 1000 }, cli: 'muse', pid: 4201,
     start: '16', cwd: '/fixture', nativeId, sourceKey: 'log', version: '1.5.5-R11585.1' };
   const project = vi.fn<Projector['project']>(lines => ({ state: 'idle', partial: false,
-    items: lines.map(({ start, text }) => ({ kind: 'text', key: String(start), turn: 'turn', text })) }));
+    items: lines.map(({ start, text }) => ({ kind: 'text', key: String(start), turn: 'turn', text: text.trim() })) }));
   const source = rolloutSource(binding, new AbortController(), async use => {
     const handle = await open(path);
     try { return await use(handle, (await handle.stat()).size); } finally { await handle.close(); }

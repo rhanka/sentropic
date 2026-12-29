@@ -134,6 +134,8 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/conversation/wire-screen.ts -> trunk/index.ts#SxEvent',
   'workstation/conversation/wire-screen.ts -> trunk/index.ts#isSxRecord',
   'workstation/conversation/wire-screen.ts -> trunk/index.ts#sanitizeTrunkLabel',
+  'workstation/conversation/wire-screen.ts -> trunk/index.ts#trunkLabelJcsBytes',
+  'workstation/conversation/wire-screen.ts -> trunk/index.ts#trunkLabelUtf8Bytes',
   'workstation/conversation/wire-text.ts -> trunk/index.ts#SxData',
   'workstation/conversation/wire-text.ts -> trunk/index.ts#SxEvent',
   'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkAttachmentScope',
@@ -154,6 +156,11 @@ const PINNED_CONSUMERS: readonly string[] = [
   // The relay contract uses the shared frame validator and byte bound.
   'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/claude-change.ts#CLAUDE_FRAME_BYTES',
   'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/claude-change.ts#isClaudeFrame',
+  // The portfolio record keeps its names within the bounds of the row labels.
+  'workstation/portfolio/record.ts -> trunk/index.ts#TRUNK_LABEL_MAX_JCS_BYTES',
+  'workstation/portfolio/record.ts -> trunk/index.ts#TRUNK_LABEL_MAX_UTF8_BYTES',
+  'workstation/portfolio/record.ts -> trunk/index.ts#trunkLabelJcsBytes',
+  'workstation/portfolio/record.ts -> trunk/index.ts#trunkLabelUtf8Bytes',
   // The picker maps terminal rows to the contract’s model names and effort tokens.
   'workstation/terminal/claude-picker.ts -> trunk/claude-change.ts#ClaudeName',
   'workstation/terminal/claude-picker.ts -> trunk/claude-change.ts#ClaudeToken',
