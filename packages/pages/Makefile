@@ -76,10 +76,9 @@ test-pages-frame: ## Run the reader frame and comments browser tests
 	@$(MAKE) -C "$(dir $(PAGES_ROOT_MAKEFILE))" test-pages SCOPE=tests/artifact-frame.test.ts ENV="$(ENV)"
 
 # The full test of private files, run from the repository root, ENV last:
-#   make -f packages/pages/Makefile test-pages-nginx [ARTIFACTS_TGZ=<packed @sentropic/artifacts>] ENV=test-...
-# Real Pages behind its two sockets, the relay, nginx, MinIO and PostgreSQL. ARTIFACTS_TGZ replaces the installed
-# package, to run this test before that version is published.
+#   make -f packages/pages/Makefile test-pages-nginx ENV=test-...
+# Real Pages behind its two sockets, the relay, nginx, MinIO and PostgreSQL.
 .PHONY: test-pages-nginx
 test-pages-nginx: check-pages-db-env ## Run Pages, the relay, nginx, MinIO and PostgreSQL together
-	@PROJECT="$(PAGES_DB_PROJECT)-nginx" NODE_IMAGE="$(PAGES_NODE_IMAGE)" PG_IMAGE="$(PAGES_PG_IMAGE)" ARTIFACTS_TGZ="$(ARTIFACTS_TGZ)" \
+	@PROJECT="$(PAGES_DB_PROJECT)-nginx" NODE_IMAGE="$(PAGES_NODE_IMAGE)" PG_IMAGE="$(PAGES_PG_IMAGE)" \
 		bash "$(PAGES_PACKAGE_DIR)/tests/nginx/run.sh"

@@ -42,14 +42,11 @@ for _ in $(seq 60); do
 done
 [ -n "$ready" ] || { echo 'PostgreSQL never became ready. This is not a test result: run the target again.' >&2; exit 1; }
 
-TARBALL=()
-[ -z "${ARTIFACTS_TGZ:-}" ] || TARBALL=(-v "$(realpath "$ARTIFACTS_TGZ"):/artifacts.tgz:ro")
-docker run --name "$P-suite" --network "container:$P-pg" "${VISITOR[@]}" "${TARBALL[@]}" --memory 6g --memory-swap 6g \
+docker run --name "$P-suite" --network "container:$P-pg" "${VISITOR[@]}" --memory 6g --memory-swap 6g \
   -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -e DATABASE_URL=postgres://pages:pages@127.0.0.1:5432/pages \
   -v "$ROOT/packages/pages:/work:ro" -v "$ROOT/packages/site-header:/site-header:ro" -v "$ROOT/apps/instance:/instance:ro" \
   "$NODE_IMAGE" sh -euc 'mkdir -p /tmp/ws/packages /tmp/ws/apps; cp -a /work /tmp/ws/packages/pages; cp -a /site-header /tmp/ws/packages/site-header
     cp -a /instance /tmp/ws/apps/instance; cd /tmp/ws/packages/pages; rm -rf dist; npm ci --no-audit --no-fund
-    [ ! -f /artifacts.tgz ] || npm install --no-save --no-audit --no-fund /artifacts.tgz
     npm run build; export NODE_EXTRA_CA_CERTS=/state/certs/ca.crt
     exec node --disable-warning=ExperimentalWarning --test-reporter=spec --test tests/nginx/full.test.mjs' &
 suite=$!
