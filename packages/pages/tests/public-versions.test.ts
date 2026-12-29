@@ -231,6 +231,9 @@ test('after the refusal of an administrator the same files stay closed, until an
   await pages.setAccepted(id, second, admin, false);
   await pages.setAccepted(id, second, admin, false);
   assert.equal(await shown(id), undefined);
+  // The visitor gate also rejects a pointer retained by an earlier server.
+  await db.query('UPDATE pages_app.public_pages SET release_id=$2 WHERE artifact_id=$1', [id, first]);
+  assert.equal(await shown(id), undefined);
   // The same files again, then the page closed and opened again.
   const third = await next(id, good('Second'));
   await pages.hooks.after(id);

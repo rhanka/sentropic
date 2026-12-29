@@ -44,7 +44,7 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
         : { visibility: state.visibility, publicState: 'open', publicReleaseId: id, reasons: [], ...state.seen },
         currentCheck: state.verdict ? { verdict: state.verdict, reasons: [] } : undefined,
         account: state.account, causedSuspension: state.causedSuspension,
-        review: admin ? { releaseId: version, verdict: state.verdict, byPerson: false, reasons: state.verdict === 'refused' ? [{ code: 'password_field', path: 'index.html', line: 42 }] : [] } : undefined };
+        review: admin ? { releaseId: version, verdict: state.verdict, reasons: state.verdict === 'refused' ? [{ code: 'password_field', path: 'index.html', line: 42 }] : [] } : undefined };
     },
     settings: { maxOpenPages: 10, contact: 'pages@example.test' },
     async liftSuspension(_id, actor) {

@@ -51,17 +51,18 @@ const answered = <T>(work: Promise<T>) => work.catch((cause: unknown) => {
   throw new NoAnswer('No answer', { cause });
 });
 
-const lastDecision = `SELECT verdict FROM pages_app.public_checks WHERE artifact_id=$1 AND decided_by IS NOT NULL ORDER BY checked_at DESC LIMIT 1`;
+export const lastDecision = (artifactId: '$1' | 'a.id') =>
+  `SELECT verdict FROM pages_app.public_checks WHERE artifact_id=${artifactId} AND decided_by IS NOT NULL ORDER BY checked_at DESC LIMIT 1`;
 /** Shows the present version of a page if it was accepted. Any other one, even a later answer, stays hidden. */
 export const showAccepted = (tx: FinalizeTxClient, artifactId: string) => tx.query(`UPDATE pages_app.public_pages v
   SET release_id=c.release_id FROM artifacts.artifact_current c JOIN pages_app.public_checks k ON k.release_id=c.release_id AND k.verdict='ok'
   WHERE v.artifact_id=$1 AND c.artifact_id=$1 AND v.release_id IS DISTINCT FROM c.release_id
     AND (k.decided_by IS NOT NULL OR k.rules >= $2)
-    AND 'bad' IS DISTINCT FROM (${lastDecision})`, [artifactId, rulesRevision]);
+    AND 'bad' IS DISTINCT FROM (${lastDecision('$1')})`, [artifactId, rulesRevision]);
 
 export const administratorReason: Reason = { code: 'administrator' };
 export const closedByAdministrator = async (tx: FinalizeTxClient, artifactId: string) =>
-  (await tx.query<{ verdict: Verdict }>(lastDecision, [artifactId])).rows[0]?.verdict === 'bad';
+  (await tx.query<{ verdict: Verdict }>(lastDecision('$1'), [artifactId])).rows[0]?.verdict === 'bad';
 /**
  * The decision of a person on a version, inside the change of the page. It holds whatever the rules say later. After a refusal
  * the other versions of the page stay closed too, else the same files would come back at once: until a person accepts one.
