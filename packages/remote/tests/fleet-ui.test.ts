@@ -30,7 +30,7 @@ function page(t: TestContext, rows: readonly SessionRow[], view?: string) {
       await f.window.happyDOM.waitUntilComplete();
       [...f.root.ownerDocument.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find((node) => node.textContent!.includes(says('pane.expandAll')))!.click();
     },
-    line: (name: string) => [...f.root.querySelectorAll<HTMLButtonElement>('.groupLine .group')].find((node) => node.getAttribute('aria-label') === name)!,
+    line: (name: string) => [...f.root.querySelectorAll<HTMLButtonElement>('.groupLine .group')].find((node) => node.querySelector('span')!.textContent === name)!,
     current: () => [...f.root.querySelectorAll('.remote-pane [aria-current=true]')].map((node) => node.getAttribute('aria-label')),
     portfolios: () => texts('.groupLine:not(.repo) .group > span:first-of-type'),
     repositories: () => texts('.groupLine.repo .group > span:first-of-type'),
@@ -107,7 +107,7 @@ test('the highlight stays on the open session, or on the folded line above it', 
   f.line('Portefeuille 0').click();
   assert.deepEqual(f.current(), ['Session b']);
   f.line('Portefeuille 1').click();
-  assert.deepEqual(f.current(), ['Portefeuille 1']);
+  assert.deepEqual(f.current(), ['Portefeuille 1, une session attend ta réponse']);
   assert.equal(f.root.querySelector('#conversation')!.hasAttribute('hidden'), false);
 });
 
@@ -197,10 +197,17 @@ test('a folded portfolio, repository or conductor says that a session in it wait
   const fold = (name: string) => f.root.querySelector<HTMLButtonElement>(`button[aria-label="${says('pane.collapse')} ${name}"]`)!.click();
   fold('Session a');
   assert.deepEqual(signs(), ['awaiting']);
-  assert.ok(button(f.root, 'conductor · Session a · Décision requise'));
+  assert.ok(button(f.root, 'conductor · Session a, une session attend ta réponse'));
   fold('depot-1');
   fold('Portefeuille 1');
   assert.deepEqual(signs(), ['awaiting', 'blocking']);
+  const said = () => [...f.root.querySelectorAll('.groupLine .group')].map((node) => node.getAttribute('aria-label'));
+  assert.deepEqual(said(), ['Portefeuille 0', 'depot-1, une session attend ta réponse', 'Portefeuille 1, une session n’avance plus']);
+  f.change(at('d', 0, 1, { parentSid: 'a', role: 'reviewer', summary: { activity: 'waiting_human' } }));
+  f.line('Portefeuille 0').click();
+  assert.deepEqual(said()[0], 'Portefeuille 0, 2 sessions attendent ta réponse');
+  f.line('Portefeuille 0').click();
+  assert.deepEqual(said()[0], 'Portefeuille 0', 'an open line leaves it to its rows');
 });
 
 test('the search finds a portfolio, a repository, a role and a tool, without case or accents, in seventy sessions', async (t) => {

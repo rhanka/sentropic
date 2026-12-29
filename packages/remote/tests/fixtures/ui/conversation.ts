@@ -61,6 +61,11 @@ export async function conversation(t: TestContext, { says = readOnly, story = []
     /** The list says something else of this session. */
     list: (catSeq: number, state: string) => socket.emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', removes: [],
       upserts: [{ ...work, ...row, summary: { state } } as unknown as typeof work] }),
+    /** The same, in the words of a workstation that measures it. */
+    async activity(catSeq: number, activity: string) {
+      socket.emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', removes: [], upserts: [{ ...work, ...row, summary: { activity } } as unknown as typeof work] });
+      await wait();
+    },
     typed: () => socket.sent.filter((record) => record.t === 'term.in').map(({ dataB64 }) => Buffer.from(dataB64, 'base64').toString()),
     async applied(inSeq: number) { socket.emit({ t: 'term.in.ack', ch: 2, inSeq, result: 'applied' }); await wait(RETURN_PAUSE_MS); },
   };

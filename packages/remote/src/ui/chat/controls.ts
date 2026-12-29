@@ -14,6 +14,9 @@ const SHARED: Readonly<Record<string, MessageKey>> = {
 /** The field has this many rows at most, where its browser cannot give it the height of its text: the sheet does it elsewhere. */
 const ROWS = 5;
 
+/** These keep a field closed for a while. It says so itself. */
+const CLOSED = ['approval', 'waiting', 'unstated', 'unsendable', 'busy'];
+
 /** Keep the visible button and the command's delivery status in sync, including after a reconnect. */
 export function controlState(doc: Document, commands: Commands, closed: boolean, hasStatus: boolean) {
   const label = (value: string) => {
@@ -35,9 +38,14 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
     reasonText : label(outcome) || reasonText;
   const actionKey: MessageKey = stopping ? 'chat.stopping' : running ? 'chat.stop' :
     reach === 'asking' ? 'chat.sending' : 'chat.send';
+  // Nothing can leave, and nothing is written yet: a draft would wait for nothing. While the agent works, it waits for the end.
+  const idle = commands.says && !draft && ['waiting', 'unstated', 'unsendable'].includes(reason);
+  const readOnly = closed || outcome === 'uncertain' || commands.doubt || commands.shut || idle;
+  /** What stands in the empty field in place of its invitation. It is not said again under it. */
+  const why = readOnly && !draft && CLOSED.includes(reason) ? label(reason) : '';
   return {
-    draft, running, actionKey, hint, controlNotice: commands.controlNotice,
-    disabled: closed && !draft, readOnly: closed || outcome === 'uncertain' || commands.doubt || commands.shut,
+    draft, running, actionKey, why, hint: hint === why ? '' : hint, controlNotice: commands.controlNotice,
+    disabled: closed && !draft, readOnly,
     blocked: closed || reach === 'off' || reach === 'over' ||
       commands.shut || (running ? stopping : reach === 'asking' || !!reason || !draft.trim()),
   };
@@ -94,7 +102,7 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
 
   function render(closed = false, hasStatus = false) {
     // A text that can no longer leave can still be copied.
-    const { disabled, readOnly, running, actionKey: said, blocked, hint: status } = controlState(doc, commands, closed, hasStatus);
+    const { disabled, readOnly, running, actionKey: said, blocked, why, hint: status } = controlState(doc, commands, closed, hasStatus);
     input.disabled = disabled;
     const busy = commands.outcome === 'pending';
     input.readOnly = readOnly;
@@ -104,6 +112,7 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
     }
     const who = agent();
     for (const attribute of ['placeholder', 'aria-label']) setLabel(input, who ? 'chat.messageTo' : 'chat.message', attribute, { agent: who });
+    if (why) input.placeholder = why;
     const glyph = running ? 'stop' : 'send';
     if (main.dataset.icon !== glyph) {
       main.dataset.icon = glyph;

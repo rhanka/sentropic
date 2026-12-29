@@ -196,13 +196,13 @@ test('a session that ends keeps its row and its last words, says so, and does no
   socket.emit(snapshotPart(1, 'desk', 'a', [{ ...work, summary: { ...summary, activity: 'working' } } as typeof work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
   assert.equal(sessionText(row()), 'Build reviewOpus 5.6context left: 62%messages waiting:\u00a02Tests pass');
-  assert.match(legend()!, /^Gateway, messages .* not live\.$/);
+  assert.match(legend()!, /^Gateway, messages .* not live\.\nOnly shared sessions appear here\.$/);
   openConversation(f.root, 'Build review').click();
   socket.emit(opened);
   change(3, { operable: false, workStatus: 'done', summary: { ...summary, activity: 'finished', state: 'unknown' } });
   assert.match(f.root.querySelector('aside [role="status"]')!.textContent!, /“Build review” ended/);
   assert.equal(f.surfaces[0].disposed, true);
-  assert.deepEqual([signOf(row()), sessionText(row()), legend()], ['finished', 'Build reviewOpus 5.6Tests pass', undefined], 'nothing more is left of it');
+  assert.deepEqual([signOf(row()), sessionText(row()), legend()], ['finished', 'Build reviewOpus 5.6Tests pass', 'Only shared sessions appear here.'], 'nothing more is left of it');
   assert.equal(row().getAttribute('aria-disabled'), 'true');
   row().click();
   assert.throws(() => openConversation(f.root, 'Build review'));

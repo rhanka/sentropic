@@ -4,6 +4,7 @@ import type { PortfolioPaneProps } from '@sentropic/chat-ui/pane';
 import type { PaneItem, PaneWords } from '@sentropic/chat-ui/pane';
 import type { ChatSession, SessionListProperties } from '../ds/contract.ts';
 import { paneSignLabels } from '../i18n/messages.ts';
+import { saidBelow } from './below.ts';
 import { localeOf, t } from '../i18n/text.ts';
 
 function words(doc: Document): PaneWords {
@@ -235,7 +236,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
             const below = collapsed().has(row.id) ? strongest(session.children.map(({ decision }) => decision)) : null;
             if (below) {
               button.dataset.below = below;
-              button.setAttribute('aria-label', button.getAttribute('aria-label') + ' · ' + paneSignLabels[localeOf(doc)][below]);
+              button.setAttribute('aria-label', saidBelow(name, session.children, below, localeOf(doc)));
             } else delete button.dataset.below;
           };
           labels.set(row.id, row.title);

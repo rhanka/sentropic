@@ -54,7 +54,7 @@
     input.rows = 1;
     while (input.rows < 5 && input.scrollHeight > input.clientHeight) input.rows++;
   }
-  $effect(() => { state.draft; height; fit(); });
+  $effect(() => { state.draft; state.why; height; fit(); });
   $effect(() => {
     const win = input.ownerDocument.defaultView!;
     if (win.CSS?.supports?.('field-sizing', 'content')) return;
@@ -64,12 +64,12 @@
   });
 </script>
 {#snippet empty()}{/snippet}
-<div class="compose">
+<div class="compose" class:shut={!!state.why}>
   <ChatComposer mode="ai" value={state.draft} disabled={state.disabled} ariaLabel={writing}
     surfaceRole="group" tabIndex={-1} autoGrow containerHeight={height} onKeyDown={key} renderFloatingLayer={empty}>
     {#snippet renderComposerSurface()}
       <textarea bind:this={input} value={state.draft} rows={1} autocomplete="off" spellcheck={false}
-        placeholder={writing} aria-label={writing} readonly={state.readOnly} disabled={state.disabled}
+        placeholder={state.why || writing} aria-label={writing} aria-description={state.why || undefined} readonly={state.readOnly} disabled={state.disabled}
         oncompositionstart={() => composing = true} oncompositionend={() => composing = false}
         oninput={() => {
           if (state.readOnly || state.disabled) return;
@@ -109,6 +109,9 @@
     font: 400 .75rem/1.25rem var(--st-font-sans); color: inherit; background: transparent; border: 0;
     padding: .625rem 0; min-height: 2.5rem; max-height: min(9rem, calc(var(--remote-viewport-height, 100dvh) * .3));
   }
+  .shut, .shut :global(.chat-composer-surface) { background: var(--st-semantic-surface-subtle); }
+  .shut textarea { cursor: default; }
+  .shut textarea::placeholder { color: var(--st-semantic-text-secondary); opacity: 1; }
   textarea:focus { outline: none; border: 0; box-shadow: none; }
   .compose :global(.chat-composer-footer > div > .flex), .compose :global(.ml-auto) {
     display: flex; align-items: center; gap: .375rem; min-width: 0;
@@ -121,6 +124,8 @@
   .compose :global(.ml-auto button:disabled) { opacity: .6; cursor: default; }
   .compose :global(.chat-composer-stop-button) { color: inherit; background: var(--st-semantic-surface-subtle); }
   .model, p { margin: 0; font-size: .6875rem; color: var(--st-semantic-text-secondary); }
+  /* In line with the text of the field. */
+  p { padding-inline: .5rem; }
   .model { display: flex; align-items: center; gap: .375rem; min-width: 0; padding-left: .5rem; }
   .model span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .model :global(svg) { flex: none; }

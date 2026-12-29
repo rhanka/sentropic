@@ -10,6 +10,7 @@
   import Conversation from '../chat/Conversation.svelte';
   import type { ConversationHandle, ConversationSession } from '../chat/contract.ts';
   import type { Locale } from '../i18n/text.ts';
+  import { nameGroups } from '../catalogue/below.ts';
 
   let { initialLocale }: { initialLocale: Locale } = $props();
   let locale = $state<Locale>(untrack(() => initialLocale));
@@ -59,6 +60,11 @@
       }
     });
   }
+  // The pane is drawn again for a drawer, a rail or a section that opens: its lines then have their names alone.
+  $effect(() => {
+    void [navigation, sections];
+    if (pane && nodes) nameGroups(nodes, pane.nodes, pane.expanded ?? [], locale);
+  });
   export function focusSection(target: 'portfolios' | 'activity' | 'search') {
     return panel?.focusSection(target);
   }
@@ -90,7 +96,7 @@
 {#snippet search()}<Search size={16} aria-hidden="true" />{/snippet}
 {#snippet portfolios()}<Layers size={16} aria-hidden="true" />{/snippet}
 {#snippet activity()}<ListChecks size={16} aria-hidden="true" />{/snippet}
-{#snippet signal()}<PaneSign state="awaiting" labels={pane?.words?.signLabels} />{/snippet}
+{#snippet signal()}<PaneSign compact state="halted" labels={{ halted: navigation?.waiting }}/>{/snippet}
 
 {#snippet decisions()}
   {#each pending as item (item.key)}

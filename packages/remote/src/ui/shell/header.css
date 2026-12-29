@@ -155,13 +155,22 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   height: 14px;
   background: var(--tool-mark) center/contain no-repeat;
 }
+/* One state has one mark: a folded line has the red of the rows that wait or are stuck. */
+.remote-pane { --remote-needs-you: var(--st-pane-sign-red, #d83033); }
+[data-color-mode=dark] .remote-pane { --remote-needs-you: var(--st-pane-sign-red, #ff4b4b); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-mode=light]) .remote-pane { --remote-needs-you: var(--st-pane-sign-red, #ff4b4b); }
+}
+.remote-pane .groupLine { --st-pane-sign-yellow: var(--remote-needs-you); --st-pane-sign-orange: var(--remote-needs-you); }
+/* What the list holds has its own line, after the other notes. */
+.remote-pane .st-chatSessionList__legend { white-space: pre-line; }
 .remote-pane [data-row] [data-below]::before {
   content: "";
   order: 1;
   flex: 0 0 .5rem;
   block-size: .5rem;
   border-radius: 50%;
-  background: var(--st-pane-sign-red, #d83033);
+  background: var(--remote-needs-you);
 }
 :is(.remote-pane, #main-panel) [data-tool="0"] { --tool-mark: url("/assets/tool-0.svg"); }
 :is(.remote-pane, #main-panel) [data-tool="1"] { --tool-mark: url("/assets/tool-1.svg"); }

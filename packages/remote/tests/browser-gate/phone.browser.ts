@@ -962,7 +962,7 @@ test('should keep one line per session while exposing all details on a phone and
     assert.equal(await inSight(legend), true, 'what these figures are is said under the last row');
     await page.screenshot({ path: `/shots/phone-status-${width}.png`, animations: 'disabled' });
   }
-  assert.equal(await legend.innerText(), (['sessions.sampled', 'sessions.overlap', 'sessions.seats'] as const).map(fr).join(' '));
+  assert.equal(await legend.innerText(), (['sessions.sampled', 'sessions.overlap', 'sessions.seats'] as const).map(fr).join(' ') + '\n' + fr('sessions.sharedOnly'));
 });
 
 test('should move for a session at work alone, tell red without its colour, and open no session that is finished', async (t) => {

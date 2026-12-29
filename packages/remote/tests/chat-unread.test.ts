@@ -10,6 +10,9 @@ import { capabilities } from './fixtures/ui/site.ts';
 const says = (key: keyof typeof messages) => messages[key].fr;
 const session = (t: TestContext, row: Partial<SessionRow>) =>
   conversation(t, { says: { ...capabilities, structuredDeltas: 'unavailable' }, locale: 'fr', row });
+/** A closed field says why in its own place, and nothing is said again under it. */
+const saysWhy = ({ field, hint }: Awaited<ReturnType<typeof conversation>>, key: keyof typeof messages) =>
+  assert.deepEqual([field.readOnly, field.value, field.placeholder, field.getAttribute('aria-description'), hint()], [true, '', says(key), says(key), '']);
 
 test('a session whose conversation cannot be read takes a text when it waits for one, and says that it left', async (t) => {
   const f = await session(t, { canSend: true, summary: { activity: 'idle' } });
@@ -57,7 +60,7 @@ test('a cut keeps the text, and says that the session is being reached again', a
 test('a conversation that cannot be read says its state and what to do, and offers nothing else', async (t) => {
   const f = await session(t, { cliHost: 'vibe', canRead: false, workStatus: 'unknown', portfolioId: 'P', portfolioName: 'Atelier', workspaceLabel: 'depot' });
   assert.ok(f.root.textContent!.includes('État inconnu · Conversation non lisible ici. Ouvre-la sur ton poste.\nAtelier › depot'));
-  assert.deepEqual([f.field.readOnly, f.hint()], [true, says('chat.unstated')]);
+  saysWhy(f, 'chat.unstated');
   assert.deepEqual([...f.root.querySelectorAll<HTMLButtonElement>('#conversation button')].filter((node) => !node.disabled), []);
 });
 
@@ -65,7 +68,8 @@ test('nobody types blindly into a question, a turn that goes on or an unknown st
   for (const [activity, reason] of [['waiting_human', 'chat.waiting'], ['stuck', 'chat.waiting'], ['working', 'chat.busy'], ['unknown', 'chat.unstated'], ['idle', 'chat.unsendable']] as const) {
     await t.test(activity, async (t) => {
       const f = await session(t, { canSend: false, workStatus: 'unknown', summary: { activity } });
-      assert.deepEqual([f.field.readOnly, f.main().disabled, f.hint()], [true, true, says(reason)]);
+      saysWhy(f, reason);
+      assert.equal(f.main().disabled, true);
     });
   }
 });
@@ -88,8 +92,17 @@ test('without the word of the workstation there is no field, and a readable conv
   await t.test('readable, and takes nothing', async (t) => {
     for (const [activity, reason] of [['idle', 'chat.unsendable'], ['working', 'chat.busy'], ['unknown', 'chat.unstated']] as const) {
       await t.test(activity, async (t) => {
-        const f = await conversation(t, { locale: 'fr', row: { canSend: false, workStatus: 'unknown', summary: { activity } } });
+        const f = await conversation(t, { locale: 'fr', row: { canSend: false, workStatus: 'unknown', summary: { activity: 'working' } } });
+        const invitation = f.field.placeholder;
+        assert.deepEqual([f.field.readOnly, f.field.getAttribute('aria-description')], [false, null], 'a draft can wait for the end of the work');
+        if (activity !== 'working') {
+          await f.activity(3, activity);
+          saysWhy(f, reason);
+          await f.activity(4, 'working');
+          assert.deepEqual([f.field.readOnly, f.field.placeholder], [false, invitation]);
+        }
         f.write('Bonjour');
+        await f.activity(activity === 'working' ? 3 : 5, activity);
         assert.deepEqual([f.field.readOnly, f.main().disabled, f.hint()], [false, true, says(reason)]);
       });
     }

@@ -130,7 +130,7 @@ export function legendOf(doc: Document, entries: readonly Entry[]): string {
   if (shown.some(({ seat }) => seat)) keys.push('sessions.seats');
   const count = entries.filter(unreadable).length;
   const some = count ? t(doc, count === 1 ? 'sessions.unreadableOne' : 'sessions.unreadableMany', { count }) : '';
-  return [some, t(doc, keys)].filter(Boolean).join(' ');
+  return [[some, t(doc, keys)].filter(Boolean).join(' '), entries.length ? t(doc, 'sessions.sharedOnly') : ''].filter(Boolean).join('\n');
 }
 
 export function nameOf(doc: Document, { row, named }: Pick<Entry, 'row' | 'named'>): string {
