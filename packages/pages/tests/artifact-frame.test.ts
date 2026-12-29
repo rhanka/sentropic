@@ -633,7 +633,7 @@ test('on a phone the page stays visible above the comment sheet', { timeout: 90_
   await page.locator('button.st-review-pin').waitFor();
   const frame = page.locator('iframe.published-page');
   const before = (await frame.boundingBox())!;
-  assert.deepEqual([before.x, before.width], [0, 390-38]);
+  assert.deepEqual([before.x, before.width], [0, 390]);
   assert.ok(before.height > 600, `${before.height}`);
   await page.getByRole('button', { name: /^Commentaires/ }).first().click();
   await page.getByText('Great heading').first().waitFor();
@@ -642,6 +642,55 @@ test('on a phone the page stays visible above the comment sheet', { timeout: 90_
   assert.equal(after.width,before.width);
   assert.ok(after.height>300 && Math.abs(after.y+after.height-sheet.y)<1);
   assert.equal(sheet.width,390);
+});
+
+test('on a phone the page keeps the full width before and after the first comment', { timeout: 90_000 }, async (t) => {
+  const published = Buffer.from('<!doctype html><head><meta name="viewport" content="width=device-width">' + readerAgentTag +
+    '</head><h1 data-anchor-id="heading">Published page</h1><p id="text">' + 'Words that wrap over several lines. '.repeat(12) + '</p>');
+  let wrapping: number[][] | undefined;
+  for (const openThreads of [0, 1]) {
+    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', selection: true, hasTouch: true,
+      openThreads, published, viewport: { width: 390, height: 844 } });
+    const text = page.frameLocator('iframe.published-page').locator('#text');
+    const check = async (step: string) => {
+      const frame = (await page.locator('iframe.published-page').boundingBox())!;
+      assert.deepEqual([frame.x, frame.width], [0, 390], `${openThreads} comments, ${step}`);
+      const lines = await text.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return [...range.getClientRects()].map(({ left, width }) => [left, width]);
+      });
+      assert.ok(lines.length > 3);
+      assert.deepEqual(lines, wrapping ??= lines, step);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+      assert.equal(await text.evaluate(() => document.documentElement.scrollWidth), 390);
+    };
+    await page.getByRole('button', { name: openThreads ? /^Commentaires, 1 fil/ : /^Commentaires, 0 fil/ }).waitFor();
+    await text.waitFor();
+    const pin = page.locator('button.st-review-pin');
+    if (openThreads) {
+      await pin.waitFor();
+      const box = (await pin.boundingBox())!;
+      const frame = (await page.locator('iframe.published-page').boundingBox())!;
+      const heading = (await page.frameLocator('iframe.published-page').locator('h1').boundingBox())!;
+      assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y >= frame.y, JSON.stringify(box));
+      assert.ok(box.width >= 32 && box.height >= 32, 'touch target');
+      assert.ok(box.x + box.width / 2 > 390 - 32 && Math.abs(box.y + box.height / 2 - heading.y) <= 16, 'upper-right corner');
+    } else assert.equal(await pin.count(), 0);
+    await check('panel closed');
+    await addFromBar(page);
+    await check('panel open');
+    await text.tap();
+    await page.getByRole('dialog', { name: 'Nouveau commentaire' }).waitFor();
+    await check('after the first tap');
+    if (openThreads) {
+      await page.keyboard.press('Escape');
+      await page.getByRole('dialog', { name: 'Nouveau commentaire' }).waitFor({ state: 'hidden' });
+      await pin.tap();
+      await page.getByText('Great heading').first().waitFor();
+      await check('thread open');
+    }
+  }
 });
 
 for (const failAgent of ['abort', '404'] as const) {
