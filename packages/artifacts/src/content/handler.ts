@@ -59,6 +59,16 @@ export interface ContentResponse {
   stream?: AsyncIterable<Uint8Array> & { cancel?(): Promise<void> };
 }
 
+/** One file described without opening it: the answer `handle` would give, plus its key, size and range. */
+export interface ContentDescription extends ContentResponse {
+  key?: string;
+  size?: number;
+  mimeType?: string;
+  digest?: string;
+  /** Signed range form `bytes=a-b`, present only on a 206 description. */
+  range?: string;
+}
+
 export interface ContentHandlerDeps {
   acls: AclStore;
   lifecycle: LifecycleService;
@@ -574,6 +584,124 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     };
   }
 
+  /**
+   * The resolution of `serveFile` without opening anything: same ACL, manifest, verified
+   * reference and range checks, so the headers are those `handle` would send. A legacy
+   * manifest without a size cannot be described this way and refuses as missing; `handle`
+   * still serves it by reading.
+   */
+  async function describeFile(
+    artifactId: string,
+    releaseId: string,
+    createdAt: string | undefined,
+    manifest: string,
+    filePath: string,
+    rangeHeader: string | undefined,
+    accept: string | undefined,
+  ): Promise<ContentDescription> {
+    const acl = await deps.acls.getArtifactAcl(artifactId);
+    if (acl === undefined) return fail(404);
+    if (acl.storageScopeId === undefined) return fail(500);
+    const mode = deps.contentMode ?? 'safe';
+    const parsed = JSON.parse(manifest) as { files?: ManifestFile[]; publicationMode?: unknown };
+    let file = (parsed.files ?? []).find((entry) => entry.path === filePath);
+    let servedPath = filePath;
+    if ((file === undefined || typeof file.digest !== 'string') &&
+      mode === 'application' && isHistoryFallback(filePath, accept)) {
+      file = (parsed.files ?? []).find((entry) => entry.path === 'index.html');
+      servedPath = 'index.html';
+    }
+    if (file === undefined || typeof file.digest !== 'string') return fail(404);
+    const scriptHashes = mode === 'application' ? deps.getScriptHashes?.(servedPath) : undefined;
+    const hex = file.digest.startsWith('sha256:') ? file.digest.slice(7) : file.digest;
+    const key = `artifacts/${acl.storageScopeId}/blobs/sha256/${hex}`;
+    const mimeType = typeof file.mimeType === 'string' ? file.mimeType : 'application/octet-stream';
+    const emitRange = (result: string): void => {
+      if (deps.metrics !== undefined && rangeHeader !== undefined) {
+        deps.metrics.emit({ name: 'content_range_requests', labels: { result } });
+      }
+    };
+    const describeSize = (size: number): ContentDescription => {
+      const plan = rangePlan({ size, rangeHeader, emitRange,
+        headersFor: (length) => contentHeaders({ mimeType, size: length,
+          assetCacheSeconds: deps.assetCacheSeconds, mode, scriptHashes }) });
+      if (plan.status === 416) return { ...plan.response, key, size, mimeType, digest: hex };
+      if (plan.range) emitRange('206');
+      return { status: plan.status, headers: plan.headers, key, size, mimeType, digest: hex,
+        ...(plan.range ? { range: `bytes=${plan.range.start}-${plan.range.endInclusive}` } : {}) };
+    };
+    if (deps.versions !== undefined) {
+      let ref: VerifiedBlobRef | undefined;
+      if (deps.references === undefined) {
+        ref = pinnedRefFor(key, file);
+      } else {
+        const stored = await deps.references.read(releaseId).catch(() => null);
+        if (stored === null) return fail(404);
+        if (stored === undefined) {
+          if (!(await isHistoricalRelease(createdAt, parsed.publicationMode))) return fail(404);
+          if (deps.allowLegacyPins === true) ref = pinnedRefFor(key, file);
+          if (ref === undefined) {
+            if (deps.allowLegacyReads !== true || deps.blobs.openBlobBody === undefined ||
+                typeof file.size !== 'number') return fail(404);
+            return describeSize(file.size);
+          }
+        } else {
+          const sidecar = parseVersionedReferenceDocument(stored);
+          if (sidecar === undefined || sidecar.releaseId !== releaseId) return fail(404);
+          ref = referenceFromDocument(sidecar, servedPath, key);
+        }
+      }
+      if (ref === undefined) return fail(404);
+      if (typeof file.size === 'number' && file.size !== ref.byteLength) return fail(404);
+      return describeSize(ref.byteLength);
+    }
+    return typeof file.size === 'number' ? describeSize(file.size) : fail(404);
+  }
+
+  /** The checks of `handle` for one file, without opening it. A ticket is never redeemed here. */
+  async function describeRequest(request: ContentRequest): Promise<ContentDescription> {
+    if (request.method !== 'GET' && request.method !== 'HEAD') return fail(404);
+    if (isServiceWorkerRequest(request)) return fail(404);
+    const origin = parseContentHost(request.host, deps.baseDomain);
+    if (origin === undefined) return fail(404);
+    const [current, byRelease] = await Promise.all([
+      deps.publication.getCurrent(origin.id),
+      deps.publication.getRelease(origin.id),
+    ]);
+    let artifactId: string;
+    let release: { releaseId: string; manifest: string; createdAt?: string };
+    if (current !== undefined) {
+      artifactId = origin.id;
+      release = current;
+    } else if (byRelease !== undefined) {
+      artifactId = byRelease.artifactId;
+      release = byRelease;
+    } else {
+      return fail(404);
+    }
+    if (request.ticket !== undefined) return fail(401);
+    const token = parseGrantCookie(request.cookie);
+    if (token === undefined) return fail(401);
+    let claims;
+    try {
+      claims = deps.grants.verify(token);
+    } catch {
+      return fail(401);
+    }
+    if (claims.artifactId !== artifactId || claims.releaseId !== release.releaseId) return fail(401);
+    if (request.actorId !== undefined && request.actorId !== claims.subjectId) return fail(401);
+    if (!(await canReadNow(artifactId, claims.subjectId))) return fail(404);
+    const filePath = resolveContentPath(request.path);
+    if (filePath === undefined || isServiceWorkerPath(filePath)) return fail(404);
+    const described = await describeFile(artifactId, release.releaseId, release.createdAt, release.manifest,
+      filePath, request.range, request.accept);
+    if (request.method === 'HEAD') {
+      const { bytes: _bytes, body: _body, ...head } = described;
+      return head;
+    }
+    return described;
+  }
+
   async function handle(request: ContentRequest): Promise<ContentResponse> {
       if (request.method !== 'GET' && request.method !== 'HEAD') return fail(404);
       if (isServiceWorkerRequest(request)) return fail(404);
@@ -647,6 +775,14 @@ export function createContentHandler(deps: ContentHandlerDeps) {
         return head;
       }
       return response;
+    },
+    /** Describe one file with the checks and headers of `handle`, opening nothing. */
+    async describe(request: ContentRequest): Promise<ContentDescription> {
+      try {
+        return await describeRequest(request);
+      } catch {
+        return fail(500);
+      }
     },
   };
 }
