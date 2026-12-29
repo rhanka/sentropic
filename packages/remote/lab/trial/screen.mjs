@@ -7,12 +7,14 @@ export const words = {
   send: 'Envoyer le message', checked: "J'ai vérifié sur mon poste, reprendre", retry: 'Réessayer', clear: 'Effacer ici',
   list: 'Portefeuilles et conversations', more: 'Options des portefeuilles', expandAll: 'Tout développer', older: 'Messages précédents',
   command: 'Commence par un mot', oneLine: 'Mets ton texte sur une seule ligne', kept: 'Ton texte n’est pas parti', keptUnread: 'Non envoyé',
-  unconfirmed: 'On ne sait pas si ton texte est arrivé', cut: 'Reconnexion du chat', cutField: 'Liaison coupée',
+  unconfirmed: /On ne sait pas si ton texte est arrivé/u, cut: 'Reconnexion du chat', cutField: 'Liaison coupée',
   gone: /n’est plus partagée|retirée du partage|Conversation fermée|Conversation indisponible/u,
   away: /poste absent|n’est plus relié|Aucun poste connecté/u,
   stop: 'Couper Remote', confirmStop: 'Confirmer l’arrêt', stopped: 'Tu as tout arrêté', reopen: 'Rouvrir avec ma passkey', menu: 'Menu',
   code: '#workstation-code', review: 'Examiner la demande', approve: 'Approuver avec ta passkey', enrolled: /Poste inscrit/u,
 };
+/** The doubt about a text: Claude has the sentence of the terminal, and the other one only while its conversation cannot be read. */
+export const unconfirmed = (tool) => tool === 'claude' ? /Ton texte n’est pas confirmé|On ne sait pas si ton texte est arrivé/u : words.unconfirmed;
 export const marks = {
   row: 'button[data-session-id]:not([aria-disabled])', anyRow: '[data-session-id]', field: '#conversation textarea', hint: '#conversation .compose p[role="status"]',
   thread: '#conversation [role="log"]', turn: '#conversation .st-chatMessage', person: '.st-chatMessage--user', text: '.st-chatMessage__text',
@@ -97,6 +99,21 @@ export async function send(phone, text) {
   const { at } = await page.tap(`=${words.send}`, 'button');
   const asked = await passkey(phone, () => page.typed.length > from);
   return { at, from, asked };
+}
+
+/** What gives the field back after a doubt: Claude asks for a look at the workstation, the others offer to send again. */
+export const wayBack = (tool) => tool === 'claude' ? words.checked : words.retry;
+/** « J'ai vérifié sur mon poste, reprendre »: control comes back, with the passkey or without, and the draft stays. Nothing leaves. */
+export async function takeBack(phone) {
+  await phone.page.tap(`=${words.checked}`, 'button');
+  await passkey(phone);
+  await phone.page.until('the text may leave', `lab.find(${quoted(`=${words.send}`)}, 'button')`, 10_000);
+}
+/** The person sends the same text again after a doubt. `enough`: it arrived, and no passkey is waited for. */
+export async function sendAgain(phone, tool, enough) {
+  if (tool === 'claude') await takeBack(phone);
+  await phone.page.tap(`=${tool === 'claude' ? words.send : words.retry}`, 'button');
+  return passkey(phone, enough);
 }
 
 /** The approval of a workstation, as the owner gives it: the address, the code, the comparison of the key, the passkey. */

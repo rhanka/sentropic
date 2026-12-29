@@ -2,7 +2,7 @@
 //   walk.mjs before              step 3: the session shared by the former agent, as the phone shows it
 //   walk.mjs down                step 4: h2a stops the former agent; how long the page takes to say it
 //   walk.mjs after               steps 7 to 9: the list, its portfolios, the same last message
-//   walk.mjs tools [tool]        step 9: « reply OK » once and answered once; `/help` and two lines never leave; the time of each check
+//   walk.mjs tools [tool]        step 9: « reply OK » once and answered once; `/help` and two lines never leave, but for Claude, which takes two lines as one text; the time of each check
 //   walk.mjs question [tool]     a question opens between a text and its Return: the Return must never answer it
 //   walk.mjs new [tool]          /new at the workstation closes the chat; nothing reaches the new conversation
 //   walk.mjs off-page [tool]     `off` while the person reads the middle of the conversation
@@ -12,14 +12,14 @@
 //   walk.mjs stop-site           second stop: « Couper Remote » on the phone, then the passkey opens the site again
 //   walk.mjs back                the way back: the former agent serves again
 //   walk.mjs look, picture       for trial-dry, without h2a: the page and its sign-in; a picture
-// `tool`: codex, muse or vibe; all three without it. The sessions of the sandbox are named fake-codex, fake-muse and fake-vibe.
+// `tool`: codex, muse, vibe or claude; all four without it. The sessions of the sandbox are named fake-codex, fake-muse, fake-vibe and fake-claude.
 // A line that begins with >>> is for h2a; the walk waits for it. A part ends by itself within eight minutes (phone.mjs).
 import { setTimeout as sleep } from 'node:timers/promises';
 import { asked, walk } from '../phone.mjs';
-import { awaited, conversation, desk, drop, event, events, field, isListed, marks, moreTurns, offers, openSession, openSite, passkey, put, rows, said, saying, send, showList, times, words, write } from './screen.mjs';
+import { awaited, conversation, desk, drop, event, events, field, isListed, marks, moreTurns, offers, openSession, openSite, passkey, put, rows, said, saying, send, sendAgain, showList, takeBack, times, unconfirmed, wayBack, words, write } from './screen.mjs';
 
 const [part, only] = asked;
-const all = ['codex', 'muse', 'vibe'];
+const all = ['codex', 'muse', 'vibe', 'claude'];
 if (only && !all.includes(only)) throw new Error(`unknown tool: ${only}`);
 const tools = only ? [only] : all;
 const titleOf = (tool) => `fake-${tool}`;
@@ -91,7 +91,7 @@ const parts = {
   async after({ page, attempt }) {
     await openSite(page);
     await attempt('steps 7 to 9: the new list', async () => {
-      await page.until('the three sessions', `${JSON.stringify(all.map(titleOf))}.every((title) => [...lab.all()].some((node) => node.matches(${JSON.stringify(marks.anyRow)}) && lab.label(node).includes(title)))`, 60_000);
+      await page.until('the four sessions', `${JSON.stringify(all.map(titleOf))}.every((title) => [...lab.all()].some((node) => node.matches(${JSON.stringify(marks.anyRow)}) && lab.label(node).includes(title)))`, 60_000);
       await showList(page);
       return { rows: await rows(page), portfolios: (await said(page)).slice(0, 900), capture: await page.shot('list') };
     });
@@ -108,7 +108,18 @@ const parts = {
       if (!await attempt(`${tool}: opened`, () => openSession(page, titleOf(tool)))) continue;
       await attempt(`${tool}: « reply OK » arrives once and is answered`, () => answered(phone, tool, 'first text', fresh('reply OK'), `OK ${tool}`));
       await attempt(`${tool}: a second text`, () => { const text = fresh('second text'); return answered(phone, tool, 'second text', text, `${tool} read: ${text}`); });
-      await attempt(`${tool}: a command and two lines stay on the phone`, async () => ({ command: await kept(phone, tool, '/help', words.command), twoLines: await kept(phone, tool, 'one\ntwo', words.oneLine) }));
+      if (tool === 'claude') await attempt('claude: two lines arrive as one text', async () => {
+        // The page closes nothing here: Claude takes several lines, and a command is its own business.
+        const text = `${fresh('one')}\ntwo`;
+        const start = Date.now();
+        await send(phone, text);
+        await event(tool, start, ({ what }) => what === 'answered', 'the answer', 10_000);
+        await sleep(1_000);
+        const sent = events(tool, start).filter(({ what }) => what === 'sent').map(({ text: given }) => given);
+        must(sent.length === 1 && sent[0] === text, 'the two lines are not one text', sent);
+        return { sent, capture: await page.shot('claude-two-lines') };
+      });
+      else await attempt(`${tool}: a command and two lines stay on the phone`, async () => ({ command: await kept(phone, tool, '/help', words.command), twoLines: await kept(phone, tool, 'one\ntwo', words.oneLine) }));
       await attempt(`${tool}: no text while it works`, async () => {
         const slow = fresh('slow 6');
         const start = Date.now();
@@ -136,7 +147,7 @@ const parts = {
         const text = fresh('hello there');
         const tap = await send(phone, text);
         await event(tool, start, ({ what }) => what === 'question', 'its question', 10_000);
-        const at = await page.until('what the page says', `[${JSON.stringify(words.unconfirmed)}, ${JSON.stringify(words.kept)}, ${JSON.stringify(words.keptUnread)}].some((words) => document.body.innerText.includes(words))`, 10_000);
+        const at = await page.until('what the page says', `${unconfirmed(tool)}.test(document.body.innerText) || [${JSON.stringify(words.kept)}, ${JSON.stringify(words.keptUnread)}].some((words) => document.body.innerText.includes(words))`, 10_000);
         await sleep(1_500);
         const since = events(tool, start);
         must(!since.some(({ what }) => what === 'return'), 'A RETURN REACHED THE QUESTION', since);
@@ -149,8 +160,7 @@ const parts = {
         await event(tool, start, ({ what }) => what === 'question-closed', 'the end of its question');
         await sleep(1_500);
         const again = Date.now();
-        await page.tap(`=${words.retry}`, 'button');
-        await passkey(phone, () => events(tool, again).some(({ what }) => what === 'sent'));
+        await sendAgain(phone, tool, () => events(tool, again).some(({ what }) => what === 'sent'));
         const sent = await event(tool, again, ({ what }) => what === 'sent', 'the text, sent again', 15_000);
         must(sent.text === text, 'the text was joined to another one', sent);
         return { guard, says, capture, sentAgainMs: sent.at - again };
@@ -224,15 +234,15 @@ const parts = {
         const count = events(tool, start).filter(({ what, text: sent }) => what === 'sent' && sent.includes(text)).length;
         must(count <= 1, 'the text left twice', count);
         const capture = await page.shot(`${tool}-cut`);
-        if (count === 0 && await page.evaluate(`Boolean(lab.find(${JSON.stringify(`=${words.retry}`)}, 'button'))`)) {
-          await page.tap(`=${words.retry}`, 'button');
-          await passkey(phone, () => events(tool, start).some(({ what }) => what === 'sent'));
+        const doubted = unconfirmed(tool).test(await said(page));
+        if (count === 0 && await offers(page, wayBack(tool))) {
+          await sendAgain(phone, tool, () => events(tool, start).some(({ what }) => what === 'sent'));
           await event(tool, start, ({ what, text: sent }) => what === 'sent' && sent === text, 'the text, sent again', 15_000);
           await sleep(1_500);
         }
         const written = events(tool, start).filter(({ what }) => what === 'sent').map(({ text: sent }) => sent);
         must(written.every((sent) => sent === text) && written.length <= 1, 'the text left twice or was joined', written);
-        return { sentAtOnce: count, sentInAll: written.length, says: seen?.hint, holds: seen?.holds, capture };
+        return { sentAtOnce: count, sentInAll: written.length, notConfirmed: doubted, says: seen?.hint, holds: seen?.holds, capture };
       });
     }
   },
@@ -255,7 +265,7 @@ const parts = {
       const tap = await send(phone, text);
       const given = await event(tool, start, ({ what }) => what === 'text', 'the text', 10_000);
       const { to } = await kill;
-      const at = await page.until('the page says that it may not have arrived', `document.body.innerText.includes(${JSON.stringify(words.unconfirmed)})`, 60_000);
+      const at = await page.until('the page says that it may not have arrived', `${unconfirmed(tool)}.test(document.body.innerText)`, 60_000);
       const [seen, now] = [await field(page), count()];
       must(now.sent === 0, 'the Return arrived before the end of the agent: this is another case, play it again', now);
       must(now.left === 1 && now.typed === 1, 'the text did not leave exactly once', now);
@@ -272,7 +282,7 @@ const parts = {
       must(now.left === 1 && now.typed === 1 && now.sent === 0, 'THE TEXT LEFT AGAIN BY ITSELF', now);
       const seen = await field(page);
       must(seen?.holds === text, 'the draft is lost', seen);
-      must((await said(page)).includes(words.unconfirmed), 'the page no longer says that the text may not have arrived', seen);
+      must(unconfirmed(tool).test(await said(page)), 'the page no longer says that the text may not have arrived', seen);
       const ways = [];
       for (const name of [words.checked, words.retry, words.clear]) if (await offers(page, name)) ways.push(name);
       must(ways.includes(words.checked) || ways.includes(words.retry), 'nothing gives the field back with its draft', ways);
@@ -287,7 +297,7 @@ const parts = {
       const again = Date.now();
       const checked = back.ways.includes(words.checked);
       if (checked) {
-        await page.tap(`=${words.checked}`, 'button');
+        await takeBack(phone);
         await page.until('the field open', `(() => { const node = document.querySelector(${JSON.stringify(marks.field)}); return node && !node.readOnly && !node.disabled; })()`, 10_000);
         await sleep(1_000);
         must((await field(page)).holds === text && count().left === 1, 'the field did not come back with its draft, and nothing sent', count());

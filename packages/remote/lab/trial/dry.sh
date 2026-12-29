@@ -6,7 +6,7 @@ dry_removal=90
 # For the dry start alone: 8,500 MiB held for 60 s, and the stop under 6,000 (trial.sh).
 dry_least_memory=8500
 dry=$run/dry
-line_tools='codex muse vibe'
+line_tools='codex muse vibe claude'
 
 dry() {
   [ -n "$RUN" ] || refuse 'RUN names the CI run whose image is the site: see trial-runs'
@@ -35,7 +35,7 @@ dry() {
     dry_step 'the phone opens the page and signs in' walk look || true
     dry_step 'a key is asked for and approved, without h2a' dry_approve || true
     dry_step 'remote.env has its four names' names || true
-    if dry_step 'the three fake tools start and answer' dry_tools_start; then
+    if dry_step 'the four fake tools start and answer' dry_tools_start; then
       dry_step 'check-tools.sh' dry_tools_check || true
       dry_step 'check-tools.sh after /new' dry_tools_new || true
     fi
@@ -155,9 +155,9 @@ dry_tools_check() {
 }
 dry_tools_new() {
   for tool in $line_tools; do : > "$dry/exchange/new-$tool"; done
-  # Codex and Muse start again under the same number, Vibe changes its server.
+  # Codex and Muse start again under the same number, Vibe changes its server, Claude its record and then its transcript.
   dry_events ready 2 codex muse
-  dry_events new 1 vibe
+  dry_events new 1 vibe claude
   dry_tools_check
 }
 # Only programs whose own files or command line lie in run/dry: never one that somebody else started. It never fails.

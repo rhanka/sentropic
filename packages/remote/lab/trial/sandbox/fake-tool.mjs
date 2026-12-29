@@ -1,4 +1,4 @@
-// One small program in the place of Codex, Muse and Vibe, for the trial of Remote. It never calls a model: it holds a made-up
+// One small program in the place of Codex, Muse, Vibe and Claude, for the trial of Remote. It never calls a model: it holds a made-up
 // conversation open for writing exactly as the real tool does, shows what is typed, writes it as a turn and answers it.
 // The readers of cluster-mesh prove a tool by its process, its files and its locks, never by a name alone: install-tools.sh
 // lays out that process (a copy of node under the name of each program) and starts this file in it. No reader is changed.
@@ -11,7 +11,7 @@
 //   events-<tool>.jsonl   each text, Return, question and turn, with its time: the walk of the phone reads it
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -24,16 +24,17 @@ if (tool === 'vibe-server') {
 } else await terminal();
 
 async function terminal() {
-  if (!['codex', 'muse', 'vibe'].includes(tool) || !root || !exchange || !startId || !process.stdin.isTTY) throw new Error('start this program by install-tools.sh, in a terminal');
+  if (!['codex', 'muse', 'vibe', 'claude'].includes(tool) || !root || !exchange || !startId || !process.stdin.isTTY) throw new Error('start this program by install-tools.sh, in a terminal');
   process.umask(0o077);
   const cwd = process.cwd();
   const event = (what, fields = {}) => appendFileSync(join(exchange, `events-${tool}.jsonl`), `${JSON.stringify({ at: Date.now(), what, pid: process.pid, ...fields })}\n`);
-  const store = { codex, muse, vibe }[tool](startId);
+  const store = { codex, muse, vibe, claude }[tool](startId);
   let line = '';
   let turn; // The turn that goes on: { id, timer } or { id, question }.
   let armed = false;
+  let pasting = false;
 
-  const show = (text = '') => process.stdout.write(`\r\x1b[K${text ? `${text.replaceAll('\n', '\r\n')}\r\n` : ''}${turn?.question ? '? ' : turn ? '* ' : '> '}${line}`);
+  const show = (text = '') => process.stdout.write(`\r\x1b[K${text ? `${text.replaceAll('\n', '\r\n')}\r\n` : ''}${turn?.question ? '? ' : turn ? '* ' : '> '}${line.replaceAll('\n', '\r\n')}`);
 
   function finish(answer) {
     const { id } = turn;
@@ -47,7 +48,7 @@ async function terminal() {
     const text = line.trim();
     line = '';
     if (!text) { show(); return; }
-    if (text === '/new') { renew(); return; }
+    if (text === '/new' || (tool === 'claude' && text === '/clear')) { renew(); return; }
     const id = randomUUID();
     store.ask(id, text);
     event('sent', { id, text });
@@ -62,8 +63,11 @@ async function terminal() {
     if (turn) return;
     turn = { id: randomUUID(), question: true };
     // As the real tools: the turn goes on without an end, so their readers say « busy ».
-    store.ask(turn.id, 'a check asked for by the trial');
-    store.answer(turn.id, 'May I run the made-up command? 1. Yes 2. No');
+    if (store.wait) store.wait();
+    else {
+      store.ask(turn.id, 'a check asked for by the trial');
+      store.answer(turn.id, 'May I run the made-up command? 1. Yes 2. No');
+    }
     event('question', { id: turn.id, waits: line });
     show('May I run the made-up command?  1. Yes  2. No');
   }
@@ -74,11 +78,26 @@ async function terminal() {
     event('question-closed', { id, how });
     show(`(question closed: ${how})`);
   }
+  /** Escape during a turn of Claude, as the page sends it to stop an answer. */
+  function stop() {
+    clearTimeout(turn.timer);
+    event('stopped', { id: turn.id });
+    turn = undefined;
+    store.stop();
+    show('(stopped)');
+  }
+  /** Claude: what lies between the marks of a paste, or comes in one block, is text. Only a Return that comes alone sends it. */
+  function keysOf(data) {
+    return data.split(/(\x1b\[20[01]~)/u).map((piece) => {
+      if (/^\x1b\[20[01]~$/u.test(piece)) { pasting = piece === '\x1b[200~'; return ''; }
+      return pasting || piece.length > 1 ? piece.replace(/\r\n?/gu, '\n') : piece;
+    }).join('');
+  }
   function renew() {
     if (turn?.timer) clearTimeout(turn.timer);
     const id = randomUUID();
     event('new', { id });
-    if (tool === 'vibe') { turn = undefined; store.renew(id); show('(new conversation)'); return; }
+    if (store.renew) { turn = undefined; store.renew(id); show('(new conversation)'); return; }
     // The lock of Codex and the command line of Muse name their conversation: the same process starts again with the other name.
     process.stdin.setRawMode(false);
     process.stdout.write('\r\n(new conversation)\r\n');
@@ -88,19 +107,20 @@ async function terminal() {
   }
 
   process.stdin.setRawMode(true);
+  if (tool === 'claude') process.stdout.write('\x1b[?2004h'); // The page then marks a text of several lines as one paste.
   process.stdin.setEncoding('utf8').on('data', (data) => {
     // The reports that a terminal sends by itself are no text.
-    const text = data.replace(/\x1b\[(?:[IO]|<\d+;\d+;\d+[Mm]|\?[\d;]*[a-z]|\d*(?:;\d+)*[A-DFHR~])/gu, '');
+    const text = (tool === 'claude' ? keysOf(data) : data).replace(/\x1b\[(?:[IO]|<\d+;\d+;\d+[Mm]|\?[\d;]*[a-z]|\d*(?:;\d+)*[A-DFHR~])/gu, '');
     if (!text) return;
     if (/[^\r\n\x1b\x7f\x03]/u.test(text)) event('text', { text: text.replace(/[\r\n]+$/u, '') });
     for (const letter of text) {
-      if (letter === '\r' || letter === '\n') {
+      if (letter === '\r' || (letter === '\n' && tool !== 'claude')) {
         event('return', { waits: line, during: turn?.question ? 'question' : turn ? 'work' : 'rest' });
         // This is what the guard must prevent: a Return that answers a question in the place of the person.
         if (turn?.question) closeQuestion('ANSWERED BY A RETURN');
         else if (!turn) submit();
-      } else if (letter === '\x1b') { if (turn?.question) closeQuestion('escape'); } else if (letter === '\x7f') line = line.slice(0, -1);
-      else if (letter === '\x03') { event('ctrl-c'); line = ''; } else if (letter >= ' ') line += letter;
+      } else if (letter === '\x1b') { if (turn?.question) closeQuestion('escape'); else if (turn && store.stop) stop(); } else if (letter === '\x7f') line = line.slice(0, -1);
+      else if (letter === '\x03') { event('ctrl-c'); line = ''; } else if (letter >= ' ' || (tool === 'claude' && /[\n\t]/u.test(letter))) line += letter;
     }
     if (armed && line) openQuestion();
     show();
@@ -116,7 +136,7 @@ async function terminal() {
     if (existsSync(clears)) { rmSync(clears); event('cleared', { held: line }); line = ''; show(); }
     if (existsSync(renews)) { rmSync(renews); renew(); }
   }, 50);
-  const leave = () => { event('ends'); store.close?.(); process.stdin.setRawMode(false); process.exit(); };
+  const leave = () => { event('ends'); store.close?.(); if (tool === 'claude') process.stdout.write('\x1b[?2004l'); process.stdin.setRawMode(false); process.exit(); };
   for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, leave);
 
   for (let number = 1; number <= Number(FAKE_TURNS); number += 1) {
@@ -168,6 +188,65 @@ async function terminal() {
       answer(runId, text) { step(runId, { kind: 'assistant_message_committed', text }); },
       end(runId) { step(runId, { kind: 'terminal', terminal: 'completed' }); },
     };
+  }
+
+  /**
+   * Claude Code 2.1.358: one record that the process writes about itself, by its number and its start, and one transcript, which it does
+   * not keep open. /new keeps the process: its record names another conversation, whose file comes with its first message.
+   */
+  function claude(first) {
+    const base = process.env.CLAUDE_CONFIG_DIR;
+    if (!base?.startsWith(`${root}/`)) throw new Error('the folder of the fake Claude must lie in the one of install-tools.sh');
+    const folder = join(base, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-')); // As the reader: without the flag u, one sign for each unit.
+    const own = join(base, 'sessions', `${process.pid}.json`);
+    for (const one of [folder, join(base, 'sessions')]) mkdirSync(one, { recursive: true });
+    const stat = readFileSync('/proc/self/stat', 'utf8');
+    const [procStart, startedAt, version] = [stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19], Date.now(), '2.1.358'];
+    let [id, parent, prompt, call] = [first, null];
+    function state(status, waitingFor) {
+      const now = Date.now();
+      writeFileSync(`${own}.new`, JSON.stringify({ pid: process.pid, sessionId: id, cwd, startedAt, procStart, version, kind: 'interactive', entrypoint: 'cli',
+        name: 'fake-claude', nameSource: 'user', status, waitingFor, updatedAt: now, statusUpdatedAt: now }), { mode: 0o600 });
+      renameSync(`${own}.new`, own);
+    }
+    function row(type, fields) {
+      const uuid = randomUUID();
+      appendFileSync(join(folder, `${id}.jsonl`), `${JSON.stringify({ parentUuid: parent, isSidechain: false, userType: 'external', cwd, sessionId: id, version, entrypoint: 'cli', type, ...fields, uuid, timestamp: new Date().toISOString() })}\n`, { mode: 0o600 });
+      parent = uuid;
+    }
+    const says = (block, stopReason) => row('assistant', { message: { id: `msg_${randomUUID()}`, type: 'message', role: 'assistant', model: 'made-up', content: [block], stop_reason: stopReason } });
+    const hears = (content) => row('user', { promptId: prompt, message: { role: 'user', content } });
+    const turns = {
+      ask(_, text) { prompt = randomUUID(); state('busy'); hears(text); },
+      answer(_, text) { says({ type: 'text', text }, 'end_turn'); },
+      end() {
+        if (call) hears([{ type: 'tool_result', tool_use_id: call, content: 'made-up result', is_error: false }]);
+        call = undefined;
+        row('system', { subtype: 'turn_duration', durationMs: 1, isMeta: false });
+        state('idle');
+      },
+      /** A permission is asked for: no new message of the person, a call without its result, and the record says « waiting ». */
+      wait() {
+        call = `toolu_${randomUUID()}`;
+        says({ type: 'tool_use', id: call, name: 'Bash', input: { command: 'made-up-command' } }, 'tool_use');
+        state('waiting', 'permission prompt');
+      },
+      stop() { hears([{ type: 'text', text: '[Request interrupted by user]' }]); state('idle'); },
+      renew(next) {
+        [id, parent, prompt, call] = [next, null];
+        state('idle');
+        // Without a message, Claude has no file and nothing can be shared: a made-up turn comes a second later, as the others have one.
+        setTimeout(() => {
+          if (id !== next || prompt) return;
+          turns.ask(next, 'made-up question 1');
+          turns.answer(next, 'made-up answer 1 of claude');
+          turns.end();
+        }, 1_000);
+      },
+      close() { rmSync(own, { force: true }); },
+    };
+    state('idle');
+    return turns;
   }
 
   /** Vibe 3.2.7: a store whose journal is chained by its digests, and a private server that holds the lock of the conversation. */

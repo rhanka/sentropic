@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const [exchange, tool] = process.argv.slice(2);
-if (!exchange || !['codex', 'muse', 'vibe'].includes(tool)) throw new Error('kill-agent.mjs <exchange folder> codex|muse|vibe');
+if (!exchange || !['codex', 'muse', 'vibe', 'claude'].includes(tool)) throw new Error('kill-agent.mjs <exchange folder> codex|muse|vibe|claude');
 const folder = join(process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config'), 'sentropic', 'h2a');
 if (folder.startsWith(join(userInfo().homedir, '.config') + '/')) throw new Error('this is the real configuration of the account, not the one of a sandbox: nothing was killed');
 const ours = (pid) => {
