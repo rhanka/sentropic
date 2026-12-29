@@ -115,11 +115,10 @@
 /* The DS flash is measured before the side pane resizes the frame. Our
    selected polygon or outline already follows the current viewport. */
 .reader-review .st-review-layer__flash-rect {display:none}
-.reader-review.marked iframe.published-page {width:calc(100% - 38px)}
-/* The phone sheet opens below the page. Keep the pin gutter stable so
-   the first tap never reflows every line of a wide table. */
-@media(max-width:47.999rem){
-  .reader-review.writable iframe.published-page {width:calc(100% - 38px)}
+/* A phone page always keeps the full width: pins lie over it, so neither
+   the first tap nor the first comment reflows a line. */
+@media(min-width:48rem){
+  .reader-review.marked iframe.published-page {width:calc(100% - 38px)}
 }
 .reader-review .review-legacy-outline {stroke:var(--ink); stroke-width:1.5; fill:var(--wash)}
 .reader-review .st-review-layer__pin-slot button.st-review-pin {
@@ -130,6 +129,15 @@
 .reader-review button.st-review-pin::after {content:attr(data-pin-index)}
 .reader-review .st-review-layer__pin-slot button.st-review-pin:is(:hover,[data-active=true]) {
   box-shadow:0 0 0 4px var(--wash)
+}
+/* A 22px disc hides less text. Its border keeps the 32px touch target. */
+@media(max-width:47.999rem){
+  .reader-review .st-review-layer__pin-slot button.st-review-pin {
+    border:5px solid transparent; background-clip:padding-box; font-size:11px;
+  }
+  .reader-review .st-review-layer__pin-slot button.st-review-pin:is(:hover,[data-active=true]) {
+    border-color:var(--wash); box-shadow:none;
+  }
 }
 .reader-review .reply textarea {font-size:16px}
 [data-color-mode=dark] iframe.published-page {color-scheme:dark}

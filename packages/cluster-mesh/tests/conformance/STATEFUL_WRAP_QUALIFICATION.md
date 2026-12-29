@@ -76,7 +76,7 @@ All commands below use `ENV=test-cm-mcp-wrap` last.
   passed for this repair; the qualified package archives are unchanged.
 - `make memory-l5-pack STAGE=pre-candidate`: regenerated and verified two archives
   and 44 contracts. P1 manifest SHA-256:
-  `732b96bc3284fb6f38cf031bd33a9cfe341ee7bc8129741f7e9726a371b66d53`.
+  `90b426e67c87a82abca8dc0b938ebf0abe253896b1607b96bb6f0b2423a4b2c7`.
   The private broker now resolves platform ^0.4.0; the prior P1 proof is retained
   under its immutable history identity. Both public API extractors passed.
 - Harness C1 and C2 passed for the authored changes. During the main merge,

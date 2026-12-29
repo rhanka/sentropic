@@ -11,9 +11,9 @@ E11b closes the two candidate input gaps from #818: the standalone C6 declaratio
 | Mesh SHA-256 | `7aeb92cfb97ef013ee0d6d50162f5b8dedebd51a44af2018c2e24ada2395e271` |
 | Mesh integrity | `sha512-riNCegTubf6lYa/WWJbdN6rWV0hztGPDmn+PemY1nSYjQIOI4ve2nMUXNo5PiAoZRhKEHvsyDoNF0ktJk3Ah2g==` |
 | Standalone C6 declaration | `contracts/engram-memory-neutral-contract-v1.d.ts`, SHA-256 `5a8c13c51eb00b350fae0b271d5357f54bdb01c930d607f679372bebff773229` |
-| Neutral contract | `1.0.0`, `memory-binding-v1`, 4,012 JCS bytes in `neutral-contract-1.0.0.jcs.json` |
-| Contract bytes SHA-256 | `55f8d4572db7100e4dba0a135331cdeb1186458711f0c7202e5f0cd93a6dc759` |
-| Domain-separated digest | `sha256:dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee` |
+| Neutral contract | `1.0.0`, `memory-binding-v1`, 3,990 JCS bytes in `neutral-contract-1.0.0.jcs.json` |
+| Contract bytes SHA-256 | `726dea02bc7d8ae54fcd0be726a37a3d09df35f93637c293ef8e78c616965368` |
+| Domain-separated digest | `sha256:56225f52c736ecc90ffe25dca7fee7cce144f75bf43bed4c7ab5190b79dd3cd9` |
 | Node image | `node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6` |
 
 The generator binds all 21 inventory categories, source, archives, unchanged lane copies, consumer/workspace locks, migrations, host history and runtime/type closure. All input slots are VERIFIED-CANDIDATE; all five profile qualifications are QUALIFIED. See `DRY-RUN.md` for the local tuple hash. Overall status stays PENDING for the six release/ACK gates; the checker rejects changed bytes, skipped/missing/repeated Stage B cases, a different installed archive, manual promotion and `--require-final`.
@@ -33,5 +33,5 @@ The initial lock is created once. Subsequent installation removes consumer node_
 - [ ] Integration → main PR: conductor integrates #818 and prepares the final PR, with completed/success CI on its exact head and all qualification gaps resolved.
 - [ ] CI-only publication: release owner uses the repository trusted-publisher workflow for `cluster-mesh@0.24.0` under the reservation. No publication is authorized by this E11 task.
 - [ ] Published-byte recheck: retrieve exact registry bytes/metadata; compare SHA-256/SRI, contract, migrations, source/tag/provenance and clean installed closure. Any changed identity requires a new tuple and affected qualification.
-- [ ] Producer C9 ACK: explicitly name the same tuple hash, versions/integrities, declaration hash, source and installed receipt; acknowledge supersession `dff737ced37d801ef48bb4d7088fc4fbc92021d21fe2034ff33ea643b49bec28` → `dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee` under unchanged neutral contract `1.0.0` (additive intentHash, #821).
+- [ ] Producer C9 ACK: explicitly name the same tuple hash, versions/integrities, declaration hash, source and installed receipt; acknowledge supersession `dff737ced37d801ef48bb4d7088fc4fbc92021d21fe2034ff33ea643b49bec28` → `dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee` (additive intentHash, #821), then `dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee` → `56225f52c736ecc90ffe25dca7fee7cce144f75bf43bed4c7ab5190b79dd3cd9` (rename), under unchanged neutral contract `1.0.0`.
 - [ ] Receiving ACK: independent Sentropic/L5 receiver explicitly names that identical tuple hash and checked installed locks/closure. Delivery, CI and producer ACK do not imply receiving acceptance.

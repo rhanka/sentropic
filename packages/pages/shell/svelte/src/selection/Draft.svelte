@@ -12,10 +12,11 @@
   import { cycle } from './focus.ts';
   import Thumbnail from './Thumbnail.svelte';
 
-  let { pick = $bindable(), items, author, submit, close, lock }: {
+  let { pick = $bindable(), items, author, submit, close, lock, draftKey = '', initialBody = '', onDraftChange }: {
     lock: () => void;
     pick: Pick; items: Item[]; author: CollaborationActor;
     submit: (body: string) => Promise<void>; close: () => void;
+    draftKey?: string; initialBody?: string; onDraftChange?: (body: string) => void;
   } = $props();
   const title = $derived($translate('Nouveau commentaire','New comment'));
   const cancel = $derived($translate('Annuler','Cancel'));
@@ -31,12 +32,16 @@
     // Let the overlay and dialog mount before focus asks for their layout.
     let timer: ReturnType<typeof setTimeout>;
     const id = requestAnimationFrame(() => {
-      timer = setTimeout(() => { autofocus = confirm || !dialog.contains(document.activeElement); },0);
+      timer = setTimeout(() => {
+        const at = document.activeElement;
+        autofocus = confirm || (!dialog.contains(at) &&
+          !at?.closest?.('input, textarea, select, [contenteditable], [role=dialog]'));
+      },0);
     });
     return () => { cancelAnimationFrame(id); clearTimeout(timer); };
   });
   let busy = $state(false);
-  let confirm = $state(untrack(() => pick.anchor.kind === 'block' && matchMedia('(max-width:47.999rem)').matches));
+  let confirm = $state(untrack(() => pick.anchor.kind === 'block' && !initialBody && matchMedia('(max-width:47.999rem)').matches));
   const depth = $derived(pick.choices.findIndex(item =>
     anchor.elements[0].role === item.role && anchor.elements[0].path === item.path));
   export function step(delta: number) {
@@ -65,7 +70,7 @@
   }
 </script>
 
-<div bind:this={dialog} onkeydown={cycle} oninput={lock} onpointerdown={lock}
+<div bind:this={dialog} onkeydown={cycle} oninput={lock} onpointerdown={lock} data-draft-key={draftKey}
   role="dialog" tabindex="-1" aria-label={title} class="review-draft">
   <header><strong>{title}</strong><span>{author.displayLabel}</span>
     <IconButton aria-label={$translate('Fermer','Close')} disabled={busy} onclick={close}><X size={17}/></IconButton>
@@ -98,7 +103,7 @@
     </details>
   {/if}
   <div class="review-entry">
-    <CommentComposer {author} layout="reply" trapFocus={false} {autofocus}
+    <CommentComposer {author} layout="reply" trapFocus={false} {autofocus} {initialBody} {onDraftChange}
       labels={$locale === 'fr' ? REVIEW_LABELS_FR : undefined}
       anchorError={valid ? null : $translate('Réduisez la sélection.','Reduce the selection.')}
       submitLabel={$translate('Publier','Post')} onCancel={back} onSubmit={send}/>

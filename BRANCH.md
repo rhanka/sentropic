@@ -22,11 +22,10 @@
   - [x] None.
 
 ## Feedback Loop
-- [x] Skip the drafts merge following the conflict in BRANCH.md.
-- [x] Keep origin and approval changes off draft submission lines. The reader row and draft post types are adjacent, so a future merge must retain both declarations.
+- [x] Integrate the draft retention and listing behavior from PR 1411.
 
 ## Orchestration Mode
-- [x] Single screen branch based on `origin/feat/pages-comment-origin`.
+- [x] Single screen branch with the drafts and comment-origin histories merged.
 
 ## Plan / Todo
 - [x] A3. Map the latest revision to localized origin labels and test the labels and reader view.

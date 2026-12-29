@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getContext, tick } from 'svelte';
+  import { getContext, tick, untrack } from 'svelte';
   import { Button, CommentComposer, IconButton, resolveReviewLabels, type ThreadPanelProps } from '@sentropic/design-system-svelte';
   import { canEditOrDeleteComment, type ReviewThread } from '@sentropic/design-system-review-core';
   import { ArrowLeft, CheckCheck, CircleAlert, CircleCheck, Pencil, Trash, Undo2, X } from '@lucide/svelte';
@@ -22,6 +22,13 @@
     orphan: boolean; back: () => void; reveal: () => void;
   } = $props();
   const lookup = getContext<(key?: string) => { anchor: ReviewAnchor; missing: boolean; limited: boolean } | undefined>('pages-review');
+  const review = getContext<{
+    threadDraftKey: (id: string) => string;
+    getDraftBody: (key: string) => string;
+    setDraft: (key: string, text: string) => void;
+    clearDraft: (key: string) => void;
+  } | undefined>('pages-panel');
+  const draftKey = $derived(review?.threadDraftKey(thread.threadId) ?? '');
   const saved = $derived(lookup(thread.threadId));
   const labels = $derived(resolveReviewLabels(props.labels));
   const closed = $derived(thread.state === 'closed');
@@ -113,6 +120,7 @@
     notice = '';
     try {
       await props.onReply(thread.threadId,body);
+      review?.clearDraft(draftKey);
       notice = labels.replyPosted;
       await tick();
       messages?.scrollTo(0,messages.scrollHeight);
@@ -220,9 +228,11 @@
 {#if closed}
   <div class="foot"><CheckCheck size={16}/>{$translate('Fil résolu','Resolved thread')}</div>
 {:else if props.onReply}
-  <div class="reply" hidden={!!editing || !!deleting}>
+  <div class="reply" hidden={!!editing || !!deleting} data-draft-key={draftKey}>
     <CommentComposer author={props.currentUser} {labels} layout="reply" autofocus={false} trapFocus={false}
       label={labels.replyLabel} placeholder={labels.replyPlaceholder} submitLabel={labels.replySubmit}
+      initialBody={untrack(() => review?.getDraftBody(draftKey) ?? '')}
+      onDraftChange={(body) => review?.setDraft(draftKey, body)}
       clearOnSubmit onSubmit={reply}/>
   </div>
 {/if}
