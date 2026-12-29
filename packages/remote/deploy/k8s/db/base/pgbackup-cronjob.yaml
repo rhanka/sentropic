@@ -25,10 +25,10 @@ metadata:
     app.kubernetes.io/component: pgbackup
     app.kubernetes.io/part-of: remote
 spec:
-  # Daily, in the quiet hour of both tiers. The stamp inside the object name is
+  # Daily at 04:00 Toronto time, in summer and winter. The stamp in the name is
   # UTC, so a shift of this schedule never reorders the dumps.
-  schedule: "30 2 * * *"
-  timeZone: Etc/UTC
+  schedule: "0 4 * * *"
+  timeZone: America/Toronto
   # A second run never overlaps the first: two dumps of the same database at
   # once only contend for the connection slot.
   concurrencyPolicy: Forbid
@@ -448,8 +448,8 @@ spec:
                     # listed before the other uploaded can see `keep`+1 keys in its
                     # final listing and fail the count assertion below. Nothing
                     # younger than the cutoff was deleted, and the next schedule
-                    # trims the extra key, so a manual run outside the 02:30 UTC
-                    # window stays quiet.
+                    # trims the extra key, so a manual run outside the 04:00
+                    # America/Toronto window stays quiet.
                     head -n "${prune}" "${work}/dumps.txt" > "${work}/prune.txt" \
                       || die "cannot compute the prune set"
                     # Two runs may also pick the same oldest victim. The one that

@@ -847,6 +847,7 @@ export function createSiteRouter(options: SiteOptions) {
     const owner = ownsPage(page, actor);
     const canManage = owner || actor.admin;
     return Response.json({
+      principal: userKeyFor(actor.iss, actor.sub),
       consentRequired: !await hasConsent(page, actor), releaseId: page.releaseId, targetOrigin: shell.rawOrigin(page.id),
       ...(comments.enabled && { commentsEnabled: true }),
       canShare: canManage,

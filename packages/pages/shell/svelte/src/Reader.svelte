@@ -15,6 +15,7 @@
   import { connectReviewFrame, createUnattachedSource } from './review-frame.ts';
   import { headerReplies, peekLimiter, readHeaderMessage } from './reader-header.ts';
   import type { PeekRequest } from '../../../core/src/header-contract.ts';
+  import { createDraftStore, type OrphanDraft, type ParkedDraft } from './selection/drafts.ts';
 
   // A pending `pages.navigate.v1` request keeps the exact binding it was read
   // from, so an explicit confirm can prove the request still holds before the
@@ -58,6 +59,17 @@
   const layerSource = $derived(anchorSource ?? (reading && gate?.commentsEnabled
     ? createUnattachedSource(gate.releaseId, agentMissing) : null));
   let reviewAccess = $state<{ principal: string; canComment: boolean; canModerate: boolean; lifecycle: boolean }>();
+  // Unsent texts live here, not in ReviewCapture: a republication unmounts
+  // the reading view, and only the Reader outlives it. `writing` counts the
+  // sends in flight (a reply, a block, the whole page), so a field created
+  // during a send cannot resurrect a text the answer has just emptied.
+  const drafts = createDraftStore();
+  let parked = $state.raw<ParkedDraft>();
+  let orphans = $state<OrphanDraft[]>([]);
+  let focusKey = $state<string>();
+  let writing = $state(0);
+  // Retry ids for lost answers, kept across releases for the same signer.
+  const retryDrafts = new Map<string, object>();
   let comments = $state<ReaderRow[]>([]);
   let commentsClient = $state<ReaderComments>();
   let commentError = $state('');
@@ -103,6 +115,7 @@
     return document.querySelector<HTMLElement>('.reader-surface .site-control[aria-expanded]:not([aria-haspopup])');
   }
   function closePanel() {
+    if (writing) return;
     panelOpen = false;
     activeId = null;
     const previous = invoker;
@@ -112,7 +125,7 @@
     invoker = undefined;
   }
   export function toggleComments() {
-    if (composer || capture?.drafting()) return;
+    if (composer || capture?.drafting() || writing) return;
     if (panelOpen) return closePanel();
     invoker = commentsButton() ?? undefined;
     panelOpen = true;
@@ -444,9 +457,23 @@
         return;
       }
       if (disposed) return;
-      if (access.releaseId !== gate?.releaseId || access.consentRequired !== gate?.consentRequired) {
+      const personChanged = gate !== undefined && gate.principal !== undefined && access.principal !== undefined
+        && gate.principal !== access.principal;
+      if (access.releaseId !== gate?.releaseId || access.consentRequired !== gate?.consentRequired || personChanged) {
+        // A send in flight owns its field until the answer: opening the new
+        // version now would recreate fields from a store the answer is about
+        // to empty, and the text could be sent twice.
+        if (writing) return schedule(1_000);
         reading = false;
         error = '';
+        if (personChanged) {
+          drafts.clearAll();
+          parked = undefined;
+          orphans = [];
+          focusKey = undefined;
+          retryDrafts.clear();
+          resetReview();
+        }
         openRelease(artifactId, access);
       }
       if (gate?.consentRequired) admit();
@@ -461,7 +488,9 @@
   }
 
   function openRelease(id: string, access: ReaderGate) {
-    resetReview();
+    focusKey = document.activeElement?.closest?.('[data-draft-key]')?.getAttribute('data-draft-key') ?? undefined;
+    capture?.stash();
+    resetReview(true);
     agentBannerDismissed = false;
     handleMessage?.stop();
     handleMessage = controlReaderBridge(
@@ -493,18 +522,20 @@
     gate = access;
   }
 
-  function resetReview() {
+  function resetReview(preservePanel = false) {
     stopReview?.();
     stopReview = undefined;
     anchorSource = null;
     selectionFailed = false;
     reviewAccess = undefined;
     commentsClient = undefined;
-    comments = [];
-    activeId = null;
+    if (!preservePanel) {
+      comments = [];
+      activeId = null;
+      panelOpen = false;
+    }
     commentError = '';
     commentErrorSignIn = false;
-    panelOpen = false;
     contextDone = false;
     commentsStarted = false;
     commentsSettled = false;
@@ -553,6 +584,7 @@
     if (!client || disposed) return;
     const generation = reviewGeneration;
     const turn = ++lastListing;
+    const uncertain = writeUncertain;
     const awaited = () => !disposed && generation === reviewGeneration && turn === lastListing;
     expectComments(reloadComments);
     try {
@@ -563,7 +595,7 @@
         commentsFailed = false;
         commentError = '';
         commentErrorSignIn = false;
-        writeUncertain = false;
+        if (uncertain) writeUncertain = false;
       }
     } catch (cause) {
       if (awaited()) {
@@ -647,8 +679,6 @@
   // listing error: the write itself must not read as failed.
   async function writeComment(run: () => Promise<void | ReaderRow>, kind: CommentWrite = 'post') {
     const generation = reviewGeneration;
-    commentError = '';
-    commentErrorSignIn = false;
     try {
       const row = await run();
       if (disposed) return;
@@ -659,7 +689,10 @@
         lastListing++;
         commentsAnswered();
         comments = [...comments.filter(item=>item.id !== row.id),row];
-        if (current) return;
+        if (kind !== 'edit') {
+          if (!current) void reloadComments();
+          return;
+        }
       }
     } catch (cause) {
       if (!(cause instanceof CommentsRequestError && cause.status < 500)) writeUncertain = true;
@@ -678,14 +711,27 @@
   // path (R2-N5).
   const missingClient = () => Promise.reject(new CommentsRequestError(503));
 
+  // The counter covers the whole write, listing included: the field that
+  // started the send is the one emptied by its answer.
+  async function sendNew(run: () => Promise<void | ReaderRow>) {
+    writing += 1;
+    try { await writeComment(run); } finally { writing -= 1; }
+  }
+
   function createComment(payload: CommentLayerCreatePayload) {
     const client = commentsClient;
-    return writeComment(() => client ? client.create(payload) : missingClient(), 'post');
+    return sendNew(() => client ? client.create(payload) : missingClient());
   }
 
   function replyComment(threadId: string, body: string) {
     const client = commentsClient;
-    return writeComment(() => client ? client.reply(threadId, body) : missingClient(), 'post');
+    // Just after a new version the field is usable before its listing
+    // arrives: the client does not know the thread yet, so list first
+    // instead of failing the reply with a spurious error.
+    return sendNew(async () => {
+      if (!commentsListed) await reloadComments();
+      return client ? client.reply(threadId, body) : missingClient();
+    });
   }
 
   function editComment(commentId: string, body: string) {
@@ -801,7 +847,7 @@
         if (!awaited()) return;
         if (context.releaseId === access.releaseId) {
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
-          commentsClient = openReaderComments(id, access.releaseId, context);
+          commentsClient = openReaderComments(id, access.releaseId, context, retryDrafts);
           commentsSettled = false;
           // The button waits for the end of the listing: a second click would start another one.
           listed = reloadComments();
@@ -827,6 +873,10 @@
         // say so instead of silently hiding threads and the composer (PR #53 B3).
         commentError = commentsLoadError(cause);
         commentErrorSignIn = cause instanceof CommentsRequestError && cause.status === 401;
+        if (cause instanceof CommentsRequestError && [401, 403, 404].includes(cause.status)) {
+          comments = [];
+          activeId = null;
+        }
         retryComments = openComments;
         commentsAnswered();
       }
@@ -1014,6 +1064,7 @@
         {@const pageId = gate.artifactId ?? artifactId ?? ''}
         {@const version = gate.releaseId}
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
+          {drafts} retries={retryDrafts} bind:parked bind:orphans bind:focusKey {writing}
           {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
           {closePanel} {rememberPin} {startLegacyCapture} {pageOnly} onReady={() => { selectionFailed = false; agentPresence.noteHandshake(); }}>
           {#snippet children(source,overlay)}
@@ -1026,7 +1077,7 @@
               {currentUser} formatAnchorLabel={readerAnchorLabel}
               canComment={canWrite} activeThreadId={activeId} panelOpen={panelOpen && panelReady && !capture?.drafting()} composer={readerComposer}
               onPanelClose={closePanel}
-              onSelect={(threadId) => { activeId = threadId; if (threadId) panelOpen = true; }}
+              onSelect={(threadId) => { if (writing) return; activeId = threadId; if (threadId) panelOpen = true; }}
               onCreate={canWrite ? createComment : undefined} onReply={canWrite ? replyComment : undefined}
               {canModerate} onEditComment={canLifecycle ? editComment : undefined}
               onDeleteComment={canLifecycle || canModerate ? deleteComment : undefined}
