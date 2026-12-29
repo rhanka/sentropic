@@ -519,6 +519,7 @@ export const messages = {
   'chat.feed.waiting': { en: 'Waiting for your answer', fr: 'En attente de ta réponse' },
   'chat.reacquire': { en: 'The agent changed. Try again.', fr: 'L’agent a changé. Réessaie.' },
   'chat.unavailable': { en: 'Conversation unavailable.', fr: 'Conversation indisponible.' },
+  'chat.connecting': { en: 'Connecting to the session… Your text stays here.', fr: 'Liaison avec la session… Ton texte reste ici.' },
   'chat.cut': { en: 'The link is cut. Your text stays here.', fr: 'Liaison coupée. Ton texte reste ici.' },
   'chat.approval': { en: 'A permission is pending.', fr: 'Une autorisation est en attente.' },
   'chat.waiting': { en: 'This session is waiting for your answer on your workstation.', fr: 'Cette session attend ta réponse sur ton poste.' },

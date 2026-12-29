@@ -4,7 +4,7 @@ import type { TestContext } from 'node:test';
 import type { SessionRow } from '../src/ui/catalogue/naming.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { address, button, work } from './fixtures/ui/browser.ts';
-import { LONGEST_MS } from '../src/ui/chat/feed.ts';
+import { LONGEST_MS, OWED_MS } from '../src/ui/chat/feed.ts';
 import { conversation, readOnly } from './fixtures/ui/conversation.ts';
 import { tape } from './fixtures/ui/tape.ts';
 
@@ -104,6 +104,35 @@ test('while the former turns still come the button stays closed, then it opens o
     await f.wait(LONGEST_MS);
     assert.deepEqual([f.main().disabled, f.hint()], [false, '']);
   });
+});
+
+test('a new reading that owes more than it can give closes the button for a limited time, also while an answer goes on', async (t) => {
+  const f = await session(t, { cliHost: 'claude' }, { story: told('Avant', true) });
+  const turn = tape('long');
+  turn.user('Question');
+  turn.words('un deux trois quatre cinq six sept huit neuf');
+  const rows = [{ type: 'status', streamId: 'view:again', sequence: 1, data: { ...readOnly, liveBoundary: 481 } }, ...turn.events.slice(0, 2)];
+  f.site.next.bootstrap = { continued: false, events: rows.map(({ type, ...row }) => ({ ...row, eventType: type })) };
+  await f.site.signal('stream_ready', { data: { resync: true } });
+  await f.wait(250);
+  assert.equal(f.site.asked('bootstrap').length, 2);
+  f.write('La suite');
+  const stop = () => f.root.querySelector<HTMLButtonElement>('.chat-composer-stop-button');
+  let left = OWED_MS - 1;
+  for (const event of turn.events.slice(2)) {
+    const pause = Math.min(LONGEST_MS - 1000, left);
+    await f.site.tell([event]);
+    await f.wait(pause);
+    left -= pause;
+    assert.deepEqual([f.main().disabled, stop(), f.hint()], [true, null, says('chat.connecting')]);
+  }
+  assert.equal(left, 0);
+  await f.wait(1);
+  assert.deepEqual([f.field.readOnly, f.field.value, stop()?.disabled, f.hint()], [false, 'La suite', false, '']);
+  turn.done();
+  await f.site.tell(turn.events.slice(-1));
+  await f.wait();
+  assert.deepEqual([f.main().disabled, stop(), f.typed()], [false, null, []]);
 });
 
 test('a text that the workstation refuses keeps its place and the control, and says why', async (t) => {

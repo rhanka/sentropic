@@ -13,6 +13,8 @@ export const revisionOf = (request: Permission) => revisions.get(request)?.();
 export const QUIET_MS = 150;
 const FIRST_MS = 1000;
 export const LONGEST_MS = 3000;
+/** The longest wait for what was written before: the workstation says a place, and the site can hold fewer events than that. */
+export const OWED_MS = 15_000;
 /** Another view can follow the one that the site closes. Until then nothing is erased. */
 export const CLOSED_MS = 3000;
 /** The older pages that one gesture can ask for, when the first ones are already on screen. */
@@ -61,6 +63,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
   let owed = 0;
   let begun = false;
   let overdue: ReturnType<typeof setTimeout> | undefined;
+  let owedLimit: ReturnType<typeof setTimeout> | undefined;
 
   // Above the live turns: the older pages of this view, and above them what was read before it.
   let earlier: ReturnType<typeof above> = { messages: [], near: true, shown: [] };
@@ -128,11 +131,18 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     limit ??= setTimeout(() => { limit = undefined; replace(true); }, messages().length ? LONGEST_MS : FIRST_MS);
   }
 
-  /** Without one more of them for this long, nobody waits for the others. */
+  /** Without one more of them for a while, nobody waits for the others. A live event looks like one of them: it never moves the limit. */
   function owe(count: number) {
     clearTimeout(overdue);
     owed = count;
-    if (owed) overdue = setTimeout(() => { owed = 0; changed(); }, LONGEST_MS);
+    if (!owed) {
+      clearTimeout(owedLimit);
+      owedLimit = undefined;
+      return;
+    }
+    const giveUp = () => { owe(0); changed(); };
+    overdue = setTimeout(giveUp, LONGEST_MS);
+    owedLimit ??= setTimeout(giveUp, OWED_MS);
   }
 
   function apply(event: ChatEvent) {
