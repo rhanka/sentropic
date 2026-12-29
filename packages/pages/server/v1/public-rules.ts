@@ -6,8 +6,10 @@ import { createTextScan, OversizedTagError, type Patterns, readMarkup, readText 
 /** To raise with each change of a rule: the open pages are then checked again. */
 export const rulesRevision = 2;
 export type Verdict = 'ok' | 'refused' | 'bad';
-export type ReasonCode = 'password_field' | 'card_field' | 'program_link' | 'leaves_page' | 'hidden_code' | 'secret' | 'too_large' |
-  'collects' | 'administrator' | 'not_checked';
+const reasonCodes = ['password_field', 'card_field', 'program_link', 'leaves_page', 'hidden_code', 'secret', 'too_large',
+  'collects', 'administrator', 'not_checked'] as const;
+export type ReasonCode = typeof reasonCodes[number];
+export const isReasonCode = (code: string): code is ReasonCode => (reasonCodes as readonly string[]).includes(code);
 export type Reason = { code: ReasonCode; path?: string; line?: number; maxMiB?: number; detail?: 'markup_limit' };
 export type VersionFile = { path: string; mimeType: string; size: number; read(): Promise<Uint8Array> };
 
