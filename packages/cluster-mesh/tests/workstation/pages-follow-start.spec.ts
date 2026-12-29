@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { establishWriterControl, updateWriterControl } from '../../src/workstation/local/h2a/runtime/handover/mutation.js';
 import { identityKeyPaths } from '../../src/workstation/local/h2a/runtime/identity/live.js';
 import { inboxDir } from '../../src/workstation/local/h2a/runtime/local-files/paths.js';
+import { H2A_STORE_SCHEMA_FILE } from '../../src/workstation/local/h2a/runtime/local-files/schema.js';
 import { createLocalStore } from '../../src/workstation/local/h2a/runtime/local-files/store.js';
 import { followPublicKey } from '../../src/workstation/pages-follow/question.js';
 import { checkFollowStart, FollowStartError } from '../../src/workstation/pages-follow/start.js';
@@ -66,28 +68,32 @@ describe('the follow start checks', () => {
 
   it('refuses a relative folder, from the argument and from H2A_ROOT, and creates nothing', () => {
     const { start } = setup();
-    expect(() => start({ root: 'relative/store' })).toThrow(refused('follow-root-relative'));
+    expect(() => start({ root: 'relative/store' }))
+      .toThrow(expect.objectContaining({ code: 'follow-root-relative', name: 'FollowStartError' }));
     expect(() => checkFollowStart({ env: { H2A_ROOT: 'relative', HOME: root }, instance: INSTANCE, origin: ORIGIN, artifactId: ARTIFACT }))
-      .toThrow(refused('follow-root-relative'));
+      .toThrow(expect.objectContaining({ code: 'follow-root-relative', name: 'FollowStartError' }));
     expect(existsSync(join(root, 'relative'))).toBe(false);
   });
 
   it('refuses a wrong folder without filling it', () => {
     const { start } = setup();
     const absent = join(root, 'absent');
-    expect(() => start({ root: absent })).toThrow(refused('follow-store-missing'));
+    expect(() => start({ root: absent }))
+      .toThrow(expect.objectContaining({ code: 'follow-store-missing', name: 'FollowStartError' }));
     expect(existsSync(absent)).toBe(false);
   });
 
   it('refuses an unknown instance', () => {
     const { start } = setup();
-    expect(() => start({ instance: 'claude:other:222222222222' })).toThrow(refused('follow-instance-unknown'));
+    expect(() => start({ instance: 'claude:other:222222222222' }))
+      .toThrow(expect.objectContaining({ code: 'follow-instance-unknown', name: 'FollowStartError' }));
   });
 
   it('refuses a private key that cannot be read', () => {
     const { paths, start } = setup();
     rmSync(paths.privateKeyPath);
-    expect(() => start()).toThrow(refused('follow-key-unreadable'));
+    expect(() => start())
+      .toThrow(expect.objectContaining({ code: 'follow-key-unreadable', name: 'FollowStartError' }));
   });
 
   it('refuses a public half that is not an active key, without printing any key', () => {
@@ -105,6 +111,31 @@ describe('the follow start checks', () => {
     const inbox = inboxDir(store.paths, INSTANCE);
     mkdirSync(join(root, 'inbox'), { recursive: true });
     writeFileSync(inbox, 'not a folder');
-    expect(() => start()).toThrow(refused('follow-inbox-unwritable'));
+    expect(() => start())
+      .toThrow(expect.objectContaining({ code: 'follow-inbox-unwritable', name: 'FollowStartError' }));
+  });
+
+  it('refuses with follow-store-unreadable when the schema sentinel is corrupt', () => {
+    const { start } = setup();
+    writeFileSync(join(root, H2A_STORE_SCHEMA_FILE), 'not json');
+    expect(() => start())
+      .toThrow(expect.objectContaining({ code: 'follow-store-unreadable', name: 'FollowStartError' }));
+  });
+
+  it('refuses with follow-send-unready when presence cannot be read', () => {
+    const { store, start } = setup();
+    rmSync(store.paths.presence, { recursive: true, force: true });
+    writeFileSync(store.paths.presence, 'not a folder');
+    expect(() => start())
+      .toThrow(expect.objectContaining({ code: 'follow-send-unready', name: 'FollowStartError' }));
+  });
+
+  it('refuses with follow-writer-closed when the writer gate is closed', () => {
+    const { start } = setup();
+    establishWriterControl(root, join(root, 'state'));
+    expect(start().publicKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    updateWriterControl(root, { gate: 'CLOSED' });
+    expect(() => start())
+      .toThrow(expect.objectContaining({ code: 'follow-writer-closed', name: 'FollowStartError' }));
   });
 });
