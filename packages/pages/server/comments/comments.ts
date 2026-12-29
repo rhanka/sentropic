@@ -302,7 +302,9 @@ export function openPagesComments<Actor>(
       noteWait('gate');
       return readGate.run(() => { noteWait(undefined); begin?.(); return attempt(); }, signal);
     };
-    const idleOnly = storeTail(tail) ? () => readGate.idle() : undefined;
+    // Only a browser request (arrived set, bounded by its own time) retries only when the gate is idle; a long
+    // reading keeps the gate busy with its own reads, so it retries as before.
+    const idleOnly = storeTail(tail) && request.arrived !== undefined ? () => readGate.idle() : undefined;
     const stopped = (error: unknown) => {
       if (request.signal?.aborted) return Response.json({ code: 'incomplete' }, { status: 503 });
       throw error;
