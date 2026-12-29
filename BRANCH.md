@@ -19,6 +19,7 @@
   - [x] `packages/pages/server/v1/artifact-routes.ts`
   - [x] `packages/pages/tests/artifact-routes.test.ts`
   - [x] `packages/pages/tests/mcp-oauth.test.ts`
+  - [x] `packages/pages/tests/artifacts-host.test.ts`
   - [x] `packages/pages/docs/mcp.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
@@ -63,10 +64,10 @@
   - [x] `instructions` of the `initialize` result with the full simple cycle; the user alone approves a deletion, never the model.
   - [x] Same worked cycle in `packages/pages/docs/mcp.md`.
   - [x] Test on the `initialize` instructions.
-- [ ] **Lot 3 — Truthful schemas, same-key retry**
+- [x] **Lot 3 — Truthful schemas, same-key retry**
   - [x] Pages-local `required` lists of `artifacts_publish`, `artifacts_delete`, `artifacts_revert` in `tools/list`; owner told that claude.ai drops "Always allow" once for these three tools.
   - [x] Delete double bound to the first key; retry with the same key; a different key with that reference gets `confirmation_invalid` (403, no new link).
-  - [ ] Real-database proof in `packages/pages/tests/artifacts-host.test.ts` (next step).
+  - [x] Real-database proof in `packages/pages/tests/artifacts-host.test.ts`: same key, same reference; another key refused.
 - [ ] **Lot N — Final validation**
   - [ ] Typecheck and lint (`make typecheck-pages`, `make lint-pages`).
   - [ ] `make scope-check` clean against this file.
