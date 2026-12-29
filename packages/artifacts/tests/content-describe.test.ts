@@ -90,8 +90,9 @@ describe('content describe', () => {
   it('describes HEAD with the headers of handle and no body', async () => {
     const { handler, req, reads } = setup();
     for (const extra of [{}, { range: 'bytes=0-3' }]) {
+      const before = { ...reads };
       const described = await handler.describe({ ...req('/app.js', extra), method: 'HEAD' });
-      expect(reads).toEqual({ getBlob: 0, getBlobRange: 0, openBlobBody: 0 });
+      expect(reads).toEqual(before);
       expect(described.bytes).toBeUndefined();
       expect(described.body).toBeUndefined();
       expect(described.headers).toEqual((await handler.handle({ ...req('/app.js', extra), method: 'HEAD' })).headers);
