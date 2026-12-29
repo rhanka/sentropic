@@ -24,7 +24,7 @@
   // shell leaves the page for the configured site.
   type PendingNavigation = { request: NavigationRequest; frame: Window; targetOrigin: string; releaseId: string };
 
-  let { gate = $bindable(), accountReady, onLegacyAccount, panelOpen = $bindable(false),
+  let { gate = $bindable(), accountReady, onLegacyAccount, onRefused, panelOpen = $bindable(false),
     openThreadCount = $bindable<number | null | 'unavailable'>(null),
     headerPinned = true, headerHidden = false, standalone = false, onHeaderRequest, headerRequired = $bindable(false) }: {
     gate?: ReaderGate;
@@ -34,6 +34,7 @@
     onHeaderRequest?: (via: PeekRequest['via']) => void;
     headerRequired?: boolean;
     onLegacyAccount: (account: Account) => void;
+    onRefused: (sessionEnded: boolean) => void;
     accountReady: ReturnType<typeof siteLogin.siteAccount>;
     // Shell-held panel request (the header « Commentaires » button opens the
     // panel through this binding; picking a thread or closing the panel
@@ -449,14 +450,7 @@
           renewalFailed(pageError(cause, renewError));
           return;
         }
-        resetReview();
-        reading = false;
-        gate = undefined;
-        handleMessage?.stop();
-        handleMessage = undefined;
-        clearTimeout(renewal);
-        renewalFailures = 0;
-        error = pageError(cause, renewError);
+        onRefused(requestStatus(cause) === 401);
         return;
       }
       if (disposed) return;
@@ -965,7 +959,9 @@
         renew();
       }
     } catch (cause) {
-      error = artifactId ? pageError(cause, readerError) : readerError;
+      if (disposed) return;
+      if (artifactId && refused(cause)) onRefused(requestStatus(cause) === 401);
+      else error = artifactId ? pageError(cause, readerError) : readerError;
     }
   }
 

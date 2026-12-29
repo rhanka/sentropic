@@ -6,6 +6,7 @@
   import { artifactId, artifactPublication, downloadComments, loginUrl, logout, pageError, pages, siteLogin, type SiteAccount } from './api.ts';
   import { languagePreference, locale, setLocale, translate } from './locale.ts';
   import Reader from './Reader.svelte';
+  import Refused from './Refused.svelte';
   import Sharing from './Sharing.svelte';
   import Upload from './Upload.svelte';
   import ArtifactPublication from './ArtifactPublication.svelte';
@@ -15,6 +16,8 @@
   import type { PeekRequest } from '../../../core/src/header-contract.ts';
 
   const reader = document.body.dataset.mode === 'artifact';
+  let refused = $state(document.body.dataset.mode === 'refused');
+  const readingPage = $derived(reader && !refused);
   const standalone = reader && new URLSearchParams(location.search).get('view') === 'page';
   const preference = reader && !standalone ? headerPreference(document.body.dataset.headerKey) : undefined;
   const shortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? 'Option+H' : 'Alt+H';
@@ -29,6 +32,7 @@
   const headerHidden = $derived(standalone || (!pinned && !shown));
   const canFold = $derived(!!gate && !gate.consentRequired && !headerRequired);
   const accountReady = reader && !artifactId ? Promise.resolve(null) : siteLogin.siteAccount();
+  let refusedAccountReady = $state(accountReady);
   let account = $state<SiteAccount | null>(null);
   let sharingOpen = $state(false);
   // Reader comments entry point: opening the panel through the header button
@@ -59,6 +63,16 @@
     `Comments, ${openCommentCount} ${openCommentCount === 1 ? 'open thread' : 'open threads'}`));
 
   void accountReady.then((current) => { account = current; }, () => {});
+  function showRefused(sessionEnded: boolean) {
+    gate = undefined;
+    sharingOpen = versionOpen = false;
+    error = copyStatus = '';
+    account = null;
+    refusedAccountReady = sessionEnded ? Promise.resolve(null) : siteLogin.siteAccount();
+    void refusedAccountReady.then((current) => { account = current; }, () => {});
+    refused = true;
+  }
+
   $effect(() => { document.documentElement.lang = $locale; });
   $effect(() => {
     if (headerRequired) shown = null;
@@ -199,15 +213,15 @@
   });
 </script>
 
-<div class="app-surface" class:reader-surface={reader} class:reader-with-header={reader && !standalone}
-  class:reader-header-detached={reader && !standalone && !pinned}>
+<div class="app-surface" class:reader-surface={readingPage} class:reader-with-header={readingPage && !standalone}
+  class:reader-header-detached={readingPage && !standalone && !pinned}>
   {#snippet header()}
     <SharedHeader product="Pages" logoSrc="/SENT-logo-squared.svg" title={page?.title}
       accountName={account?.displayName || account?.email} accountEmail={account?.email}
       locale={$locale} languagePreference={$languagePreference} onLocaleChange={setLocale}
       onSignIn={() => location.assign(loginUrl())} onSignOut={signOut} {services} />
   {/snippet}
-  {#if reader && !standalone}
+  {#if readingPage && !standalone}
     <FoldingHeader bind:this={folding} {pinned} {shown} {shortcut} canDetach={canFold} {tipSeen}
       onTip={() => {
         tipSeen = true;
@@ -217,7 +231,7 @@
       onShortcut={() => choosePin(false)} focusFrame={() => readerView?.focusFrame()}>
       {@render header()}
     </FoldingHeader>
-  {:else if !standalone}
+  {:else if !standalone || refused}
     {@render header()}
   {/if}
 
@@ -227,10 +241,12 @@
     </div>
   {/if}
 
-  {#if reader}
+  {#if refused}
+    <Refused accountReady={refusedAccountReady} focusTitle={reader} />
+  {:else if reader}
     <Reader bind:this={readerView} bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount}
       {accountReady} onLegacyAccount={(current) => { account = current; }}
-      headerPinned={pinned} {headerHidden} {standalone} {onHeaderRequest} bind:headerRequired />
+      onRefused={showRefused} headerPinned={pinned} {headerHidden} {standalone} {onHeaderRequest} bind:headerRequired />
   {:else}
     <Upload {accountReady} />
   {/if}
