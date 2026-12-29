@@ -82,7 +82,7 @@ test('the server creates nothing: public pages wait for the step of the release,
   assert.equal(await after.click(id, 'unblock', after.admin), 303);
   assert.equal((await after.visit(id)).status, 200);
 
-  const state = async () => Promise.all(['schema_migrations', 'public_pages', 'access_audit'].map(async (name) =>
+  const state = async () => Promise.all(['schema_migrations', 'public_pages', 'public_checks', 'access_audit'].map(async (name) =>
     (await owner.query(`SELECT to_jsonb(t) AS row FROM pages_app.${name} t ORDER BY 1`)).rows));
   const kept = await state();
   await step();
