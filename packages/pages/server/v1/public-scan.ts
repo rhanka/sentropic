@@ -158,7 +158,7 @@ export async function readMarkup(html: string, reader: MarkupReader, { xml = fal
   const text = (token: Token.CharacterToken) => {
     if (inside?.parts) {
       inside.held += token.chars.length;
-      if (inside.held > maxHeld || inside.parts.length >= maxHeld / 16) throw new OversizedTagError(inside.line);
+      if (inside.held > maxHeld || inside.parts.length >= maxHeld / 16) throw new OversizedTagError(inside.line - first + 1);
       inside.parts.push(token.chars);
     }
     reader.text(inside?.name, token.chars, lineOf(token));
@@ -202,8 +202,13 @@ export async function readMarkup(html: string, reader: MarkupReader, { xml = fal
   const tokenizer = new PieceTokenizer({ sourceCodeLocationInfo: true }, handler);
   tokenizer.inForeignNode = xml;
   for (let at = 0; at < html.length; at += PIECE) {
-    tokenizer.write(html.slice(at, at + PIECE), at + PIECE >= html.length);
-    tokenizer.betweenPieces();
+    try {
+      tokenizer.write(html.slice(at, at + PIECE), at + PIECE >= html.length);
+      tokenizer.betweenPieces();
+    } catch (cause) {
+      if (cause instanceof OversizedTagError && first !== 1) throw new OversizedTagError(cause.line + first - 1);
+      throw cause;
+    }
     if (at + PIECE < html.length) await nextTurn();
   }
 }

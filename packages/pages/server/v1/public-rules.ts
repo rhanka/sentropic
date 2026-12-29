@@ -85,15 +85,18 @@ const receivers: Patterns<Finding> = [
 const command = raw`(?:\b(?:mshta|powershell|pwsh|cmd|certutil|bitsadmin|rundll32|regsvr32|osascript)(?:\.exe)?\s{1,9}["']?(?:[-/]|https?:)|\b(?:curl|wget)\s[^"'\x60\n|]{0,200}${shell})`;
 const copyValue = raw`(?<copyQuote>["'\x60])[^"'\x60\n]{0,80}?${command}[^"'\x60\n]{0,200}\k<copyQuote>`;
 const click = raw`(?:onclick["']?\s{0,9}[:=]|addEventListener\s{0,9}\(\s{0,9}["']click["']\s{0,9},)[^;\n]{0,55}`;
+const copyCall = raw`clipboard\s{0,9}\??\.\s{0,9}writeText`;
 const clipboard: Patterns<Finding> = [
-  [pattern(raw`\bclipboard\s{0,9}\??\.\s{0,9}writeText(?<!${click}clipboard\s{0,9}\??\.\s{0,9}writeText)\s{0,9}\(\s{0,9}${copyValue}`), 'program_link'],
+  [pattern(raw`\b${copyCall}(?<!${click}${copyCall})\s{0,9}\(\s{0,9}${copyValue}`), 'program_link'],
+  [pattern(raw`\b(?:textContent|innerText)\s{0,9}=\s{0,9}(?<shownQuote>["'\x60])(?<shown>[^"'\x60\n]{0,240})\k<shownQuote>\s{0,9};\s{0,9}[^;\n]{0,40}?${click}${copyCall}\s{0,9}\(\s{0,9}(?!(?<sameQuote>["'\x60])\k<shown>\k<sameQuote>)${copyValue}`), 'program_link'],
+  [pattern(raw`\bclipboardData\s{0,9}\.\s{0,9}setData\s{0,9}\(\s{0,9}["']text(?:\/plain)?["']\s{0,9},\s{0,9}${copyValue}`), 'program_link'],
   [pattern(raw`\.value\s{0,9}=\s{0,9}${copyValue}[^}\n]{0,100}?\bexecCommand\s{0,9}\(\s{0,9}["']copy["']`), 'program_link'],
 ];
 
 const scriptPatterns: Patterns<Finding> = [
   ...hidden, ...receivers,
   ...encoded,
-  [pattern(raw`(?<![\w.%-])[\w.%-]{1,200}${program}(?=["'\x60?#])`), 'program_link'],
+  [pattern(raw`(?:/|\b(?:href|download)${set}${quote})[\w.%-]{1,200}${program}(?=["'\x60?#])`), 'program_link'],
   ...clipboard,
   [pattern(raw`(?<![\w$[])type(?:(?:${quote})?\s{0,20}(?:[:=](?!=)\s{0,20}${quote}|=)|${quote}\s{0,20},\s{0,20}${quote})password(?![\w-])`), 'password_field'],
   [pattern(raw`(?<![\w-])(?:one-time-code|current-password|new-password)(?![\w-])`), 'password_field'],
@@ -156,7 +159,7 @@ async function checkText(path: string, type: TextType, text: string, findings: F
       if (depth >= maxDepth) note('hidden_code', line);
       else {
         queued += held.length;
-        if (parts.length >= maxParts || queued > maxPartText) throw new OversizedTagError(line);
+        if (parts.length >= maxParts || queued > maxPartText) throw new OversizedTagError(line - part.line + 1);
         parts.push({ kind, text: held, line, depth: depth + 1 });
       }
     };
@@ -175,8 +178,9 @@ async function checkText(path: string, type: TextType, text: string, findings: F
           outsideBase = remoteAddress.test(address(attributes.get('href')!));
         }
         for (const [key, value] of attributes) {
-          const url = address(value);
           const source = name === 'script' && (key === 'src' || key === 'href' || key === 'xlink:href');
+          const form = key === 'formaction' || (name === 'form' && key === 'action');
+          const url = source || form || value.includes(':') ? address(value) : value;
           if (source && /^(?:data|blob):/i.test(url)) {
             note('hidden_code', line);
             const comma = url.indexOf(',');
@@ -187,7 +191,7 @@ async function checkText(path: string, type: TextType, text: string, findings: F
               later('script', decoded, line);
             }
           }
-          if ((key === 'formaction' || (name === 'form' && key === 'action')) && url && !anotherSite(url)) relativeForm ??= line;
+          if (form && url && !anotherSite(url)) relativeForm ??= line;
           const kind = key.startsWith('on') || /^javascript:/i.test(url) ? 'script' : key === 'style' ? key : undefined;
           if (kind && value.length > 4096) later(kind, value, line);
           else if (kind) { scans[kind].add(value, line); scans[kind].separate(); }
