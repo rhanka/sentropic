@@ -59,6 +59,8 @@ function threadsOf({ rows, names, versions, page }: CommentsExport) {
 const hidden = '\\u007f-\\u009f\\u061c\\u200b\\u200e\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff\\u{e0000}-\\u{e007f}';
 const escapedInJson = new RegExp(`[<>&${hidden}]`, 'gu');
 const removedInMarkdown = new RegExp(`[\\u0000-\\u0008\\u000b-\\u001f${hidden}]`, 'gu');
+/** Invisible or reordering characters: the words must be seen as they are. */
+export const hasHiddenChars = (text: string) => new RegExp(`[\\u0000-\\u0008\\u000b-\\u001f${hidden}]`, 'u').test(text);
 
 export function commentsJson(input: CommentsExport): string {
   const threads = threadsOf(input);

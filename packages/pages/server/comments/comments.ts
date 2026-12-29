@@ -13,6 +13,7 @@ import { CommentsReadError, createReadBudget } from './read-budget.ts';
 import { commentPages } from './read.ts';
 import { noteFailure, retryRead } from './read-retry.ts';
 import { ATTRIBUTION, BODY_CODEC, pageResource, validateD1Creation, type D12Ctx } from './validate-d12.ts';
+import { AI_ATTRIBUTION } from '../../core/src/review/origin.ts';
 
 // CP0 D5: ten frozen bounds, at or above the internal work profile.
 export const COMMENTS_CAPACITY: CapacityDescriptor = Object.freeze({
@@ -107,6 +108,8 @@ type CommentsAuthority<Actor> = {
 export interface ArtifactCommentRow {
   reviewAnchor?: import('../../core/src/review/anchor.ts').ReviewAnchor;
   commentId: string; threadId: string; anchor: string; threadReleaseId: string | null;
+  /** Hash of the latest revision, when the reader saw it; approval binds this revision. */
+  revision?: string;
   principal: string; isOwner: boolean; attribution: unknown; createdAt: number; editedAt: number | null;
   archived: boolean; body: string;
 }
@@ -144,7 +147,7 @@ export type ArtifactThreadResult = { ok: true; commentId?: string; state: 'open'
   { ok: false; code: 'not_found' | 'thread_closed' | 'conflict' };
 
 // The stored comment says an agent wrote it: the account is the owner's, the words are not.
-export const AGENT_ATTRIBUTION = { variant: 'ai', assertionClass: 'self-declared', evidence: 'mcp-access-token' } as const;
+export const AGENT_ATTRIBUTION = AI_ATTRIBUTION;
 
 export interface PagesComments<Actor> {
   readonly enabled: boolean;
@@ -378,6 +381,7 @@ export function openPagesComments<Actor>(
         // The head of an edited comment names who edited it: the listing state names the author of the first text.
         const principal = typeof state?.author === 'string' ? state.author : registration.principal;
         rows.push({ commentId: record.commentId, threadId: thread.threadId, anchor: thread.sectionKey, threadReleaseId: thread.releaseId,
+          revision: record.hash,
           ...(thread.reviewAnchor ? {reviewAnchor:thread.reviewAnchor} : {}),
           principal, isOwner: principal === ownerId, attribution: record.provenance.attribution,
           createdAt: typeof state?.createdAt === 'number' ? state.createdAt : registration.registeredAt,
