@@ -25,7 +25,7 @@
 - [x] **Conditional Paths**: `.github/workflows/ci.yml` and `scripts/ci/**`, for the `private-files` lane only.
 
 ## Feedback Loop
-- [x] A clock check of the activation vectors gave a ticket of 50 ms, too short on a slow machine: it now lasts one second, like the other short tickets.
+- [x] A clock check of the activation vectors gave a ticket of 50 ms, too short on a slow machine: it now lasts 250 ms, and the suite stays under its limit of five seconds.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 1**: signer, answer, `describe`, nginx configuration, vectors, bench.
