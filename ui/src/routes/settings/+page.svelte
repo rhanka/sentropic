@@ -234,10 +234,8 @@
   $: isAdminView =
     $me.data?.user?.role === 'admin_app' || $me.data?.user?.role === 'admin_org';
 
-  const isAdminApp = () => {
-    const s = get(session);
-    return s.user?.role === 'admin_app';
-  };
+  // The server accepts the queue purge and the account administration from `admin_app` only.
+  $: isAdminAppView = $me.data?.user?.role === 'admin_app';
 
   const updateThemePreference = (value: string) => {
     const next: ThemePreference =
@@ -1815,6 +1813,7 @@
 	      >
 	        {$_('settings.queue.refresh')}
 	      </button>
+	      {#if isAdminAppView}
 	      <button 
 	        on:click={() => purgeQueue('pending')}
 	        disabled={isPurgingQueue || queueStats.pending === 0}
@@ -1836,10 +1835,11 @@
 	      >
 	        {isPurgingQueue ? $_('settings.queue.purging') : $_('settings.queue.purgeAll', { values: { count: queueStats.total } })}
 	      </button>
+	      {/if}
     </div>
   </div>
 
-  {#if isAdminApp()}
+  {#if isAdminAppView}
     <!-- Interface admin (utilisateurs) - intégrée dans Paramètres -->
     <AdminUsersPanel embeddedTitle={$_('adminUsers.embeddedTitle.approvals')} />
   {/if}

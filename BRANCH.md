@@ -34,5 +34,6 @@
   - [ ] `make test-api-endpoints SCOPE=tests/api/cluster-mesh-admin-cutover.test.ts ENV=test-admin-fixes`
   - [ ] `make test-api-endpoints SCOPE=tests/api/root-mount-fence-completeness.test.ts ENV=test-admin-fixes`
   - [ ] `make test-ui SCOPE=tests/settings/admin-screens.test.ts ENV=test-admin-fixes`
+  - [ ] `make test-ui SCOPE=tests/stores/me.test.ts ENV=test-admin-fixes`
   - [ ] UAT: settings and home page as `admin_app`, `admin_org` and `guest`.
   - [ ] PR from this file, CI green, then remove `BRANCH.md` and merge.
