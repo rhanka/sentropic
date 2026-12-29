@@ -24,23 +24,29 @@ const path = (to: string) => `/p/${id}/visibility?to=${to}`;
 /** The real router and the real session over HTTP, with the headers of app.ts. One page and one deletion stand for the database. */
 async function fixture(t: TestContext, { readOnly = false, option = true, title = 'A <b>title</b>' } = {}) {
   const idp = await startFakeIdp(t, site);
-  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '' };
+  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '', blocked: false };
   const allow = (sub: string) => {
     if (state.refusal === 'lost') throw new Error('database lost');
     if (sub !== 'owner') throw new RequestError(404, 'page_not_found');
     if (state.refusal) throw new RequestError(state.refusal === 'email_not_verified' ? 403 : 409, state.refusal);
   };
-  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl'> = {
-    async look(_id, { sub }) { allow(sub); return { title, visibility: state.visibility, isOwner: true }; },
-    async setVisibility(artifactId, { sub }, wanted, via) {
-      allow(sub);
+  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'isBlocked' | 'setBlocked'> = {
+    async look(_id, { sub, admin }) {
+      if (!admin) allow(sub);
+      return { title, visibility: state.visibility, isOwner: !admin };
+    },
+    isBlocked: async () => state.blocked,
+    async setBlocked(_id, _actor, wanted) { state.blocked = wanted; },
+    async setVisibility(artifactId, { sub, admin }, wanted, via) {
+      if (!admin) allow(sub);
       assert.deepEqual([artifactId, via], [id, 'site']);
       state.visibility = wanted;
       return { status: 'changed', visibility: wanted };
     },
     publicUrl: (artifactId) => `https://${artifactId}.${rawBase}/`,
   };
-  const auth = createOidcSession({ siteOrigin: site, issuer: idp.issuer, sessionEncryptionKey: Buffer.alloc(32, 1) });
+  const auth = createOidcSession({ siteOrigin: site, issuer: idp.issuer, sessionEncryptionKey: Buffer.alloc(32, 1),
+    adminEmails: 'admin@example.test' });
   const mine = (found: string, actorId: string) => found === ref && actorId === userKeyFor(idp.issuer, 'owner');
   const route = createSiteRouter({ shell: createShell(site, rawBase, 'v0'), auth, zip: createZipReader(), ready: async () => undefined,
     comments: { enabled: false }, v1: { readOnly, browserUpload: false, ...(option && { publicPages }), artifacts: {
@@ -76,6 +82,24 @@ test('a click opens the page to everyone, another one closes it', { timeout: 60_
   assert.deepEqual([state.visibility, page.url()], ['private', site + path('private')]);
 });
 
+test('an administrator closes the page, then blocks and unblocks the account of its owner', { timeout: 60_000 }, async (t) => {
+  const { state, port, sign } = await fixture(t);
+  state.visibility = 'neutral';
+  const page = await openPagesBrowser(t, port, await sign('admin'));
+  await page.goto(site + path('private'));
+  await page.getByRole('button', { name: 'Make private' }).click();
+  await page.getByRole('heading', { name: 'This page is private' }).waitFor();
+  assert.equal(state.visibility, 'private');
+  assert.equal(await page.getByRole('link', { name: 'Open it to everyone' }).count(), 0);
+  await page.getByRole('link', { name: 'Block the account of its owner' }).click();
+  for (const [name, blocked, heading] of [['Block the account', true, 'The owner of this page is blocked'],
+    ['Unblock the account', false, 'Block the owner of this page?']] as const) {
+    await page.getByRole('button', { name, exact: true }).click();
+    await page.getByRole('heading', { name: heading }).waitFor();
+    assert.equal(state.blocked, blocked);
+  }
+});
+
 test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
   const { state, port, sign } = await fixture(t);
   const page = await openPagesBrowser(t, port, await sign('owner'));
@@ -108,7 +132,7 @@ test('only the signed-in owner, from the site itself, makes the change', async (
   assert.equal(state.visibility, 'private');
   const seen = await call(path('neutral'), { headers: { Cookie: owner } });
   assert.match(String(seen.headers['content-security-policy']), /^default-src 'none'; form-action 'self'; frame-ancestors 'none'/);
-  for (const to of ['public', 'other', '', 'neutral&to=private']) assert.equal((await call(path(to), { headers: { Cookie: owner } })).status, 400, to);
+  for (const to of ['public', 'other', 'block', 'unblock', '', 'neutral&to=private']) assert.equal((await call(path(to), { headers: { Cookie: owner } })).status, 400, to);
   for (const [refusal, status] of [['email_not_verified', 403], ['not_published', 409], ['limit_exceeded', 409], ['lost', 503]] as const) {
     state.refusal = refusal;
     assert.equal((await post({ ...sameOrigin(site), Cookie: owner })).status, status, refusal);
