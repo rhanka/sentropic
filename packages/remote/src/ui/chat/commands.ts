@@ -117,7 +117,11 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     if (waiting) return 'waiting';
     if (running()) return context().plain ? 'busy' : 'working';
     if (terminal.snapshot().catchingUp) return 'late';
-    if (unread() || sends === false) return closedFor(context());
+    // The list can know of it before the conversation does.
+    if (unread() || sends === false || context().plain) {
+      const closed = closedFor({ ...context(), sends: sends !== false });
+      if (closed) return closed;
+    }
     if (!direct()) return misread()?.key ?? '';
     return caps!.readyForInput === true && Number.isSafeInteger(caps!.revision) ? '' : 'busy';
   }
@@ -172,6 +176,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     const key = epoch + ':' + crypto.randomUUID();
     current = { key, content: draft.text };
     outcome = 'pending';
+    clearTimeout(deadline);
     const operation = request = new AbortController();
     deadline = setTimeout(() => finish('uncertain'), WAIT_MS);
     changed();
@@ -218,14 +223,22 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     if (!left) finish('kept');
     changed();
   }
+  /** How the text of the field leaves now. */
+  const way = () => direct() ? 'message' : single() ? 'alone' : 'typed';
   /** One tap, one text: it leaves with the control that this tap asks for, or not at all. */
   function go(afterEpoch?: number, looked = seen) {
     const content = draft.text;
+    const chosen = way();
     const mine = draft.sent && (tap = {});
     outcome = why = '';
     if (mine) wait();
     const { lines } = terminal.snapshot();
-    terminal.withControl(() => { if (tap === mine) leave(lines, content); else changed(); }, kept, afterEpoch, looked);
+    terminal.withControl(() => {
+      if (tap !== mine) changed();
+      // Another way has its own rules: the person taps again.
+      else if (way() !== chosen) kept();
+      else leave(lines, content);
+    }, kept, afterEpoch, looked);
     changed();
   }
 

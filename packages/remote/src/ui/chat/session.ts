@@ -57,7 +57,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   /** What Claude tells is here: it decides alone, whatever the list says. A cut takes nothing back. */
   const told = () => {
     if (feed.state === 'live') lived = true;
-    return can().claude === true && (feed.state === 'live' || (lived && ['connecting', 'offline'].includes(feed.state)));
+    // Without a name in the list, a live conversation is the one of Claude.
+    return can().claude !== false && (feed.state === 'live' || (lived && ['connecting', 'offline'].includes(feed.state)));
   };
   /** A conversation that cannot be read, and of which nothing else is said, takes no text blindly. */
   const takesText = () => can().send ?? (can().read === false ? false : undefined);
