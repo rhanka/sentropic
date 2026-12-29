@@ -30,6 +30,8 @@ export function portfolioDesk(t: TestContext) {
   const [sessions, presences, stops]: [Fields[], Fields[], (() => void)[]] = [[], [], []];
   const catalogue = createCatalogueProjector({ ...box, pollIntervalMs: 20, coalesceWindowMs: 5, findConversation: async () => null,
     readNativeInventory: async () => ({ complete: true, sessions: [...sessions] }), readPresences: () => [...presences] });
+  /** What a wrong or a full workstation says in its rows, instead of what its list holds. */
+  const says = { row: (row: Fields): Fields => row };
   const { meshId, tenantId, userId, enrolmentRef } = attachment;
   const [endpoint, deadline] = ['wss://remote.example.test/trunk/v1', h.clock.now() + 24 * 60 * 60_000];
   const adapter = createTrunkAdapter({
@@ -45,7 +47,9 @@ export function portfolioDesk(t: TestContext) {
     clock: { now: h.clock.now, setTimeout: (run: () => void, ms: number) => h.clock.schedule(ms, run),
       clearTimeout: (cancel?: () => void) => { cancel?.(); } },
     enrolment: { meshId, tenantId, endpoint, enrolmentRef, nodeId: key.nodeId },
-    authorityStore: { configDir, env: box.env, readBootMs: () => h.clock.now() }, catalogue,
+    authorityStore: { configDir, env: box.env, readBootMs: () => h.clock.now() },
+    catalogue: { ...catalogue, startWatch: (emit: (list: { rows: Fields[] }) => void, ...rest: unknown[]) =>
+      catalogue.startWatch((list: { rows: Fields[] }) => emit({ ...list, rows: list.rows.map(row => says.row(row)) }), ...rest) },
     connector: { open(_endpoint: string, handlers: { onMessage(frame: Uint8Array): void; onClose(reason?: string): void }) {
       let [receive, lost, open] = [(_frame: Uint8Array) => {}, () => {}, true];
       const line = (deliver: (frame: Uint8Array) => void, seen: Fields[], decoder = new FrameDecoder()) => (frame: Uint8Array) => {
@@ -68,7 +72,7 @@ export function portfolioDesk(t: TestContext) {
     rmSync(base, { recursive: true, force: true });
   });
   return {
-    h, sent, received, shown, nodeId: key.nodeId as string, root: fixture.root, folder: (name: string) => join(base, 'work', name),
+    says, h, catalogue, sent, received, shown, nodeId: key.nodeId as string, root: fixture.root, folder: (name: string) => join(base, 'work', name),
     /** The rows of the last whole list that reached the page. */
     rows() {
       const end = shown.findLast(frame => frame.t === 'cat.snapshot.end');
