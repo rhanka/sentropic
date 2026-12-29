@@ -1,7 +1,9 @@
 // The content route at the door of nginx: a yes of contract private-files/1, or a complete no.
 import assert from 'node:assert/strict';
+import { IncomingMessage } from 'node:http';
+import { Socket } from 'node:net';
 import { test } from 'node:test';
-import { assertProxyYes } from '@sentropic/artifacts/content/proxy-answer';
+import { assertProxyYes, PROXY_YES_MAX_BYTES } from '@sentropic/artifacts/content/proxy-answer';
 import { rawCsp } from '../server/router.ts';
 import { html, KiB, rawFixture, site, type StoredFile, tag } from './fixtures/counting-store.ts';
 
@@ -54,6 +56,19 @@ test('a page without a place for the scripts is refused with 422, never sent wit
   }
 });
 
+test('an oversized nginx answer streams the complete HTML with its scripts', async () => {
+  const f = rawFixture([html(KiB)]);
+  const req = new IncomingMessage(new Socket());
+  req.method = 'GET';
+  req.headers = { cookie: f.cookie, range: 'bytes=0-9' };
+  const answer = await f.route(req, '/index.html', undefined,
+    async () => '/pages/blob?signature=' + 'a'.repeat(PROXY_YES_MAX_BYTES));
+  assert.equal(answer.status, 200);
+  assert.equal(answer.headers.get('x-accel-redirect'), null);
+  assert.equal(await answer.text(), await (await f.get('/index.html')).text());
+  assert.deepEqual(f.counts.ranges, [undefined, undefined, undefined]);
+});
+
 test('every refusal is the one of the present door; an empty page is its scripts alone', async () => {
   const f = rawFixture([html(KiB), data, pageOf('empty.html', '')]);
   const same = async (path: string, options: Parameters<typeof f.get>[1] = {}) => {
@@ -68,7 +83,10 @@ test('every refusal is the one of the present door; an empty page is its scripts
   await same('/data.json', { range: 'bytes=99-' });
   await same('/data.json', { method: 'HEAD' });
   await same('/data.json', { method: 'HEAD', range: 'bytes=0-1' });
-  await same('/index.html', { method: 'HEAD' });
+  const page = await f.get('/index.html', { method: 'HEAD', door: true, range: 'bytes=0-1' });
+  assert.deepEqual([page.status, page.body, page.headers.get('accept-ranges'), page.headers.get('content-range'),
+    page.headers.get('x-frame-options'), page.headers.get('content-security-policy')],
+  [200, null, null, null, null, rawCsp(site)]);
   assert.equal((await same('/data.json', { method: 'POST' })).status, 404);
   assert.equal((await f.get('/empty.html', { door: true })).status, 200);
   assert.equal(await (await f.get('/empty.html', { door: true })).text(), tag);

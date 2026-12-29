@@ -65,7 +65,7 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   assert.deepEqual(docs.map(d => d.kind).sort(), formB
     ? ['ConfigMap', 'ConfigMap', 'Deployment', 'NetworkPolicy', 'NetworkPolicy', 'Service', 'Service', 'Service']
     : ['ConfigMap', 'Deployment', 'NetworkPolicy', 'Service', 'Service']);
-  const map = docs.find(d => d.kind === 'ConfigMap');
+  const map = docs.find(d => d.kind === 'ConfigMap' && Object.hasOwn(d.data, 'config.json'));
   assert.equal(map.immutable, true);
   assert.deepEqual(Object.keys(map.data), ['config.json']);
   const config = parseConfig(map.data['config.json']);

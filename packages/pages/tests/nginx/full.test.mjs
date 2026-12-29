@@ -88,6 +88,24 @@ test('private files through Pages, the relay and nginx', async (t) => {
     assert.equal((await ask(8082)).status, 200, 'the other visitor still reads');
   });
 
+  await t.test('anonymous visitors receive only the published page through either port', async () => {
+    const visit = { path: '/', cookie: '', headers: { 'Sec-Fetch-Dest': 'document' } };
+    await pages.setVisibility('neutral');
+    for (const port of [8081, 8082]) {
+      const answer = await ask(port, visit);
+      assert.equal(answer.status, 200);
+      assert.deepEqual(answer.body, page.bytes);
+      assert.equal(answer.headers['x-robots-tag'], 'noindex');
+      assert.match(answer.headers['content-security-policy'], /allow-popups-to-escape-sandbox/);
+      assert.equal(answer.headers['set-cookie'], undefined);
+      assert.equal(isYes(answer), false);
+      const part = await ask(port, { cookie: '', headers: { Range: 'bytes=0-2' } });
+      assert.deepEqual([part.status, part.body], [206, data.bytes.subarray(0, 3)]);
+    }
+    await pages.setVisibility('private');
+    for (const port of [8081, 8082]) assert.equal((await ask(port, visit)).status, 302);
+  });
+
   await t.test('nginx stopped: the present door serves everything', async () => {
     await writeFile('/state/stop-nginx', '');
     for (let i = 0; i < 300 && !await access('/state/nginx-stopped').then(() => true, () => false); i++)

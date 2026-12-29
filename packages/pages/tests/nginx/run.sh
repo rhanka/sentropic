@@ -18,17 +18,15 @@ trap 'set +e; clean' EXIT; trap 'exit 130' INT TERM
 
 mkdir "$STATE/sock" "$STATE/certs" "$STATE/etc"
 cp "$NGINX/nginx.conf" "$NGINX/private-files.conf" "$STATE/etc/"
-# The installation of the bench; only the port of the store differs, because Pages signs the host name without a port.
-sed 's/server minio:9000 resolve/server minio:443 resolve/' "$NGINX/bench/installation.conf" >"$STATE/etc/installation.conf"
-grep -q 'server minio:443 resolve' "$STATE/etc/installation.conf"
+cp "$NGINX/bench/installation.conf" "$STATE/etc/installation.conf"
 chmod -R a+rwX "$STATE"; docker network create "$P" >/dev/null
 VISITOR=(--user 1000:1000 -v "$STATE:/state")
 docker run --rm "${VISITOR[@]}" -v "$NGINX:/pkg:ro" "$NODE_IMAGE" node /pkg/bench/certs.mjs /state/certs
 
 docker run -d --name "$P-minio" --network "$P" --network-alias plainminio "${VISITOR[@]}" \
   -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin "$MINIO" server /state/minio --address :9000 >/dev/null
-docker run -d --name "$P-store" --network "$P" --network-alias minio "${VISITOR[@]}" --sysctl net.ipv4.ip_unprivileged_port_start=0 \
-  -v "$NGINX:/pkg:ro" -e MODE=front -e PORT=443 "$NODE_IMAGE" node /pkg/bench/store.mjs >/dev/null
+docker run -d --name "$P-store" --network "$P" --network-alias minio "${VISITOR[@]}" \
+  -v "$NGINX:/pkg:ro" -e MODE=front "$NODE_IMAGE" node /pkg/bench/store.mjs >/dev/null
 # As in the pod and in the bench: user 1000, no capability, read-only root, 256 MiB, the socket directory read-only.
 docker run -d --name "$P-nginx" --network "$P" --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --read-only \
   --tmpfs /tmp:size=16m --memory 256m --memory-swap 256m --ulimit nofile=1024:4096 -v "$STATE/etc:/etc/nginx:ro" \

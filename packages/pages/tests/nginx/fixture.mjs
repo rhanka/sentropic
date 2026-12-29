@@ -10,6 +10,9 @@ import { createRelay } from '../../../../apps/instance/relay.ts';
 import { serveWorker } from '../../../../apps/instance/worker.ts';
 import { createPagesService, parsePagesOptions } from '../../server/app.ts';
 import { openPagesArtifacts } from '../../server/v1/artifacts.ts';
+import { deployEntries } from '../../server/v1/migrations/deploy.ts';
+import { buildInstallScript } from '../../server/v1/migrations/runner.ts';
+import { createPublicPages } from '../../server/v1/public-pages.ts';
 import { createPagesReader } from '../../server/v1/reader.ts';
 import { createPagesSharing, principalOf } from '../../server/v1/sharing.ts';
 import { importEmptyPreprod } from '../fixtures/v0/empty-import.ts';
@@ -29,14 +32,17 @@ export const viewer = person('viewer'), leaver = person('leaver');
 export async function start(t, files) {
   const db = new pg.Pool({ connectionString: process.env.DATABASE_URL });
   t.after(() => db.end());
-  const s3 = new S3Client({ endpoint: 'https://minio', region: 'us-east-1', forcePathStyle: true, credentials: minio });
+  const s3 = new S3Client({ endpoint: 'https://minio:9000', region: 'us-east-1', forcePathStyle: true, credentials: minio });
   t.after(() => s3.destroy());
   await s3.send(new CreateBucketCommand({ Bucket: 'pages' }));
-  const env = { ...await importEmptyPreprod(db), PUBLIC_URL: site, PAGES_RAW_BASE: siteHost, OIDC_ISSUER: issuer, PAGES_ARTIFACTS: 'on',
+  const env = { ...await importEmptyPreprod(db), PUBLIC_URL: site, PAGES_RAW_BASE: siteHost, PAGES_PUBLIC_BASE: siteHost,
+    OIDC_ISSUER: issuer, PAGES_ARTIFACTS: 'on',
     DATABASE_URL: process.env.DATABASE_URL, SESSION_ENCRYPTION_KEY: '01'.repeat(32), READER_TICKET_HMAC_KEY: secret.toString('hex'),
-    PAGES_V1_S3_ENDPOINT: 'https://minio', PAGES_V1_S3_REGION: 'us-east-1', PAGES_V1_S3_BUCKET: 'pages',
+    PAGES_V1_S3_ENDPOINT: 'https://minio:9000', PAGES_V1_S3_REGION: 'us-east-1', PAGES_V1_S3_BUCKET: 'pages',
     PAGES_V1_S3_WRITER_ACCESS_KEY: minio.accessKeyId, PAGES_V1_S3_WRITER_SECRET_KEY: minio.secretAccessKey,
     PAGES_V1_S3_READER_ACCESS_KEY: minio.accessKeyId, PAGES_V1_S3_READER_SECRET_KEY: minio.secretAccessKey };
+  await db.query(buildInstallScript('pages_app', deployEntries));
+  const publicPages = createPublicPages({ pool: db, storageScopeId: scope, site, base: siteHost });
   const host = openPagesArtifacts(env);
   t.after(() => host.close());
   await host.ready();
@@ -65,7 +71,7 @@ export async function start(t, files) {
   const server = http.createServer(relay.handler);
   t.after(async () => { await relay.close(); server.close(); server.closeAllConnections(); });
   await once(server.listen(8081, '127.0.0.1'), 'listening');
-  return { reports, async withdraw(one) {
+  return { reports, setVisibility: (visibility) => publicPages.setVisibility(artifactId, owner, visibility, 'site'), async withdraw(one) {
     const hint = (await sharing.list(artifactId, owner)).find(({ displayName }) => displayName === one.name);
     await sharing.change(artifactId, owner, { revoke: hint.grantId });
   } };
