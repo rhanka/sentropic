@@ -117,3 +117,46 @@ export function createTypingState({ installed, adapterFor = createRegistry(), in
     read(target, tool, abort.signal).then(end, () => end(UNKNOWN));
   });
 }
+
+export type TypingVerdict = { readonly refused: TypingRefusal } | {
+  readonly refused?: undefined;
+  /** What became of the bytes: about to leave, applied by the host, or refused by it. */
+  note(step: "writing" | "applied" | "refused"): void;
+};
+
+export type TypingGuard = (target: TypingTarget, text: string) => Promise<TypingVerdict>;
+
+export interface TypingGuardPorts {
+  /** The tool of the owner's agreement. Null: it covers no conversation. Undefined: it cannot be read. */
+  agreed(target: TypingTarget): Cli | null | undefined;
+  readonly state: (target: TypingTarget, tool: Cli) => Promise<TypingState>;
+}
+
+/** Asked before a person's bytes leave for a terminal: before a text, and again before its Return. */
+export function createTypingGuard({ agreed, state }: TypingGuardPorts): TypingGuard {
+  /** Terminals with a text whose Return was not applied. */
+  const typed = new Set<string>();
+  /** Terminals where the next record can be the end of a refused long text. */
+  const cut = new Set<string>();
+
+  return async (target, text) => {
+    const tool = agreed(target);
+    if (tool === null || (tool && !LINE_TOOLS.has(tool))) return { note() {} };
+    const id = JSON.stringify([target.sid, target.generation, target.incarnation]);
+    const kind = typedKind(text);
+    // Its end can start with a tab or a line feed, never with another control sign.
+    const rest = cut.delete(id) && !/^(?![\t\n])\p{Cc}/u.test(text);
+    if (mayBeCut(text)) cut.add(id);
+    if (rest) return { refused: "text-not-plain" };
+    if (kind === "key" || (kind === "return" && !typed.has(id))) {
+      return { note(step) { if (step === "applied") typed.delete(id); } };
+    }
+    if (kind === "text" && !plainLine(text)) return { refused: text === PAGE_STOP ? "state-unknown" : "text-not-plain" };
+    const now = tool ? await state(target, tool) : UNKNOWN;
+    if (now.refused) return { refused: now.refused };
+    return { note(step) {
+      if (kind === "text" && step === "writing") typed.add(id);
+      if (kind === "return" && step === "applied") typed.delete(id);
+    } };
+  };
+}
