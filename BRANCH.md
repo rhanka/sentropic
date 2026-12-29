@@ -1,30 +1,53 @@
-# Feature: Refuse share changes an older Remote agent cannot read (S1)
+# Feature: Remove the former name everywhere (rename to Engram)
 
 ## Objective
-- [x] Build row S1 of `.tmp/share-all/SPEC.md` section 7 only (SPEC section 2): `on` and `autostart` refuse before any write while an older agent runs; `off <session>` stops every shared session instead (next line).
-- [x] Owner decision of 28/12 (S1B): `off <session>` under an older agent stops every shared session instead of refusing; `on` and `autostart` stay refused.
-- [x] Repository identity hardened (S1B Part C): pinned trailer separator and `--encoding=UTF-8`, SHA-256 root ids kept whole, and a root commit whose message ends with exactly one `Rewritten-From: <old commit id>` line counts as the old id after a rewrite.
-- [x] Bump `@sentropic/cluster-mesh` from 0.55.9 to 0.55.10 with its changelog entry.
+- [x] Rename every remaining occurrence of the former name to Engram in contents, file names and folder names, with no alias and no compatibility layer.
+- [x] Keep the @sentropic/engram 0.36.0 domain and digest contract out of the tree until a new Engram release renames its domains; prepare it as a separate patch.
 
 ## Scope / Guardrails
-- [x] Scope limited to the Allowed Paths below, in worktree `tmp/mesh-levels` on branch `fix/remote-outdated-agent`.
+- [x] Scope limited to the Allowed Paths below, in worktree `tmp/conductor-perf` on branches `chore/engram-name` and `chore/engram-name-2`.
 - [x] No migration in `api/drizzle/*.sql`.
 - [x] Make-only workflow, no direct Docker commands.
-- [x] Root workspace `~/src/sentropic` reserved for user dev/UAT (`ENV=dev`) and left untouched.
-- [x] Branch development in isolated worktree `tmp/mesh-levels`.
-- [x] Automated test campaigns on `ENV=test-remote-outdated-agent`, never on `ENV=dev`.
-- [x] In every `make` command, `ENV=test-remote-outdated-agent` passed as the last argument.
+- [x] Root workspace `~/src/sentropic` reserved for user dev/UAT (`ENV=dev`) and left untouched except the report under `.tmp/engram-name/`.
+- [x] Branch development in isolated worktree `tmp/conductor-perf`.
+- [x] Automated test campaigns on `ENV=test-engram-name`, never on `ENV=dev`.
+- [x] In every `make` command, `ENV=test-engram-name` passed as the last argument.
 - [x] All new text in English.
-- [x] No S2 to S7 content (no `on --all`, no `off --all` verb) in this branch.
+- [x] No commit, no push, no publication, no history rewrite in this lot.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
-  - [x] `BRANCH.md`
-  - [x] `api/package-lock.json`
+  - [x] `.engram/**`
+  - [x] `.engramignore`
+  - [x] `.gitignore`
+  - [x] `.dockerignore`
+  - [x] `PLAN.md`
+  - [x] `track/TRACK.md`
   - [x] `package-lock.json`
+  - [x] `api/package-lock.json`
+  - [x] `BRANCH.md`
+  - [x] `docs/comments-annotations/evidence/storage-alignment.md`
+  - [x] `docs/governance/kit/**`
+  - [x] `docs/governance/study.md`
+  - [x] `docs/governance/*` (lot 5)
+  - [x] `docs/governance/validation/**` (lot 5)
+  - [x] `docs/baselines/app-cm-w0/**` (lot 5)
+  - [x] `docs/comments-annotations/evidence/**` (lot 5)
+  - [x] `docs/specs/decisions/cluster-mesh-r8/synthesis-r7.md` (lot 5)
+  - [x] `packages/artifacts/probe/HARDENING_QUALIFICATION.md` (lot 5)
+  - [x] `scripts/ci/tool-locks.json` (lot 5)
+  - [x] `scripts/ci/publishable-ci-wiring.test.mjs` (lot 5 pin)
+  - [x] `scripts/ci/ci-lockfile-installs.test.mjs` (lot 5 pin)
+  - [x] `tools/engram-e11/**` (lot 5)
+  - [x] `tools/memory-mcp-l5/**` (lot 5)
   - [x] `packages/cluster-mesh/**`
-  - [x] `packages/llm-mesh/CHANGELOG.md`
+  - [x] `packages/cited-source-viewer/**`
   - [x] `packages/remote/package.json`
+  - [x] `plan/**`
+  - [x] `scripts/ci/ci-affected-set-graph.mjs`
+  - [x] `spec/**`
+  - [x] `tools/engram-e11/inputs/review-r3.md`
+  - [x] `tools/memory-mcp-l5/tests/fixture-provenance.test.mjs`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -36,10 +59,9 @@
   - [x] Record reason, impact and rollback in the feedback loop.
 
 ## Feedback Loop
-- [x] `share-revocation.ts` joins the SPEC S1 file list for one reason only: the `agent-outdated` reason must propagate through `ShareRevocationResult`; impact: one union member; rollback: drop the reason and the service race branch. (S1B: the race branch now stops every share instead of refusing.)
-- [x] `BR1410-EX1`: `.github/workflows/ci.yml` (one page size, 100 to 30) and its guard in `scripts/ci/ci-expected-results.test.mjs`; reason: GitHub answers 502 on the larger page of a re-run and blocked the server image on 28/12; impact: more, smaller reads; rollback: revert the commit.
-- [x] `BR1410-EX2`: `.github/workflows/no-coauthor-trailer.yml` (commit id of the shared check); reason: the h2a history was rewritten, the old id no longer starts the check; the file is byte-identical at both ids; rollback: revert the commit.
-- [x] `BR1410-EX3`: `packages/pages/package.json`, its lock and `tests/comments-dependencies.test.ts`; reason: comment lists answered 503 on preproduction, and cluster-mesh 0.55.9 reads them with a fixed number of statements; impact: no comments migration differs from 0.45.0; rollback: revert the commit.
+- [x] BR01-EX1: `plan/34-BRANCH_feat-engram-fusion.md` renamed from its former name (file name only, content renamed like every plan file); impact: internal plan pointer only; rollback: rename back.
+- [x] BR02-EX1: `Makefile` peer-tool specs and the `lock-engram-038-catalog` and `lock-engram-038-direct` recipes (formerly the two `lock-engram-036` ones); reason: the 0.38.0 pin moves `CLUSTER_MESH_PEER_TOOLS` and the qualification `PEERS` tuple; impact: cold-workspace installs resolve `@sentropic/engram@0.38.0` from the renewed tool locks; rollback: restore the 0.36.0 strings and recipe name.
+- [x] BR02-EX2: `.github/workflows/ci.yml` qualification `PEERS` tuples and `scripts/ci/publishable-ci-wiring.test.mjs` / `scripts/ci/ci-lockfile-installs.test.mjs` expectations; reason: the peer tuples must by construction equal the Makefile tuple and the pinned Engram version; impact: CI wiring guards follow the pin; rollback: restore the 0.36.0 tuples and expectations.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
@@ -47,52 +69,56 @@
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
-- [x] Rationale: one small safety commit (S1) ships alone before S2 to S7.
+- [x] Rationale: one mechanical rename over one tree, single final test cycle.
 
 ## UAT Management (in orchestration context)
 - [x] **Mono-branch**: UAT is performed on the integrated branch only (after each lot, when UI changes exist).
-- [x] No UI surface; the workstation switch itself (SPEC section 6) stays a manual owner step after release.
+- [x] No UI surface changes beyond comments in the cited-source viewer; no UAT checkpoint.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline and constraints**
-  - [x] Read `rules/MASTER.md` and SPEC section 2 plus row S1.
-  - [x] Confirm worktree `tmp/mesh-levels` on branch `fix/remote-outdated-agent` at `6dd4c266ba`, clean.
+- [ ] **Lot 0 — Baseline and constraints**
+  - [x] Read `rules/MASTER.md` and the owner order (phase 1).
+  - [x] Confirm worktree `tmp/conductor-perf` on branches `chore/engram-name` and `chore/engram-name-2`.
+  - [x] Inventory every tracked occurrence, file name and folder name.
+  - [x] List `.track/**` mentions and leave them untouched.
+  - [x] List collisions (target paths, pairs of old and new name, duplicate phrases) and settle each one.
+  - [x] Determine from @sentropic/engram 0.36.0 files that its memory domain names are unchanged.
   - [x] Confirm scope and guardrails.
-- [x] **Lot 1 — Tests first**
-  - [x] New `packages/cluster-mesh/tests/workstation/agent-reads.spec.ts`: older-agent recognition, store guards, `bindResumedShares`, service `on`/`off`, `autostart`, `down`.
-  - [x] Run the Lot 1 tests: `agent-reads` 21/21 passed (`.tmp/remote-off/t-agent-reads.spec.ts.log`).
-- [x] **Lot 2 — S1 implementation**
-  - [x] `runner-lock.ts`: `SHARE_FILE_VERSION = 5`, `reads` on the published record, `outdatedAgent`, refusal texts.
-  - [x] `share-allowlist.ts`: second check under the write lock in `setShareOptIn`, `clearShareOptIn`, `bindResumedShares`; `revokeAllShareOptIns` unguarded.
-  - [x] `service.ts`: first check in `remoteOn` and in `remoteOff` (single off-decision place).
-  - [x] `auto-start.ts`: refusal before the switch is saved.
-  - [x] Fixtures: lock-owner keys in `local-h2a-remote-runner-lock-reclaim.spec.ts`, hand locks in `auto-module.spec.ts` gain `reads: 5`.
-- [x] **Lot 3 — Release 0.55.10**
-  - [x] Bump every tracked 0.55.9 place (manifests, locks, gemini extension, host entry, packaging fixture, version tests, `packages/remote` candidate).
-  - [x] Add the `## 0.55.10` changelog entry.
-- [ ] **Lot 5 — Privacy corrections (remote-off causes C1–C4)**
-  - [x] C1 tests: coalesced timer (`catalogue-list.spec.ts`), credit-held list and paused snapshot (`link.spec.ts`).
-  - [x] C2 test: key withdrawn during its log flush refuses instead of typing (`catalogue-list.spec.ts`).
-  - [x] C3 test: withdrawal notice with zero fsyncs (`terminal-authority.spec.ts`).
-  - [x] C4 tests: bridge recheck notice and trunk recheck before the disabled cut (`terminal-authority.spec.ts`).
-  - [x] C1 implementation: catalogue recheck at publish and flush; pump recheck before each send; contract finishes a started list without the withdrawn row.
-  - [x] C2 implementation: key log reserved before the last share and authority checks; a refused key settles as `refused`.
-  - [x] C3 implementation: unlocked withdrawal read in the share gate; an allowed effect still takes the lock. `locks.ts` unchanged.
-  - [x] C4 implementation: bridge `closeWithdrawnChannels`, called before both disabled cuts.
-  - [x] One changelog line per correction under `## 0.55.10`.
-  - [x] Run the Lot 5 tests and gates: `catalogue-list` 133/133 and `trunk-contract` 5/5 passed (logs in `.tmp/remote-off/`), `link` 7/7 and `terminal-authority` 18/18 passed after the FIX3 corrections (`.tmp/remote-off/FIX3-REPORT.md`); lint 0 errors / 7 warnings (logs).
-- [ ] **Lot 6 — S1B: owner decision, review gaps, repository identity**
-  - [x] Part A tests first, then code: `off` under an older agent writes a literal `{version: 1, entries: []}`, signals all, waits for the exact-seq ack; `stoppedAll`/`stoppedCount` and a plain message on the result; latch closed without an ack, open with one; MCP handler returns the flag without reaching the runner.
-  - [x] `autostart` refusal thrown as a plain `Error` with its own first line.
-  - [x] Part B verified in code and gaps fixed: `agent-outdated` typed in every result type, `bindResumedShares` returns `UNCHECKED_SHARES` before any write, `reads` accepted only as a safe integer ≥ 1, existence/death/`reads` judged from one lock read (only `ENOENT` means no agent).
-  - [x] Part C: `-c trailer.separators=:` before `log` at both root-commit read sites; 64-hex own ids kept whole and accepted as `Rewritten-From:` values; fixture SHA-256 cases and a real hostile-config repository test.
-  - [x] Changelog `## 0.55.10` updated.
-  - [x] Run the Lot 6 tests: `agent-reads` 21/21 and `rewritten-root-identity` 21/21 passed (logs in `.tmp/remote-off/`).
-- [ ] **Lot 4 — Final validation (not run in the authoring session)**
-  - [x] `make test-cluster-mesh SCOPE=tests/workstation/agent-reads.spec.ts ENV=test-remote-outdated-agent` — 21/21 passed (`.tmp/remote-off/t-agent-reads.spec.ts.log`).
-  - [ ] `make test-cluster-mesh SCOPE=tests/workstation ENV=test-remote-outdated-agent`
-  - [ ] `make test-cluster-mesh SCOPE=tests/modules/registry.spec.ts ENV=test-remote-outdated-agent`
-  - [ ] `make typecheck-cluster-mesh ENV=test-remote-outdated-agent` — run again after the last corrections.
-  - [x] `make lint-cluster-mesh ENV=test-remote-outdated-agent` — 0 errors, 7 warnings (`.tmp/remote-off/t-lint-cluster-mesh.log`).
-  - [ ] `make test-cluster-mesh ENV=test-remote-outdated-agent`
-  - [ ] `make scope-check ENV=test-remote-outdated-agent`
+- [ ] **Lot 1 — Generated folder and root configuration rename**
+  - [x] `git mv` the generated folder to `.engram/` and its ignore file to `.engramignore`.
+  - [x] Rename contents of the non-cache generated files.
+  - [x] Rename the root ignore files and the CI affected-set exclusion.
+- [ ] **Lot 2 — Cluster-mesh rename and release 0.55.9**
+  - [x] Rename comments and the vendored contracts file in the h2a memory runtime.
+  - [x] Bump `packages/cluster-mesh/package.json` from 0.55.8 to 0.55.9.
+  - [x] Add the one-line `## 0.55.9` changelog entry.
+  - [x] Update every place that repeats 0.55.8 and the lockfile version lines.
+- [ ] **Lot 3 — Cited-source-viewer rename and release 0.2.2**
+  - [x] Rename contents in sources, tests, README and manifest description.
+  - [x] Retarget the purity patterns from the former name to Engram.
+  - [x] Bump `packages/cited-source-viewer/package.json` from 0.2.1 to 0.2.2 with changelog entry.
+  - [x] Update the root lockfile version line.
+- [ ] **Lot 4 — Documents, plans and specs rename**
+  - [x] Rename `PLAN.md`, `track/TRACK.md`, plan files and spec files.
+  - [x] Rename governance kit sources, the governance study and the storage alignment evidence.
+  - [x] Rename the engram-e11 review input and the memory-mcp-l5 provenance test string.
+- [ ] **Lot 5 — Contract group and sealed records (second pull request)**
+  - [x] Prepare `contract-group.patch` with regenerated digests for the domain/digest contract files.
+  - [x] Apply it, convert the sealed records and link each former digest to the new one in `spec/evidence/engram-rename/DIGEST-MAP.md`.
+  - [x] Declaration hash updated in the three named places (point 2)
+  - [x] Five shortened former digests replaced (point 6)
+  - [x] Twelve rows and paragraph added to `spec/evidence/engram-rename/DIGEST-MAP.md` (point 7)
+  - [x] Last two sentences added to `C6-FREEZE.md` (point 7)
+  - [x] Three supersession texts corrected in `tools/engram-e11` (point 7)
+  - [x] Owner authorization parenthesis added in `p3-handoff.md` and `p3-validation.md`
+  - [x] History-rewrite commit-id note added to `spec/evidence/engram-rename/DIGEST-MAP.md`
+  - [x] Raise @sentropic/engram to 0.38.0 (peer `>=0.38.0 <0.39.0`, pin `0.38.0`) in `package.json`, the catalog range, tests, Makefile specs and CI peer tuples; trial 0.38.0 contract hashes verified unchanged.
+  - [x] Regenerate the root lock, the API mirror and the tool locks from the published 0.38.0 archive.
+  - [ ] Renew the h2a-client lock from the first h2a release built on Engram 0.38.0 (separate change).
+- [ ] **Lot 6 — Final validation**
+  - [ ] `make typecheck-cluster-mesh ENV=test-engram-name`
+  - [ ] `make lint-cluster-mesh ENV=test-engram-name`
+  - [ ] `make test-cluster-mesh ENV=test-engram-name`
+  - [ ] `make typecheck-cited-source-viewer ENV=test-engram-name`
+  - [ ] `make test-cited-source-viewer ENV=test-engram-name`
+  - [ ] Final proof: search contents and file names for the former name, each remaining line with its reason.

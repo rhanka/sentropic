@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.55.11
+
+- Require Engram `>=0.38.0 <0.39.0` and pin Engram 0.38.0 in development. Engram releases before 0.38.0 keep the former contract digests.
+- Workstation memory needs no rebuild: `session.db` records no contract digest, so this release opens it as it is. Update cluster-mesh and Engram together. Do not move or delete the memory folder or its files: without `session.db` the service starts an empty memory, and without `enrolment.json` it records nothing.
+- A governed memory store in PostgreSQL, or a backup of one, written under the former name is refused when it is opened (`Postgres storage configuration`). Only that store must be rebuilt: the session journal in the same schema is still valid, so do not drop the schema.
+- An event stored by an earlier version and sent again unchanged after the update answers 409 instead of `duplicate`. The stored event is kept, and the workstation hooks do not send it again.
+
 ## 0.55.10
 
 - Refuse `on` and `autostart` while a Remote agent too old to read the current share list is running. A running agent now advertises the highest share list version it reads (`reads: 5`) in `.runner.lock`. `off <session>` under such an agent is never refused: it stops every shared session, in a version 1 empty share list the older agent can read, and says so. `down` and `kill` are unchanged.

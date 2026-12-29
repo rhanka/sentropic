@@ -145,5 +145,5 @@ async function seed() {
 }
 
 try { fs.unlinkSync(SOCK); } catch { /* stale socket from a previous run */ }
-server.listen(SOCK, () => { console.log('app listening on', SOCK); seed(); });
+server.listen(SOCK, () => { try { fs.chmodSync(SOCK, 0o777); } catch { /* bench probe runs as another uid */ } console.log('app listening on', SOCK); seed(); });
 
