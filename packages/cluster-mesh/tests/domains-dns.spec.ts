@@ -64,6 +64,12 @@ describe('domain DNS checks', () => {
     [[{ critical: 0, issue: 'other.test' }], [], false],
     [[{ critical: 0, issue: ';' }], [], false],
     [[{ critical: 0, iodef: 'mailto:a@example.test' }], [], true],
+    [[{ critical: 0, issuewild: 'other.test' }], [], true],
+    [[{ critical: 128, issue: 'ca.test' }], [], true],
+    [[{ critical: 0, Issue: 'other.test' }], [], false],
+    [[{ critical: 0, future: 'x' }], [], true],
+    [[{ critical: 128, future: 'x' }], [], false],
+    [[{ critical: 0, issue: 'ca.test' }, { critical: 128, future: 'x' }], [], false],
     [[], [{ critical: 0, issue: 'other.test' }], false],
     [[{ critical: 0, issue: 'ca.test' }], [{ critical: 0, issue: 'other.test' }], true],
   ])('reads the nearest CAA lines: %j then %j', async (own, above, certificateAllowed) => {
@@ -87,6 +93,26 @@ describe('domain DNS checks', () => {
 
   it('knows nothing when our own address is missing', async () => {
     expect(await look({ ...CNAME, 'A pages.test': 'ENODATA' })).toEqual({ status: 'silent' });
+  });
+
+  it('cleans the certificate authority once', async () => {
+    const zone = { ...CNAME, [`CAA ${NAME}`]: [{ critical: 0, issue: 'ca.test' }] };
+    expect(await dnsWith(zone, { certificateAuthority: 'CA.Test.' }).look(NAME)).toMatchObject({ certificateAllowed: true });
+  });
+
+  it.each(['0.0.0.0', '10.1.2.3', '100.64.0.1', '127.0.0.1', '169.254.169.254', '172.16.0.1', '192.168.1.1'])(
+    'never takes %s for our address, unless the test host gives it', async (address) => {
+      const zone = { ...CNAME, 'A pages.test': [address], [`A ${NAME}`]: [address] };
+      expect(await look(zone)).toEqual({ status: 'silent' });
+      expect(await dnsWith(zone).entryAddress()).toBeNull();
+      expect(await look({ ...zone, 'A pages.test': [address, '192.0.2.1'] })).toMatchObject({ address: 'elsewhere' });
+      const own = dnsWith({ ...zone, 'A pages.test': 'ETIMEOUT', 'AAAA pages.test': 'ETIMEOUT' }, { entryAddresses: [address] });
+      expect(await own.look(NAME)).toMatchObject({ address: 'right', labels: [LABEL] });
+      expect(await own.entryAddress()).toBe(address);
+    });
+
+  it.each(['::', '::1', 'fd00::1', 'fe80::1', '::ffff:10.0.0.1'])('never takes %s for our address', async (address) => {
+    expect(await look({ ...CNAME, 'AAAA pages.test': [address], [`AAAA ${NAME}`]: [address] })).toMatchObject({ ipv6Elsewhere: true });
   });
 
   it('gives our address for the A line', async () => {
