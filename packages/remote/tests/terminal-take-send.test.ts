@@ -188,9 +188,8 @@ function doubted(t: TestContext) {
   const terminal = watched(t);
   const { view, control, applied } = terminal;
   const draft = { text: 'Hello' };
-  const now = { state: 'live', capabilities: undefined, requests: 0, waiting: false, turn: undefined, plain: true, sends: true, last: undefined as { key: string; text: string } | undefined } as const;
-  const said = { ...now } as { -readonly [K in keyof typeof now]: (typeof now)[K] };
-  const chat = commands(address.sid, () => new Promise(() => {}), view, draft, () => said, () => {}, () => {});
+  const now = { state: 'live', capabilities: undefined, requests: 0, waiting: false, turn: undefined, plain: true, sends: true, place: {} } as const;
+  const chat = commands(address.sid, () => new Promise(() => {}), view, draft, () => now, () => {}, () => {});
   t.after(() => chat.dispose());
   view.receive({ ...opened, chatViewRef: 'v'.repeat(32), v: 1, s: 3 });
   view.subscribe((snapshot) => { if (snapshot.writable) chat.thaw(); else chat.freeze(); });
@@ -200,27 +199,25 @@ function doubted(t: TestContext) {
   view.receive({ v: 1, s: 9, t: 'term.in.ack', ch: 2, inSeq: 2, result: 'refused', reason: 'question-open' } as never);
   control({ state: 'released', epoch: 1 });
   assert.deepEqual([terminal.texts(), chat.doubt], [['Hello', '\r'], true]);
-  return { ...terminal, chat, draft, said };
+  return { ...terminal, chat, draft };
 }
 
 for (const [name, lose] of [...losses, ['the person goes to a request', ({ view }: ReturnType<typeof watched>) => view.answer()] as const]) {
   for (const seen of [false, true]) {
     test(`when ${name}, ${seen ? 'a text after a doubt that the conversation settled' : 'a second try'} is over: control that comes later sends nothing`, async (t) => {
       const terminal = doubted(t);
-      const { view, control, chat, draft, said, texts } = terminal;
+      const { view, control, chat, draft, texts } = terminal;
       if (seen) {
-        said.last = { key: 'k', text: 'Hello' };
-        chat.told();
+        chat.said('Hello');
         assert.equal(draft.text, '');
         chat.edit('Next');
         chat.send('Next');
       } else chat.retry();
       lose(terminal);
-      assert.equal(chat.doubt, !seen, 'the doubt stays');
       if (name.includes('request')) control({ state: 'granted', epoch: 2 });
       else { mend(name, terminal); regain(terminal); }
       await Promise.resolve();
-      assert.deepEqual([view.snapshot().writable, texts().length, draft.text, chat.doubt], [true, 2, seen ? 'Next' : 'Hello', false]);
+      assert.deepEqual([view.snapshot().writable, texts().length, draft.text, chat.doubt], [true, 2, seen ? 'Next' : 'Hello', !seen]);
     });
   }
 }
@@ -228,9 +225,9 @@ for (const [name, lose] of [...losses, ['the person goes to a request', ({ view 
 test('a second try leaves with the control that it asked for, and not when the text shows up meanwhile', (t) => {
   for (const shown of [false, true]) {
     t.mock.timers.reset();
-    const { control, chat, draft, said, texts } = doubted(t);
+    const { control, chat, draft, texts } = doubted(t);
     chat.retry();
-    if (shown) said.last = { key: 'k', text: 'Hello' };
+    if (shown) chat.said('Hello');
     control({ state: 'granted', epoch: 2 });
     assert.deepEqual([texts().slice(2), draft.text, chat.outcome], shown ? [[], '', ''] : [['Hello'], 'Hello', 'pending']);
   }

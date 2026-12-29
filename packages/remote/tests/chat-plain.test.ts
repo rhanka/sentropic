@@ -13,6 +13,8 @@ const told = (text: string, over = false) => { const turn = tape('new'); turn.us
 const idle = { summary: { activity: 'idle' } };
 async function session(t: TestContext, row: Partial<SessionRow> = { cliHost: 'codex' }, story?: Parameters<typeof conversation>[1]) {
   const f = await conversation(t, { locale: 'fr', row: { canRead: true, canSend: true, ...idle, ...row }, ...story });
+  // The first reading is over, also when nothing was said yet.
+  await f.wait(1000);
   const answer = async (inSeq: number, result: string, reason?: string) => {
     f.socket.emit({ ...address, t: 'term.in.ack', inSeq, result, reason } as never);
     await f.wait();
@@ -151,38 +153,80 @@ test('a text that the conversation shows meanwhile does not leave twice', async 
   assert.deepEqual([f.field.value, f.typed().length], ['', 4]);
 });
 
-/** The next text is written while the return of the first one waits, and what became of that one is not known. */
-async function ahead(t: TestContext) {
+test('from the tap to its end, the field holds the text that leaves, and nothing else', async (t) => {
   const f = await session(t);
+  const locked = () => [f.field.value, f.field.readOnly];
+  f.write('Bonjour');
+  f.main().click();
+  await f.wait();
+  assert.deepEqual(locked(), ['Bonjour', true], 'control is on its way');
+  f.grant();
+  await f.wait();
+  await f.applied(1);
+  assert.deepEqual([locked(), f.typed()], [['Bonjour', true], ['Bonjour', '\r']]);
+  await f.applied(2);
+  assert.deepEqual(locked(), ['', false]);
+});
+
+test('Claude, read here, keeps a field to write the next text in', async (t) => {
+  const f = await session(t, { cliHost: 'claude' });
   await f.send('Bonjour');
   await f.applied(1);
   f.write('La suite');
-  await f.answer(2, 'refused', 'question-open');
-  assert.deepEqual([f.field.value, f.root.querySelector('.doubt q')?.textContent], ['La suite', 'Bonjour'], 'the page names the text in doubt');
-  return f;
-}
+  assert.equal(f.field.readOnly, false);
+  await f.applied(2);
+  assert.deepEqual([f.field.value, f.typed()], ['La suite', ['Bonjour', '\r']]);
+});
 
-test('a new draft is neither sent again nor erased in place of the text in doubt', async (t) => {
-  await t.test('again', async (t) => {
-    const f = await ahead(t);
-    button(f.root, says('chat.retry')).click();
+test('a return does not leave in a session that has begun something else, whatever it says that it takes', async (t) => {
+  for (const activity of ['working', 'stuck', 'waiting_human']) {
+    await t.test(activity, async (t) => {
+      const f = await session(t, { cliHost: 'vibe', canRead: false });
+      await f.send('Bonjour');
+      await f.activity(3, activity);
+      await f.applied(1);
+      assert.deepEqual([f.typed(), f.field.value, f.hint()], [['Bonjour'], 'Bonjour', says('chat.unread.unconfirmed')]);
+    });
+  }
+});
+
+test('a second try that the workstation refuses leaves the same doubt, with its reason', async (t) => {
+  const f = await doubted(t);
+  button(f.root, says('chat.retry')).click();
+  await f.wait();
+  await f.answer(3, 'refused', 'question-open');
+  assert.deepEqual([f.field.value, f.field.readOnly, f.hint()], ['Bonjour', true, says('chat.unconfirmed') + ' ' + says('chat.why.question-open')]);
+  await f.site.tell(told('Bonjour', true));
+  await f.wait(1000);
+  assert.deepEqual([f.field.value, f.field.readOnly], ['', false], 'the first one can still show up');
+});
+
+test('the field is never lost: each wait has an end, and what is in doubt is cleared here without a link or control', async (t) => {
+  await t.test('control never comes', async (t) => {
+    const f = await session(t);
+    f.write('Bonjour');
+    f.main().click();
+    await f.wait(30_000);
+    assert.deepEqual([f.field.value, f.field.readOnly], ['Bonjour', false], 'nothing left: it is a draft again');
+    f.grant();
     await f.wait();
-    await f.applied(3);
-    await f.applied(4);
-    assert.deepEqual([f.typed().slice(2), f.field.value, f.field.readOnly], [['Bonjour', '\r'], 'La suite', false]);
+    assert.deepEqual(f.typed(), []);
   });
-  await t.test('shown meanwhile', async (t) => {
-    const f = await ahead(t);
-    await f.site.tell(told('Bonjour', true));
-    await f.wait(1000);
-    assert.deepEqual([f.field.value, f.typed().length, f.main().disabled], ['La suite', 2, false]);
-  });
-  await t.test('cleared', async (t) => {
-    const f = await ahead(t);
-    button(f.root, says('chat.clear')).click();
-    await f.wait();
-    assert.deepEqual([f.field.value, f.typed().length, f.field.readOnly], ['La suite', 2, false]);
-  });
+  for (const why of ['the program says nothing', 'the workstation is cut']) {
+    await t.test(why, async (t) => {
+      const f = await session(t);
+      await f.send('Bonjour');
+      if (why.includes('cut')) f.socket.emit({ ...address, t: 'err', code: 'node-offline', retryable: true, resuming: true });
+      await f.wait(30_000);
+      assert.deepEqual([f.field.value, f.field.readOnly, f.hint()], ['Bonjour', true, says('chat.unconfirmed')]);
+      if (why.includes('cut')) assert.equal(button(f.root, says('chat.retry')).disabled, true);
+      button(f.root, says('chat.clear')).click();
+      await f.wait();
+      assert.deepEqual([f.field.value, f.field.readOnly, f.typed()], ['', false, ['Bonjour']]);
+      f.write('Autre chose');
+      assert.equal(f.field.value, 'Autre chose');
+    });
+  }
 });
 
 test('what is cleared leaves no button to press, also when control does not come back', async (t) => {
