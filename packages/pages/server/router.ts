@@ -57,7 +57,10 @@ export function publishBodyLimit(path: string) {
 }
 
 export const permissionsPolicy = 'publickey-credentials-get=(), publickey-credentials-create=()';
-export const rawCsp = (site: string) => `sandbox allow-scripts allow-same-origin; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; media-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${site}`;
+export const rawCsp = (site: string, popups = '') => `sandbox allow-scripts allow-same-origin${popups}; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; media-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${site}`;
+
+/** A neutral page has no parent page to open its links in a new tab. */
+export const neutralCsp = (site: string) => rawCsp(site, ' allow-popups allow-popups-to-escape-sandbox');
 
 const bridge = `const parentOrigin = document.querySelector('meta[name="pages-parent-origin"]').content;
 let nonce;
@@ -357,7 +360,7 @@ type LegacyRaw = { reader: ReleaseReaderPort; verifier: ReaderGrantVerifier; acc
   currentReleaseId(id: string): Promise<string | null>; readOnly: boolean };
 type PagesReader = ReturnType<typeof createPagesReader>;
 type RawOptions = {
-  artifactReader: Pick<PagesReader, 'redeem' | 'raw' | 'grantAge'>;
+  artifactReader: Pick<PagesReader, 'redeem' | 'raw' | 'grantAge'> & Partial<Pick<PagesReader, 'visitors'>>;
 } | LegacyRaw;
 
 export function createRawRouter(site: string, options: RawOptions & { assets?: string; commentsEnabled: boolean; log?: (message: string) => void;
@@ -431,16 +434,21 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     return Response.json({ nonce }, { headers: { 'Set-Cookie': rawCookie(nonceCookie, nonce) } });
   }
 
-  /** The answer for an opened file, or nothing when the right to read it has gone. */
-  async function fileAnswer(method: string, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal) {
+  /**
+   * The answer for an opened file, or nothing when the right to read it has gone. `neutral`: the published
+   * bytes alone, for a visitor without an account.
+   */
+  async function fileAnswer(method: string, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal, neutral = false) {
     if (!result) return;
     let { stream } = result;
     try {
       const headers = new Headers(result.headers);
+      // One name is shared by all the pages of this host: search engines stay out of it.
+      if (neutral) headers.set('X-Robots-Tag', 'noindex');
       if (headers.get('Content-Type')?.split(';', 1)[0] === 'text/html') {
         headers.delete('X-Frame-Options');
-        headers.set('Content-Security-Policy', rawCsp(site));
-        if (result.status === 200) {
+        headers.set('Content-Security-Policy', neutral ? neutralCsp(site) : rawCsp(site));
+        if (!neutral && result.status === 200) {
           // The stored length no longer holds: the answer is chunked.
           headers.delete('Content-Length');
           if (stream) stream = insertedBody(stream, start => readerAgentInsertion(start, scripts));
@@ -465,12 +473,33 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     }
   }
 
+  /** A file of a neutral page, or nothing when the page is not one. No cookie is read or set. */
+  function neutralFile(route: Route, method: string, id: string, { publicPage, rawPublic }: NonNullable<PagesReader['visitors']>) {
+    return whileConnected(route, async (signal) => {
+      // A new version can arrive between the decision and the reading: decide again, once.
+      for (const last of [false, true]) {
+        const page = await publicPage(id);
+        if (page?.visibility !== 'neutral') return;
+        const result = await rawPublic(page, { method, path: route.path,
+          range: route.req.headers.range, accept: route.req.headers.accept }, signal);
+        const answer = await fileAnswer(method, result, signal, true);
+        if (answer || last || signal.aborted) return answer ?? notFound();
+      }
+    });
+  }
+
   async function releaseFile(route: Route, id: string, segments: string[]) {
     const method = route.req.method;
     if (method !== 'GET' && method !== 'HEAD') return notFound();
     if (artifactReader) {
+      const { visitors } = artifactReader;
+      const grantOf = () => readCookie(route.req, grantCookie);
+      if (visitors && (document(route) || !visitors.holdsGrant(grantOf()))) {
+        const answer = await neutralFile(route, method, id, visitors);
+        if (answer) return answer;
+      }
       if (document(route)) return new Response(null, { status: 302, headers: { Location: `${site}/p/${id}` } });
-      const token = readCookie(route.req, grantCookie);
+      const token = grantOf();
       // A client who leaves before the answer starts gives up its place, and closes S3, at once.
       return whileConnected(route, async (signal) => await fileAnswer(method,
         await artifactReader.raw(id, { method, host: new URL(route.origin).host, path: route.path,
@@ -966,10 +995,19 @@ export function createSiteRouter(options: SiteOptions) {
     }
   }
 
+  /** The way to a neutral page for everyone who may not open its working view, or nothing. */
+  async function neutralAddress(id: string) {
+    const page = await v1?.publicPages?.publicPage(id);
+    if (page?.visibility !== 'neutral') return;
+    return new Response(null, { status: 302, headers: { Location: v1!.publicPages!.publicUrl(id, page.visibility) } });
+  }
+
   async function pageShell(route: Route, id: string, actor: SiteActor | null) {
     if (!actor) {
       const params = new URLSearchParams();
       const requested = query(route);
+      const open = requested.has('releaseId') ? undefined : await neutralAddress(id);
+      if (open) return open;
       if (requested.get('view') === 'page') params.set('view', 'page');
       const release = requested.get('releaseId');
       if (release && pageIdPattern.test(release)) params.set('releaseId', release);
@@ -984,6 +1022,7 @@ export function createSiteRouter(options: SiteOptions) {
       const release = requested.get('releaseId');
       const selector = release === null ? id : pageId(release);
       const gate = await v1.reader.gate(selector, actor);
+      if (!gate && release === null) return await neutralAddress(id) ?? notFound();
       if (!gate || (release !== null && (gate.channel !== 'pinned' || gate.artifactId !== id))) return notFound();
       if (release !== null) {
         const suffix = requested.get('view') === 'page' ? '?view=page' : '';

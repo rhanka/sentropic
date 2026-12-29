@@ -87,7 +87,8 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
 
     function artifactRoutes(artifacts: ReturnType<typeof createPagesArtifacts>) {
       const host = artifacts.readerHost;
-      const reader = createPagesReader(host, site, readerKey, registryPool);
+      const reader = createPagesReader({ ...host,
+        publicPage: options.publicBase === undefined ? undefined : async (id) => publicPages?.publicPage(id) }, site, readerKey, registryPool);
       const sharing = createPagesSharing(host);
       const readOnly = mode === 'readonly';
       const publicPages = options.publicBase === undefined ? undefined : createPublicPages({ pool: host.pool,
