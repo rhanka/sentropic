@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { list, read } from '../../../src/workstation/conversation/adapters/vibe/files.js';
 import { createVibeAdapter } from '../../../src/workstation/conversation/adapters/vibe/index.js';
+import { controllingPts } from '../../../src/workstation/conversation/adapters/vibe/proc-tree.js';
 import { discover } from '../../../src/workstation/conversation/adapters/vibe/process.js';
 
 const nativeId = '11111111-2222-3333-4444-555555555555';
@@ -24,6 +25,7 @@ async function file(path: string, text = '', mode = 0o600) {
   return at;
 }
 
+/** Every process has the tty number 34820 in its stat: /dev/pts/4. */
 async function add(pid: number, parent: number, exe: string, argv: string[], children = '', group = pid) {
   const fields = ['S', parent, group, 100, 34820, 102, ...Array(13).fill(0), pid * 10 + 10];
   await file(`proc/${pid}/stat`, `${pid} (name with ) in it) ${fields.join(' ')}\n`);
@@ -36,12 +38,19 @@ async function add(pid: number, parent: number, exe: string, argv: string[], chi
 
 const descriptor = (pid: number, fd: number, target: string) => symlink(target, join(proc, `${pid}/fd/${fd}`));
 
+async function terminal(input: string, output: string) {
+  for (const [fd, target] of [input, output].entries()) {
+    await rm(join(proc, `102/fd/${fd}`));
+    await descriptor(102, fd, target);
+  }
+}
+
 /** One Vibe terminal: its program, and its server over two private pipes. */
 async function vibe(pid: number, server: number) {
   await add(pid, 100, program, ['vibe'], String(server));
   await add(server, pid, 'install/bin/python', ['python', join(dir, 'install/bin/vibe-app-server')], '', pid);
   for (const fd of [0, 1]) {
-    await descriptor(pid, fd, '/dev/pts/5');
+    await descriptor(pid, fd, '/dev/pts/4');
     await descriptor(pid, 4 + fd, `pipe:[${server}${fd}]`);
     await descriptor(server, fd, `pipe:[${server}${fd}]`);
   }
@@ -75,6 +84,42 @@ describe('Vibe conversation of a terminal', () => {
     await lock(103, 6, nativeId);
     expect(await find()).toMatchObject({ pid: 102, start: '1030', cwd: dir, nativeId, version: '3.2.7',
       directory: join(dir, 'store/unified', nativeId) });
+  });
+
+  it('reads a Vibe started by h2a: input from /dev/tty, output on its controlling terminal', async () => {
+    await lock(103, 6, nativeId);
+    await terminal('/dev/tty', '/dev/pts/4');
+    expect(await find()).toMatchObject({ pid: 102, nativeId });
+  });
+
+  it.each([
+    ['/dev/tty', '/dev/pts/5'],
+    ['/dev/tty', '/dev/tty'],
+    ['/dev/tty', '/dev/null'],
+    ['/dev/tty', 'pipe:[9]'],
+    ['/dev/tty', '/tmp/output'],
+    ['/dev/pts/5', '/dev/pts/4'],
+    ['/dev/null', '/dev/pts/4'],
+    ['pipe:[9]', '/dev/pts/4'],
+    ['/tmp/input', '/dev/pts/4'],
+  ])('refuses the input %s with the output %s', async (input, output) => {
+    await lock(103, 6, nativeId);
+    expect(await find()).toMatchObject({ nativeId });
+    await terminal(input, output);
+    expect(await find()).toBe('unsupported');
+  });
+
+  it.each([
+    ['34820', '/dev/pts/4'],
+    ['35071', '/dev/pts/255'],
+    ['1083436', '/dev/pts/300'],
+    ['-1013505', '/dev/pts/1048575'],
+    ['35116', '/dev/pts/300'], // Major 137: the older numbering.
+    ['1025', undefined], // The console tty1.
+    ['0', undefined],
+    [undefined, undefined],
+  ])('decodes the tty number %s as %s', (tty, path) => {
+    expect(controllingPts(tty)).toBe(path);
   });
 
   it('refuses another install, another user, another start and a server without private pipes', async () => {

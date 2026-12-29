@@ -14,6 +14,19 @@ function procStat(raw: string) {
 
 export const gone = (error: unknown) => ['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '');
 
+/**
+ * The /dev/pts/N behind the tty number of /proc/<pid>/stat, printed there as a signed 32-bit number.
+ * The minor is in two parts: bits 0-7 and 20-31. Current kernels keep major 136 for every N; the seven
+ * next majors, of 256 terminals each, are the older numbering.
+ */
+export function controllingPts(tty: string | undefined): string | undefined {
+  const device = Number(tty) >>> 0;
+  const major = (device >>> 8) & 0xfff;
+  if (major < 136 || major > 143) return;
+  const minor = (device & 0xff) | ((device >>> 12) & 0xfff00);
+  return `/dev/pts/${(major - 136) * 256 + minor}`;
+}
+
 export async function processAt(pid: number, uid: number, signal: AbortSignal, proc = '/proc') {
   const path = join(proc, String(pid));
   if ((await stat(path)).uid !== uid) return null;

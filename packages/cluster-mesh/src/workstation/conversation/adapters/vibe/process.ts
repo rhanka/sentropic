@@ -6,7 +6,7 @@ import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import type { Probe, Root } from '../contract.js';
 import { fileKey, identifyFile } from '../../transcript-file.js';
 import type { Store } from './files.js';
-import { children, foregroundVibe, gone, MAX_PROCESSES, processAt } from './proc-tree.js';
+import { children, controllingPts, foregroundVibe, gone, MAX_PROCESSES, processAt } from './proc-tree.js';
 
 export const VERSION = '3.2.7';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -91,8 +91,11 @@ export const discover: Discover = async (root, signal, proc = '/proc', path = pr
     const sites = dirname(dirname(dirname(exe)));
     const install = dirname(dirname(dirname(sites)));
     if (await launcher(path, signal) !== join(install, 'bin', 'vibe')) return 'unsupported';
-    const terminal = await fdLink(tui.path, '0');
-    if (!/^\/dev\/pts\/\d+$/.test(terminal) || await fdLink(tui.path, '1') !== terminal) return 'unsupported';
+    const input = await fdLink(tui.path, '0');
+    const terminal = await fdLink(tui.path, '1');
+    // h2a starts a tool with its input from /dev/tty, an alias of the controlling terminal of the process.
+    const sameTerminal = input === terminal || (input === '/dev/tty' && terminal === controllingPts(tui.tty));
+    if (!/^\/dev\/pts\/\d+$/.test(terminal) || !sameTerminal) return 'unsupported';
     const tuiArgs = (await readFile(join(tui.path, 'cmdline'), { encoding: 'utf8', signal })).split('\0');
     if (tuiArgs.slice(1).some(arg => /^(-p|--prompt(?:-file)?(?:=|$))/.test(arg))) return 'unsupported';
     const info = join(sites, `mistral_vibe-${VERSION}.dist-info`, 'METADATA');
