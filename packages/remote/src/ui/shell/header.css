@@ -101,7 +101,9 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 /* Detail stays in the accessible description, independently of available row width. */
 .remote-pane [data-row] .leaf .st-agentRow__toggle,
 .remote-pane [data-row] .unknownRole .st-agentRow__role { display: none; }
-.remote-pane [data-row] .st-agentRow__role { font-size: .8125rem; font-weight: 620; color: inherit; }
+.remote-pane [data-row] .st-agentRow__role {
+  font-size: .8125rem; font-weight: 620; color: inherit; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .remote-pane [data-row] .st-agentRow__role::after { content: ' ·'; font-weight: 400; }
 /* Centre the guide on the conductor chevron, with room for either a role or a plain title. */
 .remote-pane { --remote-toggle: 24px; }
@@ -142,13 +144,33 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   height: 1px;
   clip-path: inset(50%);
 }
-.remote-pane [data-row] .st-chatSessionList__item .st-chatSessionList__sign { order: 3; }
+/* What a person has to know before a tap stands before the state, or in its place. */
+.remote-pane [data-row] .remote-mark { order: 3; flex: none; font-size: .75rem; color: var(--st-semantic-text-secondary); }
+.remote-pane [data-row] [data-marked] .st-chatSessionList__sign { display: none; }
+.remote-pane [data-row] .st-chatSessionList__item .st-chatSessionList__sign { order: 4; }
 .remote-name[data-tool]::after, .remote-pane [data-row] [data-tool]::after {
   content: "";
   order: 2;
   flex: 0 0 14px;
   height: 14px;
   background: var(--tool-mark) center/contain no-repeat;
+}
+/* One state has one mark: a folded line has the red of the rows that wait or are stuck. */
+.remote-pane { --remote-needs-you: var(--st-pane-sign-red, #d83033); }
+[data-color-mode=dark] .remote-pane { --remote-needs-you: var(--st-pane-sign-red, #ff4b4b); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-mode=light]) .remote-pane { --remote-needs-you: var(--st-pane-sign-red, #ff4b4b); }
+}
+.remote-pane .groupLine { --st-pane-sign-yellow: var(--remote-needs-you); --st-pane-sign-orange: var(--remote-needs-you); }
+/* What the list holds has its own line, after the other notes. */
+.remote-pane .st-chatSessionList__legend { white-space: pre-line; }
+.remote-pane [data-row] [data-below]::before {
+  content: "";
+  order: 1;
+  flex: 0 0 .5rem;
+  block-size: .5rem;
+  border-radius: 50%;
+  background: var(--remote-needs-you);
 }
 :is(.remote-pane, #main-panel) [data-tool="0"] { --tool-mark: url("/assets/tool-0.svg"); }
 :is(.remote-pane, #main-panel) [data-tool="1"] { --tool-mark: url("/assets/tool-1.svg"); }
@@ -195,4 +217,5 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   text-align: start; background: transparent;
 }
 .remote-request > span:nth-child(2) { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-request small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: .75rem; color: var(--st-semantic-text-secondary); }
 .remote-request:hover { background: var(--st-component-selectableRow-hoverBackground); }

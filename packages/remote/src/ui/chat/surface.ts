@@ -31,10 +31,10 @@ export function attach(parent: HTMLElement, terminal: Terminal, view: Pick<Surfa
     detach: () => mounts.delete(parent),
     terminal: {
       ...terminal,
-      withControl(run, dropped, afterEpoch) {
+      withControl(run, dropped, afterEpoch, looked) {
         // The grant can arrive after the source changed its offer.
         const current = duringChoice;
-        terminal.withControl(() => current && !current() ? dropped() : run(), dropped, afterEpoch);
+        terminal.withControl(() => current && !current() ? dropped() : run(), dropped, afterEpoch, looked);
       },
     } satisfies Terminal,
   };

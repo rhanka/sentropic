@@ -242,6 +242,18 @@ export interface CatalogueSessionRow {
   readonly shareRevision?: string;
   /** Optional verified Sentropic workspace ID (SG-8; never local `ws:` prefix). */
   readonly workspaceId?: string;
+  /** Where the session stands on this workstation. Display only: no right depends on it. */
+  readonly portfolioId?: string;
+  readonly portfolioName?: string;
+  readonly portfolioOrder?: number;
+  readonly repoId?: string;
+  readonly repoOrder?: number;
+  readonly role?: string;
+  readonly parentSid?: string;
+  /** What the page can do. Absent when it is not known. */
+  readonly canSend?: boolean;
+  readonly canAnswer?: boolean;
+  readonly canRead?: boolean;
 }
 
 export type CatalogueWireRow = Readonly<Record<string, unknown>>;
@@ -404,6 +416,8 @@ export interface TermIn {
    * to the channel's own revision.
    */
   readonly shareRevision?: string;
+  /** A text of the chat, or its Return. Absent for the terminal view, and from an older site. */
+  readonly chat?: true;
 }
 
 export interface TermInAck {
@@ -914,7 +928,8 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         isSafePosInt(rec["inSeq"]) &&
         isSafeNonNegInt(rec["ackThrough"]) &&
         (rec["origin"] === "user" || rec["origin"] === "terminal-reply") &&
-        typeof rec["dataB64"] === "string"
+        typeof rec["dataB64"] === "string" &&
+        (rec["chat"] === undefined || rec["chat"] === true)
       );
     case "term.in.ack":
       return (

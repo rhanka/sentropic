@@ -315,7 +315,7 @@ test('should install the locked transitive version even when upstream publishes 
 test('should keep reviewed exemptions owned and unexpired', () => {
   const root = new URL('../../', import.meta.url);
   const policy = JSON.parse(fs.readFileSync(new URL('.security/ci-lockfile-policy.json', root)));
-  for (const id of ['shared-node-tag', 'h2a-verbatim-port-npm-strings']) {
+  for (const id of ['h2a-verbatim-port-npm-strings']) {
     const entry = policy[id];
     assert.ok(entry?.owner, `${id} owner`);
     assert.match(entry.review_by, /^\d{4}-\d{2}-\d{2}T00:00:00Z$/, `${id} UTC expiry`);
@@ -330,6 +330,9 @@ test('should keep reviewed exemptions owned and unexpired', () => {
   // candidate-archives was reclassified as a permanent structural boundary under
   // owner option C; it must stay absent from the policy.
   assert.equal(policy['candidate-archives'], undefined, 'candidate-archives reclassified as a permanent boundary');
+  // shared-node-tag was removed once the shared image default was pinned by digest.
+  assert.equal(policy['shared-node-tag'], undefined, 'shared-node-tag removed: the shared image is pinned');
+  assert.match(fs.readFileSync(new URL('Makefile', root), 'utf8'), /^export LLM_MESH_NODE_IMAGE \?= \S+@sha256:[a-f0-9]{64}$/m);
   // maintenance-targets, l5-snapshot and lock-authoring were removed once all
   // authoring moved behind the single guarded command; they must stay absent.
   for (const id of ['maintenance-targets', 'l5-snapshot', 'lock-authoring']) {

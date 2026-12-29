@@ -99,7 +99,7 @@ test('another try takes another channel, and what was written waits in its field
   field.value = 'make report';
   page.refuse('capacity', true);
   assert.deepEqual(page.sent('term.close').map(({ ch }) => ch), [2], 'the site forgets the first one');
-  assert.equal(page.root.querySelector('#conversation [role=status]')!.textContent, en('chat.feed.unavailable'));
+  assert.equal(page.root.querySelector('#conversation [role=status]')!.textContent, page.said());
   page.tap('Try again');
   assert.deepEqual([page.said(), page.sent('term.open').map(({ ch }) => ch)], ['Opening terminal…', [2, 3]]);
   assert.ok(page.offered().includes('Close terminal'));

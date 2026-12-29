@@ -11,9 +11,13 @@ const RECORDS = 128;
 const CAPS: Caps = { history: true, follow: true, pieces: false, waits: false,
   context: false, reply: false, typed: false };
 
+/** The two functions that know the records of one tool. */
+export type Projector = { readMarker: typeof readMarker; project: typeof project };
+
 type Read = <T>(use: (fd: FileHandle, size: number) => Promise<T>) => Promise<T>;
 
-export function rolloutSource(binding: Binding, abort: AbortController, read: Read, now: () => number): Source {
+export function rolloutSource(binding: Binding, abort: AbortController, read: Read, now: () => number,
+  projector: Projector = { readMarker, project }): Source {
   const { signal } = abort;
   let pending: Promise<unknown> = Promise.resolve();
   let maximumSize = 0;
@@ -94,11 +98,11 @@ export function rolloutSource(binding: Binding, abort: AbortController, read: Re
       if (start > 0) {
         await readBack(fd, start, line => {
           if (line.oversized) return false;
-          seed = readMarker(line.text);
+          seed = projector.readMarker(line.text);
           return !seed;
         }, WINDOW, expired);
       }
-      const view = project(lines, seed ?? { state: 'unknown' }, binding.sourceKey, binding.nativeId);
+      const view = projector.project(lines, seed ?? { state: 'unknown' }, binding.sourceKey, binding.nativeId);
       const before = mode !== 'follow' && start > 0 ? await cursor(fd, start, 'history') : undefined;
       const next = mode === 'older' ? liveCursor : await cursor(fd, end, 'follow');
       if (expired()) throw new Error('Codex rollout read stopped');

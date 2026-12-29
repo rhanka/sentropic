@@ -124,7 +124,7 @@ for (const [locale, lang, theme] of [
     await check('stop');
     await page.getByRole('button', { name: messages['stop.cancel'][lang], exact: true }).click();
     await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' }, menuReview());
-    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: 'Menu review', exact: true })).click();
+    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: /^Menu review · / })).click();
     await page.getByRole('log').getByText('All three checks passed.').waitFor();
     await page.getByRole('textbox', { name: words(lang).write }).waitFor();
     await page.getByRole('button', { name: messages['chat.send'][lang], exact: true }).waitFor();
@@ -156,7 +156,7 @@ for (const [locale, lang, theme] of [
       if (path === '/auth/login' || path.startsWith('/auth/step-up/') || path === '/api/v1/reactivate') requests.push(path);
     });
     await workstation(t, await restart(), ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
-    await page.getByRole('button', { name: 'Menu review', exact: true }).waitFor();
+    await page.getByRole('button', { name: /^Menu review · / }).waitFor();
     assert.deepEqual(requests, []);
     assert.equal(await page.locator('.remote-latch-banner').isVisible(), false);
     assert.deepEqual(foreign(await spoken(page.locator('body'))), []);
