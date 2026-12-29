@@ -480,8 +480,8 @@ export const messages = {
   'chat.unread.connecting': { en: 'Connecting to the session… Your text stays here.', fr: 'Liaison avec la session… Ton texte reste ici.' },
   'chat.unread.kept': { en: 'Not sent. Your text stays here.', fr: 'Non envoyé. Ton texte reste ici.' },
   'chat.unread.unconfirmed': {
-    en: 'It is not known whether your text arrived. Check on your workstation before you try again.',
-    fr: 'On ne sait pas si ton texte est arrivé. Regarde sur ton poste avant de réessayer.',
+    en: 'It is not known whether your text arrived. Check on your workstation: "Try again" can send it twice, "Clear here" frees the field.',
+    fr: 'On ne sait pas si ton texte est arrivé. Regarde sur ton poste : « Réessayer » peut l’envoyer deux fois, « Effacer ici » libère le champ.',
   },
   'chat.unread.applied': { en: 'Sent to the session.', fr: 'Envoyé à la session.' },
   'chat.unstated': { en: 'The state of this session is unknown. Write on your workstation.', fr: 'L’état de cette session est inconnu. Écris sur ton poste.' },
@@ -496,8 +496,8 @@ export const messages = {
   'chat.lastWord': { en: 'Add a word after "{word}": otherwise the session would open a list.', fr: 'Ajoute un mot après « {word} » : sinon la session ouvrirait une liste.' },
   'chat.short': { en: 'Write at least two characters.', fr: 'Écris au moins deux caractères.' },
   'chat.unconfirmed': {
-    en: 'It is not known whether your text arrived. Check the conversation before you try again.',
-    fr: 'On ne sait pas si ton texte est arrivé. Regarde la conversation avant de réessayer.',
+    en: 'It is not known whether your text arrived. Check the conversation: "Try again" can send it twice, "Clear here" frees the field.',
+    fr: 'On ne sait pas si ton texte est arrivé. Regarde la conversation : « Réessayer » peut l’envoyer deux fois, « Effacer ici » libère le champ.',
   },
   'chat.retry': { en: 'Try again', fr: 'Réessayer' },
   'chat.clear': { en: 'Clear here', fr: 'Effacer ici' },

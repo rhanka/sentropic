@@ -34,12 +34,6 @@ const waitingIn = (message?: Message) =>
   (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome);
 const requestsOf = (message?: Message) => waitingIn(message).filter(block => block.expiresAt > Date.now());
 
-/** The last text of the person that the conversation shows. */
-function lastOf(messages: readonly Message[]) {
-  const last = messages.filter(({ role }) => role === 'user').at(-1);
-  return last && { key: last.key, text: last.blocks.map((block) => block.type === 'text' ? block.text : '').join('') };
-}
-
 /** The conversation of the open session, and the field to answer. A cut takes nothing off the screen. */
 export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, panes, can = () => ({}) }: Options) {
   const doc = parent.ownerDocument;
@@ -53,14 +47,18 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   let silent = false;
   let frame = 0;
   let disposed = false;
+  let lived = false;
   let discovery: ReturnType<typeof setTimeout> | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
   // Many events of one moment make one drawing.
   const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
-  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
+  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, said: (text) => actions.said(text) });
   /** What Claude tells is here: it decides alone, whatever the list says. A cut takes nothing back. */
-  const told = () => can().claude === true && (feed.state === 'live' || feed.messages.length > 0);
+  const told = () => {
+    if (feed.state === 'live') lived = true;
+    return can().claude === true && (feed.state === 'live' || (lived && ['connecting', 'offline'].includes(feed.state)));
+  };
   /** A conversation that cannot be read, and of which nothing else is said, takes no text blindly. */
   const takesText = () => can().send ?? (can().read === false ? false : undefined);
   const takes = (request: Permission) => (told() || can().answer !== false) && feed.takes(request);
@@ -74,7 +72,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const turn = current(feed.messages.at(-1));
     // Nobody answers what the screen does not show yet.
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
-    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, last: lastOf(feed.messages), doing: can().state };
+    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place, doing: can().state };
   }, draw, () => log.latest());
   const panel = controls(parent, actions, agent);
 
@@ -134,7 +132,6 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const answerable = requests.filter(takes);
     given.keep(answerable);
     if (state !== 'live') actions.freeze();
-    actions.told();
     // Keep the transcript through a cut. Only a live feed can confirm a pending request.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);

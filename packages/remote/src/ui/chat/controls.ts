@@ -33,14 +33,14 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
   const own = ['unsendable', 'unstated', 'busy', 'blocked', 'stuck', 'stalled', commands.misread?.key].includes(reason) || (commands.says && reason === 'connecting');
   const reasonText = hasStatus && !own ? '' : label(reason);
   // A receipt for an earlier message must not suggest a pending approval succeeded.
-  const hint = commands.why ? label('kept') + ' ' + label('why.' + commands.why) : (outcome === 'applied' && reason === 'approval') ||
+  const hint = commands.why ? label(outcome) + ' ' + label('why.' + commands.why) : (outcome === 'applied' && reason === 'approval') ||
     (outcome === 'kept' && (reasonText || (hasStatus && reason === 'waiting'))) ?
     reasonText : label(outcome) || reasonText;
   const actionKey: MessageKey = stopping ? 'chat.stopping' : running ? 'chat.stop' :
     reach === 'asking' ? 'chat.sending' : 'chat.send';
   // Nothing can leave, and nothing is written yet: a draft would wait for nothing. While the agent works, it waits for the end.
   const idle = commands.says && !draft && ['waiting', 'unstated', 'unsendable', 'blocked', 'stuck'].includes(reason);
-  const readOnly = closed || outcome === 'uncertain' || commands.doubt || commands.shut || idle;
+  const readOnly = closed || outcome === 'uncertain' || commands.locked || commands.shut || idle;
   /** What stands in the empty field in place of its invitation. It is not said again under it. */
   const why = readOnly && !draft && CLOSED.includes(reason) ? label(reason) : '';
   return {

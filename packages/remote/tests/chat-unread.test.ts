@@ -107,7 +107,9 @@ test('without the word of the workstation there is no field, and a readable conv
     const f = await conversation(t, { says: capabilities, locale: 'fr', row: { cliHost: 'claude', canSend: false, canRead: false, workStatus: 'unknown', summary: { activity: 'idle' } } });
     f.write('Bonjour');
     assert.deepEqual([f.field.readOnly, f.main().disabled, f.hint()], [false, false, '']);
-    assert.equal(f.root.textContent!.includes('Conversation non lisible ici'), false);
+    await f.site.cut();
+    await f.wait();
+    assert.equal(f.root.textContent!.includes('Conversation non lisible ici'), false, 'nor in a cut, even with nothing said yet');
     t.mock.timers.reset();
   });
   await t.test('readable, and takes nothing', async (t) => {
