@@ -1,18 +1,21 @@
-# Fix parallel invitation issues exhausting PostgreSQL retries
+# Hotfix: one function of the installed API image
 
 ## Objective
-- [x] Accept ten valid concurrent issues for one inviter, then refuse the eleventh with 429.
+- [x] Change one function on top of the installed image layers; never merge this branch.
 
 ## Scope / Guardrails
-- [x] Use the isolated tmp/n15-quota-parallel-issue worktree and test-quota-race with ports 9292, 5592 and 1292.
-- [x] Preserve serializable writes, the quota caps, error handling and the original assertions.
+- [x] Base `fd8807b694`; isolated worktree `tmp/mesh-levels`; `ENV=` last in every `make` command.
+- [x] Reviewed files only (section 4 part 1 of the hotfix lane); no other path may change.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
+  - `.security/audit-allowlist.json`
+  - `.security/vulnerability-register.yaml`
   - `BRANCH.md`
-  - `api/src/routes/invitations.ts`
-  - `api/src/services/identity/cm-transaction.ts`
-  - `api/tests/api/invitations-quotas.test.ts`
+  - `api/Dockerfile`
+  - `api/src/routes/auth/oauth.ts`
+  - `api/src/utils/numeric-code.ts`
+  - `api/tests/unit/numeric-code.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -23,24 +26,20 @@
   - `.github/workflows/**`
 
 ## Feedback Loop
-- [x] Main run 50195055080 returned nine 202 responses and one 503 following 43 PostgreSQL 40001 errors.
-- [x] The subject lock waits inside a serializable snapshot. A concurrent commit makes that snapshot stale at the invite_limits insert. Three outer attempts with up to three transactions each can all fail.
-- [x] Reproduced HTTP 503 on three isolated runs with three inviters issuing eleven requests each. PostgreSQL persisted 26, 23 and 25 offers respectively, matching the counters.
-- [x] Acquire ordered session locks for the client, inviter and hashed recipient before BEGIN on the transaction connection. Release on success or discard the connection on error. Preserve the existing retry and isolation settings.
-- [x] Both parallel cases passed five consecutive runs after the change. Each inviter committed ten offers and received one 429. No new quota serialization failures or remaining advisory locks.
+- [x] H1 cherry-pick `2bebb4d6a4` applied cleanly (3 files).
 
 ## AI Flaky tests
-- [x] No exceptions requested.
+- [x] Not applicable; no provider/network test in scope.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch for the N15 API fix.
+- [x] Mono-branch + cherry-pick H1; H2/H3 written in place, uncommitted.
 
 ## UAT Management
-- [x] Verify the HTTP response and persisted quota on PostgreSQL. No UI, browser extension or IDE changes.
+- [x] No UAT on this branch; the owner approves the published image from the lane run summary.
 
 ## Plan / Todo (lot-based)
-- [x] Lot 0 — Check the branch and inspect the endpoint failure.
-- [x] Lot 1 — Reproduce the concurrent requests locally and identify the failing SQL statement.
-- [x] Lot 2 — Fix the cause and repeat api/tests/api/invitations-quotas.test.ts in isolation.
-- [x] Lot 3 — Check api/tests/api/invitations-*.test.ts, api/tests/unit/invitations-quotas.test.ts, api/tests/unit/identity/cm-transaction-failure-log.test.ts, API types and lint.
-- [ ] Lot 4 — Verify the required PR checks and review threads. Leave the merge to the conductor.
+- [x] Lot 0 — Confirm branch, base and reviewed-file list.
+- [x] Lot 1 (H1) — `oauth.ts`, `numeric-code.ts`, `numeric-code.test.ts`.
+- [x] Lot 2 (H2) — `api/Dockerfile`: old stage renamed `production-rebuild`, layered `production` appended.
+- [x] Lot 3 (H3) — Dated exception to 2027-01-05 in `.security/` (allowlist + register entry).
+- [ ] Lot 4 — Commit H2 then H3 (each with this file), push, run branch CI; required jobs green.

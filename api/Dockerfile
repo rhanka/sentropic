@@ -493,7 +493,7 @@ RUN npm prune --omit=dev --workspaces --include-workspace-root
 RUN node .security/audit-gate.mjs --omit=dev --workspaces --include-workspace-root
 
 # A fresh runtime omits deleted devDependencies and npm download-cache layers.
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS production
+FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS production-rebuild
 # Security: pin busybox 1.37.0-r34 — includes the fix for HIGH CVE-2026-140044
 # (httpd service without explicit document root/user; backported to Alpine
 # 3.23-stable on 2026-12-01). Pin libcrypto3/libssl3 3.5.10-r0 — fixes HIGH
@@ -521,3 +521,10 @@ COPY --from=build /workspace/apps/artifact-content/dist /workspace/apps/artifact
 COPY --from=idp-web-build /workspace/apps/auth-idp/web/build /workspace/apps/auth-idp/web/build
 WORKDIR /workspace/api
 CMD ["node", "dist/index.js"]
+
+# Hotfix: keep the installed image and replace only the two recompiled programs.
+FROM ghcr.io/rhanka/sentropic-api@sha256:d608d5a0b101b4fc2891d428e771635dd31d5871fdbeab2b22f625cdd23e50d5 AS production
+COPY --from=build /workspace/api/dist /workspace/api/dist
+COPY --from=build /workspace/apps/auth-idp/dist /workspace/apps/auth-idp/dist
+COPY api/src/routes/auth/oauth.ts /workspace/api/src/routes/auth/oauth.ts
+COPY api/src/utils/numeric-code.ts /workspace/api/src/utils/numeric-code.ts
