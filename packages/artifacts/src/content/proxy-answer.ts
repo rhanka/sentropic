@@ -20,6 +20,17 @@ export interface ProxyYesInput {
 }
 export interface ProxyYesAnswer { status: number; method: string; headers: Record<string, string>; }
 
+/** Header lines of a yes, in bytes. nginx reads the whole head of the answer into one buffer of 16k; 1 KiB is left for the server's own lines. */
+export const PROXY_YES_MAX_BYTES = 15 * 1024;
+/** The yes is valid but too large for the proxy: the caller serves the file itself. */
+export class ProxyYesTooLargeError extends Error {
+  readonly code = 'proxy_yes_too_large';
+  constructor(bytes: number) {
+    super(`proxy yes refused: ${bytes} header bytes, above ${PROXY_YES_MAX_BYTES}`);
+    this.name = 'ProxyYesTooLargeError';
+  }
+}
+
 const REDIRECT = '@private_file_1';
 const FORBIDDEN = ['content-type', 'cache-control', 'content-disposition', 'accept-ranges', 'expires', 'set-cookie'];
 const CARRIED: ReadonlyArray<readonly [string, string]> = [['vary', 'Vary'], ['x-frame-options', 'X-Frame-Options'],
@@ -43,7 +54,14 @@ function lowerHeaders(headers: Record<string, string>): Map<string, string> {
 }
 function parseRange(range: string): void {
   const found = RANGE_PATTERN.exec(range);
-  if (found === null || Number(found[1]) > Number(found[2])) fail(`invalid range ${range}`);
+  if (found === null || !Number.isSafeInteger(Number(found[2])) || Number(found[1]) > Number(found[2])) fail(`invalid range ${range}`);
+}
+
+/** Values are latin1: one character, one byte. Four more per line: colon, space and line end. */
+function assertSize(headers: Map<string, string>): void {
+  let bytes = 0;
+  for (const [name, value] of headers) bytes += name.length + value.length + 4;
+  if (bytes > PROXY_YES_MAX_BYTES) throw new ProxyYesTooLargeError(bytes);
 }
 
 /** Check one candidate answer against contract `private-files/1`; throws when refused. */
@@ -73,13 +91,14 @@ export function assertProxyYes(answer: ProxyYesAnswer): void {
   if (find === undefined) {
     if (headers.has('x-object-replace')) fail('replace without find');
     if (isHtml) fail('html without find');
-    return;
+    return assertSize(headers);
   }
   const bytes = Buffer.byteLength(find, 'latin1');
   if (bytes < 1 || bytes > 64 || /[\u0000-\u001f\u007f]/.test(find) || find.startsWith(' ') || find.endsWith(' ')) fail('find outside 1 to 64 bytes, or with a control or edge space');
   if (!headers.get('x-object-replace')) fail('find without replace');
   if (!isHtml) fail('find for a non-html type');
   if (range !== undefined) fail('range for html');
+  assertSize(headers);
 }
 
 /** Build a yes from today's headers; throws instead of emitting an invalid one. */

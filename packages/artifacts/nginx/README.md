@@ -19,6 +19,8 @@ A yes is a 200 to a GET, with an empty body and these headers:
 
 A yes never carries `Content-Type`, `Cache-Control`, `Content-Disposition`, `Accept-Ranges`, `Expires` or `Set-Cookie`.
 nginx copies these six names before the redirect and cannot remove them: they would stay in a refusal. It refuses such a yes.
+The header lines of a yes stay within 15 KiB together (nginx reads the head of an answer into one buffer of 16 KiB, and refuses
+more with a 503). `proxyAnswerHeaders` throws `ProxyYesTooLargeError` above that: the application then serves the file itself.
 Everything that is not a valid yes gives `503 {"code":"storage_unavailable"}`. Header values are bytes: write UTF-8 text as latin1.
 
 Files: `nginx.conf` and `private-files.conf` are generic and mounted unchanged. `installation.conf` holds what depends on

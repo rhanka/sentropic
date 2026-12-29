@@ -4,7 +4,8 @@
 
 - Add the private-files proxy modules: the sixty-second signed GET signer confined to its storage
   scope, the proxy yes answer checked against contract `private-files/1`, and the generic nginx
-  configuration with its contract vectors. nginx itself refuses a public cache rule. The running server behaviour is unchanged in this part.
+  configuration with its contract vectors. nginx itself refuses a public cache rule, and
+  `ProxyYesTooLargeError` tells the caller that an answer does not fit its buffer. The running server behaviour is unchanged in this part.
 - `describe(request)` gives the checks, headers, key, size and range of `handle` for one file without
   opening it; a ticket is never redeemed and a HEAD refusal carries no body. For a pinned file it
   also gives the version that `handle` reads, and `signGet` signs it. A page is described as nginx

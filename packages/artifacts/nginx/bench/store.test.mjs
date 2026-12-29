@@ -40,6 +40,11 @@ test('T4 none of the headers a store may add reaches the visitor', async () => {
   await through('/file/double/ok.html', html);
 });
 
+test('T4 header lines of 15 KiB, the limit of the contract, are read; above the buffer the answer is refused', async () => {
+  assert.equal((await through('/file/double/ok.html?size=15360', html)).status, 200);
+  same(await ask('/file/double/ok.html?size=17000'), REFUSAL);
+});
+
 test('T5 every store code from 300 to 599 is refused, for a file and for a page', async (t) => {
   const wrong = [];
   for (let code = 300; code < 600; code++) {
