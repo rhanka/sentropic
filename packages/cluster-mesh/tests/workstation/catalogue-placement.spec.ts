@@ -62,10 +62,44 @@ it('places shared rows after the yes of the owner, and sends the rows of before 
   expect([row('one'), row('two')]).toEqual([plain.one, plain.two]);
   expect(host.collect).not.toHaveBeenCalled();
   save({ namesAllowedAt: draft.namesAllowedAt });
-  await expect.poll(() => row('one')).toEqual({ ...plain.one, ...place, role: 'conductor' });
-  expect(row('two')).toEqual({ ...plain.two, ...place, parentSid: sidOf('one') });
+  // No proof was made yet for the conversation of the first one.
+  await expect.poll(() => row('one')).toEqual({ ...plain.one, ...place, role: 'conductor', canSend: true });
+  expect(row('two')).toEqual({ ...plain.two, ...place, parentSid: sidOf('one'), canSend: true, canAnswer: false, canRead: false });
   expect(row('three')).toBeUndefined();
   expect(JSON.stringify(watch.getProjection())).not.toMatch(/talk-1|\/work/);
   writeFileSync(portfolioRecordPath(box), '{');
   await expect.poll(() => [row('one'), row('two')]).toEqual([plain.one, plain.two]);
+});
+
+it('keeps the place of a finished session, follows a new name, and removes both with the yes', async () => {
+  const { row, plain, show, save } = await watching();
+  save({});
+  await expect.poll(() => row('two')?.portfolioName).toBe('Tools');
+  show(['one', 'three']);
+  const finished = { ...plain.two, operable: false, workStatus: 'done' };
+  await expect.poll(() => row('two')).toEqual({ ...finished, ...place, parentSid: sidOf('one'),
+    canSend: false, canAnswer: false, canRead: false });
+  save({ portfolios: [{ ...draft.portfolios[0]!, name: 'Orchard' }] });
+  await expect.poll(() => row('two')?.portfolioName).toBe('Orchard');
+  save({ namesAllowedAt: null });
+  await expect.poll(() => row('two')).toEqual(finished);
+});
+
+it('says that a conversation can be read once its agreement is proven', async () => {
+  const { row, save } = await watching(true);
+  save({});
+  await expect.poll(() => row('one')).toMatchObject({ canSend: true, canAnswer: false, canRead: true });
+});
+
+it('adds no field above 200 rows, and keeps every row', async () => {
+  const { box, watch, show, save } = await watching();
+  const ids = ['one', 'two', ...Array.from({ length: 199 }, (_, index) => `extra-${index}`)];
+  expect(setShareOptIns({ ...box, requests: ids.slice(2).map(triple), expectedStoreStamp: shareStoreStamp(box), current: () => true }).ok).toBe(true);
+  show(ids);
+  save({});
+  const rows = () => watch.getProjection()?.rows ?? [];
+  await expect.poll(() => rows().length).toBe(201);
+  expect(rows().some(item => 'canSend' in item || 'portfolioId' in item)).toBe(false);
+  expect(clearShareOptIn(sidOf('extra-0'), box).ok).toBe(true);
+  await expect.poll(() => rows().filter(item => item.canSend === true).length).toBe(200);
 });

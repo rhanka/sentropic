@@ -45,10 +45,12 @@ import { readLauncherCaptureEvidence } from "./capture-launcher.js";
 import { cliHost, sameBinding } from "../../../../conversation/adapters/registry.js";
 import { provenHere } from "../../../../conversation/adapters/qualified.js";
 import { readLoops } from "../../../../conversation/pane-loops.js";
-import { preparePane, sweepPane } from "../../../../conversation/pane-file.js";
+import { preparePane, readPane, sweepPane } from "../../../../conversation/pane-file.js";
+import { LiveTextFiles } from "../../../../conversation/live-files.js";
 import { PLACEMENT_MAX_ROWS, placeSessions, type SessionFacts } from "../../../../portfolio/placement.js";
 import { SessionFactsReader } from "../../../../portfolio/session-facts.js";
 import { readPortfolioRecord } from "../../../../portfolio/store.js";
+import { rowAbilities } from "./row-abilities.js";
 import { FinishedRows } from "./finished-rows.js";
 import { JobQueue } from "../../../../conversation/pane-jobs.js";
 import { SummaryPublisher, type SummaryBindings, type SummarySink, type SummaryTarget } from "../../../../conversation/summary.js";
@@ -74,6 +76,9 @@ interface RowMemory {
   readonly identity: string;
   nativeId?: string;
   facts?: SessionFacts;
+  allowed?: boolean;
+  installed?: boolean;
+  plugin?: boolean;
 }
 
 export interface RemoteNativeSessionSnapshot {
@@ -321,6 +326,8 @@ export function createCatalogueProjector(
   const bindings: SummaryBindings = new Map();
   const memories = new Map<string, RowMemory>();
   const sessionFacts = new SessionFactsReader(root, env ?? process.env);
+  const liveText = new LiveTextFiles(env ?? process.env);
+  const answersAllowed = (shareRevision: string) => (!kept || kept.ok) && !returned.has(shareRevision);
 
   function memoryOf({ sessionId: sid, generation, incarnation, shareRevision }: CatalogueSessionRow): RowMemory {
     const identity = JSON.stringify([sid, generation, incarnation, shareRevision]);
@@ -359,10 +366,24 @@ export function createCatalogueProjector(
     }
   }
 
-  function placeRows(rows: CatalogueSessionRow[], record: ReturnType<typeof portfolioOf>): CatalogueSessionRow[] {
+  function placeRows(rows: CatalogueSessionRow[], record: ReturnType<typeof portfolioOf>,
+    grants: ReadonlyMap<string, StoredShareOptInEntry>, toolOf: (row: CatalogueSessionRow) => string | undefined): CatalogueSessionRow[] {
     if (!record) return rows;
     const placed = placeSessions(record, rows.map(row => memoryOf(row).facts ?? { sid: row.sessionId }));
-    return rows.map(row => ({ ...row, ...placed.get(row.sessionId) }));
+    return rows.map(row => {
+      const { allowed, installed, plugin } = memoryOf(row);
+      const grant = grants.get(row.sessionId);
+      const revision = grant?.shareRevision;
+      const tool = cliHost(toolOf(row));
+      const shared = revision !== undefined && revision === row.shareRevision;
+      return { ...row, ...placed.get(row.sessionId), ...rowAbilities({
+        shared, tool, running: row.operable,
+        agreed: shared && grant?.liveChatRevision === revision && grant?.historyRevision === revision &&
+          (grant?.captureConsent?.tool ?? "claude") === tool,
+        proven: tool === "claude" ? allowed : allowed && installed,
+        answers: shared && plugin === true && answersAllowed(revision) && liveText.answersEnabled()
+      }) };
+    });
   }
   void preparePane(env ?? process.env);
   let nextSweep = 0;
@@ -957,7 +978,7 @@ export function createCatalogueProjector(
     });
     const record = portfolioOf(visibleRows);
     if (isNativePoll) readFacts(visibleRows, record, nativesById, toolForRow);
-    const projection = finished.bound(placeRows(visibleRows, record));
+    const projection = finished.bound(placeRows(visibleRows, record, grantsBySid, toolForRow));
     if (options.automatic && shareRes.ok) {
       const visible = new Set(projection.rows.filter(row => row.operable && row.shareRevision).map(row => row.sessionId));
       const count = shareRes.file.entries.filter(entry => !visible.has(entry.sid)).length;
@@ -1009,9 +1030,10 @@ export function createCatalogueProjector(
           item.sessionId === sid && item.shareRevision === shareRevision && item.operable &&
           item.instanceStatus !== "revoked") === true;
         const tool = captureTool(sid);
+        const memory = memoryOf(row);
         return [{ sid, pid, shareRevision, visible, cliHost: tool,
           bindingAllowed: binding => captureBindingAllowed(sid, shareRevision, binding),
-          captureInstalled: binding => captureInstalled(sid, shareRevision, binding),
+          captureInstalled: async binding => memory.installed = await captureInstalled(sid, shareRevision, binding),
           identity: captureShareIdentity({ sid, generation, incarnation }, shareRevision),
           env: env ?? process.env,
           sampledAt: now,
@@ -1028,8 +1050,16 @@ export function createCatalogueProjector(
           },
           loop: () => loops(winnerByNativeId.get(target.nativeId)?.session.instance),
           native: { id: target.nativeId, startedAt: nativesById.get(target.nativeId)?.[0]?.startedAt },
-          allowed: async source => visible() &&
-            await conversationAllowed(sid, shareRevision, generation, incarnation, tool, source) && visible(),
+          allowed: async source => {
+            const allowed = visible() && await conversationAllowed(sid, shareRevision, generation, incarnation, tool, source);
+            if (!visible()) return false;
+            memory.allowed = allowed;
+            if (allowed && source && !("cli" in source)) {
+              void readPane(env ?? process.env, source.sessionId, source.pid, source.procStart)
+                .then(facts => { memory.plugin = facts !== undefined; });
+            }
+            return allowed;
+          },
           handoff: conversationHandoff(sid, shareRevision, generation, incarnation,
             async () => visible() && await publisher.authorized() && visible(), tool) }];
       }));
@@ -1411,7 +1441,7 @@ export function createCatalogueProjector(
     captureBindingAllowed,
     captureInstalled,
     conversationHandoff,
-    answersAllowed: shareRevision => (!kept || kept.ok) && !returned.has(shareRevision),
+    answersAllowed,
     onUnavailable,
     getProjection,
     currentShareSids
