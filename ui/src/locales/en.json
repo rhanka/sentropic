@@ -696,12 +696,13 @@
       "description": "Monitor and manage the jobs processing queue.",
       "refresh": "Refresh",
       "purging": "Purging…",
-      "purgePending": "Purge pending ({count})",
-      "purgeProcessing": "Purge processing ({count})",
-      "purgeAll": "Purge all ({count})",
-      "confirmPurgePending": "Are you sure you want to purge all pending jobs? This action is irreversible.",
-      "confirmPurgeProcessing": "Are you sure you want to purge all processing jobs (likely stuck)? This action is irreversible.",
-      "confirmPurgeAll": "Are you sure you want to purge ALL jobs in the queue? This action is irreversible.",
+      "purgePending": "Delete waiting jobs ({count})",
+      "purgeProcessing": "Delete jobs running for over 2 h",
+      "purgeAll": "Delete all jobs ({count})",
+      "confirmPurgePending": "Delete the waiting jobs of this workspace? Its running jobs continue. This action is irreversible.",
+      "confirmPurgeProcessing": "Stop and delete the jobs of this workspace that have been running for more than two hours? This action is irreversible.",
+      "confirmPurgeAll": "Stop the running jobs of this workspace and delete all its jobs, including completed and failed ones? This action is irreversible.",
+      "purged": "Jobs of this workspace deleted: {count}",
       "errors": {
         "purge": "Error while purging queue"
       }
@@ -772,18 +773,6 @@
         "reset": "Failed to reset configuration",
         "delete": "Failed to delete configuration",
         "save": "Failed to save configuration"
-      }
-    },
-    "admin": {
-      "resetDescription": "This section resets the application completely. All data (organizations, folders, initiatives) will be permanently deleted.",
-      "confirmResetAll": "Are you sure you want to delete ALL data? This action is irreversible.",
-      "reset": "Delete all data",
-      "resetting": "Deleting…",
-      "toast": {
-        "resetDone": "All data has been deleted successfully!"
-      },
-      "errors": {
-        "reset": "Error while deleting data"
       }
     }
   },
@@ -1054,9 +1043,10 @@
         "active": "{count} active job(s)",
         "failed": "{count} failed job(s)"
       },
-      "confirmPurgeMine": "Are you sure you want to delete ALL your jobs? This action is irreversible.",
+      "confirmPurgeMine": "Stop the running jobs of this workspace and delete all its jobs, including completed and failed ones? This action is irreversible.",
       "confirmPurgeAllGlobal": "Are you sure you want to delete ALL jobs (global)? This action is irreversible.",
-      "purgeMine": "Delete all my jobs",
+      "purgeMine": "Delete all jobs of this workspace",
+      "purged": "Jobs of this workspace deleted: {count}",
       "purgeAllGlobal": "Delete all jobs (global)",
       "errors": {
         "purgeMine": "Error while deleting your jobs",

@@ -42,7 +42,7 @@ test('locked broker still answers kill and logout through worker failure and sat
   }
   const data = JSON.parse(await readFile('apps/instance/examples/production.json', 'utf8'));
   data.modules[0].options.REMOTE_V1_EXPIRES_AT = new Date(Date.now() + 86400000).toISOString();
-  const port = randomInt(33000, 41000);
+  const port = randomInt(20000, 28000); // below the ports that the system gives by itself
   data.host.health = port + 1;
   for (const slot of data.modules) slot.port = port;
   const config = parseConfig(JSON.stringify(data));
