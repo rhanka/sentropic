@@ -109,8 +109,8 @@ function markOf(doc: Document, entry: Entry, state: State): ChatSession['mark'] 
   if (entry.row.excluded) return { text: t(doc, 'sessions.sharingOff'), alone: true };
   if (state === 'finished' || entry.away) return undefined;
   if (!openable(entry.row)) return { text: t(doc, 'sessions.unavailable'), alone: true };
-  const key = unreadable(entry) ? 'sessions.unreadable' : unconfirmed(entry) ? 'sessions.unconfirmed' : undefined;
-  return key && { text: t(doc, key), alone: state === 'unknown' };
+  if (unreadable(entry)) return { text: t(doc, 'sessions.unreadable'), alone: state === 'unknown', shown: 'wide' };
+  return unconfirmed(entry) ? { text: t(doc, 'sessions.unconfirmed'), alone: false, shown: 'never' } : undefined;
 }
 
 /** The means of a session and the work around it. A finished one has none any more, and nobody follows one that does not open. */

@@ -72,6 +72,11 @@ test('a session that is not recognised yet is marked in the list until its conve
   await t.test('not readable yet', async (t) => {
     const f = await session(t, row);
     assert.deepEqual([mark(f), f.root.textContent!.includes('Pas encore lisible ici.')], ['Lecture non confirmée', true]);
+    const node = f.root.querySelector<HTMLElement>('.remote-mark')!;
+    const line = node.closest('button')!;
+    assert.deepEqual([node.dataset.shown, line.hasAttribute('data-marked')], ['never', false], 'the title and the sign keep their place');
+    assert.ok(line.getAttribute('aria-describedby')!.split(' ').includes(node.id), 'it is spoken');
+    assert.ok(line.title.split('\n').includes('Lecture non confirmée'), 'and in the tooltip');
     assert.doesNotMatch(f.root.textContent!, /ne se lit pas ici/, 'and it is not counted');
   });
   await t.test('a tool that is never read here', async (t) => {
