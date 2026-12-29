@@ -23,7 +23,7 @@
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
-- [x] **Conditional Paths**: none, no exception.
+- [x] **Conditional Paths**: `scripts/ci/publish-image*.mjs`, so that a rerun of the failed jobs publishes the tested image.
 
 ## Feedback Loop
 - [x] None.
