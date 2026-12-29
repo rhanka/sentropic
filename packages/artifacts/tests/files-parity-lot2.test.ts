@@ -628,8 +628,9 @@ describe('files parity LOT 2 (d): staging GC, quotas, metrics', () => {
       .map((name) => [name, ARTIFACTS_TOOL_DEFINITIONS[name]]));
     // Byte freeze of the 17 LOT 1 definitions (same canonical hash as the
     // LOT 1 pin test): no silent edit of a shipped tool, ever.
+    // 0.2.38 edits artifacts_publish on purpose: its fields are listed without a top-level combinator.
     expect(createHash('sha256').update(JSON.stringify(sortKeys(preexisting), null, 2)).digest('hex'))
-      .toBe('6589d5930620ea12e5b185a8b72e2657e08a2c32e9b5943a7d0e4e89aa304b2c');
+      .toBe('326a4d759d6a3be4a441b98884ce017c23be00dba52bf5259b314fb9e56a0f6c');
     expect(Object.keys(preexisting)).toHaveLength(17);
     // The 21 current names on origin/main (the 17 above plus the 4 train
     // union tools): no removal or rename of a shipped tool.

@@ -20,7 +20,7 @@ it('should keep the 35 previous definitions byte-identical and append the four i
   expect(ARTIFACTS_TOOL_NAMES.slice(35)).toEqual(names);
   const previous = Object.fromEntries(ARTIFACTS_TOOL_NAMES.slice(0, 35).map(name => [name, ARTIFACTS_TOOL_DEFINITIONS[name]]));
   expect(createHash('sha256').update(JSON.stringify(sortKeys(previous))).digest('hex'))
-    .toBe('3f14f08e9277cb926f08203033ea278a6069eb1528ad84db788f635b7a6a8277');
+    .toBe('0d667c1b27e34c1fc1cec7c8499fb0b93877bd070b24d835dd035e135f1656f9');
 });
 
 it('should freeze closed invitation schemas with the contract access classes', () => {

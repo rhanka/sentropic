@@ -407,8 +407,9 @@ describe('files parity LOT 1 acceptance', () => {
     const preexisting = Object.fromEntries(ARTIFACTS_TOOL_NAMES.slice(0, 17)
       .map((name) => [name, ARTIFACTS_TOOL_DEFINITIONS[name]]));
     const canonical = JSON.stringify(sortKeys(preexisting), null, 2);
+    // 0.2.38 edits artifacts_publish on purpose: its fields are listed without a top-level combinator.
     expect(createHash('sha256').update(canonical).digest('hex'))
-      .toBe('6589d5930620ea12e5b185a8b72e2657e08a2c32e9b5943a7d0e4e89aa304b2c');
+      .toBe('326a4d759d6a3be4a441b98884ce017c23be00dba52bf5259b314fb9e56a0f6c');
     expect(Object.keys(preexisting)).toHaveLength(17);
     // The union tools are appended in merge order and frozen at birth: the
     // four train tools, then the three LOT 2 tools.
