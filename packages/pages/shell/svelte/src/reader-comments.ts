@@ -76,7 +76,7 @@ export interface ReaderComments {
   /** Final deletion of one comment; the replies of its thread stay. */
   remove(commentId: string): Promise<void>;
   setClosed(threadId: string, closed: boolean): Promise<void>;
-  approve(commentId: string, revision: string, body: string): Promise<void>;
+  approve(commentId: string, revision: string, body: string): Promise<ReaderRow | undefined>;
 }
 
 export async function fetchCommentsContext(pageId: string, releaseId: string): Promise<CommentsContext> {
@@ -481,16 +481,22 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         body: { text: body, codec: context.bodyCodec },
         provenance: { attribution: context.attribution },
       },
-    }) as { hash?: unknown; provenance?: { attribution?: unknown; registration?: { registeredAt?: unknown } } };
-    const registeredAt = saved?.provenance?.registration?.registeredAt;
+    });
+    return applyRevision(thread, meta, commentId, body, saved);
+  }
+
+  function applyRevision(thread: AssembledThread, meta: CommentMeta, commentId: string, body: string, saved: Record<string, unknown>) {
+    const provenance = saved?.provenance as { attribution?: unknown; registration?: { registeredAt?: unknown } } | undefined;
+    const registeredAt = provenance?.registration?.registeredAt;
     const headRegisteredAt = typeof registeredAt === 'number' && Number.isFinite(registeredAt) ? registeredAt : undefined;
     const nextMeta: CommentMeta = {
       ...meta,
       editedAt: headRegisteredAt ?? Date.now(),
       headRegisteredAt: headRegisteredAt ?? meta.headRegisteredAt,
-      attribution: saved?.provenance?.attribution ?? meta.attribution,
+      attribution: provenance?.attribution ?? meta.attribution,
       ...(typeof saved?.hash === 'string' && saved.hash ? { hash: saved.hash } : {}),
     };
+    lastList++;
     comments.set(commentId, nextMeta);
     const nextThread = { ...thread, rows: thread.rows.map((entry) => entry.commentId === commentId ? { ...entry, text: body } : entry) };
     threads.set(thread.threadId, nextThread);
@@ -507,7 +513,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
 
   // The site revision route records an unchanged AI revision as an approval.
   // Keep the server contract here and send the site's ordinary attribution.
-  async function approve(commentId: string, revision: string, body: string): Promise<void> {
+  async function approve(commentId: string, revision: string, body: string): Promise<ReaderRow | undefined> {
     const meta = comments.get(commentId);
     const thread = [...threads.values()].find(({ rows }) => rows.some(row => row.commentId === commentId));
     const row = thread?.rows.find(entry => entry.commentId === commentId);
@@ -519,7 +525,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     }
     if (closedThreads.get(thread.threadId)) throw new CommentsRequestError(409, 'thread_closed');
     checkBodySize(body);
-    await post(`/${encodeURIComponent(commentId)}/revisions`, {
+    const saved = await post(`/${encodeURIComponent(commentId)}/revisions`, {
       scope: context.scope, decisionRef: '', expected: { kind: 'revision', revisionHash: revision },
       idempotencyKey: `approve:${commentId}:${revision}`,
       content: {
@@ -530,6 +536,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         provenance: { attribution: context.attribution },
       },
     });
+    return applyRevision(thread, meta, commentId, body, saved);
   }
 
   async function setClosed(threadId: string, closed: boolean): Promise<void> {

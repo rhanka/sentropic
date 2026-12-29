@@ -26,6 +26,7 @@
     threadDraftKey: (id: string) => string;
     getDraftBody: (key: string) => string;
     isDraftKept: (key: string) => boolean;
+    resumeDraft: (key: string) => void;
     setDraft: (key: string, text: string) => void;
     clearDraft: (key: string) => void;
     orphanedDrafts: { key: string; text: string; label: string }[];
@@ -81,7 +82,9 @@
     if (keptThread?.threadId !== active?.threadId) select(keptThread);
     if (key === review.pageDraftKey) closed = false;
     await tick();
-    panel?.querySelector<HTMLTextAreaElement>(`[data-draft-key="${CSS.escape(key)}"] textarea`)?.focus();
+    const field = panel?.querySelector<HTMLTextAreaElement>(`[data-draft-key="${CSS.escape(key)}"] textarea`);
+    field?.focus();
+    if (field === document.activeElement) review.resumeDraft(key);
   }
   const tabs = $derived([false,true].map(done => ({
     value:String(done), content:'',
@@ -134,7 +137,7 @@
     </header>
     {#if review.canWrite && keptKey}
       {@const key = keptKey}
-      <DraftKept open={() => openKeptDraft(key)} disabled={review.writing}/>
+      <DraftKept draftKey={key} open={() => openKeptDraft(key)} disabled={review.writing}/>
     {/if}
     {#if active}
       {#key active.threadId}

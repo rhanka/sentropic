@@ -85,6 +85,10 @@ test('only drafts that already exist when comments change are announced as kept'
   assert.equal(store.isKept(thread), false);
   store.markKept();
   assert.equal(store.isKept(page), true);
+  assert.equal(store.resume(thread), true);
+  assert.equal(store.isKept(thread), false);
+  assert.equal(store.body(thread), 'Replacement draft');
+  assert.equal(store.isKept(page), true);
   store.clearAll();
   assert.equal(store.isKept(page), false);
   assert.equal(store.isKept(thread), false);

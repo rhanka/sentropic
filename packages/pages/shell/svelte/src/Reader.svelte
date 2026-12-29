@@ -772,20 +772,36 @@
   async function approveComment(id: string, revision: string, body: string): Promise<'approved' | 'changed'> {
     const client = commentsClient;
     if (!client || !canLifecycle) throw new CommentsRequestError(403);
+    writing += 1;
     try {
-      await client.approve(id, revision, body);
-    } catch (cause) {
-      if (!(cause instanceof CommentsRequestError) || cause.status !== 409 || cause.code !== 'conflict') throw cause;
-      await reloadComments(true);
-      if (client === commentsClient && !commentsFailed) return 'changed';
-      throw cause;
+      let saved: ReaderRow | undefined;
+      try {
+        saved = await client.approve(id, revision, body);
+      } catch (cause) {
+        const conflict = cause instanceof CommentsRequestError && cause.status === 409 && cause.code === 'conflict';
+        if (client === commentsClient) {
+          await reloadComments(conflict);
+          if (conflict && client === commentsClient && !commentsFailed) return 'changed';
+        }
+        throw cause;
+      }
+      const confirmed = saved?.approval?.sameText && sameCommentText(saved.body, body);
+      if (saved && confirmed && client === commentsClient && !disposed) {
+        lastListing++;
+        commentsAnswered();
+        comments = comments.map(row => row.id === id ? saved : row);
+        drafts.markKept();
+        keptDraftVersion++;
+      }
+      await reloadComments(!confirmed);
+      const current = comments.find(row => row.id === id);
+      if (confirmed || (client === commentsClient && !commentsFailed && current?.approval?.sameText && sameCommentText(current.body, body))) {
+        return 'approved';
+      }
+      throw new CommentsRequestError(503);
+    } finally {
+      writing -= 1;
     }
-    await reloadComments(true);
-    const current = comments.find(row => row.id === id);
-    if (client === commentsClient && !commentsFailed && current?.approval?.sameText && sameCommentText(current.body, body)) {
-      return 'approved';
-    }
-    throw new CommentsRequestError(503);
   }
 
   function dismissAgentBanner() {

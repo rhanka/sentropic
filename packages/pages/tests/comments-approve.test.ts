@@ -44,7 +44,8 @@ test('approval preserves drafts and reports success, failure and changed text fo
     const visit = async (session: string) => {
       const page = await openPagesBrowser(t, port, session);
       await page.goto(`${site}/p/${artifactId}`);
-      await page.locator('button.st-review-pin').click();
+      await page.getByRole('button', { name: /Comments/ }).click();
+      await page.locator('button.summary').filter({ hasText: 'When does the workshop begin?' }).click();
       await page.getByText('Doors open at nine.', { exact: true }).waitFor();
       return page;
     };
@@ -52,8 +53,14 @@ test('approval preserves drafts and reports success, failure and changed text fo
     const approveName = /^Approve the comment of /;
     assert.equal(await other.getByRole('button', { name: approveName }).count(), 0);
 
+    await guestClient.create('Where is the workshop?');
     const page = await visit(owner);
     const draft = page.getByLabel('Reply to thread');
+    await page.getByRole('button', { name: 'All threads' }).click();
+    await page.locator('button.summary').filter({ hasText: 'Where is the workshop?' }).click();
+    await draft.fill('Keep the other reply too.');
+    await page.getByRole('button', { name: 'All threads' }).click();
+    await page.locator('button.summary').filter({ hasText: 'When does the workshop begin?' }).click();
     await draft.fill('Keep my reply\nand its line break.');
     const doors = page.locator(`[data-comment-id="${doorsId}"]`);
     const approve = doors.getByRole('button', { name: approveName });
@@ -69,6 +76,9 @@ test('approval preserves drafts and reports success, failure and changed text fo
     try {
       await approve.dblclick();
       await approve.and(page.locator('[aria-busy=true]')).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Close comments panel', exact: true }).isDisabled(), true);
+      await page.keyboard.press('Escape');
+      assert.equal(await approve.count(), 1);
     } finally {
       failure.release();
     }
@@ -77,6 +87,8 @@ test('approval preserves drafts and reports success, failure and changed text fo
     assert.equal(attempts, 1, 'a double click sends one approval');
     await page.unroute(doorsRevision);
 
+    const listingUrl = `**/api/comments/${artifactId}/threads/${threadId}/comments?*`;
+    await page.route(listingUrl, route => route.fulfill({ status: 500, json: { code: 'internal_error' } }));
     await approve.focus();
     await page.keyboard.press('Enter');
     await doors.getByText(/Written by an AI, approved by you on/).waitFor();
@@ -84,6 +96,7 @@ test('approval preserves drafts and reports success, failure and changed text fo
     assert.equal(await doors.getByText('edited', { exact: true }).count(), 0);
     assert.equal(await approve.count(), 0);
     assert.equal(await page.getByRole('status').filter({ hasText: 'Text approved.' }).count(), 1);
+    await page.unroute(listingUrl);
     const kept = page.getByRole('status').getByText('Your draft is kept', { exact: true });
     await kept.waitFor();
     const returnToDraft = page.getByRole('button', { name: 'Return to draft' });
@@ -91,8 +104,13 @@ test('approval preserves drafts and reports success, failure and changed text fo
     await returnToDraft.click();
     await draft.and(page.locator(':focus')).waitFor();
     assert.equal(await draft.inputValue(), 'Keep my reply\nand its line break.');
-    await draft.fill('');
+    await returnToDraft.click();
+    await draft.and(page.locator(':focus')).waitFor();
+    assert.equal(await draft.inputValue(), 'Keep the other reply too.');
     await kept.waitFor({ state: 'hidden' });
+    await draft.fill('');
+    await page.getByRole('button', { name: 'All threads' }).click();
+    await page.locator('button.summary').filter({ hasText: 'When does the workshop begin?' }).click();
     await draft.fill('Reply to the new message');
     const arrived = await reply('Bring a notebook.', 'notebook');
     // A regular list refresh, independent of the approval action, sees the arrival.
@@ -105,7 +123,6 @@ test('approval preserves drafts and reports success, failure and changed text fo
     await returnToDraft.click();
     await draft.and(page.locator(':focus')).waitFor();
     assert.equal(await draft.inputValue(), 'Reply to the new message');
-    await draft.fill('');
     await kept.waitFor({ state: 'hidden' });
     await draft.fill('Reply to the new text');
 
@@ -122,7 +139,6 @@ test('approval preserves drafts and reports success, failure and changed text fo
     });
     const siteClient = await commentsClient(call, owner, artifactId);
     const pendingListing = holdResponse();
-    const listingUrl = `**/api/comments/${artifactId}/threads/${threadId}/comments?*`;
     await page.route(listingUrl, async route => {
       await pendingListing.held;
       const response = await siteClient.get(`/threads/${threadId}/comments?limit=100`);
@@ -156,9 +172,15 @@ test('approval preserves drafts and reports success, failure and changed text fo
     await draft.and(page.locator(':focus')).waitFor();
     assert.equal(await draft.inputValue(), 'Reply to the new text');
 
-    await page.getByRole('button', { name: 'Resolve', exact: true }).click();
+    await page.unroute(listingUrl);
+    await page.unroute(`**/api/comments/${artifactId}/${staleId}/revisions`);
+    assert.equal((await guestClient.thread(threadId, 'archive')).status, 200);
+    let listings = 0;
+    await page.route(listingUrl, async route => { listings++; await route.continue(); });
+    await pending.click();
     await page.getByRole('button', { name: 'Reopen', exact: true }).waitFor();
     await page.getByText('Resolved thread', { exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: approveName }).count(), 0);
+    assert.equal(listings, 1);
     assert.equal(writes, 1);
   });

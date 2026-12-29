@@ -13,11 +13,12 @@
   import Thumbnail from './Thumbnail.svelte';
   import DraftKept from './DraftKept.svelte';
 
-  let { pick = $bindable(), items, author, submit, close, lock, draftKey = '', initialBody = '', onDraftChange, kept = false }: {
+  let { pick = $bindable(), items, author, submit, close, lock, draftKey = '', initialBody = '', onDraftChange, kept = false, resumeDraft }: {
     lock: () => void;
     pick: Pick; items: Item[]; author: CollaborationActor;
     submit: (body: string) => Promise<void>; close: () => void;
     draftKey?: string; initialBody?: string; onDraftChange?: (body: string) => void; kept?: boolean;
+    resumeDraft: (key: string) => void;
   } = $props();
   const title = $derived($translate('Nouveau commentaire','New comment'));
   const cancel = $derived($translate('Annuler','Cancel'));
@@ -69,6 +70,11 @@
     busy = true;
     try { await submit(body); } finally { busy = false; }
   }
+  function openKeptDraft() {
+    const field = dialog.querySelector('textarea');
+    field?.focus();
+    if (field && field === document.activeElement) resumeDraft(draftKey);
+  }
 </script>
 
 <div bind:this={dialog} onkeydown={cycle} oninput={lock} onpointerdown={lock} data-draft-key={draftKey}
@@ -77,7 +83,7 @@
     <IconButton aria-label={$translate('Fermer','Close')} disabled={busy} onclick={close}><X size={17}/></IconButton>
   </header>
   {#if kept}
-    <DraftKept disabled={busy} open={() => dialog.querySelector('textarea')?.focus()}/>
+    <DraftKept {draftKey} disabled={busy} open={openKeptDraft}/>
   {/if}
   {#if pick.choices.length > 1}
     <nav aria-label={$translate('Niveau du bloc','Block level')}>

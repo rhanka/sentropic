@@ -2,11 +2,11 @@
   import { Button } from '@sentropic/design-system-svelte';
   import { translate } from '../locale.ts';
 
-  let { open, disabled = false }: { open: () => void; disabled?: boolean } = $props();
+  let { draftKey, open, disabled = false }: { draftKey: string; open: () => void; disabled?: boolean } = $props();
 </script>
 
 <div class="kept">
-  <span role="status">{$translate('Votre brouillon est conservé', 'Your draft is kept')}</span>
+  <span role="status">{#key draftKey}<span>{$translate('Votre brouillon est conservé', 'Your draft is kept')}</span>{/key}</span>
   <Button size="sm" variant="secondary" {disabled} onclick={open}>
     {$translate('Reprendre le brouillon', 'Return to draft')}
   </Button>

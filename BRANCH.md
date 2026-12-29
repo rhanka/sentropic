@@ -28,6 +28,8 @@
 - [x] Integrate the draft retention and listing behavior from PR 1411.
 - [x] Refresh edited comment origin and approval time from the saved revision (PR 1414 M1).
 - [x] Explain invisible characters, include seconds in approval button names, and match lone CR line breaks (PR 1414 m3–m5).
+- [x] Keep recorded approvals visible during list failures, refresh after declined approvals, and protect the panel while approval is pending (PR 1414 m1–m2).
+- [x] Clear the resumed draft announcement on focus and surface the next kept draft (PR 1414 m6).
 
 ## Orchestration Mode
 - [x] Single screen branch with the drafts and comment-origin histories merged.

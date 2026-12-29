@@ -50,6 +50,9 @@
     void draftVersion;
     return drafts.isKept(key);
   }
+  function resumeDraft(key: string) {
+    if (drafts.resume(key)) draftVersion++;
+  }
   const orphanedDrafts = $derived.by(() => {
     void draftVersion;
     return orphans.filter(entry => entry.actorId === author.actorId)
@@ -134,6 +137,7 @@
     threadDraftKey: (threadId: string) => threadDraftKey(pageId, author.actorId, threadId),
     getDraftBody: (key: string) => { void draftVersion; return drafts.body(key); },
     isDraftKept,
+    resumeDraft,
     setDraft: (key: string, text: string) => { drafts.save(key, text); draftVersion++; },
     clearDraft: (key: string) => { drafts.clear(key); draftVersion++; },
     get orphanedDrafts() { return orphanedDrafts; },
@@ -465,7 +469,7 @@
   {#if pick && canWrite}
     {#key pickSerial}
       <Draft bind:this={editor} bind:pick items={draftItems} {author} {submit} {close} lock={() => port?.stop()}
-        draftKey={pickKey} initialBody={drafts.body(pickKey)} kept={isDraftKept(pickKey)}
+        draftKey={pickKey} initialBody={drafts.body(pickKey)} kept={isDraftKept(pickKey)} {resumeDraft}
         onDraftChange={(text) => { drafts.save(pickKey, text); draftVersion++; }}/>
     {/key}
   {/if}
