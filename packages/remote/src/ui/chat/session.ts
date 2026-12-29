@@ -12,6 +12,8 @@ import { threadView } from './thread.ts';
 
 /** A site that says nothing for this long about a new session has no conversation to show. */
 const DISCOVERY_MS = 5000;
+/** The list is made again every two seconds, and one failed check of Claude can pass. After this long, it is an answer. */
+export const UNREADABLE_MS = 6000;
 
 interface Options {
   readonly terminal: ReturnType<typeof openTerminal>;
@@ -50,15 +52,17 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   let lived = false;
   let discovery: ReturnType<typeof setTimeout> | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
+  let refusal: ReturnType<typeof setTimeout> | undefined;
+  let unreadable = false;
 
   // Many events of one moment make one drawing.
   const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, said: (text) => actions.said(text) });
-  /** What Claude tells is here: it decides alone, whatever the list says. A cut takes nothing back. */
+  /** What Claude tells is here: it decides alone, unless the list goes on saying that it cannot be read. A cut takes nothing back. */
   const told = () => {
     if (feed.state === 'live') lived = true;
     // Without a name in the list, a live conversation is the one of Claude.
-    return can().claude !== false && (feed.state === 'live' || (lived && ['connecting', 'offline'].includes(feed.state)));
+    return !unreadable && can().claude !== false && (feed.state === 'live' || (lived && ['connecting', 'offline'].includes(feed.state)));
   };
   /** A conversation that cannot be read, and of which nothing else is said, takes no text blindly. */
   const takesText = () => can().send ?? (can().read === false ? false : undefined);
@@ -97,6 +101,16 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     changed();
   }
 
+  /** How long the list has said that this conversation cannot be read. During a cut its last word is old, and proves nothing. */
+  function heed() {
+    const refused = can().read === false;
+    if (!refused) unreadable = false;
+    if (!refused || feed.state !== 'live') {
+      clearTimeout(refusal);
+      refusal = undefined;
+    } else refusal ??= setTimeout(() => { unreadable = true; draw(); }, UNREADABLE_MS);
+  }
+
   function stateNow(empty: boolean): FeedState {
     const { state } = feed;
     if (can().read === false && state !== 'closed' && !told()) return 'unavailable';
@@ -129,6 +143,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     if (disposed) return;
     win.cancelAnimationFrame(frame);
     frame = 0;
+    heed();
     const { messages, older } = feed;
     const state = stateNow(!messages.length);
     const turn = current(messages.at(-1));
@@ -189,6 +204,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       win.cancelAnimationFrame(frame);
       clearTimeout(discovery);
       clearTimeout(expiry);
+      clearTimeout(refusal);
       actions.dispose();
       given.dispose();
       parent.replaceChildren();

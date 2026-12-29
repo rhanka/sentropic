@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { SessionRow } from '../src/ui/catalogue/naming.ts';
+import { UNREADABLE_MS } from '../src/ui/chat/session.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
-import { address } from './fixtures/ui/browser.ts';
+import { address, work } from './fixtures/ui/browser.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
 import { capabilities } from './fixtures/ui/site.ts';
 
@@ -85,6 +86,25 @@ test('the list tells of a question before the workstation closes the field', asy
   f.list(3, 'waiting');
   await f.wait();
   assert.deepEqual([f.field.value, f.main().disabled, f.hint()], ['Oui', true, says('chat.waiting')]);
+});
+
+test('the conversation of Claude closes when the list goes on saying that it cannot be read, and not for one failed check', async (t) => {
+  const row = { cliHost: 'claude', canRead: true, workStatus: 'unknown', summary: { activity: 'idle' } } as const;
+  const f = await conversation(t, { says: capabilities, locale: 'fr', row });
+  const list = async (catSeq: number, canRead: boolean) => {
+    f.socket.emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', removes: [], upserts: [{ ...work, ...row, canAnswer: false, canRead } as unknown as typeof work] });
+    await f.wait();
+  };
+  await list(3, false);
+  await f.wait(UNREADABLE_MS - 1);
+  assert.equal(f.field.readOnly, false, 'one failed check can pass');
+  await list(4, true);
+  await f.wait(UNREADABLE_MS);
+  assert.equal(f.field.readOnly, false);
+  await list(5, false);
+  await f.wait(UNREADABLE_MS);
+  saysWhy(f, 'chat.unsendable');
+  assert.ok(f.root.textContent!.includes('Conversation non lisible ici. Ouvre-la sur ton poste.'));
 });
 
 test('without the word of the workstation there is no field, and a readable conversation keeps the one of today', async (t) => {
