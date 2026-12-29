@@ -1,0 +1,35 @@
+# Private files through nginx (contract `private-files/1`)
+
+The application decides, nginx sends. For each request nginx asks the application. A **no** is any answer without
+`X-Accel-Redirect`: the visitor receives it unchanged. A **yes** makes nginx fetch the file from the store and send it.
+
+A yes is a 200 to a GET, with an empty body and these headers:
+
+| Header | Rule |
+|---|---|
+| `X-Accel-Redirect` | `@private_file_1` |
+| `X-Object-Contract` | `1` |
+| `X-Object` | signed path and query, never a host; signed for the host of `installation.conf` |
+| `X-Object-Account` | 64 lower-case hexadecimal characters |
+| `X-Object-Type`, `X-Object-Cache` | required; the visitor receives them as `Content-Type` and `Cache-Control` |
+| `X-Object-Disposition` | optional; the visitor receives it as `Content-Disposition` |
+| `X-Object-Range` | optional, `bytes=a-b`, part of the signature; forbidden for `text/html` |
+| `X-Object-Find`, `X-Object-Replace` | required for `text/html`, forbidden otherwise: the first occurrence of Find becomes Replace |
+| `Content-Security-Policy` | required, sent as given; `Vary`, `X-Frame-Options`, `Cross-Origin-Resource-Policy`, `Permissions-Policy` if present |
+
+A yes never carries `Content-Type`, `Cache-Control`, `Content-Disposition`, `Accept-Ranges`, `Expires` or `Set-Cookie`.
+nginx copies these six names before the redirect and cannot remove them: they would stay in a refusal. It refuses such a yes.
+Everything that is not a valid yes gives `503 {"code":"storage_unavailable"}`. Header values are bytes: write UTF-8 text as latin1.
+
+Files: `nginx.conf` and `private-files.conf` are generic and mounted unchanged. `installation.conf` holds what depends on
+the place (DNS, certificates, store host, socket, ports); `installation.example.conf` is the one of Pages. The three files
+form the whole `/etc/nginx`. `sndbuf=32k` in `listen` bounds the memory of slow visitors: keep it. The container keeps the start
+line and the stop signal of its image: no `command`, no `args`.
+`contract-vectors.json` holds valid and invalid answers for the tests of an application or of another engine.
+
+Bench, without any service of the repository (phases: load, files, store, absent, ceilings, limits, stop):
+
+    make -f packages/artifacts/nginx/bench.mk test-private-files ENV=test-ci-private-files
+
+It uses the pinned nginx image, MinIO behind a TLS front, a store double for what MinIO cannot do, and a small application on
+a Unix socket. The double checks no signature. The bench receives the insertion place of each page; computing it is the application's work.
