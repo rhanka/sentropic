@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { inboxDir } from '../../src/workstation/local/h2a/runtime/local-files/paths.js';
+import { writePresence } from '../../src/workstation/local/h2a/runtime/local-files/presence.js';
 import { createLocalStore } from '../../src/workstation/local/h2a/runtime/local-files/store.js';
 import { prepareMessage, sendLocalMessage } from '../../src/workstation/local/h2a/runtime/send.js';
 import { pagesNoticeId, pagesNoticeText, sendPagesNotice } from '../../src/workstation/pages-follow/notice.js';
@@ -58,11 +59,23 @@ Nobody reads an h2a reply to this message.`);
 
   it('refuses a display name, an alias and a subagent handle, and writes nothing', () => {
     const { store, signer, files } = setup();
-    for (const to of ['Demo Session', 'claude:pages-demo', `${INSTANCE}~helper`]) {
+    const refuses = (to: string, sentence: string) => {
       expect(() => sendLocalMessage({ store, to, message: 'probe', signer, exact: true, randomId: () => 'probe' }))
-        .toThrow(`h2a send: '${to}' is not the exact instance; address the full instance.`);
+        .toThrow(`h2a send: '${to}' ${sentence}`);
       expect(files()).toEqual([]);
-    }
+    };
+    const inexact = 'is not the exact instance; address the full instance.';
+    refuses('Demo Session', inexact);
+    refuses(`${INSTANCE}~helper`, inexact);
+    // An alias resolves only to a live session: without one, it names nobody.
+    refuses('claude:pages-demo', 'matches no live or registered agent; resolve the peer first.');
+    const now = new Date().toISOString();
+    writePresence(root, {
+      instance: INSTANCE, sessionId: 'sess:pages-demo', state: 'live', startedAt: now, heartbeatAt: now,
+      interests: { scopes: [], negotiations: [] }, subscribedTopics: [], pid: process.pid,
+      workspace: { id: 'pages-demo', path: root, host: 'claude', label: 'pages-demo' }
+    } as never);
+    refuses('claude:pages-demo', inexact);
   });
 
   it('prepares a real signed message as a dry run and writes nothing', () => {

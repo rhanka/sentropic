@@ -132,9 +132,10 @@ describe('the follow start checks', () => {
 
   it('refuses with follow-writer-closed when the writer gate is closed', () => {
     const { start } = setup();
-    establishWriterControl(root, join(root, 'state'));
+    // No other process holds this lock. The flock of BusyBox, in the test image, has no --timeout.
+    establishWriterControl(root, join(root, 'state'), { nonBlocking: true });
     expect(start().publicKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    updateWriterControl(root, { gate: 'CLOSED' });
+    updateWriterControl(root, { gate: 'CLOSED' }, { nonBlocking: true });
     expect(() => start())
       .toThrow(expect.objectContaining({ code: 'follow-writer-closed', name: 'FollowStartError' }));
   });
