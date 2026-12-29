@@ -51,6 +51,33 @@ Publishing needs the write scope; listing and reading work with the read
 scope. A token with neither scope is refused with `insufficient_scope`, and a
 token for another audience is refused with `invalid_token`.
 
+## Simple cycle: create, publish, edit, revert, delete
+
+Sign in to the Pages site once first (see above): until that sign-in, every
+`tools/call` answers `access_denied`.
+
+1. `artifacts_ensure` creates the page or finds it (`bindingName`, `idempotencyKey`).
+2. First publication: `artifacts_publish` with `files` and
+   `expectedCurrentReleaseId: null` (the page has no version yet).
+3. Read back: `artifacts_get_source` gives the current files and release.
+4. Edit: `artifacts_publish` again with `edits` (small `oldStr`/`newStr` changes)
+   and that observed `expectedCurrentReleaseId`. A full `files` publication with
+   the observed release replaces the page instead.
+5. `artifacts_list_versions` lists the versions; `artifacts_revert` with
+   `targetReleaseId` and the observed `expectedCurrentReleaseId` returns to an
+   earlier version.
+6. Delete is two calls (see "Delete keeps a browser confirmation for now"):
+   `artifacts_delete` answers `confirmation_required` with a `managementUrl`;
+   confirm there in a browser, then repeat the identical call with the same
+   `idempotencyKey` plus the `confirmationRef`.
+
+Two rules keep the cycle safe:
+
+- Lost answer: repeat the identical call with the same `idempotencyKey`. One key
+  covers one intent only: changed words or files need a new key.
+- Stale release: if a call fails because the current version changed, re-read
+  (`artifacts_get_source` or `artifacts_list_versions`), then retry with a new key.
+
 ## List of pages
 
 `artifacts_list` gives `lastPublishedAt` for each page (`null` when it was

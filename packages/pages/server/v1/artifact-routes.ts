@@ -21,6 +21,13 @@ export const pagesMcpPath = '/api/v1/mcp/apps/pages';
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const readScope = 'pages:artifacts:read';
 const writeScope = 'pages:artifacts:write';
+const simpleCycleInstructions = 'Pages simple cycle. Sign in to the Pages site once first: until that one sign-in, every tool call answers access_denied. '
+  + 'Call artifacts_ensure to create or find the page, then artifacts_publish with expectedCurrentReleaseId: null for the first version. '
+  + 'Call artifacts_get_source to read the current files, then artifacts_publish again with edits and the observed expectedCurrentReleaseId to change the text. '
+  + 'Call artifacts_list_versions to list versions and artifacts_revert to return to an earlier release. '
+  + 'artifacts_delete first answers confirmation_required: open managementUrl in a browser, confirm there, then repeat the identical call with the same idempotencyKey plus confirmationRef. '
+  + 'If an answer is lost, repeat the identical call with the same idempotencyKey; never reuse a key for changed intent. '
+  + 'If a call fails because the release changed, re-read first (artifacts_get_source or artifacts_list_versions), then retry with a new key.';
 
 type Application = ReturnType<typeof createPagesArtifactApplication>;
 type Actor = SiteActor & { scopes: readonly string[] };
@@ -203,7 +210,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     switch (message.method) {
       case 'initialize': return reply({ protocolVersion: typeof args.protocolVersion === 'string' &&
         protocolVersions.includes(args.protocolVersion) ? args.protocolVersion : protocolVersions[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'pages', version: manifest.version } });
+      capabilities: { tools: {} }, instructions: simpleCycleInstructions,
+      serverInfo: { name: 'pages', version: manifest.version } });
       case 'ping': return reply({});
       case 'tools/list': return reply({ tools: [...tools.values(), ...commentTools.values()].filter(({ name }) => commentTools.has(name) ?
         actor.scopes.includes(commentScope(name)) && (!readOnly || commentScope(name) === readScope) :

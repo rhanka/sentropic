@@ -114,7 +114,14 @@ test('browser and MCP dispatch the same selected versions tool under the verifie
   const rpc = (method: string, params: Record<string, unknown> = {}) =>
     request(endpoint, { jsonrpc: '2.0', id: 1, method, params }, { Authorization: 'Bearer fixture' });
   const initialized = await rpc('initialize', { protocolVersion: '2025-06-18' });
-  assert.equal((await initialized?.json()).result.protocolVersion, '2025-06-18');
+  const initBody = await initialized?.json();
+  assert.equal(initBody.result.protocolVersion, '2025-06-18');
+  const instructions = initBody.result.instructions;
+  assert.match(instructions, /artifacts_publish/);
+  assert.match(instructions, /edits/);
+  assert.match(instructions, /expectedCurrentReleaseId/);
+  assert.match(instructions, /same idempotencyKey/);
+  assert.match(instructions, /confirmationRef/);
   const tools = (await (await rpc('tools/list'))?.json()).result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === 'artifacts_list_versions'));
   const mcp = await rpc('tools/call', { name: 'artifacts_list_versions', arguments: args });
