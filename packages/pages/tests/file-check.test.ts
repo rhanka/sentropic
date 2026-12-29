@@ -61,7 +61,7 @@ test('one read for many: a caller who leaves does not stop the read another call
   const started = deferred();
   const calls: string[] = [];
   const cancels: string[] = [];
-  const { check } = createFileCheck({
+  const check = createFileCheck({
     takePlace: createDownloadPlaces(),
     open: async (key) => {
       calls.push(key);
@@ -109,7 +109,7 @@ test('a sole visitor who leaves stops the read, and nothing is remembered', asyn
   const started = deferred();
   const calls: string[] = [];
   const cancels: string[] = [];
-  const { check } = createFileCheck({
+  const check = createFileCheck({
     takePlace: createDownloadPlaces(),
     open: async (key) => {
       calls.push(key);
@@ -136,7 +136,7 @@ test('a silent store is cut as storage, gives its place back and is not remember
   const cancels: string[] = [];
   let calls = 0;
   let releases = 0;
-  const { check } = createFileCheck({
+  const check = createFileCheck({
     takePlace: async () => ({ waited: false, release() { releases += 1; } }),
     open: async (key) => { calls += 1; started.resolve(); return openedBody(page, gate.promise, () => cancels.push(key)); },
   });
@@ -158,7 +158,7 @@ test('a store that never answers the open is cut as storage, answers every waite
   let calls = 0;
   let releases = 0;
   const started = deferred();
-  const { check } = createFileCheck({
+  const check = createFileCheck({
     takePlace: async () => ({ waited: false, release() { releases += 1; } }),
     open: () => { calls += 1; started.resolve(); return new Promise<OpenedBlobBody>(() => undefined); },
   });
@@ -189,7 +189,7 @@ test('a store that never answers the open answers left when the last waiter leav
     const started = deferred();
     const cancels: string[] = [];
     let releases = 0;
-    const { check } = createFileCheck({
+    const check = createFileCheck({
       takePlace: async () => ({ waited: false, release() { releases += 1; } }),
       open: () => { started.resolve(); return opening; },
     });
@@ -212,7 +212,7 @@ test('a store that never answers the open answers left when the last waiter leav
     const opening = new Promise<OpenedBlobBody>((_done, reject) => { rejectOpen = reject; });
     const started = deferred();
     let releases = 0;
-    const { check } = createFileCheck({
+    const check = createFileCheck({
       takePlace: async () => ({ waited: false, release() { releases += 1; } }),
       open: () => { started.resolve(); return opening; },
     });
@@ -285,7 +285,7 @@ test('the download place is given back on every way out', async () => {
     const place = counting();
     const gate = deferred();
     const started = deferred();
-    const { check } = createFileCheck({
+    const check = createFileCheck({
       takePlace: place.takePlace,
       open: async () => { started.resolve(); return openedBody(page, gate.promise); },
     });
@@ -320,7 +320,7 @@ test('a wrong digest is reported once per file and day', async () => {
   let now = DAY_MS * 20_000;
   const events: FilesReport[] = [];
   let calls = 0;
-  const { check } = createFileCheck({
+  const check = createFileCheck({
     now: () => now, report: (event) => events.push(event), takePlace: createDownloadPlaces(),
     open: async () => { calls += 1; return openedBody(page); },
   });
@@ -339,7 +339,7 @@ test('a wrong digest is reported once per file and day', async () => {
 test('20 000 files at most: the oldest checked file is read again', async () => {
   let calls = 0;
   const empty = Buffer.alloc(0);
-  const { check } = createFileCheck({ takePlace: createDownloadPlaces(), open: async () => { calls += 1; return openedBody(empty); } });
+  const check = createFileCheck({ takePlace: createDownloadPlaces(), open: async () => { calls += 1; return openedBody(empty); } });
   const input = (i: number) => ({ key: 'k' + i, digest: hex(empty), size: 0, account: 'a' });
   for (let i = 0; i <= 20_000; i++) assert.ok((await check.check(input(i))).ok);
   assert.equal(calls, 20_001);
