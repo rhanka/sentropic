@@ -1,7 +1,6 @@
 import { Hono, type MiddlewareHandler } from 'hono';
 
 export const ADMIN_ROUTES = [
-  ['POST', '/admin/reset'],
   ['GET', '/admin/stats'],
   ['GET', '/admin/users'],
   ['POST', '/admin/users/:id/approve'],
