@@ -24,7 +24,7 @@ const path = (to: string) => `/p/${id}/visibility?to=${to}`;
 /** The real router and the real session over HTTP, with the headers of app.ts. One page and one deletion stand for the database. */
 async function fixture(t: TestContext, { readOnly = false, option = true, title = 'A <b>title</b>' } = {}) {
   const idp = await startFakeIdp(t, site);
-  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '', blocked: false };
+  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '', blocked: false, afterChange: () => {} };
   const allow = (sub: string) => {
     if (state.refusal === 'lost') throw new Error('database lost');
     if (sub !== 'owner') throw new RequestError(404, 'page_not_found');
@@ -41,6 +41,7 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
       if (!admin) allow(sub);
       assert.deepEqual([artifactId, via], [id, 'site']);
       state.visibility = wanted;
+      state.afterChange();
       return { status: 'changed', visibility: wanted };
     },
     publicUrl: (artifactId) => `https://${artifactId}.${rawBase}/`,
@@ -136,6 +137,40 @@ test('the deletion page tells what to do when the link, the session or the datab
   const lost = await open(owner);
   assert.equal(lost.status, 503);
   assert.match(lost.body, /L'état actuel n'a pas pu être lu/);
+});
+
+test('the page speaks the language of the browser and writes the title on one line', async (t) => {
+  const { call, sign } = await fixture(t, { title: ' Two\n lines\u202e <b>"x"</b> ' });
+  const Cookie = await sign('owner');
+  for (const [language, french] of [['fr-CA,en;q=0.8', true], ['de, en-GB;q=0.7, fr;q=0.5', false], ['de', true], [undefined, true]] as const) {
+    const { body } = await call(path('neutral'), { headers: { Cookie, ...(language && { 'Accept-Language': language }) } });
+    const title = 'Two lines &#60;b&#62;&#34;x&#34;&#60;/b&#62;';
+    assert.ok(body.includes(french ? `<p>« ${title} »</p>` : `<p>"${title}"</p>`), body);
+    assert.ok(body.includes(french ? '<html lang="fr">' : '<html lang="en">'));
+    assert.ok(body.includes(french ? 'Ouvrir cette page à tout le monde ?' : 'Open this page to everyone?'));
+  }
+});
+
+test('after a click the page shows the state that was read, and a failure never tells that nothing changed', async (t) => {
+  const { state, call, sign } = await fixture(t);
+  const headers = { ...sameOrigin(site), Cookie: await sign('owner'), 'Accept-Language': 'en' };
+  const click = async (to: string) => {
+    const answer = await call(path(to), { method: 'POST', headers });
+    return answer.status === 303 ? call(String(answer.headers.location), { headers }) : answer;
+  };
+  state.afterChange = () => { state.visibility = 'private'; };
+  assert.match((await click('neutral')).body, /<h1>Open this page to everyone\?/, 'closed again before the page was read');
+  state.afterChange = () => { state.visibility = 'neutral'; };
+  assert.match((await click('private')).body, /<h1>Your page is open to everyone/);
+  // The change is made, then its answer is lost.
+  state.afterChange = () => { throw new Error('database lost'); };
+  const lost = await click('private');
+  assert.equal(lost.status, 503);
+  assert.match(lost.body, /could not be confirmed/);
+  assert.ok(lost.body.includes(`<a href="${path('private')}">Reload this page`));
+  assert.doesNotMatch(lost.body, /nothing|not be saved/i);
+  state.refusal = 'lost';
+  assert.match((await call(path('neutral'), { headers })).body, /current state could not be read/);
 });
 
 test('only the signed-in owner, from the site itself, makes the change', async (t) => {
