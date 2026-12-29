@@ -135,6 +135,40 @@ for (const result of ['gone', 'saved', 'unchanged'] as const) {
   });
 }
 
+for (const [label, role, confirmed] of [
+  ['jade@example.com', 'viewer', true],
+  ['jade@example.com', 'commenter', false],
+  ['j***@example.com', 'viewer', false],
+] as const) {
+  test(`a lost share reply with ${label} as ${role} is ${confirmed ? 'confirmed' : 'reported as a failure'}`, async (t) => {
+    const browser = await chromium.launch(await browserOptions(t));
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(2000);
+    const { dialog } = await openShareWindow(page, 'en');
+    await page.route('**/api/artifacts_set_access', async (route) => {
+      const { email, role: requestedRole } = route.request().postDataJSON();
+      assert.deepEqual([email, requestedRole], ['jade@example.com', 'viewer']);
+      await route.abort();
+    });
+    await page.route('**/api/artifacts_list_access?*', (route) => route.fulfill({ json: [
+      { grantId: 'jade', displayName: '', emailHint: label, role, pending: false },
+    ] }));
+    await dialog.getByRole('combobox', { name: 'Name or email' }).fill('jade@example.com');
+    await dialog.getByRole('combobox', { name: 'Role to grant' }).selectOption('viewer');
+    await dialog.getByRole('button', { name: 'Share', exact: true }).click();
+    await dialog.getByRole('list', { name: 'Access' }).getByText(label, { exact: true }).waitFor();
+    if (confirmed) {
+      await dialog.getByRole('status').filter({ hasText: 'Access given to jade@example.com.' }).waitFor();
+      assert.equal(await dialog.getByRole('alert').count(), 0);
+    } else {
+      const alert = dialog.getByRole('alert');
+      await alert.waitFor();
+      assert.match(await alert.innerText(), /Sharing could not be updated/);
+    }
+  });
+}
+
 test('moderation keeps focus on the row after Change to viewer becomes a tag', async (t) => {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());

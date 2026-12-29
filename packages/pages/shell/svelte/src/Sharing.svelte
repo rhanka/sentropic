@@ -142,16 +142,19 @@
     body?.querySelector<HTMLElement>('.share-search input, .share-access-label')?.focus();
   }
 
-  function shareStatus(name: string, address: string | undefined, changed: boolean | undefined) {
-    if (changed) return $translate(`Accès donné à ${name}.`, `Access given to ${name}.`);
+  function shareStatus(name: string, address: string | undefined, changed: boolean | undefined, requestedRole?: ShareRole) {
+    const given = $translate(`Accès donné à ${name}.`, `Access given to ${name}.`);
+    if (changed) return given;
     if (address && !/[*•]/u.test(address)) {
       const matchesAddress = (label: string) => normalizeEmail(label) === address;
       if (owner && matchesAddress(owner.emailHint)) {
-        return $translate(`Rôle actuel de ${name} : Propriétaire.`, `Current role for ${name}: Owner.`);
+        return changed === undefined ? undefined
+          : $translate(`Rôle actuel de ${name} : Propriétaire.`, `Current role for ${name}: Owner.`);
       }
       const matches = access.filter((entry) => matchesAddress(entry.emailHint || entry.displayName));
       if (matches.length === 1) {
         const [entry] = matches;
+        if (changed === undefined) return entry.role === requestedRole ? given : undefined;
         return entry.role === 'viewer'
           ? $translate(`Rôle actuel de ${name} : Lecteur.`, `Current role for ${name}: Viewer.`)
           : $translate(`Rôle actuel de ${name} : Commentateur.`, `Current role for ${name}: Commenter.`);
@@ -182,7 +185,7 @@
           status = entry.role === 'viewer' ? $translate('Rôle actuel : Lecteur.', 'Current role: Viewer.')
             : $translate('Rôle actuel : Commentateur.', 'Current role: Commenter.');
         } else {
-          status = refreshed && !grantId ? shareStatus(name, address, undefined) ?? '' : '';
+          status = refreshed && 'email' in change ? shareStatus(name, address, undefined, change.role) ?? '' : '';
           if (!status) error = !refreshed && revoking && requestStatus(cause) !== 401
             ? $translate("Le retrait n'a pas pu être confirmé. Réessayez.", 'The removal could not be confirmed. Try again.')
             : requestCode(cause) === 'page_not_found' ? failure : lookupMessage(cause, failure);
