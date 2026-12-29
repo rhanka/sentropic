@@ -51,7 +51,10 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
   const route = createSiteRouter({ shell: createShell(site, rawBase, 'v0'), auth, zip: createZipReader(), ready: async () => undefined,
     comments: { enabled: false }, v1: { readOnly, browserUpload: false, ...(option && { publicPages }), artifacts: {
       profile: compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE), actor: auth.artifactsActor,
-      confirmation: { read: async (found: string, actorId: string) => mine(found, actorId) ? { artifactId: id } : undefined,
+      confirmation: { read: async (found: string, actorId: string) => {
+          if (state.refusal === 'lost') throw new Error('database lost');
+          return mine(found, actorId) ? { artifactId: id, approved: state.approved > 0 } : undefined;
+        },
         approve: async (found: string, actorId: string) => mine(found, actorId) && (state.approved += 1) > 0 } } } } as unknown as SiteOptions);
   const server = createServer(async (req, res) => {
     const target = req.url!;
@@ -63,7 +66,12 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
   const { port } = server.address() as AddressInfo;
   const call = client(port);
   const sign = (sub: string, returnTo?: string) => signIn(call, (url) => idp.authorize(url, { claims: { sub, email: `${sub}@example.test` } }), returnTo);
-  return { state, port, call, sign, idp };
+  const browse = async (sub: string, language = 'en-US,en;q=0.9') => {
+    const page = await openPagesBrowser(t, port, await sign(sub));
+    await page.setExtraHTTPHeaders({ 'Accept-Language': language });
+    return page;
+  };
+  return { state, port, call, sign, idp, browse };
 }
 
 test('a click opens the page to everyone, another one closes it', { timeout: 60_000 }, async (t) => {
@@ -101,13 +109,14 @@ test('an administrator closes the page, then blocks and unblocks the account of 
 });
 
 test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
-  const { state, port, sign } = await fixture(t);
-  const page = await openPagesBrowser(t, port, await sign('owner'));
+  const { state, browse } = await fixture(t);
+  const page = await browse('owner');
   await page.goto(site + deleteConfirmationPath + ref);
-  const answer = page.waitForResponse((response) => response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Confirm deletion' }).click();
-  assert.equal((await answer).status(), 204);
-  assert.equal(state.approved, 1);
+  await page.getByRole('heading', { name: 'Deletion confirmed' }).waitFor();
+  await page.reload();
+  assert.match(await page.locator('main').innerText(), /not deleted yet\. Go back to your assistant/);
+  assert.equal(state.approved, 1, 'the result can be read again without a second click');
 });
 
 test('only the signed-in owner, from the site itself, makes the change', async (t) => {

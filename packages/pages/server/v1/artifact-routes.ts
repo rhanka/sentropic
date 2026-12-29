@@ -9,12 +9,12 @@ import { largeBodyBytes, maxEditedOtherBytes, maxEditedTextBytes } from '../body
 import { setAccessTool } from './access-tool.ts';
 import type { createPagesArtifactApplication } from './artifact-application.ts';
 import { deleteConfirmationPath } from './delete-confirmation.ts';
+import { deletePage } from './delete-page.ts';
 import { COMMENTS_LIST_TOOL_NAME, commentsListTool, commentsWriteTools, runCommentsList, runCommentsWrite,
   type ArtifactComments, type CommentsWriteToolName } from './comments-tool.ts';
 import { inviteTools, isInviteTool, runInviteTool, type PageInvitations } from './invite-tool.ts';
 import { verifyPagesMcpActor } from './mcp-auth.ts';
 import type { PublicPages } from './public-pages.ts';
-import { formPageHeaders } from './visibility-page.ts';
 import { runVisibilityTool, visibilityTool, withVisibility } from './visibility-tool.ts';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
@@ -334,6 +334,11 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       return mcp(request, actor, read, turn);
     }
     const actor = await host.actor(request);
+    // A person who opens the link, or presses its button, gets a page. The site posts to the same address and reads the status.
+    if (confirmationMatch && (method === 'GET' || (method === 'POST' && request.headers.get('sec-fetch-dest') === 'document'))) {
+      return deletePage(host.confirmation, confirmationMatch[1], { method, path, actor, readOnly,
+        language: request.headers.get('accept-language') });
+    }
     if (!actor) return path === pagesMcpPath
       ? new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } }) : error(401, 'unauthorized');
     if (path === pagesMcpPath) {
@@ -344,19 +349,9 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       if (!actor.scopes.includes(writeScope)) return error(403, 'forbidden');
       if (readOnly) return error(503, 'pages_read_only');
       if (uploadMatch) return browserUpload ? upload(request, actor, uploadMatch, read, turn) : error(503, 'browser_upload_unavailable');
-      const ref = confirmationMatch![1];
-      const actorId = userKeyFor(actor.iss, actor.sub);
-      if (method === 'POST') return await host.confirmation.approve(ref, actorId)
+      if (method !== 'POST') return error(405, 'method_not_allowed');
+      return await host.confirmation.approve(confirmationMatch![1], userKeyFor(actor.iss, actor.sub))
         ? new Response(null, { status: 204 }) : error(404, 'not_found');
-      if (method !== 'GET') return error(405, 'method_not_allowed');
-      const challenge = await host.confirmation.read(ref, actorId);
-      if (!challenge) return error(404, 'not_found');
-      return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Confirm page deletion</title>
-        <main><h1>Delete this page?</h1><p>Page <code>${challenge.artifactId}</code></p>
-        <p>This permanently removes access to the page and all its versions.</p>
-        <form method="post"><button>Confirm deletion</button></form></main></html>`, {
-        headers: formPageHeaders,
-      });
     }
     if (method !== (name === 'artifacts_get' ? 'GET' : 'POST')) return error(405, 'method_not_allowed');
     if (!actor.scopes.includes(scopeFor(name))) return error(403, 'forbidden');
