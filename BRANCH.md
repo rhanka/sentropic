@@ -18,7 +18,7 @@
   - [x] `api/src/services/mcp/cluster-registry.ts`
   - [x] `api/tests/api/*mcp*.test.ts`
   - [x] `package-lock.json`, `api/package-lock.json` (own version string)
-  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/**` (version of the candidate)
+  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/**`, `packages/cluster-mesh/tests/packaging/artifacts-tuple.spec.ts` (version of the candidate)
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
