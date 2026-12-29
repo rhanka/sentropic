@@ -1025,32 +1025,7 @@
               const result = await apiPost('/queue/purge', { status });
               addToast({
                 type: 'success',
-                message: result.message
-              });
-              
-              await loadQueueStats();
-	            } catch (error) {
-	              console.error('Failed to purge queue:', error);
-	              addToast({
-	                type: 'error',
-	                message: get(_)('settings.queue.errors.purge')
-	              });
-	            } finally {
-	              isPurgingQueue = false;
-	            }
-	          };
-
-	          const purgeAllQueue = async () => {
-	            if (!confirm(get(_)('settings.queue.confirmPurgeAll'))) {
-	              return;
-	            }
-
-            isPurgingQueue = true;
-            try {
-              const result = await apiPost('/queue/purge', { status: 'all' });
-              addToast({
-                type: 'success',
-                message: result.message
+                message: get(_)('settings.queue.purged', { values: { count: result.purgedCount } })
               });
               
               await loadQueueStats();
@@ -1855,7 +1830,7 @@
 	        {isPurgingQueue ? $_('settings.queue.purging') : $_('settings.queue.purgeProcessing', { values: { count: queueStats.processing } })}
 	      </button>
 	      <button 
-	        on:click={purgeAllQueue}
+	        on:click={() => purgeQueue('all')}
 	        disabled={isPurgingQueue || queueStats.total === 0}
 	        class="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
 	      >
