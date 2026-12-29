@@ -588,7 +588,7 @@ copy(remote + '/deploy/sql/step-up-schema.sql', 'remote/step-up-schema.sql');
 copy(pages + '/dist', 'pages');
 copy(pages + '/node_modules/@sentropic/design-system-review-core/dist/agent.js', 'pages/agent.js');
 for (const file of ['0001_ledger.sql', '0002_receipts.sql', '0003_comments_layout.sql',
-  '0004_artifacts_policy.sql', '0005_delete_confirmations.sql', '0010_public_pages.sql'])
+  '0004_artifacts_policy.sql', '0005_delete_confirmations.sql'])
   copy(pages + '/server/v1/migrations/' + file, 'pages/' + file);
 const sql = pages + '/node_modules/@sentropic/artifacts/migrations';
 for (const file of readdirSync(sql).filter(name => /^(000[1-9]_.*|0014_db_blob_placement)\.sql$/.test(name)))

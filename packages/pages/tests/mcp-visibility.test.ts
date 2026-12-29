@@ -60,11 +60,13 @@ test('the tool gives the link of the click, the public address or the refusal', 
   assert.deepEqual(await set('private'), { status: 'changed', visibility: 'private',
     message: 'Only the people you named can open the page, signed in. Copies kept by visitors remain.' });
   for (const [cause, code] of [[new RequestError(404, 'page_not_found'), 'not_found'], [new RequestError(409, 'not_published'), 'not_published'],
-    [new RequestError(409, 'limit_exceeded'), 'limit_exceeded'], [new RequestError(403, 'access_denied'), 'access_denied'],
-    [new Error('database lost'), 'provider_unavailable']] as const) {
+    [new RequestError(409, 'limit_exceeded'), 'limit_exceeded'], [new RequestError(403, 'access_denied'), 'access_denied']] as const) {
     state.answer = cause;
     assert.deepEqual(await set('neutral'), { code });
   }
+  state.answer = new Error('database lost');
+  assert.deepEqual(await set('neutral'), { code: 'provider_unavailable',
+    message: 'The service that opens and closes pages is not available now. Try again later.' });
   assert.equal(await fixture({}, ['pages:artifacts:read']).run(visibilityTool.name, {}), 403);
   assert.equal(await fixture({}, undefined, true).run(visibilityTool.name, {}), 503);
   assert.deepEqual(visibilityTool.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true });

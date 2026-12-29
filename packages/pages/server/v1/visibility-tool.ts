@@ -16,7 +16,8 @@ export const visibilityTool = {
     'Every later version of an open page is open at once. ' +
     'private acts at once, without a click; copies kept by visitors remain. ' +
     'Errors: not_found (unknown page, or not yours), not_published (publish it first), ' +
-    'limit_exceeded (10 open pages per account), invalid_request, access_denied.',
+    'limit_exceeded (10 open pages per account), invalid_request, access_denied, ' +
+    'provider_unavailable (the service is not available now).',
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['artifactId', 'visibility'],
     properties: { artifactId: { type: 'string', pattern: uuid }, visibility: { type: 'string', enum: ['private', 'neutral'] } },
@@ -33,6 +34,8 @@ export const visibilityTool = {
 } as const;
 
 const refused = (code: string): CommentsToolOutcome => ({ ok: false, body: { code } });
+const unavailable: CommentsToolOutcome = { ok: false, body: { code: 'provider_unavailable',
+  message: 'The service that opens and closes pages is not available now. Try again later.' } };
 
 export async function runVisibilityTool(rawArgs: unknown, actor: SiteActor, pages: PublicPages, site: string): Promise<CommentsToolOutcome> {
   const args = argumentsOf(rawArgs, ['artifactId', 'visibility']);
@@ -52,7 +55,7 @@ export async function runVisibilityTool(rawArgs: unknown, actor: SiteActor, page
     return { ok: true, body: { status, visibility, publicUrl, message:
       `Everyone can open the page, without an account: ${publicUrl} Every later version is open at once.` } };
   } catch (cause) {
-    if (!(cause instanceof RequestError)) return refused('provider_unavailable');
+    if (!(cause instanceof RequestError)) return unavailable;
     return refused(cause.code === 'page_not_found' ? 'not_found' : cause.code);
   }
 }

@@ -5,7 +5,6 @@ import { pageIdPattern } from '../../shell/svelte/host.ts';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { createDownloadPlaces } from '../stream.ts';
-import { applyPublicPagesMigration } from './migrations/public-pages.ts';
 import { auditAccess, finalizeClient, principalOf, transaction, type PagesSharingOptions } from './sharing.ts';
 
 /** `private`: the named people. `public`: everyone, with the Sentropic header. `neutral`: everyone, the page alone. */
@@ -26,9 +25,7 @@ export type PublicPagesOptions = Pick<PagesSharingOptions, 'storageScopeId'> & {
   site: string;
   /** The host name under which public pages live. */
   base: string;
-  readOnly: boolean;
-  assets?: string;
-  log(message: string): void;
+  log?(message: string): void;
 };
 
 /** The pages open now, for the storage scope $2: active, with a published version and an owner who is not blocked. */
@@ -40,14 +37,11 @@ const openPages = `FROM pages_app.public_pages v
   WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`;
 
 /** The only place that decides whether everyone can open a page. */
-export function createPublicPages({ pool, storageScopeId, site, base, readOnly, assets, log }: PublicPagesOptions) {
-  // Applied at start. After a failure every page stays private, and the next change tries again.
-  let applied: Promise<void> | undefined;
-  const migrated = async () => {
-    if (readOnly) return;
-    await (applied ??= applyPublicPagesMigration(pool, assets).catch((error) => { applied = undefined; throw error; }));
-  };
-  void migrated().catch(() => log('Pages public pages migration failed'));
+export function createPublicPages({ pool, storageScopeId, site, base, log = console.error }: PublicPagesOptions) {
+  // A step of the release creates the table (migrations/deploy.ts). Without it every page stays private, every
+  // change fails, and this line tells the operator why.
+  void pool.query('SELECT 1 FROM pages_app.public_pages LIMIT 0')
+    .catch(() => log('Pages public pages are not available: their table cannot be read'));
 
   // Visitors ask in turn, with 3 of the 8 connections of the pool. A turn that does not come in 2 s, the wait
   // of the pool itself, is an error of the database: not public.
@@ -99,7 +93,6 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
 
   /** `via`: a call through MCP cannot open a private page, its owner does it in a browser. */
   async function setVisibility(artifactId: string, actor: SiteActor, wanted: Visibility, via: 'mcp' | 'site'): Promise<VisibilityChange> {
-    await migrated();
     return transaction(pool, async (client) => {
       const tx = finalizeClient(client);
       const { principal, visibility } = await admit(tx, artifactId, actor, wanted, via, true);
@@ -116,7 +109,6 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
 
   /** The page as shown to somebody who may make this change. */
   async function look(artifactId: string, actor: SiteActor, wanted: Visibility) {
-    await migrated();
     return transaction(pool, async (client) => {
       const tx = finalizeClient(client);
       const { principal, visibility } = await admit(tx, artifactId, actor, wanted, 'site', false);
@@ -144,7 +136,6 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
 
   /** A blocked account reads and publishes nothing, and its public pages close. A new sign-in does not change that. */
   async function setBlocked(artifactId: string, actor: SiteActor, wanted: boolean) {
-    await migrated();
     await transaction(pool, async (client) => {
       const tx = finalizeClient(client);
       const { principal, ownerId, blocked } = await ownerOf(tx, artifactId, actor, true);

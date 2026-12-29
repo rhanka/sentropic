@@ -8,7 +8,7 @@ const live = { skip: !process.env.DATABASE_URL && 'Run test-pages-db', timeout: 
 
 test('a blocked account closes all its public pages at once, and a new sign-in does not unblock it', live, async (t) => {
   const { call, sign, db } = await startReaderStack(t, 'pages_public_account', { PAGES_PUBLIC_BASE: rawBase });
-  const pages = createPublicPages({ pool: db, storageScopeId: 'pages-preprod', site, base: rawBase, readOnly: false, log: assert.fail });
+  const pages = createPublicPages({ pool: db, storageScopeId: 'pages-preprod', site, base: rawBase, log: assert.fail });
   const [owner, admin, other] = [await sign('owner'), await sign('admin'), await sign('other')];
   const publish = (cookie: string) => call('/upload/publish?title=Page', { method: 'POST',
     headers: { ...sameOrigin(site), Cookie: cookie, 'Content-Type': 'text/html' }, body: testHtml });

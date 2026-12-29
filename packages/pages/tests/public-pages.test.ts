@@ -8,7 +8,7 @@ import { startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { rawBase, sameOrigin, site, testHtml } from './fixtures/v0/server-http.ts';
 
 const live = { skip: !process.env.DATABASE_URL && 'Run test-pages-db', timeout: 240_000 };
-const settings = { storageScopeId: 'pages-preprod', site, base: rawBase, readOnly: false } as const;
+const settings = { storageScopeId: 'pages-preprod', site, base: rawBase } as const;
 
 test('the option accepts only the name of the site, and its absence leaves every page private', () => {
   const env = {
@@ -25,7 +25,7 @@ test('the option accepts only the name of the site, and its absence leaves every
   }
 });
 
-test('without its table or its database, no page is public and a change fails, then tries the migration again', async () => {
+test('without its table or its database, no page is public, a change fails, and one line tells it', async () => {
   let connections = 0;
   const lost = async () => { connections += 1; throw new Error('database lost'); };
   const lines: string[] = [];
@@ -35,14 +35,16 @@ test('without its table or its database, no page is public and a change fails, t
   assert.equal(await pages.publicPage('not-an-identifier'), undefined);
   await assert.rejects(pages.setVisibility(id, {} as SiteActor, 'neutral', 'site'), /database lost/);
   assert.equal(connections, 3);
-  assert.deepEqual(lines, ['Pages public pages migration failed']);
+  assert.deepEqual(lines, ['Pages public pages are not available: their table cannot be read']);
   assert.equal(pages.publicUrl(id, 'neutral'), `https://${id}.${rawBase}/`);
   assert.equal(pages.publicUrl(id, 'public'), `${site}/p/${id}`);
 });
 
 test('visitors ask the database in turn, and every request reads the present state', async () => {
   let [asked, active, peak, open] = [0, 0, 0, true];
-  const query = async (_sql: string, [artifactId]: string[]) => {
+  const query = async (_sql: string, values?: string[]) => {
+    if (!values) return { rows: [] }; // The question of the start.
+    const [artifactId] = values;
     const last = (asked += 1) % 10 === 0;
     peak = Math.max(peak, active += 1);
     await new Promise(setImmediate);
@@ -50,7 +52,7 @@ test('visitors ask the database in turn, and every request reads the present sta
     if (last) throw new Error('database lost');
     return { rows: open ? [{ artifactId }] : [] };
   };
-  const pages = createPublicPages({ ...settings, readOnly: true, pool: { query } as never, log: assert.fail });
+  const pages = createPublicPages({ ...settings, pool: { query } as never, log: assert.fail });
   const ids = Array.from({ length: 40 }, () => randomUUID());
   const found = await Promise.all(ids.map((id) => pages.publicPage(id)));
   assert.deepEqual([asked, peak, found.filter(Boolean).length], [40, 3, 36]);
