@@ -241,6 +241,7 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
 test('the page survey counts the current release first, unusable entries and new store header names', {
   skip: !testDatabaseUrl && 'needs the pinned Pages PostgreSQL runner',
 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] }); // the 60 s survey/sweep interval is ticked by hand below
   const { openPagesArtifacts } = await import('../server/v1/artifacts.ts');
   const { Pool } = createRequire(new URL('../package.json', import.meta.url))('pg') as typeof import('pg');
   const admin = new Pool({ connectionString: testDatabaseUrl });
@@ -276,6 +277,7 @@ test('the page survey counts the current release first, unusable entries and new
   assert.ok(address && typeof address !== 'string');
 
   const reports: FilesReport[] = [];
+  const logs: string[] = [];
   const env = {
     PAGES_ARTIFACTS: 'on', DATABASE_URL: databaseUrl, ...importEnv,
     PUBLIC_URL: 'https://preprod.pages.sent-tech.ca', OIDC_ISSUER: 'https://auth.sent-tech.ca',
@@ -284,7 +286,7 @@ test('the page survey counts the current release first, unusable entries and new
     PAGES_V1_S3_WRITER_ACCESS_KEY: 'writer', PAGES_V1_S3_WRITER_SECRET_KEY: 'test-writer-secret',
     PAGES_V1_S3_READER_ACCESS_KEY: 'reader', PAGES_V1_S3_READER_SECRET_KEY: 'test-reader-secret',
   };
-  const host = openPagesArtifacts(env, () => undefined, (event) => reports.push(event));
+  const host = openPagesArtifacts(env, (line) => logs.push(line), (event) => reports.push(event));
   assert.ok(host);
   t.after(() => host.close());
   await host.ready();
@@ -336,6 +338,31 @@ test('the page survey counts the current release first, unusable entries and new
   assert.deepEqual(reports.map(event => event.kind), ['survey']);
   const afterDelete = reports[0];
   assert.ok(afterDelete.kind === 'survey' && afterDelete.files === 0 && afterDelete.unread === 0, JSON.stringify(afterDelete));
+
+  // The production start: only the 60 s interval reaching the survey counts here.
+  reports.length = 0;
+  logs.length = 0;
+  const surveys = () => reports.filter(event => event.kind === 'survey').length;
+  const turn = () => new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 1000 && !done(); i += 1) await turn();
+  };
+  await db.query(`UPDATE pages_app.v0_import_completions SET page_count = page_count + 1
+    WHERE storage_scope_id = 'pages-preprod'`);
+  t.mock.timers.tick(60_000);
+  await until(() => logs.includes('Pages Artifacts upload sweep failed'));
+  for (let i = 0; i < 50; i += 1) await turn();
+  assert.equal(surveys(), 0, 'a failed ready() starts no survey');
+  await db.query(`UPDATE pages_app.v0_import_completions SET page_count = page_count - 1
+    WHERE storage_scope_id = 'pages-preprod'`);
+  t.mock.timers.tick(60_000);
+  await until(() => surveys() === 1);
+  assert.equal(surveys(), 1, 'the next tick retries ready() and counts once');
+  const counted = reports[0];
+  assert.ok(counted.kind === 'survey' && counted.files === 0 && counted.unread === 0, JSON.stringify(counted));
+  t.mock.timers.tick(60_000);
+  for (let i = 0; i < 50; i += 1) await turn();
+  assert.equal(surveys(), 1, 'later ticks never count a second time');
 
   await host.close();
   const seen = reports.length;
