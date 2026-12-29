@@ -1,8 +1,13 @@
-import { expect, it, vi } from 'vitest';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import type { Cli } from '../../src/workstation/conversation/adapters/contract.js';
 import type { ClaudeSession } from '../../src/workstation/conversation/claude-session.js';
+import { identifyFile } from '../../src/workstation/conversation/transcript-file.js';
 import { isTrunkRecord as link } from '../../src/workstation/link/types.js';
 import { isTrunkRecord as local } from '../../src/workstation/local/h2a/runtime/remote-agent/types.js';
+import { transcriptProof } from '../../src/workstation/local/h2a/runtime/remote-agent/resume-shares.js';
 import { createTypingGuard, createTypingState, TYPING_CHECK_MS, type TypingState } from '../../src/workstation/local/h2a/runtime/remote-agent/typing-guard.js';
 
 const target = { sid: 'sid', generation: 'g', incarnation: 'i', pid: 42, shareRevision: 'revision' };
@@ -85,4 +90,36 @@ it.each([['link', link], ['local', local]] as const)('admits the field in the %s
   const record = { v: 1, t: 'term.in', ch: 2, s: 1, sid: 'sid', generation: 'g', incarnation: 'i', epoch: 1, inSeq: 1,
     ackThrough: 0, origin: 'user', dataB64: 'YQ==' };
   expect([record, { ...record, chat: true }, { ...record, chat: false }].map(item => admits(item))).toEqual([true, true, false]);
+});
+
+it('refuses a chat message only when another conversation than the agreed one is really open', async () => {
+  const folder = await realpath(await mkdtemp(join(tmpdir(), 'typing-guard-')));
+  onTestFinished(() => rm(folder, { recursive: true, force: true }));
+  async function open(sessionId: string): Promise<ClaudeSession> {
+    const path = join(folder, sessionId + '.jsonl');
+    await writeFile(path, '');
+    return { pid: 42, cwd: '/work', procStart: '7', sessionId, status: 'idle', transcript: await identifyFile(path) };
+  }
+  const agreed = await open('session-agreed');
+  const other = await open('session-other');
+  const proof = transcriptProof(agreed)!;
+  expect(proof).toMatch(/^[a-f0-9]{64}$/);
+  const fresh = (claudeProof?: () => string) => {
+    const findClaude = vi.fn(async (): Promise<ClaudeSession | null> => agreed);
+    const state = createTypingState({ installed: async () => false, findClaude, claudeProof });
+    return async (session: ClaudeSession | null) => {
+      findClaude.mockResolvedValueOnce(session);
+      return (await state(target, 'claude')).refused;
+    };
+  };
+  const check = fresh(() => proof);
+  // The first message after /resume, then back to the agreed conversation.
+  expect([await check(other), await check(agreed), await check(null)]).toEqual(['state-unknown', undefined, undefined]);
+  // After /new the session has no transcript yet.
+  expect(await check({ ...other, transcript: null })).toBe('state-unknown');
+  expect(await fresh()(other)).toBeUndefined();
+  // The proof is stale, but nothing says that another conversation is open.
+  const replaced = { ...agreed, transcript: { ...agreed.transcript!, ino: agreed.transcript!.ino + 1 } };
+  expect([await check(replaced), await fresh(() => proof)(replaced)]).toEqual([undefined, undefined]);
+  expect(await fresh(() => 'a'.repeat(64))(other)).toBeUndefined();
 });

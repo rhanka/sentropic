@@ -1,10 +1,15 @@
 import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import type { Adapter, Binding, Cli, Root } from "../../../../conversation/adapters/contract.js";
 import { createRegistry, readRoot } from "../../../../conversation/adapters/registry.js";
 import { findClaudeSession, type ClaudeSession } from "../../../../conversation/claude-session.js";
 import { readPage } from "../../../../conversation/snapshot.js";
+import { identifyFile } from "../../../../conversation/transcript-file.js";
 import { waiting } from "../../../../conversation/wait-notices.js";
 import { captureShareIdentity } from "./launch-share.js";
+import { transcriptProof } from "./resume-shares.js";
 import { TERMINAL_INPUT_MAX_BYTES } from "./types.js";
 
 /** Why nothing was typed. The site passes these codes to the page as they are. */
@@ -73,6 +78,8 @@ export type TypingState = { readonly refused: TypingRefusal } | {
 export interface TypingStatePorts {
   /** This is the conversation of the owner's agreement, in a version that the readers were tested with. */
   installed(target: TypingTarget, binding: Binding): Promise<boolean>;
+  /** The proof of the Claude conversation in the owner's agreement, when it holds one. */
+  readonly claudeProof?: (target: TypingTarget) => string | undefined;
   readonly adapterFor?: (tool: Cli) => Promise<Adapter | null>;
   readonly inspect?: typeof readRoot;
   readonly findClaude?: (pid: number) => Promise<ClaudeSession | null>;
@@ -86,16 +93,49 @@ const LINE_TOOLS: ReadonlySet<Cli | null> = new Set<Cli>(["codex", "vibe", "muse
 
 const UNKNOWN: TypingState = { refused: "state-unknown" };
 
+/** Where Claude keeps the transcripts of this folder, also before the first message of the session. */
+async function transcriptFolder({ pid, cwd, seatDir, transcript }: ClaudeSession): Promise<string> {
+  if (transcript) return dirname(transcript.path);
+  const own = seatDir ?? /(?:^|\0)CLAUDE_CONFIG_DIR=([^\0]+)/.exec(await readFile(`/proc/${pid}/environ`, "utf8"))?.[1];
+  return join(own ?? join(homedir(), ".claude"), "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+}
+
+/**
+ * The identifier of the agreed session. A proof that no longer matches is not
+ * enough to say that another one is open: the file of the same session can be
+ * replaced. So the file that still matches is looked for, by name and identity
+ * only. Undefined: not found.
+ */
+async function agreedSession(session: ClaudeSession, proof: string): Promise<string | undefined> {
+  if (transcriptProof(session) === proof) return session.sessionId;
+  const folder = await transcriptFolder(session);
+  for (const name of await readdir(folder)) {
+    const sessionId = basename(name, ".jsonl");
+    if (sessionId === name || sessionId === session.sessionId) continue;
+    const transcript = await identifyFile(join(folder, name)).catch(() => null);
+    if (transcript && transcriptProof({ ...session, sessionId, transcript }) === proof) return sessionId;
+  }
+}
+
 /**
  * What the agreed conversation does right now. Every doubt is "state-unknown":
  * another process or conversation, several of them loaded, no proof, too slow.
  */
-export function createTypingState({ installed, adapterFor = createRegistry(), inspect = readRoot,
+export function createTypingState({ installed, claudeProof, adapterFor = createRegistry(), inspect = readRoot,
   findClaude = pid => findClaudeSession(pid, { env: process.env }) }: TypingStatePorts) {
-  /** Only an open question refuses. What cannot be read changes nothing for Claude. */
-  async function readClaude({ pid }: TypingTarget): Promise<TypingState> {
-    const session = pid ? await findClaude(pid) : null;
+  /** The session of each proof already found: it stays known when its file goes. */
+  const sessions = new Map<string, string>();
+
+  /** Only an open question or another open conversation refuses. What cannot be read changes nothing for Claude. */
+  async function readClaude(target: TypingTarget): Promise<TypingState> {
+    const session = target.pid ? await findClaude(target.pid) : null;
     if (!session) return {};
+    const proof = claudeProof?.(target);
+    if (proof) {
+      const agreed = sessions.get(proof) ?? await agreedSession(session, proof).catch(() => undefined);
+      if (agreed) sessions.set(proof, agreed);
+      if (agreed && agreed !== session.sessionId) return UNKNOWN;
+    }
     if (waiting(session)) return { refused: "question-open" };
     if (!session.transcript) return { last: "" };
     const page = await readPage(session.transcript, session.sessionId, undefined, undefined, undefined, session.cwd);

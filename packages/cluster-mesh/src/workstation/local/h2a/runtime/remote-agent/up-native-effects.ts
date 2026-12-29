@@ -202,15 +202,19 @@ export function createRemoteUpNativeEffects(
     return boundClock;
   }
 
+  const grantOf = (sid: string) => {
+    const shares = readShareAllowlist(options);
+    return shares.ok ? shares.file.entries.find(entry => entry.sid === sid) ?? null : undefined;
+  };
   const typingGuard = createTypingGuard({
     agreed({ sid }) {
-      const shares = readShareAllowlist(options);
-      if (!shares.ok) return undefined;
+      const grant = grantOf(sid);
+      if (grant === undefined) return undefined;
       // Without an agreement there is no chat, and the share gate still decides on the terminal.
-      const grant = shares.file.entries.find(entry => entry.sid === sid);
       return grant?.captureConsent?.tool ?? (grant?.liveChatRevision === undefined ? null : "claude");
     },
     state: createTypingState({
+      claudeProof: ({ sid }) => grantOf(sid)?.claudeProof,
       findClaude: pid => findClaudeSession(pid, { env: options.env ?? process.env }),
       installed: async ({ sid, shareRevision }, binding) => shareRevision !== undefined &&
         await options.catalogue.captureInstalled?.(sid, shareRevision, binding) === true
