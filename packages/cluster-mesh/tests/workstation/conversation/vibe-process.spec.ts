@@ -84,4 +84,33 @@ describe('Vibe conversation of a terminal', () => {
     await rm(join(proc, '102/fd/5'));
     expect(await find()).toBe('absent');
   });
+
+  it('shows nothing for a new conversation, which has a lock and no folder yet', async () => {
+    await lock(103, 6, nativeId, { folder: false });
+    expect(await find()).toBe('absent');
+    await mkdir(join(dir, 'store/unified', nativeId), { recursive: true, mode: 0o700 });
+    expect(await find()).toMatchObject({ nativeId });
+  });
+
+  it.each<[string, string, boolean]>([
+    ['another stored conversation', otherId, true],
+    ['a new conversation without a folder', otherId, false],
+    ['the lock of a cleanup', 'process-output-cleanup', false],
+  ])('is ambiguous while the server also locks %s', async (_, name, folder) => {
+    await lock(103, 6, nativeId);
+    await lock(103, 7, name, { folder });
+    expect(await find()).toBe('ambiguous');
+    await rm(join(proc, '103/fd/7'));
+    expect(await find()).toMatchObject({ nativeId });
+  });
+
+  it('ignores a lock that the kernel gives to another process, and a cleanup alone names nothing', async () => {
+    await lock(103, 6, otherId, { holder: 105 });
+    expect(await find()).toBe('absent');
+    await lock(103, 7, nativeId);
+    expect(await find()).toMatchObject({ nativeId });
+    await rm(join(proc, '103/fd/7'));
+    await lock(103, 8, 'process-output-cleanup');
+    expect(await find()).toBe('absent');
+  });
 });

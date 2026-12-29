@@ -9,8 +9,8 @@ import type { Store } from './files.js';
 import { children, foregroundVibe, gone, MAX_PROCESSES, processAt } from './proc-tree.js';
 
 export const VERSION = '3.2.7';
-const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
-const leasePath = new RegExp(`^(/.+)/active/(${UUID})\\.lock$`);
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const LOCK = /^(\/.+)\/active\/([^/]+)\.lock$/;
 
 export type Owner = Store & {
   pid: number; start: string; cwd: string; nativeId: string; version: string;
@@ -46,6 +46,39 @@ async function privatePipes(tui: string, server: string, signal: AbortSignal) {
   return false;
 }
 
+/** The files of active/ that this process locks, whatever their name. The kernel line is the proof. */
+async function heldLocks(server: string, pid: number, fds: string[], signal: AbortSignal) {
+  const locks = new Map<string, { dev: number; ino: number }>();
+  for (const fd of fds) {
+    signal.throwIfAborted();
+    const target = await fdLink(server, fd);
+    if (!LOCK.test(target)) continue;
+    try {
+      const { dev, ino } = await stat(join(server, 'fd', fd));
+      const info = await readFile(join(server, 'fdinfo', fd), { encoding: 'utf8', signal });
+      if (info.split('\n').some(line => line.startsWith('lock:') && new RegExp(
+        `FLOCK\\s+ADVISORY\\s+WRITE\\s+${pid}\\s+[\\da-f]+:[\\da-f]+:${ino}\\s+0\\s+EOF$`,
+      ).test(line))) locks.set(target, { dev, ino });
+    } catch (error) {
+      if (!gone(error)) throw error;
+    }
+  }
+  return locks;
+}
+
+/** The stored conversation of a lock. A new or just cleared session has no folder before its first message. */
+async function conversation(target: string, held: { dev: number; ino: number }, uid: number) {
+  const [, store, nativeId] = LOCK.exec(target)!;
+  const lock = await identifyFile(target);
+  if (!UUID.test(nativeId!) || !lock || held.dev !== lock.dev || held.ino !== lock.ino) return 'absent' as const;
+  const directory = join(store!, 'unified', nativeId!);
+  const stored = await lstat(directory, { bigint: true }).catch(error => { if (gone(error)) return null; throw error; });
+  if (!stored) return 'absent' as const;
+  if (!stored.isDirectory() || Number(stored.uid) !== uid || (stored.mode & 0o077n) ||
+    await realpath(directory) !== directory) return 'refused' as const;
+  return { nativeId: nativeId!, directory, storeKey: fileKey(stored), lockKey: fileKey(lock) };
+}
+
 // The 3.2.7 wheel execs vibe/_bin/vibe-rs and gives it its sibling app-server script.
 // Accept only a direct, private stdio server from this install holding the native flock.
 export const discover: Discover = async (root, signal, proc = '/proc', path = process.env.PATH ?? '') => {
@@ -72,7 +105,7 @@ export const discover: Discover = async (root, signal, proc = '/proc', path = pr
     if (await realpath(cwd) !== cwd) return 'refused';
     const childPids = await children(tui.path, signal);
     if (childPids.length > MAX_PROCESSES) return 'ambiguous';
-    const owners: Owner[] = [];
+    const locks: { target: string; held: { dev: number; ino: number }; pid: number; start: string | undefined }[] = [];
     for (const pid of childPids) {
       const server = await processAt(pid, root.uid, signal, proc);
       if (!server || server.parent !== tui.pid || await readlink(join(server.path, 'exe')) !== python) continue;
@@ -80,38 +113,24 @@ export const discover: Discover = async (root, signal, proc = '/proc', path = pr
       if (args[1] !== entry || args.includes('--multiplex') || !await privatePipes(tui.path, server.path, signal)) continue;
       const fds = await readdir(join(server.path, 'fd'));
       if (fds.length > 256) return 'ambiguous';
-      for (const fd of fds) {
-        signal.throwIfAborted();
-        const link = join(server.path, 'fd', fd);
-        const target = await fdLink(server.path, fd);
-        const match = leasePath.exec(target);
-        if (!match) continue;
-        const lock = await identifyFile(target);
-        if (!lock) continue;
-        const fdInfo = await readFile(join(server.path, 'fdinfo', fd), { encoding: 'utf8', signal })
-          .catch(error => { if (gone(error)) return ''; throw error; });
-        if (!fdInfo.split('\n').some(line => line.startsWith('lock:') && new RegExp(
-          `FLOCK\\s+ADVISORY\\s+WRITE\\s+${pid}\\s+[\\da-f]+:[\\da-f]+:${lock.ino}\\s+0\\s+EOF$`,
-        ).test(line))) continue;
-        const held = await stat(link);
-        if (held.dev !== lock.dev || held.ino !== lock.ino) continue;
-        const nativeId = match[2]!;
-        const directory = join(match[1]!, 'unified', nativeId);
-        const stored = await lstat(directory, { bigint: true }).catch(error => { if (gone(error)) return null; throw error; });
-        if (!stored) continue;
-        if (!stored.isDirectory() || Number(stored.uid) !== root.uid || (stored.mode & 0o077n) ||
-          await realpath(directory) !== directory) return 'refused';
-        const confirmed = await processAt(pid, root.uid, signal, proc);
-        if (!confirmed || confirmed.start !== server.start || confirmed.parent !== tui.pid) return 'changed';
-        owners.push({ pid: tui.pid, start: tui.start!, cwd, nativeId, version: VERSION, directory,
-          storeKey: fileKey(stored), identity: JSON.stringify([boot, pid, server.start, fileKey(lock)]) });
+      for (const [target, held] of await heldLocks(server.path, pid, fds, signal)) {
+        locks.push({ target, held, pid, start: server.start });
       }
     }
+    // Another lock is another loaded conversation, even without a folder: nothing says which one is displayed.
+    if (locks.length !== 1) return locks.length ? 'ambiguous' : 'absent';
+    const { target, held, pid, start } = locks[0]!;
+    const found = await conversation(target, held, root.uid);
+    if (typeof found === 'string') return found;
+    const server = await processAt(pid, root.uid, signal, proc);
+    if (!server || server.start !== start || server.parent !== tui.pid) return 'changed';
     const confirmed = await foregroundVibe(root, signal, proc);
     if (typeof confirmed === 'string') return confirmed;
     if (confirmed.process.pid !== tui.pid || confirmed.process.start !== tui.start || confirmed.exe !== exe ||
       await readlink(join(tui.path, 'cwd')) !== cwd) return 'changed';
-    return owners.length === 1 ? owners[0]! : owners.length ? 'ambiguous' : 'absent';
+    const { nativeId, directory, storeKey, lockKey } = found;
+    return { pid: tui.pid, start: tui.start!, cwd, nativeId, version: VERSION, directory, storeKey,
+      identity: JSON.stringify([boot, pid, start, lockKey]) };
   } catch (error) {
     signal.throwIfAborted();
     return gone(error) ? 'ended' : 'refused';
