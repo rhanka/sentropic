@@ -19,7 +19,7 @@
   - [x] `.cursor/rules/**`
   - [x] `api/**`, `packages/cluster-mesh/**`, `packages/pages/**`, `scripts/ci/**`
 - [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [ ] `BR-FLEET-EX1`: `packages/remote/src/catalogue/**`; reason: the site side of the new row fields comes as a reviewed patch; impact: optional fields only; rollback: revert the commit.
+  - [x] `BR-FLEET-EX1`: `packages/remote/src/catalogue/**`, `packages/remote/src/broker/{broker,protocol}.ts`; reason: the site side of the new row fields and of the chat mark comes as two reviewed patches; impact: optional fields only; rollback: revert the commit.
 
 ## Feedback Loop
 - [x] The list repeats a repository for each of its sessions, and never nests a sub-session.
@@ -42,6 +42,9 @@
 - [x] **Lot 2: conversation that cannot be read**
   - [x] State, sentence, and the field when the workstation says that the session waits for a message.
   - [x] `packages/remote/tests/chat-unread.test.ts`
-- [ ] **Lot 3: site side and final checks**
-  - [ ] Reviewed patch for the row fields.
-  - [ ] Unit suites, types, browser suites and captures.
+- [x] **Lot 3: sending rules**
+  - [x] One plain line for Codex, Vibe and Muse, the reason of each refusal, and two actions after a doubt.
+  - [x] `packages/remote/tests/chat-plain.test.ts`
+- [x] **Lot 4: site side and final checks**
+  - [x] Reviewed patches for the row fields and for the chat mark.
+  - [x] Unit suites, types, browser suites and captures.
