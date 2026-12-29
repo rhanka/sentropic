@@ -30,12 +30,12 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
     if (sub !== 'owner') throw new RequestError(404, 'page_not_found');
     if (state.refusal) throw new RequestError(state.refusal === 'email_not_verified' ? 403 : 409, state.refusal);
   };
-  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'isBlocked' | 'setBlocked'> = {
+  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'lookAtOwner' | 'setBlocked'> = {
     async look(_id, { sub, admin }) {
       if (!admin) allow(sub);
       return { title, visibility: state.visibility, isOwner: !admin };
     },
-    isBlocked: async () => state.blocked,
+    lookAtOwner: async () => ({ title, blocked: state.blocked }),
     async setBlocked(_id, _actor, wanted) { state.blocked = wanted; },
     async setVisibility(artifactId, { sub, admin }, wanted, via) {
       if (!admin) allow(sub);
@@ -103,6 +103,8 @@ test('an administrator closes the page, then blocks and unblocks the account of 
   assert.equal(state.visibility, 'private');
   assert.equal(await page.getByRole('link', { name: 'Open to everyone' }).count(), 0);
   await page.getByRole('link', { name: 'Block the account of its owner' }).click();
+  await page.getByText('"A <b>title</b>"', { exact: true }).waitFor();
+  await page.getByText('A blocked account can no longer publish or open private pages. Its pages open to everyone close at once.').waitFor();
   for (const [name, blocked, heading] of [['Block the account', true, 'The owner of this page is blocked'],
     ['Unblock the account', false, 'Block the owner of this page?']] as const) {
     await page.getByRole('button', { name, exact: true }).click();

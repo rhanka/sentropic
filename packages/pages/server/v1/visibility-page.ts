@@ -1,6 +1,6 @@
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
-import { failurePage, formPage, plainLine, readOnlyPage, type Say, sayFor, signedInAs } from './form-page.ts';
+import { failurePage, formPage, quotedTitle, readOnlyPage, type Say, sayFor, signedInAs } from './form-page.ts';
 import { maxOpenPages, type PublicPages, type Visibility } from './public-pages.ts';
 
 export const visibilityPath = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visibility$/;
@@ -28,10 +28,11 @@ function refusal(say: Say, code: string, actor: SiteActor): [heading: string, te
 
 /** For an administrator: blocks or unblocks the account that owns the page. */
 async function accountPage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor) {
-  const text = paragraphs(say(
-    'Un compte bloqué ne lit et ne publie plus rien, et ses pages ouvertes à tous se ferment aussitôt. Une nouvelle connexion ne le débloque pas.',
-    'A blocked account reads and publishes nothing, and its pages open to everyone close at once. Signing in again does not unblock it.'));
-  return await pages.isBlocked(artifactId, actor)
+  const { title, blocked } = await pages.lookAtOwner(artifactId, actor);
+  const text = paragraphs(quotedTitle(say, title, artifactId), say(
+    'Un compte bloqué ne peut plus publier ni ouvrir de page privée. Ses pages ouvertes à tous se ferment aussitôt. Une nouvelle connexion ne le débloque pas.',
+    'A blocked account can no longer publish or open private pages. Its pages open to everyone close at once. Signing in again does not unblock it.'));
+  return blocked
     ? formPage(say, say('Le propriétaire de cette page est bloqué', 'The owner of this page is blocked'), text + button('unblock', say('Débloquer le compte', 'Unblock the account')))
     : formPage(say, say('Bloquer le propriétaire de cette page ?', 'Block the owner of this page?'), text + button('block', say('Bloquer le compte', 'Block the account')));
 }
@@ -39,8 +40,7 @@ async function accountPage(say: Say, pages: PublicPages, artifactId: string, act
 /** The page follows the state read from the database. `to` only matters while the page is private. */
 async function statePage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor, to: 'private' | 'neutral') {
   const { title, visibility, isOwner } = await pages.look(artifactId, actor, to);
-  const line = plainLine(title) || artifactId;
-  const name = say(`« ${line} »`, `"${line}"`);
+  const name = quotedTitle(say, title, artifactId);
   const open = say('Ouvrir à tout le monde', 'Open to everyone');
   const block = actor.admin && !isOwner
     ? `<p><a href="?to=block">${say('Bloquer le compte de son propriétaire', 'Block the account of its owner')}</a></p>` : '';

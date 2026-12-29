@@ -19,6 +19,12 @@ const escaped = (text: string) => text.replace(/[&<>"']/g, (char) => `&#${char.c
 export const plainLine = (text: string) => escaped(text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
   .replace(/[\s\p{Cc}]+/gu, ' ').trim());
 
+/** The title of a page between quotes, or `otherwise` when it has none. */
+export function quotedTitle(say: Say, title: string | null, otherwise: string) {
+  const line = plainLine(title ?? '') || otherwise;
+  return line && say(`« ${line} »`, `"${line}"`);
+}
+
 /** `same-origin`: under `no-referrer`, a browser sends the form with `Origin: null`, which the site refuses. */
 const headers = {
   'Content-Type': 'text/html; charset=utf-8', 'Referrer-Policy': 'same-origin',

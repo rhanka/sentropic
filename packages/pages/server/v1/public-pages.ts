@@ -118,14 +118,15 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
   /** For an administrator: the account that owns a page, deleted or not. */
   async function ownerOf(tx: FinalizeTxClient, artifactId: string, actor: SiteActor, lock = false) {
     const principal = principalOf(actor);
-    const { rows: [account] } = await tx.query<{ owner_id: string; approved: boolean }>(`SELECT p.actor_id AS owner_id, p.approved
+    const { rows: [account] } = await tx.query<{ owner_id: string; approved: boolean; title: string | null }>(`SELECT p.actor_id AS owner_id, p.approved,
+        a.metadata->>'title' AS title
       FROM artifacts.artifacts a JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id
       WHERE a.id=$1 AND a.storage_scope_id=$2 AND EXISTS (SELECT 1 FROM pages_app.artifact_principals me
         WHERE me.storage_scope_id=$2 AND me.actor_id=$3 AND me.approved) ${lock ? 'FOR UPDATE OF p' : ''}`,
     [artifactId, storageScopeId, principal]);
     if (!account || !actor.admin || !actor.emailVerified) throw missing();
     if (account.owner_id === principal) throw new RequestError(409, 'own_account');
-    return { principal, ownerId: account.owner_id, blocked: !account.approved };
+    return { principal, ownerId: account.owner_id, blocked: !account.approved, title: account.title ?? '' };
   }
 
   /** A blocked account reads and publishes nothing, and its public pages close. A new sign-in does not change that. */
@@ -150,7 +151,11 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
 
   return {
     publicPage, setVisibility, look, openAmong, setBlocked,
-    isBlocked: async (artifactId: string, actor: SiteActor) => (await ownerOf(finalizeClient(pool), artifactId, actor)).blocked,
+    /** For an administrator: the title of the page, and whether the account of its owner is blocked. */
+    async lookAtOwner(artifactId: string, actor: SiteActor) {
+      const { title, blocked } = await ownerOf(finalizeClient(pool), artifactId, actor);
+      return { title, blocked };
+    },
     publicUrl: (artifactId: string, visibility: OpenVisibility) =>
       visibility === 'neutral' ? `https://${artifactId}.${base}/` : `${site}/p/${artifactId}`,
   };

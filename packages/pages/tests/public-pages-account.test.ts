@@ -28,6 +28,8 @@ test('a blocked account closes all its public pages at once, and a new sign-in d
   assert.equal(await choose(mine[1], 'block', other), 400);
   assert.equal(await choose(mine[1], 'block', admin), 303);
   assert.deepEqual(await open(), [false, false, false, true]);
+  const shown = await call(`/p/${mine[1]}/visibility?to=block`, { headers: { Cookie: admin } });
+  assert.match(shown.body, /<h1>Le propriétaire de cette page est bloqué<\/h1><p>« Page »<\/p>/);
 
   const again = await sign('owner');
   assert.deepEqual(await open(), [false, false, false, true]);
