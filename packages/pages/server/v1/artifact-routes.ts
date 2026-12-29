@@ -6,6 +6,7 @@ import { McpAuthError, type McpAuth } from '@sentropic/mcp-auth';
 import { userKeyFor } from '../adapters/s3.ts';
 import type { SiteActor } from '../ports.ts';
 import { largeBodyBytes, maxEditedOtherBytes, maxEditedTextBytes } from '../body-admission.ts';
+import { setAccessTool } from './access-tool.ts';
 import type { createPagesArtifactApplication } from './artifact-application.ts';
 import { deleteConfirmationPath } from './delete-confirmation.ts';
 import { COMMENTS_LIST_TOOL_NAME, commentsListTool, commentsWriteTools, runCommentsList, runCommentsWrite,
@@ -67,7 +68,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     scopeFor(name) === readScope && name !== 'artifacts_lookup_people';
   const manifest = createArtifactsManifest({ profile: host.profile, displayName: 'Pages' });
   const tools = new Map((manifest.tools as readonly { name: ArtifactsToolName }[]).map(({ name }) => {
-    const { description, inputSchema, outputSchema, mutability } = ARTIFACTS_TOOL_DEFINITIONS[name];
+    const { outputSchema, mutability } = ARTIFACTS_TOOL_DEFINITIONS[name];
+    const { description, inputSchema } = name === 'artifacts_set_access' ? setAccessTool : ARTIFACTS_TOOL_DEFINITIONS[name];
     return [name, { name, description, inputSchema, outputSchema, annotations: {
       readOnlyHint: mutability === 'read-only', destructiveHint: name === 'artifacts_delete',
     } }] as const;
