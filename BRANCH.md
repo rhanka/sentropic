@@ -1,30 +1,32 @@
-# Fix: Local scheduler stop before the child exists
+# Feature: Artifacts 0.2.38, private files behind nginx
 
 ## Objective
-- [x] A stop always leaves one witness, also before the child process exists and while the witness is written.
+- [ ] Give `@sentropic/artifacts` what a server needs to let nginx serve private files: a signed address for sixty seconds, a checked answer, and the nginx configuration with its bench.
+
+## Scope / Guardrails
+- [x] Scope limited to `packages/artifacts`, the digest that the API pins, and the CI lane of the bench.
+- [x] No migration. The running server does not change.
+- [x] The Pages part comes in a later branch, once this version is on npm.
+- [x] Make-only workflow, no direct Docker commands, `ENV=test-artifacts-files` as the last argument.
+- [x] Development in the isolated worktree `tmp/artifacts-files` on branch `feat/artifacts-private-files`.
+- [x] All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `packages/local-scheduler/**`
-  - [x] `package-lock.json`
-  - [x] `spec/SPEC_EVOL_LOCAL_SCHEDULED_TASKS.md`
+  - [x] `packages/artifacts/**`
+  - [x] `api/src/services/mcp/cluster-registry.ts`
+  - [x] `api/tests/api/*mcp*.test.ts`
+  - [x] `package-lock.json`, `api/package-lock.json` (own version string)
 - [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `**/Makefile`
-  - [x] `**/Dockerfile*`
-  - [x] `**/docker-compose*.yml`
-  - [x] `**/ci.yml`
-  - [x] `scripts/ci/**` (except the files of BRLS-EX1)
-- [x] **Conditional Paths**:
-  - [x] BRLS-EX1: `scripts/ci/ci-affected-set-lanes{,.test}.mjs`, `scripts/ci/ci-affected-set-git.test.mjs`, `scripts/ci/consumer-contracts.test.mjs`. Rationale: a root lock change must select the lanes that `consumer-contracts` requires. Impact: the API lane runs for each root lock change. Rollback: revert these files.
+  - [x] `Makefile`
+  - [x] `docker-compose*.yml`
+  - [x] `.cursor/rules/**`
+- [x] **Conditional Paths**: `.github/workflows/ci.yml` and `scripts/ci/**`, for the `private-files` lane only.
 
 ## Feedback Loop
-- [x] The check `validate-local-scheduler` failed twice on 2026-12-29 at `systemd-ci-suite.mjs:147`.
+- [x] A clock check of the activation vectors gave a ticket of 50 ms, too short on a slow machine: it now lasts one second, like the other short tickets.
 
-## Orchestration Mode
-- [x] Mono-branch, two commits taken from the correction of 2026-12-23.
-
-## Plan / Todo
-- [x] Listen for a stop before the child exists, until its witness is written.
-- [x] Test the stop in that gap, in the unit suite and under systemd.
-- [ ] CI green on the current main.
+## Plan / Todo (lot-based)
+- [x] **Lot 1**: signer, answer, `describe`, nginx configuration, vectors, bench.
+- [ ] **Lot 2**: CI green, review, publication on npm.
