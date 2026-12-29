@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { Context, Hono, MiddlewareHandler } from 'hono';
 import { rateLimiter } from 'hono-rate-limiter';
 
@@ -137,6 +139,35 @@ export const createVerifiedRegisterLimiter = (options: {
   };
 };
 export const verifiedRegisterLimiter = createVerifiedRegisterLimiter({
+  disabled: () => Boolean(env.DISABLE_RATE_LIMIT),
+});
+
+export const EMAIL_CODE_ANSWER_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const EMAIL_CODE_ANSWER_LIMIT = 10;
+
+/**
+ * Guessing budget for email-code answers, counted before the transaction (which
+ * rolls a wrong answer back and may run again). The key is the SHA-256 of the
+ * normalized address, never the address itself: ten answers, right or wrong,
+ * per mailbox per day.
+ */
+export interface EmailCodeAnswerLimiter {
+  consume(email: string): RateLimitHit;
+}
+export const createEmailCodeAnswerLimiter = (options: {
+  limit?: number; windowMs?: number; disabled?: () => boolean; now?: () => number;
+} = {}): EmailCodeAnswerLimiter => {
+  const counter = createFixedWindowCounter(options.windowMs ?? EMAIL_CODE_ANSWER_WINDOW_MS, options.now);
+  const limit = options.limit ?? EMAIL_CODE_ANSWER_LIMIT;
+  return {
+    consume(email: string): RateLimitHit {
+      if (options.disabled?.()) return { allowed: true, retryAfterSeconds: 0 };
+      const key = createHash('sha256').update(email.trim().toLowerCase()).digest('hex');
+      return counter(key, limit);
+    },
+  };
+};
+export const emailCodeAnswerLimiter: EmailCodeAnswerLimiter = createEmailCodeAnswerLimiter({
   disabled: () => Boolean(env.DISABLE_RATE_LIMIT),
 });
 

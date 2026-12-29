@@ -79,11 +79,14 @@ const rollbackResponse = (response: StagedResponse): StagedResponse => {
 export async function runCmAuthHttp(c: Context, flow: IdentityAuthCompletionFlowV1 | null,
   router: (binding: IdentityAuthHonoTransactionBindingV1, tx: CmIdentityTransaction) => Hono,
   presentation?: CmRegistrationPresentation | ((body: ArrayBuffer | undefined) => CmRegistrationPresentation | undefined),
-  options?: { readonly readOnly?: boolean }): Promise<Response> {
+  options?: { readonly readOnly?: boolean;
+    /** Runs once after the body is captured, before any transaction opens. */
+    readonly admit?: (body: ArrayBuffer | undefined) => void }): Promise<Response> {
   const request = c.req.raw;
   const readOnly = flow === null && options?.readOnly === true;
   try {
     const body = await captureBody(request);
+    options?.admit?.(body);
     const registration = typeof presentation === 'function' ? presentation(body) : presentation;
     return await withAppCmAuth(async runner => {
       const work = async (binding: IdentityAuthHonoTransactionBindingV1, tx: CmIdentityTransaction): Promise<StagedResponse> => {
