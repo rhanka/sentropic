@@ -5,17 +5,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { childNodeArgs, startPagesFollowServer, type FollowTestServer } from './fixtures/pages-follow-tls.js';
 
 // Each case runs the real loop in a child process: it must end by itself,
 // with no handle left open, or the parent has to kill it (and the test fails).
 const running: Array<{ child: ChildProcess; closed: Promise<unknown> }> = [];
 let scratch = '';
 
-async function childExit(mode: string, sendSignal?: NodeJS.Signals) {
+async function childExit(mode: string, sendSignal?: NodeJS.Signals, server?: FollowTestServer) {
   scratch = mkdtempSync(join(tmpdir(), 'pages-follow-ends-'));
   const fixture = fileURLToPath(new URL('./fixtures/pages-follow-child.mjs', import.meta.url));
-  const child = spawn(process.execPath, [fixture, mode], {
-    env: { HOME: scratch, PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe']
+  const child = spawn(process.execPath, [...childNodeArgs(), fixture, mode, ...(server ? [server.origin] : [])], {
+    env: { HOME: scratch, PATH: process.env.PATH, ...(server ? { NODE_EXTRA_CA_CERTS: server.certPath } : {}) },
+    stdio: ['ignore', 'pipe', 'pipe']
   });
   const closed = once(child, 'close') as Promise<[number | null, NodeJS.Signals | null]>;
   running.push({ child, closed });
@@ -59,9 +61,12 @@ describe('the follow command really ends', () => {
     expect(result.elapsed).toBeLessThan(2_000);
   }, 10_000);
 
-  it('ends within 2 s of SIGTERM during a question', async () => {
-    const result = await childExit('question', 'SIGTERM');
-    expect(result.code).toBe(0);
-    expect(result.elapsed).toBeLessThan(2_000);
+  it('ends within 2 s of SIGTERM during a real question', async () => {
+    const hanging = await startPagesFollowServer(() => { /* never answers: the question stays in flight */ });
+    try {
+      const result = await childExit('question', 'SIGTERM', hanging);
+      expect(result.code).toBe(0);
+      expect(result.elapsed).toBeLessThan(2_000);
+    } finally { await hanging.close(); }
   }, 10_000);
 });
