@@ -46,7 +46,10 @@ export function findInsertionMark(bytes: Buffer, offset: number): InsertionMark 
       const to = Math.min(bytes.length, start + size);
       if (to - from < size || !usable(bytes, from, to)) continue;
       if (folded.indexOf(folded.subarray(from, to)) === start) {
-        return { offset, find: Buffer.from(bytes.subarray(from, to)), after };
+        // Own backing store: a pool slice would retain Node's shared 8 KiB pool for 24 hours.
+        const find = Buffer.allocUnsafeSlow(to - from);
+        find.set(bytes.subarray(from, to));
+        return { offset, find, after };
       }
       break; // a shorter text appears at least as early
     }
