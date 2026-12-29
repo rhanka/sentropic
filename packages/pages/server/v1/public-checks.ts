@@ -53,6 +53,22 @@ export const showAccepted = (tx: FinalizeTxClient, artifactId: string) => tx.que
   SET release_id=c.release_id FROM artifacts.artifact_current c JOIN pages_app.public_checks k ON k.release_id=c.release_id AND k.verdict='ok'
   WHERE v.artifact_id=$1 AND c.artifact_id=$1 AND v.release_id IS DISTINCT FROM c.release_id`, [artifactId]);
 
+const administrator: Reason = { code: 'administrator' };
+/**
+ * The decision of a person on a version, inside the change of the page. It holds whatever the rules say later. After a refusal
+ * the other versions of the page stay closed too, else the same files would come back at once: until a person accepts one.
+ */
+export async function decide(tx: FinalizeTxClient, { artifactId, releaseId }: Omit<Version, 'ownerId'>, by: string, accepted: boolean) {
+  await tx.query(`INSERT INTO pages_app.public_checks (release_id, artifact_id, verdict, reasons, decided_by) VALUES ($1,$2,$3,$4,$5)
+    ON CONFLICT (release_id) DO UPDATE SET verdict=excluded.verdict, reasons=excluded.reasons, decided_by=excluded.decided_by, tries=0, checked_at=excluded.checked_at`,
+  [releaseId, artifactId, accepted ? 'ok' : 'bad', JSON.stringify(accepted ? [] : [administrator]), by]);
+  if (accepted) await tx.query(`UPDATE pages_app.public_checks SET verdict=NULL, reasons='[]' WHERE artifact_id=$1 AND decided_by IS NULL AND reasons @> $2`,
+    [artifactId, JSON.stringify([administrator])]);
+  else await tx.query(`UPDATE pages_app.public_checks SET verdict='refused', reasons=$2 WHERE artifact_id=$1 AND decided_by IS NULL AND verdict='ok'`,
+    [artifactId, JSON.stringify([administrator])]);
+  await showAccepted(tx, artifactId);
+}
+
 export function createPublicChecks({ pool, storageScopeId, content, protection = defaultProtection, log = console.error }: PublicChecksOptions) {
   const { maxTextMiB, maxSeconds, atOnce } = protection.check;
   const takePlace = createDownloadPlaces({ max: atOnce, perAccount: 1, waitMs: 60_000 });
@@ -81,11 +97,16 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
     } })), { maxTextMiB });
   }
 
-  async function settle({ artifactId, releaseId }: Version, { verdict, reasons }: Checked) {
+  async function settle({ artifactId, releaseId }: Version, found: Checked) {
     await transaction(pool, async (client) => {
       const tx = finalizeClient(client);
       // One change of the page at a time, a publication included.
       await createPostgresManagementUnit(tx).lock(artifactId);
+      const { rows: [last] } = await tx.query<{ verdict: Verdict }>(`SELECT verdict FROM pages_app.public_checks
+        WHERE artifact_id=$1 AND decided_by IS NOT NULL ORDER BY checked_at DESC LIMIT 1`, [artifactId]);
+      const closed = last?.verdict === 'bad';
+      const verdict = closed && found.verdict === 'ok' ? 'refused' : found.verdict;
+      const reasons = closed ? [administrator, ...found.reasons] : found.reasons;
       await tx.query(`UPDATE pages_app.public_checks SET verdict=$2, reasons=$3, rules=$4, tries=0, checked_at=clock_timestamp()
         WHERE release_id=$1 AND decided_by IS NULL`, [releaseId, verdict, JSON.stringify(reasons), rulesRevision]);
       await showAccepted(tx, artifactId);

@@ -5,7 +5,7 @@ import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { createDownloadPlaces } from '../stream.ts';
 import type { PagesArtifactsReaderHost } from './artifacts.ts';
-import { createPublicChecks, type PublicChecksOptions, showAccepted, type Version } from './public-checks.ts';
+import { createPublicChecks, decide, type PublicChecksOptions, showAccepted, type Version } from './public-checks.ts';
 import { type Reason, rulesRevision, type Verdict } from './public-rules.ts';
 import { auditAccess, finalizeClient, principalOf, transaction } from './sharing.ts';
 
@@ -146,6 +146,18 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
     return { ...page, state: page.visibility === 'private' ? undefined : (await openAmong([artifactId])).get(artifactId) };
   }
 
+  /** An administrator accepts or refuses a version, on their own account too. */
+  async function setAccepted(artifactId: string, releaseId: string, actor: SiteActor, accepted: boolean) {
+    await transaction(pool, async (client) => {
+      const tx = finalizeClient(client);
+      const { principal } = await admit(tx, artifactId, actor, 'private', 'site', true);
+      const { rowCount } = await tx.query('SELECT 1 FROM artifacts.releases WHERE id=$1 AND artifact_id=$2', [releaseId, artifactId]);
+      if (!rowCount || !actor.admin || !actor.emailVerified) throw missing();
+      await decide(tx, { artifactId, releaseId }, principal, accepted);
+      await auditAccess(tx, artifactId, principal, accepted ? 'accept' : 'refuse');
+    });
+  }
+
   /** For an administrator: the account that owns a page, deleted or not. */
   async function ownerOf(tx: FinalizeTxClient, artifactId: string, actor: SiteActor, lock = false) {
     const principal = principalOf(actor);
@@ -219,7 +231,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   });
 
   return {
-    publicPage, setVisibility, look, openAmong, setBlocked,
+    publicPage, setVisibility, look, openAmong, setBlocked, setAccepted,
     /** What the owner may be told: the number of open pages, and where to write. */
     settings: { maxOpenPages: checks.protection.maxOpenPages, contact: checks.protection.contact },
     /** For an administrator: the title of the page, and whether the account of its owner is blocked. */

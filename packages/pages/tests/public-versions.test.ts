@@ -40,7 +40,7 @@ async function fixture(t: TestContext, database: string) {
     assert.equal(JSON.parse(body).result.isError, false, body);
     return present(artifactId);
   };
-  return { db, content, start, owner, publish, next };
+  return { db, content, start, sign, owner, publish, next };
 }
 
 test('a version that is not accepted never opens, and the one before stays', live, async (t) => {
@@ -132,4 +132,46 @@ test('a version published during the check of the click does not open without it
   assert.equal(await pages.publicPage(id), undefined);
   await pages.hooks.everyMinute();
   assert.equal(await pages.publicPage(id), undefined);
+});
+
+test('after the refusal of an administrator the same files stay closed, until an administrator accepts', live, async (t) => {
+  const { db, start, sign, owner, publish, next } = await fixture(t, 'pages_public_administrator');
+  await sign('admin');
+  const admin: SiteActor = { ...owner, sub: 'admin', name: 'admin', email: 'admin@example.test', admin: true };
+  const pages = start();
+  const shown = async (id: string) => (await pages.publicPage(id))?.releaseId;
+  const { id, first } = await publish(good('Page'));
+  await pages.setVisibility(id, owner, 'neutral', 'site');
+  const second = await next(id, good('Second'));
+  await pages.hooks.after(id);
+  for (const who of [owner, { ...admin, emailVerified: false }]) await assert.rejects(pages.setAccepted(id, second, who, false), { code: 'page_not_found' });
+  const other = await publish(good('Other'));
+  await assert.rejects(pages.setAccepted(id, other.first, admin, false), { code: 'page_not_found' }, 'a version of another page');
+  assert.equal(await shown(id), second);
+  await pages.setAccepted(id, second, admin, false);
+  assert.equal(await shown(id), undefined);
+  // The same files again, then the page closed and opened again.
+  const third = await next(id, good('Second'));
+  await pages.hooks.after(id);
+  await pages.hooks.everyMinute();
+  assert.equal(await shown(id), undefined);
+  assert.deepEqual((await pages.openAmong([id])).get(id), { visibility: 'neutral', publicState: 'refused', publicReleaseId: null, reasons: [{ code: 'administrator' }] });
+  await pages.setVisibility(id, owner, 'private', 'site');
+  await assert.rejects(pages.setVisibility(id, owner, 'neutral', 'site'), { code: 'check_refused' });
+  await pages.setAccepted(id, third, admin, true);
+  await pages.setVisibility(id, owner, 'neutral', 'site');
+  assert.equal(await shown(id), third);
+  const fourth = await next(id, good('Fourth'));
+  await pages.hooks.after(id);
+  assert.equal(await shown(id), fourth, 'the rules decide again');
+  // A false alarm: what the rules refuse, a person accepts for ever.
+  const fifth = await next(id, form);
+  await pages.hooks.after(id);
+  await pages.setAccepted(id, fifth, admin, true);
+  await db.query('UPDATE pages_app.public_checks SET rules=0');
+  await pages.hooks.everyMinute();
+  assert.equal(await shown(id), fifth);
+  const { rows } = await db.query("SELECT action FROM pages_app.access_audit WHERE artifact_id=$1 AND action IN ('accept','refuse') ORDER BY id", [id]);
+  assert.deepEqual(rows.map(({ action }) => action), ['refuse', 'accept', 'accept']);
+  assert.notEqual(first, second);
 });
