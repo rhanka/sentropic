@@ -1,6 +1,6 @@
 import { ANCHOR_KEY_PREFIX, MAX_SECTION_KEY_LENGTH, captureBlockAnchor, isSafeSelector } from '@sentropic/design-system-review-core'
 import { draw } from './draw.js'
-import { attach, consume, hitAt, map, method, parse, path, prevent, rangeRect, rectOf, setTimeout, stringify } from './dom.js'
+import { attach, consume, hitAt, map, method, parse, path, prevent, rangeRect, rectOf, setTimeout, stringify, styleOf } from './dom.js'
 import { brief, levels, bounds, tableEdge } from './blocks.js'
 import { localView, areaView } from './local.js'
 import { finishLabels } from './measure.js'
@@ -200,27 +200,99 @@ export function capture(options, send, signal, register, indexed) {
   // Keep taps in the outer document for both tools. A text tap cannot
   // infer a range inside another browsing context.
   const frames = []
-  function applyFrame(frame) {
-    for (const known of frames) if (known === frame) return
-    frames.push(frame)
-    const previous = frame.style.pointerEvents, priority = frame.style.getPropertyPriority('pointer-events')
-    frame.style.setProperty('pointer-events','none','important')
-    attach(signal,'abort',()=>frame.style.setProperty('pointer-events',previous,priority),{once:true})
+  const routed = new Map()
+  const observed = new Set()
+  function visibleFrame(frame) {
+    if (!frame.isConnected) return false
+    const box = rectOf(frame)
+    if (!(box.width > 0 && box.height > 0)) return false
+    const style = styleOf(frame)
+    return style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0'
+  }
+  function framesIn(root, found = []) {
+    if (!root?.querySelectorAll) return found
+    // The root itself may be a shadow host (an inserted component), and
+    // window.length never counts frames inside shadow roots. Closed shadow
+    // roots stay invisible: a tap in such a frame does nothing (known limit).
+    if (root.shadowRoot) framesIn(root.shadowRoot,found)
+    for (const node of root.querySelectorAll('*')) {
+      if (node.localName === 'iframe') found.push(node)
+      if (node.shadowRoot) framesIn(node.shadowRoot,found)
+    }
+    return found
+  }
+  function shadowRootsIn(root, found = []) {
+    if (!root?.querySelectorAll) return found
+    if (root.shadowRoot) { found.push(root.shadowRoot); shadowRootsIn(root.shadowRoot,found) }
+    for (const node of root.querySelectorAll('*')) {
+      if (node.shadowRoot) {
+        found.push(node.shadowRoot)
+        shadowRootsIn(node.shadowRoot,found)
+      }
+    }
+    return found
+  }
+  function applyFrame(frame, initial = false) {
+    let record = routed.get(frame)
+    if (!record) {
+      record = { value: frame.style.getPropertyValue('pointer-events'),
+        priority: frame.style.getPropertyPriority('pointer-events'), reapplies: 0 }
+      // A frame inserted after arming whose style is already exactly our
+      // correction was cloned from a corrected frame: keeping 'none' as its
+      // own value would leave it unusable after the tool closes.
+      if (!initial && record.value === 'none' && record.priority === 'important') {
+        record.value = ''
+        record.priority = ''
+      }
+      routed.set(frame,record)
+      frames.push(frame)
+      attach(signal,'abort',()=>frame.style.setProperty('pointer-events',record.value,record.priority),{once:true})
+    }
+    if (frame.style.getPropertyValue('pointer-events') !== 'none' ||
+        frame.style.getPropertyPriority('pointer-events') !== 'important') {
+      // Record the page's current value before correcting it, so closing
+      // the tool restores what the page last chose, not an older snapshot.
+      // Past the correction cap we stop correcting but keep recording, so
+      // closing never puts back a value from before the cap.
+      record.value = frame.style.getPropertyValue('pointer-events')
+      record.priority = frame.style.getPropertyPriority('pointer-events')
+      if (record.reapplies < 20) {
+        record.reapplies++
+        frame.style.setProperty('pointer-events','none','important')
+      }
+    }
   }
   if (!drawing) {
-    if (window.length) for (const frame of document.querySelectorAll('iframe')) applyFrame(frame)
+    for (const frame of framesIn(document)) applyFrame(frame,true)
     // A frame inserted after arming keeps taps in its own context unless the
     // same routing is applied to it when it appears.
     const inserted = new MutationObserver(records => {
-      for (const record of records) for (const node of record.addedNodes) {
-        if (node.nodeName === 'IFRAME') applyFrame(node)
-        else for (const frame of node.querySelectorAll?.('iframe') ?? []) applyFrame(frame)
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          if (routed.has(record.target)) applyFrame(record.target)
+          continue
+        }
+        for (const node of record.addedNodes) {
+          if (node.localName === 'iframe') applyFrame(node)
+          else if (node.nodeType === 1) {
+            for (const frame of framesIn(node)) applyFrame(frame)
+            for (const root of shadowRootsIn(node)) observeRoot(root)
+          }
+        }
+        // Removed frames keep their record: the page may move a frame while
+        // a tool is active, and re-insertion must restore the value recorded
+        // before our own correction, never the correction itself.
+        // visibleFrame() already skips frames no longer in the page.
       }
     })
-    if (document.body) {
-      watch(inserted,document.body,{childList:true,subtree:true})
-      attach(signal,'abort',()=>unwatch(inserted),{once:true})
+    function observeRoot(root) {
+      if (!root || observed.has(root)) return
+      observed.add(root)
+      try { watch(inserted,root,{childList:true,subtree:true,attributes:true,attributeFilter:['style']}) } catch { observed.delete(root) }
     }
+    for (const root of shadowRootsIn(document)) observeRoot(root)
+    observeRoot(document.documentElement ?? document.body)
+    attach(signal,'abort',()=>unwatch(inserted),{once:true})
   }
   let target, edge, tables = []
   function pointer(event, click) {
@@ -294,6 +366,7 @@ export function capture(options, send, signal, register, indexed) {
     if (drawing) return
     const node = path(event)[0]
     if (words && event.detail) for (const frame of frames) {
+      if (!visibleFrame(frame)) continue
       const {left,top,right,bottom} = rectOf(frame)
       if (event.clientX>=left && event.clientX<right && event.clientY>=top && event.clientY<bottom)
         return send({type:'invalid'})

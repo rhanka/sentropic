@@ -138,6 +138,42 @@ test('only the active untouched block choice may use the viewport from before th
   assert.deepEqual(received,['first','second','new choice']);
 });
 
+test('a watch with unchanged refs does not restart the frame index', async t => {
+  const { selectionPort } = await import('../shell/svelte/src/selection/port.ts');
+  const sent: unknown[] = [];
+  const receiver = {
+    onmessage:undefined as undefined | ((event:object)=>void),
+    postMessage(value:unknown) { sent.push(value); },
+    close() {},
+  };
+  for (const [key,value] of Object.entries({
+    MessageChannel:class { port1=receiver; port2={}; },
+    document:{documentElement:{dataset:{}}},
+  })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{value,configurable:true});
+    t.after(()=>{
+      if (original) Object.defineProperty(globalThis,key,original);
+      else Reflect.deleteProperty(globalThis,key);
+    });
+  }
+  const surface = {clientWidth:352, clientHeight:350, isConnected:true, contentWindow:{postMessage(){}}};
+  const port = selectionPort(surface as unknown as HTMLIFrameElement,'https://raw.test','v1',()=>{});
+  receiver.onmessage!({isTrusted:true,ports:[],data:JSON.stringify({type:'ready'})});
+  const watches = () => sent.filter((m): m is {type:string,enabled:boolean,serial:number|null} =>
+    typeof m==='object' && m!==null && (m as {type?:unknown}).type==='watch');
+  const ref = {role:'paragraph',id:'',path:'#target',text:'Target'};
+  port.watch(true,[ref]);
+  port.watch(true,[{...ref}]);
+  assert.deepEqual(watches(),[{type:'watch',enabled:true,serial:1}]);
+  port.watch(true,[{...ref,text:'Other'}]);
+  assert.deepEqual(watches().map(m=>m.serial),[1,2]);
+  port.watch(false);
+  port.watch(false);
+  assert.equal(watches().filter(m=>!m.enabled).length,1);
+  port.close();
+});
+
 test('a frame inserted after the tool is armed gets pointer routing and stops with the tool', async t => {
   const globals = globalThis as unknown as Record<string, unknown>;
   const saved = { window: globals.window, document: globals.document, MutationObserver: globals.MutationObserver, Element: globals.Element };
@@ -151,6 +187,7 @@ test('a frame inserted after the tool is armed gets pointer routing and stops wi
   function style() {
     return {
       pointerEvents: '', priority: '',
+      getPropertyValue() { return this.pointerEvents; },
       getPropertyPriority() { return this.priority; },
       setProperty(name: unknown, value: unknown, priority: unknown) {
         calls.push([name, value, priority]);
@@ -160,7 +197,7 @@ test('a frame inserted after the tool is armed gets pointer routing and stops wi
   }
   function iframe() {
     const node = {
-      nodeName: 'IFRAME', style: style(),
+      nodeName: 'IFRAME', localName: 'iframe', nodeType: 1, style: style(),
       querySelectorAll: () => [],
       get contentWindow(): never { throw new Error('frame content must not be touched'); },
       get contentDocument(): never { throw new Error('frame content must not be touched'); },
@@ -196,11 +233,11 @@ test('a frame inserted after the tool is armed gets pointer routing and stops wi
   assert.equal(observers.length, 1, 'arming installs one observer for later frames');
   const observer = observers[0];
   assert.equal(observer.target, body);
-  assert.deepEqual(observer.options, { childList: true, subtree: true });
+  assert.deepEqual(observer.options, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
   const deliver = (records: unknown[]) => { if (observer.active) observer.callback(records); };
   const nested = iframe();
   const direct = iframe();
-  const wrapper = { nodeName: 'DIV', querySelectorAll: (selector: string) => selector === 'iframe' ? [nested] : [] };
+  const wrapper = { nodeName: 'DIV', nodeType: 1, querySelectorAll: (selector: string) => selector === 'iframe' || selector === '*' ? [nested] : [] };
   deliver([{ addedNodes: [wrapper, direct, { nodeName: '#text' }] }]);
   assert.equal(nested.style.pointerEvents, 'none', 'iframe inside an added subtree is routed');
   assert.equal(direct.style.pointerEvents, 'none', 'a directly added iframe is routed');

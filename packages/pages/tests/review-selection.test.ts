@@ -133,6 +133,17 @@ test('a viewport belongs to the current watch and requires bounded elements', ()
   }
 });
 
+test('a held view refreshes boxes without settling its watch', () => {
+  const item = { ...cell, box };
+  const parseView = (data: unknown) => parseSelection(
+    JSON.stringify(data),'v1',null,'block',390,700,1);
+  assert.deepEqual(parseView({type:'view',serial:1,items:[item],held:true}),
+    {type:'view',items:[item],limited:false,held:true});
+  assert.equal(parseView({type:'view',serial:1,items:[item],held:false}),undefined);
+  assert.equal(parseView({type:'view',serial:1,items:[],limited:true,held:true}),undefined);
+  assert.equal(parseView({type:'view',serial:2,items:[item],held:true}),undefined);
+});
+
 test('a late duplicate prevents a pin and a truncated survey cannot release candidates', () => {
   const ref = {id:'',role:'paragraph',text:'Same',path:'p:nth-of-type(1)'};
   const late = {...ref,path:'p:nth-of-type(501)'};
