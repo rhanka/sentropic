@@ -150,6 +150,10 @@ test('an administrator refuses the present version, then accepts it', async (t) 
   let body = await show();
   assert.deepEqual([body.includes(accept), body.includes(link('refuse', refuse))], [false, true]);
   assert.doesNotMatch(await show(owner), /version=/, 'the owner decides nothing');
+  const decision = path(`refuse&version=${version}`);
+  const login = `/auth/login?${new URLSearchParams({ return_to: decision })}`;
+  const signedOut = await call(decision);
+  assert.deepEqual([signedOut.status, signedOut.headers.location], [303, login]);
   const confirmation = await send(`refuse&version=${version}`, admin, 'GET');
   assert.equal(confirmation.status, 200);
   assert.ok(confirmation.body.includes(form('refuse', refuse)));

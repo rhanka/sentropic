@@ -514,13 +514,17 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     if (artifactReader) {
       const { visitors } = artifactReader;
       const grantOf = () => readCookie(route.req, grantCookie);
-      if (visitors && (document(route) || !visitors.holdsGrant(grantOf()))) {
+      if (visitors) {
         // The signed-file contract requires script insertion for HTML and cannot carry X-Robots-Tag.
-        if (!options.separateBase) {
+        if (options.separateBase) {
+          const headers = route.req.headersDistinct;
+          if (headers['sec-fetch-mode']?.join(',') === 'navigate' && headers['sec-fetch-dest']?.join(',') === 'document' &&
+              (await visitors.publicPage(id))?.visibility === 'neutral') {
+            return new Response(null, { status: 302, headers: { Location: `https://${id}.${options.separateBase}${route.target}` } });
+          }
+        } else if (document(route) || !visitors.holdsGrant(grantOf())) {
           const answer = await neutralFile(route, method, id, visitors);
           if (answer) return answer;
-        } else if ((await visitors.publicPage(id))?.visibility === 'neutral') {
-          return new Response(null, { status: 302, headers: { Location: `https://${id}.${options.separateBase}${route.target}` } });
         }
       }
       if (document(route)) return new Response(null, { status: 302, headers: { Location: `${site}/p/${id}` } });

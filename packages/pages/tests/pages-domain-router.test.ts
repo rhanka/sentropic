@@ -10,11 +10,11 @@ test('the separate origin serves only the public files and ignores the browser c
   const { f, state } = neutralFixture();
   const separateBase = 'preprod.pages-sent-tech.ca';
   const router = createRawRouter(site, { artifactReader: f.reader, commentsEnabled: true, separateBase });
-  const route = (target: string, { id = artifactId, base = separateBase, method = 'GET', dest = 'script' } = {}) => {
+  const route = (target: string, { id = artifactId, base = separateBase, method = 'GET', dest = 'script', mode = 'no-cors' } = {}) => {
     const req = new IncomingMessage(new Socket());
     req.method = method;
-    Object.defineProperty(req.headers, 'cookie', { get() { throw new Error('cookie read'); } });
-    req.headersDistinct = { 'sec-fetch-dest': [dest] };
+    if (base === separateBase) Object.defineProperty(req.headers, 'cookie', { get() { throw new Error('cookie read'); } });
+    req.headersDistinct = { 'sec-fetch-dest': [dest], 'sec-fetch-mode': [mode] };
     return router({ req, target, path: target.split('?', 1)[0], origin: `https://${id}.${base}` }, id);
   };
   const document = await route('/');
@@ -30,9 +30,16 @@ test('the separate origin serves only the public files and ignores the browser c
     await route('/_reader/nonce'), await route('/auth/login')]) {
     assert.deepEqual([denied.status, denied.headers.get('set-cookie'), denied.headers.get('location')], [404, null, null]);
   }
-  const old = await route('/guide/index.html?ref=link', { base: new URL(site).host, dest: 'document' });
+  const base = new URL(site).host;
+  const old = await route('/guide/index.html?ref=link', { base, dest: 'document', mode: 'navigate' });
   assert.equal(old.status, 302);
   assert.equal(old.headers.get('location'), `https://${artifactId}.${separateBase}/guide/index.html?ref=link`);
+  const asked = state.asked;
+  for (const [dest, mode] of [['iframe', 'navigate'], ['script', 'no-cors'], ['image', 'no-cors']]) {
+    const response = await route('/app.js', { base, dest, mode });
+    assert.deepEqual([response.status, response.headers.get('location')], [404, null]);
+  }
+  assert.equal(state.asked, asked);
 
   const unknown = await route('/', { id: releaseId });
   state.visibility = undefined;

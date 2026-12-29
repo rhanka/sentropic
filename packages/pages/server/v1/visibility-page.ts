@@ -266,19 +266,23 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
   if (json && method !== 'GET' && method !== 'POST') return visibilityError(405, 'method_not_allowed');
   const to = json && method === 'GET' && search.size === 0 ? 'private' : search.get('to');
   const version = search.get('version') ?? '';
-  const decision = actor?.admin === true && (to === 'accept' || to === 'refuse') && pageIdPattern.test(version);
-  const account = actor?.admin === true && (to === 'block' || to === 'unblock' || to === 'lift');
+  const decision = (to === 'accept' || to === 'refuse') && pageIdPattern.test(version);
+  const account = to === 'block' || to === 'unblock' || to === 'lift';
   const known = (decision && search.size === 2) || ((account || to === 'private' || to === 'neutral') &&
     (search.size === 1 || (json && method === 'GET' && search.size === 0)));
-  if (!known || (method !== 'GET' && method !== 'POST')) {
+  const permitted = known && !(actor && !actor.admin && (decision || account));
+  if (!permitted || (method !== 'GET' && method !== 'POST')) {
     if (json) return visibilityError(400, 'invalid_request');
     return formPage(say, say('Ce lien est incomplet ou incorrect', 'This link is incomplete or incorrect'),
-      paragraphs(say("Rien n'a changé.", 'Nothing has changed.')), known ? 405 : 400);
+      paragraphs(say("Rien n'a changé.", 'Nothing has changed.')), permitted ? 405 : 400);
   }
   // A decision is a click: its answer, and the link after a failure, are the page of the state.
   const here = `/p/${artifactId}/visibility?to=${decision || to === 'lift' ? 'private' : to}`;
   const go = (location: string) => new Response(null, { status: 303, headers: { Location: location } });
-  if (!actor) return go(`/auth/login?${new URLSearchParams({ return_to: here })}`);
+  if (!actor) {
+    const returnTo = method === 'GET' ? `/p/${artifactId}/visibility?${search}` : here;
+    return go(`/auth/login?${new URLSearchParams({ return_to: returnTo })}`);
+  }
   if (readOnly && (!json || method === 'POST')) return json ? visibilityError(503, 'pages_read_only') : readOnlyPage(say);
   try {
     if (method === 'POST') {
