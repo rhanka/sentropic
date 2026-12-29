@@ -322,6 +322,7 @@ jobs:
       contracts: ${{ steps.filter.outputs.contracts }}
       flow: ${{ steps.filter.outputs.flow }}
       artifacts: ${{ steps.filter.outputs.artifacts }}
+      private_files: ${{ steps.filter.outputs.private_files }}
       llm_mesh_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.llm_mesh_publish }}
       llm_gateway_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.llm_gateway_publish }}
       chat_ui_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.chat_ui_publish }}
@@ -1618,6 +1619,7 @@ jobs:
           - lane: unit
           - lane: integration
           - lane: activation
+          - lane: private-files
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
@@ -1656,6 +1658,10 @@ jobs:
       - name: Remove activation qualification stack
         if: always() && matrix.lane == 'activation'
         run: make down-volumes ENV=test-ci-artifacts-activation
+      - name: Test private files bench
+        if: matrix.lane == 'private-files' && (needs.changes.outputs.private_files == 'true' || needs.changes.outputs.global == 'true')
+        timeout-minutes: 20
+        run: make -f packages/artifacts/nginx/bench.mk test-private-files ENV=test-ci-private-files
       - name: Typecheck, build, lint, pack and probe Artifacts
         if: matrix.lane == 'static-package'
         env:

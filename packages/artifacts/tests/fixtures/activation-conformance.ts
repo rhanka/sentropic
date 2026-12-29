@@ -156,8 +156,8 @@ export async function runActivationConformance(host: ActivationConformanceHost):
             assert.equal(issued.ticket.expiresAt, db.expiresAt);
             assert.ok(db.expiresAt - db.now > 59_000 && db.expiresAt - db.now <= 60_000);
             assert.deepEqual(await store.consume(issued.input, async () => true), issued.ticket);
-            const expired = await seed(50);
-            await host.wait(80);
+            const expired = await seed(250);
+            await host.wait(300);
             assert.equal(await store.consume(expired.input, async () => true), undefined);
             assert.equal(await store.tickets.peek(expired.ticket.ticketId), undefined);
           }
