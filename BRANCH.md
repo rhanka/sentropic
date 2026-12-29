@@ -67,7 +67,7 @@
   - [x] `exact` input and exported preparation in `send.ts`; new `notice.ts`.
   - [x] `pages-follow-notice.spec.ts`: display name, alias and `~` refused; same notice twice one file; dry run writes nothing; text word for word.
 - [ ] **Lot 2 — W2 the question, the loop, the real ending**
-  - [ ] `question.ts`: signature, request, sorting of the answers (W2a).
+  - [x] `question.ts`: signature, request, sorting of the answers (W2a).
   - [ ] `follow.ts`: clock, wait, question and write from outside; `stored` rules and every ending (W2b).
   - [ ] `pages-follow-ends.spec.ts` and child fixture: ends by itself after `--once`, after the limit, within 2 s of SIGTERM during a wait and during a question (W2c).
 - [ ] **Lot 3 — W3 the start checks and the command**
