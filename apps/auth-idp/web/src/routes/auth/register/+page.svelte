@@ -26,6 +26,7 @@
   const initialSearch = typeof window !== 'undefined' ? window.location.search : '';
   const params = new URLSearchParams(initialSearch);
   const oauthContinuation = params.get('continue');
+  const newKey = params.get('newKey') === '1';
   const presetEmail = params.get('login_hint') ?? undefined;
   const presetVerificationToken = params.get('sentropic_invite_token') ?? undefined;
   const skipEmailVerification = Boolean(presetVerificationToken);
@@ -33,27 +34,48 @@
   let policyReady = $state(!oauthContinuation);
   let notice = $state<OAuthResumeNotice | null>(null);
   let registered = $state(false);
+  let retrying = $state(false);
+  // SvelteKit restores the result on reload for this history entry.
+  export const snapshot = {
+    capture: () => registered ? { notice } : null,
+    restore: (completed: { notice: OAuthResumeNotice | null } | null) => {
+      if (!completed) return;
+      registered = true;
+      notice = completed.notice ?? (oauthContinuation ? 'unavailable' : null);
+    },
+  };
 
   // BR-39e Lot 6 (D17) — social federation. Same start route as login; on an unknown provider
   // identity this enrolls a new account (auto-link into a non-credentialed shell per D7/D8 for
   // Google). One button per provider configured on the server, none by default. Forwarding the
   // query preserves the OAuth `continue` so invited RP flows resume.
   let federationProviders = $state<AuthUiFederationProvider[]>([]);
-  onMount(async () => {
+  onMount(() => {
     void fetchFederationProviders(initialSearch).then((providers) => {
       federationProviders = providers;
     });
-    if (!oauthContinuation) return;
-    if ((await fetchOAuthLoginPolicy(oauthContinuation)).expired) notice = 'expired';
-    policyReady = true;
+    if (!registered) void tryContinuation();
   });
+
+  async function tryContinuation() {
+    if (!oauthContinuation || retrying) return;
+    retrying = true;
+    if (registered) {
+      notice = await resumeOAuthContinuation(oauthContinuation);
+    } else {
+      const policy = await fetchOAuthLoginPolicy(oauthContinuation);
+      if (!registered) notice = policy.notice;
+      policyReady = true;
+    }
+    retrying = false;
+  }
 
   async function handleRegistered(_session: AuthUiSession): Promise<void> {
     // Mirror the login page: after enrollment, RESUME the OAuth continuation so an invited user
     // returns to the RP. Without this the invited RP flow would dead-end on the IdP.
+    registered = true;
     if (oauthContinuation) {
-      registered = true;
-      notice = await resumeOAuthContinuation(oauthContinuation);
+      await tryContinuation();
       return;
     }
     const returnUrl = resolveSafeReturnUrl(params.get('returnUrl'));
@@ -63,9 +85,9 @@
   }
 </script>
 
-<div class="flex items-center justify-center px-4 pb-16 pt-6">
+<div class="auth-page px-4 pb-16 pt-6">
   {#if registered || notice}
-    <AuthContinuationNotice {notice} {registered} />
+    <AuthContinuationNotice {notice} {registered} {newKey} {retrying} onRetry={tryContinuation} />
   {:else if !policyReady}
     <div class="py-12 text-center" role="status">
       <Typography variant="body-sm" tone="muted">{labels.loading}</Typography>
