@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { mountRemote } from '../src/ui/catalogue/index.ts';
+import type { SessionRow } from '../src/ui/catalogue/naming.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
+import { browserFixture, button, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { fleet } from './fixtures/ui/fleet.ts';
+
+const says = (key: keyof typeof messages) => messages[key].fr;
+
+function page(t: TestContext, rows: readonly SessionRow[]) {
+  const f = browserFixture();
+  f.root.ownerDocument.documentElement.lang = 'fr';
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  let seq = 0;
+  for (let part = 0; part * 16 < rows.length; part++) {
+    socket.emit({ ...snapshotPart(++seq, 'desk', 'a', rows.slice(part * 16, part * 16 + 16) as typeof work[]), part });
+  }
+  socket.emit({ ...snapshotEnd(++seq, 'desk', 'a'), partCount: seq - 1, totalRows: rows.length });
+  const texts = (selector: string) => [...f.root.querySelectorAll(selector)].map((node) => node.textContent!.trim());
+  return {
+    ...f, app, socket,
+    async unfold() {
+      f.root.querySelector<HTMLButtonElement>(`button[aria-label="${says('pane.more')}"]`)!.click();
+      await f.window.happyDOM.waitUntilComplete();
+      [...f.root.ownerDocument.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find((node) => node.textContent!.includes(says('pane.expandAll')))!.click();
+    },
+    line: (name: string) => [...f.root.querySelectorAll<HTMLButtonElement>('.groupLine .group')].find((node) => node.getAttribute('aria-label') === name)!,
+    current: () => [...f.root.querySelectorAll('.remote-pane [aria-current=true]')].map((node) => node.getAttribute('aria-label')),
+    portfolios: () => texts('.groupLine:not(.repo) .group > span:first-of-type'),
+    repositories: () => texts('.groupLine.repo .group > span:first-of-type'),
+    sessions: () => texts('[data-session-id] .st-chatSessionList__title'),
+    change: (row: SessionRow) => socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++seq, nodeId: 'desk', upserts: [row as typeof work], removes: [] }),
+    /** The workstation leaves: its last rows stay. */
+    away: () => socket.emit({ ...snapshotEnd(++seq, 'desk', 'b'), partCount: 0, totalRows: 0, offline: true }),
+    async search(text: string) {
+      if (!f.root.querySelector('input[type=search]')) f.root.querySelector<HTMLButtonElement>('button.search')!.click();
+      await f.window.happyDOM.waitUntilComplete();
+      const field = f.root.querySelector<HTMLInputElement>('input[type=search]')!;
+      field.value = text;
+      field.dispatchEvent(new f.window.Event('input', { bubbles: true }) as never);
+    },
+  };
+}
+
+const at = (sid: string, portfolio: number, repo: number, more: Partial<SessionRow> = {}): SessionRow => ({
+  ...work, sid, name: 'Session ' + sid, workspaceId: 'personal', workspaceLabel: 'depot-' + repo, repoId: 'R' + repo, repoOrder: repo,
+  portfolioId: 'P' + portfolio, portfolioName: 'Portefeuille ' + portfolio, portfolioOrder: portfolio, ...more,
+});
+
+test('portfolios and repositories follow their order, a conductor comes first, and a session that waits moves nothing', async (t) => {
+  const last = at('a', 2, 9);
+  const alone = { ...work, sid: 'i', name: 'Autre' };
+  const f = page(t, [last, at('b', 0, 5), at('c', 0, 3), at('d', 0, 3, { role: 'conductor' }), at('e', 1, 1),
+    at('f', 7, 2, { portfolioOrder: undefined, portfolioName: 'Zeste' }), at('g', 6, 2, { portfolioOrder: undefined, portfolioName: 'Écume' }),
+    { ...work, sid: 'h', name: 'Seule' }, alone]);
+  await f.unfold();
+  const portfolios = ['Portefeuille 0', 'Portefeuille 1', 'Portefeuille 2', 'Écume', 'Zeste', says('pane.outside')];
+  const sessions = ['Session d', 'Session c', 'Session b', 'Session e', 'Session a', 'Session g', 'Session f', 'Seule', 'Autre'];
+  const place = () => [f.portfolios(), f.sessions()];
+  assert.deepEqual(place(), [portfolios, sessions]);
+  assert.deepEqual(f.repositories().slice(0, 2), ['depot-3', 'depot-5']);
+  const list = f.root.querySelector('aside')!;
+  for (const type of ['pointerenter', 'pointerleave']) {
+    list.dispatchEvent(new f.window.Event(type) as never);
+    for (const row of [last, alone]) f.change({ ...row, summary: { activity: 'waiting_human' } });
+    assert.deepEqual(place(), [portfolios, sessions], type);
+  }
+  f.change({ ...alone, workStatus: 'blocked' });
+  f.line(says('pane.outside')).click();
+  assert.ok(f.line(says('pane.outside')).querySelector('[data-sign=blocking]'));
+});
+
+test('sessions of one repository share its line, by its identifier alone, and a parent holds its sub-sessions there', async (t) => {
+  const f = page(t, [at('a', 0, 1, { parentSid: 'b' }), at('b', 0, 1), at('c', 0, 2, { workspaceLabel: 'depot-1' }), at('d', 1, 1),
+    at('e', 0, 1, { repoId: undefined })]);
+  await f.unfold();
+  assert.deepEqual(f.repositories(), ['depot-1', 'depot-1', 'depot-1', 'depot-1'], 'one line for a and b, and none is merged by its name');
+  assert.ok(button(f.root, 'Session b').closest('[data-row]')!.contains(button(f.root, 'Session a')));
+});
+
+test('nine portfolios begin folded, and what the person opens stays open', async (t) => {
+  const f = page(t, [...fleet.desk, ...fleet.away]);
+  assert.deepEqual([f.portfolios().length, f.sessions().length], [10, 0]);
+  await f.unfold();
+  assert.equal(f.sessions().length, 70);
+  const small = page(t, [at('a', 0, 1), at('b', 1, 1)]);
+  small.line('Portefeuille 1').click();
+  small.change(at('b', 1, 1, { workStatus: 'idle' }));
+  assert.deepEqual(small.sessions(), ['Session b']);
+  small.away();
+  assert.deepEqual(small.sessions(), ['Session b']);
+});
+
+test('the highlight stays on the open session, or on the folded line above it', (t) => {
+  const waits = { summary: { activity: 'waiting_human' } };
+  const f = page(t, [at('a', 0, 1, waits), at('b', 1, 1, waits), at('c', 1, 2)]);
+  const asks = [...f.root.querySelectorAll<HTMLButtonElement>('.remote-request')];
+  assert.deepEqual([f.sessions(), asks.length, f.current()], [[], 2, []]);
+  asks[1].click();
+  assert.deepEqual([f.sessions(), f.current()], [['Session b', 'Session c'], ['Session b']]);
+  f.line('Portefeuille 0').click();
+  assert.deepEqual(f.current(), ['Session b']);
+  f.line('Portefeuille 1').click();
+  assert.deepEqual(f.current(), ['Portefeuille 1']);
+  assert.equal(f.root.querySelector('#conversation')!.hasAttribute('hidden'), false);
+});
+
+test('a session that is not shared keeps its place, says so, and neither opens nor waits', (t) => {
+  const f = page(t, [at('a', 0, 1), at('b', 0, 1, { operable: false, excluded: true, workStatus: 'waiting', summary: { activity: 'waiting_human' } })]);
+  assert.deepEqual(f.sessions(), ['Session a', 'Session b']);
+  const row = button(f.root, 'Session b');
+  assert.deepEqual([row.title, row.querySelector('.remote-mark')!.textContent], ['Non partagée', 'Non partagée']);
+  row.click();
+  f.line('Portefeuille 0').click();
+  assert.equal(f.root.querySelector('.groupLine .st-paneSign'), null);
+  assert.equal(f.socket.sent.some(({ t }) => t === 'term.open'), false);
+  assert.equal(f.root.querySelector('.remote-request'), null);
+});
+
+test('conversations that cannot be read are counted while everything is folded, and marked on their rows', async (t) => {
+  const blind = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => at('v' + n, n % 3, n, { cliHost: 'vibe', canRead: false, workStatus: 'unknown' }));
+  const f = page(t, [...blind, at('open', 0, 1, { cliHost: 'vibe' }), at('own', 0, 1, { canRead: false, operable: false, excluded: true }),
+    at('over', 1, 1, { canRead: false, summary: { activity: 'finished' } })]);
+  const marks = () => [...f.root.querySelectorAll('.remote-mark')].map((node) => node.textContent).sort();
+  assert.equal(f.root.textContent!.split(says('sessions.unreadableMany').replace('{count}', '9')).length, 2, 'once');
+  assert.deepEqual(marks(), []);
+  await f.unfold();
+  assert.deepEqual(marks(), [...Array(9).fill('Non lisible'), 'Non partagée']);
+  const first = button(f.root, 'Session v1');
+  assert.equal(first.getAttribute('aria-disabled'), null);
+  first.click();
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.open').length, 1);
+});
