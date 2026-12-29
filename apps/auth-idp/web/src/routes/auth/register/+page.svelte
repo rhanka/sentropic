@@ -2,14 +2,18 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import AuthRegister from '@sentropic/auth-ui/components/AuthRegister.svelte';
+  import { Typography } from '@sentropic/design-system-svelte';
   import type { AuthUiFederationProvider, AuthUiSession } from '@sentropic/auth-ui';
   import { locale } from '$lib/locale';
+  import AuthContinuationNotice from '$lib/AuthContinuationNotice.svelte';
   import { createIdpAuthTransport, resolveAuthUiLabels } from '$lib/auth-transport';
   import {
     buildAuthForwardQuery,
     fetchFederationProviders,
-    resolveOAuthAuthorizeContinuationUrl,
+    fetchOAuthLoginPolicy,
+    resumeOAuthContinuation,
     resolveSafeReturnUrl,
+    type OAuthResumeNotice,
   } from '$lib/oauth-transport';
 
   const transport = createIdpAuthTransport();
@@ -21,10 +25,14 @@
   // email-code step (`skipEmailVerification`).
   const initialSearch = typeof window !== 'undefined' ? window.location.search : '';
   const params = new URLSearchParams(initialSearch);
+  const oauthContinuation = params.get('continue');
   const presetEmail = params.get('login_hint') ?? undefined;
   const presetVerificationToken = params.get('sentropic_invite_token') ?? undefined;
   const skipEmailVerification = Boolean(presetVerificationToken);
   const loginHref = `/auth/login${buildAuthForwardQuery(initialSearch)}`;
+  let policyReady = $state(!oauthContinuation);
+  let notice = $state<OAuthResumeNotice | null>(null);
+  let registered = $state(false);
 
   // BR-39e Lot 6 (D17) — social federation. Same start route as login; on an unknown provider
   // identity this enrolls a new account (auto-link into a non-credentialed shell per D7/D8 for
@@ -32,15 +40,20 @@
   // query preserves the OAuth `continue` so invited RP flows resume.
   let federationProviders = $state<AuthUiFederationProvider[]>([]);
   onMount(async () => {
-    federationProviders = await fetchFederationProviders(initialSearch);
+    void fetchFederationProviders(initialSearch).then((providers) => {
+      federationProviders = providers;
+    });
+    if (!oauthContinuation) return;
+    if ((await fetchOAuthLoginPolicy(oauthContinuation)).expired) notice = 'expired';
+    policyReady = true;
   });
 
   async function handleRegistered(_session: AuthUiSession): Promise<void> {
     // Mirror the login page: after enrollment, RESUME the OAuth continuation so an invited user
     // returns to the RP. Without this the invited RP flow would dead-end on the IdP.
-    const oauthContinuation = params.get('continue');
     if (oauthContinuation) {
-      window.location.assign(resolveOAuthAuthorizeContinuationUrl(oauthContinuation));
+      registered = true;
+      notice = await resumeOAuthContinuation(oauthContinuation);
       return;
     }
     const returnUrl = resolveSafeReturnUrl(params.get('returnUrl'));
@@ -51,17 +64,25 @@
 </script>
 
 <div class="flex items-center justify-center px-4 pb-16 pt-6">
-  <AuthRegister
-    {transport}
-    {labels}
-    {presetEmail}
-    {presetVerificationToken}
-    {skipEmailVerification}
-    {federationProviders}
-    onRegistered={handleRegistered}
-  >
-    <a slot="login-link" href={loginHref} class="font-medium text-primary hover:opacity-80">
-      {labels.registerAlreadyHaveAccount}
-    </a>
-  </AuthRegister>
+  {#if registered || notice}
+    <AuthContinuationNotice {notice} {registered} />
+  {:else if !policyReady}
+    <div class="py-12 text-center" role="status">
+      <Typography variant="body-sm" tone="muted">{labels.loading}</Typography>
+    </div>
+  {:else}
+    <AuthRegister
+      {transport}
+      {labels}
+      {presetEmail}
+      {presetVerificationToken}
+      {skipEmailVerification}
+      {federationProviders}
+      onRegistered={handleRegistered}
+    >
+      <a slot="login-link" href={loginHref} class="font-medium text-primary hover:opacity-80">
+        {labels.registerAlreadyHaveAccount}
+      </a>
+    </AuthRegister>
+  {/if}
 </div>

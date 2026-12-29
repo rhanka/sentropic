@@ -5,13 +5,15 @@
   import { Link, Typography } from '@sentropic/design-system-svelte';
   import type { AuthUiFederationProvider, AuthUiSession } from '@sentropic/auth-ui';
   import { locale } from '$lib/locale';
+  import AuthContinuationNotice from '$lib/AuthContinuationNotice.svelte';
   import { createIdpAuthTransport, resolveAuthUiLabels } from '$lib/auth-transport';
   import {
     buildAuthForwardQuery,
     fetchFederationProviders,
     fetchOAuthLoginPolicy,
-    resolveOAuthAuthorizeContinuationUrl,
+    resumeOAuthContinuation,
     resolveSafeReturnUrl,
+    type OAuthResumeNotice,
   } from '$lib/oauth-transport';
 
   const transport = createIdpAuthTransport();
@@ -28,6 +30,7 @@
 
   let policyReady = $state(!oauthContinuation);
   let magicLinkSignIn = $state(false);
+  let notice = $state<OAuthResumeNotice | null>(null);
 
   // BR-39e Lot 6 (D17) — social federation. One button per provider configured on the server
   // (`GET /api/v1/auth/federation/providers`); none when no provider is configured. Each button
@@ -42,6 +45,7 @@
     if (!oauthContinuation) return;
     const policy = await fetchOAuthLoginPolicy(oauthContinuation);
     magicLinkSignIn = policy.magicLinkSignIn;
+    if (policy.expired) notice = 'expired';
     policyReady = true;
   });
 
@@ -50,19 +54,19 @@
   // was redirected away from, or honours a plain `returnUrl`. The session
   // cookie is set same-origin by @sentropic/auth-hono — no SPA session store.
   async function handleLoggedIn(_session: AuthUiSession): Promise<void> {
-    const params = new URLSearchParams(window.location.search);
-    const continuation = params.get('continue');
-    if (continuation) {
-      window.location.assign(resolveOAuthAuthorizeContinuationUrl(continuation));
+    if (oauthContinuation) {
+      notice = await resumeOAuthContinuation(oauthContinuation);
       return;
     }
-    const returnUrl = resolveSafeReturnUrl(params.get('returnUrl'));
+    const returnUrl = resolveSafeReturnUrl(returnUrlParam);
     await goto(returnUrl);
   }
 </script>
 
 <div class="flex items-center justify-center px-4 pb-16 pt-6">
-  {#if !policyReady}
+  {#if notice}
+    <AuthContinuationNotice {notice} />
+  {:else if !policyReady}
     <div class="py-12 text-center" role="status">
       <Typography variant="body-sm" tone="muted">{labels.loading}</Typography>
     </div>
