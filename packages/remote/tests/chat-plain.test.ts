@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { SessionRow } from '../src/ui/catalogue/naming.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
-import { address, button } from './fixtures/ui/browser.ts';
+import { address, button, work } from './fixtures/ui/browser.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
 import { tape } from './fixtures/ui/tape.ts';
 
@@ -97,6 +97,21 @@ async function doubted(t: TestContext, row?: Partial<SessionRow>) {
   return f;
 }
 
+test('a return does not leave once the workstation takes no text any more, and Claude, read here, keeps its own', async (t) => {
+  for (const [cliHost, keys] of [['codex', ['Bonjour']], ['claude', ['Bonjour', '\r']]] as const) {
+    await t.test(cliHost, async (t) => {
+      const f = await session(t, { cliHost });
+      await f.send('Bonjour');
+      f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, cliHost, canRead: true, canSend: false, ...idle }] });
+      await f.applied(1);
+      assert.deepEqual(f.typed(), keys);
+      if (cliHost === 'claude') return;
+      assert.deepEqual([f.field.value, f.field.readOnly, f.hint()], ['Bonjour', true, says('chat.unconfirmed')]);
+      assert.equal(button(f.root, says('chat.retry')).disabled, true, 'nothing is taken now');
+    });
+  }
+});
+
 test('a return that is refused leaves a doubt: the same text can leave again, unchanged', async (t) => {
   const f = await doubted(t);
   assert.deepEqual([f.field.value, f.field.readOnly, f.hint(), f.main().disabled], ['Bonjour', true, says('chat.unconfirmed'), true]);
@@ -134,6 +149,56 @@ test('a text that the conversation shows meanwhile does not leave twice', async 
   await f.applied(3);
   await f.applied(4);
   assert.deepEqual([f.field.value, f.typed().length], ['', 4]);
+});
+
+/** The next text is written while the return of the first one waits, and what became of that one is not known. */
+async function ahead(t: TestContext) {
+  const f = await session(t);
+  await f.send('Bonjour');
+  await f.applied(1);
+  f.write('La suite');
+  await f.answer(2, 'refused', 'question-open');
+  assert.deepEqual([f.field.value, f.root.querySelector('.doubt q')?.textContent], ['La suite', 'Bonjour'], 'the page names the text in doubt');
+  return f;
+}
+
+test('a new draft is neither sent again nor erased in place of the text in doubt', async (t) => {
+  await t.test('again', async (t) => {
+    const f = await ahead(t);
+    button(f.root, says('chat.retry')).click();
+    await f.wait();
+    await f.applied(3);
+    await f.applied(4);
+    assert.deepEqual([f.typed().slice(2), f.field.value, f.field.readOnly], [['Bonjour', '\r'], 'La suite', false]);
+  });
+  await t.test('shown meanwhile', async (t) => {
+    const f = await ahead(t);
+    await f.site.tell(told('Bonjour', true));
+    await f.wait(1000);
+    assert.deepEqual([f.field.value, f.typed().length, f.main().disabled], ['La suite', 2, false]);
+  });
+  await t.test('cleared', async (t) => {
+    const f = await ahead(t);
+    button(f.root, says('chat.clear')).click();
+    await f.wait();
+    assert.deepEqual([f.field.value, f.typed().length, f.field.readOnly], ['La suite', 2, false]);
+  });
+});
+
+test('what is cleared leaves no button to press, also when control does not come back', async (t) => {
+  const f = await doubted(t);
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'released', epoch: 7 } as never);
+  await f.wait();
+  button(f.root, says('chat.clear')).click();
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-held' } as never);
+  await f.wait();
+  assert.equal(f.root.querySelector('#conversation')!.textContent!.includes(says('control.checked')), false);
+  assert.deepEqual([f.field.value, f.field.readOnly], ['', false]);
+  f.write('Autre chose');
+  f.main().click();
+  f.grant(8);
+  await f.wait();
+  assert.deepEqual(f.typed().slice(2), ['Autre chose'], 'the next text asks for control by itself');
 });
 
 test('without a conversation to look at, a doubt sends the person to the workstation', async (t) => {

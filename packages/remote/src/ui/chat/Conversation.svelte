@@ -29,6 +29,8 @@
   let jump = $state(false);
   let unsure = $state(false);
   let doubt = $state(false);
+  let retries = $state(false);
+  let apart = $state('');
   let unavailable = $state(false);
   let news = $state(false);
   let jumpButton = $state.raw<HTMLButtonElement>();
@@ -62,7 +64,9 @@
             const state = props.terminal.snapshot();
             info = live && !state.refused ? metadata : { ...metadata, model: undefined };
             unsure = state.unsure && state.canAcquire && !commands.seen;
-            doubt = commands.doubt;
+            doubt = commands.doubt && (state.canAcquire || state.writable);
+            retries = commands.retries;
+            apart = commands.apart;
             unavailable = state.refused || commands.blocked() === 'unavailable';
             refresh = () => { controls = controlState(parent.ownerDocument, commands, closed, hasStatus); };
             if (closed) flushSync(refresh);
@@ -106,9 +110,10 @@
         onclick={() => surface?.thread.scrollToLatest({ focus: true })}>{news ? thread.labels.newActivity : thread.labels.latest}</button>
     {/if}
   </div>
-  {#if unsure && doubt}
+  {#if doubt}
     <div class="doubt">
-      <button type="button" onclick={() => actions?.retry()}>{messages['chat.retry'][props.locale]}</button>
+      {#if apart}<q>{apart}</q>{/if}
+      <button type="button" disabled={!retries} onclick={() => actions?.retry()}>{messages['chat.retry'][props.locale]}</button>
       <button type="button" onclick={() => actions?.clear()}>{messages['chat.clear'][props.locale]}</button>
     </div>
   {:else if unsure}
@@ -174,5 +179,6 @@
   .latest { position: absolute; right: 1rem; bottom: .5rem; }
   .older { align-self: center; }
   .doubt { display: grid; grid-template-columns: 1fr 1fr; }
+  .doubt q { grid-column: 1 / -1; overflow-wrap: anywhere; }
   @media (any-pointer: coarse) { .doubt button { min-height: 44px; } }
 </style>
