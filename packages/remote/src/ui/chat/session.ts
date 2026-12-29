@@ -129,8 +129,9 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     else if (state === 'live' && given.detachedUnknown(feed.messages.flatMap(message =>
       message.blocks.filter((block): block is Permission => block.type === 'permission')))) setText(banner, 'chat.answer.uncertain');
     else if (state === 'live' && !empty) banner.textContent = '';
-    else if (state === 'live' && waiting()) setText(banner, 'chat.waiting');
+    // One sentence until the conversation is drawn.
     else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
+    else if (state === 'live' && waiting()) setText(banner, 'chat.waiting');
     // Never an empty thread for a session that works: its state is said, and the field says the rest.
     else if (state === 'unavailable' && takesText() !== undefined) {
       const { label = '', place } = can();

@@ -4,7 +4,7 @@ import type { TestContext } from 'node:test';
 import type { SessionRow } from '../src/ui/catalogue/naming.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { address, button, work } from './fixtures/ui/browser.ts';
-import { LONGEST_MS, OWED_MS } from '../src/ui/chat/feed.ts';
+import { LONGEST_MS, OWED_MS, QUIET_MS } from '../src/ui/chat/feed.ts';
 import { conversation, readOnly } from './fixtures/ui/conversation.ts';
 import { tape } from './fixtures/ui/tape.ts';
 
@@ -77,19 +77,22 @@ test('only Claude has a stop: the others say that they work', async (t) => {
   assert.equal(f.root.querySelector('.chat-composer-stop-button'), null);
 });
 
-test('while the former turns still come the button stays closed, then it opens once and its press leaves', async (t) => {
+test('the former turns show in one drawing, once they are all there: until then the page connects and the button is closed', async (t) => {
   const turns = ['un', 'deux', 'trois'].map((id) => { const turn = tape(id); turn.user('Question ' + id); turn.words('Réponse'); turn.done(); return turn.events; });
   const says0 = { ...readOnly, liveBoundary: 1 + turns.flat().length };
   for (const cliHost of ['codex', 'claude']) {
     await t.test(cliHost, async (t) => {
       const f = await session(t, { cliHost }, { says: says0, story: turns[0] });
-      assert.match(f.root.textContent!, /Question un/, 'the first ones are on screen');
+      const drawn = () => [f.root.querySelectorAll('#conversation article').length > 0, f.root.querySelector('.status p')!.textContent];
       f.write('La suite');
       for (const event of turns.slice(1).flat()) {
-        assert.deepEqual([f.main().disabled, f.root.querySelector('.chat-composer-stop-button')], [true, null], event.type);
+        assert.deepEqual([...drawn(), f.main().disabled, f.root.querySelector('.chat-composer-stop-button'), f.hint()],
+          [false, says('chat.feed.connecting'), true, null, says('chat.connecting')], event.type);
         await f.site.tell([event]);
-        await f.wait();
+        await f.wait(QUIET_MS);
       }
+      assert.deepEqual(drawn(), [true, '']);
+      for (const id of ['un', 'deux', 'trois']) assert.ok(f.root.textContent!.includes('Question ' + id));
       assert.deepEqual([f.main().disabled, f.hint(), f.typed()], [false, '', []]);
       f.main().click();
       f.grant();
@@ -103,6 +106,23 @@ test('while the former turns still come the button stays closed, then it opens o
     assert.deepEqual([f.main().disabled, f.hint()], [true, says('chat.unread.connecting')]);
     await f.wait(LONGEST_MS);
     assert.deepEqual([f.main().disabled, f.hint()], [false, '']);
+    assert.match(f.root.textContent!, /Question un/);
+  });
+  await t.test('a source that tells nothing at all', async (t) => {
+    const f = await session(t, undefined, { says: says0 });
+    assert.ok(f.root.textContent!.includes(says('chat.feed.connecting')), 'it is not said to be empty');
+    await f.wait(LONGEST_MS);
+    assert.ok(f.root.textContent!.includes(says('chat.feed.live')));
+  });
+  await t.test('a source that needs longer shows what is there, with its button still closed', async (t) => {
+    const f = await session(t, undefined, { says: says0, story: turns[0] });
+    f.write('La suite');
+    await f.wait(LONGEST_MS - 1000 - QUIET_MS - 1);
+    assert.doesNotMatch(f.root.textContent!, /Question un/);
+    await f.site.tell(turns[1].slice(0, 1));
+    await f.wait(1);
+    assert.match(f.root.textContent!, /Question un.*Question deux/s);
+    assert.deepEqual([f.main().disabled, f.hint()], [true, says('chat.unread.connecting')]);
   });
 });
 

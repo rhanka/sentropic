@@ -30,7 +30,7 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
   // Without a thread, what was cut is the session itself.
   const reason = commands.says && hasStatus && held === 'cut' ? 'connecting' : held;
   // An empty thread says « no messages yet », and not why a text cannot leave.
-  const own = ['unsendable', 'unstated', 'busy', 'blocked', 'stuck', 'stalled', commands.misread?.key].includes(reason) || (commands.says && reason === 'connecting');
+  const own = ['unsendable', 'unstated', 'busy', 'blocked', 'stuck', 'stalled', commands.misread?.key].includes(reason) || (reason === 'connecting' && draft !== '');
   const reasonText = hasStatus && !own ? '' : label(reason);
   // A receipt for an earlier message must not suggest a pending approval succeeded.
   const hint = commands.why ? label(outcome) + ' ' + label('why.' + commands.why) : (outcome === 'applied' && reason === 'approval') ||
