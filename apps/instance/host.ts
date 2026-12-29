@@ -337,7 +337,7 @@ export async function serve(config: Config, {
       return results.every(Boolean);
     });
     await new Promise<void>((resolve, reject) => {
-      const error = () => reject(Error(`instance: ${id} listen failed`));
+      const error = (cause: Error) => reject(Error(`instance: ${id} listen failed`, { cause }));
       server.once('error', error);
       server.listen(port, '0.0.0.0', () => { server.off('error', error); resolve(); });
     });
