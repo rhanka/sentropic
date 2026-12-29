@@ -1,0 +1,57 @@
+import type { SecuritySettings } from './contract.js';
+
+/** A whole number that the operator may set, from `min` to `max`. */
+export interface NumberRule {
+  readonly default: number;
+  readonly min: number;
+  readonly max: number;
+}
+
+/** The actions that the application limits, each with its own numbers. */
+export type ActionRules = Readonly<Record<string, { readonly perMinute: NumberRule; readonly perDay: NumberRule }>>;
+
+/** `field` is the path of the wrong setting, such as `limits.publish.perMinute`; empty for the settings as a whole. */
+export class SecuritySettingsError extends Error {
+  readonly field: string;
+  constructor(field: string, problem: string) {
+    super(`security: ${field || 'settings'} ${problem}`);
+    this.name = 'SecuritySettingsError';
+    this.field = field;
+  }
+}
+
+const inside = (field: string, name: string): string => (field ? `${field}.${name}` : name);
+
+/** The object at this path, empty when absent. A name that nobody reads is refused. */
+const block = (value: unknown, field: string, names: readonly string[]): Readonly<Record<string, unknown>> => {
+  if (value === undefined) return {};
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new SecuritySettingsError(field, 'must be an object');
+  for (const name of Object.keys(value)) {
+    if (!names.includes(name)) throw new SecuritySettingsError(inside(field, name), 'is not a known setting');
+  }
+  return value as Record<string, unknown>;
+};
+
+const whole = (value: unknown, field: string, rule: NumberRule): number => {
+  const number = value === undefined ? rule.default : value;
+  if (typeof number !== 'number' || !Number.isInteger(number) || number < rule.min || number > rule.max) {
+    throw new SecuritySettingsError(field, `must be a whole number from ${rule.min} to ${rule.max}`);
+  }
+  return number;
+};
+
+/** Reads the settings of the operator over the defaults. A wrong one throws an error that names it. */
+export const resolveSecuritySettings = (input: unknown, actions: ActionRules): SecuritySettings => {
+  const root = block(input, '', ['limits']);
+  const limits = block(root.limits, 'limits', Object.keys(actions));
+  return Object.freeze({
+    limits: Object.freeze(Object.fromEntries(Object.entries(actions).map(([action, rules]) => {
+      const field = `limits.${action}`;
+      const given = block(Object.hasOwn(limits, action) ? limits[action] : undefined, field, ['perMinute', 'perDay']);
+      return [action, Object.freeze({
+        perMinute: whole(given.perMinute, `${field}.perMinute`, rules.perMinute),
+        perDay: whole(given.perDay, `${field}.perDay`, rules.perDay),
+      })];
+    }))),
+  });
+};

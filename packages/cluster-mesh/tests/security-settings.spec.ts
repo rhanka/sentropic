@@ -1,0 +1,56 @@
+import { describe, expect, it } from 'vitest';
+import { resolveSecuritySettings, SecuritySettingsError, type ActionRules } from '../src/security/settings.js';
+
+const actions: ActionRules = {
+  publish: { perMinute: { default: 10, min: 1, max: 60 }, perDay: { default: 200, min: 1, max: 5000 } },
+  open: { perMinute: { default: 5, min: 1, max: 60 }, perDay: { default: 20, min: 1, max: 5000 } },
+};
+const fieldOf = (input: unknown, rules = actions): string => {
+  try {
+    resolveSecuritySettings(input, rules);
+  } catch (error) {
+    if (error instanceof SecuritySettingsError) return error.field;
+    throw error;
+  }
+  return 'accepted';
+};
+
+describe('security settings', () => {
+  it('gives the defaults when nothing is set', () => {
+    const defaults = {
+      limits: { publish: { perMinute: 10, perDay: 200 }, open: { perMinute: 5, perDay: 20 } },
+    };
+    expect(resolveSecuritySettings(undefined, actions)).toEqual(defaults);
+    expect(resolveSecuritySettings({ limits: { open: {} } }, actions)).toEqual(defaults);
+  });
+
+  it('changes only what is set', () => {
+    const settings = resolveSecuritySettings({ limits: { publish: { perDay: 5000 } } }, actions);
+    expect(settings.limits).toEqual({ publish: { perMinute: 10, perDay: 5000 }, open: { perMinute: 5, perDay: 20 } });
+  });
+
+  it.each([
+    [null, ''],
+    [[], ''],
+    [{ limit: {} }, 'limit'],
+    [{ limits: { publsh: {} } }, 'limits.publsh'],
+    [{ limits: { toString: {} } }, 'limits.toString'],
+    [{ limits: { publish: 10 } }, 'limits.publish'],
+    [{ limits: { publish: { perHour: 1 } } }, 'limits.publish.perHour'],
+    [{ limits: { publish: { perMinute: 0 } } }, 'limits.publish.perMinute'],
+    [{ limits: { publish: { perMinute: '10' } } }, 'limits.publish.perMinute'],
+    [{ limits: { open: { perDay: 5001 } } }, 'limits.open.perDay'],
+    [{ limits: { open: { perDay: 1.5 } } }, 'limits.open.perDay'],
+  ])('names the wrong setting in %j', (input, field) => {
+    expect(fieldOf(input)).toBe(field);
+  });
+
+  it('also refuses a default outside the bounds of the application', () => {
+    expect(fieldOf({}, { open: { ...actions.open!, perDay: { default: 0, min: 1, max: 9 } } })).toBe('limits.open.perDay');
+  });
+
+  it('tells the accepted numbers', () => {
+    expect(() => resolveSecuritySettings({ limits: { open: { perMinute: 61 } } }, actions))
+      .toThrow('security: limits.open.perMinute must be a whole number from 1 to 60');
+  });
+});
