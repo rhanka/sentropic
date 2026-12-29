@@ -13,11 +13,29 @@ export const isPortlessLoopbackRedirectUri = (uri: string): boolean => {
 };
 
 /**
+ * Last path segment of a REGISTERED redirect that stands for one callback id: some native agents add
+ * a new random segment at each sign-in. Braces are not legal in a URI, so no real address collides.
+ */
+export const CALLBACK_ID_MARKER = '{callback-id}';
+const CALLBACK_ID_ENTRY = /^http:\/\/127\.0\.0\.1\/(?:[A-Za-z0-9_-]+\/)+\{callback-id\}$/u;
+const CALLBACK_ID = /^[A-Za-z0-9_-]{22}$/u;
+
+/** True for a port-less `http://127.0.0.1/<fixed path>/{callback-id}` entry, the only place of the marker. */
+export const isCallbackIdRedirectUri = (uri: string): boolean => CALLBACK_ID_ENTRY.test(uri);
+
+/**
  * Registered redirect match: exact string match, or RFC 8252 §7.3 — for a registered port-less
  * loopback IP URI, any port is accepted at request time. Scheme, host, path and query stay exact
- * (the request must equal the registered URI with only `:<port>` inserted).
+ * (the request must equal the registered URI with only `:<port>` inserted). For a public client, a
+ * callback-id entry also takes exactly 22 base64url characters in place of its marker. The raw text
+ * is compared: nothing is decoded or normalized, and a request carrying the marker is refused.
  */
-export const matchesRegisteredRedirectUri = (registered: readonly string[], requested: string): boolean => {
+export const matchesRegisteredRedirectUri = (
+  registered: readonly string[],
+  requested: string,
+  publicClient = false,
+): boolean => {
+  if (requested.includes(CALLBACK_ID_MARKER)) return false;
   if (registered.includes(requested)) return true;
   let port: string;
   try {
@@ -26,13 +44,20 @@ export const matchesRegisteredRedirectUri = (registered: readonly string[], requ
     return false;
   }
   if (!port) return false;
-  return registered.some((entry) => isPortlessLoopbackRedirectUri(entry) &&
-    entry.replace(/^(http:\/\/(?:127\.0\.0\.1|\[::1\]))/u, `$1:${port}`) === requested);
+  return registered.some((entry) => {
+    if (!isPortlessLoopbackRedirectUri(entry)) return false;
+    const expected = entry.replace(/^(http:\/\/(?:127\.0\.0\.1|\[::1\]))/u, `$1:${port}`);
+    if (expected === requested) return true;
+    if (!publicClient || !isCallbackIdRedirectUri(entry)) return false;
+    const prefix = expected.slice(0, -CALLBACK_ID_MARKER.length);
+    return requested.startsWith(prefix) && CALLBACK_ID.test(requested.slice(prefix.length));
+  });
 };
 
 /**
  * Validate a redirect-style URI against a client's REGISTERED redirect URIs using the OAuth
- * authorize guards: registered match (exact, or any port for a port-less loopback IP entry),
+ * authorize guards: registered match (exact, any port for a port-less loopback IP entry, or one
+ * callback id for a public client whose entry carries the marker),
  * absolute URI, no fragment, no credentials, https (or http for loopback callbacks).
  * Returns an error message string on failure, or `null` when the URI is valid.
  *
@@ -41,7 +66,7 @@ export const matchesRegisteredRedirectUri = (registered: readonly string[], requ
  * "REGISTERED redirect URIs" requirement additive-minimal (no schema migration).
  */
 export const validateRedirectUri = (client: OauthClientRecord, redirectUri: string): string | null => {
-  if (!matchesRegisteredRedirectUri(client.redirectUris, redirectUri)) {
+  if (!matchesRegisteredRedirectUri(client.redirectUris, redirectUri, client.tokenEndpointAuthMethod === 'none')) {
     return 'redirect_uri is not registered for this client.';
   }
 
