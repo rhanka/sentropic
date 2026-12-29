@@ -125,8 +125,10 @@ test('each minute catches up what a stop left, and brings back the pages opened 
 });
 
 test('an opening whose check times out stays waiting with no public version', live, async (t) => {
-  const { content, start, owner, publish } = await fixture(t, 'pages_public_timeout');
-  const { id } = await publish(form);
+  const { db, content, start, owner, publish } = await fixture(t, 'pages_public_timeout');
+  const { id, first } = await publish(form);
+  // A cached verdict by retired rules cannot open a newly requested page.
+  await db.query("INSERT INTO pages_app.public_checks (release_id, artifact_id, verdict, rules) VALUES ($1,$2,'ok',0)", [first, id]);
   let resume = () => {};
   const held = new Promise<void>((resolve) => { resume = resolve; });
   const pages = start({ ...content, publication: { ...content.publication, async getRelease(release) {

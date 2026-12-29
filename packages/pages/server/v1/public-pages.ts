@@ -149,7 +149,10 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
     return transaction(pool, async (client) => {
       const tx = finalizeClient(client);
       const { principal, visibility } = await admit(tx, artifactId, actor, wanted, via, true);
-      if (visibility === wanted) return { status: 'unchanged', visibility };
+      if (visibility === wanted) {
+        if (wanted !== 'private' && via === 'site') await showAccepted(tx, artifactId);
+        return { status: 'unchanged', visibility };
+      }
       if (visibility === 'private' && via === 'mcp') return { status: 'confirmation_required', visibility };
       if (wanted === 'private') await tx.query('DELETE FROM pages_app.public_pages WHERE artifact_id=$1', [artifactId]);
       else await tx.query(`INSERT INTO pages_app.public_pages (artifact_id, visibility, actor_id) VALUES ($1,$2,$3)

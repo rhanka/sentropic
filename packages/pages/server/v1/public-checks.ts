@@ -56,7 +56,8 @@ const lastDecision = `SELECT verdict FROM pages_app.public_checks WHERE artifact
 export const showAccepted = (tx: FinalizeTxClient, artifactId: string) => tx.query(`UPDATE pages_app.public_pages v
   SET release_id=c.release_id FROM artifacts.artifact_current c JOIN pages_app.public_checks k ON k.release_id=c.release_id AND k.verdict='ok'
   WHERE v.artifact_id=$1 AND c.artifact_id=$1 AND v.release_id IS DISTINCT FROM c.release_id
-    AND 'bad' IS DISTINCT FROM (${lastDecision})`, [artifactId]);
+    AND (k.decided_by IS NOT NULL OR k.rules >= $2)
+    AND 'bad' IS DISTINCT FROM (${lastDecision})`, [artifactId, rulesRevision]);
 
 export const administratorReason: Reason = { code: 'administrator' };
 export const closedByAdministrator = async (tx: FinalizeTxClient, artifactId: string) =>
