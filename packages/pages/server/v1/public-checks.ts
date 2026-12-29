@@ -58,9 +58,10 @@ const administrator: Reason = { code: 'administrator' };
  * The decision of a person on a version, inside the change of the page. It holds whatever the rules say later. After a refusal
  * the other versions of the page stay closed too, else the same files would come back at once: until a person accepts one.
  */
+/** The caller holds the artifact management lock. */
 export async function decide(tx: FinalizeTxClient, { artifactId, releaseId }: Omit<Version, 'ownerId'>, by: string, accepted: boolean) {
   await tx.query(`INSERT INTO pages_app.public_checks (release_id, artifact_id, verdict, reasons, decided_by) VALUES ($1,$2,$3,$4,$5)
-    ON CONFLICT (release_id) DO UPDATE SET verdict=excluded.verdict, reasons=excluded.reasons, decided_by=excluded.decided_by, tries=0, checked_at=excluded.checked_at`,
+    ON CONFLICT (release_id) DO UPDATE SET verdict=excluded.verdict, reasons=excluded.reasons, decided_by=excluded.decided_by, tries=0, checked_at=clock_timestamp()`,
   [releaseId, artifactId, accepted ? 'ok' : 'bad', JSON.stringify(accepted ? [] : [administrator]), by]);
   if (accepted) await tx.query(`UPDATE pages_app.public_checks SET verdict=NULL, reasons='[]' WHERE artifact_id=$1 AND decided_by IS NULL AND reasons @> $2`,
     [artifactId, JSON.stringify([administrator])]);

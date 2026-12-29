@@ -5,6 +5,7 @@ import { test, type TestContext } from 'node:test';
 import type { SiteActor } from '../server/ports.ts';
 import { pagesMcpPath } from '../server/v1/artifact-routes.ts';
 import type { PublicationHooks } from '../server/v1/artifacts.ts';
+import { defaultProtection } from '../server/v1/public-checks.ts';
 import { createPublicPages, type PublicPagesOptions } from '../server/v1/public-pages.ts';
 import { contentOf, startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { rawBase, sameOrigin, site } from './fixtures/v0/server-http.ts';
@@ -19,10 +20,11 @@ async function fixture(t: TestContext, database: string) {
   const cookie = await sign('owner');
   const token = await idp.accessToken({ sub: 'owner', aud: site + pagesMcpPath, scope: 'pages:artifacts:read pages:artifacts:write', client_id: 'pages-mcp' });
   const content = contentOf(db, storage.endpoint);
-  const start = (own = content) => {
+  const start = (own = content, maxSeconds = defaultProtection.check.maxSeconds) => {
     let hooks: PublicationHooks | undefined;
     const pages = createPublicPages({ pool: db, storageScopeId: 'pages-preprod', site, base: rawBase, content: own,
-      publications: (wanted) => { hooks = wanted; }, log: () => {} } satisfies PublicPagesOptions);
+      publications: (wanted) => { hooks = wanted; }, log: () => {},
+      protection: { ...defaultProtection, check: { ...defaultProtection.check, maxSeconds } } } satisfies PublicPagesOptions);
     return { ...pages, hooks: hooks! };
   };
   const owner: SiteActor = { iss: idp.issuer, sub: 'owner', name: 'owner', email: 'owner@example.test', emailVerified: true, exp: 4_000_000_000, admin: false };
@@ -120,6 +122,48 @@ test('each minute catches up what a stop left, and brings back the pages opened 
   assert.deepEqual(rows, [{ release_id: second, rules: 1 }]);
 });
 
+test('an opening whose check times out stays waiting with no public version', live, async (t) => {
+  const { content, start, owner, publish } = await fixture(t, 'pages_public_timeout');
+  const { id } = await publish(form);
+  let resume = () => {};
+  const held = new Promise<void>((resolve) => { resume = resolve; });
+  const pages = start({ ...content, publication: { ...content.publication, async getRelease(release) {
+    await held;
+    return content.publication.getRelease(release);
+  } } }, 0.02);
+  try {
+    await pages.setVisibility(id, owner, 'neutral', 'site');
+    assert.equal((await pages.openAmong([id])).get(id)?.publicState, 'waiting');
+    assert.equal(await pages.publicPage(id), undefined);
+  } finally {
+    resume();
+    await pages.hooks.stop?.();
+  }
+});
+
+test('an opening with both check places occupied stays waiting with no public version', live, async (t) => {
+  const { db, content, start, owner, publish } = await fixture(t, 'pages_public_full');
+  const [first, second, third] = [await publish(form), await publish(form), await publish(form)];
+  let resume = () => {};
+  const held = new Promise<void>((resolve) => { resume = resolve; });
+  const seen: string[] = [];
+  const pages = start({ ...content, publication: { ...content.publication, async getRelease(release) {
+    seen.push(release);
+    await held;
+    return content.publication.getRelease(release);
+  } } }, 0.02);
+  try {
+    for (const { id } of [first, second, third]) await pages.setVisibility(id, owner, 'neutral', 'site');
+    assert.equal((await pages.openAmong([third.id])).get(third.id)?.publicState, 'waiting');
+    assert.equal(await pages.publicPage(third.id), undefined);
+    assert.equal((await db.query('SELECT 1 FROM pages_app.public_checks WHERE release_id=$1', [third.first])).rowCount, 0);
+  } finally {
+    resume();
+    await pages.hooks.stop?.();
+  }
+  assert.ok(!seen.includes(third.first));
+});
+
 test('a version published during the check of the click does not open without its own', live, async (t) => {
   const { content, start, owner, publish, next } = await fixture(t, 'pages_public_during');
   const { id } = await publish(good('First'));
@@ -129,6 +173,7 @@ test('a version published during the check of the click does not open without it
     return content.publication.getRelease(release);
   } } });
   await pages.setVisibility(id, owner, 'neutral', 'site');
+  assert.equal((await pages.openAmong([id])).get(id)?.publicState, 'waiting');
   assert.equal(await pages.publicPage(id), undefined);
   await pages.hooks.everyMinute();
   assert.equal(await pages.publicPage(id), undefined);
