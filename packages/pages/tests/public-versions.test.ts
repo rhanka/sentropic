@@ -183,9 +183,7 @@ test('a version published during the check of the click does not open without it
     return content.publication.getRelease(release);
   } } });
   await pages.setVisibility(id, owner, 'neutral', 'site');
-  assert.equal((await pages.openAmong([id])).get(id)?.publicState, 'waiting');
-  assert.equal(await pages.publicPage(id), undefined);
-  await pages.hooks.everyMinute();
+  assert.equal((await pages.openAmong([id])).get(id)?.publicState, 'refused', 'the newer version was checked during opening');
   assert.equal(await pages.publicPage(id), undefined);
 });
 
@@ -237,6 +235,8 @@ test('after the refusal of an administrator the same files stay closed, until an
   assert.equal(await shown(id), undefined);
   // The same files again, then the page closed and opened again.
   const third = await next(id, good('Second'));
+  assert.equal((await pages.openAmong([id])).get(id)?.publicState, 'waiting');
+  await assert.rejects(pages.setAccepted(id, third, admin, true), { code: 'page_not_found' }, 'a closed page still needs a verdict for its new version');
   await pages.hooks.after(id);
   await pages.hooks.everyMinute();
   assert.equal(await shown(id), undefined);

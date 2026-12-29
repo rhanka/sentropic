@@ -119,8 +119,9 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
       // One change of the page at a time, a publication included.
       await createPostgresManagementUnit(tx).lock(artifactId);
       const closed = await closedByAdministrator(tx, artifactId);
-      const verdict = closed && found.verdict === 'ok' ? 'refused' : found.verdict;
-      const reasons = closed ? [administratorReason, ...found.reasons] : found.reasons;
+      const heldClosed = closed && found.verdict === 'ok';
+      const verdict = heldClosed ? 'refused' : found.verdict;
+      const reasons = heldClosed ? [administratorReason, ...found.reasons] : found.reasons;
       const { rows: [before] } = accounts && verdict === 'bad'
         ? await tx.query<{ verdict: Verdict | null }>('SELECT verdict FROM pages_app.public_checks WHERE release_id=$1', [releaseId])
         : { rows: [] };

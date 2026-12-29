@@ -73,7 +73,7 @@ type PageCheckRow = {
   verdict: Verdict | null; reasons: Reason[] | null; admin_closed: boolean;
 };
 function checkedState({ verdict, reasons, admin_closed }: PageCheckRow) {
-  if (admin_closed && verdict !== 'bad' && verdict !== 'refused') return { verdict: 'refused' as const, reasons: [administratorReason] };
+  if (admin_closed && verdict === 'ok') return { verdict: 'refused' as const, reasons: [administratorReason] };
   return verdict ? { verdict, reasons: reasons ?? [] } : undefined;
 }
 function publicState(row: PageCheckRow): PublicState | undefined {
@@ -159,14 +159,17 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
       if (account?.suspension) throw new AccountRefused(account.suspension, account.next, present.releaseId);
       throw new CheckRefused(checked.reasons, Boolean(accounts && checked.verdict === 'bad'), account?.next);
     }
+    return present.releaseId;
   }
 
   /** `via`: a call through MCP cannot open a private page, its owner does it in a browser. */
   async function setVisibility(artifactId: string, actor: SiteActor, wanted: Visibility, via: 'mcp' | 'site'): Promise<VisibilityChange> {
-    if (wanted !== 'private' && via === 'site') await checkFirst(artifactId, actor, wanted);
-    return transaction(pool, async (client) => {
+    const checkedRelease = wanted !== 'private' && via === 'site' ? await checkFirst(artifactId, actor, wanted) : undefined;
+    let newer: Version | undefined;
+    const change = await transaction<VisibilityChange>(pool, async (client) => {
       const tx = finalizeClient(client);
-      const { principal, visibility } = await admit(tx, artifactId, actor, wanted, via, true);
+      const { principal, visibility, present } = await admit(tx, artifactId, actor, wanted, via, true);
+      if (checkedRelease && present.releaseId && present.releaseId !== checkedRelease) newer = present;
       if (visibility === wanted) {
         if (wanted !== 'private' && via === 'site') await showAccepted(tx, artifactId);
         return { status: 'unchanged', visibility };
@@ -181,6 +184,8 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
       await auditAccess(tx, artifactId, principal, wanted);
       return { status: 'changed', visibility: wanted };
     });
+    if (newer) await follow(newer).catch(() => log('Pages check after opening failed'));
+    return change;
   }
 
   /** The page as shown to somebody who may make this change. */
@@ -216,7 +221,8 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
       const { principal, present, visibility } = await admit(tx, artifactId, actor, 'private', 'site', true);
       if (!actor.admin || !actor.emailVerified || releaseId !== present.releaseId || (!accepted && visibility === 'private')) throw missing();
       const { rows: [check] } = await tx.query<{ verdict: Verdict | null; decided_by: string | null }>(
-        'SELECT verdict, decided_by FROM pages_app.public_checks WHERE release_id=$1', [releaseId]);
+        'SELECT verdict, decided_by FROM pages_app.public_checks WHERE release_id=$1 AND (decided_by IS NOT NULL OR rules >= $2)', [releaseId, rulesRevision]);
+      if (!check?.verdict) throw missing();
       const closed = await closedByAdministrator(tx, artifactId);
       const refused = closed || check?.verdict === 'refused' || check?.verdict === 'bad';
       const ownerId = present.ownerId;
@@ -275,10 +281,10 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
       JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
       LEFT JOIN pages_app.public_pages v ON v.artifact_id=a.id
       LEFT JOIN artifacts.artifact_current c ON c.artifact_id=a.id
-      LEFT JOIN pages_app.public_checks k ON k.release_id=c.release_id
+      LEFT JOIN pages_app.public_checks k ON k.release_id=c.release_id AND (k.decided_by IS NOT NULL OR k.rules >= $3)
       LEFT JOIN pages_app.public_checks s ON s.release_id=v.release_id AND s.verdict='ok'
       LEFT JOIN artifacts.releases r ON r.id=s.release_id AND r.artifact_id=a.id AND r.state='ready'
-      WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL AND a.id = ANY($1::uuid[])`, [ids, storageScopeId]);
+      WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL AND a.id = ANY($1::uuid[])`, [ids, storageScopeId, rulesRevision]);
     return rows;
   }
 
