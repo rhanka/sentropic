@@ -69,5 +69,5 @@ function double(req, res) {
 
 const server = https.createServer(certificate('minio'), process.env.MODE === 'double' ? double : front);
 server.on('secureConnection', (socket) => socket.on('close', () => { if (!socket.asked) silent++; })).on('tlsClientError', () => { silent++; });
-server.listen(9000);
+server.listen(Number(process.env.PORT ?? 9000));
 process.on('SIGTERM', () => process.exit());
