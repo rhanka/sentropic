@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { children, foreground, held, shared } from '../../../src/workstation/conversation/adapters/muse/proc.js';
+import { discover } from '../../../src/workstation/conversation/adapters/muse/process.js';
 
 const nativeId = '11111111-2222-3333-4444-555555555555';
 const otherId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -99,5 +100,56 @@ describe('Held conversation files', () => {
     await rm(join(proc, '103/fd/9'));
     await writeFile(join(proc, '103/cmdline'), [muse, 'resume', nativeId, ''].join('\0'));
     expect(await isShared()).toBe(true);
+  });
+});
+
+describe('Muse conversation of a terminal', () => {
+  const find = (request = root) => discover(request, signal, proc, join(dir, 'sessions'));
+
+  it('selects the log of the private server, not the one of a background Muse', async () => {
+    const path = await log(104, 6, nativeId);
+    await log(103, 6, otherId);
+    expect(await find()).toMatchObject({ state: 'found', owner: { pid: 102, start: '1030', writer: '104:1050',
+      version: '1.5.5-R11585.1', cwd: dir, nativeId, file: { path } } });
+  });
+
+  it('refuses two conversations, two servers and a conversation that is shared', async () => {
+    await log(104, 6, nativeId);
+    await log(104, 7, otherId);
+    expect(await find()).toEqual({ state: 'ambiguous' });
+    await rm(join(proc, '104/fd/7'));
+    await symlink(join(dir, 'sessions/2026/09/01', nativeId, 'session.jsonl'), join(proc, '103/fd/6'));
+    expect(await find()).toEqual({ state: 'refused' });
+    await add(105, 102, muse, { argv: [muse, 'serve'] });
+    await starts(102, 102, '105');
+    expect(await find()).toEqual({ state: 'ambiguous' });
+  });
+
+  it('never selects a background Muse or a file outside the folder', async () => {
+    await log(103, 6, otherId);
+    expect(await find()).toEqual({ state: 'absent' });
+    await log(104, 6, nativeId, '02102002', 'elsewhere/2026/09/01');
+    await log(104, 7, nativeId, '02102002', `sessions/2026/09/01/${otherId}/children`);
+    expect(await find()).toEqual({ state: 'absent' });
+  });
+
+  it('refuses another user, another start and a server in another folder', async () => {
+    await log(104, 6, nativeId);
+    expect(await find({ ...root, uid: root.uid + 1 })).toEqual({ state: 'refused' });
+    expect(await find({ ...root, start: '1' })).toEqual({ state: 'changed' });
+    await rm(join(proc, '104/cwd'));
+    await symlink(proc, join(proc, '104/cwd'));
+    expect(await find()).toEqual({ state: 'refused' });
+  });
+
+  it('accepts a Muse without a server only for the identifier of its command', async () => {
+    await starts(102, 109, '');
+    await log(102, 6, nativeId);
+    expect(await find()).toEqual({ state: 'refused' });
+    const run = (...args: string[]) => writeFile(join(proc, '102/cmdline'), [muse, '--model', 'fixture', ...args, ''].join('\0'));
+    await run('resume', otherId);
+    expect(await find()).toEqual({ state: 'refused' });
+    await run('resume', nativeId);
+    expect(await find()).toMatchObject({ state: 'found', owner: { pid: 102, writer: '102:1030', nativeId } });
   });
 });
