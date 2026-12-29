@@ -234,6 +234,8 @@ test('after the refusal of an administrator the same files stay closed, until an
   await db.query('UPDATE pages_app.public_pages SET release_id=$2 WHERE artifact_id=$1', [id, first]);
   assert.equal(await shown(id), undefined);
   // The same files again, then the page closed and opened again.
+  const failed = await next(id, form);
+  await pages.hooks.after(id);
   const third = await next(id, good('Second'));
   assert.equal((await pages.openAmong([id])).get(id)?.publicState, 'waiting');
   await assert.rejects(pages.setAccepted(id, third, admin, true), { code: 'page_not_found' }, 'a closed page still needs a verdict for its new version');
@@ -244,6 +246,8 @@ test('after the refusal of an administrator the same files stay closed, until an
   await pages.setVisibility(id, owner, 'private', 'site');
   await assert.rejects(pages.setVisibility(id, owner, 'neutral', 'site'), { code: 'check_refused' });
   await pages.setAccepted(id, third, admin, true);
+  const { rows: [failedCheck] } = await db.query('SELECT verdict, reasons FROM pages_app.public_checks WHERE release_id=$1', [failed]);
+  assert.deepEqual(failedCheck, { verdict: 'refused', reasons: [{ code: 'password_field', path: 'index.html', line: 2 }] });
   assert.equal(await shown(id), undefined, 'accepting the version does not open a private page');
   await pages.setVisibility(id, owner, 'neutral', 'site');
   assert.equal(await shown(id), third);

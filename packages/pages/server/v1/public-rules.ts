@@ -78,9 +78,16 @@ const hidden: Patterns<Finding> = [
 
 /** An address of another site, written in full. The names kept for examples receive nothing. */
 const octet = raw`(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)`;
-const example = raw`(?:(?:[\w.-]{0,80}\.)?(?:localhost|example(?:\.(?:com|org|net))?|test|invalid)\.?|127(?:\.${octet}){3}|\[::1\])(?::\d{1,5})?(?=$|[/?#"'\x60\\])`;
+const exampleHost = raw`(?:(?:[\w.-]{0,80}\.)?(?:localhost|example(?:\.(?:com|org|net))?|test|invalid)\.?|127(?:\.${octet}){3}|\[::1\])`;
+const example = raw`${exampleHost}(?::\d{1,5})?(?=$|[/?#"'\x60\\])`;
 const remote = raw`\s{0,9}["'\x60](?:(?:https?|wss?):)?//(?!${example})`;
-const remoteAddress = new RegExp(raw`^(?:https?:)?[\\/]{2}(?!${example})`, 'i');
+const webAddress = /^(?:https?:)?[\\/]{2}/i;
+const localHost = new RegExp(raw`^${exampleHost}$`, 'i');
+function remoteAddress(value: string) {
+  if (!webAddress.test(value)) return false;
+  try { return !localHost.test(new URL(value, 'https://localhost').hostname); }
+  catch { return true; }
+}
 /** Navigation only counts when it names a complete literal web address. */
 const siteLiteral = raw`\s{0,20}(?<urlQuote>["'\x60])(?:https?:)?//(?!${example})[^"'\x60\n$]{1,500}\k<urlQuote>(?!\s{0,20}\+)`;
 const cardName = raw`(?:name|id|placeholder)${set}${quote}[^"'\x60\n]{0,40}(?:${card})(?![a-z])`;
@@ -144,7 +151,7 @@ function tagFindings(name: string, attributes: ReadonlyMap<string, string>, note
       cardFill.test(of('autocomplete'))) note('card_field');
   }
   if (['href', 'xlink:href', 'src', 'data', 'action', 'formaction', 'download'].some((attribute) => programAddress.test(address(of(attribute))))) note('program_link');
-  if ((name === 'form' && remoteAddress.test(address(of('action')))) || remoteAddress.test(address(of('formaction')))) note('receiver');
+  if ((name === 'form' && remoteAddress(address(of('action')))) || remoteAddress(address(of('formaction')))) note('receiver');
   if (name === 'meta' && of('http-equiv').trim().toLowerCase() === 'refresh' &&
       anotherSite(of('content').replace(/^[\s\d.]*[;,\s]*(?:url\s*=\s*)?["']?/i, ''))) note('leaves_page');
 }
@@ -187,7 +194,7 @@ async function checkText(path: string, type: TextType, text: string, findings: F
       tag(name, attributes, line) {
         if (name === 'base' && !baseSeen && attributes.has('href')) {
           baseSeen = true;
-          outsideBase = remoteAddress.test(address(attributes.get('href')!));
+          outsideBase = remoteAddress(address(attributes.get('href')!));
         }
         const decodedUrl = (body: string) => {
           try { return decodeURIComponent(body); }
