@@ -23,8 +23,9 @@ type Rollout = Pick<Owner, 'file' | 'nativeId'>;
  * unsettled: beside the proven main conversation, a file has no complete first record yet, or belongs
  * to a sub-agent whose own parent is already closed, or Codex holds the writer lock of a conversation
  * without its open file: it has no message yet. Enough to go on reading, never to start.
+ * alone: the main conversation has the only open file and the only writer lock.
  */
-export type Discovery = { state: 'found'; owner: Owner; unsettled?: true } | Exclude<Probe, { state: 'bound' }>;
+export type Discovery = { state: 'found'; owner: Owner; unsettled?: true; alone?: true } | Exclude<Probe, { state: 'bound' }>;
 
 async function procText(path: string, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted();
@@ -190,8 +191,11 @@ async function scan(pid: number, uid: number, signal: AbortSignal, proc: string)
     try {
       const { files, locks } = await findRollouts(pid, uid, signal, proc);
       const main = await mainRollout(files, signal);
+      if (!main) return { count: files.length, main };
+      // Without its own lock, the locks were not readable: they cannot prove that no other one is held.
+      const alone = files.length === 1 && locks.size === 1 && locks.has(main.nativeId);
       for (const { nativeId } of files) locks.delete(nativeId);
-      return { count: files.length, main: main && { ...main, unsettled: main.unsettled || locks.size > 0 } };
+      return { count: files.length, main: { ...main, alone, unsettled: main.unsettled || locks.size > 0 } };
     } catch (error) {
       signal.throwIfAborted();
       if (left === 0) throw error;
@@ -218,8 +222,9 @@ export async function discover(root: Root, signal: AbortSignal, proc = '/proc'):
         current[0].start !== owner.start || current[0].cwd !== owner.cwd ||
         current[0].executable !== owner.executable) return { state: 'changed' };
     if (!main) return { state: count ? 'ambiguous' : 'absent' };
-    const { file, nativeId, unsettled } = main;
-    return { state: 'found', owner: { ...owner, boot, file, nativeId }, ...(unsettled ? { unsettled: true as const } : {}) };
+    const { file, nativeId, unsettled, alone } = main;
+    return { state: 'found', owner: { ...owner, boot, file, nativeId },
+      ...(unsettled ? { unsettled: true as const } : {}), ...(alone ? { alone: true as const } : {}) };
   } catch (error) {
     signal.throwIfAborted();
     return { state: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'ended' : 'refused' };

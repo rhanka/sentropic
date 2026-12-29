@@ -4,6 +4,8 @@ import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { list, read } from '../../../src/workstation/conversation/adapters/vibe/files.js';
+import { createVibeAdapter } from '../../../src/workstation/conversation/adapters/vibe/index.js';
 import { discover } from '../../../src/workstation/conversation/adapters/vibe/process.js';
 
 const nativeId = '11111111-2222-3333-4444-555555555555';
@@ -102,6 +104,18 @@ describe('Vibe conversation of a terminal', () => {
     expect(await find()).toBe('ambiguous');
     await rm(join(proc, '103/fd/7'));
     expect(await find()).toMatchObject({ nativeId });
+  });
+
+  it('says alone with its answer, and closes it as soon as a second conversation is locked', async () => {
+    const adapter = createVibeAdapter({ discover: from => find(from), list, read });
+    await lock(103, 6, nativeId);
+    await file(`store/unified/${nativeId}/CURRENT`,
+      JSON.stringify({ store_format: 'mistral.vibe.unified-session-store/v1', session_id: nativeId }) + '\n');
+    const first = await adapter.probe(root, null, signal);
+    expect(first).toMatchObject({ state: 'bound', binding: { nativeId }, alone: true });
+    if (first.state !== 'bound') throw new Error(first.state);
+    await lock(103, 7, otherId, { folder: false });
+    expect(await adapter.probe(root, first.binding, signal)).toEqual({ state: 'ambiguous' });
   });
 
   it('ignores a lock that the kernel gives to another process, and a cleanup alone names nothing', async () => {

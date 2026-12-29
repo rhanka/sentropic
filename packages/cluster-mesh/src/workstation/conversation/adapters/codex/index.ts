@@ -34,7 +34,7 @@ export function createCodexAdapter(ports: Ports = { discover, withFile, now: () 
     signal.throwIfAborted();
     const current = await ports.discover(root, signal);
     signal.throwIfAborted();
-    return current.state === 'found' && sameOwner(owner, current.owner);
+    return current.state === 'found' && sameOwner(owner, current.owner) ? current : undefined;
   }
 
   async function probe(root: Root, prior: Binding | null, signal: AbortSignal): Promise<Probe> {
@@ -45,7 +45,8 @@ export function createCodexAdapter(ports: Ports = { discover, withFile, now: () 
       if (found.unsettled && !prior) return { state: 'ambiguous' };
       const { owner } = found;
       const head = await ports.withFile(owner.file, (fd, size) => header(fd, size, signal));
-      if (!await verify(root, owner, signal)) return { state: 'changed' };
+      const current = await verify(root, owner, signal);
+      if (!current) return { state: 'changed' };
       if (head === null) return { state: 'changed' };
       if (head === undefined) return { state: prior ? 'changed' : 'absent' };
       if (!metadata(head, owner.nativeId, owner.cwd)) return { state: 'refused' };
@@ -53,7 +54,8 @@ export function createCodexAdapter(ports: Ports = { discover, withFile, now: () 
       const binding: Binding = { root: { ...root }, cli: 'codex', pid, start, cwd, nativeId,
         // discover() finds only a running program of this version.
         sourceKey: sourceKey(root, owner, head), version: VERSION };
-      return prior && !sameBinding(binding, prior) ? { state: 'changed' } : { state: 'bound', binding };
+      return prior && !sameBinding(binding, prior) ? { state: 'changed' } :
+        { state: 'bound', binding, alone: current.alone === true };
     } catch {
       signal.throwIfAborted();
       return { state: 'refused' };

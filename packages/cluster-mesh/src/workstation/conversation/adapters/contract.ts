@@ -22,7 +22,8 @@ export type Binding = {
   version: string
 }
 
-export type Probe = { state: 'bound'; binding: Binding } |
+/** alone: exactly one conversation is loaded in the tool. Absent: this reader does not know it. */
+export type Probe = { state: 'bound'; binding: Binding; alone?: boolean } |
   { state: 'absent' | 'ambiguous' | 'refused' | 'ended' | 'changed' | 'unsupported' }
 
 export type Caps = {

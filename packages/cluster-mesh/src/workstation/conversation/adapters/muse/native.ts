@@ -54,7 +54,8 @@ export function createMuseNativeAdapter(ports: Ports = defaults): Adapter {
       if (head === undefined) return { state: prior ? 'changed' : 'absent' };
       if (!isMain(head, owner.nativeId, owner.cwd)) return { state: 'refused' };
       const binding = bindingOf(root, owner, head);
-      return prior && !sameBinding(binding, prior) ? { state: 'changed' } : { state: 'bound', binding };
+      // discover() finds an owner only when Muse and its server hold one conversation log.
+      return prior && !sameBinding(binding, prior) ? { state: 'changed' } : { state: 'bound', binding, alone: true };
     } catch {
       signal.throwIfAborted();
       return { state: 'refused' };

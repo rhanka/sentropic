@@ -76,6 +76,11 @@ describe('Muse native capture', () => {
     await source.close();
   });
 
+  it('says that its one conversation is alone', async () => {
+    await writeFile(path, meta());
+    expect(await adapter.probe(root, null, signal.signal)).toMatchObject({ state: 'bound', binding: { nativeId }, alone: true });
+  });
+
   it('refuses a sub-agent, another version and an unproven owner', async () => {
     await writeFile(path, meta({ parent_session_id: 'main' }));
     expect(await adapter.probe(root, null, signal.signal)).toEqual({ state: 'refused' });

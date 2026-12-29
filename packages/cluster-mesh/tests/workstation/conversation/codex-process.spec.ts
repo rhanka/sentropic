@@ -189,6 +189,26 @@ describe('Codex foreground process evidence', () => {
     expect(found).not.toHaveProperty('unsettled');
   });
 
+  it('says alone only for one file and its own lock', async () => {
+    const adapter = createCodexAdapter({ discover: (from, stop) => discover(from, stop, proc), withFile, now: () => performance.now() });
+    await rollout(102, 6, nativeId, main(nativeId, { cwd: dir }));
+    const first = await adapter.probe(root, null, signal);
+    if (first.state !== 'bound') throw new Error(first.state);
+    const says = async (alone: boolean) =>
+      expect(await adapter.probe(root, first.binding, signal)).toEqual({ state: 'bound', binding: first.binding, alone });
+    await says(false);
+    await writerLock(10, nativeId);
+    await says(true);
+    await writerLock(11, otherId);
+    await says(false);
+    await rollout(102, 7, otherId, guardian(otherId, nativeId));
+    await says(false);
+    await closeFile(11);
+    await says(false);
+    await closeFile(7);
+    await says(true);
+  });
+
   it('takes the version from the package of the running program, not from the file', async () => {
     await rollout(102, 6, nativeId, main(nativeId, { cli_version: '0.150.0' }));
     expect(await discover(root, signal, proc)).toMatchObject({ state: 'found' });
