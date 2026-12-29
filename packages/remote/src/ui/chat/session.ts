@@ -54,6 +54,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let refusal: ReturnType<typeof setTimeout> | undefined;
   let unreadable = false;
+  let heardLast: string | undefined;
 
   // Many events of one moment make one drawing.
   const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
@@ -66,8 +67,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   };
   /** The workstation refuses this conversation of Claude. The other tools say it for a moment, and take a text all the same. */
   const refusedHere = () => can().read === false && can().claude !== false;
-  /** A conversation that cannot be read, and of which nothing else is said, takes no text blindly. */
-  const takesText = () => can().send ?? (can().read === false ? false : undefined);
+  /** A conversation that is refused, or that cannot be read and of which nothing else is said, takes no text blindly. */
+  const takesText = () => refusedHere() ? false : can().send ?? (can().read === false ? false : undefined);
   const takes = (request: Permission) => (told() || can().answer !== false) && feed.takes(request);
   /** The requests that wait. Of what was asked before a cut, nobody knows whether it still does. */
   const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading ? requestsOf(current(messages.at(-1))) : [];
@@ -83,9 +84,9 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const late = feed.catchingUp && now === 'live';
     const state = feed.unseen || late ? 'connecting' : now;
     const { state: doing = '' } = can();
-    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn: late ? undefined : turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place,
-      // Once it is refused, its last state is the one of the former conversation: nobody waits for its end.
-      doing: refusedHere() && !told() && ['working', 'waiting_background'].includes(doing) ? '' : doing };
+    return { state, capabilities: feed.capabilities, requests: unreadable ? 0 : requestsOf(turn).length, waiting: !unreadable && waiting(), turn: late ? undefined : turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place,
+      // Once it is refused, its last state may be old: nobody waits for its end, nor for an answer.
+      doing: unreadable || refusedHere() && !told() && ['working', 'waiting_background'].includes(doing) ? '' : doing };
   }, draw, () => log.latest());
   const panel = controls(parent, actions, agent);
 
@@ -106,14 +107,18 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     changed();
   }
 
-  /** How long the list has said that this conversation cannot be read. During a cut its last word is old, and proves nothing. */
+  /** How long the list has said that this conversation cannot be read, while nothing more came of it. During a cut its last word is old, and proves nothing. */
   function heed() {
     const refused = refusedHere();
-    if (!refused) unreadable = false;
-    if (!refused || feed.state !== 'live') {
+    const last = feed.last?.version;
+    const came = last !== heardLast;
+    heardLast = last;
+    if (!refused || came) unreadable = false;
+    if (!refused || came || feed.state !== 'live') {
       clearTimeout(refusal);
       refusal = undefined;
-    } else refusal ??= setTimeout(() => { unreadable = true; draw(); }, UNREADABLE_MS);
+    }
+    if (refused && feed.state === 'live') refusal ??= setTimeout(() => { unreadable = true; draw(); }, UNREADABLE_MS);
   }
 
   function stateNow(empty: boolean): FeedState {

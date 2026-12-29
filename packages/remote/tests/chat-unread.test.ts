@@ -7,6 +7,7 @@ import { messages } from '../src/ui/i18n/messages.ts';
 import { address, openConversation, work } from './fixtures/ui/browser.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
 import { capabilities } from './fixtures/ui/site.ts';
+import { tape } from './fixtures/ui/tape.ts';
 
 const says = (key: keyof typeof messages) => messages[key].fr;
 const session = (t: TestContext, row: Partial<SessionRow>) =>
@@ -118,12 +119,14 @@ test('the list tells of a question before the workstation closes the field', asy
 
 test('the conversation of Claude closes when the list goes on saying that it cannot be read, and not for one failed check', async (t) => {
   // The site keeps the last state of the former conversation.
-  const row = { cliHost: 'claude', canRead: true, workStatus: 'unknown', summary: { activity: 'working' } } as const;
+  const row = { cliHost: 'claude', canRead: true, canSend: true, workStatus: 'unknown', summary: { activity: 'working' } } as const;
   const f = await conversation(t, { says: capabilities, locale: 'fr', row });
-  const list = async (catSeq: number, canRead: boolean) => {
-    f.socket.emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', removes: [], upserts: [{ ...work, ...row, canAnswer: false, canRead } as unknown as typeof work] });
+  const list = async (catSeq: number, canRead: boolean, activity = 'working') => {
+    f.socket.emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', removes: [], upserts: [{ ...work, ...row, canAnswer: false, canRead, summary: { activity } } as unknown as typeof work] });
     await f.wait();
   };
+  const again = 'Si une nouvelle conversation a commencé sur le poste, partage-la de nouveau.';
+  const tell = async (id: string) => { const turn = tape(id); turn.user('Question ' + id); turn.words('Réponse'); turn.done(); await f.site.tell(turn.events); await f.wait(); };
   await list(3, false);
   await f.wait(UNREADABLE_MS - 1);
   assert.equal(f.field.readOnly, false, 'one failed check can pass');
@@ -131,11 +134,21 @@ test('the conversation of Claude closes when the list goes on saying that it can
   await f.wait(UNREADABLE_MS);
   assert.equal(f.field.readOnly, false);
   await list(5, false);
+  await f.wait(UNREADABLE_MS - 1);
+  await tell('un');
+  await f.wait(UNREADABLE_MS - 1);
+  assert.deepEqual([f.field.readOnly, f.root.textContent!.includes(again)], [false, false], 'it still comes');
+  await f.wait(1);
+  saysWhy(f, 'chat.unsendable');
+  assert.ok(f.root.textContent!.includes('Cette conversation n’est plus lisible ici. ' + again));
+  await list(6, false, 'waiting_human');
+  saysWhy(f, 'chat.unsendable');
+  await tell('deux');
+  assert.deepEqual([f.field.readOnly, f.root.textContent!.includes(again)], [false, false], 'something comes again');
   await f.wait(UNREADABLE_MS);
   saysWhy(f, 'chat.unsendable');
-  assert.ok(f.root.textContent!.includes('Conversation non lisible ici. Partage-la de nouveau sur le poste pour l’ouvrir ici.'));
-  await list(6, true);
-  assert.deepEqual([f.field.readOnly, f.root.textContent!.includes('Conversation non lisible ici')], [false, false], 'and opens again with it');
+  await list(7, true);
+  assert.deepEqual([f.field.readOnly, f.root.textContent!.includes(again)], [false, false], 'and opens again with it');
 });
 
 test('a cut of the link is no refusal: the last word of the list is old, and the conversation of Claude keeps its field', async (t) => {
@@ -147,7 +160,7 @@ test('a cut of the link is no refusal: the last word of the list is old, and the
   await f.site.cut();
   await f.wait(UNREADABLE_MS - 1000);
   assert.equal(f.field.readOnly, false);
-  assert.ok(!f.root.textContent!.includes('Conversation non lisible ici.'));
+  assert.ok(!f.root.textContent!.includes('n’est plus lisible ici'));
 });
 
 test('without the word of the workstation there is no field, and a readable conversation keeps the one of today', async (t) => {

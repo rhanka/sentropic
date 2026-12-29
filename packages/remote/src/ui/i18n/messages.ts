@@ -484,10 +484,10 @@ export const messages = {
     en: 'Not readable here yet. This may change once the session is recognised.{place}',
     fr: 'Pas encore lisible ici. Cela peut changer dès que la session sera reconnue.{place}',
   },
-  // It was read here, and then the workstation refused it: another conversation has begun there.
+  // It was read here, and then the workstation refused it. It does not say why.
   'chat.shareAgain': {
-    en: 'Conversation not readable here. Share it again on the workstation to open it here.',
-    fr: 'Conversation non lisible ici. Partage-la de nouveau sur le poste pour l’ouvrir ici.',
+    en: 'This conversation can no longer be read here. If a new conversation has started on the workstation, share it again.',
+    fr: 'Cette conversation n’est plus lisible ici. Si une nouvelle conversation a commencé sur le poste, partage-la de nouveau.',
   },
   'chat.unread.connecting': { en: 'Connecting to the session… Your text stays here.', fr: 'Liaison avec la session… Ton texte reste ici.' },
   'chat.unread.kept': { en: 'Not sent. Your text stays here.', fr: 'Non envoyé. Ton texte reste ici.' },
