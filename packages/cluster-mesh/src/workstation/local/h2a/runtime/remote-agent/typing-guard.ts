@@ -229,6 +229,11 @@ export function createTypingGuard({ agreed, state }: TypingGuardPorts): TypingGu
   const left = new Map<string, Left>();
   /** Terminals where the next record can be the end of a refused long text. */
   const cut = new Set<string>();
+  /**
+   * Terminals where the last text was not typed whole. Its Return can already
+   * be on its way: alone, it would send a part of the text or answer a menu.
+   */
+  const broken = new Set<string>();
 
   return async (target, text, chat) => {
     const tool = agreed(target);
@@ -244,13 +249,20 @@ export function createTypingGuard({ agreed, state }: TypingGuardPorts): TypingGu
       return now.last ? now.last !== prior.last : now.turn !== undefined && now.turn !== prior.turn;
     };
     // Its end can start with a tab or a line feed, never with another control sign.
-    const rest = cut.delete(id) && !/^(?![\t\n])\p{Cc}/u.test(text);
+    const rest = text !== "\r" && cut.delete(id) && !/^(?![\t\n])\p{Cc}/u.test(text);
     if (lines && mayBeCut(text)) cut.add(id);
+    // Until the text leaves for the terminal: any check from here on can refuse it.
+    if (rest || (lines && kind === "text")) broken.add(id);
+    else if (lines && kind === "return" && broken.delete(id)) return { refused: "text-left" };
     if (rest) return { refused: "text-not-plain" };
     // Without `chat`, only a text for one of the three tools and its Return are looked at.
     if (!chat && (!lines || kind === "key" || (kind === "return" && !left.get(id)?.awaits))) {
       const forgets = !lines || (kind === "key" && !REPORTS.test(text));
-      return { note(step) { if (step === "applied" && forgets) left.delete(id); } };
+      return { note(step) {
+        if (step !== "applied" || !forgets) return;
+        left.delete(id);
+        broken.delete(id);
+      } };
     }
     if (lines && kind === "text" && !plainLine(text)) return { refused: text === PAGE_STOP ? "state-unknown" : "text-not-plain" };
     const now = tool ? await state(target, tool) : UNKNOWN;
@@ -273,13 +285,16 @@ export function createTypingGuard({ agreed, state }: TypingGuardPorts): TypingGu
     if (prior && !gone) {
       if (prior.text === digest && !(lines && prior.again)) {
         return { waits: true, note(step) {
-          if (lines && step === "writing") left.set(id, { ...prior, awaits: true, again: true });
+          if (step !== "writing") return;
+          broken.delete(id);
+          if (lines) left.set(id, { ...prior, awaits: true, again: true });
         } };
       }
       if (lines) return { refused: "text-left" };
     }
     const { last, turn } = now;
     return { note(step) {
+      if (step === "writing") broken.delete(id);
       // Kept before the bytes leave: without an answer from the host, they can be in the line.
       // Only Claude gets a text in several records: its parts are typed each time.
       if (step === "writing" && !mayBeCut(text)) {

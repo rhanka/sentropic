@@ -202,3 +202,41 @@ it('refuses the Return when the text left the input line in the meantime', async
   expect(await type('next')).toBe('applied');
   expect(typed()).toEqual(['hello', 'next']);
 });
+
+it('does not send the first part of a text whose second part was refused, when the Return is already there', async () => {
+  const { send, frames, typed } = await typing();
+  ['first part', ' second part', '\r'].forEach((text, index) => send({ ...identity, ch: 2, v: 1, s: 1, t: 'term.in',
+    epoch: 1, inSeq: index + 1, ackThrough: 0, origin: 'user', dataB64: base64(text) }));
+  await settle();
+  expect(frames.slice(-3).map(({ result, reason }) => reason ?? result)).toEqual(['applied', 'text-left', 'text-left']);
+  expect(typed()).toEqual(['first part']);
+  // One Return only: the next one is what the person wants now.
+  send({ ...identity, ch: 2, v: 1, s: 1, t: 'term.in', epoch: 1, inSeq: 4, ackThrough: 0, origin: 'user', dataB64: base64('\r') });
+  await settle();
+  expect(typed()).toEqual(['first part', '\r']);
+});
+
+it.each(['/clear', 'x'.repeat(4096), 'a refused state', 'a refused share'])('refuses once the Return behind a refused text (%#)', async text => {
+  const { state, type, typed, withShareAllowed } = await typing('vibe');
+  if (text === 'a refused state') state.mockResolvedValueOnce({ refused: 'session-busy' });
+  if (text === 'a refused share') withShareAllowed.mockReturnValueOnce({ allowed: false, reason: 'excluded' });
+  expect(await type(text)).not.toBe('applied');
+  expect(await type('\r')).toBe('text-left');
+  expect(typed()).toEqual([]);
+  expect(await type('\r')).toBe('applied');
+});
+
+it('refuses the Return behind the end of a long text, and takes the Return of the next text', async () => {
+  const { type, typed } = await typing('codex');
+  for (const text of ['x'.repeat(4096), 'the end']) expect(await type(text)).toBe('text-not-plain');
+  expect(await type('\r')).toBe('text-left');
+  expect(await type('/clear')).toBe('text-not-plain');
+  for (const text of ['hello', '\r']) expect(await type(text)).toBe('applied');
+  expect(typed()).toEqual(['hello', '\r']);
+});
+
+it('lets the Return pass after a key that followed the refused text', async () => {
+  const { type } = await typing('codex');
+  expect(await type('/clear')).toBe('text-not-plain');
+  for (const text of ['\x1b[B', '\r']) expect(await type(text)).toBe('applied');
+});
