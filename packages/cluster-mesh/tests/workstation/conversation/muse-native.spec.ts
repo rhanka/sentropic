@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, realpath, rename, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Root } from '../../../src/workstation/conversation/adapters/contract.js';
 import { createMuseNativeAdapter } from '../../../src/workstation/conversation/adapters/muse/native.js';
+import type { Discovery } from '../../../src/workstation/conversation/adapters/muse/process.js';
 import { identifyFile, withFile } from '../../../src/workstation/conversation/transcript-file.js';
 
 const nativeId = '11111111-2222-3333-4444-555555555555';
@@ -14,11 +15,15 @@ const cwd = '/fixture-workspace';
 const row = (payload_type: string, payload: object) =>
   JSON.stringify({ schema_version: 1, stream: { kind: 'session', id: nativeId }, payload_type, payload }) + '\n';
 const meta = (fields: object = {}) => row('runtime.session.metadata', { record: { workspace_root: cwd, ...fields } });
+const run = (kind: string, fields: object = {}) => row('runtime.session', { kind: 'run', run_id: 'run-1', event: { kind, ...fields } });
+const say = (text: string) => run('assistant_message_committed', { text });
 
 let dir: string;
 let path: string;
 let version: string;
 let writer: string;
+let failure: Discovery | undefined;
+let duringRead: (() => Promise<void>) | undefined;
 let signal: AbortController;
 
 beforeEach(async () => {
@@ -26,27 +31,81 @@ beforeEach(async () => {
   path = join(dir, 'session.jsonl');
   version = '1.5.5-R11585.1';
   writer = '14:102';
+  failure = undefined;
+  duringRead = undefined;
   signal = new AbortController();
 });
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
 const adapter = createMuseNativeAdapter({
   discover: async () => {
+    if (failure) return failure;
     const file = await identifyFile(path);
     if (!file) return { state: 'absent' };
     return { state: 'found', owner: { pid: 13, start: '101', cwd, nativeId, file, version, writer,
       boot: nativeId, executable: '/fixture-bin/muse' } };
   },
-  withFile,
+  withFile: (file, use) => withFile(file, async (...given) => {
+    const value = await use(...given);
+    await duringRead?.();
+    return value;
+  }),
   now: () => performance.now(),
 });
 
+async function open() {
+  const probe = await adapter.probe(root, null, signal.signal);
+  if (probe.state !== 'bound') throw new Error(probe.state);
+  return adapter.open(probe.binding, signal.signal);
+}
+
 describe('Muse native capture', () => {
-  it('refuses a sub-agent, and another version', async () => {
+  it('pages the log and waits for the end of a cut last line', async () => {
+    await writeFile(path, meta() + run('started', { prompt: 'Question' }) + say('Answer'));
+    const source = await open();
+    const page = await source.snapshot();
+    expect(page.items).toMatchObject([{ kind: 'user', text: 'Question' }, { kind: 'text', text: 'Answer' }]);
+    expect(await source.summary()).toMatchObject({ state: 'busy', line: 'Answer' });
+    const next = Buffer.from(say('Next é') + run('terminal', { terminal: 'completed' }));
+    const cut = next.indexOf(0xc3) + 1;
+    await appendFile(path, next.subarray(0, cut));
+    expect(await source.poll(page.cursor)).toMatchObject({ items: [], cursor: page.cursor });
+    await appendFile(path, next.subarray(cut));
+    expect((await source.poll(page.cursor)).items).toMatchObject([{ kind: 'text', text: 'Next é' }, { kind: 'end', reason: 'stop' }]);
+    expect(await source.summary()).toMatchObject({ state: 'idle' });
+    await source.close();
+  });
+
+  it('refuses a sub-agent, another version and an unproven owner', async () => {
     await writeFile(path, meta({ parent_session_id: 'main' }));
     expect(await adapter.probe(root, null, signal.signal)).toEqual({ state: 'refused' });
     await writeFile(path, meta());
     version = '1.5.6';
     expect(await adapter.probe(root, null, signal.signal)).toEqual({ state: 'unsupported' });
+    failure = { state: 'ambiguous' };
+    expect(await adapter.probe(root, null, signal.signal)).toEqual(failure);
+  });
+
+  it.each(['replaced', 'shortened', 'server', 'owner', 'abort', 'malformed'] as const)('closes the source: %s', async cause => {
+    await writeFile(path, meta() + run('started', { prompt: 'Question' }));
+    const source = await open();
+    const { cursor } = await source.snapshot();
+    const change = async () => {
+      duringRead = undefined;
+      if (cause === 'replaced') {
+        await rename(path, join(dir, 'old.jsonl'));
+        await writeFile(path, meta());
+      } else if (cause === 'shortened') await truncate(path, Buffer.byteLength(meta()));
+      else if (cause === 'server') writer = '15:103';
+      else if (cause === 'owner') failure = { state: 'refused' };
+      else if (cause === 'abort') signal.abort();
+      else await appendFile(path, 'corrupt\n');
+    };
+    // The other causes happen while the file is being read.
+    if (cause === 'malformed' || cause === 'shortened') await change();
+    else duringRead = change;
+    expect(await source.poll(cursor)).toMatchObject({ items: [{ kind: 'gap' }], partial: true });
+    expect(source.caps().follow).toBe(false);
+    await source.close();
   });
 });
