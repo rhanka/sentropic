@@ -127,7 +127,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   // The open session left the list. The list names it, until the person opens one.
   let left: { readonly nodeId: string; readonly sid: string; readonly name: string } | undefined;
   let autoSelect = true;
-  let activeRow: { row: CatalogueRow; ch: number; nodeId: string; sid: string; foreign?: boolean } | undefined;
+  let activeRow: { row: CatalogueRow; ch: number; nodeId: string; sid: string } | undefined;
   // Latest validated `conn.state` hint of the live connection (display hint only), and what the page goes by.
   let siteState: ConnState | undefined;
   let lastConnState: ConnState | undefined;
@@ -328,16 +328,16 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     active.start();
   }
 
-  /** The site can open another run of this session than the one that the list still shows: the texts of that one are not for it. */
-  function bind(frame: Extract<BrowserFrame, { t: 'term.opened' }>) {
-    if (!activeRow || activeRow.ch !== frame.ch || activeRow.sid !== frame.sid || activeRow.foreign) return;
-    const { nodeId, sid, row } = activeRow;
-    const differs = (['generation', 'incarnation', 'shareRevision'] as const).some((name) =>
-      row[name] !== undefined && frame[name] !== undefined && String(row[name]) !== String(frame[name]));
-    if (!differs) return;
-    activeRow.foreign = true;
-    drafts.forget(nodeId, sid, frame);
+  /** Another run or another share took the place of the open session: what was written here is not for it. */
+  function replaced(row: NonNullable<typeof activeRow>) {
+    left = { nodeId: row.nodeId, sid: row.sid, name: named };
+    drafts.forget(row.nodeId, row.sid);
+    closeTerminal();
   }
+  /** The site can open it before the list shows it. What one of the two does not say is not compared. */
+  const opensAnother = (row: CatalogueRow, frame: Extract<BrowserFrame, { t: 'term.opened' }>) =>
+    (['generation', 'incarnation', 'shareRevision'] as const).some((name) =>
+      row[name] !== undefined && frame[name] !== undefined && String(row[name]) !== String(frame[name]));
 
   function closeTerminal() {
     const row = activeRow;
@@ -516,8 +516,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             return;
           }
           if (frame.ch !== 1) {
-            if (frame.t === 'term.opened') bind(frame);
-            active?.receive(frame);
+            if (frame.t === 'term.opened' && activeRow?.ch === frame.ch && activeRow.sid === frame.sid && opensAnother(activeRow.row, frame)) replaced(activeRow);
+            else active?.receive(frame);
           } else if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
             if (!catalogue.receive(frame)) return disconnect();
             if (frame.t !== 'cat.snapshot.part') {
@@ -530,10 +530,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
                 if (!currentRow || !openable(currentRow) ||
                     currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
                     currentRow.shareRevision !== row.shareRevision) {
-                  left = { nodeId: frame.nodeId, sid: activeRow.sid, name: named };
-                  // What was written for the run that opened waits for its row.
-                  if (!activeRow.foreign || !currentRow || !openable(currentRow)) drafts.forget(frame.nodeId, activeRow.sid);
-                  closeTerminal();
+                  replaced(activeRow);
                 } else active?.back();
                 chat?.changed();
               }

@@ -95,7 +95,11 @@ test('another run or another share of the session has a free field, without the 
   }
 });
 
-test('a terminal that opens on another run than the one of the list takes no text of the former one', async (t) => {
+/** What the page shows once the terminal has opened on something else than the row. */
+const closed = (f: Awaited<ReturnType<typeof leaving>>) =>
+  [f.fields().length, f.root.querySelector('aside [role="status"]')!.textContent === 'The session “Build review” restarted or was shared again. Open it again from the list.', f.sockets[0].sent.filter((record) => record.t === 'term.open').length];
+
+test('a terminal that opens on another run than the one of the list closes, and says it as the list would', async (t) => {
   const identity = { generation: '3', incarnation: 'one', shareRevision: 'first' };
   for (const change of [{}, { generation: '4' }, { incarnation: 'two' }, { shareRevision: 'second' }]) {
     await t.test(JSON.stringify(change), async (t) => {
@@ -103,22 +107,19 @@ test('a terminal that opens on another run than the one of the list takes no tex
       f.open(other);
       f.open();
       await f.arrives(change);
-      const same = !Object.keys(change).length;
-      assert.deepEqual([f.says(), f.typed()], [same ? ['Bonjour', true, 2] : ['', false, 0], 1]);
-      if (same) return;
-      f.write('Autre chose');
-      await f.arrives(change);
-      assert.deepEqual(f.says(), ['Autre chose', false, 0], 'a text written for this run stays');
+      if (Object.keys(change).length) assert.deepEqual(closed(f), [0, true, 3]);
+      else assert.deepEqual(f.says(), ['Bonjour', true, 2]);
+      assert.equal(f.typed(), 1);
     });
   }
 });
 
-test('a share that is renewed for the same run takes no text of the former one, by the word of the site itself', async (t) => {
+/** The openings of one run before and after its share is renewed, as the real broker tells them. The workstation gives no revision back. */
+async function renewal(t: TestContext) {
   const s = scenario(t);
   const node = s.node();
   const tab = await s.browser();
   let catSeq = 0;
-  /** What the site tells the page of its opening. The workstation gives no revision back, as an old one. */
   const openedAs = (shareRevision?: string) => {
     const snapId = 'share-' + ++catSeq;
     node.receive({ v: 1, ch: 1, s: 2 * catSeq - 1, catSeq: 2 * catSeq - 1, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId, part: 0, rows: [{
@@ -139,36 +140,34 @@ test('a share that is renewed for the same run takes no text of the former one, 
   f.open();
   assert.deepEqual(f.says(), ['Bonjour', true, 2]);
   await f.arrives({ ...renewed, sid: work.sid });
-  assert.deepEqual([f.says(), f.typed()], [['', false, 0], 1]);
+  let seq = 3;
+  return { ...f, async publish(shareRevision: string) {
+    f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++seq, nodeId: 'desk', upserts: [{ ...f.codex, shareRevision }], removes: [] });
+    await f.drawn();
+  } };
+}
+
+test('a share that is renewed for the same run closes the session, and the page says so', async (t) => {
+  const f = await renewal(t);
+  assert.deepEqual([closed(f), f.typed()], [[0, true, 3], 1]);
+  assert.ok(f.root.querySelector('[data-session-id]'), 'the list stays');
 });
 
-test('what is written after another run has opened waits for the row of that run', async (t) => {
-  const former = { generation: '3', incarnation: 'one', shareRevision: 'first' };
-  const next = { generation: '4', incarnation: 'two', shareRevision: 'second' };
-  const publish = (f: Awaited<ReturnType<typeof leaving>>) =>
-    f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 4, nodeId: 'desk', upserts: [{ ...f.codex, ...next, generation: 4 }], removes: [] });
-  for (const [name, left, sent] of [['a draft', true, false], ['a doubt', true, true], ['a draft, the session still open', false, false]] as const) {
-    await t.test(name, async (t) => {
-      const f = await leaving(t, former);
-      f.open(other);
-      f.open();
-      await f.arrives(next);
-      f.write('Autre chose');
-      if (sent) {
-        f.field().closest('.compose')!.querySelector<HTMLButtonElement>('button:not([disabled])')!.click();
-        const { ch } = f.socket.sent.filter((record) => record.t === 'term.open').at(-1)!;
-        f.socket.emit({ ...address, ...next, ch, t: 'term.ctl.state', state: 'granted', epoch: 8 } as never);
-        await f.drawn();
-        assert.equal(f.typed(), 2);
-      }
-      if (left) f.open(other);
-      publish(f);
-      await f.drawn();
-      f.open();
-      await f.drawn();
-      assert.deepEqual(f.says(), ['Autre chose', sent, sent ? 2 : 0]);
-    });
-  }
+test('a list that is still behind does not open the session again by itself', async (t) => {
+  const f = await renewal(t);
+  await f.publish('rev-1');
+  await f.publish('rev-1');
+  assert.deepEqual(closed(f), [0, true, 3]);
+});
+
+test('once the list has caught up, the session opens with a free field', async (t) => {
+  const f = await renewal(t);
+  await f.publish('rev-2');
+  f.open();
+  await f.arrives({ shareRevision: 'rev-2' });
+  assert.deepEqual([f.says(), f.typed()], [['', false, 0], 1]);
+  f.write('Autre chose');
+  assert.equal(f.field().value, 'Autre chose');
 });
 
 test('a page that is loaded again has a free field, and sends nothing', async (t) => {
