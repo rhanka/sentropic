@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createCodexAdapter } from '../../../src/workstation/conversation/adapters/codex/index.js';
 import { discover } from '../../../src/workstation/conversation/adapters/codex/process.js';
+import { withFile } from '../../../src/workstation/conversation/transcript-file.js';
+
+const race = vi.hoisted(() => ({ gone: 0 }));
+vi.mock('../../../src/workstation/conversation/transcript-file.js', async importOriginal => {
+  const original = await importOriginal<typeof import('../../../src/workstation/conversation/transcript-file.js')>();
+  return { ...original, identifyFile: async (path: string) => race.gone-- > 0 ? null : original.identifyFile(path) };
+});
 
 const nativeId = '11111111-2222-3333-4444-555555555555';
 const otherId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -35,6 +43,11 @@ const guardian = (id: string, parent: string, fields: object = {}) => record({ i
 const spawned = (id: string, parent: string, named = parent) => guardian(id, parent, {
   source: { subagent: { thread_spawn: { parent_thread_id: named, depth: 1 } } }, thread_source: 'subagent' });
 
+async function closeFile(fd: number) {
+  await rm(join(proc, '102/fd', String(fd)));
+  await rm(join(proc, '102/fdinfo', String(fd)));
+}
+
 async function rollout(pid: number, fd: number, id: string, text = main(id), flags = '02102002') {
   const filename = join(dir, 'sessions/2026/09/01', `rollout-2026-09-01T10-00-00-${id}.jsonl`);
   const processDir = join(proc, String(pid));
@@ -46,6 +59,7 @@ async function rollout(pid: number, fd: number, id: string, text = main(id), fla
 }
 
 beforeEach(async () => {
+  race.gone = 0;
   dir = await mkdtemp(join(tmpdir(), 'codex-process-test-'));
   proc = join(dir, 'proc');
   await mkdir(join(proc, 'sys/kernel/random'), { recursive: true });
@@ -98,6 +112,42 @@ describe('Codex foreground process evidence', () => {
     expect(await discover(root, signal, proc)).toMatchObject({ state: 'found', owner: { nativeId } });
     await rollout(102, 30, more(30), guardian(more(30), nativeId));
     expect(await discover(root, signal, proc)).toEqual({ state: 'ambiguous' });
+  });
+
+  it('looks again when a file closes during the scan, a limited number of times', async () => {
+    await rollout(102, 6, nativeId);
+    race.gone = 2;
+    expect(await discover(root, signal, proc)).toMatchObject({ state: 'found' });
+    race.gone = 3;
+    expect(await discover(root, signal, proc)).toEqual({ state: 'refused' });
+  });
+
+  it('keeps an open conversation while sub-agent files come and go, and closes it on a second main one', async () => {
+    const adapter = createCodexAdapter({ discover: (from, stop) => discover(from, stop, proc), withFile, now: () => performance.now() });
+    await rollout(102, 6, nativeId, main(nativeId, { cwd: dir, cli_version: '0.177.1' }));
+    const first = await adapter.probe(root, null, signal);
+    if (first.state !== 'bound') throw new Error(first.state);
+    const source = await adapter.open(first.binding, signal);
+    const { cursor } = await source.snapshot();
+    const holds = async (fresh: string) => {
+      expect(await adapter.probe(root, first.binding, signal)).toEqual(first);
+      expect(await source.poll(cursor)).toMatchObject({ items: [], cursor });
+      expect(await adapter.probe(root, null, signal)).toMatchObject({ state: fresh });
+    };
+    const child = await rollout(102, 7, otherId, '');
+    await holds('ambiguous');
+    await appendFile(child, guardian(otherId, nativeId));
+    await holds('bound');
+    await rollout(102, 8, thirdId, spawned(thirdId, otherId));
+    await holds('bound');
+    await closeFile(7);
+    await holds('ambiguous');
+    await closeFile(8);
+    await holds('bound');
+    await rollout(102, 9, otherId, main(otherId));
+    expect(await adapter.probe(root, first.binding, signal)).toEqual({ state: 'ambiguous' });
+    expect(await source.poll(cursor)).toMatchObject({ items: [{ kind: 'gap' }] });
+    await source.close();
   });
 
   it('rejects replaced roots and missing process-owned files', async () => {

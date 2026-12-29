@@ -6,7 +6,7 @@ import type { Item } from '../contract.js';
 import { screened } from '../../masking.js';
 import { readRange } from '../../transcript-file.js';
 
-const HEADER_LIMIT = 64 * 1024;
+export const HEADER_LIMIT = 64 * 1024;
 
 export const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 

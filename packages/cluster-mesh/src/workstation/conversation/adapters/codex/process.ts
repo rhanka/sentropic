@@ -5,18 +5,23 @@ import { lstat, open, opendir, readlink, realpath, stat } from 'node:fs/promises
 import { basename, join } from 'node:path';
 import type { Probe, Root } from '../contract.js';
 import { identifyFile, readRange, withFile, type FileIdentity } from '../../transcript-file.js';
-import { header, thread } from './rollout.js';
+import { header, HEADER_LIMIT, thread } from './rollout.js';
 
 const ROLLOUT = /^\/.+\/sessions\/\d{4}\/\d{2}\/\d{2}\/rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/;
 const MAX_PROCESSES = 64;
 const MAX_FDS = 512;
 const MAX_ROLLOUTS = 16;
+const SCANS = 3;
 
 export type Owner = {
   pid: number; start: string; boot: string; cwd: string; executable: string; nativeId: string; file: FileIdentity;
 };
 type Rollout = Pick<Owner, 'file' | 'nativeId'>;
-export type Discovery = { state: 'found'; owner: Owner } | Exclude<Probe, { state: 'bound' }>;
+/**
+ * unsettled: beside the proven main conversation, a file has no complete first record yet, or belongs
+ * to a sub-agent whose own parent is already closed. Enough to go on reading, never to start.
+ */
+export type Discovery = { state: 'found'; owner: Owner; unsettled?: true } | Exclude<Probe, { state: 'bound' }>;
 
 async function procText(path: string, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted();
@@ -112,28 +117,49 @@ async function findRollouts(pid: number, uid: number, signal: AbortSignal, proc:
   return [...files.values()];
 }
 
-/** The one main conversation, when every other file is proven to be a sub-agent below it. */
-async function mainRollout(files: Rollout[], signal: AbortSignal): Promise<Rollout | undefined> {
+/** The one main conversation, when no other file can be a second one. */
+async function mainRollout(files: Rollout[], signal: AbortSignal) {
   if (files.length > MAX_ROLLOUTS) return;
   const parents = new Map<string, string>();
   let main: Rollout | undefined;
+  let unsettled = false;
   for (const rollout of files) {
-    const head = await withFile(rollout.file, (fd, size) => header(fd, size, signal));
-    if (head === null) throw new Error('rollout file changed');
-    const found = head === undefined ? undefined : thread(head, rollout.nativeId);
+    const first = await withFile(rollout.file, async (fd, size) => ({ size, head: await header(fd, size, signal) }));
+    if (!first) throw new Error('rollout file changed');
+    if (first.head === undefined && first.size < HEADER_LIMIT) {
+      // Codex opens the file, then reads the Git state, then writes the first record.
+      unsettled = true;
+      continue;
+    }
+    const found = first.head === undefined ? undefined : thread(first.head, rollout.nativeId);
     if (!found || parents.has(rollout.nativeId) || rollout.nativeId === main?.nativeId) return;
     if (found !== 'main') parents.set(rollout.nativeId, found.parent);
     else if (main) return;
     else main = rollout;
   }
+  if (!main) return;
   for (const first of parents.values()) {
     let parent: string | undefined = first;
-    for (let steps = 0; parent !== main?.nativeId; steps++) {
-      if (parent === undefined || steps > parents.size) return;
+    for (let steps = 0; parent !== undefined && parent !== main.nativeId; steps++) {
+      if (steps > parents.size) return;
       parent = parents.get(parent);
     }
+    if (parent === undefined) unsettled = true;
   }
-  return main;
+  return { ...main, unsettled };
+}
+
+/** A sub-agent file may close between two steps of a scan: look again before refusing. */
+async function scan(pid: number, uid: number, signal: AbortSignal, proc: string) {
+  for (let left = SCANS - 1; ; left--) {
+    try {
+      const files = await findRollouts(pid, uid, signal, proc);
+      return { count: files.length, main: await mainRollout(files, signal) };
+    } catch (error) {
+      signal.throwIfAborted();
+      if (left === 0) throw error;
+    }
+  }
 }
 
 export async function discover(root: Root, signal: AbortSignal, proc = '/proc'): Promise<Discovery> {
@@ -148,14 +174,14 @@ export async function discover(root: Root, signal: AbortSignal, proc = '/proc'):
     if (owners === 'changed') return { state: 'changed' };
     if (owners.length !== 1) return { state: owners.length ? 'ambiguous' : 'absent' };
     const [owner] = owners;
-    const files = await findRollouts(owner.pid, root.uid, signal, proc);
-    const main = await mainRollout(files, signal);
+    const { count, main } = await scan(owner.pid, root.uid, signal, proc);
     const current = await findOwners(root, signal, proc);
     if (current === 'changed' || current.length !== 1 || current[0].pid !== owner.pid ||
         current[0].start !== owner.start || current[0].cwd !== owner.cwd ||
         current[0].executable !== owner.executable) return { state: 'changed' };
-    if (!main) return { state: files.length ? 'ambiguous' : 'absent' };
-    return { state: 'found', owner: { ...owner, boot, ...main } };
+    if (!main) return { state: count ? 'ambiguous' : 'absent' };
+    const { file, nativeId, unsettled } = main;
+    return { state: 'found', owner: { ...owner, boot, file, nativeId }, ...(unsettled ? { unsettled: true as const } : {}) };
   } catch (error) {
     signal.throwIfAborted();
     return { state: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'ended' : 'refused' };

@@ -44,6 +44,7 @@ export function createCodexAdapter(ports: Ports = { discover, withFile, now: () 
       signal.throwIfAborted();
       const found = await ports.discover(root, signal);
       if (found.state !== 'found') return found.state === 'absent' && prior ? { state: 'changed' } : found;
+      if (found.unsettled && !prior) return { state: 'ambiguous' };
       const { owner } = found;
       const head = await ports.withFile(owner.file, (fd, size) => header(fd, size, signal));
       if (!await verify(root, owner, signal)) return { state: 'changed' };
