@@ -56,3 +56,25 @@ test('a sharing reply without a change receipt shows the actual role and sorts t
     ['Noémie (you)', 'ada@example.com', longAddress]);
   assert.equal(await list.getByRole('combobox', { name: `Role for ${longAddress}` }).inputValue(), 'viewer');
 });
+
+test('a person picked by name can share the owner’s masked address without being called the owner', async (t) => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(2000);
+  const { dialog } = await openShareWindow(page, 'en');
+  const nadia = { userRef: 'directory-nadia', displayName: 'Nadia', emailHint: 'n***@example.com' };
+  await page.route('**/api/artifacts_lookup_people?*', (route) => route.fulfill({ json: [nadia] }));
+  await page.route('**/api/artifacts_set_access', async (route) => {
+    assert.equal(route.request().postDataJSON().userRef, nadia.userRef);
+    await route.fulfill({ status: 204 });
+  });
+  await page.route('**/api/artifacts_list_access?*', (route) => route.fulfill({ json: [
+    { grantId: 'nadia', displayName: nadia.displayName, emailHint: nadia.emailHint, role: 'viewer', pending: false },
+  ] }));
+  await dialog.getByRole('combobox', { name: 'Name or email' }).fill('Nadia');
+  await dialog.getByRole('option', { name: /Nadia/ }).click();
+  await dialog.getByRole('button', { name: 'Share', exact: true }).click();
+  await dialog.getByRole('status').filter({ hasText: 'Sharing saved. Check the current role in the list.' }).waitFor();
+  assert.equal(await dialog.getByRole('combobox', { name: 'Role for Nadia' }).inputValue(), 'viewer');
+});

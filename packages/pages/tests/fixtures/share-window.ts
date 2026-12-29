@@ -31,7 +31,7 @@ export async function openShareWindow(page: Page, locale: 'fr' | 'en' = 'fr', mo
     if (moderation && pathname === '/admin/pages') return route.fulfill({ json: [{ id: pageId, title, createdAt: '2026-12-15' }] });
     if (pathname === '/reader-gate') return route.fulfill({ json: {
       releaseId: pageId, targetOrigin: raw, consentRequired: false, canShare: true,
-      owner: { emailHint: 'noemie@example.com', isYou: true },
+      owner: { emailHint: 'n***@example.com', isYou: true },
       page: { title, author: 'Noémie', createdAt: '2026-12-15' },
     } });
     if (pathname === '/reader-activation') return route.fulfill({ json: { targetOrigin: raw } });

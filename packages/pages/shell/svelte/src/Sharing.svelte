@@ -142,7 +142,7 @@
 
   function shareStatus(name: string, address: string | undefined, changed: boolean) {
     if (changed) return $translate(`Accès donné à ${name}.`, `Access given to ${name}.`);
-    if (address) {
+    if (address && !/[*•]/u.test(address)) {
       const matchesAddress = (label: string) => normalizeEmail(label) === address;
       if (owner && matchesAddress(owner.emailHint)) {
         return $translate(`Rôle actuel de ${name} : Propriétaire.`, `Current role for ${name}: Owner.`);
@@ -155,13 +155,13 @@
           : $translate(`Rôle actuel de ${name} : Commentateur.`, `Current role for ${name}: Commenter.`);
       }
     }
-    return $translate("Consultez le rôle actuel dans la liste d'accès.", 'Check the current role in the access list.');
+    return $translate('Partage enregistré. Consultez le rôle actuel dans la liste.', 'Sharing saved. Check the current role in the list.');
   }
 
   async function change(change: Exclude<PageAccessChange, { revoke: string }>, control?: HTMLElement) {
     if (busy) return;
     const shareName = query;
-    const address = 'email' in change ? change.email : picked ? normalizeEmail(picked.detail) : undefined;
+    const address = 'email' in change ? change.email : undefined;
     await run(async () => {
       const changed = await sharing.setAccess(pageId, change);
       if ('grantId' in change) {
@@ -363,8 +363,9 @@
           </li>
         {/each}
       </ul>
-      <p class="share-status field-hint" role="status">{refreshWarning?.message ?? status}</p>
+      <p class="share-status field-hint" role="status">{status}</p>
       {#if refreshWarning}
+        <p class="share-status field-hint">{refreshWarning.message}</p>
         <Button variant="secondary" disabled={busy} onclick={retryRefresh}>{$translate('Actualiser', 'Refresh')}</Button>
       {/if}
     </section>

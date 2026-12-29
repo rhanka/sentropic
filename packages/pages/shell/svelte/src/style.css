@@ -224,7 +224,12 @@ main.reader .reader-error a {
   align-items: center;
   gap: var(--st-spacing-2);
 }
-.share-form .share-search { position: static; max-width: none; }
+.share-form .share-search {
+  position: static;
+  max-width: none;
+  --st-component-dropdown-selectedBackground: var(--st-semantic-surface-subtle);
+  --st-component-dropdown-selectedText: var(--st-semantic-text-primary);
+}
 .share-search .st-combobox__toggle { display: none; }
 .share-search .st-combobox__control {
   min-height: calc(var(--pages-control-height) - 2px);
@@ -283,11 +288,7 @@ main.reader .reader-error a {
 
 @media (max-width: 35.99rem) {
   .share-form { grid-template-columns: minmax(0, 1fr) auto; }
-  .share-form .share-search {
-    grid-column: 1 / -1;
-    --st-component-dropdown-selectedBackground: var(--st-semantic-surface-subtle);
-    --st-component-dropdown-selectedText: var(--st-semantic-text-primary);
-  }
+  .share-form .share-search { grid-column: 1 / -1; }
   .access-list > li { grid-template-columns: auto minmax(0, 1fr) auto; }
   .share-identity { grid-column: 2 / -1; }
   .access-list .share-role { grid-column: 2; justify-self: start; }
