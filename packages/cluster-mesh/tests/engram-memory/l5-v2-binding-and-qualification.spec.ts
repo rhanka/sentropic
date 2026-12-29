@@ -194,7 +194,7 @@ describe('memory-binding-v2 declarations and qualification', () => {
       contractVersion: 'memory-binding-v1', contractDigest: MEMORY_CONTRACT_DIGEST,
     });
     expect(inventory.asset.declarationSha256)
-      .toBe('5a8c13c51eb00b350fae0b271d5357f54bdb01c930d607f679372bebff773229');
+      .toBe('34881e8c5df8bcf911de5773366bb74fb639c976a9bf99892e1b6060d1fa3308');
     const manifest = JSON.parse(await readFile(new URL('../../assets/storage/engram-memory/contract-manifest.json', import.meta.url), 'utf8')) as {
       contractDigest: string; canonicalManifest: string; canonicalManifestSha256: string;
       manifest: Record<string, unknown>;
@@ -211,7 +211,7 @@ describe('memory-binding-v2 declarations and qualification', () => {
         canonicalManifest: string; canonicalManifestSha256: string; manifest: Record<string, unknown> };
     };
     expect(file.metamodelContract.contractVersion).toBe('memory-binding-v2');
-    expect(file.metamodelContract.domain).toBe('graphify-memory/l3a-module-descriptor/v1');
+    expect(file.metamodelContract.domain).toBe('engram-memory/l3a-module-descriptor/v1');
     expect(file.metamodelContract.manifest).toEqual(memoryMetamodelContractManifest());
     expect(file.metamodelContract.canonicalManifest).toBe(canonicalizeMemoryJcs(memoryMetamodelContractManifest()));
     expect(createHash('sha256').update(file.metamodelContract.canonicalManifest).digest('hex'))

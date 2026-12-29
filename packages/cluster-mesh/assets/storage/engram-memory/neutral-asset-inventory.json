@@ -5,12 +5,12 @@
     "version": "1.0.0",
     "source": "src/engram-memory/neutral-contract.ts",
     "declaration": "contracts/engram-memory-neutral-contract-v1.d.ts",
-    "declarationSha256": "5a8c13c51eb00b350fae0b271d5357f54bdb01c930d607f679372bebff773229",
+    "declarationSha256": "34881e8c5df8bcf911de5773366bb74fb639c976a9bf99892e1b6060d1fa3308",
     "status": "standalone candidate bytes bound; producer ACK pending"
   },
   "semanticManifest": "contract-manifest.json",
   "profileInventory": "equivalence.json",
-  "contractDigest": "sha256:dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee",
+  "contractDigest": "sha256:56225f52c736ecc90ffe25dca7fee7cce144f75bf43bed4c7ab5190b79dd3cd9",
   "declarationDesign": {
     "closure": "single file; no imports or re-exports; all referenced neutral types declared locally",
     "entrypoints": ["NeutralMemoryHandle", "NeutralModuleStorageBinding", "ModuleStorageMemoryStoreOptionsV1"],

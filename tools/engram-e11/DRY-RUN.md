@@ -15,7 +15,7 @@
 - E10 campaign log SHA-256: `7141f11a654ed09d385d7b8290a4352381274ecb3fb8ef8e0703df57dd993599`; exit=0, cleanup=0. Fresh retained-lock npm ci, before/after lock comparison, strict declaration compilation, real PostgreSQL capture/completion/admission/read, two-process reopen/replay, seven typed refusals and four K7 hydration-fault cases pass.
 - Installed Stage B JSON SHA-256: `911a1d530e0dfe64a5f023e4e25435d999a044d017d4487e400b1692777ad671`. All 23 behaviors plus inventory pass, zero skips/todo; campaign exit=0, cleanup=0. Includes real SIGKILL before/after COMMIT, second-holder/bijection/revocation/final-guard/C7, bounded reads, maintenance and u64 boundaries.
 - Node v24.21.0, npm 11.19.0, PostgreSQL 17.11, pg 8.22.0. Exact images, ten migration hashes, host history and installed runtime/type closure are bound in the tuple.
-- Contract JCS: 4,012 bytes, SHA-256 `55f8d4572db7100e4dba0a135331cdeb1186458711f0c7202e5f0cd93a6dc759`; digest `sha256:dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee`. Producer and mesh canonical manifests compare exactly.
+- Contract JCS: 3,990 bytes, SHA-256 `726dea02bc7d8ae54fcd0be726a37a3d09df35f93637c293ef8e78c616965368`; digest `sha256:56225f52c736ecc90ffe25dca7fee7cce144f75bf43bed4c7ab5190b79dd3cd9`. Producer and mesh canonical manifests compare exactly.
 - Generation/check exit 0 with the identical tuple hash; 10 E11 tests pass, zero failures/skips/todo. Negative qualification tests reject skipped, missing, repeated or failed cases and a different installed archive.
 - Local typecheck and lint pass. Full memory run: 220 pass plus one obsolete C6 null-hash expectation; corrected focused contract suite: 17/17 pass. Exact-head CI must rerun the complete suite.
 - E10 historical exact-head CI remains bound as slot 21. E11b exact-head CI is recorded externally after push to avoid a self-reference. CI runs both installed campaigns and E11 tooling, retaining its own tuple/logs/locks over the same candidate bytes.
@@ -27,12 +27,12 @@ All versions are `1`. Each QUALIFIED claim binds its named passing cases, instal
 
 | Profile | Semantic digest |
 | --- | --- |
-| atomic-units-v1 | `sha256:507fd5a8f5d68a8c2b99c05bee5a23c0ded47d79532ca5edf34ea08c1919958a` |
-| immutable-chains-v1 | `sha256:927777f8470be49c968a15cb9bbf2560efdd63bd329d763bfeeb1c166759a3bc` |
-| immutable-boundaries-v1 | `sha256:47ee879a5552868ec7cee15f9984cb44f5a72b64aa2b02556232cd0c9037c80f` |
-| scope-outbox-v1 | `sha256:d4f1e16890c9541fada3e71e4ba7ba2016da5b07e26383979e29e42b7916b1ed` |
-| fenced-writers-v1 | `sha256:48cfb030a1a9c614de6170588116d1afe3d7c94acda79b4322b6b6d7d5156900` |
+| atomic-units-v1 | `sha256:b693758035bee0eb761fc66ba67a236f2aa54eaf59039ef6bf8ffd0bb2f5308a` |
+| immutable-chains-v1 | `sha256:f350fedc006fdc88b52cae455d1cc444d4093f00530a8a5b0c3cfc0438ce21c7` |
+| immutable-boundaries-v1 | `sha256:e29e434809bbec10d4985f6dedfe40ff10982c3007e11a0f4f25fdb0ece478a2` |
+| scope-outbox-v1 | `sha256:cb3217cabdac9a70312840988e8cbe2bd9a8d0c715facf9d97bd93f829e3078b` |
+| fenced-writers-v1 | `sha256:5a283271de303a77028e0f16f220a58238526122774adfb36f6926aaa9f4dbee` |
 
 ## Remaining handoff
 
-Qualify reserved stable bytes/locks; conductor integration → main PR and exact-head CI; CI-only cluster-mesh@0.24.0 publication under the reservation; published-byte recheck; explicit producer C9 ACK; independent receiving ACK. C9 must name this tuple and explicitly acknowledge the `dff737ce…` → `dd0cccbd…` digest supersession under unchanged neutral contract `1.0.0` (additive intentHash, #821). The separate L4 MCP 0.22.0 candidate is excluded from this E2 tuple.
+Qualify reserved stable bytes/locks; conductor integration → main PR and exact-head CI; CI-only cluster-mesh@0.24.0 publication under the reservation; published-byte recheck; explicit producer C9 ACK; independent receiving ACK. C9 must name this tuple and explicitly acknowledge the `dff737ce…` → `dd0cccbd…` digest supersession (additive intentHash, #821), then the `dd0cccbd…` → `56225f52…` rename, under unchanged neutral contract `1.0.0`. The separate L4 MCP 0.22.0 candidate is excluded from this E2 tuple.
