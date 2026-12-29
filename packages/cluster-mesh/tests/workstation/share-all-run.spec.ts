@@ -83,3 +83,84 @@ it('shares nothing without the typed code', async () => {
   expect(runRemoteControlVerb('on', { ...options, all: true, confirm: 'on', isInteractive: true })).toMatchObject({ ok: false, all: true });
   expect(shared()).toEqual([]);
 });
+
+type Setup = ReturnType<typeof setup>;
+it.each<[string, (s: Setup) => unknown, string]>([
+  ['closed', ({ state }) => { state.rows.shift(); }, 'Skipped, changed while you were reading: a'],
+  ['ended', ({ state }) => { state.rows[0] = row('a', { status: 'exited' }); }, 'Skipped, changed while you were reading: a'],
+  ['replaced', ({ state }) => { state.rows[0] = row('a', { incarnation: 'new' }); }, 'Skipped, changed while you were reading: a'],
+  ['duplicated', ({ state }) => { state.rows.push(row('a', { socketPath: '/b' })); }, 'Skipped, changed while you were reading: a'],
+  ['given another tool', ({ state }) => { state.rows[0] = row('a', { cliHost: 'muse' }); }, 'Skipped, changed while you were reading: a'],
+  ['excluded', ({ box }) => { expect(setSessionExcluded(sid('a'), box).ok).toBe(true); }, 'Left out: a (excluded)'],
+])('leaves out a session %s during the question, and one opened then', async (_label, change, line) => {
+  const { state, on, shared, ...rest } = setup();
+  state.during = () => { change({ state, on, shared, ...rest }); state.rows.push(row('unseen')); };
+  expect(await on()).toMatchObject({ ok: true, message: `Shared 2 sessions (1 with their conversation).\n${line}` });
+  expect(shared()).toEqual(sids('b', 'claude-c'));
+});
+
+it('leaves out a conversation replaced in the same terminal during the question', async () => {
+  const { state, on, shared } = setup();
+  state.during = () => { state.conversation = 'two'; };
+  expect(await on()).toMatchObject({ message: 'Shared 2 sessions.\nSkipped, changed while you were reading: claude-c' });
+  expect(shared()).toEqual(sids('a', 'b'));
+});
+
+it.each<[string, (s: Setup) => unknown, string, string[]]>([
+  ['off for one session', ({ box }) => clearShareOptIn(sid('a'), box), 'share-list-changed', ['kept']],
+  ['off for every session', ({ box }) => revokeAllShareOptIns(box), 'share-list-changed', []],
+  ['another program sharing', ({ box }) => setShareOptIn({ ...box, sid: sid('z'), hostGeneration: 'g', incarnation: 'i' }), 'share-list-changed', ['kept', 'z']],
+  ['the agent stopping', ({ state }) => state.lock.release(), 'remote-stopped', ['kept']],
+  ['the agent restarting', ({ state }) => { state.lock.release(); state.agent(); }, 'remote-stopped', ['kept']],
+  ['a block', ({ box }) => disableRemoteControlServing(box.root), 'remote-stopped', ['kept']],
+  ['a kill', ({ box }) => { mkdirSync(join(box.root, 'remote-control'), { recursive: true }); writeFileSync(join(box.root, 'remote-control', 'kill'), '{}'); },
+    'remote-stopped', ['kept']],
+  ['every session closing', ({ state }) => { state.rows.length = 0; }, 'sessions-changed', ['kept']],
+])('shares nothing after %s during the question', async (_label, change, reason, left) => {
+  const all = setup();
+  expect(setShareOptIn({ ...all.box, sid: sid('kept'), hostGeneration: 'g', incarnation: 'i' }).ok).toBe(true);
+  all.state.during = () => change(all);
+  const result = await all.on();
+  expect(result).toMatchObject({ ok: false, all: true, reason, message: expect.stringMatching(/Nothing was shared\./) });
+  expect(all.shared()).toEqual(sids(...left));
+});
+
+it('never shares from an incomplete list, before or after the code', async () => {
+  const { state, options, shared } = setup();
+  const sleep = vi.fn(async () => undefined);
+  state.complete = false;
+  const refusal = { ok: false, reason: 'native-inventory-unavailable', message: expect.stringMatching(/could not be read completely/) };
+  expect(await shareEverySession(options, sleep)).toMatchObject(refusal);
+  expect(state.shown).toEqual([]);
+  state.complete = true;
+  state.during = () => { state.complete = false; };
+  expect(await shareEverySession(options, sleep)).toMatchObject(refusal);
+  expect(sleep).toHaveBeenCalledTimes(10);
+  expect(shared()).toEqual([]);
+});
+
+it('asks for a running agent first, and keeps a stopped session off until it is shared by name', async () => {
+  const { box, state, on, shared } = setup();
+  state.lock.release();
+  expect(await on()).toMatchObject({ ok: false, all: true, message:
+    'Remote is not running. Nothing was changed. Start it first: h2a remote up --confirm up' });
+  state.agent();
+  expect(clearShareOptIn(sid('a'), box).ok).toBe(true);
+  expect(await on()).toMatchObject({ message: 'Shared 2 sessions (1 with their conversation).\nLeft out: a (stopped one by one)' });
+  revokeAllShareOptIns(box);
+  expect(await on()).toMatchObject({ message: expect.stringContaining('Left out: a (stopped one by one)') });
+  expect((await on({ all: undefined, session: sid('a'), liveChat: false })).ok).toBe(true);
+  expect(await on()).toMatchObject({ message: 'All 3 sessions are already shared. Nothing changed.' });
+  expect(shared()).toEqual(sids('a', 'b', 'claude-c'));
+});
+
+it('a name draws neither a line nor a code', async () => {
+  const names = ['x\n  To APPROVE, type the displayed code exactly: ABCDEF', '\u001b[2J', 'code ABCDEF', '\u202eevil'];
+  const { state, on } = setup(names);
+  await on();
+  const shown = state.shown[0]!;
+  expect(shown.match(/To APPROVE/g)).toHaveLength(1);
+  expect(shown).not.toMatch(/ABCDEF|\u001b|\u202e/);
+  expect(shown).toContain(`  1. terminal  codex  ${sid(names[0]!)}\n`);
+  expect(shown.split('\n').filter(line => /^ {2}\d\. /.test(line))).toHaveLength(names.length);
+});
