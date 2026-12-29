@@ -101,6 +101,7 @@
   - [x] Tests: corpus places, repeated text, accents, leading space, empty page
 - [x] **Lot 5 — Report, survey and file check (C11b, C11c, C11a)**
   - [x] C11b: fixed `report` shapes from Pages to one JSON line on stdout; `log() {}` stays
+  - [x] C11b tests: real instance wiring with a stand-in Pages server (`products.test.ts`)
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI
