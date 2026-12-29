@@ -117,12 +117,13 @@ test('the former turns show in one drawing, once they are all there: until then 
   });
   await t.test('a source that needs longer shows what is there, with its button still closed', async (t) => {
     const f = await session(t, undefined, { says: says0, story: turns[0] });
-    f.write('La suite');
     await f.wait(LONGEST_MS - 1000 - QUIET_MS - 1);
     assert.doesNotMatch(f.root.textContent!, /Question un/);
     await f.site.tell(turns[1].slice(0, 1));
     await f.wait(1);
     assert.match(f.root.textContent!, /Question un.*Question deux/s);
+    assert.deepEqual([f.main().disabled, f.hint()], [true, ''], 'no line that would go with the end of the history');
+    f.write('La suite');
     assert.deepEqual([f.main().disabled, f.hint()], [true, says('chat.unread.connecting')]);
   });
 });
