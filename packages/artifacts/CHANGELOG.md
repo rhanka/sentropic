@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.38
+
+- Add the private-files proxy modules: the sixty-second signed GET signer confined to its storage
+  scope, the proxy yes answer checked against contract `private-files/1`, and the generic nginx
+  configuration with its contract vectors. The running server behaviour is unchanged in this part.
+
 ## 0.2.37
 
 - Relicense the package under Apache-2.0 and include the release notice.
