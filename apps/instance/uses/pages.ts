@@ -11,7 +11,7 @@ export const files = {
     'PAGES_V1_S3_READER_ACCESS_KEY', 'PAGES_V1_S3_READER_SECRET_KEY'],
 };
 export const pages: Entry = {
-  namespace: '/pages', contract: 1, bindings: Object.keys(files),
+  namespace: '/pages', contract: 1, bindings: Object.keys(files), migration: true,
   parse(input, hosts, mount) {
     const env = strings(input, ['OIDC_ISSUER', 'PAGES_ARTIFACTS'],
       ['S3_PREFIX', 'PAGES_ARTIFACTS_BROWSER_UPLOAD', 'PAGES_MCP_ISSUER', 'PAGES_MCP_RESOURCE',

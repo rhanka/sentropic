@@ -64,7 +64,7 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   assert.deepEqual(Object.keys(map.data), ['config.json']);
   const config = parseConfig(map.data['config.json']);
   assert.ok(map.metadata.name.endsWith(config.hash.slice(0, 16)));
-  assert.deepEqual(config.migrations, [{ id: 'control', target: 'remote-migration' }]);
+  assert.deepEqual(config.migrations, [{ id: 'control', target: 'remote-migration' }, { id: 'site', target: 'pages-migration' }]);
   assert.deepEqual(config.modules.map(s => [s.id, s.mode, s.port]), [['control', 'local', 8080], ['site', 'worker', 8081]]);
   assert.equal(config.host.health, 9090);
   const [local, site] = config.modules;
@@ -74,6 +74,7 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   assert.equal(local.options.REMOTE_PUBLIC_ORIGIN, 'https://' + domain);
   assert.equal(site.options.PUBLIC_URL, 'https://' + domain.replace('remote.', 'pages.'));
   assert.equal(site.options.S3_PREFIX, tier);
+  assert.equal(site.options.PAGES_PUBLIC_BASE, tier === 'prod' ? undefined : 'preprod.pages.sent-tech.ca');
   const deployment = docs.find(d => d.kind === 'Deployment');
   assert.equal(deployment.metadata.name, 'remote');
   assert.equal(deployment.spec.replicas, 1);
@@ -124,7 +125,8 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   }
   const policy = docs.find(d => d.kind === 'NetworkPolicy');
   assert.deepEqual(policy.spec.ingress[0].ports.map(p => p.port), [8080, 8081]);
-  const [jobPolicy, sqlMap, job] = migration.split('\n---\n');
+  const [jobPolicy, sqlMap, job, ...pages] = migration.split('\n---\n');
+  assert.deepEqual(pages.map(s => JSON.parse(s)).map(d => [d.kind, d.metadata.namespace]), [['ConfigMap', namespace], ['Job', namespace]]);
   const sql = JSON.parse(sqlMap);
   const source = path => readFileSync(new URL('../../../packages/remote/deploy/' + path, import.meta.url), 'utf8');
   const base = name => source('k8s/base/' + name + '.yaml').replace('metadata:\n', 'metadata:\n  namespace: ' + namespace + '\n');
@@ -136,6 +138,44 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   for (const [name, text] of Object.entries(sql.data)) assert.equal(text, source('sql/' + name));
   assert.equal(render(values, tier).stderr.trim(), 'out');
   assert.equal(readFileSync(join(out, 'rollout.yaml'), 'utf8'), rollout);
+});
+
+test('the Pages Job applies the files as their owner, then tries the changes of the server with its login', t => {
+  const { root, out, render } = fixture(t);
+  assert.equal(render().status, 0);
+  const [, , remoteJob, sqlMap, text] = readFileSync(join(out, 'migration.yaml'), 'utf8').split('\n---\n');
+  const sql = JSON.parse(sqlMap), { metadata, spec: job } = JSON.parse(text);
+  const { containers: [container], volumes, ...pod } = job.template.spec;
+  assert.equal(metadata.name, 'pages-migration');
+  // The image, resources, account and network label of the Job that the platform already admits.
+  for (const line of ['image: ' + container.image, 'serviceAccountName: ' + pod.serviceAccountName,
+    'app.kubernetes.io/name: ' + job.template.metadata.labels['app.kubernetes.io/name'],
+    ...['cpu', 'memory'].flatMap(k => ['requests', 'limits'].map(r => k + ': ' + container.resources[r][k]))]) {
+    assert.match(remoteJob, new RegExp('^ *' + line + '$', 'm'));
+  }
+  assert.deepEqual([pod.restartPolicy, pod.automountServiceAccountToken], ['Never', false]);
+  assert.deepEqual([job.backoffLimit, job.activeDeadlineSeconds], [0, 300]);
+  assert.deepEqual(volumes.map(v => v.configMap?.name ?? v.projected.sources.map(s => [s.secret.name, ...s.secret.items.map(i => i.path)])),
+    [[['pages-db-migration', 'PAGES_DB_MIGRATION_URL'], ['pages-db', 'DATABASE_URL']], sql.metadata.name]);
+  assert.match(sql.metadata.name, /^pages-sql-[a-z0-9]+$/);
+  assert.deepEqual(Object.keys(sql.data), ['install.sql', 'check.sql']);
+  const file = readFileSync(new URL('../../../packages/pages/server/v1/migrations/0010_public_pages.sql', import.meta.url), 'utf8');
+  assert.equal(sql.data['install.sql'].split(file).length, 2);
+  assert.match(sql.data['check.sql'], /ROLLBACK;\n$/);
+  assert.doesNotMatch(sql.data['check.sql'], /COMMIT/);
+  // Kubernetes gives one $ for $$, and would read a single $( as one of its own variables.
+  const [script] = container.args;
+  assert.doesNotMatch(script.replaceAll('$$', ''), /\$/);
+  writeFileSync(join(root, 'PAGES_DB_MIGRATION_URL'), 'owner');
+  writeFileSync(join(root, 'DATABASE_URL'), 'server');
+  const run = refused => spawnSync('sh', ['-ec', `psql() { echo "$*"; case "$*" in *${refused}) return 3; esac; }\n` +
+    script.replaceAll('$$', '$').replaceAll('/run/pages/credentials', root)], { encoding: 'utf8' });
+  const calls = ['owner -X -v ON_ERROR_STOP=1 -q -f /sql/install.sql', 'server -X -v ON_ERROR_STOP=1 -q -f /sql/check.sql',
+    'Pages migrations applied and checked'];
+  for (const [refused, status, count] of [['none', 0, 3], ['install.sql', 3, 1], ['check.sql', 3, 2]]) {
+    const result = run(refused);
+    assert.deepEqual([result.status, result.stdout], [status, calls.slice(0, count).join('\n') + '\n'], result.stderr);
+  }
 });
 
 test('the rendered preload stops the default CMD before the entry or its migration executes', t => {
