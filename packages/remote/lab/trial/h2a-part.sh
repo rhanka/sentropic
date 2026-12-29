@@ -139,10 +139,14 @@ swap() { use "$1" && desk 20 'h2a --version'; }
 share_all() { desk 90 'h2a remote on --all --confirm on --live-chat' && shared $TOOLS; }
 share_one() { desk 90 "h2a remote on $(sid codex) --confirm on" && shared codex; }
 nothing_shared() { [ -z "$(shares)" ] && echo 'nothing is shared' || why 'something is shared'; }
-list_only() { readable && shared codex; }
+list_only() { readable && nothing_shared; } # the former share ended with the former agent
 off_all_done() { walk_with stop-desk off-all 90 'h2a remote off --all' && nothing_shared; }
 others() { tr ' ' '\n' <<< "$TOOLS" | grep -vx codex; }
 off_codex() { walk_with off-page off-codex 90 "h2a remote off $(sid codex)" && shared $(others); }
+portfolio() {
+  local mesh=$PFX/rc30/lib/node_modules/@sentropic/h2a/node_modules/.bin/cluster-mesh seen
+  desk 20 "$mesh portfolio create Essai && $mesh portfolio add ~/w-codex Essai" && desk 60 "$mesh portfolio names on" && seen=$(desk 20 "$mesh portfolio list") && echo "$seen" && grep -q 'shown since' <<< "$seen" || why 'the name is not shown'
+}
 way_back() {
   cat > "$BOX/back.sh" <<BACK
 #!/bin/bash
@@ -203,11 +207,13 @@ step '3. the phone opens the former share' walk before
 step '4. the agent stops' walk_with down down 60 'h2a remote down'
 step '5. rc.30 in place of rc.22' swap rc30 || exit 1
 step '5. same key, same end' same_identity
-step '6. the list, nothing more is shared' list_only
+step '6. the list, nothing is shared' list_only
 step '7. rc.30 serves' desk 60 'h2a remote up --confirm up' || exit 1
 step '7. link and clock' ready
 step '8. everything is shared, one code' share_all
+step '8b. a portfolio is created, its name is shown, one code' portfolio
 step '9. the phone sees the list and the conversations' walk after
+step '9b. a press while the history comes in' walk early
 step '9. a text arrives once and is answered once' walk tools
 step '10. a question between the text and its Return' walk question
 step '11. the network is cut' walk cut

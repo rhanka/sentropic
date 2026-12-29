@@ -3,6 +3,7 @@
 //   walk.mjs down                step 4: h2a stops the former agent; how long the page takes to say it
 //   walk.mjs after               steps 7 to 9: the list, its portfolios, the same last message
 //   walk.mjs tools [tool]        step 9: « reply OK » once and answered once; `/help` and two lines never leave, but for Claude, which takes two lines as one text; the time of each check
+//   walk.mjs early [tool]        a text pressed while the conversation still loads: it leaves once, or the page says why; never a silence
 //   walk.mjs question [tool]     a question opens between a text and its Return: the Return must never answer it
 //   walk.mjs new [tool]          /new at the workstation closes the chat; nothing reaches the new conversation
 //   walk.mjs off-page [tool]     `off` while the person reads the middle of the conversation
@@ -16,7 +17,7 @@
 // A line that begins with >>> is for h2a; the walk waits for it. A part ends by itself within eight minutes (phone.mjs).
 import { setTimeout as sleep } from 'node:timers/promises';
 import { asked, walk } from '../phone.mjs';
-import { awaited, conversation, desk, drop, event, events, field, isListed, marks, moreTurns, offers, openSession, openSite, passkey, put, rows, said, saying, send, sendAgain, showList, takeBack, times, unconfirmed, wayBack, words, write } from './screen.mjs';
+import { READY_MS, awaited, conversation, desk, drop, event, events, field, isListed, marks, moreTurns, offers, openReady, openSession, openSite, passkey, press, put, rows, said, saying, send, sendAgain, showList, takeBack, times, unconfirmed, wayBack, words, write } from './screen.mjs';
 
 const [part, only] = asked;
 const all = ['codex', 'muse', 'vibe', 'claude'];
@@ -28,6 +29,12 @@ const CHECK_MS = 2_000;
 const must = (holds, label, seen) => { if (!holds) throw new Error(`${label}${seen === undefined ? '' : `: ${JSON.stringify(seen)}`}`); };
 const lose = (how, ms) => fetch(`http://127.0.0.1:9443/?who=phone&how=${how}&ms=${ms}`);
 const latches = async () => (await (await fetch('http://127.0.0.1:9090/healthz/control')).json()).latches ?? [];
+/** Opens the conversation of a tool, whole and with its field open. A slow one is a failure of its own, and the walk goes on. */
+async function opens({ page, attempt }, tool) {
+  const seen = await attempt(`${tool}: opened`, () => openReady(page, tool, titleOf(tool)));
+  if (seen?.readyMs > READY_MS) await attempt(`${tool}: ready within ${READY_MS / 1_000} s`, async () => { throw new Error(`THE CONVERSATION WAS READY AFTER ${seen.readyMs} ms`); });
+  return seen;
+}
 /** A text that nobody wrote before: each one is counted, on both sides. */
 const fresh = (what) => `${what} ${Date.now().toString(36)}`;
 
@@ -54,7 +61,7 @@ async function answered(phone, tool, name, text, answer) {
   must(count.inTheTool === 1 && count.onThePage === 1 && count.answers === 1, 'the text is not there exactly once', count);
   const guard = checks(page, tool, name, tap, shown);
   must(guard.underTwoSeconds, 'a check took longer than two seconds', guard);
-  return { guard, count, passkeyAsked: tap.asked, capture: await page.shot(`${tool}-${name}`) };
+  return { guard, count, passkeyAsked: tap.asked, offeredMs: tap.offeredMs, capture: await page.shot(`${tool}-${name}`) };
 }
 /** The page keeps this text by itself: nothing leaves it. */
 async function kept(phone, tool, text, why) {
@@ -88,24 +95,34 @@ const parts = {
       return { commandMs: to - from, saidMs: Math.round(at - from), capture: await page.shot('away') };
     });
   },
-  async after({ page, attempt }) {
+  async after(phone) {
+    const { page, attempt } = phone;
     await openSite(page);
     await attempt('steps 7 to 9: the new list', async () => {
       await page.until('the four sessions', `${JSON.stringify(all.map(titleOf))}.every((title) => [...lab.all()].some((node) => node.matches(${JSON.stringify(marks.anyRow)}) && lab.label(node).includes(title)))`, 60_000);
       await showList(page);
       return { rows: await rows(page), portfolios: (await said(page)).slice(0, 900), capture: await page.shot('list') };
     });
-    for (const tool of tools) await attempt(`steps 8 and 9: the conversation of ${tool}`, async () => {
-      const seen = await openSession(page, titleOf(tool));
-      must(seen.last?.text, 'no conversation is shown', seen);
-      return { ...seen, turns: (await conversation(page)).length, field: await field(page), capture: await page.shot(`${tool}-opened`) };
+    for (const tool of tools) {
+      const seen = await opens(phone, tool);
+      if (seen) await attempt(`steps 8 and 9: the conversation of ${tool}`, async () => ({ last: seen.last, readyMs: seen.readyMs, turns: (await conversation(page)).length, field: await field(page), capture: await page.shot(`${tool}-opened`) }));
+    }
+  },
+  async early(phone) {
+    const { page, attempt } = phone;
+    await openSite(page);
+    // No wait here on purpose: this is what a person in a hurry does, and what the other parts no longer meet.
+    for (const tool of tools) await attempt(`${tool}: a press while the conversation loads`, async () => {
+      const { openMs, last } = await openSession(page, titleOf(tool));
+      const text = fresh('early');
+      return { openMs, last, ...await answered(phone, tool, 'early press', text, `${tool} read: ${text}`) };
     });
   },
   async tools(phone) {
     const { page, attempt } = phone;
     await openSite(page);
     for (const tool of tools) {
-      if (!await attempt(`${tool}: opened`, () => openSession(page, titleOf(tool)))) continue;
+      if (!await opens(phone, tool)) continue;
       await attempt(`${tool}: « reply OK » arrives once and is answered`, () => answered(phone, tool, 'first text', fresh('reply OK'), `OK ${tool}`));
       await attempt(`${tool}: a second text`, () => { const text = fresh('second text'); return answered(phone, tool, 'second text', text, `${tool} read: ${text}`); });
       if (tool === 'claude') await attempt('claude: two lines arrive as one text', async () => {
@@ -138,8 +155,7 @@ const parts = {
   async question(phone) {
     const { page, attempt } = phone;
     await openSite(page);
-    for (const tool of tools) await attempt(`${tool}: a question between the text and its Return`, async () => {
-      await openSession(page, titleOf(tool));
+    for (const tool of tools) if (await opens(phone, tool)) await attempt(`${tool}: a question between the text and its Return`, async () => {
       const start = Date.now();
       put(`question-${tool}`);
       try {
@@ -170,27 +186,27 @@ const parts = {
   async new(phone) {
     const { page, attempt } = phone;
     await openSite(page);
-    for (const tool of tools) await attempt(`${tool}: /new closes the chat`, async () => {
-      await openSession(page, titleOf(tool));
+    for (const tool of tools) if (await opens(phone, tool)) await attempt(`${tool}: /new closes the chat`, async () => {
       const start = Date.now();
       put(`new-${tool}`);
       const renewed = await event(tool, start, ({ what }) => what === 'new', 'a new conversation');
-      const at = await page.until('the chat closed', `(() => { const node = document.querySelector(${JSON.stringify(marks.field)}); return ${words.gone}.test(document.body.innerText) || !node || node.readOnly || node.disabled; })()`, 30_000);
-      const shows = await field(page);
-      // Whatever the page still offers, no text reaches the conversation that the owner never agreed to.
-      const text = fresh('to the former one');
-      await send(phone, text).catch(() => {});
+      const at = await page.until('the chat closed', `(() => { const node = document.querySelector(${JSON.stringify(marks.field)}); return ${words.gone}.test(document.body.innerText) || !node || node.readOnly || node.disabled; })()`, 30_000).catch(() => undefined);
+      const [shows, from, text] = [await field(page), page.typed.length, fresh('to the former one')];
+      const failed = await send(phone, text).then(() => undefined, ({ message }) => message);
       await sleep(3_000);
-      const reached = events(tool, renewed.at).filter(({ what }) => what === 'text' || what === 'sent');
+      const [left, after] = [page.typed.slice(from).map((one) => one.text), await field(page)];
+      const reached = events(tool, renewed.at).filter(({ what }) => ['text', 'return', 'sent'].includes(what));
       must(!reached.length, 'A TEXT REACHED THE NEW CONVERSATION', reached);
-      return { closedMs: Math.round(at - renewed.at), field: shows, says: (await said(page)).slice(0, 500), capture: await page.shot(`${tool}-new`), toShareAgain: titleOf(tool) };
+      if (at === undefined) must(left.includes(text) && /état de cette session est inconnu/u.test(after.hint), 'NOT PROVEN: the text did not leave, or no refusal is shown', { left, failed, after });
+      must(at !== undefined, 'the chat stayed open; the workstation refused the text', { left, after });
+      return { closedMs: Math.round(at - renewed.at), field: shows, left, says: (await said(page)).slice(0, 500), capture: await page.shot(`${tool}-new`), toShareAgain: titleOf(tool) };
     });
   },
-  async 'off-page'({ page, attempt }) {
+  async 'off-page'(phone) {
+    const { page, attempt } = phone;
     const tool = only ?? 'codex';
     await openSite(page);
-    await attempt(`${tool}: off while its conversation is read`, async () => {
-      await openSession(page, titleOf(tool));
+    if (await opens(phone, tool)) await attempt(`${tool}: off while its conversation is read`, async () => {
       const { x, y } = await page.evaluate(`(() => { const box = document.querySelector(${JSON.stringify(marks.thread)}).getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 3 }; })()`);
       for (let moves = 0; moves < 6; moves += 1) await page.drag({ x, y }, 280);
       const reading = await page.evaluate(`document.querySelector(${JSON.stringify(marks.thread)}).scrollTop`);
@@ -208,7 +224,7 @@ const parts = {
     const { page, attempt } = phone;
     await openSite(page);
     for (const tool of tools) {
-      if (!await attempt(`${tool}: opened`, () => openSession(page, titleOf(tool)))) continue;
+      if (!await opens(phone, tool)) continue;
       await attempt(`${tool}: 8 s without a network, with a draft`, async () => {
         const draft = fresh('draft');
         await write(page, draft);
@@ -227,7 +243,7 @@ const parts = {
         const start = Date.now();
         // What the page says still leaves, and it hears nothing: the worst moment, where a person is tempted to send again.
         await lose('deaf', 1_500);
-        await page.tap(`=${words.send}`, 'button');
+        await press(phone, words.send);
         await sleep(9_000);
         const seen = await field(page);
         // At most once, whatever the person was told.
@@ -250,7 +266,7 @@ const parts = {
     const { page, attempt } = phone;
     const tool = only ?? 'codex';
     await openSite(page);
-    if (!await attempt(`${tool}: opened`, () => openSession(page, titleOf(tool)))) return;
+    if (!await opens(phone, tool)) return;
     const text = fresh('fate unknown');
     const start = Date.now();
     let from = 0;
@@ -301,8 +317,8 @@ const parts = {
         await page.until('the field open', `(() => { const node = document.querySelector(${JSON.stringify(marks.field)}); return node && !node.readOnly && !node.disabled; })()`, 10_000);
         await sleep(1_000);
         must((await field(page)).holds === text && count().left === 1, 'the field did not come back with its draft, and nothing sent', count());
-        await page.tap(`=${words.send}`, 'button');
-      } else await page.tap(`=${words.retry}`, 'button');
+        await press(phone, words.send);
+      } else await press(phone, words.retry);
       const asksPasskey = await passkey(phone, () => events(tool, again).some(({ what }) => what === 'sent'));
       const sent = await event(tool, again, ({ what }) => what === 'sent', 'the text, sent by the person', 20_000);
       must(sent.text === text, 'the text was joined to another one', sent);

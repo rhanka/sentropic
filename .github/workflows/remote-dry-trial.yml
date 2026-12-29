@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}
-      SITE_RUN: '52474660927'
+      SITE_RUN: '52502143715'
       TRIAL_DIR: ${{ github.workspace }}/.trial
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
