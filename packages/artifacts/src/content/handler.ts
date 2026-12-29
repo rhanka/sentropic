@@ -20,7 +20,7 @@ import type { LifecycleService } from '../server/lifecycle.js';
 import { combineSharingPolicy, resolveSharingPolicy, type SharingPolicyPort } from '../server/ports.js';
 import type { PublicationBlobStore, PublicationService } from '../server/publication.js';
 import { CONTENT_GRANT_TTL_SECONDS, type GrantSigner, type TicketService } from './grants.js';
-import { contentHeaders, grantCookie, parseGrantCookie, type ContentMode } from './headers.js';
+import { contentHeaders, grantCookie, isPageType, parseGrantCookie, type ContentMode } from './headers.js';
 import { isServiceWorkerPath, parseContentHost, resolveContentPath } from './routing.js';
 import {
   parseCanonicalInstant, parsePinCutoverMarker, parseVersionedReferenceDocument, pinnedRefFor, referenceFromDocument,
@@ -57,6 +57,27 @@ export interface ContentResponse {
   body?: unknown;
   /** Single-pass body served from a version-pinned reference, never a whole object. */
   stream?: AsyncIterable<Uint8Array> & { cancel?(): Promise<void> };
+}
+
+/**
+ * One file described without opening it: the answer `handle` would give, plus its key, size and range.
+ * An HTML page is described as the proxy sends it: whole whatever the range, without `Accept-Ranges`,
+ * and without `Content-Length`, since the inserted scripts change it (`size` is the stored length).
+ */
+export interface ContentDescription extends ContentResponse {
+  key?: string;
+  size?: number;
+  mimeType?: string;
+  digest?: string;
+  /** The pinned version `handle` reads; sign it with the key. Absent on a file without a verified version. */
+  versionId?: string;
+  /** Signed range form `bytes=a-b`, present only on a 206 description. */
+  range?: string;
+  /**
+   * This request cannot be described: ask `handle`, whose answer may differ. The status is then a
+   * closed default, never a decision. Absent, a refusal is the one `handle` would give.
+   */
+  useHandle?: true;
 }
 
 export interface ContentHandlerDeps {
@@ -141,6 +162,10 @@ function fail(status: number): ContentResponse {
   return jsonResponse(status, errorBody(status));
 }
 
+function askHandle(status: number): ContentDescription {
+  return { ...fail(status), useHandle: true };
+}
+
 /** Create the content handler over injected host ports (no server). */
 export function createContentHandler(deps: ContentHandlerDeps) {
   /** Positive cutover marker cache: the marker is create-only once recorded. */
@@ -193,6 +218,32 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     }
     const bytes = await deps.blobs.getBlob(key);
     return bytes === undefined ? undefined : bytes.slice(start, end + 1);
+  }
+
+  type RangePlan =
+    | { status: 416; response: ContentResponse }
+    | { status: 200 | 206; headers: Record<string, string>; range?: BlobRange; length: number };
+
+  /** Size, range, 416 and headers of one served file, without I/O: the one plan of compatibility and pinned serving. */
+  function rangePlan(input: { size: number; rangeHeader: string | undefined; emitRange(result: string): void;
+    headersFor(length: number): Record<string, string> }): RangePlan {
+    let range: BlobRange | undefined;
+    if (input.rangeHeader !== undefined) {
+      const parsed = parseRange(input.rangeHeader, input.size);
+      if (parsed === 'unsatisfiable') {
+        input.emitRange('416');
+        const response = fail(416);
+        return { status: 416, response: { ...response, headers: { ...response.headers,
+          'content-range': `bytes */${input.size}` } } };
+      }
+      if (parsed === 'ignore') input.emitRange('ignored');
+      else if (parsed !== 'full') range = { start: parsed.start, endInclusive: parsed.end };
+    }
+    if (range === undefined) return { status: 200, length: input.size,
+      headers: { ...input.headersFor(input.size), 'accept-ranges': 'bytes' } };
+    return { status: 206, range, length: range.endInclusive - range.start + 1,
+      headers: { ...input.headersFor(range.endInclusive - range.start + 1),
+        'content-range': `bytes ${range.start}-${range.endInclusive}/${input.size}`, 'accept-ranges': 'bytes' } };
   }
 
   /**
@@ -329,28 +380,16 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     if (open === undefined || size === undefined) return fail(404);
     const headersFor = (length: number): Record<string, string> => contentHeaders({ mimeType: input.mimeType,
       size: length, assetCacheSeconds: deps.assetCacheSeconds, mode: input.mode, scriptHashes: input.scriptHashes });
-    let range: BlobRange | undefined;
-    if (input.rangeHeader !== undefined) {
-      const parsedRange = parseRange(input.rangeHeader, size);
-      if (parsedRange === 'unsatisfiable') {
-        input.emitRange('416');
-        const response = fail(416);
-        return { ...response, headers: { ...response.headers, 'content-range': `bytes */${size}` } };
-      }
-      if (parsedRange === 'ignore') input.emitRange('ignored');
-      else if (parsedRange !== 'full') range = { start: parsedRange.start, endInclusive: parsedRange.end };
-    }
-    const rangedHeaders = (): Record<string, string> => ({ ...headersFor(range!.endInclusive - range!.start + 1),
-      'content-range': `bytes ${range!.start}-${range!.endInclusive}/${size}`, 'accept-ranges': 'bytes' });
+    const plan = rangePlan({ size, rangeHeader: input.rangeHeader, emitRange: input.emitRange, headersFor });
+    if (plan.status === 416) return plan.response;
+    const range = plan.range;
     if (input.head) {
       // HEAD proves the object still exists without reading any of its bytes.
       const opened = await open(input.key).catch(() => undefined);
       if (opened === undefined) return fail(404);
       await opened.cancel().catch(() => undefined);
       if (opened.byteLength !== size) return fail(404);
-      return range === undefined
-        ? { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' } }
-        : { status: 206, headers: rangedHeaders() };
+      return { status: plan.status, headers: plan.headers };
     }
     const opened = await open(input.key, range).catch(() => undefined);
     if (opened === undefined) return fail(404);
@@ -359,13 +398,13 @@ export function createContentHandler(deps: ContentHandlerDeps) {
       await opened.cancel().catch(() => undefined);
       return fail(404);
     }
-    const length = range === undefined ? size : range.endInclusive - range.start + 1;
+    const length = plan.length;
     const stream = pinnedBody(opened.stream[Symbol.asyncIterator](), length, undefined, () => opened.cancel());
     if (range !== undefined) {
       input.emitRange('206');
-      return { status: 206, headers: rangedHeaders(), stream };
+      return { status: 206, headers: plan.headers, stream };
     }
-    return { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' }, stream };
+    return { status: 200, headers: plan.headers, stream };
   }
 
   async function servePinned(
@@ -437,24 +476,9 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     const size = ref.byteLength;
     const headersFor = (length: number): Record<string, string> => contentHeaders({ mimeType, size: length,
       assetCacheSeconds: deps.assetCacheSeconds, mode, scriptHashes });
-    let range: BlobRange | undefined;
-    if (rangeHeader !== undefined) {
-      const parsedRange = parseRange(rangeHeader, size);
-      if (parsedRange === 'unsatisfiable') {
-        emitRange('416');
-        const response = fail(416);
-        return { ...response, headers: { ...response.headers, 'content-range': `bytes */${size}` } };
-      }
-      if (parsedRange === 'full') {
-        // fall through to the whole verified object
-      } else if (parsedRange === 'ignore') {
-        emitRange('ignored');
-      } else {
-        range = { start: parsedRange.start, endInclusive: parsedRange.end };
-      }
-    }
-    const rangedHeaders = (): Record<string, string> => ({ ...headersFor(range!.endInclusive - range!.start + 1),
-      'content-range': `bytes ${range!.start}-${range!.endInclusive}/${size}`, 'accept-ranges': 'bytes' });
+    const plan = rangePlan({ size, rangeHeader, emitRange, headersFor });
+    if (plan.status === 416) return plan.response;
+    const range = plan.range;
     if (head) {
       // HEAD never opens a body: a pinned stat proves the version still exists.
       if (versions.statVersion !== undefined) {
@@ -468,12 +492,10 @@ export function createContentHandler(deps: ContentHandlerDeps) {
         await probed.iterator.return?.(undefined).catch(() => undefined);
         if (probed.first === undefined && size > 0) return fail(404);
       }
-      return range === undefined
-        ? { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' } }
-        : { status: 206, headers: rangedHeaders() };
+      return { status: plan.status, headers: plan.headers };
     }
     let stream: NonNullable<ContentResponse['stream']>;
-    const length = range === undefined ? size : range.endInclusive - range.start + 1;
+    const length = plan.length;
     // Both reader shapes prime before the status line commits: a first-chunk
     // failure or an immediately exhausted stream at a nonzero expected
     // length is a missing version (404), never a truncated 200/206. An
@@ -499,9 +521,9 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     }
     if (range !== undefined) {
       emitRange('206');
-      return { status: 206, headers: rangedHeaders(), stream };
+      return { status: 206, headers: plan.headers, stream };
     }
-    return { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' }, stream };
+    return { status: 200, headers: plan.headers, stream };
   }
 
   async function serveFile(
@@ -577,6 +599,132 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     };
   }
 
+  /**
+   * The resolution of `serveFile` without opening anything: same ACL, manifest, verified
+   * reference and range checks, so the headers are those `handle` would send (a page: see
+   * `ContentDescription`). A manifest entry without a usable size or digest cannot be
+   * described: `useHandle` says so.
+   */
+  async function describeFile(
+    artifactId: string,
+    releaseId: string,
+    createdAt: string | undefined,
+    manifest: string,
+    filePath: string,
+    rangeHeader: string | undefined,
+    accept: string | undefined,
+  ): Promise<ContentDescription> {
+    const acl = await deps.acls.getArtifactAcl(artifactId);
+    if (acl === undefined) return fail(404);
+    if (acl.storageScopeId === undefined) return fail(500);
+    const mode = deps.contentMode ?? 'safe';
+    const parsed = JSON.parse(manifest) as { files?: ManifestFile[]; publicationMode?: unknown };
+    let file = (parsed.files ?? []).find((entry) => entry.path === filePath);
+    let servedPath = filePath;
+    if ((file === undefined || typeof file.digest !== 'string') &&
+      mode === 'application' && isHistoryFallback(filePath, accept)) {
+      file = (parsed.files ?? []).find((entry) => entry.path === 'index.html');
+      servedPath = 'index.html';
+    }
+    if (file === undefined || typeof file.digest !== 'string') return fail(404);
+    const scriptHashes = mode === 'application' ? deps.getScriptHashes?.(servedPath) : undefined;
+    const hex = file.digest.startsWith('sha256:') ? file.digest.slice(7) : file.digest;
+    const key = `artifacts/${acl.storageScopeId}/blobs/sha256/${hex}`;
+    const mimeType = typeof file.mimeType === 'string' ? file.mimeType : 'application/octet-stream';
+    const emitRange = (result: string): void => {
+      if (deps.metrics !== undefined && rangeHeader !== undefined) {
+        deps.metrics.emit({ name: 'content_range_requests', labels: { result } });
+      }
+    };
+    if (!/^[0-9a-f]{64}$/.test(hex)) return askHandle(404);
+    const describeSize = (size: number, versionId?: string): ContentDescription => {
+      const file = { key, size, mimeType, digest: hex, ...(versionId === undefined ? {} : { versionId }) };
+      const headersFor = (length: number): Record<string, string> => contentHeaders({ mimeType, size: length,
+        assetCacheSeconds: deps.assetCacheSeconds, mode, scriptHashes });
+      if (isPageType(mimeType)) {
+        emitRange('ignored');
+        const { 'content-length': _length, ...headers } = headersFor(size);
+        return { status: 200, headers, ...file };
+      }
+      const plan = rangePlan({ size, rangeHeader, emitRange, headersFor });
+      if (plan.status === 416) return { ...plan.response, ...file };
+      if (plan.range) emitRange('206');
+      return { status: plan.status, headers: plan.headers, ...file,
+        ...(plan.range ? { range: `bytes=${plan.range.start}-${plan.range.endInclusive}` } : {}) };
+    };
+    if (deps.versions !== undefined) {
+      let ref: VerifiedBlobRef | undefined;
+      if (deps.references === undefined) {
+        ref = pinnedRefFor(key, file);
+      } else {
+        const stored = await deps.references.read(releaseId).catch(() => null);
+        if (stored === null) return fail(404);
+        if (stored === undefined) {
+          if (!(await isHistoricalRelease(createdAt, parsed.publicationMode))) return fail(404);
+          if (deps.allowLegacyPins === true) ref = pinnedRefFor(key, file);
+          if (ref === undefined) {
+            if (deps.allowLegacyReads !== true || deps.blobs.openBlobBody === undefined ||
+                typeof file.size !== 'number') return fail(404);
+            return describeSize(file.size);
+          }
+        } else {
+          const sidecar = parseVersionedReferenceDocument(stored);
+          if (sidecar === undefined || sidecar.releaseId !== releaseId) return fail(404);
+          ref = referenceFromDocument(sidecar, servedPath, key);
+        }
+      }
+      if (ref === undefined) return fail(404);
+      if (typeof file.size === 'number' && file.size !== ref.byteLength) return fail(404);
+      return describeSize(ref.byteLength, ref.versionId);
+    }
+    return typeof file.size === 'number' && Number.isSafeInteger(file.size) && file.size >= 0
+      ? describeSize(file.size) : askHandle(404);
+  }
+
+  /** The checks of `handle` for one file, without opening it. A ticket is never redeemed here: `useHandle`. */
+  async function describeRequest(request: ContentRequest): Promise<ContentDescription> {
+    if (request.method !== 'GET' && request.method !== 'HEAD') return fail(404);
+    if (isServiceWorkerRequest(request)) return fail(404);
+    const origin = parseContentHost(request.host, deps.baseDomain);
+    if (origin === undefined) return fail(404);
+    const [current, byRelease] = await Promise.all([
+      deps.publication.getCurrent(origin.id),
+      deps.publication.getRelease(origin.id),
+    ]);
+    let artifactId: string;
+    let release: { releaseId: string; manifest: string; createdAt?: string };
+    if (current !== undefined) {
+      artifactId = origin.id;
+      release = current;
+    } else if (byRelease !== undefined) {
+      artifactId = byRelease.artifactId;
+      release = byRelease;
+    } else {
+      return fail(404);
+    }
+    if (request.ticket !== undefined) return askHandle(401);
+    const token = parseGrantCookie(request.cookie);
+    if (token === undefined) return fail(401);
+    let claims;
+    try {
+      claims = deps.grants.verify(token);
+    } catch {
+      return fail(401);
+    }
+    if (claims.artifactId !== artifactId || claims.releaseId !== release.releaseId) return fail(401);
+    if (request.actorId !== undefined && request.actorId !== claims.subjectId) return fail(401);
+    if (!(await canReadNow(artifactId, claims.subjectId))) return fail(404);
+    const filePath = resolveContentPath(request.path);
+    if (filePath === undefined || isServiceWorkerPath(filePath)) return fail(404);
+    const described = await describeFile(artifactId, release.releaseId, release.createdAt, release.manifest,
+      filePath, request.range, request.accept);
+    if (request.method === 'HEAD') {
+      const { bytes: _bytes, body: _body, ...head } = described;
+      return head;
+    }
+    return described;
+  }
+
   async function handle(request: ContentRequest): Promise<ContentResponse> {
       if (request.method !== 'GET' && request.method !== 'HEAD') return fail(404);
       if (isServiceWorkerRequest(request)) return fail(404);
@@ -650,6 +798,20 @@ export function createContentHandler(deps: ContentHandlerDeps) {
         return head;
       }
       return response;
+    },
+    /** Describe one file with the checks and headers of `handle`, opening nothing. */
+    async describe(request: ContentRequest): Promise<ContentDescription> {
+      let described: ContentDescription;
+      try {
+        described = await describeRequest(request);
+      } catch {
+        described = fail(500);
+      }
+      if (request.method === 'HEAD') {
+        const { bytes: _bytes, body: _body, ...head } = described;
+        return head;
+      }
+      return described;
     },
   };
 }
