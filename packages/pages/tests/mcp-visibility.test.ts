@@ -111,4 +111,6 @@ test('an agent asks, the owner clicks, the agent gets the address, then closes t
   }
   assert.equal((await set('private')).status, 'changed');
   assert.deepEqual(await rows(), []);
+  await page.goto(asked.managementUrl.replace('to=neutral', 'to=private'));
+  await page.getByRole('heading', { name: 'Your page is private', exact: true }).waitFor();
 });
