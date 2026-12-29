@@ -1,5 +1,5 @@
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
-import { readable } from '../catalogue/naming.ts';
+import { titled } from '../catalogue/naming.ts';
 import type { SessionRow } from '../catalogue/naming.ts';
 import { openable } from '../catalogue/rows.ts';
 
@@ -30,7 +30,7 @@ export function draftBook(lose: (text: string, from: Kept) => void = () => {}) {
   const runOf = ({ generation, incarnation, shareRevision }: CatalogueRow) => JSON.stringify([generation, incarnation, shareRevision]);
   const follow = (one: Kept, row: SessionRow) => {
     one.row = row;
-    if (readable(row.name, row.sid) || readable(row.summary?.name, row.sid)) one.named = row;
+    if (titled(row)) one.named = row;
   };
   const key = (nodeId: string, sid: string) => JSON.stringify([nodeId, sid]);
   return {
