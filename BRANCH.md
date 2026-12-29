@@ -51,6 +51,6 @@
 
 ## Plan / Todo (lot-based)
 - [x] Serve an account and artifact preference key and insert the page shortcut and touch script.
-- [ ] Bind page requests and host state messages to the published frame.
+- [x] Bind page requests and host state messages to the published frame.
 - [ ] Add the Pages pin, focus handling, temporary display and feedback.
 - [ ] Extend reader-header, head-prefix, artifact-frame and Remote header-ui coverage.

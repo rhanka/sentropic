@@ -13,14 +13,23 @@
   import { publishedFrameUrl } from './reader-location.ts';
   import { destinationPath, readLinkRequest, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
   import { connectReviewFrame, createUnattachedSource } from './review-frame.ts';
+  import { headerReplies, peekLimiter, readHeaderMessage } from './reader-header.ts';
+  import type { PeekRequest } from '../../../core/src/header-contract.ts';
 
   // A pending `pages.navigate.v1` request keeps the exact binding it was read
   // from, so an explicit confirm can prove the request still holds before the
   // shell leaves the page for the configured site.
   type PendingNavigation = { request: NavigationRequest; frame: Window; targetOrigin: string; releaseId: string };
 
-  let { gate = $bindable(), accountReady, onLegacyAccount, panelOpen = $bindable(false), openThreadCount = $bindable<number | null | 'unavailable'>(null) }: {
+  let { gate = $bindable(), accountReady, onLegacyAccount, panelOpen = $bindable(false),
+    openThreadCount = $bindable<number | null | 'unavailable'>(null),
+    headerPinned = true, headerHidden = false, standalone = false, onHeaderRequest, headerRequired = $bindable(false) }: {
     gate?: ReaderGate;
+    headerPinned?: boolean;
+    headerHidden?: boolean;
+    standalone?: boolean;
+    onHeaderRequest?: (via: PeekRequest['via']) => void;
+    headerRequired?: boolean;
     onLegacyAccount: (account: Account) => void;
     accountReady: ReturnType<typeof siteLogin.siteAccount>;
     // Shell-held panel request (the header « Commentaires » button opens the
@@ -90,6 +99,7 @@
     if (!panelOpen) invoker = pin;
   }
   function commentsButton() {
+    if (headerHidden) return publishedFrame;
     return document.querySelector<HTMLElement>('.reader-surface .site-control[aria-expanded]:not([aria-haspopup])');
   }
   function closePanel() {
@@ -97,7 +107,7 @@
     activeId = null;
     const previous = invoker;
     void tick().then(() => {
-      if (!panelOpen) (previous?.isConnected ? previous : commentsButton())?.focus({ preventScroll:true });
+      if (!panelOpen) (previous?.isConnected && !previous.closest('[inert]') ? previous : commentsButton())?.focus({ preventScroll:true });
     });
     invoker = undefined;
   }
@@ -166,6 +176,7 @@
   let autoConsentUsed = 0;
   const autoConsentAttempts = 2;
   let error = $state('');
+  $effect(() => { headerRequired = !reading && (!!error || !!(gate?.consentRequired && (account?.readOnly || consentFailed))); });
   let handleMessage: ReaderBridge | undefined;
   let renewal: ReturnType<typeof setTimeout> | undefined;
   // Renewal bookkeeping. A mobile tab runs no timer while it sleeps, and its
@@ -188,6 +199,31 @@
   const agentBannerShown = $derived(reading && agentMissing && gate?.commentsEnabled && !agentBannerDismissed);
   let frameKey = $state(0);
   let publishedFrame = $state<HTMLIFrameElement>();
+  export function focusFrame() {
+    publishedFrame?.focus({ preventScroll: true });
+  }
+  function headerTarget() {
+    if (publishedFrame?.isConnected && gate) {
+      return { frame: publishedFrame, origin: gate.targetOrigin, release: gate.releaseId };
+    }
+  }
+  const replies = headerReplies(headerTarget, () => !standalone && headerPinned);
+  const allowPeek = peekLimiter();
+  $effect(() => { replies.changed(!standalone && headerPinned); });
+
+  function receiveHeaderRequest(event: MessageEvent) {
+    const target = headerTarget();
+    if (!target) return;
+    const request = readHeaderMessage(event, {
+      frame: target.frame.contentWindow, targetOrigin: target.origin, reading: true,
+    });
+    if (request === 'hello') return replies.hello(target);
+    if (!request || standalone) return;
+    if (request === 'leave') return onHeaderRequest?.(request);
+    if (request === 'shortcut' && document.activeElement !== target.frame) return;
+    if (request === 'tap' && headerPinned) return;
+    if (allowPeek(performance.now())) onHeaderRequest?.(request);
+  }
   // Bound host of the confirmation's safe choice (« Annuler », see the focus
   // effect below): the design-system Button exposes no element reference.
   let cancelHost = $state<HTMLSpanElement>();
@@ -205,6 +241,7 @@
 
   onMount(() => {
     const onMessage = (event: MessageEvent) => {
+      receiveHeaderRequest(event);
       offerNavigation(event);
       openLink(event);
       void handleMessage?.(event);
@@ -229,6 +266,7 @@
       stopReview?.();
       agentPresence.reset();
       clearTimeout(renewal);
+      replies.stop();
       handleMessage?.stop();
       window.removeEventListener('message', onMessage);
       window.removeEventListener('keydown', onKeydown);
