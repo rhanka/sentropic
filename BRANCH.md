@@ -65,7 +65,7 @@
   - [x] Same worked cycle in `packages/pages/docs/mcp.md`.
   - [x] Test on the `initialize` instructions.
 - [x] **Lot 3 — Truthful schemas, same-key retry**
-  - [x] Pages-local `required` lists of `artifacts_publish`, `artifacts_delete`, `artifacts_revert` in `tools/list`; owner told that claude.ai drops "Always allow" once for these three tools.
+  - [x] Pages-local `required` lists of `artifacts_publish`, `artifacts_delete`, `artifacts_revert` in `tools/list`; owner told that claude.ai drops "Always allow" once for these four tools (the three schemas plus the `artifacts_ensure` description).
   - [x] Delete double bound to the first key; retry with the same key; a different key with that reference gets `confirmation_invalid` (403, no new link).
   - [x] Real-database proof in `packages/pages/tests/artifacts-host.test.ts`: same key, same reference; another key refused.
 - [ ] **Lot N — Final validation**

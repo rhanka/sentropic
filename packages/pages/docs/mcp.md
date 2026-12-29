@@ -76,7 +76,7 @@ Sign in to the Pages site once first (see above): until that sign-in, every
    you, even with a browser tool. When the user says it is done, repeat the
    same call with the same `idempotencyKey` plus the `confirmationRef`.
 
-Two rules keep the cycle safe:
+Three rules keep the cycle safe:
 
 - Lost answer: repeat the identical call with the same `idempotencyKey`. One key
   covers one intent only: changed words or files need a new key.

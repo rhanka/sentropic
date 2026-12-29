@@ -531,6 +531,7 @@ test('production tools/list composition and the publish/version/revert/access/de
     assert.ok(fullTools.result.tools.find((tool: { name: string }) => tool.name === name)
       .inputSchema.required.includes('expectedCurrentReleaseId'), name);
   }
+  assert.match(fullTools.result.tools.find((tool: { name: string }) => tool.name === 'artifacts_delete').description, /never you/);
 
   const artifactId = randomUUID();
   const files = [{ path: 'index.html', mimeType: 'text/html', text: '<h1>Flow page</h1>' }];
@@ -578,7 +579,7 @@ test('production tools/list composition and the publish/version/revert/access/de
   const details = challenged.structuredContent.error?.details as {
     confirmationRef?: unknown; managementUrl?: unknown; expiresAt?: unknown };
   assert.equal(typeof details.confirmationRef, 'string');
-  // Browser approval itself stays out of MCP: the client follows the
+  // Browser approval itself stays out of MCP: the user opens the
   // managementUrl in a browser, then repeats the call with confirmationRef.
   assert.match(String(details.managementUrl),
     new RegExp(`^${SITE.replaceAll('.', '[.]')}/api/v1/artifacts/control/delete-confirmations/[0-9a-f-]{36}$`));
