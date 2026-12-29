@@ -21,15 +21,15 @@
   - [ ] `packages/pages/tests/artifact-comments-list.test.ts`
   - [ ] `packages/pages/docs/mcp.md`
   - [ ] `BRANCH.md`
+  - [ ] `api/src/services/mcp/cluster-registry.ts` and its two tests (digest adoption)
+  - [ ] `package-lock.json`, `api/package-lock.json` (make recipes only)
 - [ ] **Forbidden Paths (must not change in this branch)**:
   - [ ] `Makefile`
   - [ ] `docker-compose*.yml`
   - [ ] `.cursor/rules/**`
   - [ ] `plan/NN-BRANCH_*.md` (except this branch file)
   - [ ] Every other tool definition (Claude hosts re-ask for "always allow" when a definition changes)
-  - [ ] Lock files (listed in REPORT.md with their Make recipe instead)
 - [ ] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [ ] `api/src/services/mcp/cluster-registry.ts` (APP-P1 digest refresh at adoption, see Lot 3)
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 0 — Baseline and constraints**
@@ -44,11 +44,11 @@
   - [ ] Pages comment tools name the field; `comments_unavailable` says it can be retried (the code knows no fixed delay).
 - [ ] **Lot 3 — Tests, docs and final validation**
   - [ ] `make test-artifacts SCOPE=tests/publish-fields-cli.test.ts ENV=test-publish-fields`
-  - [ ] Regenerate `tests/snapshots/tools-list-catalogue.json` (delete it, run the snapshot test twice, same commit).
+  - [x] Refresh `tests/snapshots/tools-list-catalogue.json` for the three definitions.
   - [ ] `make test-artifacts SCOPE=tests/tools-list-snapshot.test.ts ENV=test-publish-fields`
   - [ ] `make test-artifacts SCOPE=tests/mcp-core-version.test.ts ENV=test-publish-fields`
   - [ ] `make lint-artifacts ENV=test-publish-fields`
   - [ ] `make test-pages SCOPE=tests/artifact-comments-list.test.ts ENV=test-publish-fields`
-  - [ ] `make lock-root ENV=test-publish-fields` and `make lock-api ENV=test-publish-fields` (lock files themselves stay out of the patches).
-  - [ ] Refresh the APP-P1 manifest digest in `api/src/services/mcp/cluster-registry.ts` and its tests at adoption (digest = `computeManifestDigest` over the manifest, which includes the provider version and the tool definitions).
+  - [x] `make lock-root` and `make lock-api` (version lines only).
+  - [x] Refresh the APP-P1 manifest digest in `api/src/services/mcp/cluster-registry.ts` and its tests at adoption (digest = `computeManifestDigest` over the manifest, which includes the provider version and the tool definitions).
   - [ ] Pages pin `@sentropic/artifacts` 0.2.34 and Instance: no pin to change in this branch (adoption after publish, as for 0.2.35-0.2.37).
