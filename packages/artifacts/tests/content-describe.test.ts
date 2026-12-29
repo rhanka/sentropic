@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createContentHandler, type ContentHandlerDeps } from '../src/content/handler.js';
 import { createHmacGrantSigner } from '../src/content/grants.js';
 import { grantCookie } from '../src/content/headers.js';
+import { proxyAnswerHeaders } from '../src/content/proxy-answer.js';
 import type { AclStore } from '../src/server/access.js';
 import type { LifecycleService } from '../src/server/lifecycle.js';
 
@@ -25,6 +26,12 @@ const files = [
 const manifest = JSON.stringify({ files: files.map(([path, hex, bytes, mimeType]) => ({
   path, digest: `sha256:${hex.repeat(64)}`, size: bytes.length, mimeType })) });
 const bytesFor = (key: string) => files.find(([, hex]) => key.endsWith(hex.repeat(64)))?.[2];
+
+/** What the proxy sends for a page: whole, so no range offer, and no stored length once the scripts are in it. */
+function asPage(headers: Record<string, string>) {
+  const { 'content-length': _length, 'accept-ranges': _ranges, ...rest } = headers;
+  return rest;
+}
 
 function setup() {
   const signer = createHmacGrantSigner({ secret: SECRET });
@@ -65,9 +72,23 @@ describe('content describe', () => {
       expect(described.mimeType).toBe(mimeType);
       expect(described.range).toBeUndefined();
       const handled = await handler.handle(req('/' + path));
-      expect(described.headers).toEqual(handled.headers);
+      expect(described.headers).toEqual(mimeType === 'text/html' ? asPage(handled.headers) : handled.headers);
       expect(handled.bytes).toEqual(bytes);
     });
+
+  it('describes a page whole whatever the range, for GET and HEAD, as the proxy sends it', async () => {
+    const { handler, req } = setup();
+    for (const method of ['GET', 'HEAD']) for (const range of ['bytes=0-3', 'bytes=999999-999999', 'bytes=-5']) {
+      const described = await handler.describe({ ...req('/index.html', { range }), method });
+      expect(described.status).toBe(200);
+      expect(described.range).toBeUndefined();
+      expect(described.size).toBe(files[0][2].length);
+      for (const name of ['accept-ranges', 'content-range', 'content-length']) expect(described.headers[name]).toBeUndefined();
+      const yes = proxyAnswerHeaders({ headers: described.headers, range: described.range, account: 'a'.repeat(64),
+        object: '/bucket/page?X-Amz-Signature=00', csp: 'sandbox', find: '<head>', replace: '<head><script></script>' });
+      expect(yes['X-Object-Range']).toBeUndefined();
+    }
+  });
 
   it('gives the signed range form on a range, and the 416 headers of handle', async () => {
     const { handler, req, reads } = setup();
@@ -147,7 +168,7 @@ describe('content describe', () => {
     expect(described.status).toBe(200);
     expect(described.key).toBe(`artifacts/scope/blobs/sha256/${'a'.repeat(64)}`);
     expect(described.size).toBe(bytes.length);
-    expect(described.headers).toEqual((await handler.handle(request)).headers);
+    expect(described.headers).toEqual(asPage((await handler.handle(request)).headers));
   });
 
   it('a HEAD refusal carries no body', async () => {
@@ -197,7 +218,7 @@ describe('content describe', () => {
     expect(described.key).toBe(`artifacts/scope/blobs/sha256/${'a'.repeat(64)}`);
     expect(described.digest).toBe('a'.repeat(64));
     expect(described.size).toBe(bytes.length);
-    expect(described.headers).toEqual((await handler.handle(request)).headers);
+    expect(described.headers).toEqual(asPage((await handler.handle(request)).headers));
     expect(openBlobBody).toHaveBeenCalledTimes(1);
   });
 });

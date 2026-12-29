@@ -7,6 +7,8 @@
  * an input (`contentHeaders()` gives one only for HTML, SVG and PDF) and the
  * cache value is whitelisted: `no-store` or `private, max-age=N`, never public.
  */
+import { isPageType } from './headers.js';
+
 export interface ProxyYesInput {
   headers: Record<string, string>; // today's headers (contentHeaders plus handler extras), any case
   object: string; // signed path and query from signGet (C8)
@@ -67,7 +69,7 @@ export function assertProxyYes(answer: ProxyYesAnswer): void {
   const range = headers.get('x-object-range');
   if (range !== undefined) parseRange(range);
   const find = headers.get('x-object-find');
-  const isHtml = type.toLowerCase().startsWith('text/html');
+  const isHtml = isPageType(type);
   if (find === undefined) {
     if (headers.has('x-object-replace')) fail('replace without find');
     if (isHtml) fail('html without find');
@@ -90,7 +92,7 @@ export function proxyAnswerHeaders(input: ProxyYesInput): Record<string, string>
     return value;
   };
   const type = need('content-type');
-  const isHtml = type.toLowerCase().startsWith('text/html');
+  const isHtml = isPageType(type);
   const sourceCsp = source.get('content-security-policy');
   if (!isHtml && sourceCsp !== undefined && sourceCsp !== input.csp) fail('source content policy differs from the given policy');
   const headers: Record<string, string> = {

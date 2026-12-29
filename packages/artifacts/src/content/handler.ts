@@ -20,7 +20,7 @@ import type { LifecycleService } from '../server/lifecycle.js';
 import { combineSharingPolicy, resolveSharingPolicy, type SharingPolicyPort } from '../server/ports.js';
 import type { PublicationBlobStore, PublicationService } from '../server/publication.js';
 import { CONTENT_GRANT_TTL_SECONDS, type GrantSigner, type TicketService } from './grants.js';
-import { contentHeaders, grantCookie, parseGrantCookie, type ContentMode } from './headers.js';
+import { contentHeaders, grantCookie, isPageType, parseGrantCookie, type ContentMode } from './headers.js';
 import { isServiceWorkerPath, parseContentHost, resolveContentPath } from './routing.js';
 import {
   parseCanonicalInstant, parsePinCutoverMarker, parseVersionedReferenceDocument, pinnedRefFor, referenceFromDocument,
@@ -59,7 +59,11 @@ export interface ContentResponse {
   stream?: AsyncIterable<Uint8Array> & { cancel?(): Promise<void> };
 }
 
-/** One file described without opening it: the answer `handle` would give, plus its key, size and range. */
+/**
+ * One file described without opening it: the answer `handle` would give, plus its key, size and range.
+ * An HTML page is described as the proxy sends it: whole whatever the range, without `Accept-Ranges`,
+ * and without `Content-Length`, since the inserted scripts change it (`size` is the stored length).
+ */
 export interface ContentDescription extends ContentResponse {
   key?: string;
   size?: number;
@@ -588,7 +592,8 @@ export function createContentHandler(deps: ContentHandlerDeps) {
 
   /**
    * The resolution of `serveFile` without opening anything: same ACL, manifest, verified
-   * reference and range checks, so the headers are those `handle` would send. A legacy
+   * reference and range checks, so the headers are those `handle` would send (a page: see
+   * `ContentDescription`). A legacy
    * manifest without a size cannot be described this way and refuses as missing; `handle`
    * still serves it by reading.
    */
@@ -625,9 +630,14 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     };
     const describeSize = (size: number, versionId?: string): ContentDescription => {
       const file = { key, size, mimeType, digest: hex, ...(versionId === undefined ? {} : { versionId }) };
-      const plan = rangePlan({ size, rangeHeader, emitRange,
-        headersFor: (length) => contentHeaders({ mimeType, size: length,
-          assetCacheSeconds: deps.assetCacheSeconds, mode, scriptHashes }) });
+      const headersFor = (length: number): Record<string, string> => contentHeaders({ mimeType, size: length,
+        assetCacheSeconds: deps.assetCacheSeconds, mode, scriptHashes });
+      if (isPageType(mimeType)) {
+        emitRange('ignored');
+        const { 'content-length': _length, ...headers } = headersFor(size);
+        return { status: 200, headers, ...file };
+      }
+      const plan = rangePlan({ size, rangeHeader, emitRange, headersFor });
       if (plan.status === 416) return { ...plan.response, ...file };
       if (plan.range) emitRange('206');
       return { status: plan.status, headers: plan.headers, ...file,

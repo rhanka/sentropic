@@ -7,7 +7,8 @@
   configuration with its contract vectors. The running server behaviour is unchanged in this part.
 - `describe(request)` gives the checks, headers, key, size and range of `handle` for one file without
   opening it; a ticket is never redeemed and a HEAD refusal carries no body. For a pinned file it
-  also gives the version that `handle` reads, and `signGet` signs it.
+  also gives the version that `handle` reads, and `signGet` signs it. A page is described as nginx
+  sends it: whole whatever the range, without `Accept-Ranges` or `Content-Length`.
 
 ## 0.2.37
 
