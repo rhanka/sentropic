@@ -61,7 +61,7 @@ describe('which sessions are listed', () => {
     host: 'claude', name: `name-${id}`, workspace: { label: 'folder' }, launchContext: { nativePty: { session: id } }, ...more }) as never;
   const list = (sessions: ReturnType<typeof native>[], more: Partial<Parameters<typeof listSessions>[0]> = {}) => listSessions({
     inventory: { complete: true, sessions }, presences: [], shares: { version: 1, entries: [] }, exclusions: { version: 2, entries: [] },
-    agentStartedAt: started, liveChat: true, env: {}, find: async () => null, ...more });
+    keptFolders: [], agentStartedAt: started, liveChat: true, env: {}, find: async () => null, ...more });
   const labels = (items: readonly { label: string }[]) => items.map(item => item.label);
 
   it('names every running session once and leaves the others out', async () => {

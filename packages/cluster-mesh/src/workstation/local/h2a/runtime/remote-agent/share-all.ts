@@ -3,8 +3,10 @@
  * question and one write. The list is read once, shown once, and only what was
  * shown can be written.
  */
+import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { cliHost, type Cli } from "../../../../conversation/adapters/contract.js";
-import { isSidExcluded, readExclusions, type StoredExclusionsFile } from "../../../../link/exclusions.js";
+import { isSidExcluded, readExclusions, resolveExclusionsDir, type ExclusionsLocationOptions, type StoredExclusionsFile } from "../../../../link/exclusions.js";
 import { askShareListConsent, HISTORY_CONSENT } from "../../../../conversation/consent.js";
 import { readRemoteControlKillFlag } from "../../../../consent/stop-state.js";
 import type { RemoteEnvironment } from "../../../remote-setting.js";
@@ -46,6 +48,62 @@ export async function readCompleteInventory(read: RemoteNativeInventoryReader, e
 
 type Refusal = { readonly ok: false; readonly reason: string; readonly message: string };
 const refused = (reason: string, message: string): Refusal => ({ ok: false, reason, message });
+
+/** Beside the share list, private, one folder per line. Written by the owner only. */
+export const KEPT_FOLDERS_FILENAME = "kept-folders";
+
+/** The folders whose sessions stay on this workstation, links resolved. No file means none. Any doubt is a refusal. */
+export function readKeptFolders(options: ExclusionsLocationOptions): { readonly ok: true; readonly folders: readonly string[] } | Refusal {
+  const path = join(resolveExclusionsDir(options), KEPT_FOLDERS_FILENAME);
+  const bad = (why: string) => refused("kept-folders-unavailable", `Nothing was shared. The list of folders kept on this workstation ${why}: ${path}`);
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? { ok: true, folders: [] } : bad("cannot be read");
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) return bad("must be your own private file (mode 0600)");
+    const folders: string[] = [];
+    for (const [index, line] of new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(fd)).split("\n").entries()) {
+      if (!line) continue;
+      try {
+        if (!isAbsolute(line) || !statSync(line).isDirectory()) throw new Error("not a folder");
+        folders.push(realpathSync(line));
+      } catch { return bad(`needs the full path of an existing folder on line ${index + 1}`); }
+    }
+    return { ok: true, folders };
+  } catch { return bad("cannot be read"); }
+  finally { closeSync(fd); }
+}
+
+/**
+ * Why a session must stay here. All processes of its terminal count, since a
+ * launcher can start the tool in another folder. An unreadable place is refused.
+ */
+function keptHere(pid: number | undefined, folders: readonly string[]): string | undefined {
+  if (folders.length === 0) return undefined;
+  const unknown = "its folder cannot be read";
+  if (pid === undefined) return unknown;
+  const queue = [pid];
+  for (const id of queue) {
+    if (queue.length > 1024) return unknown;
+    try {
+      const cwd = readlinkSync(`/proc/${id}/cwd`);
+      if (folders.some(folder => cwd === folder || cwd.startsWith(folder === "/" ? folder : `${folder}/`))) return "kept on this workstation";
+      for (const task of readdirSync(`/proc/${id}/task`)) {
+        try { queue.push(...(readFileSync(`/proc/${id}/task/${task}/children`, "utf8").match(/\d+/g) ?? []).map(Number)); }
+        catch { /* This thread just ended. */ }
+      }
+    } catch (err) {
+      // A process below can end meanwhile. The terminal itself cannot.
+      const { code } = err as NodeJS.ErrnoException;
+      if (id === pid || (code !== "ENOENT" && code !== "ESRCH")) return unknown;
+    }
+  }
+  return undefined;
+}
 
 /** Evidence of the one conversation a terminal shows, and the tool that wrote it. */
 export interface ConversationProof {
@@ -177,6 +235,7 @@ export async function listSessions(input: SearchOptions & {
   readonly presences: readonly H2ASession[];
   readonly shares: StoredShareAllowlistFile;
   readonly exclusions: StoredExclusionsFile;
+  readonly keptFolders: readonly string[];
   /** Null when no agent serves this list: nothing is shared then. */
   readonly agentStartedAt: string | null;
 }): Promise<SessionList> {
@@ -197,10 +256,13 @@ export async function listSessions(input: SearchOptions & {
     const folder = printableName(presences[0]?.workspace?.label);
     const aliases = [...presences.map(item => presenceCatalogueSid(item.sessionId)),
       ...entry?.priorSids ?? []];
+    const kept = keptHere(owner.pid, input.keptFolders);
     const reason = isSidExcluded(input.exclusions, sid, aliases) ? "excluded"
       : input.shares.withdrawnSids?.includes(sid) ? "stopped one by one"
         : rows.length > 1 ? "same identifier on several terminals"
-          : !owner.generation || !owner.incarnation ? "no verified terminal" : undefined;
+          : !owner.generation || !owner.incarnation ? "no verified terminal"
+            : kept && entry?.hostGeneration === owner.generation && entry.incarnation === owner.incarnation
+              ? `${kept}, but already shared` : kept;
     if (reason) leftOut.push(`${name} (${reason})`);
     else candidates.push({ owner, sid, tool: sessionTool(owner, input.presences), name, label: folder ? `${name} (${folder})` : name,
       aliases, reservation: reserveShareRevision() });
@@ -241,10 +303,12 @@ async function readList(options: ShareAllOptions, agentStartedAt: string | null,
   const exclusions = readExclusions(options);
   if (!shares.ok) return refused(shares.reason, `Nothing was shared. ${shares.message}`);
   if (!exclusions.ok) return refused(exclusions.reason, `Nothing was shared. ${exclusions.message}`);
+  const kept = readKeptFolders(options);
+  if (!kept.ok) return kept;
   const inventory = await readInventory(options, sleep);
   if (!inventory) return refused("native-inventory-unavailable", INCOMPLETE);
   return listSessions({ inventory, presences: readPresences(options.root), shares: shares.file, exclusions: exclusions.file,
-    agentStartedAt, liveChat: options.liveChat === true, env: options.env, find: options.findConversation });
+    keptFolders: kept.folders, agentStartedAt, liveChat: options.liveChat === true, env: options.env, find: options.findConversation });
 }
 
 /** What the question would list. It takes no lock, writes nothing and works under any agent, or none. */
@@ -282,12 +346,13 @@ function grant({ owner, sid, aliases, reservation, proof, kind }: ListedSession)
 
 /** The listed sessions that are still exactly what the person read. */
 async function stillSame(listed: readonly ListedSession[], inventory: RemoteNativeInventory, presences: readonly H2ASession[],
-  options: ShareAllOptions): Promise<readonly ListedSession[]> {
+  keptFolders: readonly string[], options: ShareAllOptions): Promise<readonly ListedSession[]> {
   const kept: ListedSession[] = [];
   for (let offset = 0; offset < listed.length; offset += 8) {
     const checked = await Promise.all(listed.slice(offset, offset + 8).map(async item => {
       const rows = inventory.sessions.filter(row => nativeCatalogueSid(row.id) === item.sid);
-      if (rows.length !== 1 || !sameOwner(item.owner, rows[0]) || (sessionTool(rows[0]!, presences) ?? item.tool) !== item.tool) return false;
+      if (rows.length !== 1 || !sameOwner(item.owner, rows[0]) || (sessionTool(rows[0]!, presences) ?? item.tool) !== item.tool ||
+          keptHere(rows[0]!.pid, keptFolders)) return false;
       return !item.proof || await proofNow(item.proof.tool, item.sid, rows[0]!, item.reservation.revision,
         { env: options.env, find: options.findConversation }) === item.proof.value;
     }));
@@ -323,7 +388,9 @@ export async function shareEverySession(options: ShareAllOptions, sleep?: Sleep)
     if (!current()) return refused("remote-stopped", STOPPED);
     const latest = await readInventory(options, sleep);
     if (!latest) return refused("native-inventory-unavailable", INCOMPLETE);
-    const same = await stillSame(toShare, latest, readPresences(options.root), options);
+    const kept = readKeptFolders(options);
+    if (!kept.ok) return kept;
+    const same = await stillSame(toShare, latest, readPresences(options.root), kept.folders, options);
     const result = setShareOptIns({ ...options, requests: same.map(grant), expectedStoreStamp, current });
     if (!result.ok) {
       return refused(result.reason, result.reason === "share-list-changed" ? CHANGED : result.reason === "remote-stopped" ? STOPPED
