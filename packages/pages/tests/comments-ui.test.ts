@@ -320,6 +320,22 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     assert.equal(await payloadsOf('comment-revision'), 2);
     assert.equal(await payloadsOf('annotation-revision'), 1);
     assert.equal(await payloadsOf('thread-structure-revision'), 1);
+    const token = await idp.accessToken({ sub: 'owner', aud: site + '/api/v1/mcp/apps/pages',
+      scope: 'pages:artifacts:read pages:artifacts:write', client_id: 'pages-mcp' });
+    const agent = await call('/api/v1/mcp/apps/pages', { method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+        name: 'artifacts_comments_reply', arguments: { artifactId, threadId: commentThreadOf(commentPosts),
+          body: 'The heading can stay.', idempotencyKey: 'origin-label-reply' },
+      } }),
+    });
+    assert.equal(JSON.parse(agent.body).result.isError, false, agent.body);
+    await viewerPage.reload();
+    await viewerPin.click();
+    const human = viewerPage.locator('.message').filter({ hasText: 'Great heading' });
+    const ai = viewerPage.locator('.message').filter({ hasText: 'The heading can stay.' });
+    await ai.getByText('Written by an AI, not approved yet', { exact: true }).waitFor();
+    assert.equal(await human.locator('.origin').count(), 0);
     assert.equal(await payloadsOf('lifecycle-event'), 4);
 
     function commentThreadOf(posts: { path: string }[]): string {
