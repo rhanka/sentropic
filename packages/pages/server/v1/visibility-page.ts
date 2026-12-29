@@ -57,8 +57,13 @@ async function accountPage(say: Say, pages: PublicPages, artifactId: string, act
     'Un compte bloqué ne peut plus publier ni ouvrir de page privée. Ses pages ouvertes à tous se ferment aussitôt. Une nouvelle connexion ne le débloque pas.',
     'A blocked account can no longer publish or open private pages. Its pages open to everyone close at once. Signing in again does not unblock it.'));
   return blocked
-    ? formPage(say, say('Le propriétaire de cette page est bloqué', 'The owner of this page is blocked'), text + button('unblock', say('Débloquer le compte', 'Unblock the account')))
-    : formPage(say, say('Bloquer le propriétaire de cette page ?', 'Block the owner of this page?'), text + button('block', say('Bloquer le compte', 'Block the account')));
+    ? formPage(say, say('Le propriétaire de cette page est bloqué', 'The owner of this page is blocked'),
+      paragraphs(quotedTitle(say, title, artifactId), say('Ses pages ouvertes à tous sont fermées.', 'Their public pages are closed.')) +
+      button('unblock', say('Débloquer le compte', 'Unblock the account')) +
+      paragraphs(say('Ce compte pourra de nouveau publier. Le propriétaire pourra rouvrir ses pages une par une.',
+        'This account will be able to publish again. The owner can reopen their pages one by one.')))
+    : formPage(say, say('Bloquer le propriétaire de cette page ?', 'Block the owner of this page?'), text +
+      button('block', say('Bloquer le compte', 'Block the account')) + paragraphs(`<a href="?to=private">${say('Annuler', 'Cancel')}</a>`));
 }
 
 const cannotOpen = (say: Say) => say('Cette version ne peut pas être ouverte à tout le monde', 'This version cannot be opened to everyone');
@@ -83,10 +88,10 @@ async function statePage(say: Say, pages: PublicPages, artifactId: string, actor
   const open = say('Ouvrir à tout le monde', 'Open to everyone');
   const block = (review ? decisions(say, review, visibility !== 'private') : '') + (actor.admin && !isOwner
     ? `<p><a href="?to=block">${say('Bloquer le compte de son propriétaire', 'Block the account of its owner')}</a></p>` : '');
-  // Closed by the block, but its setting would open it again with the account.
-  if (blocked && visibility !== 'private') {
+  if (blocked) {
     return formPage(say, say('Le propriétaire de cette page est bloqué', 'The owner of this page is blocked'),
-      paragraphs(name) + button('private', say('Refermer la page', 'Close the page')) + block);
+      paragraphs(name, say('Ses pages ouvertes à tous sont fermées.', 'Their public pages are closed.'),
+        `<a href="?to=unblock">${say('Débloquer le compte', 'Unblock the account')}</a>`));
   }
   if (visibility !== 'private') {
     const address = pages.publicUrl(artifactId, visibility);

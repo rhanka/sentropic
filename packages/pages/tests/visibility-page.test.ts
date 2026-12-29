@@ -47,7 +47,10 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
       assert.deepEqual([artifactId, releaseId, admin], [id, version, true]);
       state.verdict = accepted ? 'ok' : 'refused';
     },
-    async setBlocked(_id, _actor, wanted) { state.blocked = wanted; },
+    async setBlocked(_id, _actor, wanted) {
+      state.blocked = wanted;
+      if (wanted) state.visibility = 'private';
+    },
     async setVisibility(artifactId, { sub, admin }, wanted, via) {
       if (!admin) allow(sub);
       assert.deepEqual([artifactId, via], [id, 'site']);
@@ -148,15 +151,15 @@ test('an administrator refuses the present version, then accepts it', async (t) 
   assert.equal(state.verdict, 'ok');
 });
 
-test('a page closed by a block is not shown as open, and an administrator can still close it for good', async (t) => {
+test('a page closed by a block offers the administrator the unblock confirmation', async (t) => {
   const { state, call, sign } = await fixture(t);
-  Object.assign(state, { visibility: 'neutral', blocked: true });
+  Object.assign(state, { visibility: 'private', blocked: true });
   const headers = { ...sameOrigin(site), Cookie: await sign('admin'), 'Accept-Language': 'en' };
   const { body } = await call(path('private'), { headers });
   assert.match(body, /<h1>The owner of this page is blocked<\/h1>/);
   assert.doesNotMatch(body, /open to everyone|https:/);
-  assert.match(body, /<button>Close the page<\/button>/);
-  assert.equal((await call(path('private'), { method: 'POST', headers })).status, 303);
+  assert.match(body, /<a href="\?to=unblock">Unblock the account<\/a>/);
+  assert.equal((await call(path('unblock'), { method: 'POST', headers })).status, 303);
   assert.match((await call(path('private'), { headers })).body, /<h1>This page is private<\/h1>/);
 });
 

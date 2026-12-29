@@ -80,6 +80,8 @@ test('the server creates nothing: public pages wait for the step of the release,
   assert.equal(await after.click(id, 'block', after.admin), 303);
   assert.equal((await after.visit(id)).status, 302, 'the account of the owner is blocked');
   assert.equal(await after.click(id, 'unblock', after.admin), 303);
+  assert.equal((await after.visit(id)).status, 302);
+  assert.equal(await after.click(id, 'neutral'), 303);
   assert.equal((await after.visit(id)).status, 200);
 
   const state = async () => Promise.all(['schema_migrations', 'public_pages', 'public_checks', 'access_audit'].map(async (name) =>

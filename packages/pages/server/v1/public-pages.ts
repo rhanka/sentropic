@@ -181,6 +181,9 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
     await transaction(pool, async (client) => {
       const tx = finalizeClient(client);
       const { principal, ownerId, blocked } = await ownerOf(tx, artifactId, actor, true);
+      // Unblocking also clears rows left by servers that only changed the account flag.
+      if (wanted || blocked) await tx.query(`DELETE FROM pages_app.public_pages v USING artifacts.artifacts a
+        WHERE v.artifact_id=a.id AND a.storage_scope_id=$1 AND a.owner_id=$2`, [storageScopeId, ownerId]);
       if (blocked === wanted) return;
       await tx.query('UPDATE pages_app.artifact_principals SET approved=$3 WHERE storage_scope_id=$1 AND actor_id=$2',
         [storageScopeId, ownerId, !wanted]);
