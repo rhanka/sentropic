@@ -77,18 +77,38 @@ it('lists its own routes and leaves those of the certificate check', async () =>
   reply = { status: 200, body: { items: [own, { metadata: { name: 'cm-acme-http-solver-abc' }, spec: {} }] } };
   expect(await routes.list()).toEqual(['www.example.test']);
   expect(calls).toMatchObject([{ method: 'GET', url: path }]);
-  for (const body of ['no json', {}, { items: [{ metadata: own.metadata }] }, { items: [{ ...own, spec: domainIngress('docs.example.test', backend).spec }] }]) {
+  const docs = domainIngress('docs.example.test', backend);
+  const malformed = [null, {}, { metadata: {} }, { metadata: own.metadata }, { ...own, spec: { rules: [] } }, { ...own, spec: { rules: [{}] } },
+    { ...own, spec: docs.spec }, { ...own, spec: { rules: [{ host: '*.example.test' }] } }, { ...own, spec: { rules: [{ host: 7 }] } }];
+  for (const item of malformed) {
+    reply = { status: 200, body: { items: [item, docs] } };
+    expect(await routes.list(), JSON.stringify(item)).toEqual(['docs.example.test']);
+  }
+  for (const body of ['no json', {}, { items: {} }, null]) {
     reply = { status: 200, body };
     await expect(routes.list()).rejects.toMatchObject({ name: 'DomainRouteError', status: undefined });
   }
 });
 
-it('sends nothing for an invalid domain or namespace', async () => {
+it('leaves an existing route as it is when the issuer, the service or the port of the host changed', async () => {
+  const changed = createIngressRoutes({ namespace: 'own-names', server: origin, mount, issuer: 'other', service: 'new', port: 9090 });
+  reply = { status: 409 };
+  expect(await changed.create('www.example.test')).toBe('unchanged');
+  expect(calls.map(({ method }) => method)).toEqual(['POST']);
+  reply = { status: 200, body: { items: [domainIngress('www.example.test', backend)] } };
+  expect(await changed.list()).toEqual(['www.example.test']);
+});
+
+it('sends nothing for an invalid domain, and does not start with a wrong option', async () => {
   for (const domain of ['', 'localhost', 'WWW.example.test', '*.example.test', 'example.test.', '127.0.0.1', '../x.test']) {
     await expect(routes.create(domain)).rejects.toThrow('invalid domain');
     await expect(routes.delete(domain)).rejects.toThrow('invalid domain');
   }
-  expect(() => createIngressRoutes({ namespace: 'a/b', ...backend })).toThrow('invalid namespace');
+  for (const [option, values] of Object.entries({ namespace: ['', 'a/b'], issuer: ['', 'A', undefined], service: ['a.b', '-a'], port: [0, 65536, 80.5, '80', undefined] })) {
+    for (const value of values) {
+      expect(() => createIngressRoutes({ namespace: 'own-names', ...backend, [option]: value })).toThrow(`invalid ${option}`);
+    }
+  }
   expect(calls).toEqual([]);
 });
 

@@ -7,17 +7,22 @@ import { isDomainName } from './name.js';
 const MOUNT = '/var/run/secrets/kubernetes.io/serviceaccount';
 const MAX_BYTES = 8 * 1024 * 1024;
 const TIMEOUT_MS = 10_000;
-const ROUTE_NAME = /^d-[0-9a-f]{32}$/;
+const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /** One route per domain. Both writes are idempotent. */
 export interface DomainRoutes {
-  /** The domains that have a route. */
+  /** The domains that have a route. An object that is not one of our routes is left out and never hides the others. */
   list(): Promise<string[]>;
+  /**
+   * A route that exists stays as it is (`unchanged`), also when the issuer, the service or the port of the host has
+   * changed since: the module has no right to change a route, and deleting one stops the name. The operator deletes
+   * the old routes together with the new admission rule; the host then creates them again.
+   */
   create(domain: string): Promise<'changed' | 'unchanged'>;
   delete(domain: string): Promise<'changed' | 'unchanged'>;
 }
 
-/** What each route names: the cert-manager issuer and the service, both in the namespace of the routes. */
+/** What each route names: the cert-manager issuer and the service, both in the namespace of the routes and with a name of one part. */
 export interface IngressBackend {
   readonly issuer: string;
   readonly service: string;
@@ -79,7 +84,11 @@ function defaultServer(): string {
 }
 
 export function createIngressRoutes({ namespace, server, mount = MOUNT, ...backend }: IngressRoutesOptions): DomainRoutes {
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(namespace)) throw new TypeError('domain routes: invalid namespace');
+  const { issuer, service, port } = backend;
+  for (const [option, value] of Object.entries({ namespace, issuer, service })) {
+    if (typeof value !== 'string' || !LABEL.test(value)) throw new TypeError(`domain routes: invalid ${option}`);
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new TypeError('domain routes: invalid port');
   const base = `/apis/networking.k8s.io/v1/namespaces/${namespace}/ingresses`;
 
   async function call(method: 'GET' | 'POST' | 'DELETE', path: string, body?: object) {
@@ -116,12 +125,11 @@ export function createIngressRoutes({ namespace, server, mount = MOUNT, ...backe
       const { status, text } = await call('GET', base);
       if (status !== 200) throw new DomainRouteError(status);
       try {
-        const { items } = JSON.parse(text) as { items: ReturnType<typeof domainIngress>[] };
+        const { items } = JSON.parse(text) as { items: ({ metadata?: { name?: unknown }; spec?: { rules?: { host?: unknown }[] } } | null)[] };
         // cert-manager keeps its own short routes in the same namespace.
-        return items.filter(({ metadata }) => ROUTE_NAME.test(metadata.name)).map(({ metadata, spec }) => {
-          const domain = spec.rules[0]!.host;
-          if (domainRouteName(domain) !== metadata.name) throw new Error('unexpected route');
-          return domain;
+        return items.flatMap((item) => {
+          const domain = item?.spec?.rules?.[0]?.host;
+          return typeof domain === 'string' && isDomainName(domain) && domainRouteName(domain) === item?.metadata?.name ? [domain] : [];
         });
       } catch {
         throw new DomainRouteError();
