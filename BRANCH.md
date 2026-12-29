@@ -49,7 +49,7 @@
   - [x] A8. Separate public hosts, canonical redirects and cookie-free reading.
   - [x] A9. Reporting and shared public 404.
   - [x] A10. Preproduction configuration, rendering and operator handoff.
-  - [ ] A14. Production example in the final patch.
+  - [x] A14. Production example in the final patch.
 - [ ] **Lot 1 — Build**
   - [x] Migration, decision, option.
   - [x] Page of the click, and the page that confirms a deletion.
