@@ -14,9 +14,9 @@
   - [x] `**/Dockerfile*`
   - [x] `**/docker-compose*.yml`
   - [x] `**/ci.yml`
-  - [x] `scripts/ci/**`
+  - [x] `scripts/ci/**` (except the files of BRLS-EX1)
 - [x] **Conditional Paths**:
-  - [x] None.
+  - [x] BRLS-EX1: `scripts/ci/ci-affected-set-lanes{,.test}.mjs`, `scripts/ci/ci-affected-set-git.test.mjs`, `scripts/ci/consumer-contracts.test.mjs`. Rationale: a root lock change must select the lanes that `consumer-contracts` requires. Impact: the API lane runs for each root lock change. Rollback: revert these files.
 
 ## Feedback Loop
 - [x] The check `validate-local-scheduler` failed twice on 2026-12-29 at `systemd-ci-suite.mjs:147`.
