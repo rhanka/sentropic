@@ -12,7 +12,7 @@ const manifest = JSON.stringify({ schemaVersion: 'artifacts/v1', artifactId, fil
 function fixture({ maxSeconds = 10 } = {}) {
   type Row = { verdict: string | null; reasons: unknown; tries: number };
   const rows = new Map<string, Row>();
-  const state = { read: [] as string[], shown: 0, lost: false, gate: undefined as Promise<void> | undefined };
+  const state = { read: [] as string[], shown: 0, lost: false, gate: undefined as Promise<void> | undefined, failed() {} };
   const query = async (sql: string, params: unknown[] = []) => {
     const id = params[0] as string;
     const row = rows.get(id);
@@ -27,7 +27,7 @@ function fixture({ maxSeconds = 10 } = {}) {
     if (sql.includes('SET release_id')) state.shown += 1;
     return { rows: found, rowCount: found.length };
   };
-  const checks = createPublicChecks({ pool: { query, connect: async () => ({ query, release() {} }) } as never, storageScopeId: 'pages-preprod', log: () => {},
+  const checks = createPublicChecks({ pool: { query, connect: async () => ({ query, release() {} }) } as never, storageScopeId: 'pages-preprod', log: () => state.failed(),
     protection: { ...defaultProtection, check: { ...defaultProtection.check, maxSeconds } }, content: {
       publication: { getRelease: async (releaseId: string) => {
         state.read.push(releaseId);
@@ -85,4 +85,19 @@ test('the answer comes after the limit of time at the latest, and the check goes
   assert.equal(rows.get('A0')!.verdict, 'ok');
   await checks.stop();
   assert.equal(await check('A1'), undefined, 'nothing starts after the end');
+});
+
+test('a check whose storage lookup never completes gives up its place', { timeout: 5000 }, async () => {
+  const { rows, state, checks, check } = fixture({ maxSeconds: 0.02 });
+  const failed = new Promise<void>((resolve) => { state.failed = resolve; });
+  state.gate = new Promise(() => {});
+  try {
+    assert.equal(await check('A0'), undefined);
+    state.gate = undefined;
+    await failed;
+    assert.equal(rows.get('A0')?.verdict, null);
+    assert.equal((await check('A1'))?.verdict, 'ok');
+  } finally {
+    await checks.stop();
+  }
 });

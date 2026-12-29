@@ -64,8 +64,9 @@ export function createTextScan<Finding>(patterns: Patterns<Finding>, found: (fin
 }
 
 /** A text that is not HTML. */
-export async function readText(text: string, scan: Pick<ReturnType<typeof createTextScan>, 'add'>, line = 1) {
+export async function readText(text: string, scan: Pick<ReturnType<typeof createTextScan>, 'add'>, line = 1, signal?: AbortSignal) {
   for (let at = 0; at < text.length; at += PIECE) {
+    signal?.throwIfAborted();
     const part = text.slice(at, at + PIECE);
     scan.add(part, line);
     line += part.split('\n').length - 1;
@@ -163,7 +164,9 @@ export type MarkupReader = {
 };
 
 /** Each tag and each text of a markup file, in order. `xml`: the rules of XML for the content of the elements. */
-export async function readMarkup(html: string, reader: MarkupReader, { xml = false, line: first = 1 } = {}) {
+export async function readMarkup(html: string, reader: MarkupReader, { xml = false, line: first = 1, signal }: {
+  xml?: boolean; line?: number; signal?: AbortSignal;
+} = {}) {
   let depth = 0;
   // In foreign elements some text and comments also need to be considered as markup.
   let inside: { name: string; line: number; parts?: string[]; held: number } | undefined;
@@ -217,6 +220,7 @@ export async function readMarkup(html: string, reader: MarkupReader, { xml = fal
   tokenizer.inputLength = html.length;
   tokenizer.inForeignNode = xml;
   for (let at = 0; at < html.length; at += PIECE) {
+    signal?.throwIfAborted();
     try {
       tokenizer.write(html.slice(at, at + PIECE), at + PIECE >= html.length);
       tokenizer.betweenPieces();

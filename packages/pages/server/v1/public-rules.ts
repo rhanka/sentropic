@@ -146,12 +146,12 @@ function tagFindings(name: string, attributes: ReadonlyMap<string, string>, note
       anotherSite(of('content').replace(/^[\s\d.]*[;,\s]*(?:url\s*=\s*)?["']?/i, ''))) note('leaves_page');
 }
 
-async function checkText(path: string, type: TextType, text: string, findings: Findings) {
+async function checkText(path: string, type: TextType, text: string, findings: Findings, signal?: AbortSignal) {
   const note = findings.file(path);
   const markup = type === 'html' || type === 'xml';
   const scans = { script: createTextScan(scriptPatterns, note), style: createTextScan(stylePatterns, note),
     text: createTextScan(markup ? encoded : dataPatterns, note) };
-  if (type === 'script' || type === 'style' || type === 'text') await readText(text, scans[type]);
+  if (type === 'script' || type === 'style' || type === 'text') await readText(text, scans[type], 1, signal);
   // What an attribute or a text holds is read after the file that holds it, in pieces too.
   type Part = { kind: 'html' | 'script' | 'style'; text: string; line: number; depth: number };
   const parts: (Part | undefined)[] = markup ? [{ kind: 'html', text, line: 1, depth: 0 }] : [];
@@ -173,7 +173,7 @@ async function checkText(path: string, type: TextType, text: string, findings: F
       }
     };
     if (part.kind !== 'html') {
-      await readText(part.text, scans[part.kind], part.line);
+      await readText(part.text, scans[part.kind], part.line, signal);
       scans[part.kind].separate();
       continue;
     }
@@ -212,14 +212,14 @@ async function checkText(path: string, type: TextType, text: string, findings: F
       close(inside) { if (inside === 'script' || inside === 'style') scans[inside].separate(); },
       again: (html, line) => { if (/<[a-z]/i.test(html)) later('html', html, line); },
       unclear: (line) => note('hidden_code', line),
-    }, { xml: type === 'xml' && depth === 0, line: part.line });
+    }, { xml: type === 'xml' && depth === 0, line: part.line, signal });
     if (outsideBase && relativeForm !== undefined) note('receiver', relativeForm);
   }
   for (const scan of Object.values(scans)) scan.end();
 }
 
 /** The verdict of a version. A failure of `read` is thrown: nothing is known then. */
-export async function checkVersion(files: readonly VersionFile[], { maxTextMiB }: { maxTextMiB: number }): Promise<{ verdict: Verdict; reasons: Reason[] }> {
+export async function checkVersion(files: readonly VersionFile[], { maxTextMiB, signal }: { maxTextMiB: number; signal?: AbortSignal }): Promise<{ verdict: Verdict; reasons: Reason[] }> {
   const reasons = new Map<string, Reason>();
   const add = (code: ReasonCode, path: string, more: Omit<Reason, 'code' | 'path'> = {}) => {
     reasons.set(`${code} ${path}`, { code, path, ...more });
@@ -246,12 +246,13 @@ export async function checkVersion(files: readonly VersionFile[], { maxTextMiB }
   if (texts.reduce((sum, { file }) => sum + file.size, 0) > limit) return tooLarge();
   let bytesRead = 0;
   for (const { file, types } of texts) {
+    signal?.throwIfAborted();
     const bytes = await file.read();
     bytesRead += bytes.byteLength;
     if (bytesRead > limit) return tooLarge();
     const text = decode(bytes);
     try {
-      for (const type of types) await checkText(file.path, type, text, findings);
+      for (const type of types) await checkText(file.path, type, text, findings, signal);
     } catch (cause) {
       if (!(cause instanceof OversizedTagError)) throw cause;
       add('too_large', file.path, { line: cause.line, detail: 'markup_limit' });

@@ -99,18 +99,42 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
     return row && { verdict: row.verdict, reasons: row.reasons };
   }
 
-  async function read({ artifactId, releaseId }: Version): Promise<Checked> {
+  async function read({ artifactId, releaseId }: Version, signal: AbortSignal): Promise<Checked> {
     const release = await answered(content.publication.getRelease(releaseId));
+    signal.throwIfAborted();
     if (release?.artifactId !== artifactId) throw new Error('Unknown version');
     const { files } = parseManifest(release.manifest) as unknown as { files: { path: string; mimeType: string; digest: string; size?: number }[] };
     return checkVersion(files.map(({ path, mimeType, digest, size = Infinity }) => ({ path, mimeType, size, read() {
       const hex = digest.replace(/^sha256:/, '');
       return answered((async () => {
-        stopping.signal.throwIfAborted();
+        signal.throwIfAborted();
         const opened = pacedBody(await content.blobs.openBlobBody(`artifacts/${storageScopeId}/blobs/sha256/${hex}`), hex);
-        return readBody(Object.assign(opened.stream, { cancel: opened.cancel }), Math.min(size, maxTextMiB * 1024 * 1024), stopping.signal);
+        if (signal.aborted) {
+          void opened.cancel().catch(() => undefined);
+          signal.throwIfAborted();
+        }
+        return readBody(Object.assign(opened.stream, { cancel: opened.cancel }), Math.min(size, maxTextMiB * 1024 * 1024), signal);
       })());
-    } })), { maxTextMiB });
+    } })), { maxTextMiB, signal });
+  }
+
+  /** A check can keep reading after the caller leaves, up to its own deadline. */
+  async function readWithinDeadline(version: Version) {
+    const deadline = new AbortController();
+    const signal = AbortSignal.any([stopping.signal, deadline.signal]);
+    signal.throwIfAborted();
+    const timer = setTimeout(() => deadline.abort(new Error('Pages check reached its time limit')), Math.max(1000, maxSeconds * 3000));
+    let abort!: () => void;
+    const interrupted = new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+    });
+    try {
+      return await Promise.race([read(version, signal), interrupted]);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+    }
   }
 
   async function settle({ artifactId, releaseId, ownerId }: Version, found: Checked) {
@@ -143,24 +167,29 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
     if (accepted) await accounts.cancel(ownerId, releaseId, accepted.decided_by);
   }
 
-  async function run(version: Version) {
-    const { artifactId, releaseId, ownerId } = version;
-    const place = await takePlace(ownerId, stopping.signal);
-    if (!place) return;
-    try {
-      const { rows: [row] } = await pool.query<{ tries: number }>(`INSERT INTO pages_app.public_checks AS k (release_id, artifact_id, tries) VALUES ($1,$2,1)
+  async function scan(version: Version): Promise<Checked | undefined> {
+    const { artifactId, releaseId } = version;
+    const { rows: [row] } = await transaction(pool, async (client) => {
+      await client.query("SET LOCAL statement_timeout = '30s'");
+      return client.query<{ tries: number }>(`INSERT INTO pages_app.public_checks AS k (release_id, artifact_id, tries) VALUES ($1,$2,1)
         ON CONFLICT (release_id) DO UPDATE SET tries=k.tries+1, checked_at=clock_timestamp() WHERE k.decided_by IS NULL RETURNING tries`,
       [releaseId, artifactId]);
-      if (!row) return await known(releaseId);
-      if (row.tries > maxTries) return await settle(version, { verdict: 'refused', reasons: [{ code: 'not_checked' }] });
-      const found = await read(version).catch(async (cause) => {
-        if (cause instanceof NoAnswer) await pool.query('UPDATE pages_app.public_checks SET tries=greatest(tries-1, 0) WHERE release_id=$1', [releaseId]);
-        throw cause;
-      });
-      return await settle(version, found);
-    } finally {
-      place.release();
-    }
+    });
+    if (!row) return;
+    if (row.tries > maxTries) return { verdict: 'refused', reasons: [{ code: 'not_checked' }] };
+    return readWithinDeadline(version);
+  }
+
+  async function run(version: Version) {
+    const place = await takePlace(version.ownerId, stopping.signal);
+    if (!place) return;
+    const found = await scan(version).finally(place.release).catch(async (cause: unknown) => {
+      if (cause instanceof NoAnswer || (stopping.signal.aborted && cause === stopping.signal.reason)) {
+        await pool.query('UPDATE pages_app.public_checks SET tries=greatest(tries-1, 0) WHERE release_id=$1 AND decided_by IS NULL', [version.releaseId]);
+      }
+      throw cause;
+    });
+    return found ? settle(version, found) : known(version.releaseId);
   }
 
   /** One check for a version. An account has one running and one waiting: the others are left to the timer. */
@@ -183,7 +212,7 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
     return work;
   }
 
-  /** Bounds the caller's wait; the work retains its place and runs to completion. */
+  /** Bounds the caller's wait independently of the check deadline. */
   async function waitFor<T>(work: Promise<T>, lateFailure?: () => void): Promise<T | undefined> {
     let timer: NodeJS.Timeout | undefined;
     let elapsed = false;
