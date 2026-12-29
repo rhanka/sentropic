@@ -20,6 +20,8 @@ export interface Entry {
   readonly unread?: boolean;
   /** The requests read in the open conversation. */
   readonly pending?: number;
+  /** Its conversation is on screen, whatever the list says. */
+  readonly read?: boolean;
 }
 
 // The sign of each state, as in the pane of h2a, and its name. Red is « needs you », and nothing else is red.
@@ -90,8 +92,8 @@ function noteOf(doc: Document, { row, away }: Entry, state: State): string {
   return key ? t(doc, key) : WORDS.has(word) ? '' : word;
 }
 
-/** A session that runs, that opens, and whose conversation its workstation does not give. */
-const unreadable = (entry: Entry) => entry.row.canRead === false && !closed(entry) && !entry.away && stateOf(entry) !== 'finished';
+/** A session that runs, that opens, and whose conversation its workstation does not give, or not yet. One that says nothing of its sessions is not judged. */
+const unreadable = (entry: Entry) => !entry.read && !(entry.row.canRead ?? entry.row.canSend === undefined) && !closed(entry) && !entry.away && stateOf(entry) !== 'finished';
 
 /** What the person has to know before a tap. A finished session and one of an absent workstation have their own look. */
 function markOf(doc: Document, entry: Entry, state: State): ChatSession['mark'] {

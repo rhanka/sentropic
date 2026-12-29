@@ -319,7 +319,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       panes(supported, count) {
         available = supported;
         pending = count;
-        catalogue.setRequests(count);
+        catalogue.setOpen(supported, count);
         syncPane();
       },
     });

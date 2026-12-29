@@ -17,7 +17,7 @@ const saysWhy = ({ field, hint }: Awaited<ReturnType<typeof conversation>>, key:
 
 test('a session whose conversation cannot be read takes a text when it waits for one, and says that it left', async (t) => {
   const f = await session(t, { canSend: true, summary: { activity: 'idle' } });
-  assert.ok(f.root.textContent!.includes('Au repos · Conversation non lisible ici. Ouvre-la sur ton poste.'));
+  assert.ok(f.root.textContent!.includes('Pas encore lisible ici. Cela peut changer dès que la session sera reconnue.'), 'nobody refused it');
   assert.equal(f.field.readOnly, false);
   f.write('Bonjour');
   f.main().click();
@@ -63,6 +63,23 @@ test('a conversation that cannot be read says its state and what to do, and offe
   assert.ok(f.root.textContent!.includes('État inconnu · Conversation non lisible ici. Ouvre-la sur ton poste.\nAtelier › depot'));
   saysWhy(f, 'chat.unstated');
   assert.deepEqual([...f.root.querySelectorAll<HTMLButtonElement>('#conversation button')].filter((node) => !node.disabled), []);
+});
+
+test('a session of Claude that is not recognised yet is marked in the list until its conversation is on screen', async (t) => {
+  const row = { cliHost: 'claude', canSend: true, summary: { activity: 'idle' } } as const;
+  const mark = ({ root }: Awaited<ReturnType<typeof session>>) => root.querySelector('.remote-mark')?.textContent;
+  await t.test('not readable yet', async (t) => {
+    const f = await session(t, row);
+    assert.deepEqual([mark(f), f.root.textContent!.includes('Pas encore lisible ici.')], ['Non lisible', true]);
+  });
+  await t.test('its conversation comes', async (t) => {
+    const f = await conversation(t, { says: capabilities, locale: 'fr', row });
+    assert.equal(mark(f), undefined);
+  });
+  await t.test('a workstation that says nothing of its sessions', async (t) => {
+    const f = await conversation(t, { says: capabilities, locale: 'fr', row: { cliHost: 'claude', canAnswer: undefined } });
+    assert.equal(mark(f), undefined);
+  });
 });
 
 test('nobody types blindly into a question, a turn that goes on or an unknown state', async (t) => {

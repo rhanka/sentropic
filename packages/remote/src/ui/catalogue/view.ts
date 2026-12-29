@@ -44,7 +44,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
   const read = new Map<string, string>();
   let entries: Entry[] = [];
   let groups: ChatSessionGroup[] = [];
-  let active: { readonly nodeId: string; readonly sid: string; row: SessionRow; named: SessionRow; requests: number } | undefined;
+  let active: { readonly nodeId: string; readonly sid: string; row: SessionRow; named: SessionRow; requests: number; read: boolean } | undefined;
 
   let last: { nodeId: string; share: string } | undefined;
   const share = (row: SessionRow) => JSON.stringify([row.sid, row.generation, row.incarnation, row.shareRevision]);
@@ -74,7 +74,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
       const line = lineOf(row.summary?.lastLine);
       if (current || !read.has(id)) read.set(id, line);
       return {
-        id, nodeId, row, away: slice.offline, station: slice.station, named: current?.named, pending: current?.requests,
+        id, nodeId, row, away: slice.offline, station: slice.station, named: current?.named, pending: current?.requests, read: current?.read,
         unread: line !== '' && line !== read.get(id),
       };
     }));
@@ -184,13 +184,13 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     },
     setActive(target?: { readonly nodeId: string; readonly row: CatalogueRow }) {
       if (target) last = { nodeId: target.nodeId, share: share(target.row) };
-      active = target && { nodeId: target.nodeId, sid: target.row.sid, row: target.row, named: target.row, requests: 0 };
+      active = target && { nodeId: target.nodeId, sid: target.row.sid, row: target.row, named: target.row, requests: 0, read: false };
       draw();
     },
-    /** The requests that the open conversation shows. */
-    setRequests(count: number) {
-      if (!active || active.requests === count) return;
-      active.requests = count;
+    /** Whether the open conversation is read here, and the requests that it shows. */
+    setOpen(read: boolean, count: number) {
+      if (!active || (active.requests === count && active.read === read)) return;
+      Object.assign(active, { requests: count, read });
       draw();
     },
     /** The open session, as the list names it, also while its workstation is away. */

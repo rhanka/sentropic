@@ -477,6 +477,11 @@ export const messages = {
     en: '{state} · Conversation not readable here. Open it on your workstation.{place}',
     fr: '{state} · Conversation non lisible ici. Ouvre-la sur ton poste.{place}',
   },
+  // The workstation has not said yet whether it gives this conversation.
+  'chat.unreadYet': {
+    en: 'Not readable here yet. This may change once the session is recognised.{place}',
+    fr: 'Pas encore lisible ici. Cela peut changer dès que la session sera reconnue.{place}',
+  },
   // It was read here, and then the workstation refused it: another conversation has begun there.
   'chat.shareAgain': {
     en: 'Conversation not readable here. Share it again on the workstation to open it here.',
