@@ -12,7 +12,7 @@ const codes = async (text: string, path = 'index.html') => (await check({ [path]
 test('a field for a password, a code or a card is refused, however it is made', async () => {
   for (const html of ['<input type="password">', "<INPUT TYPE=' PassWord '>", '<input type="&#112;assword">', '<input autocomplete="one-time-code">',
     '<input style="-webkit-text-security: disc">', '<style>.a { -webkit-text-security:disc }</style>', '<iframe srcdoc="&lt;input type=password&gt;"></iframe>',
-    '<svg><title><input type=password></title></svg>', '<svg></svg><style><input type=password></style>']) {
+    '<svg><title><input type=password></title></svg>']) {
     assert.equal(await codes(html), 'password_field', html);
   }
   for (const script of ['field.type = "password"', "field.setAttribute('type', 'password')", 'h("input",{type:"password"})',

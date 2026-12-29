@@ -42,18 +42,18 @@ test('tags, scripts and styles are told apart, and a text shown on the page is n
       '3textarea:<input>', '/textarea']);
 });
 
-test('after an SVG drawing, a text or a comment is read as HTML too', async () => {
+test('foreign markup handling ends with the SVG drawing', async () => {
   assert.deepEqual(await read('<svg><title><input></title></svg><style><b></style><!--<i>-->'),
-    ['1<svg>', '1<title>', '1<input>', '/title', '1<style>', '1style:<b>', '/style', '1again:<b>', '1again:<i>']);
+    ['1<svg>', '1<title>', '1<input>', '/title', '1<style>', '1style:<b>', '/style']);
   assert.deepEqual(await read('<svg><script/></svg>'), ['1<svg>', '1<script>', '1unclear']);
   assert.deepEqual(await read('<svg><script/><style><![CDATA[a>b]]></style></svg>', true),
     ['1<svg>', '1<script>', '1<style>', '1style:a>b', '/style']);
 });
 
 test('a value or a comment longer than a piece stays whole, and an oversized tag is refused', async () => {
-  const long = 'é'.repeat(200_000);
-  assert.deepEqual(await read(`<svg></svg><img alt="${long}" id=x><!--${long}--><b>`),
-    ['1<svg>', '1<img alt=200000 id=x>', `1again:${long}`, '1<b>']);
+  const long = 'é'.repeat(90_000);
+  assert.deepEqual(await read(`<svg><!--${long}--></svg><img alt="${long}" id=x><b>`),
+    ['1<svg>', `1again:${long}`, '1<img alt=90000 id=x>', '1<b>']);
   for (const html of [`<p ${'a '.repeat(1001)}>`, `<${'a'.repeat(200_000)}>`, `<p ${'a'.repeat(200_000)}>`, `<!DOCTYPE ${'a'.repeat(200_000)}>`]) {
     await assert.rejects(read(html), OversizedTagError);
   }

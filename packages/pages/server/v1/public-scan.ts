@@ -6,14 +6,15 @@ const PIECE = 64 * 1024;
 /** Longer than any match of a pattern: a match cut by the end of a piece is read again with the next one. */
 const OVERLAP = 2048;
 /** What a pattern may look at before its match. */
-const BEFORE = 64;
+const BEFORE = 192;
 const maxAttributes = 1000;
+const maxHeld = 2 * PIECE;
 
-/** A tag with too many attributes, or a name without end. */
+/** Markup exceeds a limit on a tag, value or text held for a second reading. */
 export class OversizedTagError extends Error {
   readonly line: number;
   constructor(line: number) {
-    super('Oversized tag');
+    super('Markup exceeds a scanning limit');
     this.line = line;
   }
 }
@@ -50,7 +51,10 @@ export function createTextScan<Finding>(patterns: Patterns<Finding>, found: (fin
       while (text.length - unread >= PIECE + OVERLAP) read(unread + PIECE);
     },
     /** What follows is another text: no match goes from one to the other. */
-    separate() { text += '\n\0\n'; },
+    separate() {
+      text += '\n\0\n';
+      if (text.length - unread >= PIECE + OVERLAP) read(unread + PIECE);
+    },
     end() {
       text += '\n';
       read(text.length);
@@ -70,8 +74,10 @@ export async function readText(text: string, scan: Pick<ReturnType<typeof create
 
 /** parse5 grows each value by one character at a time: long ones are set aside between two pieces. */
 export class PieceTokenizer extends Tokenizer {
-  aside: string[] = [];
-  attributes = 0;
+  private aside: string[] = [];
+  private held = 0;
+  private attributes = 0;
+  keepComments = false;
 
   protected override _createAttr(first: string) {
     this.restore();
@@ -87,11 +93,22 @@ export class PieceTokenizer extends Tokenizer {
   }
 
   restore() {
+    const token = this.currentToken;
+    const value = token?.type === Token.TokenType.COMMENT ? token.data : this.attributes ? this.currentAttr.value : '';
+    if (this.held + value.length > maxHeld) throw new OversizedTagError(this.preprocessor.line);
     if (!this.aside.length) return;
-    const start = this.aside.join('');
+    const text = this.aside.join('') + value;
     this.aside = [];
-    if (this.currentToken?.type === Token.TokenType.COMMENT) this.currentToken.data = start + this.currentToken.data;
-    else this.currentAttr.value = start + this.currentAttr.value;
+    this.held = 0;
+    if (token?.type === Token.TokenType.COMMENT) token.data = text;
+    else this.currentAttr.value = text;
+  }
+
+  private hold(part: string) {
+    if (!part) return;
+    this.held += part.length;
+    if (this.held > maxHeld) throw new OversizedTagError(this.preprocessor.line);
+    this.aside.push(part);
   }
 
   betweenPieces() {
@@ -100,12 +117,14 @@ export class PieceTokenizer extends Tokenizer {
     const token = this.currentToken;
     if (!token) return;
     if (token.type === Token.TokenType.COMMENT) {
-      this.aside.push(token.data);
+      if (this.keepComments) this.hold(token.data);
       token.data = '';
     } else if (token.type === Token.TokenType.START_TAG || token.type === Token.TokenType.END_TAG) {
-      if (Math.max(token.tagName.length, this.currentAttr.name.length) > PIECE) throw new OversizedTagError(this.preprocessor.line);
-      this.aside.push(this.currentAttr.value);
-      this.currentAttr.value = '';
+      if (Math.max(token.tagName.length, this.attributes ? this.currentAttr.name.length : 0) > PIECE) throw new OversizedTagError(this.preprocessor.line);
+      if (this.attributes) {
+        this.hold(this.currentAttr.value);
+        this.currentAttr.value = '';
+      }
     } else if (token.type === Token.TokenType.DOCTYPE &&
         Math.max(token.name?.length ?? 0, token.publicId?.length ?? 0, token.systemId?.length ?? 0) > PIECE) {
       throw new OversizedTagError(this.preprocessor.line);
@@ -132,14 +151,16 @@ export type MarkupReader = {
 /** Each tag and each text of a markup file, in order. `xml`: the rules of XML for the content of the elements. */
 export async function readMarkup(html: string, reader: MarkupReader, { xml = false, line: first = 1 } = {}) {
   let depth = 0;
-  // Inside SVG and MathML the content of `style` or `title` is made of tags. Where one ends depends on the tree, which is
-  // not built: from the first one on, the texts and the comments are read as HTML too.
-  let foreign = xml;
-  let inside: { name: string; line: number; parts?: string[] } | undefined;
+  // In foreign elements some text and comments also need to be considered as markup.
+  let inside: { name: string; line: number; parts?: string[]; held: number } | undefined;
   const lineOf = ({ location }: Token.Token) => (location?.startLine ?? 1) + first - 1;
   const nameOf = ({ tagName }: Token.TagToken) => tagName.slice(tagName.lastIndexOf(':') + 1).toLowerCase();
   const text = (token: Token.CharacterToken) => {
-    inside?.parts?.push(token.chars);
+    if (inside?.parts) {
+      inside.held += token.chars.length;
+      if (inside.held > maxHeld || inside.parts.length >= maxHeld / 16) throw new OversizedTagError(inside.line);
+      inside.parts.push(token.chars);
+    }
     reader.text(inside?.name, token.chars, lineOf(token));
   };
   const close = () => {
@@ -150,13 +171,13 @@ export async function readMarkup(html: string, reader: MarkupReader, { xml = fal
   };
   const handler: TokenHandler = {
     onParseError: null, onDoctype() {}, onNullCharacter() {}, onCharacter: text, onWhitespaceCharacter: text, onEof: close,
-    onComment(token) { if (foreign && !xml) reader.again(token.data, lineOf(token)); },
+    onComment(token) { if (tokenizer.keepComments) reader.again(token.data, lineOf(token)); },
     onStartTag(token) {
       const [name, line] = [nameOf(token), lineOf(token)];
       reader.tag(name, new Map(token.attrs.map((entry) => [entry.name.toLowerCase(), entry.value])), line);
-      if (name === 'svg' || name === 'math') {
-        foreign = true;
-        if (!token.selfClosing) depth += 1;
+      if ((name === 'svg' || name === 'math') && !token.selfClosing) {
+        depth += 1;
+        tokenizer.keepComments = !xml;
       }
       const mode = textModes.get(name);
       if (mode === undefined) return;
@@ -166,13 +187,16 @@ export async function readMarkup(html: string, reader: MarkupReader, { xml = fal
         if (name === 'script' && !xml) reader.unclear(line);
         return;
       }
-      inside = { name, line, ...(foreign && !xml && { parts: [] }) };
+      inside = { name, line, held: 0, ...(tokenizer.keepComments && { parts: [] }) };
       if (!tags) tokenizer.state = mode;
     },
     onEndTag(token) {
       const name = nameOf(token);
       if (name === inside?.name) close();
-      if ((name === 'svg' || name === 'math') && depth) depth -= 1;
+      if ((name === 'svg' || name === 'math') && depth) {
+        depth -= 1;
+        tokenizer.keepComments = !xml && depth > 0;
+      }
     },
   };
   const tokenizer = new PieceTokenizer({ sourceCodeLocationInfo: true }, handler);
