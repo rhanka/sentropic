@@ -14,6 +14,7 @@ import { isInternalCompanionNativeId, sanitizeDisplayScalar } from "./catalogue.
 import {
   defaultListNativeInventoryForRemote, type RemoteNativeInventory, type RemoteNativeInventoryReader, type RemoteNativeSessionSnapshot
 } from "./catalogue-watch.js";
+import { BUSY, CAPTURE_TOOLS, captureProof, findCapture, UNVERIFIED } from "./conversation-consent.js";
 import { claudeProof, sameOwner, type FindClaude } from "./resume-shares.js";
 import { deadRunnerLock, outdatedAgent, outdatedAgentMessage, readRunnerLockOwner } from "./runner-lock.js";
 import { readRemoteControlServingState } from "./serving-state.js";
@@ -49,12 +50,9 @@ export interface ConversationProof {
   readonly value: string;
 }
 
-/**
- * The only place that chooses what a listed session shares. To mark another
- * tool as a conversation, accept its proof here.
- */
+/** The only place that chooses what a listed session shares. */
 export function listedKind(proof: ConversationProof | undefined, liveChat: boolean): "conversation" | "terminal" {
-  return liveChat && proof?.tool === "claude" ? "conversation" : "terminal";
+  return liveChat && proof ? "conversation" : "terminal";
 }
 
 /** A name that can only be a short text on one line, or nothing. */
@@ -91,7 +89,10 @@ export interface ListedSession {
   readonly aliases: readonly string[];
   readonly proof?: ConversationProof;
   readonly kind: "conversation" | "terminal";
+  /** Why a requested conversation is not shared. */
+  readonly reason?: string;
 }
+type Candidate = Omit<ListedSession, "proof" | "kind" | "reason">;
 export interface SessionList {
   readonly toShare: readonly ListedSession[];
   readonly alreadyShared: readonly ListedSession[];
@@ -109,12 +110,37 @@ export function sessionTool(owner: RemoteNativeSessionSnapshot, presences: reado
   return fresh.length === 1 ? cliHost(fresh[0]!.host) : null;
 }
 
-/** Only Claude's proof is searched. An unknown tool is Claude only once proven. */
-export async function conversationProof({ owner, tool }: Pick<ListedSession, "owner" | "sid" | "tool" | "reservation">,
-  env: RemoteEnvironment, find?: FindClaude): Promise<ConversationProof | undefined> {
-  if (tool !== null && tool !== "claude") return undefined;
-  const value = await claudeProof(owner, env, find);
-  return value ? { tool: "claude", value } : undefined;
+interface SearchOptions {
+  readonly liveChat: boolean;
+  readonly env: RemoteEnvironment;
+  readonly find?: FindClaude;
+}
+
+/** The finder of the tool answers. For an unknown tool, exactly one of all finders must. */
+async function searchConversation({ owner, sid, tool, reservation }: Candidate,
+  { liveChat, env, find }: SearchOptions): Promise<Pick<ListedSession, "proof" | "reason"> & { readonly tool?: Cli }> {
+  const value = tool === null || tool === "claude" ? await claudeProof(owner, env, find) : undefined;
+  const claude: ConversationProof | undefined = value ? { tool: "claude", value } : undefined;
+  if (!liveChat) return { proof: claude };
+  if (tool === "claude") return claude ? { proof: claude } : { reason: UNVERIFIED };
+  const searched = await Promise.all((tool ? [tool] : CAPTURE_TOOLS).map(async cli =>
+    ({ cli, found: await findCapture(cli, sid, owner, reservation.revision) })));
+  const proven = searched.flatMap(({ cli, found }) => "proof" in found ? [{ cli, ...found }] : []);
+  if (proven.length + (claude ? 1 : 0) > 1) return { reason: "several conversations" };
+  if (claude) return { proof: claude };
+  const only = proven[0];
+  if (only) {
+    const reason = await only.unreadable();
+    return reason ? { tool: only.cli, reason } : { proof: { tool: only.cli, value: only.proof } };
+  }
+  const reasons = searched.flatMap(({ found }) => "missing" in found ? [found.missing] : []);
+  return { reason: tool ? reasons[0] : reasons.includes(BUSY) ? BUSY : UNVERIFIED };
+}
+
+/** The same evidence, for one revision of the share. The proof of every tool but Claude depends on it. */
+function proofNow(tool: Cli, sid: string, owner: RemoteNativeSessionSnapshot, revision: string,
+  { env, find }: Pick<SearchOptions, "env" | "find">): Promise<string | undefined> {
+  return tool === "claude" ? claudeProof(owner, env, find) : captureProof(tool, sid, owner, revision);
 }
 
 /** Same terminal, same scope, agreed since the agent started. A shared conversation is never reduced. */
@@ -126,15 +152,29 @@ function isAlreadyShared(entry: StoredShareOptInEntry | undefined, item: ListedS
     (entry.historyRevision !== undefined && (entry.captureConsent?.proof ?? entry.claudeProof) === item.proof?.value);
 }
 
-export async function listSessions(input: {
+async function listed(session: Candidate, input: SearchOptions & { readonly shares: StoredShareAllowlistFile; readonly agentStartedAt: string }):
+  Promise<{ readonly item: ListedSession; readonly already: boolean }> {
+  const { sid, owner } = session;
+  const entry = input.shares.entries.find(share => share.sid === sid);
+  const agreed = entry?.captureConsent;
+  if (input.liveChat && entry && agreed && (session.tool ?? agreed.tool) === agreed.tool) {
+    const item: ListedSession = { ...session, tool: agreed.tool, proof: { tool: agreed.tool, value: agreed.proof }, kind: "conversation" };
+    // The agreement was bound to its own revision, never to the one reserved for this run.
+    if (isAlreadyShared(entry, item, input.agentStartedAt) &&
+        await proofNow(agreed.tool, sid, owner, entry.shareRevision, input) === agreed.proof) return { item, already: true };
+  }
+  const { tool, proof, reason } = await searchConversation(session, input);
+  const item: ListedSession = { ...session, tool: proof?.tool ?? tool ?? session.tool, proof, kind: listedKind(proof, input.liveChat),
+    ...(reason && { reason }) };
+  return { item, already: isAlreadyShared(entry, item, input.agentStartedAt) };
+}
+
+export async function listSessions(input: SearchOptions & {
   readonly inventory: RemoteNativeInventory;
   readonly presences: readonly H2ASession[];
   readonly shares: StoredShareAllowlistFile;
   readonly exclusions: StoredExclusionsFile;
   readonly agentStartedAt: string;
-  readonly liveChat: boolean;
-  readonly env: RemoteEnvironment;
-  readonly find?: FindClaude;
 }): Promise<SessionList> {
   const bySid = new Map<string, RemoteNativeSessionSnapshot[]>();
   for (const row of input.inventory.sessions) {
@@ -143,7 +183,7 @@ export async function listSessions(input: {
     bySid.set(sid, [...bySid.get(sid) ?? [], row]);
   }
   const leftOut: string[] = [];
-  const kept: Omit<ListedSession, "proof" | "kind">[] = [];
+  const kept: Candidate[] = [];
   for (const [sid, rows] of bySid) {
     const owner = rows.find(row => row.status === "running");
     if (!owner) continue;
@@ -163,12 +203,8 @@ export async function listSessions(input: {
   const toShare: ListedSession[] = [];
   const alreadyShared: ListedSession[] = [];
   for (let offset = 0; offset < kept.length; offset += 8) {
-    for (const item of await Promise.all(kept.slice(offset, offset + 8).map(async (session): Promise<ListedSession> => {
-      const proof = await conversationProof(session, input.env, input.find);
-      return { ...session, tool: proof?.tool ?? session.tool, proof, kind: listedKind(proof, input.liveChat) };
-    }))) {
-      const entry = input.shares.entries.find(({ sid }) => sid === item.sid);
-      (isAlreadyShared(entry, item, input.agentStartedAt) ? alreadyShared : toShare).push(item);
+    for (const { item, already } of await Promise.all(kept.slice(offset, offset + 8).map(session => listed(session, input)))) {
+      (already ? alreadyShared : toShare).push(item);
     }
   }
   return { toShare, alreadyShared, leftOut };
@@ -210,8 +246,8 @@ async function stillSame(listed: readonly ListedSession[], inventory: RemoteNati
     const checked = await Promise.all(listed.slice(offset, offset + 8).map(async item => {
       const rows = inventory.sessions.filter(row => nativeCatalogueSid(row.id) === item.sid);
       if (rows.length !== 1 || !sameOwner(item.owner, rows[0]) || (sessionTool(rows[0]!, presences) ?? item.tool) !== item.tool) return false;
-      const proof = await conversationProof({ ...item, owner: rows[0]! }, options.env, options.findConversation);
-      return proof?.tool === item.proof?.tool && proof?.value === item.proof?.value;
+      return !item.proof || await proofNow(item.proof.tool, item.sid, rows[0]!, item.reservation.revision,
+        { env: options.env, find: options.findConversation }) === item.proof.value;
     }));
     kept.push(...listed.slice(offset, offset + 8).filter((_, index) => checked[index]));
   }
@@ -249,7 +285,7 @@ export async function shareEverySession(options: ShareAllOptions, sleep?: (ms: n
           : `All ${already} sessions are already shared. Nothing changed.`, omitted(leftOut)) };
     }
     const answer = await askShareListConsent({ alreadyShared: already, leftOut, rows: toShare.map(item => ({
-      kind: item.kind, tool: item.tool ?? "unknown", label: item.label, detail: sessionDetail(item.owner, item.sid) })) });
+      kind: item.kind, tool: item.tool ?? "unknown", label: item.label, reason: item.reason, detail: sessionDetail(item.owner, item.sid) })) });
     if (answer !== "accepted") return refused("terminal-gate", "h2a remote on: nothing was shared.");
     if (!current()) return refused("remote-stopped", STOPPED);
     const latest = await readInventory();

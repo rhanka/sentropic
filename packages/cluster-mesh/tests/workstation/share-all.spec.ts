@@ -30,12 +30,12 @@ describe('reading the whole list', () => {
   });
 });
 
-it('marks a conversation only from a Claude proof and a request for it', () => {
+it('marks a conversation only from a proof and a request for it', () => {
   const claude = { tool: 'claude' as const, value: 'a'.repeat(64) };
   expect(listedKind(claude, true)).toBe('conversation');
   expect(listedKind(claude, false)).toBe('terminal');
   expect(listedKind(undefined, true)).toBe('terminal');
-  expect(listedKind({ ...claude, tool: 'codex' }, true)).toBe('terminal');
+  expect(listedKind({ ...claude, tool: 'codex' }, true)).toBe('conversation');
 });
 
 describe('names in the question', () => {
