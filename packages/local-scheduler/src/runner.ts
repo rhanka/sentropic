@@ -8,7 +8,7 @@ import { LocalSchedulerError, PolicyRefusalError } from './errors.js';
 import { assertHostPidNamespace } from './host-pid-guard.js';
 import type { LockSystemDeps } from './lock-types.js';
 import { buildSanitizedChildEnv, deriveTrigger, loadAndVerifyManifestById, verifyDirectManifestAndStateDir } from './runner-env.js';
-import { awaitDetachedChild, spawnDetachedChild } from './runner-spawn.js';
+import { awaitDetachedChild, listenForStop, spawnDetachedChild } from './runner-spawn.js';
 import {
   acquireRunnerLock, bestEffortSandboxSkip, persistOutcomeAndRelease,
   type RunScheduledTaskOptionsV1, type RunScheduledTaskResultV1,
@@ -106,31 +106,36 @@ export async function runScheduledTaskInternal(
       lastSuccessAt: prevSuccessAt, lastSuccessRunId: prevSuccessRunId, summary: sanitizeWitnessSummary(e.message),
     }, 77, e.message, { code: e.code, message: e.message });
   }
-  let child;
+  const stop = listenForStop();
   try {
-    deps.hooks?.beforePreSpawnRewrite?.();
-    lock.transitionToSpawning();
-    child = spawnDetachedChild(canonicalBin, spec.command.args, spec.command.cwd ?? os.homedir(), buildSanitizedChildEnv(env, spec));
-    if (child.pid !== undefined) lock.transitionToRunning(child.pid);
-  } catch (err) {
-    if (child?.pid !== undefined) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* ignore */ } }
-    try { lock.release(); } catch { /* ignore */ }
-    return { outcome: 'not_run', exitCode: 70, witness: null, error: { code: 'RUNNER_INTERNAL_ERROR', message: (err as Error).message } };
+    let child;
+    try {
+      deps.hooks?.beforePreSpawnRewrite?.();
+      lock.transitionToSpawning();
+      child = spawnDetachedChild(canonicalBin, spec.command.args, spec.command.cwd ?? os.homedir(), buildSanitizedChildEnv(env, spec));
+      if (child.pid !== undefined) lock.transitionToRunning(child.pid);
+    } catch (err) {
+      if (child?.pid !== undefined) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* ignore */ } }
+      try { lock.release(); } catch { /* ignore */ }
+      return { outcome: 'not_run', exitCode: 70, witness: null, error: { code: 'RUNNER_INTERNAL_ERROR', message: (err as Error).message } };
+    }
+    const runRes = await awaitDetachedChild(child, stop, spec.timeoutMs, spec.killGraceMs ?? 15_000, deps.perfNow);
+    const finishedAt = nowIso();
+    const nextFailures = runRes.outcome === 'succeeded' ? 0 : runRes.outcome === 'interrupted' ? prevFailures : prevFailures + 1;
+    const summary = sanitizeWitnessSummary(
+      `outcome=${runRes.outcome} exitCode=${runRes.exitCode ?? 'null'}${runRes.signal ? ` signal=${runRes.signal}` : ''}`,
+    );
+    return finish({
+      v: 1, taskId: spec.taskId, owner: spec.owner, runId, trigger, host, pid: process.pid,
+      startedAt, finishedAt, durationMs: runRes.durationMs, outcome: runRes.outcome,
+      exitCode: runRes.exitCode, signal: runRes.signal, consecutiveFailures: nextFailures,
+      lastSuccessAt: runRes.outcome === 'succeeded' ? finishedAt : prevSuccessAt,
+      lastSuccessRunId: runRes.outcome === 'succeeded' ? runId : prevSuccessRunId,
+      summary,
+    }, runRes.runnerExitCode, runRes.excerpt);
+  } finally {
+    stop.close();
   }
-  const runRes = await awaitDetachedChild(child, spec.timeoutMs, spec.killGraceMs ?? 15_000, deps.perfNow);
-  const finishedAt = nowIso();
-  const nextFailures = runRes.outcome === 'succeeded' ? 0 : runRes.outcome === 'interrupted' ? prevFailures : prevFailures + 1;
-  const summary = sanitizeWitnessSummary(
-    `outcome=${runRes.outcome} exitCode=${runRes.exitCode ?? 'null'}${runRes.signal ? ` signal=${runRes.signal}` : ''}`,
-  );
-  return finish({
-    v: 1, taskId: spec.taskId, owner: spec.owner, runId, trigger, host, pid: process.pid,
-    startedAt, finishedAt, durationMs: runRes.durationMs, outcome: runRes.outcome,
-    exitCode: runRes.exitCode, signal: runRes.signal, consecutiveFailures: nextFailures,
-    lastSuccessAt: runRes.outcome === 'succeeded' ? finishedAt : prevSuccessAt,
-    lastSuccessRunId: runRes.outcome === 'succeeded' ? runId : prevSuccessRunId,
-    summary,
-  }, runRes.runnerExitCode, runRes.excerpt);
 }
 export async function runScheduledTaskByIdInternal(taskId: string, opts: RunScheduledTaskOptionsV1, deps: RunnerInternalDeps = {}): Promise<RunScheduledTaskResultV1> {
   const env = opts.env ?? process.env;
