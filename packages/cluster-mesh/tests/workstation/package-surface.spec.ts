@@ -43,7 +43,7 @@ describe('cluster-mesh workstation package surface', () => {
     expect(manifest.files).toEqual(expect.arrayContaining(['LICENSE', 'NOTICE']));
   });
 
-  it.each(['accounts', 'feedbacks'])('publishes the %s entry with its types', (entry) => {
+  it.each(['accounts', 'domains', 'feedbacks'])('publishes the %s entry with its types', (entry) => {
     expect(manifest.exports[`./${entry}`]).toEqual({
       types: `./dist/${entry}/index.d.ts`,
       import: `./dist/${entry}/index.js`,
