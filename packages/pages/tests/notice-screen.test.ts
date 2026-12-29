@@ -90,6 +90,23 @@ for (const failedChange of [false, true]) {
   });
 }
 
+const loginWithReturn = site + '/auth/login?return_to=%2Fp%2Fcarnet-example';
+for (const [url, destination] of [[wanted, wanted], [loginWithReturn, loginWithReturn], [callback, site + '/auth/login']]) {
+  test(`the notice header signs in from ${new URL(url).pathname}`, async (t) => {
+    const browser = await chromium.launch(await browserOptions(t));
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const requests = await openNotice(page, 'unavailable', 503, url);
+    await page.locator('header').getByRole('button', { name: 'Se connecter' }).click();
+    await page.getByRole('heading', { name: 'Destination' }).waitFor();
+    assert.equal(page.url(), destination);
+    if (url === destination) {
+      assert.equal(await page.evaluate(() => (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming).type), 'reload');
+    }
+    assert.deepEqual(requests, [`GET ${destination} document`]);
+  });
+}
+
 for (const url of ['javascript:alert(1)', 'http://id.example.com/logout', '', undefined]) {
   test(`a logout response with ${url === undefined ? 'no destination' : JSON.stringify(url)} falls back to Retry`, async (t) => {
     const browser = await chromium.launch(await browserOptions(t));

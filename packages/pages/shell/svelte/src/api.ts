@@ -1,4 +1,5 @@
 import type { Account, ArtifactSession, PageAccessChange, PageAccessEntry, PageSummary, PagesApiPort, SharePerson, SiteLoginPort } from '../../../core/src/ports/pages.ts';
+import { OAUTH_CALLBACK_PATH } from '../../../server/ports.ts';
 
 export type SiteAccount = Account & { admin?: boolean; artifacts?: true; readOnly?: boolean; browserUpload?: boolean };
 export const artifactId = typeof document === 'undefined' ? undefined : document.body.dataset.artifactId;
@@ -62,6 +63,11 @@ export const siteLogin = {
 
 export function loginUrl() {
   return '/auth/login?' + new URLSearchParams({ return_to: location.pathname + location.search });
+}
+
+export function retrySignIn() {
+  if (location.pathname === OAUTH_CALLBACK_PATH) location.assign('/auth/login');
+  else location.reload();
 }
 
 export async function logout() {

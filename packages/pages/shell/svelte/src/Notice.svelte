@@ -1,7 +1,6 @@
 <script lang="ts">
   import { Button, Card } from '@sentropic/design-system-svelte';
-  import { OAUTH_CALLBACK_PATH } from '../../../server/ports.ts';
-  import { logout } from './api.ts';
+  import { logout, retrySignIn } from './api.ts';
   import { translate } from './locale.ts';
 
   let { kind }: { kind?: string } = $props();
@@ -21,8 +20,7 @@
     if (busy) return;
     if (!changeAccount) {
       if (expired) location.assign('/');
-      else if (location.pathname === OAUTH_CALLBACK_PATH) location.assign('/auth/login');
-      else location.reload();
+      else retrySignIn();
       return;
     }
     busy = true;

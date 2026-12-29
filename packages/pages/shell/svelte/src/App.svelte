@@ -3,7 +3,7 @@
   import { Copy, Download, Ellipsis, ExternalLink, History, Link2, MessageSquare, Pin, PinOff, Trash2 } from '@lucide/svelte';
   import SharedHeader, { type HeaderService } from '@sentropic/site-header';
   import type { ReaderGate } from '../../../core/src/ports/pages.ts';
-  import { artifactId, artifactPublication, downloadComments, loginUrl, logout, pageError, pages, siteLogin, type SiteAccount } from './api.ts';
+  import { artifactId, artifactPublication, downloadComments, loginUrl, logout, pageError, pages, retrySignIn, siteLogin, type SiteAccount } from './api.ts';
   import { languagePreference, locale, setLocale, translate } from './locale.ts';
   import Reader from './Reader.svelte';
   import Refused from './Refused.svelte';
@@ -223,7 +223,7 @@
     <SharedHeader product="Pages" logoSrc="/SENT-logo-squared.svg" title={page?.title}
       accountName={account?.displayName || account?.email} accountEmail={account?.email}
       locale={$locale} languagePreference={$languagePreference} onLocaleChange={setLocale}
-      onSignIn={() => location.assign(notice ? '/auth/login' : loginUrl())} onSignOut={signOut} {services} />
+      onSignIn={notice ? retrySignIn : () => location.assign(loginUrl())} onSignOut={signOut} {services} />
   {/snippet}
   {#if readingPage && !standalone}
     <FoldingHeader bind:this={folding} {pinned} {shown} {shortcut} canDetach={canFold} {tipSeen}
