@@ -16,16 +16,20 @@ const waitingRow = (body = 'question'): ArtifactCommentRow => ({ commentId: rand
 const tick = async () => { for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r)); };
 
 function setup(readWaiting: (principal: string, page: string) => Promise<ArtifactCommentsRead | null>,
-  flags: { stopped?: boolean; keys?: Set<string> } = {}, opts: { readWaitMs?: number } = {}) {
+  flags: { stopped?: boolean; keys?: Set<string> } = {}, opts: { readWaitMs?: number; readLimitMs?: number;
+    open?: () => Promise<object | null>;
+    find?: (page: string, key: string) => Promise<{ principal: string; expiresAt: Date } | null> } = {}) {
   const writes = createPageWrites();
   const rows: FollowRows = {
     accept: async () => { throw new Error('unused'); },
-    find: async (_page, key) => flags.keys?.has(key) === false ? null : { principal: 'owner', expiresAt: new Date(now) },
+    find: opts.find ?? (async (_page, key) =>
+      flags.keys?.has(key) === false ? null : { principal: 'owner', expiresAt: new Date(now) }),
     isStopped: async () => flags.stopped === true,
     setStopped: async (_page, _principal, stopped) => { flags.stopped = stopped; },
   };
   const service = createFollowService({ rows, pageWrites: writes, readWaiting, clock: { now: () => now },
-    openAsPrincipal: async () => ({}), ...opts });
+    readWaitMs: opts.readWaitMs, readLimitMs: opts.readLimitMs,
+    openAsPrincipal: async () => opts.open ? opts.open() : ({}) });
   return { service, writes, ask: (stored = 0, key = keyA) => service.answer({ artifactId: pageId, instance: 'claude:demo:0123456789ab', key, stored }) };
 }
 
@@ -137,5 +141,91 @@ test('the receipt shows in the display state; waiting is null after a write; the
   flags.stopped = true;
   assert.deepEqual(await restarted.stateForDisplay(pageId),
     { state: 'stopped', instance: null, askedAt: null, waiting: null, receivedAt: null, answeredAt: null });
+});
+
+test('a new key does not inherit the reading held for the former key', async () => {
+  now = 1_800_000_000_000;
+  const keyB = 'b'.repeat(43);
+  const row = waitingRow();
+  let calls = 0;
+  let release: ((read: ArtifactCommentsRead) => void) | undefined;
+  const flags = { keys: new Set([keyA, keyB]) };
+  const { ask } = setup(async () => {
+    calls += 1;
+    if (calls === 1) return new Promise<ArtifactCommentsRead>((resolve) => { release = resolve; });
+    return { rows: [row], truncated: false };
+  }, flags, { readWaitMs: 20 });
+  const firstA = ask(0, keyA);
+  await tick();
+  assert.equal(calls, 1);
+  assert.deepEqual(await ask(0, keyB),
+    { ok: true, body: { state: 'on', waiting: 1, latest: row.createdAt, stored: 0 } },
+    'B reads for itself instead of waiting on the held reading of A');
+  release!({ rows: [row], truncated: false });
+  await firstA;
+  assert.deepEqual(await ask(0, keyB),
+    { ok: true, body: { state: 'on', waiting: 1, latest: row.createdAt, stored: 0 } },
+    'once the held reading is over, B still gets the waiting comment');
+  assert.equal(calls, 2);
+});
+
+test('questions asked together share the held reading', async () => {
+  now = 1_800_000_000_000;
+  const row = waitingRow();
+  let calls = 0;
+  let release: ((read: ArtifactCommentsRead) => void) | undefined;
+  const { ask } = setup(async () => {
+    calls += 1;
+    return new Promise<ArtifactCommentsRead>((resolve) => { release = resolve; });
+  });
+  const pending = Array.from({ length: 10 }, () => ask());
+  await tick();
+  assert.equal(calls, 1, 'one reading for ten questions asked together');
+  release!({ rows: [row], truncated: false });
+  for (const answer of await Promise.all(pending)) {
+    assert.deepEqual(answer, { ok: true, body: { state: 'on', waiting: 1, latest: row.createdAt, stored: 0 } });
+  }
+  assert.equal(calls, 1);
+});
+
+test('a reading that finds no right refuses; a right found again clears the refusal', async () => {
+  now = 1_800_000_000_000;
+  const row = waitingRow();
+  let calls = 0;
+  let mode: 'null' | 'ok' = 'null';
+  let release: ((read: ArtifactCommentsRead | null) => void) | undefined;
+  const { ask } = setup(async () => {
+    calls += 1;
+    if (mode === 'ok') return { rows: [row], truncated: false };
+    return new Promise<ArtifactCommentsRead | null>((resolve) => { release = resolve; });
+  }, {}, { readWaitMs: 20 });
+  const refused = ask();
+  await tick();
+  release!(null);
+  assert.deepEqual(await refused, { ok: false, code: 'follow_unknown' });
+  const timedOut = await ask();
+  assert.deepEqual(timedOut, { ok: true, body: { state: 'on', waiting: 0, latest: 0, stored: 0 } },
+    'the question answers with the last values while the reading goes on');
+  release!(null);
+  await tick();
+  mode = 'ok';
+  assert.deepEqual(await ask(),
+    { ok: true, body: { state: 'on', waiting: 1, latest: row.createdAt, stored: 0 } },
+    'the right is back: the refusal left by the finished reading is cleared');
+  assert.equal(calls, 3);
+});
+
+test('a fresh reading starts again after ten minutes', async () => {
+  now = 1_800_000_000_000;
+  let calls = 0;
+  const { ask } = setup(async () => { calls += 1; return { rows: [], truncated: false }; });
+  await ask();
+  assert.equal(calls, 1);
+  now += 9 * 60_000;
+  await ask();
+  assert.equal(calls, 1, 'still fresh before ten minutes');
+  now += 60_000;
+  await ask();
+  assert.equal(calls, 2, 'ten minutes after the last good reading, a new reading starts');
 });
 
