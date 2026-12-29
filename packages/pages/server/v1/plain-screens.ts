@@ -225,7 +225,7 @@ function screenText(say: Say, screen: PlainScreen, values: Values) {
     case 'own_account': return [say('Un autre administrateur doit agir.', 'Another administrator must act.')];
     case 'block': return [say('Ce compte ne pourra plus publier.', 'This account can no longer publish.'),
       say('Ses pages publiques seront fermées.', 'Their public pages will close.')];
-    case 'blocked': return [say('Ce compte pourra publier de nouveau.', 'This account can publish again.')];
+    case 'blocked': return [say('Ce compte ne peut plus publier.', 'This account can no longer publish.')];
     case 'accept': return [values.publicAcceptance
       ? say('Les visiteurs verront cette version.', 'Visitors will see this version.')
       : say('Le propriétaire pourra la rendre publique.', 'The owner can make it public.')];
