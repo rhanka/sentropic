@@ -63,6 +63,16 @@ function isExpired(entry: DeviceCodeEntry, now = Date.now()): boolean {
   return entry.expiresAt.getTime() <= now;
 }
 
+function purgeExpiredEntries(): void {
+  const now = Date.now();
+  for (const entry of byDeviceCode.values()) {
+    if (isExpired(entry, now)) {
+      byDeviceCode.delete(entry.deviceCode);
+      byUserCode.delete(entry.userCode);
+    }
+  }
+}
+
 function purgeIfExpired(entry: DeviceCodeEntry | undefined): DeviceCodeEntry | undefined {
   if (!entry) return undefined;
   if (isExpired(entry)) {
@@ -84,6 +94,7 @@ export interface IssuedDeviceCode {
  * Issue a new pending device code. No auth required (the binary is not yet enrolled).
  */
 export function issueDeviceCode(requestedDeviceName?: string | null): IssuedDeviceCode {
+  purgeExpiredEntries();
   const now = new Date();
   const deviceCode = crypto.randomUUID();
   const userCode = generateUserCode();

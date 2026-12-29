@@ -5,6 +5,7 @@ import {
   approveDeviceCode,
   findByUserCode,
   clearAll,
+  readDeviceCodeSnapshot,
 } from '../../src/services/device-code-store';
 
 describe('device-code store (unit)', () => {
@@ -90,6 +91,15 @@ describe('device-code store (unit)', () => {
       ok: false,
       reason: 'already_resolved',
     });
+  });
+
+  it('deletes expired codes when issuing a new one', () => {
+    vi.useFakeTimers();
+    const first = issueDeviceCode();
+    vi.advanceTimersByTime(10 * 60 * 1000 + 1000);
+    issueDeviceCode();
+    expect(readDeviceCodeSnapshot()).toEqual({ pending: 1, approved: 0, denied: 0 });
+    expect(findByUserCode(first.userCode)).toBeUndefined();
   });
 
   it('matches user codes case-insensitively', () => {
