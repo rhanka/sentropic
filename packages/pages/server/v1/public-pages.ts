@@ -199,6 +199,14 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
     else await checks.strike(ownerId, releaseId, [administratorReason]);
   }
 
+  async function liftSuspension(artifactId: string, actor: SiteActor) {
+    if (!accounts || !actor.admin || !actor.emailVerified) throw missing();
+    const { principal, present } = await transaction(pool, (client) => admit(finalizeClient(client), artifactId, actor, 'private', 'site', false));
+    if (!await accounts.status(present.ownerId)) return;
+    await accounts.lift(present.ownerId, principal);
+    await auditAccess(finalizeClient(pool), artifactId, principal, 'lift');
+  }
+
   /** For an administrator: the account that owns a page, deleted or not. */
   async function ownerOf(tx: FinalizeTxClient, artifactId: string, actor: SiteActor, lock = false) {
     const principal = principalOf(actor);
@@ -292,7 +300,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   });
 
   return {
-    publicPage, setVisibility, look, openAmong, listStates, setBlocked, setAccepted,
+    publicPage, setVisibility, look, openAmong, listStates, setBlocked, setAccepted, liftSuspension,
     /** What the owner may be told: the number of open pages, and where to write. */
     settings: { maxOpenPages: checks.protection.maxOpenPages, contact: checks.protection.contact },
     /** For an administrator: the title of the page, and whether the account of its owner is blocked. */

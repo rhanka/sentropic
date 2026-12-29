@@ -37,7 +37,7 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
     if (state.refusal === 'provider_unavailable') throw new RequestError(503, state.refusal);
     if (state.refusal) throw new RequestError(state.refusal === 'email_not_verified' ? 403 : 409, state.refusal);
   };
-  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'settings' | 'lookAtOwner' | 'setBlocked' | 'setAccepted'> = {
+  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'settings' | 'lookAtOwner' | 'setBlocked' | 'setAccepted' | 'liftSuspension'> = {
     async look(_id, { sub, admin }) {
       if (!admin) allow(sub);
       return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked, state: state.visibility === 'private' ? undefined
@@ -47,6 +47,10 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
         review: admin ? { releaseId: version, verdict: state.verdict, byPerson: false, reasons: state.verdict === 'refused' ? [{ code: 'password_field', path: 'index.html', line: 42 }] : [] } : undefined };
     },
     settings: { maxOpenPages: 10, contact: 'pages@example.test' },
+    async liftSuspension(_id, actor) {
+      assert.equal(actor.admin, true);
+      if (state.account) state.account = { ...state.account, suspension: undefined };
+    },
     lookAtOwner: async () => ({ title, blocked: state.blocked }),
     async setAccepted(artifactId, releaseId, { admin }, accepted) {
       assert.deepEqual([artifactId, releaseId, admin], [id, version, true]);
@@ -397,6 +401,16 @@ test('a suspension retains the visible release and reports the next step without
   assert.match(blocked.body, /L'ouverture à tous est suspendue/);
   assert.match(blocked.body, /Vos pages privées restent disponibles\./);
   assert.match(blocked.body, /pendant 1 h/);
+  const timed = await call(path('private'), { headers: { Cookie: admin } });
+  assert.match(timed.body, /<form method="post" action="\?to=lift">/);
+  state.account = { next: { administrator: true }, suspension: { code: 'administrator_required', retryAt: null, retryAfterSeconds: null, reasons: [] } };
+  const headers = { ...sameOrigin(site), Cookie: admin };
+  const confirmation = await call(path('lift'), { headers });
+  assert.match(confirmation.body, /Remettre le compteur de refus graves à zéro/);
+  assert.equal(state.account.suspension?.code, 'administrator_required');
+  assert.equal((await call(path('lift'), { headers, method: 'POST' })).status, 303);
+  assert.equal(state.account.suspension, undefined);
+  assert.equal(state.visibility, 'neutral');
 });
 
 test('the JSON window can still read visibility during a read-only period', async (t) => {

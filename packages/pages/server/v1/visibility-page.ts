@@ -62,7 +62,7 @@ export const reopenedByAdministrator = (say: Say, contact?: string) => contact
   ? say(`Seul un administrateur peut rouvrir : écrivez à ${contact} avec le lien de la page.`, `Only an administrator can reopen: write to ${contact} with the link of the page.`)
   : say('Seul un administrateur peut rouvrir.', 'Only an administrator can reopen.');
 
-const button = (to: Visibility | 'block' | 'unblock', label: string) => `<form method="post" action="?to=${to}"><button>${label}</button></form>`;
+const button = (to: Visibility | 'block' | 'unblock' | 'lift', label: string) => `<form method="post" action="?to=${to}"><button>${label}</button></form>`;
 const paragraphs = (...texts: string[]) => texts.map((text) => `<p>${text}</p>`).join('');
 
 /** A title, then what to do. */
@@ -115,6 +115,7 @@ const nextWarning = (say: Say, next: NextSuspension) => 'minutes' in next
   : say("Si une page envoie un mot de passe ou un numéro de carte vers un autre site, l'ouverture sera suspendue jusqu'à la réponse d'un administrateur.",
     'If a page sends a password or card number to another site, opening will be suspended until an administrator responds.');
 const suspendedTitle = (say: Say) => say("L'ouverture à tous est suspendue", 'Opening to everyone is suspended');
+const liftLabel = (say: Say) => say('Lever la suspension', 'Lift suspension');
 const until = (say: Say, next: NextSuspension) => 'minutes' in next
   ? say(`pendant ${duration(say, next.minutes * 60)}`, `for ${duration(say, next.minutes * 60)}`)
   : say("jusqu'à la réponse d'un administrateur", 'until an administrator responds');
@@ -171,6 +172,14 @@ async function decisionPage(say: Say, pages: PublicPages, artifactId: string, ac
     paragraphs(`<a href="?to=private">${say('Annuler', 'Cancel')}</a>`));
 }
 
+async function liftPage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor) {
+  const { title, account } = await pages.look(artifactId, actor, 'private');
+  if (!actor.emailVerified || account?.suspension?.code !== 'administrator_required') throw new RequestError(404, 'page_not_found');
+  return formPage(say, say('Remettre le compteur de refus graves à zéro et autoriser de nouveaux essais ?',
+    'Reset the serious refusal counter and allow new attempts?'), paragraphs(quotedTitle(say, title, artifactId)) +
+    button('lift', liftLabel(say)) + paragraphs(`<a href="?to=private">${say('Annuler', 'Cancel')}</a>`));
+}
+
 /** The page follows the state read from the database. `to` only matters while the page is private. */
 async function statePage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor, to: 'private' | 'neutral') {
   const { title, visibility, isOwner, blocked, state, review, currentCheck, account } = await pages.look(artifactId, actor, to);
@@ -190,9 +199,13 @@ async function statePage(say: Say, pages: PublicPages, artifactId: string, actor
     ? state?.publicState === 'open' ? say('État actuel : Publique', 'Current status: Public')
       : say('État actuel : Publique (version précédente)', 'Current status: Public (previous version)')
     : say('État actuel : Fermée', 'Current status: Closed'));
-  if (account?.suspension) return formPage(say, suspendedTitle(say), paragraphs(name) + currentStatus +
-    suspensionText(say, account.suspension, account.next, pages.settings.contact) + publicLink +
-    refresh(say, to) + (visibility !== 'private' ? close : '') + block);
+  if (account?.suspension) {
+    const lift = actor.admin && actor.emailVerified ? account.suspension.code === 'administrator_required'
+      ? paragraphs(`<a href="?to=lift">${liftLabel(say)}</a>`) : button('lift', liftLabel(say)) : '';
+    return formPage(say, suspendedTitle(say), paragraphs(name) + currentStatus +
+      suspensionText(say, account.suspension, account.next, pages.settings.contact) + publicLink +
+      refresh(say, to) + (visibility !== 'private' ? close : '') + block + lift);
+  }
   if (visibility === 'private' && (currentCheck?.verdict === 'bad' || currentCheck?.verdict === 'refused')) {
     return formPage(say, cannotOpen(say), paragraphs(name) + currentStatus + explained(say, currentCheck.reasons, pages.settings.contact, account?.next) +
       refresh(say, to) + paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`) + block);
@@ -243,7 +256,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
   const to = json && method === 'GET' && search.size === 0 ? 'private' : search.get('to');
   const version = search.get('version') ?? '';
   const decision = actor?.admin === true && (to === 'accept' || to === 'refuse') && pageIdPattern.test(version);
-  const account = actor?.admin === true && (to === 'block' || to === 'unblock');
+  const account = actor?.admin === true && (to === 'block' || to === 'unblock' || to === 'lift');
   const known = (decision && search.size === 2) || ((account || to === 'private' || to === 'neutral') &&
     (search.size === 1 || (json && method === 'GET' && search.size === 0)));
   if (!known || (method !== 'GET' && method !== 'POST')) {
@@ -252,7 +265,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
       paragraphs(say("Rien n'a changé.", 'Nothing has changed.')), known ? 405 : 400);
   }
   // A decision is a click: its answer, and the link after a failure, are the page of the state.
-  const here = `/p/${artifactId}/visibility?to=${decision ? 'private' : to}`;
+  const here = `/p/${artifactId}/visibility?to=${decision || to === 'lift' ? 'private' : to}`;
   const go = (location: string) => new Response(null, { status: 303, headers: { Location: location } });
   if (!actor) return go(`/auth/login?${new URLSearchParams({ return_to: here })}`);
   if (readOnly && (!json || method === 'POST')) return json ? visibilityError(503, 'pages_read_only') : readOnlyPage(say);
@@ -260,12 +273,14 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
     if (method === 'POST') {
       if (to === 'accept' || to === 'refuse') await pages.setAccepted(artifactId, version, actor, to === 'accept');
       else if (to === 'block' || to === 'unblock') await pages.setBlocked(artifactId, actor, to === 'block');
+      else if (to === 'lift') await pages.liftSuspension(artifactId, actor);
       else await pages.setVisibility(artifactId, actor, to, 'site');
       // The page that follows reads the state again.
       return json ? await visibilityJson(pages, artifactId, actor) : go(here);
     }
     if (json) return await visibilityJson(pages, artifactId, actor);
     if (to === 'accept' || to === 'refuse') return await decisionPage(say, pages, artifactId, actor, to, version);
+    if (to === 'lift') return await liftPage(say, pages, artifactId, actor);
     return to === 'block' || to === 'unblock' ? await accountPage(say, pages, artifactId, actor)
       : await statePage(say, pages, artifactId, actor, to === 'neutral' ? to : 'private');
   } catch (cause) {
