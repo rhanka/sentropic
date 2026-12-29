@@ -243,7 +243,7 @@ test('should recognize canonically equivalent verified admin emails', async (t) 
   assert.equal((await recreate({ adminEmails: 'élise@bücher.example/path' }).session(me))?.admin, false);
 });
 
-test('should reject duplicate cookie names on auth routes and session lookup', async (t) => {
+test('should reject a duplicate Pages cookie on auth routes and session lookup', async (t) => {
   const { adapter, idp, start } = await setup(t);
   const { preauth, callback } = await start();
   const duplicate = `${preauth}; ${PREAUTH}=other`;
@@ -254,7 +254,7 @@ test('should reject duplicate cookie names on auth routes and session lookup', a
     await adapter.login(request('/auth/login', duplicate)),
     await adapter.callback(request(callback, duplicate)),
     await adapter.logout(new Request(`${SITE}/auth/logout`, { method: 'POST', headers })),
-    await adapter.logoutDone(request(LOGOUT_DONE_PATH, 'other=first; other=second')),
+    await adapter.logoutDone(request(LOGOUT_DONE_PATH, duplicate)),
   ]) {
     assert.equal(response.status, 400);
     assert.deepEqual(await response.json(), { code: 'duplicate_cookie' });
@@ -266,6 +266,17 @@ test('should reject duplicate cookie names on auth routes and session lookup', a
     return true;
   });
   assert.equal(idp.tokenRequests, 0);
+});
+
+test('should ignore a duplicate cookie of another site', async (t) => {
+  const { adapter, start } = await setup(t);
+  const { preauth, callback } = await start();
+  const foreign = 'other=first; other=second';
+  const signed = await adapter.callback(request(callback, `${foreign}; ${preauth}`));
+  assert.equal(signed.status, 302);
+  const session = cookiePair(signed, SESSION, SESSION_SECONDS);
+  assert.ok(await adapter.session(request('/auth/me', `${session}; ${foreign}`)));
+  await assert.rejects(adapter.session(request('/auth/me', `${session}; ${foreign}; ${SESSION}=second`)), DuplicateCookieError);
 });
 
 test('should expire sealed cookies after their respective lifetimes', async (t) => {
