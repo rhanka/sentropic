@@ -52,7 +52,7 @@ export function createFollowService(deps: FollowServiceDeps) {
           if (read === null) { entry.denied = true; return; }
           const summary = waitingSummary(read.rows, clock.now());
           entry.waiting = summary.waiting; entry.latest = summary.latest; entry.answeredAt = summary.answeredAt;
-          entry.hasRead = true; entry.seenWrites = noted; entry.lastGoodAt = clock.now();
+          entry.hasRead = true; entry.seenWrites = noted; entry.lastGoodAt = clock.now(); entry.denied = false;
         } catch { /* busy or failed: keep the last values, the counter is not kept */ }
         finally { entry.reading = null; }
       })();
@@ -78,7 +78,7 @@ export function createFollowService(deps: FollowServiceDeps) {
         waiting: entry?.waiting ?? 0, latest: entry?.latest ?? 0, hasRead: entry?.hasRead ?? false,
         seenWrites: entry?.seenWrites ?? deps.pageWrites.count(input.artifactId),
         lastGoodAt: entry?.lastGoodAt ?? 0, answeredAt: entry?.answeredAt ?? null,
-        reading: entry?.reading ?? null, denied: false, receivedAt: null, receivedFor: 0 };
+        reading: null, denied: false, receivedAt: null, receivedFor: 0 };
       entries.set(input.artifactId, entry);
     }
     entry.instance = input.instance; entry.askedAt = now; entry.principal = row.principal;
@@ -91,7 +91,7 @@ export function createFollowService(deps: FollowServiceDeps) {
         return { ok: false, code: 'follow_unknown' };
       }
       // The receipt: the stored value came back at the newest waiting change.
-      if (entry.latest > 0 && entry.stored >= entry.latest && entry.receivedFor !== entry.latest) {
+      if (entry.latest > 0 && entry.stored >= entry.latest && entry.latest > entry.receivedFor) {
         entry.receivedFor = entry.latest;
         entry.receivedAt = now;
       }
@@ -108,7 +108,8 @@ export function createFollowService(deps: FollowServiceDeps) {
       receivedAt: null, answeredAt: null } : null;
     return { state: stopped ? 'stopped' : 'on', instance: entry.instance, askedAt: entry.askedAt,
       waiting: entry.hasRead && deps.pageWrites.count(artifactId) === entry.seenWrites ? entry.waiting : null,
-      receivedAt: entry.receivedAt, answeredAt: entry.answeredAt };
+      receivedAt: entry.latest > 0 && entry.stored >= entry.latest ? entry.receivedAt : null,
+      answeredAt: entry.answeredAt };
   }
 
   // The follow tool: only the page owner accepts a key, checked through the
