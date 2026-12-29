@@ -14,14 +14,14 @@
     approveCommentContext, commentApprovalLabels, commentOriginContext, type ApproveComment, type CommentOriginView,
   } from '../comment-labels.ts';
 
+  const commentOrigin = getContext<CommentOriginView | undefined>(commentOriginContext);
+  const approvalAction = getContext<(() => ApproveComment | undefined) | undefined>(approveCommentContext);
+  const approvalId = $props.id();
   let { thread, props, number, place, orphan, back, reveal }: {
     thread: ReviewThread; props: ThreadPanelProps; number: number; place: string;
     orphan: boolean; back: () => void; reveal: () => void;
   } = $props();
   const lookup = getContext<(key?: string) => { anchor: ReviewAnchor; missing: boolean; limited: boolean } | undefined>('pages-review');
-  const commentOrigin = getContext<CommentOriginView | undefined>(commentOriginContext);
-  const approvalAction = getContext<(() => ApproveComment | undefined) | undefined>(approveCommentContext);
-  const approvalId = $props.id();
   const saved = $derived(lookup(thread.threadId));
   const labels = $derived(resolveReviewLabels(props.labels));
   const closed = $derived(thread.state === 'closed');

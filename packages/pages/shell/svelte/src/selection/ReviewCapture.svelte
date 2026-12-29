@@ -5,6 +5,7 @@
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
   import { locale, translate } from '../locale.ts';
+  import { commentOriginContext, type CommentOriginView } from '../comment-labels.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
   import { geometrySource, locate, tableIndex } from './geometry.ts';
   import { describe, hoverLabel } from './labels.ts';
@@ -12,7 +13,6 @@
   import Overlay from './Overlay.svelte';
   import Draft from './Draft.svelte';
   import { submitTouch } from './submit-touch.ts';
-  import { commentOriginContext, type CommentOriginView } from '../comment-labels.ts';
 
   let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
     onReady: () => void;

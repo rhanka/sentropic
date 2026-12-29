@@ -23,6 +23,7 @@
 
 ## Feedback Loop
 - [x] Skip the drafts merge following the conflict in BRANCH.md.
+- [x] Keep origin and approval declarations clear of draft setup and submission changes.
 
 ## Orchestration Mode
 - [x] Single screen branch based on `origin/feat/pages-comment-origin`.
