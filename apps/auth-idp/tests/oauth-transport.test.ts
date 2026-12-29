@@ -7,7 +7,11 @@ vi.mock('../web/src/lib/api', () => ({ apiFetchResponse: vi.fn() }));
 
 const request = vi.mocked(apiFetchResponse);
 const policy = () => Response.json({ magicLinkSignIn: true });
-const expired = () => Response.json({ error: 'invalid_request' }, { status: 400 });
+const invalidRequest = (description: string) => Response.json({
+  error: 'invalid_request',
+  error_description: description,
+}, { status: 400 });
+const expired = () => invalidRequest('OAuth continuation is invalid or expired.');
 
 afterEach(() => {
   request.mockReset();
@@ -17,12 +21,18 @@ afterEach(() => {
 describe('IdP login policy', () => {
   it('keeps the per-client sign-in policy for active requests', async () => {
     request.mockResolvedValueOnce(policy());
-    await expect(fetchOAuthLoginPolicy('fixture')).resolves.toEqual({ expired: false, magicLinkSignIn: true });
+    await expect(fetchOAuthLoginPolicy('fixture')).resolves.toEqual({ magicLinkSignIn: true, notice: null });
   });
 
   it('does not report an outage as an expired request', async () => {
     request.mockResolvedValueOnce(new Response(null, { status: 503 }));
-    await expect(fetchOAuthLoginPolicy('fixture')).resolves.toEqual({ expired: false, magicLinkSignIn: false });
+    await expect(fetchOAuthLoginPolicy('fixture')).resolves.toEqual({ magicLinkSignIn: false, notice: 'unavailable' });
+  });
+
+  it('does not report an unknown client as an expired request', async () => {
+    request.mockResolvedValueOnce(invalidRequest('Unknown OAuth client.'));
+    await expect(resumeOAuthContinuation('fixture')).resolves.toBe('unavailable');
+    expect(request).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -40,9 +50,21 @@ describe('IdP OAuth resume', () => {
   });
 
   it('keeps other authorization refusals separate from expiry', async () => {
-    request.mockResolvedValueOnce(policy()).mockResolvedValueOnce(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    request.mockResolvedValueOnce(policy()).mockResolvedValueOnce(invalidRequest('Unknown OAuth client.'));
     await expect(resumeOAuthContinuation('fixture')).resolves.toBe('unavailable');
   });
+
+  it.each(['/auth/login?continue=fixture', 'https://example.com/callback?error=access_denied'])(
+    'does not navigate to an authorize refusal at %s', async (location) => {
+      const assign = vi.fn();
+      vi.stubGlobal('window', { location: { origin: 'https://idp.example.com', assign } });
+      request.mockResolvedValueOnce(policy()).mockResolvedValueOnce(new Response(null, {
+        headers: { Location: location },
+      }));
+      await expect(resumeOAuthContinuation('fixture')).resolves.toBe('unavailable');
+      expect(assign).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ['/auth/oauth/consent?state=fixture', 'https://idp.example.com/auth/oauth/consent?state=fixture'],

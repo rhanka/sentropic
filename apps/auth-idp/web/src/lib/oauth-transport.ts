@@ -47,28 +47,39 @@ export const createIdpOAuthConsentTransport = (
   },
 });
 
+export type OAuthResumeNotice = 'expired' | 'unavailable';
+
+const classifyRefusal = async (response: Response): Promise<OAuthResumeNotice> => {
+  if (response.status === 400) {
+    const data = (await response.json()) as { error?: unknown; error_description?: unknown };
+    if (data?.error === 'invalid_request' && data.error_description === 'OAuth continuation is invalid or expired.') {
+      return 'expired';
+    }
+  }
+  return 'unavailable';
+};
+
 export const fetchOAuthLoginPolicy = async (
   continuation: string,
-): Promise<{ magicLinkSignIn: boolean; expired: boolean }> => {
+): Promise<{ magicLinkSignIn: boolean; notice: OAuthResumeNotice | null }> => {
   try {
     const params = new URLSearchParams({ continue: continuation });
     const response = await apiFetchResponse(`${IDP_OAUTH_PATH}/login-policy?${params.toString()}`, {
       method: 'GET',
       cache: 'no-store',
     });
-    if (!response.ok) return { magicLinkSignIn: false, expired: response.status === 400 };
+    if (!response.ok) return { magicLinkSignIn: false, notice: await classifyRefusal(response) };
     const data = (await response.json()) as { magicLinkSignIn?: unknown };
-    return { magicLinkSignIn: data?.magicLinkSignIn === true, expired: false };
+    return { magicLinkSignIn: data?.magicLinkSignIn === true, notice: null };
   } catch {
-    return { magicLinkSignIn: false, expired: false };
+    return { magicLinkSignIn: false, notice: 'unavailable' };
   }
 };
 
-export type OAuthResumeNotice = 'expired' | 'unavailable';
-
 // Recheck the sealed request immediately before resuming authorize on the IdP.
 export const resumeOAuthContinuation = async (continuation: string): Promise<OAuthResumeNotice | null> => {
-  if ((await fetchOAuthLoginPolicy(continuation)).expired) return 'expired';
+  const { notice } = await fetchOAuthLoginPolicy(continuation);
+  if (notice) return notice;
   try {
     const params = new URLSearchParams({ continue: continuation });
     const response = await apiFetchResponse(`${IDP_OAUTH_PATH}/authorize?${params.toString()}`, {
@@ -77,12 +88,9 @@ export const resumeOAuthContinuation = async (continuation: string): Promise<OAu
       redirect: 'error',
     });
     // Authorize can still see the continuation expire between the two requests.
-    if (response.status === 400) {
-      const data = (await response.json()) as { error?: unknown };
-      return data?.error === 'invalid_request' ? 'expired' : 'unavailable';
-    }
+    if (!response.ok) return await classifyRefusal(response);
     const location = response.headers.get('Location');
-    if (!response.ok || !location) return 'unavailable';
+    if (!location) return 'unavailable';
     // Only the IdP's authorize response can provide a client redirect.
     const target = new URL(location, window.location.origin);
     if (target.username || target.password) return 'unavailable';
@@ -90,6 +98,10 @@ export const resumeOAuthContinuation = async (continuation: string): Promise<OAu
       target.origin === window.location.origin || ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)
     );
     if (target.protocol !== 'https:' && !allowedHttp) return 'unavailable';
+    if (target.searchParams.has('error') && !target.searchParams.has('code')) return 'unavailable';
+    if (target.origin === window.location.origin && ['/auth/login', '/auth/register'].includes(target.pathname)) {
+      return 'unavailable';
+    }
     window.location.assign(target.href);
     return null;
   } catch {
