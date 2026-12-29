@@ -3,13 +3,23 @@
 // that the workstation sees on its own loopback. Either one can be lost (see ../edge.ts for each word):
 //   http://127.0.0.1:9443/?who=phone&how=end|silence|leave|deaf&ms=5000        and who=workstation
 import { readFileSync } from 'node:fs';
-import { createServer as createControl } from 'node:http';
+import { createServer as createControl, get } from 'node:http';
 import { connect, createServer } from 'node:net';
 import { listenTierHosts } from '../../tests/browser-gate/tier-hosts.ts';
 
 const folder = '/run-dir/gate';
 const record = (t, fields = {}) => { console.log(JSON.stringify({ at: Date.now(), t, ...fields })); };
-listenTierHosts(JSON.parse(readFileSync(`${folder}/tier.json`, 'utf8')), folder, record);
+const tier = JSON.parse(readFileSync(`${folder}/tier.json`, 'utf8'));
+// The identity provider of the gate takes the style and the script of its page from the site by its address. The instance answers to
+// its public name alone, so that name goes with the request. Nothing else in this program uses fetch.
+globalThis.fetch = (address) => new Promise((resolve, reject) => {
+  get(address, { headers: { host: new URL(tier.origin).host } }, (answer) => {
+    const parts = [];
+    answer.on('data', (part) => parts.push(part)).on('error', reject)
+      .on('end', () => resolve(new Response(Buffer.concat(parts), { status: answer.statusCode, headers: { 'content-type': answer.headers['content-type'] ?? 'text/plain' } })));
+  }).on('error', reject);
+});
+listenTierHosts(tier, folder, record);
 
 function network(who, address, port) {
   const [pairs, left] = [new Set(), new Set()];
