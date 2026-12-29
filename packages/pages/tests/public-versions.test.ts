@@ -219,6 +219,7 @@ test('after the refusal of an administrator the same files stay closed, until an
   const shown = async (id: string) => (await pages.publicPage(id))?.releaseId;
   const { id, first } = await publish(good('Page'));
   await pages.setVisibility(id, owner, 'neutral', 'site');
+  await db.query("UPDATE pages_app.public_checks SET decided_by='prior-admin' WHERE release_id=$1", [first]);
   const second = await next(id, good('Second'));
   await pages.hooks.after(id);
   for (const who of [owner, { ...admin, emailVerified: false }]) await assert.rejects(pages.setAccepted(id, second, who, false), { code: 'page_not_found' });

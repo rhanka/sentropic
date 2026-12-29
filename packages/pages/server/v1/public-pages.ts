@@ -82,7 +82,7 @@ function publicState(row: PageCheckRow): PublicState | undefined {
   const checked = checkedState(row);
   const refused = checked?.verdict === 'refused' || checked?.verdict === 'bad';
   return { visibility, publicState: refused ? 'refused' : shown && shown === present ? 'open' : 'waiting',
-    publicReleaseId: admin_closed ? null : shown, reasons: refused ? checked.reasons : [] };
+    publicReleaseId: admin_closed ? null : shown, reasons: refused ? checked?.reasons ?? [] : [] };
 }
 
 /** The only place that decides whether everyone can open a page. */
@@ -295,8 +295,11 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   /** The site lists private pages too, including the result of a failed first opening. */
   async function listStates(ids: readonly string[], actor: SiteActor): Promise<Map<string, WindowState>> {
     const suspended = ids.length > 0 && await accounts?.status(principalOf(actor));
-    return new Map((await readStates(ids)).map((row) => [row.artifact_id, suspended ? 'suspended'
-      : windowState(publicState(row)?.publicState ?? (checkedState(row)?.verdict === 'ok' || !checkedState(row) ? 'private' : 'refused'))]));
+    return new Map<string, WindowState>((await readStates(ids)).map((row) => {
+      const verdict = checkedState(row)?.verdict;
+      const state = publicState(row)?.publicState ?? (verdict === 'bad' || verdict === 'refused' ? 'refused' : 'private');
+      return [row.artifact_id, suspended ? 'suspended' : windowState(state)];
+    }));
   }
 
   /** Checks a version of a page already open, and shows it when it is accepted. */

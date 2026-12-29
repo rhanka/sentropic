@@ -368,6 +368,9 @@ test('the sharing window reads the future address and receives the resulting sta
   assert.equal(opened.status, 200);
   assert.equal(opened.headers.location, undefined);
   assert.equal(JSON.parse(opened.body).state, 'checking');
+  const posted = await call(path('neutral'), { method: 'POST', headers: { ...sameOrigin(site), Cookie: headers.Cookie,
+    'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(JSON.parse(posted.body).state, 'checking');
   state.seen = { publicState: 'refused', reasons: [{ code: 'card_field', path: 'index.html', line: 1 }] };
   assert.deepEqual(JSON.parse((await read()).body).reasons, state.seen.reasons);
   const noSession = await call(path('private'), { headers: { Accept: 'application/json' } });

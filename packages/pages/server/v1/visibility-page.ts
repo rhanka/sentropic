@@ -13,7 +13,7 @@ export const wantsVisibilityJson = (accept: string | undefined) => accept?.split
   const [type, ...parameters] = entry.trim().toLowerCase().split(';');
   return type === 'application/json' && !parameters.some((value) => /^\s*q\s*=\s*0(?:\.0*)?\s*$/.test(value));
 }) === true;
-const jsonHeaders = { 'Cache-Control': 'no-store', Vary: 'Accept' };
+const jsonHeaders = { 'Cache-Control': 'no-store', Vary: 'Accept, Content-Type' };
 export const visibilityError = (status: number, code: string, details = {}, retryAfter?: number) =>
   Response.json({ error: { code, ...details } }, { status,
     headers: { ...jsonHeaders, ...(retryAfter !== undefined && { 'Retry-After': String(retryAfter) }) } });
@@ -83,8 +83,6 @@ function refusal(say: Say, code: string, actor: SiteActor, maxOpenPages: number)
     case 'limit_exceeded': return [say(`Vous avez déjà ${maxOpenPages} pages ouvertes à tous, c'est le maximum`,
       `You already have ${maxOpenPages} pages open to everyone, which is the maximum`),
     say('Refermez-en une, puis réessayez.', 'Close one, then try again.')];
-    case 'provider_unavailable': return [say("La vérification n'est pas disponible", 'The check is not available'),
-      say("Rien n'a changé. Réessayez plus tard.", 'Nothing has changed. Try again later.')];
     case 'own_account': return [say("C'est votre propre compte", 'This is your own account'),
       say('Un autre administrateur doit le faire.', 'Another administrator must do this.')];
     default: return [say("Cette page n'est pas accessible avec ce compte", 'This page is not available with this account'),
@@ -328,6 +326,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
       return formPage(say, say('Vérification indisponible', 'Check unavailable'),
         paragraphs(text) + button('neutral', say('Réessayer', 'Try again')), cause.status);
     }
+    if (cause.code === 'provider_unavailable') return failurePage(say, method === 'POST', here);
     if (cause instanceof CheckRefused) return formPage(say, cannotOpen(say), explained(say, cause.reasons, pages.settings.contact, cause.next) +
       paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`), cause.status);
     const [heading, text] = refusal(say, cause.code, actor, pages.settings.maxOpenPages);

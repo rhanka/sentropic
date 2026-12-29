@@ -72,7 +72,7 @@ test('a text decoded to become page, script or address is refused, a text decode
 });
 
 test('short, hand-written fixtures with Vite and esbuild output shapes remain readable', async () => {
-  const vite = 'const e=document.createElement("link");if(e.relList?.supports("modulepreload"))return;for(const r of document.querySelectorAll("link[rel=modulepreload]"))fetch(r.href);';
+  const vite = '(()=>{const e=document.createElement("link");if(e.relList?.supports("modulepreload"))return;for(const r of document.querySelectorAll("link[rel=modulepreload]"))fetch(r.href)})();';
   const esbuild = 'var r=Object.defineProperty;var t=(e,n)=>r(e,"name",{value:n,configurable:!0});var s=t(e=>e?.target?.textContent??"","read");';
   assert.equal(await codes(vite, 'vite.js'), '');
   assert.equal(await codes(esbuild, 'esbuild.js'), '');

@@ -1121,7 +1121,9 @@ export function createSiteRouter(options: SiteOptions) {
     const method = route.req.method;
     const path = route.path;
     const choice = visibilityPath.exec(path);
-    const visibilityJson = choice !== null && wantsVisibilityJson(route.req.headers.accept);
+    const acceptsJson = wantsVisibilityJson(route.req.headers.accept) || (method === 'POST' &&
+      wantsVisibilityJson(route.req.headers['content-type']));
+    const visibilityJson = choice !== null && acceptsJson;
     if (visibilityJson) {
       if (!v1?.publicPages) return visibilityError(404, 'not_found');
       if (method !== 'GET' && method !== 'POST') return visibilityError(405, 'method_not_allowed');

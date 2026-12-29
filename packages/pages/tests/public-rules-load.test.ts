@@ -49,6 +49,6 @@ test('the largest version is read in a bounded time, with pauses, whatever it ho
     t.diagnostic(`${name}: ${Math.round(time)} ms, longest pause ${Math.round(delay.max / 1e6)} ms, ${Math.round((peak - before) / 1024 / 1024)} MiB`);
     // A wide limit, only against a cost that grows faster than the text: the machine of the test may be busy.
     assert.ok(time < 10_000, `${name}: ${time} ms`);
-    if (verdict === 'refused') assert.equal(found.verdict, 'refused', name);
+    assert.equal(found.verdict, verdict, name);
   }
 });
