@@ -29,7 +29,7 @@ import { readRemoteControlKillFlag, remoteControlKillFlagFile } from "../../../.
 import { cancelAutomaticStart } from "../../../remote-setting.js";
 import { cliHost } from "../../../../conversation/adapters/registry.js";
 import type { Cli } from "../../../../conversation/adapters/contract.js";
-import { captureProof } from "./conversation-consent.js";
+import { CAPTURE_TOOLS, captureProof } from "./conversation-consent.js";
 import { listPresenceWithDiagnostics } from "../local-files/presence.js";
 import { claudeProof, sameOwner, type FindClaude } from "./resume-shares.js";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
@@ -727,7 +727,7 @@ async function remoteOn(
   const reservation = reserveShareRevision();
   const shareRevision = reservation.revision;
   const candidates = liveChat && identity.tool !== "claude" ? await Promise.all(
-    (identity.tool ? [identity.tool] : ["codex", "gemini", "agy", "vibe", "muse", "opencode"] as const)
+    (identity.tool ? [identity.tool] : CAPTURE_TOOLS)
       .map(async tool => ({ tool, proof: await captureProof(tool, sid, owner, shareRevision) }))
   ) : [];
   const matches = candidates.filter(item => item.proof);
