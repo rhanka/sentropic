@@ -183,13 +183,35 @@ test('a session that is not open and leaves the list for good gives its text bac
     f.change([work.sid]);
     assert.deepEqual([said(f.root), f.fields()[0].value], [['Text written for “Build review 2”'], 'for the report']);
   });
-  await t.test('its workstation is away', async (t) => {
+  // The open session closes with an empty list: its own text is then given back.
+  for (const [name, offline, texts] of [['its workstation is away', true, []], ['the list could not be made', undefined, ['Text written for “Weekly report”']]] as const) await t.test(name, async (t) => {
     const f = await written(t);
-    f.sockets[0].emit({ ...snapshotEnd(3, 'desk', 'b'), partCount: 0, totalRows: 0, offline: true } as never);
-    assert.deepEqual(said(f.root), []);
+    f.sockets[0].emit({ ...snapshotEnd(3, 'desk', 'b'), partCount: 0, totalRows: 0, offline } as never);
+    assert.deepEqual(said(f.root), texts);
     f.sockets[0].emit(snapshotPart(4, 'desk', 'c', [work, other]));
     f.sockets[0].emit({ ...snapshotEnd(5, 'desk', 'c'), totalRows: 2 });
-    assert.deepEqual([said(f.root), f.open()], [[], ['for the build']]);
+    assert.deepEqual([said(f.root), f.open()], [texts, ['for the build']]);
+  });
+  await t.test('the list omits some sessions', async (t) => {
+    const f = await written(t);
+    f.sockets[0].emit(snapshotPart(3, 'desk', 'b', [other]));
+    f.sockets[0].emit(snapshotEnd(4, 'desk', 'b', 1));
+    assert.deepEqual(said(f.root), []);
+    f.sockets[0].emit(snapshotPart(5, 'desk', 'c', [other]));
+    f.sockets[0].emit(snapshotEnd(6, 'desk', 'c'));
+    assert.deepEqual(said(f.root), ['Text written for “Build review”'], 'and then none');
+  });
+  await t.test('a later row without its title', async (t) => {
+    const f = await page(t);
+    const titled = { ...work, name: undefined, summary: { name: 'Menu review' } } as typeof work;
+    const change = (catSeq: number, upserts: typeof work[], removes: string[] = []) => f.sockets[0].emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', upserts, removes });
+    change(3, [titled]);
+    openConversation(f.root, 'Menu review').click();
+    f.write('for the menu');
+    f.open(other);
+    change(4, [{ ...work, name: undefined }]);
+    change(5, [], [work.sid]);
+    assert.deepEqual(said(f.root), ['Text written for “Menu review”']);
   });
 });
 

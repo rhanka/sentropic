@@ -15,14 +15,16 @@ export interface Sent {
 /** What a person wrote in a field and has not sent, or what left it without an answer. */
 export interface Draft { text: string; sent?: Sent; /** The person took back a text that may have arrived: it is said until a text arrives. */ unsure?: boolean }
 export interface Drafts { readonly conversation: Draft; readonly terminal: Draft }
+/** The session of these texts: its last row, and the one that named it when it was opened, as in the list. */
+interface Kept extends Drafts { readonly nodeId: string; row: CatalogueRow; readonly named: CatalogueRow }
 
 /**
  * `lose` receives a text whose session closed: it is for no other one, and it stays with the person.
  * The texts that were not sent, for each session: leaving one for another, or for the list, loses none.
  * They stay in the memory of this page only, and leave it with the session, its share or the account.
  */
-export function draftBook(lose: (text: string, nodeId: string, row: CatalogueRow) => void = () => {}) {
-  const kept = new Map<string, Drafts & { readonly nodeId: string; row: CatalogueRow }>();
+export function draftBook(lose: (text: string, from: Kept) => void = () => {}) {
+  const kept = new Map<string, Kept>();
   const runOf = ({ generation, incarnation, shareRevision }: CatalogueRow) => JSON.stringify([generation, incarnation, shareRevision]);
   const key = (nodeId: string, sid: string) => JSON.stringify([nodeId, sid]);
   return {
@@ -30,8 +32,8 @@ export function draftBook(lose: (text: string, nodeId: string, row: CatalogueRow
       const found = kept.get(key(nodeId, row.sid));
       // The same session can come back with another run or another share: this text was not for it.
       if (found && runOf(found.row) === runOf(row)) return found;
-      if (found?.conversation.text) lose(found.conversation.text, nodeId, found.row);
-      const fresh = { nodeId, row, conversation: { text: '' }, terminal: { text: '' } };
+      if (found?.conversation.text) lose(found.conversation.text, found);
+      const fresh = { nodeId, row, named: row, conversation: { text: '' }, terminal: { text: '' } };
       kept.set(key(nodeId, row.sid), fresh);
       return fresh;
     },
@@ -39,18 +41,18 @@ export function draftBook(lose: (text: string, nodeId: string, row: CatalogueRow
     forget(nodeId: string, sid: string) {
       const found = kept.get(key(nodeId, sid));
       if (found) {
-        if (found.conversation.text) lose(found.conversation.text, nodeId, found.row);
+        if (found.conversation.text) lose(found.conversation.text, found);
         found.conversation.text = found.terminal.text = '';
         found.conversation.sent = found.conversation.unsure = undefined;
       }
       kept.delete(key(nodeId, sid));
     },
-    /** The live list of a workstation: a session that is not in it any more, or that another run or share replaced, leaves its text to `lose`. */
-    prune(nodeId: string, find: (sid: string) => CatalogueRow | undefined) {
+    /** The list of a workstation: a session that another run or share replaced leaves its text to `lose`, and so does one that a `whole` list has no more. */
+    prune(nodeId: string, find: (sid: string) => CatalogueRow | undefined, whole: boolean) {
       for (const one of [...kept.values()].filter((entry) => entry.nodeId === nodeId)) {
         const row = find(one.row.sid);
         if (row && openable(row) && runOf(row) === runOf(one.row)) one.row = row;
-        else this.forget(nodeId, one.row.sid);
+        else if (row || whole) this.forget(nodeId, one.row.sid);
       }
     },
     clear() { kept.clear(); },

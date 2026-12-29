@@ -244,7 +244,12 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     get needsAnswer() { return entries.some(needsYou); },
     get available() { return entries.some((entry) => !entry.away && openable(entry.row)); },
     /** The name of a session and of its workstation, for a text that outlives it. */
-    source(nodeId: string, row: SessionRow) { return [nameOf(doc, { row }), published.get(nodeId)?.station].filter(Boolean).join(' · '); },
+    source({ nodeId, row, named }: Pick<Entry, 'nodeId' | 'row' | 'named'>) { return [nameOf(doc, { row, named }), published.get(nodeId)?.station].filter(Boolean).join(' · '); },
+    /** Whether a session that is not in this list is gone. An empty list also comes when the workstation could not make it, and one that omits some does not say which. */
+    whole(nodeId: string) {
+      const slice = published.get(nodeId);
+      return !!slice && !slice.offline && !slice.omitted && slice.rows.size > 0;
+    },
     row(nodeId: string, sid: string) { return published.get(nodeId)?.rows.get(sid); },
     /** This session, else the open one, else the first one. */
     focus(nodeId?: string, sid?: string) { return pane.focusSession(nodeId !== undefined && sid !== undefined ? idOf(nodeId, sid) : undefined); },

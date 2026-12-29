@@ -167,7 +167,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
   const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
-  const drafts = draftBook((text, nodeId, row) => giveBack(text, catalogue.source(nodeId, row)));
+  const drafts = draftBook((text, from) => giveBack(text, catalogue.source(from)));
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
@@ -547,8 +547,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
                 } else active?.back();
                 chat?.changed();
               }
-              // The other sessions that this list has no more, or has under another share. Without its workstation it says nothing of them.
-              if (!catalogue.away(frame.nodeId)) drafts.prune(frame.nodeId, (sid) => catalogue.row(frame.nodeId, sid));
+              // The other sessions that this list has no more, or has under another share.
+              drafts.prune(frame.nodeId, (sid) => catalogue.row(frame.nodeId, sid), catalogue.whole(frame.nodeId));
               syncPane();
               if (autoSelect && !activeRow && !drawer && !left && !options.stopping?.() && (!lastConnState || serves(lastConnState))) {
                 const preferred = catalogue.preferred();
