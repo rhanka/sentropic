@@ -1,4 +1,4 @@
-import type { AuthHonoConsentGrant, AuthHonoConsentStorePort } from '@sentropic/auth-hono';
+import { hasOfflineCoverage, type AuthHonoConsentGrant, type AuthHonoConsentStorePort } from '@sentropic/auth-hono';
 import { IdentityCustodyErrorV1, oauthTenantStoreV1 } from '@sentropic/cluster-mesh';
 import { randomUUID } from 'node:crypto';
 import { and, eq, isNull, type SQL } from 'drizzle-orm';
@@ -101,14 +101,18 @@ export const createConsentStoreAdapter = (
       const timestamp = now();
       // Concurrent approvals serialize on the user row before reading the generic scope union.
       const [existing] = await tx
-        .select({ scopes: oauthConsents.scopes })
+        .select()
         .from(oauthConsents)
         .where(grantFilter(userId, clientId, key.tid))
         .limit(1);
       const live = await hasAuthority(identity, key);
       const merged = Array.from(new Set([...(live ? existing?.scopes ?? [] : []), ...scopes]));
-      // A new approval replaces the offline set and epoch; online unions confer no offline authority.
-      const evidence = offline ? {
+      // An approval that the live offline grant already covers keeps its epoch: a new one would revoke the
+      // renewals of the account's other agents that share this client (0022). A wider approval replaces
+      // the offline set and epoch; online unions confer no offline authority.
+      const covered = offline !== undefined && live && hasOfflineCoverage(existing ?? null,
+        { issuer: offline.issuer, resource: offline.resource, scope: scopes.join(' ') });
+      const evidence = offline && !covered ? {
         offlineGrantId: randomUUID(), offlineIssuer: offline.issuer, offlineScopes: scopes,
         approvedResources: offline.resource ? [offline.resource] : [],
         defaultAudienceApproved: offline.resource === null, offlineConsentedAt: timestamp,
