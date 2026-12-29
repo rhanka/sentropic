@@ -5,7 +5,7 @@ import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_ATTRIBUTION, PAGE_ATTRIBUTION } fr
 
 test('a confirmed comment is usable without rereading the page and a retry uses the same writes', async t=>{
   const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
-  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:(key:string)=>key==='locale'?'fr':null}});
   t.after(()=>{
     if(storage) Object.defineProperty(globalThis,'localStorage',storage);
     else Reflect.deleteProperty(globalThis,'localStorage');
@@ -230,7 +230,7 @@ test('an AI edit receipt shows the approval even when the following listing fail
 
 test('a first comment by an unlabelled reader is shown at once under the reader name', async t=>{
   const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
-  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:(key:string)=>key==='locale'?'fr':null}});
   t.after(()=>{
     if(storage) Object.defineProperty(globalThis,'localStorage',storage);
     else Reflect.deleteProperty(globalThis,'localStorage');
@@ -269,7 +269,7 @@ test('a first comment by an unlabelled reader is shown at once under the reader 
 
 test('an edit returns the accepted text and pins the next edit to the new hash', async t=>{
   const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
-  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:(key:string)=>key==='locale'?'fr':null}});
   t.after(()=>{
     if(storage) Object.defineProperty(globalThis,'localStorage',storage);
     else Reflect.deleteProperty(globalThis,'localStorage');

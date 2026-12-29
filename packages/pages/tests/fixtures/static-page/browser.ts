@@ -228,8 +228,10 @@ async function ensureBrowserRoot(signal: AbortSignal | undefined): Promise<strin
 }
 
 export async function browserOptions(t: TestContext): Promise<LaunchOptions> {
-  if (process.env.PAGES_TEST_CHROMIUM) return { executablePath: process.env.PAGES_TEST_CHROMIUM };
-  if (process.platform !== 'linux' || !await access('/etc/alpine-release').then(() => true, () => false)) return {};
+  // Pages opens in the language of the browser: the suites expect French unless they choose.
+  const args = ['--accept-lang=fr-FR'];
+  if (process.env.PAGES_TEST_CHROMIUM) return { executablePath: process.env.PAGES_TEST_CHROMIUM, args };
+  if (process.platform !== 'linux' || !await access('/etc/alpine-release').then(() => true, () => false)) return { args };
 
   // The Wave 0 runner is an unprivileged Alpine container whose TMPDIR is a
   // RAM-backed tmpfs under the container memory cap. Unpack the pinned browser
@@ -242,6 +244,7 @@ export async function browserOptions(t: TestContext): Promise<LaunchOptions> {
   await writeFile(fonts, `<?xml version="1.0"?><fontconfig><dir>${root}/usr/share/fonts</dir><cachedir>${fontDir}/cache</cachedir></fontconfig>`);
   return {
     executablePath: join(root, 'usr/lib/chromium/chromium-headless-shell'),
+    args,
     env: {
       ...process.env,
       LD_LIBRARY_PATH: ['lib', 'usr/lib', 'usr/lib/chromium', 'usr/lib/pulseaudio']
