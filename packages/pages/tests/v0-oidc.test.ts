@@ -7,11 +7,18 @@ import { AUTHORIZE, END_SESSION, startFakeIdp } from './fixtures/v0/oidc.ts';
 
 const SITE = 'https://pages.sent-tech.ca';
 const PREAUTH = '__Host-pages_preauth';
+const RETURN = '__Host-pages_return';
 const SESSION = '__Host-pages_session';
 const SESSION_SECONDS = 168 * 60 * 60;
+const RETURN_SECONDS = 2 * 60 * 60;
 
 function request(url: string | URL, cookies?: string) {
   return new Request(new URL(url, SITE), { headers: cookies ? { Cookie: cookies } : undefined });
+}
+
+function browserRequest(url: string | URL, cookies?: string) {
+  return new Request(new URL(url, SITE), { headers: { ...(cookies ? { Cookie: cookies } : {}),
+    'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate' } });
 }
 
 function cookiePair(response: Response, name: string, maxAge: number) {
@@ -40,14 +47,24 @@ async function setup(t: TestContext, claimsSupported?: string[]) {
     assert.equal(response.status, 302);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const preauth = cookiePair(response, PREAUTH, 600);
+    const returnCookie = cookiePair(response, RETURN, RETURN_SECONDS);
     const authorize = new URL(response.headers.get('location')!);
     assert.equal(authorize.origin, idp.issuer);
     assert.equal(authorize.pathname, AUTHORIZE);
     const callback = await idp.authorize(authorize, token);
-    return { preauth, callback };
+    return { preauth, returnCookie, callback };
   }
 
   return { idp, adapter, recreate, start, sessionEncryptionKey, now: () => time, advance: (seconds: number) => { time += 1000 * seconds; } };
+}
+
+async function assertBrowserRedirect(adapter: OidcSessionPort, callback: Request, location: string) {
+  const response = await adapter.callback(callback);
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), location);
+  assert.equal(response.headers.getSetCookie()
+    .some((entry) => entry.startsWith(`${SESSION}=`) && !entry.includes('Max-Age=0')), false);
+  return response;
 }
 
 async function assertInvalidCallback(adapter: OidcSessionPort, callback: Request) {
@@ -314,4 +331,56 @@ test('should clear the session and return the registered IdP logout URL for a sa
   const done = await adapter.logoutDone(request(logout.headers.get('location')!));
   assert.equal(done.status, 302);
   assert.equal(done.headers.get('location'), '/');
+});
+
+test('should send a browser back to the sealed page when the preauth expired, without exchanging', async (t) => {
+  const { adapter, idp, start, advance } = await setup(t);
+  const loop = await start(`${OAUTH_CALLBACK_PATH}?code=old&state=old`);
+  advance(601);
+  await assertBrowserRedirect(adapter, browserRequest(loop.callback, `${loop.preauth}; ${loop.returnCookie}`), '/');
+  const { preauth, returnCookie, callback } = await start('/p/42');
+  advance(601);
+  const both = `${preauth}; ${returnCookie}`;
+  await assertInvalidCallback(adapter, request(callback, both));
+  await assertBrowserRedirect(adapter, browserRequest(callback, both), '/p/42');
+  assert.equal(idp.tokenRequests, 0);
+  advance(RETURN_SECONDS);
+  await assertBrowserRedirect(adapter, browserRequest(callback, returnCookie), '/');
+  assert.equal(idp.tokenRequests, 0);
+});
+
+test('should send a browser on a second callback landing to the sealed page or the root', async (t) => {
+  const { adapter, idp, start } = await setup(t);
+  const { preauth, returnCookie, callback } = await start('/p/42');
+  const signedIn = await adapter.callback(request(callback, preauth));
+  assert.equal(signedIn.status, 302);
+  const session = cookiePair(signedIn, SESSION, SESSION_SECONDS);
+  assert.equal(idp.tokenRequests, 1);
+  // A browser reload sends no preauth (cleared on success) but keeps the return cookie.
+  await assertBrowserRedirect(adapter, browserRequest(callback, returnCookie), '/p/42');
+  await assertBrowserRedirect(adapter, browserRequest(callback), '/');
+  await assertBrowserRedirect(adapter, browserRequest(callback, `${RETURN}=AAAA`), '/');
+  assert.equal(idp.tokenRequests, 1);
+  assert.equal((await adapter.session(request('/auth/me', session)))?.sub, 'account-42');
+});
+
+test('should not exchange a forged callback carrying another browser state', async (t) => {
+  const { adapter, idp, start } = await setup(t);
+  const victim = await start('/p/42');
+  const attacker = await start('/p/attacker-page');
+  const forged = new URL(attacker.callback);
+  forged.searchParams.set('return_to', 'https://evil.test/');
+  forged.searchParams.set('redirect_uri', 'https://evil.test/');
+  const victimCookies = `${victim.preauth}; ${victim.returnCookie}`;
+  await assertInvalidCallback(adapter, request(forged, victimCookies));
+  await assertBrowserRedirect(adapter, browserRequest(forged, victimCookies), '/p/42');
+  const badIss = new URL(victim.callback);
+  badIss.searchParams.set('iss', 'https://other.example');
+  await assertInvalidCallback(adapter, browserRequest(badIss, victimCookies));
+  assert.equal(idp.tokenRequests, 0);
+  const own = await adapter.callback(request(victim.callback, victim.preauth));
+  assert.equal(own.status, 302);
+  assert.equal(own.headers.get('location'), '/p/42');
+  cookiePair(own, SESSION, SESSION_SECONDS);
+  assert.equal(idp.tokenRequests, 1);
 });

@@ -8,8 +8,12 @@ import {
 
 const CLIENT_ID = 'pages';
 const PREAUTH_COOKIE = '__Host-pages_preauth';
+const RETURN_COOKIE = '__Host-pages_return';
 const SESSION_COOKIE = '__Host-pages_session';
 const PREAUTH_SECONDS = 600;
+// The return cookie holds no state, nonce or verifier, only a checked local
+// path, so it may outlive the 10-minute preauth that carries the secrets.
+const RETURN_SECONDS = 2 * 60 * 60;
 const SESSION_SECONDS = 168 * 60 * 60;
 const IV_LENGTH = 12;
 const TAG_LENGTH = 16;
@@ -21,6 +25,8 @@ type Preauth = {
   return_to: string;
   exp: number;
 };
+
+type ReturnCookie = { return_to: string; exp: number };
 
 type SessionAudience = 'v1' | 'v1-readonly';
 
@@ -161,7 +167,7 @@ export function createOidcSession(options: OidcOptions): OidcSessionPort & {
     return Buffer.from(`${name}:${siteOrigin}${name === SESSION_COOKIE && audience ? ':' + audience : ''}`);
   }
 
-  function seal(name: string, data: Preauth | SiteSession) {
+  function seal(name: string, data: Preauth | SiteSession | ReturnCookie) {
     const iv = randomBytes(IV_LENGTH);
     const cipher = createCipheriv('aes-256-gcm', key, iv, { authTagLength: TAG_LENGTH });
     cipher.setAAD(aad(name));
@@ -297,6 +303,8 @@ export function createOidcSession(options: OidcOptions): OidcSessionPort & {
       })) url.searchParams.set(name, value);
       url.searchParams.delete('prompt');
       headers.append('Set-Cookie', cookie(PREAUTH_COOKIE, seal(PREAUTH_COOKIE, pending), PREAUTH_SECONDS));
+      headers.append('Set-Cookie', cookie(RETURN_COOKIE,
+        seal(RETURN_COOKIE, { return_to: pending.return_to, exp: nowSeconds() + RETURN_SECONDS }), RETURN_SECONDS));
       return redirect(headers, url.href);
     }),
 
@@ -306,10 +314,19 @@ export function createOidcSession(options: OidcOptions): OidcSessionPort & {
       const state = Buffer.from(query.get('state') ?? '');
       const expectedState = Buffer.from(pending?.state ?? '');
       const responseIssuer = query.get('iss');
-      if (!pending || query.getAll('state').length !== 1 || state.length !== expectedState.length ||
-          !timingSafeEqual(state, expectedState) || query.getAll('iss').length > 1 ||
-          (responseIssuer !== null && responseIssuer !== issuer)) {
+      if (query.getAll('iss').length > 1 || (responseIssuer !== null && responseIssuer !== issuer)) {
         return reject(headers, 400, 'invalid_callback');
+      }
+      if (!pending || query.getAll('state').length !== 1 || state.length !== expectedState.length ||
+          !timingSafeEqual(state, expectedState)) {
+        // Browser landing after a slow sign-up: go back to the page sealed at
+        // login (never a callback address, never the callback itself) and mint
+        // no session; a fresh login is required. Other callers keep the 400.
+        if (request.headers.get('sec-fetch-dest') !== 'document') return reject(headers, 400, 'invalid_callback');
+        const stored = open<ReturnCookie>(RETURN_COOKIE, cookies.get(RETURN_COOKIE));
+        const target = stored ? safeReturnTo(stored.return_to, siteOrigin) : '/';
+        headers.append('Set-Cookie', cookie(RETURN_COOKIE));
+        return redirect(headers, target.split(/[?#]/, 1)[0] === OAUTH_CALLBACK_PATH ? '/' : target);
       }
       if (query.has('error')) return redirect(headers, pending.return_to);
       const code = query.get('code');
