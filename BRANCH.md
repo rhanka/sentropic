@@ -59,7 +59,7 @@
   - [ ] `follow-rows.ts`: accept (7 days, 10 pages), find, stop, in `reader_sessions` rows.
 - [x] **Lot 4 — The owner without a sign-in (S3a)**
   - [ ] `openAsPrincipal` and `listArtifactCommentsAsPrincipal`, read-only.
-- [ ] **Lot 5 — The counter (S3b)**
+- [x] **Lot 5 — The counter (S3b)**
   - [ ] `page-writes.ts`; one count per settled non-read grant.
 - [ ] **Lot 6 — The memory (S3c)**
   - [ ] `follow-service.ts`: one shared reading per page, last values kept, `stored` rules.

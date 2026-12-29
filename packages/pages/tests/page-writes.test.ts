@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { openPagesComments } from '../server/comments/comments.ts';
+import { createPageWrites } from '../server/comments/page-writes.ts';
+import type { SiteActor } from '../server/ports.ts';
+import { commentsClient } from './fixtures/v0/comments-client.ts';
+import { startReaderStack } from './fixtures/v0/reader-stack.ts';
+import { publishAndRead, readPublishedPage, testHtml } from './fixtures/v0/server-http.ts';
+
+const databaseUrl = process.env.DATABASE_URL;
+
+test('counts are per page and start at zero', () => {
+  const writes = createPageWrites();
+  assert.equal(writes.count('page-a'), 0);
+  writes.note('page-a');
+  writes.note('page-a');
+  writes.note('page-b');
+  assert.deepEqual([writes.count('page-a'), writes.count('page-b'), writes.count('page-c')], [2, 1, 0]);
+});
+
+test('a reading is not counted; a settled write is, also when it fails', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+  const { call, sign, env } = await startReaderStack(t, 'pages_page_writes');
+  const owner = await sign('owner', 'Ada Owner');
+  const { artifactId, post } = await publishAndRead(call, owner, testHtml);
+  const guestCookie = await sign('guest', 'Bob Guest');
+  assert.equal((await post('/api/artifacts_set_access', { pageId: artifactId, email: 'guest@example.test', role: 'commenter' })).status, 204);
+  await readPublishedPage(call, guestCookie, artifactId, { grantConsent: true, expectedHtml: testHtml });
+  const question = await (await commentsClient(call, guestCookie, artifactId)).create('a question');
+  const ownerClient = await commentsClient(call, owner, artifactId);
+  const ctx = ownerClient.context;
+  assert.ok(ctx?.scope && ctx?.principal, 'the owner context carries scope and principal');
+  const page = { scope: ctx.scope, pageId: artifactId, releaseId: ctx.releaseId, resource: ctx.resource,
+    principal: ctx.principal, consented: true, canComment: true, canModerate: false,
+    withContext: async <T>(run: () => Promise<T>) => run(), oneRead: async <T>(run: () => Promise<T>) => run() };
+  const authority = { openTrusted: async () => page, openAsPrincipal: async () => page,
+    labels: async () => ({}), describe: async () => null };
+  const writes = createPageWrites();
+  const comments = openPagesComments(
+    { PAGES_COMMENTS: 'on', DATABASE_URL: env.DATABASE_URL, COMMENTS_CURSOR_KEY: env.COMMENTS_CURSOR_KEY },
+    { capabilities: { check: async () => true }, resolver: { resolve: async () => 'exact' },
+      decisions: { resolve: async () => null } } as never,
+    { authority: authority as never, pageWrites });
+  t.after(() => comments.close());
+  const actor = {} as SiteActor;
+  const read = await comments.listArtifactCommentsAsPrincipal(ctx.principal, artifactId);
+  assert.ok(read && read.rows.some((row) => row.body === 'a question'));
+  assert.equal(writes.count(artifactId), 0, 'a reading is not counted');
+  const replied = await comments.writeArtifactThread(actor, artifactId,
+    { threadId: question.threadId, reply: 'an answer', idempotencyKey: 'count-me-1' });
+  assert.equal(replied?.ok, true, JSON.stringify(replied));
+  assert.equal(writes.count(artifactId), 1, 'counted once the write has ended');
+  await comments.writeArtifactThread(actor, artifactId,
+    { threadId: question.threadId, reply: 'bad\u202Etext', idempotencyKey: 'count-me-2' })
+    .then(() => undefined, () => undefined);
+  assert.equal(writes.count(artifactId), 2, 'counted also when the write fails');
+  await comments.listArtifactComments(actor, artifactId).catch(() => null);
+  assert.equal(writes.count(artifactId), 2, 'a publisher reading is not counted either');
+});

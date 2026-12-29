@@ -8,6 +8,7 @@ import { createPageAccess } from './adapters/sharing-s3.ts';
 import { createZipReader } from './adapters/zip.ts';
 import { createV0CommentsAuthority } from './comments-authority-v0.ts';
 import { openPagesComments } from './comments/comments.ts';
+import { createPageWrites } from './comments/page-writes.ts';
 import { withinReadTime } from './comments/read-retry.ts';
 import type { PageMetadata, SiteActor } from './ports.ts';
 import { isReaderScript } from './reader-agent-payload.ts';
@@ -97,8 +98,10 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
         },
       });
       const authority = createArtifactCommentsAuthority(host, reader);
+      const pageWrites = createPageWrites();
       const comments = openPagesComments(options.comments, { capabilities: authority.capabilities, resolver: authority.resolver,
-        authorship: authority.authorship, decisions: { resolve: async () => null } }, { assets, authority, readOnly, artifactAuthority: true });
+        authorship: authority.authorship, decisions: { resolve: async () => null } },
+      { assets, authority, readOnly, artifactAuthority: true, pageWrites });
       onClose(() => comments.close().catch(() => log('Pages comments database shutdown failed')));
       return {
         artifacts, probe: artifacts.ready,

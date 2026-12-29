@@ -13,6 +13,7 @@ import { CommentsReadError, createReadBudget } from './read-budget.ts';
 import { commentPages } from './read.ts';
 import { noteFailure, retryRead } from './read-retry.ts';
 import { ATTRIBUTION, BODY_CODEC, pageResource, validateD1Creation, type D12Ctx } from './validate-d12.ts';
+import type { PageWrites } from './page-writes.ts';
 import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION, originOf } from '../../core/src/review/origin.ts';
 
 // CP0 D5: ten frozen bounds, at or above the internal work profile.
@@ -198,9 +199,9 @@ export function openPagesComments<Actor>(
   env: Record<string, string | undefined>,
   ports: CommentsPorts,
   { clock = { now: () => Date.now() }, domainClock = { now: () => new Date().toISOString() },
-    assets, authority, readOnly = false, artifactAuthority = false }: {
+    assets, authority, readOnly = false, artifactAuthority = false, pageWrites }: {
     clock?: CommentsServiceOptions['clock']; domainClock?: { now(): string }; authority?: CommentsAuthority<Actor>;
-    assets?: string; readOnly?: boolean; artifactAuthority?: boolean;
+    assets?: string; readOnly?: boolean; artifactAuthority?: boolean; pageWrites?: PageWrites;
   } = {},
 ): PagesComments<Actor> {
   if (!pagesCommentsConfigured(env)) {
@@ -437,7 +438,7 @@ export function openPagesComments<Actor>(
   }
 
   /** Reads and writes of the comments store under the rights of the person of this page context. */
-  function storeOf({ scope, resource, principal }: CommentsPage) {
+  function storeOf({ scope, resource, principal, pageId }: CommentsPage) {
     const withGrant = async <T>(capability: 'read' | 'comment' | 'revise' | LifecycleCapability, run: (runtime: OpenedComments, grant: CommentsGrant) => Promise<T>) => {
       if (!await capabilities.check(principal, capability, [resource])) return null;
       const day = new Date(domainClock.now()).toISOString().slice(0, 10);
@@ -448,7 +449,10 @@ export function openPagesComments<Actor>(
         lifetime: { kind: 'lease', expiresAt: new Date(Date.parse(day) + (24 * 60 + 10) * 60_000).toISOString() } };
       const runtime = await open();
       await runtime.storageRoot.bindNew(grant);
-      return run(runtime, grant);
+      // Counted once the write has settled, whatever its result: counted before
+      // the write, a comment could be missed by the follow until its next reading.
+      try { return await run(runtime, grant); }
+      finally { if (capability !== 'read') pageWrites?.note(pageId); }
     };
     const pinReader = {
       async readAnnotationHead(annotationId: string) {
