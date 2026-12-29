@@ -30,7 +30,8 @@
   - [x] Record reason, impact and rollback in the feedback loop.
 
 ## Feedback Loop
-- [x] No exception.
+- [x] `BR1413-EX1`: `packages/pages/docs/mcp.md`; reason: the document of the tools must name the new fields and the refusal; impact: text only; rollback: revert.
+- [x] `BR1413-EX2`: `packages/remote/tests/browser-gate/pane.browser.ts`; reason: one simulated gesture could rest just before the end of the list and block the check of another branch; impact: test only; rollback: one gesture.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
@@ -51,5 +52,5 @@
 - [x] **Lot 3 — The server stores the approval (A4)**
   - [x] Only the page session of the author approves; an MCP client never does.
 - [ ] **Lot N — Final validation**
-  - [ ] Independent review.
+  - [x] Independent review, its nine findings corrected.
   - [ ] CI green, database suite included.

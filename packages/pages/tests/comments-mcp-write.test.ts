@@ -74,12 +74,22 @@ test('an agent signed in as the page owner reads all comments, answers, closes a
     assert.deepEqual([(await listed()).revision, (await listed()).editedAt], [approvedItem.revision, approvedItem.editedAt]);
     const stale = await inPage0.edit({ ...question, commentId }, 'an answer', head0.hash, 'approve-stale');
     assert.deepEqual([stale.status, JSON.parse(stale.body).code], [409, 'conflict'], 'an old revision approves nothing');
+    const missing = await inPage0.edit({ ...question, commentId }, 'an answer', randomUUID(), 'approve-missing');
+    assert.deepEqual([missing.status, JSON.parse(missing.body).code], [409, 'conflict'], 'an unknown revision approves nothing');
     assert.equal((await inPage0.edit({ ...question, commentId }, 'bad\u202Etext', approvedItem.revision, 'approve-hidden')).status, 400);
     const better = await inPage0.edit({ ...question, commentId }, 'a better answer', approvedItem.revision, 'approve-2');
     assert.equal(better.status, 200, better.body);
     const betterItem = await listed();
     assert.deepEqual([betterItem.origin, betterItem.approval, betterItem.revision],
       ['ai_approved', { by: 'Ada Owner', at: betterItem.editedAt, sameText: false }, JSON.parse(better.body).hash]);
+    const retry2 = await inPage0.edit({ ...question, commentId }, 'a better answer', approvedItem.revision, 'approve-2');
+    assert.equal(retry2.status, 200, retry2.body);
+    assert.equal(JSON.parse(retry2.body).hash, JSON.parse(better.body).hash, 'a retry of the new words replays the approval');
+    const forged = await inPage0.post(`/${commentId}/revisions`, inPage0.wrap(
+      { ...inPage0.contentOf({ ...question, commentId }, 'a better answer'),
+        provenance: { attribution: { variant: 'ai', assertionClass: 'human-approved', evidence: 'site-session-same-text' } } },
+      { kind: 'revision', revisionHash: betterItem.revision }, 'approve-forge'));
+    assert.equal(forged.status, 400, forged.body);
     // A bearer token alone never approves: the site route reads only the session cookie.
     const bearerToken = await idp.accessToken({ sub: 'owner', aud: site + '/api/v1/mcp/apps/pages', scope: 'pages:artifacts:write', client_id: 'pages-mcp' });
     const bearer = await call(`/api/comments/${artifactId}/${commentId}/revisions`, { method: 'POST',
@@ -104,6 +114,7 @@ test('an agent signed in as the page owner reads all comments, answers, closes a
     assert.equal(stored.id, commentId);
     const head = JSON.parse((await inPage.get(`/${commentId}`)).body);
     assert.equal((await inPage.edit({ ...question, commentId }, 'a better answer', head.hash)).status, 200);
+    assert.deepEqual([(await listed()).origin, (await listed()).approval?.sameText], ['ai_approved', false]);
     assert.equal((await inPage.remove({ commentId })).status, 200);
     assert.deepEqual(code(await mine('reply', reply)), [true, 'conflict'], 'a deleted answer is not posted again');
 
@@ -118,4 +129,13 @@ test('an agent signed in as the page owner reads all comments, answers, closes a
       since = nextCursor;
     }
     assert.equal(seen.size, 7);
+    // A reply and an approval keep Windows line endings; hidden characters stay refused, with their own code on the reply tool.
+    assert.deepEqual(code(await mine('reply', { threadId, body: 'bad\u202Etext', idempotencyKey: 'hidden-1' })), [true, 'hidden_characters']);
+    const crlf = await mine('reply', { threadId, body: 'line 1\r\nline 2', idempotencyKey: 'crlf-1' });
+    assert.equal(crlf.isError, false, JSON.stringify(crlf));
+    const crlfId = crlf.structuredContent.commentId;
+    const crlfHead = JSON.parse((await inPage0.get(`/${crlfId}`)).body);
+    assert.equal((await inPage0.edit({ ...question, commentId: crlfId }, 'line 1\r\nline 2', crlfHead.hash, 'approve-crlf')).status, 200);
+    const crlfItem = (await mine('list')).structuredContent.items.find((item: any) => item.commentId === crlfId);
+    assert.deepEqual([crlfItem.origin, crlfItem.approval?.sameText], ['ai_approved', true]);
   });

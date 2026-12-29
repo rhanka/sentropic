@@ -117,10 +117,14 @@ test('the thread tools need the write scope, stop during the read-only cutover a
     assert.deepEqual([reader.writes, cutover.writes, notMine.writes], [[], [], []]);
   }
   const owner = setup({ scopes: writeScopes });
-  for (const [name, args] of [[names[0], { ...good, body: '' }], [names[0], { ...good, body: 'é'.repeat(4097) }], [names[0], { ...good, body: 'bad\u202Etext' }], [names[0], { ...good, idempotencyKey: '' }],
+  for (const [name, args] of [[names[0], { ...good, body: '' }], [names[0], { ...good, body: 'é'.repeat(4097) }], [names[0], { ...good, idempotencyKey: '' }],
     [names[0], { ...good, threadId: 'x' }], [names[0], { ...good, scope: 'x' }], [names[1], good], [names[2], { artifactId }]] as const) {
     assert.deepEqual((await send(owner, name, args)).structuredContent, { code: 'invalid_request' }, JSON.stringify([name, args]).slice(0, 200));
   }
+  const hidden = setup({ scopes: writeScopes });
+  assert.deepEqual((await send(hidden, names[0], { ...good, body: 'bad\u202Etext' })).structuredContent, { code: 'hidden_characters' });
+  assert.equal((await send(hidden, names[0], { ...good, body: 'a\r\nb', idempotencyKey: 'k2' })).isError, false);
+  assert.deepEqual(hidden.writes, [{ threadId, reply: 'a\r\nb', idempotencyKey: 'k2' }]);
   assert.deepEqual(owner.writes, []);
   for (const name of names) assert.equal((await send(owner, name, name === names[0] ? good : { artifactId, threadId })).isError, false);
   assert.deepEqual(owner.writes, [{ threadId, reply: 'done', idempotencyKey: 'k1' }, { threadId, state: 'closed' }, { threadId, state: 'open' }]);

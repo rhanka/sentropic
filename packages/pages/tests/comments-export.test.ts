@@ -145,7 +145,7 @@ test('the files word each origin and carry origin and approval as JSON fields', 
   assert.equal(parsed.format, 'sentropic-pages-comments/v1');
   const markdown = commentsMarkdown(input(rows));
   assert.equal(markdown.includes('(écrit sur la page)'), false, 'nothing for a person');
-  for (const expected of ['(écrit par une IA, pas encore validé)',
+  for (const expected of ['Sans mention, un commentaire a été écrit sur la page', '(écrit par une IA, pas encore validé)',
     '(écrit par une IA, validé par Ada le 2026-12-23 16:05 UTC)',
     '(écrit par une IA, modifié et validé par Ada le 2026-12-23 16:05 UTC)', '(origine inconnue)'])
     assert.ok(markdown.includes(expected), expected);
@@ -316,9 +316,9 @@ test('a reader downloads the comments of a page, and only a reader',
     const file = JSON.parse(json.body);
     assert.deepEqual(file.page, { id: artifactId, title: 'Pages smoke', url: `${site}/p/${artifactId}`, currentVersion: releaseId });
     assert.deepEqual(file.threads.map(({ state, version: v, comments }: Record<string, any>) =>
-      [state, v.id, v.current, !!v.publishedAt, comments.map(({ text, author, editedAt }: Record<string, unknown>) => [text, author, !!editedAt])]), [
-      ['open', releaseId, true, true, [['after the edit', 'Ada Owner', true]]],
-      ['closed', releaseId, true, true, [['in a closed thread', 'Ada Owner', false]]]]);
+      [state, v.id, v.current, !!v.publishedAt, comments.map(({ text, author, origin, editedAt }: Record<string, unknown>) => [text, author, origin, !!editedAt])]), [
+      ['open', releaseId, true, true, [['after the edit', 'Ada Owner', 'page', true]]],
+      ['closed', releaseId, true, true, [['in a closed thread', 'Ada Owner', 'page', false]]]]);
     const markdown = await guest.get('/export?format=markdown');
     assert.equal(markdown.status, 200);
     assert.match(String(markdown.headers['content-type']), /^text\/markdown/);
