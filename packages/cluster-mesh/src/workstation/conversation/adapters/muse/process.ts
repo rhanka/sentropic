@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join, relative } from 'node:path';
 import type { Probe, Root } from '../contract.js';
 import type { FileIdentity } from '../../transcript-file.js';
-import { argvOf, children, foreground, gone, held, holders, procText, shared, type Holder } from './proc.js';
+import { argvOf, children, foreground, gone, held, holders, procText, programOf, shared, type Holder } from './proc.js';
 
 const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const LOG = new RegExp(`^\\d{4}/\\d{2}/\\d{2}/(${UUID})/session\\.jsonl$`);
@@ -45,7 +45,7 @@ async function inspect(root: Root, signal: AbortSignal, proc: string, folder: st
 
   const servers = [];
   for (const child of await children(proc, { pid, start, ...cli }, root.uid, signal)) {
-    if (await readlink(join(proc, String(child.pid), 'exe')) === executable &&
+    if (await programOf(proc, child.pid) === executable &&
         command(await argvOf(proc, child.pid, signal))[0] === 'serve') servers.push(child);
   }
   if (servers.length > 1) return { state: 'ambiguous' } as const;

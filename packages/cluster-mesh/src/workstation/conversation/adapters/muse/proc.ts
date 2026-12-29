@@ -40,6 +40,11 @@ export async function argvOf(proc: string, pid: number, signal: AbortSignal) {
   return (await procText(join(proc, String(pid), 'cmdline'), signal)).split('\0').slice(0, -1);
 }
 
+/** The program that a process runs. Once its file is erased by an update, the kernel adds one suffix to the path. */
+export async function programOf(proc: string, pid: number): Promise<string> {
+  return (await readlink(join(proc, String(pid), 'exe'))).replace(/ \(deleted\)$/, '');
+}
+
 /** Undefined: an ended process. Another user's process refuses the whole read. */
 async function processAt(proc: string, pid: number, uid: number, signal: AbortSignal): Promise<Proc | undefined> {
   const dir = join(proc, String(pid));
@@ -83,7 +88,7 @@ export async function foreground(root: Root, matches: (name: string) => boolean,
     signal.throwIfAborted();
     if (current.tty !== terminal.tty || current.foreground !== terminal.foreground) continue;
     if (current.group === terminal.foreground) {
-      const executable = await readlink(join(proc, String(current.pid), 'exe'));
+      const executable = await programOf(proc, current.pid);
       if (matches(basename(executable))) {
         owners.push({ ...current, executable });
         continue;
@@ -140,11 +145,11 @@ export async function holders(proc: string, uid: number, matches: (name: string)
     signal.throwIfAborted();
     const dir = join(proc, String(pid));
     if ((await unlessGone(stat(dir)))?.uid !== uid) continue;
-    const executable = await readlink(join(dir, 'exe')).catch(error => {
+    const executable = await programOf(proc, pid).catch(error => {
       if (gone(error) || (error as NodeJS.ErrnoException).code === 'EACCES') return '';
       throw error;
     });
-    if (!matches(basename(executable.replace(/ \(deleted\)$/, '')))) continue;
+    if (!matches(basename(executable))) continue;
     const open = await unlessGone(links(proc, pid, signal)) ?? [];
     const argv = await unlessGone(argvOf(proc, pid, signal)) ?? [];
     found.push({ pid, paths: open.map(({ path }) => path), argv: argv.map(arg => arg.toLowerCase()) });

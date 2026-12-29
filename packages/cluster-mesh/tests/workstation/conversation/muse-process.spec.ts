@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { chmod, link, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { chmod, copyFile, link, mkdir, mkdtemp, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { children, foreground, held, holders, shared } from '../../../src/workstation/conversation/adapters/muse/proc.js';
+import { children, foreground, held, holders, programOf, shared } from '../../../src/workstation/conversation/adapters/muse/proc.js';
+import { createMuseNativeAdapter } from '../../../src/workstation/conversation/adapters/muse/native.js';
 import { discover, type Others } from '../../../src/workstation/conversation/adapters/muse/process.js';
 import { sharedReading } from '../../../src/workstation/conversation/adapters/shared-reading.js';
+import { withFile } from '../../../src/workstation/conversation/transcript-file.js';
 
 const nativeId = '11111111-2222-3333-4444-555555555555';
 const otherId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -28,6 +32,11 @@ async function add(pid: number, parent: number, exe: string, options: { group?: 
   await symlink(dir, join(at, 'cwd'));
   await mkdir(join(at, 'fd'));
   await mkdir(join(at, 'fdinfo'));
+}
+
+async function runs(pid: number, exe: string) {
+  await rm(join(proc, String(pid), 'exe'));
+  await symlink(join(dir, exe), join(proc, String(pid), 'exe'));
 }
 
 const starts = (pid: number, thread: number, pids: string) => mkdir(join(proc, String(pid), 'task', String(thread)), { recursive: true })
@@ -67,6 +76,33 @@ describe('Terminal process tree', () => {
   it('refuses a reused terminal process and another user', async () => {
     expect(await foreground({ ...root, start: '1' }, isMuse, signal, proc)).toBe('changed');
     await expect(foreground({ ...root, uid: root.uid + 1 }, isMuse, signal, proc)).rejects.toThrow('owner mismatch');
+  });
+});
+
+describe('Program erased by an update', () => {
+  it('keeps the path of a program that still runs', async () => {
+    const path = join(dir, muse);
+    await copyFile('/bin/sleep', path);
+    await chmod(path, 0o700);
+    const child = spawn(path, ['60'], { argv0: 'sleep', stdio: 'ignore' });
+    try {
+      await once(child, 'spawn');
+      expect(await programOf('/proc', child.pid!)).toBe(path);
+      await rm(path);
+      expect(await readlink(`/proc/${child.pid}/exe`)).toBe(path + ' (deleted)');
+      expect(await programOf('/proc', child.pid!)).toBe(path);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  });
+
+  it.each([
+    ['muse (deleted)/bin', 'muse (deleted)/bin'],
+    ['muse(deleted)', 'muse(deleted)'],
+    ['muse (deleted) (deleted)', 'muse (deleted)'],
+  ])('removes one suffix at the end only: %s', async (name, expected) => {
+    await runs(104, name);
+    expect(await programOf(proc, 104)).toBe(join(dir, expected));
   });
 });
 
@@ -161,6 +197,41 @@ describe('Muse conversation of a terminal', () => {
     await rm(join(proc, '104/cwd'));
     await symlink(proc, join(proc, '104/cwd'));
     expect(await find()).toEqual({ state: 'refused' });
+  });
+
+  it('keeps the owner and the binding of a share when an update erases the program', async () => {
+    const path = await log(104, 6, nativeId);
+    await writeFile(path, JSON.stringify({ schema_version: 1, stream: { kind: 'session', id: nativeId },
+      payload_type: 'runtime.session.metadata', payload: { record: { workspace_root: dir } } }) + '\n');
+    const adapter = createMuseNativeAdapter({ withFile, now: () => performance.now(),
+      discover: (from, stop, others) => discover(from, stop, others, proc, join(dir, 'sessions')) });
+    const owner = await find();
+    const given = await adapter.probe(root, null, signal);
+    if (owner.state !== 'found' || given.state !== 'bound') throw new Error(`${owner.state} ${given.state}`);
+    // The server may be read before the erasing, and Muse after it.
+    for (const pid of [102, 104]) {
+      await runs(pid, muse + ' (deleted)');
+      expect(await find()).toEqual(owner);
+      expect(await adapter.probe(root, given.binding, signal)).toEqual(given);
+    }
+    const source = await adapter.open(given.binding, signal);
+    expect(await source.snapshot()).toMatchObject({ items: [] });
+    await source.close();
+    await runs(103, muse + ' (deleted)');
+    await symlink(path, join(proc, '103/fd/6'));
+    expect(await find()).toEqual({ state: 'refused' });
+  });
+
+  it('refuses an erased program of another version, for Muse or only for its server', async () => {
+    await log(104, 6, nativeId);
+    await runs(102, muse + ' (deleted)');
+    await runs(104, 'muse-bin-1.5.6 (deleted)');
+    expect(await find()).toEqual({ state: 'absent' });
+    await runs(102, 'muse-bin-1.5.6 (deleted)');
+    const adapter = createMuseNativeAdapter({ withFile, now: () => performance.now(),
+      discover: (from, stop, others) => discover(from, stop, others, proc, join(dir, 'sessions')) });
+    expect(await find()).toMatchObject({ state: 'found', owner: { version: '1.5.6' } });
+    expect(await adapter.probe(root, null, signal)).toEqual({ state: 'unsupported' });
   });
 
   it('accepts a Muse without a server only for the identifier of its command', async () => {
