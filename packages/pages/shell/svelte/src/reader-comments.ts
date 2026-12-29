@@ -481,11 +481,14 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         body: { text: body, codec: context.bodyCodec },
         provenance: { attribution: context.attribution },
       },
-    }) as { hash?: unknown; provenance?: { registration?: { registeredAt?: unknown } } };
+    }) as { hash?: unknown; provenance?: { attribution?: unknown; registration?: { registeredAt?: unknown } } };
     const registeredAt = saved?.provenance?.registration?.registeredAt;
+    const headRegisteredAt = typeof registeredAt === 'number' && Number.isFinite(registeredAt) ? registeredAt : undefined;
     const nextMeta: CommentMeta = {
       ...meta,
-      editedAt: typeof registeredAt === 'number' && Number.isFinite(registeredAt) ? registeredAt : Date.now(),
+      editedAt: headRegisteredAt ?? Date.now(),
+      headRegisteredAt: headRegisteredAt ?? meta.headRegisteredAt,
+      attribution: saved?.provenance?.attribution ?? meta.attribution,
       ...(typeof saved?.hash === 'string' && saved.hash ? { hash: saved.hash } : {}),
     };
     comments.set(commentId, nextMeta);

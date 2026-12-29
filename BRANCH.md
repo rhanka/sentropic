@@ -26,6 +26,7 @@
 
 ## Feedback Loop
 - [x] Integrate the draft retention and listing behavior from PR 1411.
+- [x] Refresh edited comment origin and approval time from the saved revision (PR 1414 M1).
 
 ## Orchestration Mode
 - [x] Single screen branch with the drafts and comment-origin histories merged.
