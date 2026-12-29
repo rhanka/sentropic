@@ -27,7 +27,7 @@ test('origin labels distinguish people, unknown origin and approvals in both lan
     if (before) Object.defineProperty(globalThis, 'localStorage', before);
     else Reflect.deleteProperty(globalThis, 'localStorage');
   });
-  const { commentOriginLabel: label } = await import('../shell/svelte/src/comment-labels.ts');
+  const { commentOriginLabel: label, commentApprovalLabels } = await import('../shell/svelte/src/comment-labels.ts');
   const approval = { by: 'author', at: new Date(2026, 11, 28, 17, 41).toISOString(), sameText: true };
   assert.equal(label('page', null, '', '', 'fr', false), undefined);
   assert.deepEqual(label(undefined, null, '', '', 'fr', false), { text: 'Origine inconnue' });
@@ -43,4 +43,6 @@ test('origin labels distinguish people, unknown origin and approvals in both lan
   assert.deepEqual(label('ai_approved', approval, 'Maya', 'guest', 'en', true), {
     text: 'Written by an AI, approved',
   });
+  const morning = new Date(2026, 11, 28, 9, 14).toISOString();
+  assert.equal(commentApprovalLabels('fr', morning).name, 'Valider le commentaire du 28 déc. à 09:14');
 });

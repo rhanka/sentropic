@@ -1,7 +1,7 @@
 # Feature: Comment origin and approval screens
 
 ## Objective
-- [ ] Deliver A3, A5 and A6 in the shared Pages reader panel.
+- [x] Deliver A3, A5 and A6 in the shared Pages reader panel.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
@@ -32,5 +32,5 @@
 - [x] A5. Approve the displayed text and revision through the reader client and test stale requests.
 - [x] A6. Add the owner action, status, and focus behavior.
 - [x] Add browser coverage for the origin and approval states.
-- [ ] Capture all requested states at 390 px and 1440 px in both themes.
+- [x] Capture all requested states at 390 px and 1440 px in both themes.
 - [ ] GitHub runs the container-backed browser and database tests.

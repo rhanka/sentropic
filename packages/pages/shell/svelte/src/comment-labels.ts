@@ -28,7 +28,9 @@ export function commentApprovalLabels(language: 'fr' | 'en', createdAt: string) 
 export function commentDate(at: string, language: 'fr' | 'en') {
   const date = new Date(at);
   const day = new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' }).format(date);
-  const time = new Intl.DateTimeFormat(language, { hour: 'numeric', minute: '2-digit' }).format(date);
+  const time = new Intl.DateTimeFormat(language, {
+    hour: language === 'fr' ? '2-digit' : 'numeric', minute: '2-digit',
+  }).format(date);
   return { day, time };
 }
 
