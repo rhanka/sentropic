@@ -1,4 +1,4 @@
-import type { Hono } from 'hono';
+import type { Context, Hono, MiddlewareHandler } from 'hono';
 import { rateLimiter } from 'hono-rate-limiter';
 
 import { env } from '../config/env';
@@ -53,11 +53,91 @@ export const authRateLimiter = rateLimiter({
   keyGenerator: ipKey,
 });
 
-export const authRegisterRateLimiter = rateLimiter({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  limit: 3,
-  standardHeaders: 'draft-7',
-  keyGenerator: ipKey,
+/** Stable 429 body for registration limits: no address or email is echoed back. */
+export const registerRateLimitedBody = (retryAfterSeconds: number) => ({
+  error: {
+    code: 'rate_limited',
+    message: 'Too many registration attempts. Try again later.',
+    retryAfterSeconds: Math.max(1, Math.ceil(retryAfterSeconds)),
+  },
+});
+
+interface FixedWindowBucket { start: number; count: number }
+export interface RateLimitHit { allowed: boolean; retryAfterSeconds: number }
+
+/** Fixed-window counter (same in-memory, per-process model as hono-rate-limiter). */
+export const createFixedWindowCounter = (windowMs: number, now: () => number = () => Date.now()) => {
+  const buckets = new Map<string, FixedWindowBucket>();
+  return (key: string, limit: number): RateLimitHit => {
+    const at = now();
+    if (buckets.size > 4096) {
+      for (const [name, bucket] of buckets) if (at - bucket.start >= windowMs) buckets.delete(name);
+    }
+    let bucket = buckets.get(key);
+    if (!bucket || at - bucket.start >= windowMs) {
+      bucket = { start: at, count: 0 };
+      buckets.set(key, bucket);
+    }
+    if (bucket.count >= limit) {
+      return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((bucket.start + windowMs - at) / 1000)) };
+    }
+    bucket.count += 1;
+    return { allowed: true, retryAfterSeconds: 0 };
+  };
+};
+
+/**
+ * Wide per-address backstop for `/auth/register/*` (both calls of one ceremony count).
+ * The old 3/hour bucket was exhausted by a single registration (options + verify) plus
+ * one retry, and behind the load balancer's SNAT address (utils/client-ip) it blocked
+ * everybody. 300/hour stops a no-proof flood from one address while a shared address
+ * still admits many distinct people; the tight budget lives per verified address below.
+ */
+export const REGISTER_IP_LIMIT_PER_HOUR = 300;
+export const createRegisterIpRateLimiter = (options: {
+  limit?: number; windowMs?: number; disabled?: () => boolean; now?: () => number;
+  keyGenerator?: (c: Context) => string;
+} = {}): MiddlewareHandler => {
+  const limit = options.limit ?? REGISTER_IP_LIMIT_PER_HOUR;
+  const windowMs = options.windowMs ?? 60 * 60 * 1000;
+  const counter = createFixedWindowCounter(windowMs, options.now);
+  const keyGenerator = options.keyGenerator ?? ((c: Context) => resolveClientIp(c));
+  return (c, next) => {
+    if (options.disabled?.()) return next();
+    const hit = counter(keyGenerator(c), limit);
+    if (!hit.allowed) {
+      return c.json(registerRateLimitedBody(hit.retryAfterSeconds), 429, {
+        'Retry-After': String(registerRateLimitedBody(hit.retryAfterSeconds).error.retryAfterSeconds),
+      });
+    }
+    return next();
+  };
+};
+export const authRegisterRateLimiter: MiddlewareHandler = createRegisterIpRateLimiter();
+
+export type VerifiedRegisterKind = 'options' | 'verify';
+
+/**
+ * Per-verified-address budget for passkey registration, consumed only AFTER the handler
+ * has established a valid proof (email-verification ticket or invite token bound to that
+ * address) — never keyed on the unverified email in the request body. Ten calls of each
+ * kind per hour absorbs hesitations and retries; the 11th is refused.
+ */
+export const createVerifiedRegisterLimiter = (options: {
+  limitPerKind?: number; windowMs?: number; disabled?: () => boolean; now?: () => number;
+} = {}) => {
+  const limit = options.limitPerKind ?? 10;
+  const windowMs = options.windowMs ?? 60 * 60 * 1000;
+  const counter = createFixedWindowCounter(windowMs, options.now);
+  return {
+    consume(kind: VerifiedRegisterKind, verifiedEmail: string): RateLimitHit {
+      if (options.disabled?.()) return { allowed: true, retryAfterSeconds: 0 };
+      return counter(`${kind}:${verifiedEmail.trim().toLowerCase()}`, limit);
+    },
+  };
+};
+export const verifiedRegisterLimiter = createVerifiedRegisterLimiter({
+  disabled: () => Boolean(env.DISABLE_RATE_LIMIT),
 });
 
 export const magicLinkRateLimiter = rateLimiter({

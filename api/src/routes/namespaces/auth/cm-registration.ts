@@ -3,7 +3,8 @@ import { IdentityCustodyErrorV1 } from '@sentropic/cluster-mesh';
 import type { IdentityAuthHonoTransactionBindingV1 } from '@sentropic/cluster-mesh/identity/auth-hono';
 import { Hono, type Context } from 'hono';
 import type { CmIdentityTransaction } from '../../../services/identity/cm-transaction';
-import { refuseCmRegistration, runCmAuthHttp } from './cm-http';
+import { refuseCmRateLimited, refuseCmRegistration, runCmAuthHttp } from './cm-http';
+import { verifiedRegisterLimiter } from '../../../middleware/auth-rate-limiters';
 
 const required = () => ({ error: { code: 'email_verification_required',
   message: 'Verify your email before registering a device.', status: 403 as const } });
@@ -26,6 +27,11 @@ function handlersFor(binding: IdentityAuthHonoTransactionBindingV1, tx: CmIdenti
       const proof = await proven(email, input.verificationToken);
       const existing = await ports.users.findByEmail(email);
       if ((!existing || !existing.emailVerified || input.verificationToken) && !proof) return required();
+      // Budget is consumed only now that `proven` bound the token to this address.
+      if (proof) {
+        const gate = verifiedRegisterLimiter.consume('options', email);
+        if (!gate.allowed) refuseCmRateLimited(gate.retryAfterSeconds);
+      }
       return { userId: existing?.id ?? ports.random.uuid(), serviceInput: {
         userName: email, userDisplayName: existing?.displayName ?? ports.accountPolicy.deriveDisplayName(email),
         ...(existing ? { userId: existing.id } : {}),
@@ -34,6 +40,8 @@ function handlersFor(binding: IdentityAuthHonoTransactionBindingV1, tx: CmIdenti
     async resolveRegistrationUser(input) {
       const email = ports.accountPolicy.normalizeEmail(input.email);
       if (!(await proven(email, input.verificationToken))) return required();
+      const gate = verifiedRegisterLimiter.consume('verify', email);
+      if (!gate.allowed) refuseCmRateLimited(gate.retryAfterSeconds);
       let user = await ports.users.findByEmail(email);
       if (user && user.id !== input.userId) return { error: { code: 'challenge_user_mismatch',
         message: 'Registration challenge does not belong to this user.', status: 400 as const } };

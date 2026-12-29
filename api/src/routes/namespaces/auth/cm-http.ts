@@ -7,6 +7,7 @@ import type { CmRegistrationPresentation } from '../../../services/identity/cm-a
 import { assertCmHostHealthy } from '../../../services/identity/cm-host-scope';
 import { IdentityCustodyErrorV1 } from '@sentropic/cluster-mesh';
 import { logger } from '../../../logger';
+import { registerRateLimitedBody } from '../../../middleware/auth-rate-limiters';
 
 interface StagedResponse {
   readonly status: number;
@@ -121,6 +122,12 @@ export async function runCmAuthHttp(c: Context, flow: IdentityAuthCompletionFlow
     return Response.json({ error: { code: 'identity_unavailable', message: 'Identity service unavailable.' } }, { status: 503 });
   }
 }
+
+export const refuseCmRateLimited = (retryAfterSeconds: number): never => {
+  throw new HttpRefusal({ status: 429, headers: [['content-type', 'application/json'],
+    ['retry-after', String(registerRateLimitedBody(retryAfterSeconds).error.retryAfterSeconds)]],
+  body: JSON.stringify(registerRateLimitedBody(retryAfterSeconds)) });
+};
 
 export const refuseCmRegistration = (): never => {
   throw new HttpRefusal({ status: 400, headers: [['content-type', 'application/json']],
