@@ -7,7 +7,9 @@ export type {
   SecurityAccount,
   SecuritySettings,
   SecurityStore,
+  StoredStrike,
   Strike,
+  StrikeRange,
   SuspensionSettings,
   UsedUp,
 } from './contract.js';

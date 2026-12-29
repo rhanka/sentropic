@@ -1,7 +1,9 @@
-import type { SecurityAccount, SecurityStore, Strike } from './contract.js';
+import type { SecurityAccount, SecurityStore, StoredStrike } from './contract.js';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+const compareStrikes = (left: StoredStrike, right: StoredStrike): number =>
+  Date.parse(left.at) - Date.parse(right.at) || (BigInt(left.id) < BigInt(right.id) ? -1 : Number(left.id !== right.id));
 
 export interface MemorySecurityStoreOptions {
   readonly now?: () => Date;
@@ -10,10 +12,11 @@ export interface MemorySecurityStoreOptions {
 /** In-memory store, with the same rules as the PostgreSQL one. */
 export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecurityStoreOptions = {}): SecurityStore => {
   const counts = new Map<string, { minuteStart: number; minuteUsed: number; dayStart: number; dayUsed: number }>();
-  const strikes = new Map<string, readonly Strike[]>();
+  const strikes = new Map<string, readonly StoredStrike[]>();
+  let nextId = 0n;
   const iso = (time: number): string => new Date(time).toISOString();
   const keyOf = ({ app, account }: SecurityAccount): string => JSON.stringify([app, account]);
-  const change = (of: SecurityAccount, next: (strike: Strike, time: string) => Strike): void => {
+  const change = (of: SecurityAccount, next: (strike: StoredStrike, time: string) => StoredStrike): void => {
     const time = now().toISOString();
     strikes.set(keyOf(of), (strikes.get(keyOf(of)) ?? []).map((strike) => next(strike, time)));
   };
@@ -32,15 +35,20 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
       return null;
     },
     async addStrike(of, { ref, reasons }) {
-      const strike: Strike = { at: now().toISOString(), ref, reasons: structuredClone(reasons), liftedAt: null, cancelledAt: null };
+      const strike: StoredStrike = {
+        id: String(++nextId), at: now().toISOString(), ref, reasons: structuredClone(reasons), liftedAt: null, cancelledAt: null,
+      };
       strikes.set(keyOf(of), [...(strikes.get(keyOf(of)) ?? []), strike]);
     },
-    strikes: async (of) => ({ now: now().toISOString(), strikes: structuredClone(strikes.get(keyOf(of)) ?? []) }),
+    strikes: async (of) => ({
+      now: now().toISOString(), strikes: structuredClone([...(strikes.get(keyOf(of)) ?? [])].sort(compareStrikes)),
+    }),
     async cancel(of, ref) {
       change(of, (strike, time) => (strike.ref === ref && strike.cancelledAt === null ? { ...strike, cancelledAt: time } : strike));
     },
-    async lift(of, since) {
-      change(of, (strike, time) => (strike.at >= since && strike.liftedAt === null && strike.cancelledAt === null
+    async lift(of, { from, through }) {
+      change(of, (strike, time) => (compareStrikes(strike, from) >= 0 && BigInt(strike.id) <= BigInt(through)
+        && strike.liftedAt === null && strike.cancelledAt === null
         ? { ...strike, liftedAt: time } : strike));
     },
   });

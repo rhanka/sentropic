@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { HOUR, MINUTE, onEachStore, onPostgres } from './fixtures/security-stores.js';
+import { HOUR, memoryWorld, MINUTE, onEachStore, onPostgres, securityOn } from './fixtures/security-stores.js';
 
 const alice = { app: 'pages', account: 'alice' };
 const publish = { ...alice, action: 'publish' };
@@ -51,11 +51,39 @@ onPostgres('security store on two connections', (open) => {
   it('keeps who lifted and who cancelled first', async () => {
     const { store, twin } = open();
     await store.addStrike(alice, { ref: 'v1', reasons: [] });
-    const [{ at }] = (await store.strikes(alice)).strikes as [{ at: string }];
-    await store.lift(alice, at, 'first');
+    const { strikes: [first] } = await store.strikes(alice);
+    const range = { from: first!, through: first!.id };
+    await store.lift(alice, range, 'first');
     const { strikes } = await store.strikes(alice);
-    await twin.lift(alice, at, 'second');
+    await twin.lift(alice, range, 'second');
     expect((await store.strikes(alice)).strikes).toEqual(strikes);
     expect(strikes[0]!.liftedAt).not.toBeNull();
   });
+
+  it('leaves the next strike in force when a lift overlaps a write on another connection', async () => {
+    const world = open();
+    const security = securityOn({ ...world, store: {
+      ...world.store,
+      async lift(account, range, by) {
+        await world.wait(MINUTE);
+        await world.twin.addStrike(alice, { ref: 'later', reasons: [{ code: 'later' }] });
+        await world.store.lift(account, range, by);
+      },
+    } }, { suspension: { stepsMinutes: [1] } });
+    await security.strike('alice', { ref: 'first', reasons: [] });
+    await security.lift('alice', 'admin');
+    expect(await security.status('alice')).toMatchObject({ code: 'administrator_required', reasons: [{ code: 'later' }] });
+  });
+});
+
+it('orders memory strikes by time and compares lift bounds as instants', async () => {
+  const { store, wait } = memoryWorld();
+  await store.addStrike(alice, { ref: 'first written', reasons: [] });
+  await wait(-MINUTE);
+  await store.addStrike(alice, { ref: 'second written', reasons: [] });
+  const { strikes: [earlier, later] } = await store.strikes(alice);
+  expect([earlier?.ref, later?.ref]).toEqual(['second written', 'first written']);
+  await wait(MINUTE);
+  await store.lift(alice, { from: { ...earlier!, at: earlier!.at.replace('.000Z', 'Z') }, through: earlier!.id }, 'admin');
+  expect((await store.strikes(alice)).strikes.map(({ liftedAt }) => liftedAt !== null)).toEqual([true, true]);
 });

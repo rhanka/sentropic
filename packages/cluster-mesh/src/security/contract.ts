@@ -40,6 +40,16 @@ export interface Strike {
   readonly cancelledAt: string | null;
 }
 
+export interface StoredStrike extends Strike {
+  /** A store-assigned identity, in write order within an account. */
+  readonly id: string;
+}
+
+export interface StrikeRange {
+  readonly from: StoredStrike;
+  readonly through: string;
+}
+
 /** Where the uses and strikes of an account are kept. `app` separates the applications that share a store. */
 export interface SecurityAccount {
   readonly app: string;
@@ -62,9 +72,9 @@ export interface SecurityStore {
   /** Writes a strike at the present time. */
   addStrike(of: SecurityAccount, bad: { readonly ref: string; readonly reasons: readonly Reason[] }): Promise<void>;
   /** Every strike of the account, oldest first, with the present time. */
-  strikes(of: SecurityAccount): Promise<{ readonly now: string; readonly strikes: readonly Strike[] }>;
+  strikes(of: SecurityAccount): Promise<{ readonly now: string; readonly strikes: readonly StoredStrike[] }>;
   /** Cancels the strikes given for this `ref`. One already cancelled keeps its first name and time. */
   cancel(of: SecurityAccount, ref: string, by: string): Promise<void>;
-  /** Marks as lifted the strikes from `since` on. One already lifted keeps its first name and time. */
-  lift(of: SecurityAccount, since: string, by: string): Promise<void>;
+  /** Lifts from the strike that closed the account, through the last identity seen in the snapshot. */
+  lift(of: SecurityAccount, range: StrikeRange, by: string): Promise<void>;
 }

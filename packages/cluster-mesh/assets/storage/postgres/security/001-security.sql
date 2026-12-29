@@ -31,3 +31,9 @@ CREATE TABLE "__SECURITY_SCHEMA__".security_strikes (
   cancelled_by text
 );
 CREATE INDEX security_strikes_account ON "__SECURITY_SCHEMA__".security_strikes (app, account, at, id);
+
+CREATE FUNCTION "__SECURITY_SCHEMA__".security_lock(app_name text, account_key text)
+RETURNS void LANGUAGE sql VOLATILE AS $$
+  SELECT pg_advisory_xact_lock(hashtextextended(
+    jsonb_build_array('"__SECURITY_SCHEMA__".security_strikes'::regclass::oid, app_name, account_key)::text, 0));
+$$;

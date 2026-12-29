@@ -3,21 +3,21 @@ import type { Strike, SuspensionSettings } from './contract.js';
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
-export interface Suspension {
+export interface Suspension<T extends Strike = Strike> {
   /** 1 for the first suspension. Above the number of steps, only an administrator reopens. */
   readonly step: number;
   /** Null: until an administrator reopens. */
   readonly until: string | null;
   /** The strike that closed the account. */
-  readonly strike: Strike;
+  readonly strike: T;
 }
 
 /**
  * The suspension in force at `now`, computed again from every strike, oldest first. Nothing else is stored.
  * A strike during a suspension is a trace: it neither counts nor makes the suspension longer.
  */
-export const suspensionOf = (strikes: readonly Strike[], settings: SuspensionSettings, now: string): Suspension | undefined => {
-  let last: { readonly step: number; readonly end: number; readonly strike: Strike } | undefined;
+export const suspensionOf = <T extends Strike>(strikes: readonly T[], settings: SuspensionSettings, now: string): Suspension<T> | undefined => {
+  let last: { readonly step: number; readonly end: number; readonly strike: T } | undefined;
   for (const strike of strikes) {
     if (strike.cancelledAt !== null) continue;
     const at = Date.parse(strike.at);

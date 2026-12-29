@@ -57,7 +57,7 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
   const of = (account: string) => ({ app, account: required(account, 'account') });
   const look = async (account: string) => {
     const { now, strikes } = await store.strikes(of(account));
-    return { now, suspension: suspensionOf(strikes, settings.suspension, now) };
+    return { now, strikes, suspension: suspensionOf(strikes, settings.suspension, now) };
   };
   const status = async (account: string): Promise<Refusal | undefined> => {
     const { now, suspension } = await look(account);
@@ -82,8 +82,10 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
     cancel: async (account, ref, by) => store.cancel(of(account), required(ref, 'ref'), required(by, 'by')),
     async lift(account, by) {
       required(by, 'by');
-      const { suspension } = await look(account);
-      if (suspension) await store.lift(of(account), suspension.strike.at, by);
+      const { strikes, suspension } = await look(account);
+      if (!suspension) return;
+      const through = strikes.reduce((last, strike) => BigInt(strike.id) > BigInt(last) ? strike.id : last, suspension.strike.id);
+      await store.lift(of(account), { from: suspension.strike, through }, by);
     },
   });
 };

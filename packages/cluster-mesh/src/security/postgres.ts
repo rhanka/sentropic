@@ -1,4 +1,4 @@
-import type { SecurityStore, Strike } from './contract.js';
+import type { SecurityStore, StoredStrike } from './contract.js';
 
 type Value = string | number;
 type Row = Readonly<Record<string, unknown>>;
@@ -16,9 +16,9 @@ export interface SecurityPostgresOptions {
 
 const time = (value: unknown): string => new Date(value as string | Date).toISOString();
 const timeOrNull = (value: unknown): string | null => (value == null ? null : time(value));
-const strikeOf = (row: Row): Strike => ({
-  at: time(row.at), ref: String(row.ref),
-  reasons: (typeof row.reasons === 'string' ? JSON.parse(row.reasons) : row.reasons) as Strike['reasons'],
+const strikeOf = (row: Row): StoredStrike => ({
+  id: String(row.id), at: time(row.at), ref: String(row.ref),
+  reasons: (typeof row.reasons === 'string' ? JSON.parse(row.reasons) : row.reasons) as StoredStrike['reasons'],
   liftedAt: timeOrNull(row.lifted_at), cancelledAt: timeOrNull(row.cancelled_at),
 });
 
@@ -27,20 +27,20 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
   if (!/^[a-z_][a-z0-9_]{0,62}$/.test(schema)) throw new Error('security: invalid schema');
   const counts = `"${schema}".security_counts`;
   const strikes = `"${schema}".security_strikes`;
+  const lock = `"${schema}".security_lock`;
   const run = async (text: string, values: readonly Value[]): Promise<readonly Row[]> =>
     (await executor.execute({ text, values })).rows;
 
   // The conflict row is locked before deciding. RETURNING sees that decision even when the row was
   // inserted by a concurrent call after this statement's snapshot, or when neither count changes.
-  const newMinute = "(c.minute_used = 0 OR EXCLUDED.minute_start >= c.minute_start + interval '1 minute')";
-  const newDay = "(c.day_used = 0 OR EXCLUDED.day_start >= c.day_start + interval '24 hours')";
+  const newMinute = "EXCLUDED.minute_start >= c.minute_start + interval '1 minute'";
+  const newDay = "EXCLUDED.day_start >= c.day_start + interval '24 hours'";
   const admitted = `EXCLUDED.admitted AND (c.minute_used < (SELECT per_minute FROM request) OR ${newMinute})` +
     ` AND (c.day_used < (SELECT per_day FROM request) OR ${newDay})`;
   const countText = `
     WITH request AS MATERIALIZED (
       SELECT $1::text AS app, $2::text AS account, $3::text AS action,
-             $4::integer AS per_minute, $5::integer AS per_day,
-             date_trunc('milliseconds', clock_timestamp()) AS now
+             $4::integer AS per_minute, $5::integer AS per_day, clock_timestamp() AS now
     ), attempt AS (
       INSERT INTO ${counts} AS c (app, account, action, minute_start, minute_used, day_start, day_used, admitted)
       SELECT app, account, action, now, allowed::integer, now, allowed::integer, allowed
@@ -66,7 +66,10 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
       };
     },
     async addStrike({ app, account }, { ref, reasons }) {
-      await run(`INSERT INTO ${strikes} (app, account, ref, reasons) VALUES ($1, $2, $3, $4::jsonb)`,
+      await run(`WITH request AS (SELECT $1::text AS app, $2::text AS account)
+        INSERT INTO ${strikes} (app, account, ref, reasons)
+        SELECT request.app, request.account, $3, $4::jsonb FROM request
+        CROSS JOIN LATERAL ${lock}(request.app, request.account)`,
         [app, account, ref, JSON.stringify(reasons)]);
     },
     // The time comes even when the account has no strike.
@@ -82,11 +85,18 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
         FROM request WHERE s.app = request.app AND s.account = request.account
           AND s.ref = request.ref AND s.cancelled_at IS NULL`, [app, account, ref, by]);
     },
-    async lift({ app, account }, since, by) {
-      await run(`WITH request AS (SELECT $1::text AS app, $2::text AS account, $3::timestamptz AS since, $4::text AS operated_by)
-        UPDATE ${strikes} AS s SET lifted_at = clock_timestamp(), lifted_by = request.operated_by
-        FROM request WHERE s.app = request.app AND s.account = request.account
-          AND s.at >= request.since AND s.lifted_at IS NULL AND s.cancelled_at IS NULL`, [app, account, since, by]);
+    async lift({ app, account }, { from, through }, by) {
+      await run(`WITH request AS MATERIALIZED (
+        SELECT $1::text AS app, $2::text AS account, $3::bigint AS from_id, $4::bigint AS through_id, $5::text AS operated_by
+      ), guarded AS MATERIALIZED (
+        SELECT request.* FROM request CROSS JOIN LATERAL ${lock}(request.app, request.account)
+      )
+      UPDATE ${strikes} AS s SET lifted_at = clock_timestamp(), lifted_by = guarded.operated_by
+      FROM guarded JOIN ${strikes} AS first ON first.id = guarded.from_id
+        AND first.app = guarded.app AND first.account = guarded.account
+      WHERE s.app = guarded.app AND s.account = guarded.account
+        AND (s.at, s.id) >= (first.at, first.id) AND s.id <= guarded.through_id
+        AND s.lifted_at IS NULL AND s.cancelled_at IS NULL`, [app, account, from.id, through, by]);
     },
   });
 };

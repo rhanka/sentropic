@@ -18,7 +18,7 @@ const recording = (answer: (text: string) => readonly Record<string, unknown>[])
 describe('security PostgreSQL store', () => {
   it('reads the strikes, with reasons as an object or as a text, and only the time when there is none', async () => {
     const read = (row: Record<string, unknown>) => recording(() => [{ now: new Date(time), ...row }]).store.strikes(alice);
-    const known = { now: time, strikes: [{ at: time, ref: 'v1', reasons: strike.reasons, liftedAt: null, cancelledAt: time }] };
+    const known = { now: time, strikes: [{ id: '7', at: time, ref: 'v1', reasons: strike.reasons, liftedAt: null, cancelledAt: time }] };
     expect(await read(strike)).toEqual(known);
     expect(await read({ ...strike, reasons: JSON.stringify(strike.reasons) })).toEqual(known);
     expect(await read({ id: null, at: null })).toEqual({ now: time, strikes: [] });
@@ -41,7 +41,9 @@ describe('security PostgreSQL store', () => {
     await store.addStrike(alice, { ref: 'v1', reasons: strike.reasons });
     await store.strikes(alice);
     await store.cancel(alice, 'v1', 'admin');
-    await store.lift(alice, time, 'admin');
+    await store.lift(alice, {
+      from: { id: '7', at: time, ref: 'v1', reasons: strike.reasons, liftedAt: null, cancelledAt: null }, through: '7',
+    }, 'admin');
     for (const { text, values } of statements) {
       const used = [...text.matchAll(/\$(\d+)/g)].map(([, number]) => Number(number));
       expect(used).toEqual(values.map((_, index) => index + 1));
