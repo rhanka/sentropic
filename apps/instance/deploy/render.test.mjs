@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseConfig } from '../config.ts';
+import { rollout } from './rollout.mjs';
 
 const digest = 'sha256:' + 'a'.repeat(64);
 const values = {
@@ -206,4 +207,29 @@ test('accepts example values only in a rehearsal', t => {
   const staged = { ...values, REMOTE_PINNED_NODE_ID: 'staged-node' };
   assert.equal(render(staged, 'prod').status, 1);
   assert.equal(render(staged, 'prod', ['--rehearsal']).status, 0);
+});
+
+test('rollout accepts the nginx part as an argument and refuses a pod above 1000m', () => {
+  const part = cpuMilli => ({ cpuMilli, container: { name: 'pages-files' },
+    volumes: [{ name: 'pages-files-tmp' }], documents: [{ kind: 'FakeFiles' }] });
+  for (const example of ['preproduction', 'production']) {
+    const text = readFileSync(new URL('../examples/' + example + '.json', import.meta.url), 'utf8');
+    const config = parseConfig(text);
+    const today = config.host.cpuMilli + config.modules[1].limits.cpuMilli;
+    assert.equal(today + 200, 1000, example);
+    const plain = rollout('ns', digest, text, config);
+    assert.equal(plain, rollout('ns', digest, text, config, undefined));
+    const plainDocs = plain.split('\n---\n').map(s => JSON.parse(s));
+    assert.equal(plainDocs.find(d => d.kind === 'Deployment').spec.template.spec.containers.length, 2);
+    const withNginx = rollout('ns', digest, text, config, part(200)).split('\n---\n').map(s => JSON.parse(s));
+    assert.deepEqual(withNginx.map(d => d.kind), ['NetworkPolicy', 'ConfigMap', 'Service', 'Service', 'FakeFiles', 'Deployment']);
+    const spec = withNginx.find(d => d.kind === 'Deployment').spec.template.spec;
+    assert.deepEqual(spec.containers.map(c => c.name), ['remote', 'pages', 'pages-files']);
+    assert.ok(spec.volumes.some(v => v.name === 'pages-files-tmp'));
+    const rendered = spec.containers.slice(0, 2).reduce((sum, c) => sum + Number(c.resources.limits.cpu.slice(0, -1)), 0);
+    assert.equal(rendered, today);
+    assert.equal(rendered + 200, 1000);
+    assert.throws(() => rollout('ns', digest, text, config, part(201)), /above 1000m/);
+    assert.throws(() => rollout('ns', digest, text, config, { cpuMilli: 200 }), /invalid nginx part/);
+  }
 });

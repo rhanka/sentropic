@@ -27,7 +27,11 @@ function policy(namespace, ports) {
   };
 }
 
-export function rollout(namespace, digest, text, { hash, host, modules: [control, site] }) {
+export function rollout(namespace, digest, text, { hash, host, modules: [control, site] }, nginx) {
+  if (nginx !== undefined && (typeof nginx !== 'object' || nginx === null || !nginx.container ||
+      !Array.isArray(nginx.volumes) || !Array.isArray(nginx.documents) ||
+      !Number.isSafeInteger(nginx.cpuMilli) || nginx.cpuMilli < 0)) throw Error('invalid nginx part');
+  if (host.cpuMilli + site.limits.cpuMilli + (nginx?.cpuMilli ?? 0) > 1000) throw Error('pod cpu limit above 1000m');
   const name = 'remote-config-' + hash.slice(0, 16);
   const config = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name, namespace },
     immutable: true, data: { 'config.json': text } };
@@ -71,6 +75,7 @@ export function rollout(namespace, digest, text, { hash, host, modules: [control
     livenessProbe: { httpGet, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3 },
   };
   const worker = container(site, pages, site.limits, site.requests);
+  if (nginx) volumes.push(...nginx.volumes);
   const deployment = {
     apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'remote', namespace },
     spec: {
@@ -80,7 +85,7 @@ export function rollout(namespace, digest, text, { hash, host, modules: [control
         terminationGracePeriodSeconds: 30,
         securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000,
           seccompProfile: { type: 'RuntimeDefault' } },
-        containers: [server, worker], volumes,
+        containers: [server, worker, ...(nginx ? [nginx.container] : [])], volumes,
       } },
     },
   };
@@ -90,6 +95,7 @@ export function rollout(namespace, digest, text, { hash, host, modules: [control
   });
   return [
     policy(namespace, [control.port, site.port]), config,
-    service(control, { type: 'ClusterIP', publishNotReadyAddresses: true }), service(site, {}), deployment,
+    service(control, { type: 'ClusterIP', publishNotReadyAddresses: true }), service(site, {}),
+    ...(nginx ? nginx.documents : []), deployment,
   ].map(doc => JSON.stringify(doc, null, 2)).join('\n---\n') + '\n';
 }
