@@ -51,7 +51,7 @@
 - [x] **Mono-branch**: no new screen here; S6a/S6b show the state after the next merge.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 1 — What waits (S1)**
+- [x] **Lot 1 — What waits (S1)**
   - [ ] `waitingComments`: owner page comments, unanswered, unclosed, under 7 days; `waiting` filter of the list tool.
 - [ ] **Lot 2 — The question (S2a)**
   - [ ] `follow-question.ts`: pure form, time and signature checks in contract order.
