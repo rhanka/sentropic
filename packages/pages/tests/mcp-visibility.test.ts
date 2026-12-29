@@ -128,8 +128,8 @@ test('an agent asks, the owner clicks, the agent gets the address, then closes t
   const page = await openPagesBrowser(t, port, cookie);
   await page.setExtraHTTPHeaders({ 'Accept-Language': 'en' });
   await page.goto(asked.managementUrl);
-  await page.getByRole('button', { name: 'Open to everyone' }).click();
-  await page.getByRole('heading', { name: 'Your page is open to everyone' }).waitFor();
+  await page.getByRole('button', { name: 'Make public' }).click();
+  await page.getByRole('heading', { name: 'Public page' }).waitFor();
   const { status, publicUrl } = await set('neutral');
   assert.deepEqual([status, publicUrl], ['unchanged', `https://${artifactId}.${rawBase}/`]);
   const { artifacts } = await tool('artifacts_list', {});
@@ -139,5 +139,5 @@ test('an agent asks, the owner clicks, the agent gets the address, then closes t
   assert.equal((await set('private')).status, 'changed');
   assert.deepEqual(await rows(), []);
   await page.goto(asked.managementUrl.replace('to=neutral', 'to=private'));
-  await page.getByRole('heading', { name: 'Your page is private', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Private page', exact: true }).waitFor();
 });

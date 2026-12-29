@@ -31,9 +31,9 @@ test('a blocked account closes all its public pages at once, and a new sign-in d
   assert.equal((await db.query('SELECT 1 FROM pages_app.public_pages WHERE artifact_id=ANY($1::uuid[])', [mine])).rowCount, 0);
   assert.deepEqual([...(await pages.openAmong([...mine, theirs])).keys()], [theirs], 'the read tools say the same');
   const closed = await call(`/p/${mine[1]}/visibility?to=private`, { headers: { Cookie: admin } });
-  assert.match(closed.body, /<h1>Le propriétaire de cette page est bloqué<\/h1>/);
+  assert.match(closed.body, /<\/svg>Compte bloqué<\/h1>/);
   const shown = await call(`/p/${mine[1]}/visibility?to=block`, { headers: { Cookie: admin } });
-  assert.match(shown.body, /<h1>Le propriétaire de cette page est bloqué<\/h1><p>« Page »<\/p>/);
+  assert.match(shown.body, /<\/svg>Compte bloqué<\/h1><p><strong>Page<\/strong><\/p>/);
 
   const again = await sign('owner');
   assert.deepEqual(await open(), [false, false, false, true]);

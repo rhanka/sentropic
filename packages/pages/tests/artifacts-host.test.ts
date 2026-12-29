@@ -232,10 +232,10 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
     const asked = await confirm('GET');
     assert.equal(asked?.status, 200);
     const { rows: [{ title }] } = await db.query("SELECT metadata->>'title' AS title FROM artifacts.artifacts WHERE id=$1", [artifactId]);
-    const name = title ? `<p>« ${title} »</p>` : '';
-    assert.ok((await asked!.text()).includes(`<h1>Supprimer cette page ?</h1>${name}<p><small>${artifactId}</small></p>`));
+    const name = title ? `<p><strong>${title}</strong></p>` : '';
+    assert.ok((await asked!.text()).includes(`</svg>Supprimer la page ?</h1>${name}<p><small>${artifactId}</small></p>`));
     assert.equal((await confirm('POST'))?.status, 204);
-    assert.match(await (await confirm('GET'))!.text(), /<h1>Votre accord est enregistré<\/h1>/);
+    assert.match(await (await confirm('GET'))!.text(), /<\/svg>Accord enregistré<\/h1>/);
     const deleted = await rpc('delete', { ...deleteArgs, confirmationRef });
     assert.equal(deleted.isError, false, JSON.stringify(deleted));
     assert.equal(deleted.structuredContent.output.terminal, true);

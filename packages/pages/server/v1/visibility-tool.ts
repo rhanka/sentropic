@@ -2,9 +2,10 @@ import type { ArtifactApp } from '@sentropic/artifacts/http';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../request-error.ts';
 import { argumentsOf, isUuid, uuid, type CommentsToolOutcome } from './comments-tool.ts';
-import type { Say } from './form-page.ts';
+import { defaultProtection } from './public-checks.ts';
 import type { PublicPages, PublicState } from './public-pages.ts';
-import { reasonText, reopenedByAdministrator, visibilityUrl } from './visibility-page.ts';
+import type { Reason } from './public-rules.ts';
+import { visibilityUrl } from './visibility-page.ts';
 
 /** What the tools say of a page that its owner opened. */
 const stateProperties = {
@@ -72,15 +73,34 @@ export async function runVisibilityTool(rawArgs: unknown, actor: SiteActor, page
   }
 }
 
-const say: Say = (_fr, en) => en;
+const reasonWords = {
+  password_field: 'It asks for a password or a code.',
+  card_field: 'It asks for a card number.',
+  program_link: 'It offers a program to install or a command to paste.',
+  leaves_page: 'It sends the visitor to another site without a click.',
+  hidden_code: 'Some of its code is hidden. Code compressed by a standard tool is accepted. Code encoded to keep it from being read is refused.',
+  secret: 'It contains a secret key.',
+  collects: 'The page asks for a password or card number and sends it to another site.',
+  administrator: 'An administrator refused it.',
+  not_checked: 'It could not be checked.',
+} satisfies Record<Exclude<Reason['code'], 'too_large'>, string>;
+
+function reasonText({ code, path, line, maxMiB = defaultProtection.check.maxTextMiB, detail }: Reason) {
+  const words = detail === 'markup_limit' ? 'Part of the markup is too large to check.'
+    : code === 'too_large' ? `It is too large to check. The limit is ${maxMiB} MB of text.` : reasonWords[code];
+  return words + (path === undefined ? '' : line === undefined ? ` File ${path}.` : ` File ${path}, line ${line}.`);
+}
+
 /** `message` only when visitors do not see the present version. */
 function describe(pages: PublicPages, artifactId: string, { visibility, publicState, publicReleaseId, reasons }: PublicState) {
   const seen = publicReleaseId ? 'Visitors still see the version before.' : 'The page is not open yet.';
   const byPerson = reasons.some(({ code }) => code === 'administrator');
+  const contact = pages.settings.contact;
+  const reopen = contact ? `Only an administrator can reopen: write to ${contact} with the link of the page.` : 'Only an administrator can reopen.';
   return { visibility, publicState, publicReleaseId, ...(publicReleaseId && { publicUrl: pages.publicUrl(artifactId, visibility) }),
     ...(publicState === 'waiting' && { message: `The present version is being checked. ${seen} Read the page again in a minute.` }),
-    ...(publicState === 'refused' && { reasons, message: `The present version cannot be opened to everyone. ${reasons.map((reason) => reasonText(say, reason)).join(' ')} ${seen} ` +
-      `Tell the user. ${byPerson ? reopenedByAdministrator(say, pages.settings.contact) : 'Correct the page, then publish a new version.'}` }) };
+    ...(publicState === 'refused' && { reasons, message: `The present version cannot be opened to everyone. ${reasons.map(reasonText).join(' ')} ${seen} ` +
+      `Tell the user. ${byPerson ? reopen : 'Correct the page, then publish a new version.'}` }) };
 }
 
 const describedTools = new Set(['get', 'list', 'list_access', 'publish', 'publish_bundle', 'publish_bundle_v2', 'revert'].map((name) => 'artifacts_' + name));
