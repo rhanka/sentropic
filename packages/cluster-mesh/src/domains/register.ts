@@ -18,7 +18,7 @@ export interface DomainRegisterOptions {
   readonly store: DomainsStore;
   readonly dns: DomainLookup;
   readonly scope: string;
-  /** Names of the host and its operator, refused with all names below them. */
+  /** Names of the host and its operator, refused with all names below them. In an instance: `refusedDomains` of the slot. */
   readonly refused: readonly string[];
   readonly reservedEndings?: readonly string[];
   /** Names of one account at once. Default: 10. */
@@ -49,7 +49,11 @@ export interface DomainRegister {
 /** One register per scope. It decides who holds a name; the host creates the routes and serves. */
 export const createDomainRegister = (options: DomainRegisterOptions): DomainRegister => {
   const { store, scope, maxDomains = 10, maxRequests = 20 } = options;
-  const reserved = options.reservedEndings ?? RESERVED_DOMAIN_ENDINGS;
+  // Cleaned once, as the names asked: a wrong value stops the start. An ending has one part or more.
+  const refused = [
+    ...options.refused.map(requireDomainName),
+    ...(options.reservedEndings ?? RESERVED_DOMAIN_ENDINGS).map((ending) => requireDomainName(`x.${ending}`).slice(2)),
+  ];
   const time = (): number => (options.clock?.() ?? new Date()).getTime();
   const shown = (record: DomainRecord, now = time()): Domain => {
     const end = endOf(record);
@@ -95,7 +99,7 @@ export const createDomainRegister = (options: DomainRegisterOptions): DomainRegi
   return Object.freeze<DomainRegister>({
     async ask(input) {
       const name = requireDomainName(input.name);
-      if (isDomainWithin(name, options.refused) || isDomainWithin(name, reserved)) throw new DomainError('domain_not_allowed');
+      if (isDomainWithin(name, refused)) throw new DomainError('domain_not_allowed');
       // A second try reads what another call wrote meanwhile.
       const result = (await tryAsk(input, name)) ?? (await tryAsk(input, name));
       // Only a name of another account on the same target is left.

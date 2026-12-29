@@ -12,7 +12,7 @@ describe('domain names', () => {
 
   it.each([
     '', 'test', '.', 'a..test', '.a.test', 'a.test..', 'https://a.test', 'a.test/x', 'a.test:80', '*.a.test', 'u@a.test', 'a b.test',
-    'a.test\n', 'ex%41mple.test', 'a_b.test', '-a.test', 'a-.test', '192.0.2.1', '0x7f.1', '[::1]', '::1', 'a.1',
+    'a.test\n', 'ex%41mple.test', 'a_b.test', '-a.test', 'a-.test', '192.0.2.1', '0x7f.1', '[::1]', '::1', 'a.1', 'a.0a',
     `${'a'.repeat(64)}.test`, `${'a.'.repeat(125)}test`, 'a'.repeat(256), null, 7, {},
   ])('refuses %j', (given) => expect(() => requireDomainName(given)).toThrow('invalid_domain'));
 

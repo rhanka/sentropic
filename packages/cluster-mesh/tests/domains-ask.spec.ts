@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createDomainRegister } from '../src/domains/register.js';
-import { createWorld, DAY, MINUTE, NAME, right, START } from './fixtures/domains.js';
+import { createWorld, DAY, MINUTE, NAME, nothing, right, START } from './fixtures/domains.js';
 import { onEachStore } from './fixtures/domains-stores.js';
 
 onEachStore('asking for a domain', (make) => {
@@ -18,6 +18,17 @@ onEachStore('asking for a domain', (make) => {
 
   it.each(['platform.example', 'x.platform.example', 'printer.local'])('refuses %s', async (name) => {
     await expect(createWorld(make()).ask('alice', 'page:1', name)).rejects.toMatchObject({ code: 'domain_not_allowed' });
+  });
+
+  it('cleans the refused names once, and does not start with a wrong one', async () => {
+    const start = (options: object) => createDomainRegister({ store: make(), dns: { look: async () => nothing }, scope: 'prod', refused: [], ...options });
+    const register = start({ refused: ['Platform.Example.', 'été.example'], reservedEndings: ['Local'] });
+    for (const name of ['x.platform.example', 'été.example', 'printer.local']) {
+      await expect(register.ask({ accountId: 'alice', target: 'page:1', name })).rejects.toMatchObject({ code: 'domain_not_allowed' });
+    }
+    for (const wrong of [{ refused: ['https://a.test'] }, { refused: ['com'] }, { reservedEndings: [''] }, { reservedEndings: ['a b'] }]) {
+      expect(() => start(wrong)).toThrow('invalid_domain');
+    }
   });
 
   it('keeps one domain per target and one target per domain, and names the record in the way', async () => {
