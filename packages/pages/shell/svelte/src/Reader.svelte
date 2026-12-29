@@ -283,7 +283,7 @@
   function followHash() {
     const target = publishedFrame?.contentWindow;
     // A cleared fragment replaces with a bare `#`: dropping it outright reloads the page.
-    if (target && gate) target.location.replace(publishedFrameUrl(gate.targetOrigin, location.hash) + (location.hash.length > 1 ? '' : '#'));
+    if (target && gate) target.location.replace(publishedFrameUrl(gate.targetOrigin, location.hash, standalone) + (location.hash.length > 1 ? '' : '#'));
   }
 
   // Shell-owned confirmation for the cross-bundle navigation a published
@@ -981,7 +981,7 @@
         <!-- One source per mount, untracked: the fragment is read at creation
           and never rewritten — a rewrite pushes a joint history entry. -->
         {#key frameKey}
-          <iframe bind:this={publishedFrame} class="published-page" title={artifactId ? 'Page publiée' : 'Published page'} src={untrack(() => publishedFrameUrl(targetOrigin, location.hash))} {sandbox} allow="clipboard-write" referrerpolicy="no-referrer" onload={reviewLoaded}></iframe>
+          <iframe bind:this={publishedFrame} class="published-page" title={artifactId ? 'Page publiée' : 'Published page'} src={untrack(() => publishedFrameUrl(targetOrigin, location.hash, standalone))} {sandbox} allow="clipboard-write" referrerpolicy="no-referrer" onload={reviewLoaded}></iframe>
         {/key}
       {/snippet}
       {#if gate.commentsEnabled}

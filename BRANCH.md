@@ -21,6 +21,7 @@
   - [x] `packages/pages/shell/svelte/src/main.ts`
   - [x] `packages/pages/shell/svelte/src/locale.ts`
   - [x] `packages/pages/shell/svelte/src/reader-header.ts`
+  - [x] `packages/pages/shell/svelte/src/reader-location.ts`
   - [x] `packages/pages/shell/svelte/src/reader-navigation.ts`
   - [x] `packages/pages/shell/svelte/src/style.css`
   - [x] `packages/pages/tests/reader-header.test.ts`
@@ -60,3 +61,4 @@
 - [x] Add optional pressed state and tooltip to shared bar controls and keep the shell readable without storage.
 - [x] Add the Pages pin, focus handling, temporary display and feedback.
 - [x] Extend reader-header, head-prefix, artifact-frame and Remote header-ui coverage.
+- [x] Let standalone pages keep their native Alt+H behavior.

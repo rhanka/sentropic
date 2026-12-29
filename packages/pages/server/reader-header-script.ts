@@ -2,7 +2,7 @@ import { HEADER_NS, matchesToggleShortcut, TOGGLE_SHORTCUT, type PeekRequest } f
 
 function pageHeader(origin: string, ns: typeof HEADER_NS, matches: typeof matchesToggleShortcut,
     shortcut: typeof TOGGLE_SHORTCUT) {
-  if (parent === self || parent !== top) return;
+  if (parent === self || parent !== top || new URLSearchParams(location.search).get('view') === 'page') return;
 
   let leavePending = false;
   let scrollXAtRequest = 0, scrollYAtRequest = 0;
@@ -42,8 +42,10 @@ function pageHeader(origin: string, ns: typeof HEADER_NS, matches: typeof matche
   let touch: { id: number; x: number; y: number; time: number; target: EventTarget | null } | undefined;
   let tap: typeof touch;
   function blocked(event: Event) {
-    return !!getSelection()?.toString() || event.composedPath().some(node => node instanceof Element &&
-      node.matches("a, area, button, input, textarea, select, label, summary, iframe, audio, canvas, video, [tabindex], [contenteditable], [role=button], [role=link], [role=textbox], [role=menuitem], [role=checkbox], [role=radio], [role=switch], [data-st-no-peek]"));
+    return !!getSelection()?.toString() || event.composedPath().some(node => node instanceof Element && (
+      node.matches("a[href], area[href], button, input, textarea, select, summary, iframe, audio[controls], canvas, video, [contenteditable], [role=button], [role=link], [role=textbox], [role=menuitem], [role=checkbox], [role=radio], [role=switch], [data-st-no-peek]") ||
+      (node instanceof HTMLElement && node.hasAttribute('tabindex') && node.tabIndex >= 0) ||
+      (node instanceof HTMLLabelElement && node.control !== null)));
   }
   function closeToStart(point: Touch, start: NonNullable<typeof touch>) {
     return point.identifier === start.id && Math.hypot(point.clientX - start.x, point.clientY - start.y) <= 10;

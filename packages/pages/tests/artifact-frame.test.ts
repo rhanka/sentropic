@@ -651,12 +651,14 @@ test('header pin closes touch peeks on Escape, page scroll or timeout and waits 
       await p.addInitScript(key => { if (window === top) localStorage.setItem(key, 'detached'); }, headerChoice);
       await p.clock.install();
     } },
-    published: Buffer.from(preview.toString().replace('</body>', `<button id="blocked">Action</button>
+    published: Buffer.from(preview.toString().replace('<body>', '<body><main tabindex="-1">').replace('</body>', `<button id="blocked">Action</button>
       <span style="position:absolute;left:0;top:0;width:100px;height:40px" data-st-no-peek></span>
-      <script>addEventListener('click', e => { if (e.clientX < 170) e.preventDefault(); });</script></body>`)) });
+      <script>addEventListener('click', e => { if (e.clientX < 170) e.preventDefault(); });</script></main></body>`)) });
   const { content, pin, storage } = headerLocators(page);
   await content.getByRole('heading', { level: 1 }).waitFor();
   await content.getByRole('button', { name: 'Action' }).tap();
+  await page.clock.runFor(50);
+  assert.equal(await pin.isVisible(), false);
   await page.touchscreen.tap(50, 20);
   await page.touchscreen.tap(150, 20);
   assert.equal(await pin.isVisible(), false);
@@ -847,8 +849,14 @@ test('header pin stays out of standalone and yields to load errors and consent',
     const brand = page.getByRole('link', { name: 'Sentropic Pages' });
     if (mode === 'standalone') {
       await content.locator('html[data-host-pinned=false]').waitFor();
+      const document = content.locator('html');
+      await document.evaluate(node => window.addEventListener('keydown', event => {
+        if (event.code === 'KeyH') setTimeout(() => { node.dataset.cancelled = String(event.defaultPrevented); }, 0);
+      }));
       await content.getByRole('heading', { level: 1 }).click();
       await page.keyboard.press('Alt+KeyH');
+      await content.locator('html[data-cancelled]').waitFor();
+      assert.equal(await document.getAttribute('data-cancelled'), 'false');
       assert.equal(await brand.count(), 0);
       assert.equal(await storage(), 'detached');
     } else {
