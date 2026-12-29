@@ -101,7 +101,9 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 /* Detail stays in the accessible description, independently of available row width. */
 .remote-pane [data-row] .leaf .st-agentRow__toggle,
 .remote-pane [data-row] .unknownRole .st-agentRow__role { display: none; }
-.remote-pane [data-row] .st-agentRow__role { font-size: .8125rem; font-weight: 620; color: inherit; }
+.remote-pane [data-row] .st-agentRow__role {
+  font-size: .8125rem; font-weight: 620; color: inherit; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .remote-pane [data-row] .st-agentRow__role::after { content: ' ·'; font-weight: 400; }
 /* Centre the guide on the conductor chevron, with room for either a role or a plain title. */
 .remote-pane { --remote-toggle: 24px; }
@@ -206,4 +208,5 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   text-align: start; background: transparent;
 }
 .remote-request > span:nth-child(2) { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-request small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: .75rem; color: var(--st-semantic-text-secondary); }
 .remote-request:hover { background: var(--st-component-selectableRow-hoverBackground); }

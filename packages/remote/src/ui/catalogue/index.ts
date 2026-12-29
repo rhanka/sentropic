@@ -103,6 +103,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const work = Object.assign(doc.createElement('span'), { className: 'remote-work' });
   const about = Object.assign(doc.createElement('div'), { className: 'remote-name' });
   about.append(caption, subject, work);
+  let named = '';
   mainPanel.prepend(empty.panel, bar);
   Object.assign(workspace, {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
@@ -211,11 +212,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     }
     caption.textContent = session?.name ?? '';
     subject.textContent = session?.subject ? ' · ' + session.subject : '';
-    about.title = caption.textContent + subject.textContent;
+    named = caption.textContent + subject.textContent;
+    about.title = [named, session?.place].filter(Boolean).join('\n');
     markTool(about, session?.agent);
     active?.renamed();
     Object.assign(workspace, { activePane: 'conversation', sidePaneOpen: !list.hidden,
-      pendingCount: pending, locale: localeOf(doc), title: about.title });
+      pendingCount: pending, locale: localeOf(doc), title: named });
     active?.visibilityChanged();
   };
   function showPane(target: Shortcut) {
@@ -311,7 +313,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       waiting: () => catalogue.current()?.state === 'waiting',
       can() {
         const session = catalogue.current();
-        return { ...session?.can, state: session?.state, label: session && statusLabels(doc)[session.state] };
+        return { ...session?.can, place: session?.place, state: session?.state, label: session && statusLabels(doc)[session.state] };
       },
       panes(supported, count) {
         available = supported;
@@ -515,7 +517,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
                 if (!currentRow || !openable(currentRow) ||
                     currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
                     currentRow.shareRevision !== row.shareRevision) {
-                  left = { nodeId: frame.nodeId, sid: activeRow.sid, name: about.title };
+                  left = { nodeId: frame.nodeId, sid: activeRow.sid, name: named };
                   drafts.forget(frame.nodeId, activeRow.sid);
                   closeTerminal();
                 } else active?.back();

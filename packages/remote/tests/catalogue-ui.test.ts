@@ -337,7 +337,7 @@ test('published parents nest only within one workstation and workspace, regardle
   assert.ok(button(f.root, 'Library'));
   assert.doesNotMatch(f.root.textContent!, /Shared sessions/);
   button(f.root, 'reviewer · Read').click();
-  assert.equal(f.root.querySelector('.remote-name')?.getAttribute('title'), 'reviewer · Read');
+  assert.equal(f.root.querySelector('.remote-name')?.getAttribute('title'), 'reviewer · Read\nLibrary › Project');
 });
 
 test('Decisions opens only shared waiting sessions and folds on the last resolution', async t => {

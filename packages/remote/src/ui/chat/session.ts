@@ -115,8 +115,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
     // Never an empty thread for a session that works: its state is said, and the field says the rest.
     else if (state === 'unavailable' && takesText() !== undefined) {
-      const { label = '' } = can();
-      setText(banner, 'chat.unread', { state: label.charAt(0).toUpperCase() + label.slice(1) });
+      const { label = '', place } = can();
+      setText(banner, 'chat.unread', { state: label.charAt(0).toUpperCase() + label.slice(1), place: place ? '\n' + place : '' });
     }
     else setText(banner, `chat.feed.${state === 'connecting' && !empty ? 'offline' : state}`);
   }

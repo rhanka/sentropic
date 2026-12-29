@@ -55,8 +55,8 @@ test('a cut keeps the text, and says that the session is being reached again', a
 });
 
 test('a conversation that cannot be read says its state and what to do, and offers nothing else', async (t) => {
-  const f = await session(t, { cliHost: 'vibe', canRead: false, workStatus: 'unknown' });
-  assert.ok(f.root.textContent!.includes('État inconnu · Conversation non lisible ici. Ouvre-la sur ton poste.'));
+  const f = await session(t, { cliHost: 'vibe', canRead: false, workStatus: 'unknown', portfolioId: 'P', portfolioName: 'Atelier', workspaceLabel: 'depot' });
+  assert.ok(f.root.textContent!.includes('État inconnu · Conversation non lisible ici. Ouvre-la sur ton poste.\nAtelier › depot'));
   assert.deepEqual([f.field.readOnly, f.hint()], [true, says('chat.unstated')]);
   assert.deepEqual([...f.root.querySelectorAll<HTMLButtonElement>('#conversation button')].filter((node) => !node.disabled), []);
 });

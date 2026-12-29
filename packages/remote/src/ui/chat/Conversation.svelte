@@ -135,12 +135,13 @@
     display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto auto;
   }
   .status :global(p) { margin: .5rem; text-align: center; font-size: .8125rem; }
+  .status :global(p[data-empty]) { white-space: pre-line; }
   .status :global(p:empty) { display: none; }
   .column:has(> .status > :global(p[data-empty]:not(:empty))) {
     grid-template-rows: minmax(0, 1fr) 0 auto auto;
   }
   .status :global(p[data-empty]:not(:empty)) {
-    display: grid; height: 100%; place-content: center; margin: 0;
+    display: grid; height: 100%; box-sizing: border-box; padding: 0 .75rem; place-content: center; margin: 0;
   }
   @media (any-pointer: coarse) {
     .timeline :global(.compact:has(.chat-message-action-button)) { gap: 18px; }

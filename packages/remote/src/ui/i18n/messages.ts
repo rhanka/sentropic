@@ -133,6 +133,7 @@ export const messages = {
   // Session list and panes
   'pane.search': { en: 'Search', fr: 'Rechercher' },
   'pane.noMatch': { en: 'No matching sessions.', fr: 'Aucune session ne correspond.' },
+  'pane.noActive': { en: 'No active session matches.', fr: 'Aucune session active ne correspond.' },
   'pane.more': { en: 'Portfolio options', fr: 'Options des portefeuilles' },
   'pane.expandAll': { en: 'Expand all', fr: 'Tout développer' },
   'pane.collapseAll': { en: 'Collapse all', fr: 'Tout replier' },
@@ -468,8 +469,8 @@ export const messages = {
   'chat.feed.unavailable': { en: 'This session has no conversation available here.', fr: 'Cette session ne propose pas de conversation ici.' },
   // The workstation says so itself.
   'chat.unread': {
-    en: '{state} · Conversation not readable here. Open it on your workstation.',
-    fr: '{state} · Conversation non lisible ici. Ouvre-la sur ton poste.',
+    en: '{state} · Conversation not readable here. Open it on your workstation.{place}',
+    fr: '{state} · Conversation non lisible ici. Ouvre-la sur ton poste.{place}',
   },
   'chat.unread.connecting': { en: 'Connecting to the session… Your text stays here.', fr: 'Liaison avec la session… Ton texte reste ici.' },
   'chat.unread.kept': { en: 'Not sent. Your text stays here.', fr: 'Non envoyé. Ton texte reste ici.' },
@@ -483,8 +484,8 @@ export const messages = {
   'chat.lastWord': { en: 'Add a word after "{word}": otherwise the session would open a list.', fr: 'Ajoute un mot après « {word} » : sinon la session ouvrirait une liste.' },
   'chat.short': { en: 'Write at least two characters.', fr: 'Écris au moins deux caractères.' },
   'chat.unconfirmed': {
-    en: 'It is not known whether your text arrived. You can try again: the workstation avoids writing it twice.',
-    fr: 'On ne sait pas si ton texte est arrivé. Tu peux réessayer : le poste évite de l’écrire deux fois.',
+    en: 'It is not known whether your text arrived. Check the conversation before you try again.',
+    fr: 'On ne sait pas si ton texte est arrivé. Regarde la conversation avant de réessayer.',
   },
   'chat.retry': { en: 'Try again', fr: 'Réessayer' },
   'chat.clear': { en: 'Clear here', fr: 'Effacer ici' },
