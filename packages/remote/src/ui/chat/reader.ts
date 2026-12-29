@@ -13,7 +13,8 @@ export interface Start {
   readonly events: readonly ChatEvent[];
 }
 export interface Consumer {
-  state(value: FeedState): void;
+  /** True once a part of what was told is thrown away: the next try reads from the start, and not from its place. */
+  state(value: FeedState): boolean | void;
   /** The answer of the site to a page that opens the conversation, or that lost its place in it. */
   start(from: Start): void;
   apply(event: ChatEvent): void;
@@ -160,7 +161,7 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
     attempt++;
     // Before the state is told: who hears it can stop this reader, and with it the next try.
     retry = setTimeout(read, delay);
-    consumer.state('offline');
+    if (consumer.state('offline')) { bootstrap = true; cursor = undefined; }
   }
   consumer.state('connecting');
   void read();

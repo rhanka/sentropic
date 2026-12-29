@@ -4,7 +4,7 @@ import type { Block, Text } from './model.ts';
 const SPACE = /\s/;
 const CALL = '\0';
 /** A place is looked for by so many letters, and among so many places. Fewer letters prove nothing: « Let me check » comes often. */
-const HEAD = 64;
+export const HEAD = 64;
 const PLACES = 50;
 
 /**

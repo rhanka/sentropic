@@ -1,6 +1,6 @@
 import { olderTurns } from './history.ts';
 import type { OlderState } from './history.ts';
-import { above, distinct, joined, projection, tellsAgain } from './model.ts';
+import { above, distinct, joined, projection, stopsShort, tellsAgain } from './model.ts';
 import type { Message, Permission, Projection } from './model.ts';
 import { connectChat } from './reader.ts';
 import type { ChatEvent, FeedState, Fields } from './reader.ts';
@@ -61,6 +61,10 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
   let limit: ReturnType<typeof setTimeout> | undefined;
   // The last reading is over and told no turn: `live` is empty, and the turns on screen are all in `earlier`.
   let silent = false;
+  // A reading was thrown away before it was whole: the next one begins at the start, and not at the place where that one stopped.
+  let lost = false;
+  // A full reading was asked for, as the one before stopped inside the turns on screen. It is asked for once.
+  let asked = false;
   // How many events, written before the workstation began to tell, are still to come. Each of these turns opens and ends again on its way.
   let owed = 0;
   let begun = false;
@@ -109,22 +113,48 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     limit = undefined;
   }
 
-  /** Ends the reading that is on its way, once it is whole. When its time is `over` it always ends, whatever came and also without a link. */
+  /** What is on screen stays as it is. */
+  function drop() {
+    clearTimers();
+    owe(0);
+    incoming = cursor = undefined;
+    silent = !live.messages.length;
+    lost = true;
+  }
+
+  /** Without a link nothing more comes: a reading that is not whole is thrown away. */
+  function cut() {
+    replace(false);
+    if (incoming) drop();
+  }
+
+  /** Ends the reading that is on its way, once it is whole. When its time is `over` it always ends, whatever came. */
   function replace(over: boolean) {
     if (!incoming) return;
     const shown = messages();
     const told = incoming.messages;
+    // Before it has come back to the last words on screen, a person would lose the line that they read.
+    const whole = told.length > 0 && tellsAgain(told, shown);
+    const end = whole ? undefined : stopsShort(told, shown);
     // The end of the conversation is still on its way: its turns would scroll by. `owe` has its own limit, and comes back here.
-    if (owed && (!over || !told.length)) return;
-    // It has not come back yet to the last words on screen: drawn without them, a person would lose the line that they read.
-    if (!over && (!told.length || !tellsAgain(told, shown))) return;
+    if (owed && (!over || !told.length || end !== undefined)) return;
+    if (!over && !whole) return;
+    if (end !== undefined && !asked) {
+      asked = true;
+      drop();
+      halt();
+      connect();
+      return;
+    }
     clearTimers();
     forgetPages();
     silent = !told.length && (shown.length > 0 || !incoming.capabilities);
     // An empty reading never erases a conversation.
     if (silent) earlier = { messages: shown, near: false, shown };
     else {
-      earlier = above(shown, told);
+      // Asked twice, the source stops at the same place: it is believed, and nothing of the former end is mixed with it.
+      earlier = above(shown.slice(0, end), told);
+      asked = false;
       if (empty && !told[0]?.gap && beganWithOneQuestion(incoming.capabilities)) first = told[0]?.key;
       empty = false;
     }
@@ -208,8 +238,10 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     earlier = { messages: [], near: true, shown: [] };
     live = projection();
     incoming = cursor = answer = first = undefined;
-    empty = silent = false;
+    empty = silent = lost = asked = false;
   }
+
+  function connect(from?: string) { if (view) stop = connectChat(fetcher, sid, view, consumer, from); }
 
   function halt() {
     clearTimeout(closing);
@@ -221,12 +253,15 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
   const consumer = {
     state(value: FeedState) {
       clearTimeout(closing);
+      if (value === 'offline' || value === 'closed') cut();
       if (value === 'closed') closing = setTimeout(() => { erase(); state = 'closed'; changed(); }, CLOSED_MS);
       state = value === 'closed' ? 'offline' : value;
       empty ||= value === 'unavailable' && !messages().length;
       changed();
+      return lost;
     },
     start({ continued, truncated, events }: { readonly continued: boolean; readonly truncated: boolean; readonly events: readonly ChatEvent[] }) {
+      lost = false;
       forgetWord();
       keepPages();
       if (!continued) {
@@ -264,10 +299,12 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     /** Another view of the same session, or none while there is no link: the page keeps its place. */
     open(next: string | undefined) {
       if (next === view) return;
-      cursor = halt() ?? cursor;
+      const last = halt();
+      cut();
+      cursor = lost ? undefined : last ?? cursor;
       view = next;
       forgetWord();
-      if (view) stop = connectChat(fetcher, sid, view, consumer, cursor);
+      if (view) connect(cursor);
       else { state = 'offline'; changed(); }
     },
     /** Nothing of the conversation stays in the page. */
