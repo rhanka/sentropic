@@ -32,3 +32,4 @@ export {
   type DomainRegisterOptions,
 } from './register.js';
 export { createMemoryDomainsStore } from './memory.js';
+export { createPostgresDomainsStore, type DomainsPgExecutor, type DomainsPostgresOptions } from './postgres.js';
