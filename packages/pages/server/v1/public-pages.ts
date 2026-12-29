@@ -115,8 +115,15 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
     });
   }
 
+  /** The choice of each page that is not private. */
+  async function openAmong(ids: readonly string[]) {
+    const { rows } = await pool.query<{ artifact_id: string; visibility: OpenVisibility }>(
+      'SELECT artifact_id, visibility FROM pages_app.public_pages WHERE artifact_id = ANY($1::uuid[])', [ids]);
+    return new Map(rows.map((row) => [row.artifact_id, row.visibility]));
+  }
+
   return {
-    publicPage, setVisibility, look,
+    publicPage, setVisibility, look, openAmong,
     publicUrl: (artifactId: string, visibility: OpenVisibility) =>
       visibility === 'neutral' ? `https://${artifactId}.${base}/` : `${site}/p/${artifactId}`,
   };

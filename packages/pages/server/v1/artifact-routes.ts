@@ -13,7 +13,9 @@ import { COMMENTS_LIST_TOOL_NAME, commentsListTool, commentsWriteTools, runComme
   type ArtifactComments, type CommentsWriteToolName } from './comments-tool.ts';
 import { inviteTools, isInviteTool, runInviteTool, type PageInvitations } from './invite-tool.ts';
 import { verifyPagesMcpActor } from './mcp-auth.ts';
+import type { PublicPages } from './public-pages.ts';
 import { formPageHeaders } from './visibility-page.ts';
+import { runVisibilityTool, visibilityTool, withVisibility } from './visibility-tool.ts';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const uploadIdPattern = new RegExp(`^${uuid}$`);
@@ -65,7 +67,7 @@ function storageNeed(name: unknown, input: unknown): StorageNeed | undefined {
 
 export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false,
   mcpAuth: McpAuth | null = null, comments: ArtifactComments | null = null,
-  invitations: PageInvitations | null = null) {
+  invitations: PageInvitations | null = null, publicPages: PublicPages | null = null) {
   const uploadPageEnabled = (name: ArtifactsToolName) => browserUpload || name !== 'artifacts_create_upload_page';
   const allowedDuringCutover = (name: ArtifactsToolName) =>
     scopeFor(name) === readScope && name !== 'artifacts_lookup_people';
@@ -79,7 +81,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   }));
 
   // Pages-local tools. The list is read-only, so it stays available during the read-only cutover; the others do not.
-  const localTools = new Map<string, { name: string }>([commentsListTool, ...commentsWriteTools, ...inviteTools].map((tool) => [tool.name, tool]));
+  const localTools = new Map<string, { name: string }>([commentsListTool, ...commentsWriteTools, ...inviteTools,
+    ...(publicPages ? [visibilityTool] : [])].map((tool) => [tool.name, tool]));
   const localScope = (name: string) => name === COMMENTS_LIST_TOOL_NAME ? readScope : writeScope;
 
   // The place for large bodies also covers bytes read from the storage. A call whose files are known to
@@ -173,8 +176,10 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
           if (readOnly && scope === writeScope) return error(503, 'pages_read_only');
           const get = (artifactId: string) => host.invoke('artifacts_get', { artifactId }, actor);
           const deps = { get, comments, signal: request.signal };
+          const site = new URL(request.url).origin;
           const outcome = await (isInviteTool(args.name)
-            ? runInviteTool(args.name, args.arguments ?? {}, actor, { get, invitations, site: new URL(request.url).origin })
+            ? runInviteTool(args.name, args.arguments ?? {}, actor, { get, invitations, site })
+            : publicPages && args.name === visibilityTool.name ? runVisibilityTool(args.arguments ?? {}, actor, publicPages, site)
             : args.name === COMMENTS_LIST_TOOL_NAME ? runCommentsList(args.arguments ?? {}, actor, deps)
             : runCommentsWrite(args.name as CommentsWriteToolName, args.arguments ?? {}, actor, deps));
           return reply({ isError: !outcome.ok, structuredContent: outcome.body,
@@ -194,7 +199,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         const refused = need && await claimStorage(need, actor, turn);
         if (refused) return refused;
         const input = need ? await read(({ params }) => (params as Record<string, unknown>).arguments) : args.arguments;
-        const result = await host.invoke(name, input ?? {}, actor);
+        const answered = await host.invoke(name, input ?? {}, actor);
+        const result = publicPages ? await withVisibility(name, answered, publicPages) : answered;
         const projected = projectArtifactHttpOutcome(result, true).body;
         return reply({ isError: !result.ok, structuredContent: projected,
           content: [{ type: 'text', text: JSON.stringify(projected) }] });
