@@ -2,6 +2,7 @@
 
 ## Objective
 - [x] Add `cluster-mesh pages follow` (W1-W4, cluster-mesh 0.55.12): signed questions to Pages, one notice in the session inbox when a comment of the page owner waits.
+- [ ] Add `remote on --all` and `remote off --all` (S2 to S7, same version): one code shares every listed session, one command stops them all.
 - [x] Keep the shared contract `pages-follow-v1` unchanged; it lives outside this branch.
 
 ## Scope / Guardrails
@@ -21,6 +22,8 @@
   - [x] `packages/cluster-mesh/src/workstation/pages-follow/**`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/send.ts`
   - [x] `packages/cluster-mesh/src/workstation/local/cli.ts`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/**`
+  - [x] `packages/cluster-mesh/src/workstation/conversation/**`
   - [x] `packages/cluster-mesh/README.md`
   - [x] `packages/cluster-mesh/package.json`
   - [x] `packages/cluster-mesh/CHANGELOG.md`
