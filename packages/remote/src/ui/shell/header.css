@@ -75,6 +75,8 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 #remote-root .remote-pane { font-size: 1rem; }
 #remote-root .remote-pane .st-navShell__body { padding: 0; }
 #remote-root aside > .st-filterBar { padding: var(--st-spacing-3); align-items: center; }
+#remote-root .remote-text { flex: 1 0 100%; display: flex; align-items: center; gap: var(--st-spacing-2); }
+#remote-root .remote-text p { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 #remote-root aside > .st-filterBar:not(:has(button:not([hidden]), p:not(:empty))) { display: none; }
 @media (min-width: 768px) {
   #remote-root st-chat-code-workspace[data-rail=false] {

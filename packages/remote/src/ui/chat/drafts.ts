@@ -1,4 +1,5 @@
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
+import { openable } from '../catalogue/rows.ts';
 
 /** A text that left, or that waits for control: until its end is known the field holds it alone, and nobody changes it. */
 export interface Sent {
@@ -20,29 +21,37 @@ export interface Drafts { readonly conversation: Draft; readonly terminal: Draft
  * The texts that were not sent, for each session: leaving one for another, or for the list, loses none.
  * They stay in the memory of this page only, and leave it with the session, its share or the account.
  */
-export function draftBook(lose: (text: string) => void = () => {}) {
-  const kept = new Map<string, Drafts & { readonly run: string }>();
+export function draftBook(lose: (text: string, nodeId: string, row: CatalogueRow) => void = () => {}) {
+  const kept = new Map<string, Drafts & { readonly nodeId: string; row: CatalogueRow }>();
+  const runOf = ({ generation, incarnation, shareRevision }: CatalogueRow) => JSON.stringify([generation, incarnation, shareRevision]);
   const key = (nodeId: string, sid: string) => JSON.stringify([nodeId, sid]);
   return {
-    of(nodeId: string, { sid, generation, incarnation, shareRevision }: CatalogueRow): Drafts {
-      const run = JSON.stringify([generation, incarnation, shareRevision]);
-      const found = kept.get(key(nodeId, sid));
+    of(nodeId: string, row: CatalogueRow): Drafts {
+      const found = kept.get(key(nodeId, row.sid));
       // The same session can come back with another run or another share: this text was not for it.
-      if (found?.run === run) return found;
-      if (found?.conversation.text) lose(found.conversation.text);
-      const fresh = { run, conversation: { text: '' }, terminal: { text: '' } };
-      kept.set(key(nodeId, sid), fresh);
+      if (found && runOf(found.row) === runOf(row)) return found;
+      if (found?.conversation.text) lose(found.conversation.text, nodeId, found.row);
+      const fresh = { nodeId, row, conversation: { text: '' }, terminal: { text: '' } };
+      kept.set(key(nodeId, row.sid), fresh);
       return fresh;
     },
     /** Also takes the texts out of the fields that show them. */
     forget(nodeId: string, sid: string) {
       const found = kept.get(key(nodeId, sid));
       if (found) {
-        if (found.conversation.text) lose(found.conversation.text);
+        if (found.conversation.text) lose(found.conversation.text, nodeId, found.row);
         found.conversation.text = found.terminal.text = '';
         found.conversation.sent = found.conversation.unsure = undefined;
       }
       kept.delete(key(nodeId, sid));
+    },
+    /** The live list of a workstation: a session that is not in it any more, or that another run or share replaced, leaves its text to `lose`. */
+    prune(nodeId: string, find: (sid: string) => CatalogueRow | undefined) {
+      for (const one of [...kept.values()].filter((entry) => entry.nodeId === nodeId)) {
+        const row = find(one.row.sid);
+        if (row && openable(row) && runOf(row) === runOf(one.row)) one.row = row;
+        else this.forget(nodeId, one.row.sid);
+      }
     },
     clear() { kept.clear(); },
   };

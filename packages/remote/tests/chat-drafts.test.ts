@@ -114,25 +114,83 @@ test('a terminal that opens on another run than the one of the list closes, and 
   }
 });
 
-/** What the person copies. */
-function clipboard({ window }: { window: ReturnType<typeof browserFixture>['window'] }) {
+/** What the person copies. `answer`: when the browser says so, or that it refuses. */
+function clipboard({ window }: { window: ReturnType<typeof browserFixture>['window'] }, answer: () => Promise<void> = async () => {}) {
   const copied: string[] = [];
-  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async (text: string) => { copied.push(text); } } });
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: (text: string) => { copied.push(text); return answer(); } } });
   return copied;
 }
+/** The texts whose session closed, with their buttons. */
+const returned = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('aside .remote-text')].map((node) =>
+  ({ from: node.querySelector('p')!.textContent, take: node.querySelector('button')! }));
+const said = (root: HTMLElement) => returned(root).map(({ from }) => from);
 
 test('the text of a session that closed is given back once, and goes to no other session', async (t) => {
   const f = await leaving(t);
   const copied = clipboard(f);
-  const back = () => [...f.root.querySelectorAll<HTMLButtonElement>('aside button')].find(({ textContent }) => textContent === 'Take my text back');
-  assert.equal(back(), undefined);
+  assert.deepEqual(said(f.root), []);
   f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 4, nodeId: 'desk', upserts: [], removes: [work.sid] });
   await f.drawn();
   f.open(other);
   assert.deepEqual([f.fields()[0].value, copied], ['', []]);
-  back()!.click();
+  assert.deepEqual(said(f.root), ['Text written for “Build review”']);
+  returned(f.root)[0].take.click();
   await f.drawn();
-  assert.deepEqual([copied, back(), f.typed()], [['Bonjour'], undefined, 1]);
+  assert.deepEqual([copied, said(f.root), f.typed()], [['Bonjour'], [], 1]);
+});
+
+/** Two sessions with a text, then what the list says of them. */
+async function written(t: TestContext, answer?: () => Promise<void>) {
+  const f = await page(t);
+  const copied = clipboard(f, answer);
+  f.open();
+  f.write('for the build');
+  f.open(other);
+  f.write('for the report');
+  let catSeq = 2;
+  return { ...f, copied, change(removes: string[], upserts: typeof work[] = []) { f.sockets[0].emit({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId: 'desk', upserts, removes }); } };
+}
+
+test('a late answer of the clipboard settles its own text alone, and nothing of another account', async (t) => {
+  for (const refused of [false, true]) await t.test(refused ? 'refused' : 'copied', async (t) => {
+    const answers: (() => void)[] = [];
+    const f = await written(t, () => new Promise((resolve, reject) => answers.push(refused ? () => reject(new Error('refused')) : resolve)));
+    f.change([work.sid]);
+    returned(f.root)[0].take.click();
+    f.change([other.sid]);
+    assert.deepEqual(said(f.root), ['Text written for “Build review”', 'Text written for “Weekly report”']);
+    answers[0]();
+    await flow();
+    assert.deepEqual(f.copied, ['for the build'], 'never both together');
+    assert.deepEqual(said(f.root), [...refused ? ['Could not copy the text written for “Build review”.'] : [], 'Text written for “Weekly report”']);
+    f.change([], [{ ...work, sid: 'session-3', name: 'New one' }]);
+    assert.equal(said(f.root).length, refused ? 2 : 1, 'the next list erases neither a text nor its error');
+    returned(f.root).at(-1)!.take.click();
+    f.app.switchTenant();
+    f.sockets[1].ready();
+    f.list();
+    answers[1]();
+    await flow();
+    assert.deepEqual([f.copied.at(-1), said(f.root)], ['for the report', []]);
+  });
+});
+
+test('a session that is not open and leaves the list for good gives its text back, and a cut moves nothing', async (t) => {
+  await t.test('it leaves', async (t) => {
+    const f = await written(t);
+    f.change([], [{ ...work, name: 'Build review 2' }]);
+    assert.deepEqual(said(f.root), []);
+    f.change([work.sid]);
+    assert.deepEqual([said(f.root), f.fields()[0].value], [['Text written for “Build review 2”'], 'for the report']);
+  });
+  await t.test('its workstation is away', async (t) => {
+    const f = await written(t);
+    f.sockets[0].emit({ ...snapshotEnd(3, 'desk', 'b'), partCount: 0, totalRows: 0, offline: true } as never);
+    assert.deepEqual(said(f.root), []);
+    f.sockets[0].emit(snapshotPart(4, 'desk', 'c', [work, other]));
+    f.sockets[0].emit({ ...snapshotEnd(5, 'desk', 'c'), totalRows: 2 });
+    assert.deepEqual([said(f.root), f.open()], [[], ['for the build']]);
+  });
 });
 
 /** The openings of one run before and after its share is renewed, as the real broker tells them. The workstation gives no revision back. */

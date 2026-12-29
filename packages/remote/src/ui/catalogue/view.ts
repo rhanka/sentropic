@@ -243,6 +243,8 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     resetSearch: pane.resetSearch,
     get needsAnswer() { return entries.some(needsYou); },
     get available() { return entries.some((entry) => !entry.away && openable(entry.row)); },
+    /** The name of a session and of its workstation, for a text that outlives it. */
+    source(nodeId: string, row: SessionRow) { return [nameOf(doc, { row }), published.get(nodeId)?.station].filter(Boolean).join(' · '); },
     row(nodeId: string, sid: string) { return published.get(nodeId)?.rows.get(sid); },
     /** This session, else the open one, else the first one. */
     focus(nodeId?: string, sid?: string) { return pane.focusSession(nodeId !== undefined && sid !== undefined ? idOf(nodeId, sid) : undefined); },
