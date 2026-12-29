@@ -59,9 +59,11 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   // Many events of one moment make one drawing.
   const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
+  /** What Claude tells is here: it decides alone, whatever the list says. A cut takes nothing back. */
+  const told = () => can().claude === true && (feed.state === 'live' || feed.messages.length > 0);
   /** A conversation that cannot be read, and of which nothing else is said, takes no text blindly. */
   const takesText = () => can().send ?? (can().read === false ? false : undefined);
-  const takes = (request: Permission) => can().answer !== false && feed.takes(request);
+  const takes = (request: Permission) => (told() || can().answer !== false) && feed.takes(request);
   /** The requests that wait. Of what was asked before a cut, nobody knows whether it still does. */
   const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading ? requestsOf(current(messages.at(-1))) : [];
   const given = sessionAnswers(sid, fetcher, terminal, () => ({
@@ -72,7 +74,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const turn = current(feed.messages.at(-1));
     // Nobody answers what the screen does not show yet.
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
-    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn, sends: can().claude && state === 'live' ? undefined : takesText(), answers: can().answer, plain: can().plain, last: lastOf(feed.messages), doing: can().state };
+    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, last: lastOf(feed.messages), doing: can().state };
   }, draw, () => log.latest());
   const panel = controls(parent, actions, agent);
 
@@ -95,7 +97,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
 
   function stateNow(empty: boolean): FeedState {
     const { state } = feed;
-    if (can().read === false && state !== 'closed') return 'unavailable';
+    if (can().read === false && state !== 'closed' && !told()) return 'unavailable';
     const { mapped, view: shared } = terminal.snapshot();
     if (state !== 'connecting' && state !== 'offline') return state;
     // The workstation opened the terminal and gives no conversation with it, or nobody speaks of one.

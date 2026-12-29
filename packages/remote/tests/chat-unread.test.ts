@@ -65,13 +65,18 @@ test('a conversation that cannot be read says its state and what to do, and offe
 });
 
 test('nobody types blindly into a question, a turn that goes on or an unknown state', async (t) => {
-  for (const [activity, reason] of [['waiting_human', 'chat.waiting'], ['stuck', 'chat.waiting'], ['working', 'chat.busy'], ['unknown', 'chat.unstated'], ['idle', 'chat.unsendable']] as const) {
+  for (const [activity, reason] of [['waiting_human', 'chat.waiting'], ['stuck', 'chat.stuck'], ['stalled', 'chat.stalled'], ['working', 'chat.busy'], ['unknown', 'chat.unstated'], ['idle', 'chat.unsendable']] as const) {
     await t.test(activity, async (t) => {
       const f = await session(t, { canSend: false, workStatus: 'unknown', summary: { activity } });
       saysWhy(f, reason);
       assert.equal(f.main().disabled, true);
     });
   }
+});
+
+test('a session that is declared blocked says so, and not that it waits for an answer', async (t) => {
+  const f = await session(t, { canSend: false, workStatus: 'blocked', summary: { activity: 'idle' } });
+  saysWhy(f, 'chat.blocked');
 });
 
 test('the list tells of a question before the workstation closes the field', async (t) => {
@@ -97,6 +102,13 @@ test('without the word of the workstation there is no field, and a readable conv
       assert.deepEqual([f.main().disabled, f.hint()], [false, ''], activity);
       t.mock.timers.reset();
     }
+  });
+  await t.test('Claude, whose conversation comes, when the list says that it cannot be read', async (t) => {
+    const f = await conversation(t, { says: capabilities, locale: 'fr', row: { cliHost: 'claude', canSend: false, canRead: false, workStatus: 'unknown', summary: { activity: 'idle' } } });
+    f.write('Bonjour');
+    assert.deepEqual([f.field.readOnly, f.main().disabled, f.hint()], [false, false, '']);
+    assert.equal(f.root.textContent!.includes('Conversation non lisible ici'), false);
+    t.mock.timers.reset();
   });
   await t.test('readable, and takes nothing', async (t) => {
     for (const [activity, reason] of [['idle', 'chat.unsendable'], ['working', 'chat.busy'], ['unknown', 'chat.unstated']] as const) {

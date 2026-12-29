@@ -388,7 +388,7 @@ test('a session that takes no answer from here shows its request without a butto
 });
 
 for (const [cliHost, row, buttons] of [
-  ['claude', {}, 2], ['claude', { canAnswer: false }, 0],
+  ['claude', {}, 2], ['claude', { canAnswer: false }, 2], ['claude', { canRead: false }, 2], ['claude', { canRead: false, canAnswer: false, canSend: false }, 2],
   ...['codex', 'vibe', 'muse'].flatMap((tool) => [[tool, {}, 0], [tool, { canRead: true }, 0], [tool, { canAnswer: true }, 2]] as const),
 ] as const) {
   test(`${cliHost} ${JSON.stringify(row)}: ${buttons} buttons to answer from here`, async (t) => {
@@ -398,7 +398,7 @@ for (const [cliHost, row, buttons] of [
     assert.equal(f.buttons().length, buttons);
     const stop = [...f.root.querySelectorAll<HTMLButtonElement>('.chat-composer-stop-button')];
     if (cliHost === 'claude') assert.deepEqual(stop.map(({ disabled }) => disabled), [false], 'its stop stays');
-    if ('canRead' in row) assert.equal(stop.length, 0);
+    if (cliHost !== 'claude' && 'canRead' in row) assert.equal(stop.length, 0);
   });
 }
 
