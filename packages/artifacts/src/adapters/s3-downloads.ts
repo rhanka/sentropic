@@ -1,0 +1,84 @@
+/**
+ * Private files through nginx (contract `private-files/1`) — presigned GET signer.
+ *
+ * Beside the presigned PUT signer of `s3-uploads.ts`, over an injected
+ * client built by the host with the reader credentials (path style, see
+ * the Pages server): this module never reads env or connects. A signed GET
+ * is valid 60 seconds; a range is part of the signature. Only the path and
+ * query leave this module — never a host — and only when the signed URL
+ * host is the installation store host and the result fits the contract
+ * pattern nginx accepts. Keys keep the contract alphabet
+ * (`artifacts/<scope>/blobs/sha256/<hex>`), so no character needs encoding
+ * for the proxy to accept the address.
+ */
+import { GetObjectCommand, type S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+
+export interface S3DownloadSignerOptions {
+  client: S3Client;
+  bucket: string;
+  /** Host of `installation.conf`; a signed URL for any other host is refused. */
+  storeHost: string;
+}
+
+export interface SignGetInput {
+  key: string;
+  /** Signed range, `bytes=a-b` only. */
+  range?: string;
+}
+
+export interface DownloadSignerPort {
+  /** Signed path and query (never a host), valid 60 seconds. */
+  signGet(input: SignGetInput): Promise<string>;
+}
+
+export const DOWNLOAD_EXPIRES_SECONDS = 60;
+
+const KEY_PATTERN = /^artifacts\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+$/;
+const RANGE_PATTERN = /^bytes=(\d+)-(\d+)$/;
+// The path and query shape of the first nginx map (contract section 2).
+const CONTRACT_OBJECT = /^\/[A-Za-z0-9._/-]+\?[A-Za-z0-9._~%&=+-]+$/;
+
+function assertDownloadKey(key: string): void {
+  const segments = key.split('/');
+  if (!KEY_PATTERN.test(key) || segments.includes('.') || segments.includes('..')) {
+    throw new Error('invalid download key for a signed GET');
+  }
+}
+
+function assertRange(range: string): void {
+  const found = RANGE_PATTERN.exec(range);
+  const start = found === null ? Number.NaN : Number(found[1]);
+  const end = found === null ? Number.NaN : Number(found[2]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) {
+    throw new Error('invalid signed range for a download');
+  }
+}
+
+/** Create a presigned-GET signer over an injected reader client. */
+export function createS3DownloadSigner(options: S3DownloadSignerOptions): DownloadSignerPort {
+  return {
+    async signGet(input) {
+      assertDownloadKey(input.key);
+      if (input.range !== undefined) assertRange(input.range);
+      const command = new GetObjectCommand({
+        Bucket: options.bucket,
+        Key: input.key,
+        ...(input.range === undefined ? {} : { Range: input.range }),
+      });
+      const url = await getSignedUrl(options.client, command, {
+        expiresIn: DOWNLOAD_EXPIRES_SECONDS,
+        ...(input.range === undefined ? {} : { signableHeaders: new Set(['range']) }),
+      });
+      const parsed = new URL(url);
+      if (parsed.host !== options.storeHost) {
+        throw new Error('signed download URL host is not the store host');
+      }
+      const object = `${parsed.pathname}${parsed.search}`;
+      if (!CONTRACT_OBJECT.test(object)) {
+        throw new Error('signed download address is outside the proxy contract');
+      }
+      return object;
+    },
+  };
+}
