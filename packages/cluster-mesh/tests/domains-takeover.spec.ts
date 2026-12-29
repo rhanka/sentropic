@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createWorld, DAY, HOUR, MINUTE, NAME, nothing, right } from './fixtures/domains.js';
+import { createWorld, DAY, HOUR, MINUTE, NAME, nothing, OTHER, right } from './fixtures/domains.js';
 import { onEachStore } from './fixtures/domains-stores.js';
 
 onEachStore('two accounts and one domain', (make) => {
@@ -34,7 +34,7 @@ onEachStore('two accounts and one domain', (make) => {
     if (state !== 'waiting_certificate') await world.certificateFor(id);
     if (state === 'attention') for (const wait of [DAY, HOUR]) await world.lookAfter(id, wait, nothing);
     expect(await world.store.get(id)).toMatchObject({ state });
-    expect(await world.lookAfter(id, MINUTE, right('d-other'))).toMatchObject({ state: 'ended', endReason: 'moved' });
+    expect(await world.lookAfter(id, MINUTE, right(OTHER))).toMatchObject({ state: 'ended', endReason: 'moved' });
     expect(await world.register.held()).toEqual([]);
   });
 

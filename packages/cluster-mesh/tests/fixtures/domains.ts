@@ -1,11 +1,14 @@
 import { createMemoryDomainsStore } from '../../src/domains/memory.js';
 import type { DomainSight, DomainsStore } from '../../src/domains/contract.js';
+import { newDomainLabel } from '../../src/domains/name.js';
 import { createDomainRegister } from '../../src/domains/register.js';
 
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
 export const NAME = 'www.example.test';
+/** A label of nobody in the test. */
+export const OTHER = newDomainLabel();
 
 export const START = Date.parse('2026-12-29T10:00:00.000Z');
 

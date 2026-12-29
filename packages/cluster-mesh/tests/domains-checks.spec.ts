@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { DomainSight } from '../src/domains/contract.js';
 import { createDomainRegister } from '../src/domains/register.js';
-import { createWorld, DAY, HOUR, MINUTE, NAME, nothing, right } from './fixtures/domains.js';
+import { createWorld, DAY, HOUR, MINUTE, NAME, nothing, OTHER, right } from './fixtures/domains.js';
 import { onEachStore } from './fixtures/domains-stores.js';
 
 const silent: DomainSight = { status: 'silent' };
@@ -25,8 +25,8 @@ onEachStore('checking a domain', (make) => {
     const seen = [{ name: NAME, type: 'A', value: '192.0.2.9' }] as const;
     const cases: [DomainSight, string][] = [
       [nothing, 'records_missing'], [{ ...ok, address: 'elsewhere', seen }, 'points_elsewhere'],
-      [{ ...ok, ipv6Elsewhere: true }, 'ipv6_points_elsewhere'], [right(), 'proof_missing'], [right('d-other'), 'proof_missing'],
-      [right(label, 'd-other'), 'two_labels'], [{ ...ok, certificateAllowed: false }, 'certificate_not_allowed'],
+      [{ ...ok, ipv6Elsewhere: true }, 'ipv6_points_elsewhere'], [right(), 'proof_missing'], [right(OTHER), 'proof_missing'],
+      [right(`${label}.elsewhere.test`), 'proof_missing'], [right(label, OTHER), 'two_labels'], [{ ...ok, certificateAllowed: false }, 'certificate_not_allowed'],
       [{ ...ok, address: 'elsewhere', seen }, 'points_elsewhere'], [silent, 'dns_silent'],
     ];
     for (const [sight, problem] of cases) {
@@ -95,7 +95,7 @@ onEachStore('checking a domain', (make) => {
   it('checks an active name every day, and an hour later while it shows a problem', async () => {
     const world = createWorld(make());
     const { id, label } = await world.activate();
-    for (const [sight, wait] of [[right(label), DAY], [right(label, 'd-other'), HOUR], [silent, HOUR], [right(label), DAY]] as const) {
+    for (const [sight, wait] of [[right(label), DAY], [right(label, OTHER), HOUR], [silent, HOUR], [right(label), DAY]] as const) {
       const { nextCheckAt } = await world.lookAfter(id, MINUTE, sight);
       expect(Date.parse(nextCheckAt!) - world.now).toBe(wait);
     }

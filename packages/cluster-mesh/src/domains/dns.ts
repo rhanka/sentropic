@@ -1,7 +1,7 @@
 import { Resolver } from 'node:dns/promises';
 import { isIPv4, isIPv6 } from 'node:net';
 import type { DomainLookup, DomainSeen, DomainSight } from './contract.js';
-import { isDomainLabel, isDomainName } from './name.js';
+import { isDomainLabel, isDomainName, requireDomainName } from './name.js';
 
 /** The part of the resolver of Node that the checks use. */
 export type DomainsResolver = Pick<Resolver, 'resolve4' | 'resolve6' | 'resolveCname' | 'resolveTxt' | 'resolveCaa'>;
@@ -52,7 +52,8 @@ const orSilent = async <T>(work: () => Promise<T>, silent: T): Promise<T> => {
 const hostName = (value: string): string => value.toLowerCase().replace(/\.$/, '');
 
 export const createDomainsDns = (options: DomainsDnsOptions): DomainsDns => {
-  const { entryHost, proofPrefix, certificateAuthority } = options;
+  const { proofPrefix, certificateAuthority } = options;
+  const entryHost = requireDomainName(options.entryHost);
   const dns = options.resolver ?? new Resolver({ timeout: 3000, tries: 2 });
 
   /** The CAA lines that count are those of the name, or else of the nearest name above it. */
@@ -65,6 +66,13 @@ export const createDomainsDns = (options: DomainsDnsOptions): DomainsDns => {
       return issuers.length === 0 || issuers.includes(certificateAuthority);
     }
     return true;
+  };
+
+  /** Only a label directly under our own host is given alone, so only this one can be a proof. */
+  const labelIn = (host: string): string => {
+    const label = host.split('.')[0]!;
+    if (!isDomainLabel(label) || !isDomainName(host)) return '';
+    return host === `${label}.${entryHost}` ? label : host;
   };
 
   return Object.freeze<DomainsDns>({
@@ -81,7 +89,7 @@ export const createDomainsDns = (options: DomainsDnsOptions): DomainsDns => {
       if (ours.length === 0) throw new SilentDns();
       const hosts = aliases.map(hostName);
       const proofs = texts.map((chunks) => chunks.join('').trim().toLowerCase());
-      const labels = [...hosts.map((host) => host.split('.')[0]!), ...proofs].filter(isDomainLabel);
+      const labels = [...hosts.map(labelIn).filter(Boolean), ...proofs.filter(isDomainLabel)];
       const seen = (line: string, type: DomainSeen['type'], values: readonly string[], isSafe: (value: string) => boolean): DomainSeen[] =>
         [...new Set(values.map((value) => (isSafe(value) ? value : DOMAIN_OTHER_VALUE)))].slice(0, SEEN_PER_LINE)
           .map((value) => ({ name: line, type, value }));

@@ -52,7 +52,10 @@ export type DomainSight =
   | { readonly status: 'silent' }
   | {
       readonly status: 'answered';
-      /** Every label found for this name, without repetition. */
+      /**
+       * Every label found for this name, without repetition. One in a CNAME to another host than ours comes with
+       * this host (`d-….other.example`): it proves nothing here, and counts as the label of somebody else.
+       */
       readonly labels: readonly string[];
       readonly address: 'missing' | 'elsewhere' | 'right';
       readonly ipv6Elsewhere: boolean;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDomainsDns, type DomainsResolver } from '../src/domains/dns.js';
+import { createDomainsDns, type DomainsDnsOptions, type DomainsResolver } from '../src/domains/dns.js';
 import { newDomainLabel } from '../src/domains/name.js';
 
 const NAME = 'www.example.test';
@@ -9,7 +9,7 @@ const OURS = { 'A pages.test': ['192.0.2.1'] };
 const CNAME = { ...OURS, [`CNAME ${NAME}`]: [`${LABEL.toUpperCase()}.Pages.test.`], [`A ${NAME}`]: ['192.0.2.1'] };
 
 /** Stand-in DNS server: `TYPE name` gives lines, or a text that is the error code. */
-const dnsWith = (zone: Record<string, unknown[] | string>) => {
+const dnsWith = (zone: Record<string, unknown[] | string>, options: Partial<DomainsDnsOptions> = {}) => {
   const answer = (type: string) => async (name: string) => {
     const lines = zone[`${type} ${name}`] ?? 'ENOTFOUND';
     if (typeof lines === 'string') throw Object.assign(new Error('dns'), { code: lines });
@@ -18,7 +18,7 @@ const dnsWith = (zone: Record<string, unknown[] | string>) => {
   const resolver = {
     resolve4: answer('A'), resolve6: answer('AAAA'), resolveCname: answer('CNAME'), resolveTxt: answer('TXT'), resolveCaa: answer('CAA'),
   } as unknown as DomainsResolver;
-  return createDomainsDns({ entryHost: 'pages.test', proofPrefix: '_proof', certificateAuthority: 'ca.test', resolver });
+  return createDomainsDns({ entryHost: 'pages.test', proofPrefix: '_proof', certificateAuthority: 'ca.test', resolver, ...options });
 };
 const look = (zone: Record<string, unknown[] | string>) => dnsWith(zone).look(NAME);
 
@@ -29,6 +29,21 @@ describe('domain DNS checks', () => {
       { name: NAME, type: 'CNAME', value: `${LABEL}.pages.test` }, { name: NAME, type: 'A', value: '192.0.2.1' }] });
     expect(await look({ ...OURS, [`A ${NAME}`]: ['192.0.2.1'], [`TXT ${PROOF}`]: [[LABEL.slice(0, 9), LABEL.slice(9)]] })).toMatchObject(ok);
     expect(await look({ ...CNAME, [`TXT ${PROOF}`]: [[LABEL]] })).toMatchObject(ok);
+  });
+
+  it.each([
+    [`${LABEL}.elsewhere.test`, [`${LABEL}.elsewhere.test`]],
+    [`${LABEL}.notpages.test`, [`${LABEL}.notpages.test`]],
+    [`${LABEL}.preprod.pages.test`, [`${LABEL}.preprod.pages.test`]],
+    [`x.${LABEL}.pages.test`, []],
+    ['pages.test', []],
+  ])('takes no proof from a CNAME to %s, even at the right address', async (host, labels) => {
+    expect(await look({ ...CNAME, [`CNAME ${NAME}`]: [host] })).toMatchObject({ address: 'right', labels });
+  });
+
+  it('cleans the entry host once, and does not start with a wrong one', async () => {
+    expect(await dnsWith(CNAME, { entryHost: 'Pages.Test.' }).look(NAME)).toMatchObject({ labels: [LABEL], address: 'right' });
+    expect(() => dnsWith(CNAME, { entryHost: 'https://pages.test' })).toThrow('invalid_domain');
   });
 
   it('finds two labels, nothing, or another address', async () => {
