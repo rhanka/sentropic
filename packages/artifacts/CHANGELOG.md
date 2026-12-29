@@ -9,6 +9,7 @@
   opening it; a ticket is never redeemed and a HEAD refusal carries no body. For a pinned file it
   also gives the version that `handle` reads, and `signGet` signs it. A page is described as nginx
   sends it: whole whatever the range, without `Accept-Ranges` or `Content-Length`.
+  `useHandle` marks a request that only `handle` can answer: a ticket, or a file without a usable size.
 
 ## 0.2.37
 

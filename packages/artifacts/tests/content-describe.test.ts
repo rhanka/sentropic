@@ -33,7 +33,7 @@ function asPage(headers: Record<string, string>) {
   return rest;
 }
 
-function setup() {
+function setup(served = manifest) {
   const signer = createHmacGrantSigner({ secret: SECRET });
   const reads = { getBlob: 0, getBlobRange: 0, openBlobBody: 0 };
   const redeem = vi.fn(async () => { throw Error('unused'); });
@@ -41,8 +41,8 @@ function setup() {
     acls: { getArtifactAcl: async () => ({ ownerId: 'reader', storageScopeId: 'scope', grants: [] }) } as unknown as AclStore,
     lifecycle: { stateOf: async () => 'active', canRead: () => true } as unknown as LifecycleService,
     publication: {
-      getCurrent: async (id: string) => id === ARTIFACT ? { releaseId: RELEASE, manifest } : undefined,
-      getRelease: async (id: string) => id === RELEASE ? { releaseId: RELEASE, artifactId: ARTIFACT, manifest } : undefined,
+      getCurrent: async (id: string) => id === ARTIFACT ? { releaseId: RELEASE, manifest: served } : undefined,
+      getRelease: async (id: string) => id === RELEASE ? { releaseId: RELEASE, artifactId: ARTIFACT, manifest: served } : undefined,
     },
     blobs: {
       getBlob: vi.fn(async (key: string) => { reads.getBlob += 1; return bytesFor(key); }),
@@ -125,17 +125,32 @@ describe('content describe', () => {
     const missing = await handler.describe(req('/missing.js'));
     expect(missing.status).toBe(404);
     expect(missing.key).toBeUndefined();
+    expect(missing.useHandle).toBeUndefined();
     expect(missing.headers).toEqual((await handler.handle(req('/missing.js'))).headers);
-    expect((await handler.describe({ ...req('/app.js'), cookie: undefined })).status).toBe(401);
+    const anonymous = await handler.describe({ ...req('/app.js'), cookie: undefined });
+    expect([anonymous.status, anonymous.useHandle]).toEqual([401, undefined]);
     expect(reads).toEqual({ getBlob: 0, getBlobRange: 0, openBlobBody: 0 });
   });
 
   it('never redeems a ticket', async () => {
     const { handler, req, reads, redeem } = setup();
     const described = await handler.describe({ ...req('/app.js'), cookie: undefined, ticket: 'one-use', actorId: 'reader' });
-    expect(described.status).toBe(401);
+    expect([described.status, described.useHandle]).toEqual([401, true]);
     expect(redeem).not.toHaveBeenCalled();
     expect(reads.getBlob).toBe(0);
+  });
+
+  it('sends the caller to handle for a manifest entry it cannot describe, which handle still answers', async () => {
+    const [path, hex, bytes, mimeType] = files[1];
+    for (const patch of [{ size: undefined }, { size: -1 }, { size: 1.5 }, { digest: 'sha256:' + hex.repeat(63) }]) {
+      const { handler, req, reads } = setup(JSON.stringify({ files: [{ path, digest: `sha256:${hex.repeat(64)}`, size: bytes.length, mimeType, ...patch }] }));
+      for (const method of ['GET', 'HEAD']) {
+        const described = await handler.describe({ ...req('/app.js'), method });
+        expect([described.status, described.useHandle, described.key]).toEqual([404, true, undefined]);
+      }
+      expect(reads.getBlob).toBe(0);
+      if ('size' in patch && patch.size === undefined) expect((await handler.handle(req('/app.js'))).bytes).toEqual(bytes);
+    }
   });
 
   it('describes a pinned file without opening its version stream or stat', async () => {

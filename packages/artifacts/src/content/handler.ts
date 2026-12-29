@@ -73,6 +73,11 @@ export interface ContentDescription extends ContentResponse {
   versionId?: string;
   /** Signed range form `bytes=a-b`, present only on a 206 description. */
   range?: string;
+  /**
+   * This request cannot be described: ask `handle`, whose answer may differ. The status is then a
+   * closed default, never a decision. Absent, a refusal is the one `handle` would give.
+   */
+  useHandle?: true;
 }
 
 export interface ContentHandlerDeps {
@@ -155,6 +160,10 @@ function jsonResponse(status: number, body: unknown, extra: Record<string, strin
 
 function fail(status: number): ContentResponse {
   return jsonResponse(status, errorBody(status));
+}
+
+function askHandle(status: number): ContentDescription {
+  return { ...fail(status), useHandle: true };
 }
 
 /** Create the content handler over injected host ports (no server). */
@@ -593,9 +602,8 @@ export function createContentHandler(deps: ContentHandlerDeps) {
   /**
    * The resolution of `serveFile` without opening anything: same ACL, manifest, verified
    * reference and range checks, so the headers are those `handle` would send (a page: see
-   * `ContentDescription`). A legacy
-   * manifest without a size cannot be described this way and refuses as missing; `handle`
-   * still serves it by reading.
+   * `ContentDescription`). A manifest entry without a usable size or digest cannot be
+   * described: `useHandle` says so.
    */
   async function describeFile(
     artifactId: string,
@@ -628,6 +636,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
         deps.metrics.emit({ name: 'content_range_requests', labels: { result } });
       }
     };
+    if (!/^[0-9a-f]{64}$/.test(hex)) return askHandle(404);
     const describeSize = (size: number, versionId?: string): ContentDescription => {
       const file = { key, size, mimeType, digest: hex, ...(versionId === undefined ? {} : { versionId }) };
       const headersFor = (length: number): Record<string, string> => contentHeaders({ mimeType, size: length,
@@ -668,10 +677,11 @@ export function createContentHandler(deps: ContentHandlerDeps) {
       if (typeof file.size === 'number' && file.size !== ref.byteLength) return fail(404);
       return describeSize(ref.byteLength, ref.versionId);
     }
-    return typeof file.size === 'number' ? describeSize(file.size) : fail(404);
+    return typeof file.size === 'number' && Number.isSafeInteger(file.size) && file.size >= 0
+      ? describeSize(file.size) : askHandle(404);
   }
 
-  /** The checks of `handle` for one file, without opening it. A ticket is never redeemed here. */
+  /** The checks of `handle` for one file, without opening it. A ticket is never redeemed here: `useHandle`. */
   async function describeRequest(request: ContentRequest): Promise<ContentDescription> {
     if (request.method !== 'GET' && request.method !== 'HEAD') return fail(404);
     if (isServiceWorkerRequest(request)) return fail(404);
@@ -692,7 +702,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     } else {
       return fail(404);
     }
-    if (request.ticket !== undefined) return fail(401);
+    if (request.ticket !== undefined) return askHandle(401);
     const token = parseGrantCookie(request.cookie);
     if (token === undefined) return fail(401);
     let claims;
