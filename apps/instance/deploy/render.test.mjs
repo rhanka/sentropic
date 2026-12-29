@@ -355,9 +355,6 @@ test('filesPart is exactly the third container of STP-APPS section 1', () => {
 
 test('a tier installation file renders form B; without it the bytes are the form A bytes', t => {
   const { root, out, render } = fixture(t);
-  const plain = render();
-  assert.equal(plain.status, 0, plain.stderr);
-  const formA = readFileSync(join(out, 'rollout.yaml'), 'utf8');
   const parent = fileURLToPath(new URL('./files/', import.meta.url));
   const tierDir = join(parent, 'preprod'), installationPath = join(tierDir, 'installation.conf');
   const parentExisted = existsSync(parent);
@@ -369,6 +366,10 @@ test('a tier installation file renders form B; without it the bytes are the form
     } else writeFileSync(installationPath, previous);
   };
   t.after(restore);
+  rmSync(installationPath, { force: true });
+  const plain = render();
+  assert.equal(plain.status, 0, plain.stderr);
+  const formA = readFileSync(join(out, 'rollout.yaml'), 'utf8');
   const readGeneric = name => readFileSync(new URL('../../../packages/artifacts/nginx/' + name, import.meta.url), 'utf8');
   const invented = readGeneric('installation.example.conf') + '# invented tier for render.test\n';
   mkdirSync(tierDir, { recursive: true });
@@ -404,7 +405,7 @@ test('a tier installation file renders form B; without it the bytes are the form
   const specA = formA.split('\n---\n').map(s => JSON.parse(s)).find(d => d.kind === 'Deployment').spec.template.spec;
   assert.deepEqual(spec.containers.slice(0, 2), specA.containers);
   assert.deepEqual(spec.volumes.slice(0, -2), specA.volumes);
-  restore();
+  rmSync(installationPath);
   const outC = join(root, 'out-c');
   mkdirSync(outC, { mode: 0o755 });
   assert.equal(render(values, 'preprod', [], digest, outC).status, 0);
