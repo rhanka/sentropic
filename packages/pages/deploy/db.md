@@ -74,12 +74,17 @@ server applies none of them, because its role creates nothing. The files up to `
 
 ## Runtime grant contract (comments self-heal)
 
-The `DATABASE_URL` role is the role that heals. At every comments open it
-re-executes the ledger bootstrap, journals `pages_app` `0002_receipts.sql` and
-`0003_comments_layout.sql`, then applies the cluster-mesh comment assets and
-becomes the owner of every table and index it creates in `cluster_mesh`.
+On a complete database, a comments open creates nothing: the role
+`pages_runtime`, without `CREATE`, is enough. The rest of this section is about
+a database where something is missing.
 
-The runtime role must hold all of:
+The `DATABASE_URL` role is the role that heals. A comments open executes the
+ledger bootstrap when there is no ledger, journals `pages_app`
+`0002_receipts.sql` and `0003_comments_layout.sql`, then applies the
+cluster-mesh comment assets and becomes the owner of every table and index it
+creates in `cluster_mesh`.
+
+To heal, the runtime role must hold all of:
 
 - `CREATE` on the database (for `CREATE SCHEMA IF NOT EXISTS pages_app` at
   `apps/pages/server/v1/migrations/0001_ledger.sql:2`, and for
@@ -143,9 +148,8 @@ non-comments traffic is unaffected.
 
 Notes for operators:
 
-- `0001_ledger.sql` is an unjournaled bootstrap re-executed at every open, so
-  the ledger deliberately has no `0001` row; a missing `0001` row in a ledger
-  audit is not corruption.
+- `0001_ledger.sql` is an unjournaled bootstrap, so the ledger deliberately has
+  no `0001` row; a missing `0001` row in a ledger audit is not corruption.
 - Read-only instances (`PAGES_ARTIFACTS=readonly` or `off`) never heal: they
   serve from a pre-healed database and answer 503 on an unhealed one. Never
   point a read-only instance at a database that must stay untouched.

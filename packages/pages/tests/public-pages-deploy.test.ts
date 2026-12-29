@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { createPagesServer } from '../server/app.ts';
 import { pagesMcpPath } from '../server/v1/artifact-routes.ts';
 import { checkSql, installSql } from '../server/v1/migrations/deploy.ts';
+import { commentsClient } from './fixtures/v0/comments-client.ts';
 import { createDeployDatabase } from './fixtures/v0/deploy-database.ts';
 import { startPagesStack } from './fixtures/v0/reader-stack.ts';
 import { client, publishAndRead, rawBase, sameOrigin, signIn, site, testHtml } from './fixtures/v0/server-http.ts';
@@ -36,9 +37,10 @@ test('the server creates nothing: public pages wait for the step of the release,
         (await call(`/p/${id}/visibility?to=${to}`, { method: 'POST', headers: { ...sameOrigin(site), Cookie: who } })).status,
       visit: (id: string) => call('/', { host: `${id}.${rawBase}`, headers: { 'Sec-Fetch-Dest': 'document' } }),
       admin,
-      /** What Pages does without public pages: publish, read, invite. */
+      /** What Pages does without public pages: publish, read, comment, invite. */
       async rest() {
         const { artifactId } = await publishAndRead(call, cookie, testHtml, served);
+        await (await commentsClient(call, cookie, artifactId)).create('a comment');
         const invited = await agent('invite', { artifactId, email: 'guest@example.test', grant: 'comment' });
         assert.equal(invited.code, undefined, JSON.stringify(invited));
         return artifactId;
