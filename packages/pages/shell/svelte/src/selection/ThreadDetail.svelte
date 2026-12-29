@@ -2,15 +2,17 @@
   import { getContext, tick } from 'svelte';
   import { Button, CommentComposer, IconButton, resolveReviewLabels, type ThreadPanelProps } from '@sentropic/design-system-svelte';
   import { canEditOrDeleteComment, type ReviewThread } from '@sentropic/design-system-review-core';
-  import { ArrowLeft, CheckCheck, Pencil, Trash, Undo2, X } from '@lucide/svelte';
+  import { ArrowLeft, CheckCheck, CircleAlert, CircleCheck, Pencil, Trash, Undo2, X } from '@lucide/svelte';
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
-  import { translate } from '../locale.ts';
+  import { locale, translate } from '../locale.ts';
   import { describeItem, limitedLabel } from './labels.ts';
   import { cycle } from './focus.ts';
   import Byline from './Byline.svelte';
   import Thumbnail from './Thumbnail.svelte';
   import Origin from './Origin.svelte';
-  import { commentOriginContext, type CommentOriginView } from '../comment-labels.ts';
+  import {
+    approveCommentContext, commentApprovalLabels, commentOriginContext, type ApproveComment, type CommentOriginView,
+  } from '../comment-labels.ts';
 
   let { thread, props, number, place, orphan, back, reveal }: {
     thread: ReviewThread; props: ThreadPanelProps; number: number; place: string;
@@ -18,6 +20,8 @@
   } = $props();
   const lookup = getContext<(key?: string) => { anchor: ReviewAnchor; missing: boolean; limited: boolean } | undefined>('pages-review');
   const commentOrigin = getContext<CommentOriginView | undefined>(commentOriginContext);
+  const approvalAction = getContext<(() => ApproveComment | undefined) | undefined>(approveCommentContext);
+  const approvalId = $props.id();
   const saved = $derived(lookup(thread.threadId));
   const labels = $derived(resolveReviewLabels(props.labels));
   const closed = $derived(thread.state === 'closed');
@@ -28,6 +32,35 @@
   let notice = $state('');
   let editing = $state<string>();
   let deleting = $state<string>();
+  let approving = $state<string>();
+  let approvalAlert = $state<{ id: string; outcome: 'changed' | 'failed' }>();
+
+  async function approve(id: string, revision: string, body: string, createdAt: string, button: HTMLElement) {
+    const submit = approvalAction?.();
+    if (busy || editing || deleting || closed || !submit) return;
+    const row = button.closest('.message');
+    busy = true;
+    approving = id;
+    approvalAlert = undefined;
+    notice = '';
+    let outcome: 'approved' | 'changed';
+    try {
+      outcome = await submit(id, revision, body);
+      if (outcome === 'approved') notice = commentApprovalLabels($locale, createdAt).approved;
+      else approvalAlert = { id, outcome };
+    } catch {
+      approvalAlert = { id, outcome: 'failed' };
+      return;
+    } finally {
+      busy = false;
+      approving = undefined;
+    }
+    await tick();
+    if (document.activeElement !== button && document.activeElement !== document.body) return;
+    const edit = row?.querySelector<HTMLElement>('[data-comment-edit]');
+    const text = row?.querySelector<HTMLElement>('.body');
+    (outcome === 'approved' ? edit ?? text : text)?.focus();
+  }
   function cancel() {
     const id = editing ?? deleting;
     editing = deleting = undefined;
@@ -124,7 +157,7 @@
         {#if !editing && !deleting && (own || props.canModerate)}
           <div class="controls">
             {#if own && props.onEditComment}
-              <IconButton size="sm" disabled={busy} aria-label={labels.editComment} title={labels.editComment}
+              <IconButton size="sm" disabled={busy} aria-label={labels.editComment} title={labels.editComment} data-comment-edit
                 onclick={() => { editing = message.id; error = ''; }}><Pencil size={14}/></IconButton>
             {/if}
             {#if props.onDeleteComment}
@@ -150,7 +183,7 @@
           <IconButton aria-label={labels.cancel} title={labels.cancel} disabled={busy} onclick={cancel}><X size={16}/></IconButton>
         </div>
       {:else}
-        <p class:mine>{message.body}</p>
+        <p class="body" class:mine tabindex="-1">{message.body}</p>
         {#if deleting === message.id}
           <div class="confirm">
             <span>{$translate('Supprimer ce message ?', 'Delete this message?')}</span>
@@ -160,6 +193,24 @@
                 {$translate('Supprimer','Delete')}
               </Button>
             </div>
+          </div>
+        {:else if mine && !closed && !editing && !deleting && approvalAction?.() &&
+          originRow?.origin === 'ai' && originRow.revision && originRow.body === message.body}
+          {@const copy = commentApprovalLabels($locale, message.createdAt)}
+          {@const helpId = approvalId + '-' + message.id}
+          {@const alert = approvalAlert?.id === message.id ? approvalAlert.outcome : undefined}
+          {@const revision = originRow.revision}
+          <div class="approval">
+            {#if alert}
+              <span id={helpId} role="alert"><CircleAlert size={14} aria-hidden="true"/><span>{copy[alert]}</span></span>
+            {:else}
+              <span id={helpId}>{copy.help}</span>
+            {/if}
+            <Button size="sm" variant="secondary" aria-disabled={busy} aria-busy={approving === message.id}
+              aria-describedby={helpId} aria-label={copy.name}
+              onclick={event => approve(message.id, revision, message.body, message.createdAt, event.currentTarget)}>
+              <CircleCheck size={15} aria-hidden="true"/>{copy.button}
+            </Button>
           </div>
         {/if}
       {/if}
@@ -180,6 +231,15 @@
   .meta,.controls,.confirm {display:flex; align-items:center; gap:4px}
   .meta,.confirm {justify-content:space-between}
   .confirm {margin-block:8px; flex-wrap:wrap}
+  .approval {display:flex; align-items:center; justify-content:flex-end; gap:12px;
+    margin:8px 0 6px auto; max-width:85%;
+    --st-component-button-anatomy-density-sm-controlHeight:36px;
+    --st-component-button-anatomy-density-sm-fontSize:12px}
+  .approval > span {flex:1; font-size:11px; line-height:16px; color:var(--muted); text-wrap:balance}
+  .approval > [role=alert] {display:flex; gap:6px; color:var(--st-semantic-text-primary); font-weight:550}
+  .approval > [role=alert] :global(svg) {flex:none; margin-top:1px}
+  .approval :global(button) {flex:none; white-space:nowrap}
+  .approval :global(button[aria-disabled=true]) {cursor:progress; opacity:.55}
   .bar,.foot,.location {display:flex; align-items:center; gap:7px}
   .bar,.confirm {--st-component-button-anatomy-density-sm-controlHeight:32px; --st-component-button-anatomy-density-sm-fontSize:12px;
     --st-component-button-anatomy-density-sm-paddingBlock:0px}

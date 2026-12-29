@@ -1,9 +1,10 @@
 <script lang="ts">
   import ReviewCapture from './selection/ReviewCapture.svelte';
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, setContext, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { Alert, Button, REVIEW_LABELS_FR, CommentComposer, CommentLayer, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
   import { readerAnchorLabel } from './reader-anchor-label.ts';
+  import { approveCommentContext, type ApproveComment } from './comment-labels.ts';
   import type { Account, ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
   import { locale, translate } from './locale.ts';
@@ -664,6 +665,8 @@
     const client = commentsClient;
     return writeComment(() => client ? client.setClosed(threadId, false) : missingClient(), 'reopen');
   }
+
+  setContext<() => ApproveComment | undefined>(approveCommentContext, () => canLifecycle ? approveComment : undefined);
 
   async function approveComment(id: string, revision: string, body: string): Promise<'approved' | 'changed'> {
     const client = commentsClient;

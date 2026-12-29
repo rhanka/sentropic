@@ -3,6 +3,27 @@ import type { ReaderRow } from './reader-comments.ts';
 
 export const commentOriginContext = Symbol('comment-origin');
 export type CommentOriginView = (id: string) => ReaderRow | undefined;
+export type ApproveComment = (id: string, revision: string, body: string) => Promise<'approved' | 'changed'>;
+export const approveCommentContext = Symbol('approve-comment');
+
+export function commentApprovalLabels(language: 'fr' | 'en', createdAt: string) {
+  const { day, time } = commentDate(createdAt, language);
+  return language === 'fr' ? {
+    button: 'Valider',
+    name: `Valider le commentaire du ${day} à ${time}`,
+    help: 'Vous l’avez lu et vous le reprenez à votre compte.',
+    approved: 'Texte validé.',
+    changed: 'Ce texte a changé entre-temps. Relisez-le, puis validez-le.',
+    failed: 'Ce texte n’a pas pu être validé. Réessayez.',
+  } : {
+    button: 'Approve',
+    name: `Approve the comment of ${day} at ${time}`,
+    help: 'You have read it and you stand by it.',
+    approved: 'Text approved.',
+    changed: 'This text changed in the meantime. Read it again, then approve it.',
+    failed: 'This text could not be approved. Try again.',
+  };
+}
 
 export function commentDate(at: string, language: 'fr' | 'en') {
   const date = new Date(at);
