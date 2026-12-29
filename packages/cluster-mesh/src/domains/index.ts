@@ -39,3 +39,5 @@ export {
   type DomainsDnsOptions,
   type DomainsResolver,
 } from './dns.js';
+export { createIngressRoutes, DomainRouteError, type DomainRoutes, type IngressRoutesOptions } from './ingress.js';
+export { readCertificateEnd, type CertificateEntryPoint } from './certificate.js';

@@ -9,20 +9,22 @@ const MAX_BYTES = 8 * 1024 * 1024;
 const TIMEOUT_MS = 10_000;
 const ROUTE_NAME = /^d-[0-9a-f]{32}$/;
 
-export interface DomainRoute {
-  readonly domain: string;
-  /** UTC ISO 8601 text. */
-  readonly createdAt: string;
-}
-
 /** One route per domain. Both writes are idempotent. */
 export interface DomainRoutes {
-  list(): Promise<DomainRoute[]>;
+  /** The domains that have a route. */
+  list(): Promise<string[]>;
   create(domain: string): Promise<'changed' | 'unchanged'>;
   delete(domain: string): Promise<'changed' | 'unchanged'>;
 }
 
-export interface IngressRoutesOptions {
+/** What each route names: the cert-manager issuer and the service, both in the namespace of the routes. */
+export interface IngressBackend {
+  readonly issuer: string;
+  readonly service: string;
+  readonly port: number;
+}
+
+export interface IngressRoutesOptions extends IngressBackend {
   readonly namespace: string;
   /** Origin of the Kubernetes API. Default: the address that Kubernetes gives to each container. */
   readonly server?: string;
@@ -46,7 +48,7 @@ export function domainRouteName(domain: string): string {
 }
 
 /** The only object that this module writes. The admission rule of the cluster accepts nothing else. */
-export function domainIngress(domain: string) {
+export function domainIngress(domain: string, { issuer, service, port }: IngressBackend) {
   const name = domainRouteName(domain);
   return {
     apiVersion: 'networking.k8s.io/v1',
@@ -54,7 +56,7 @@ export function domainIngress(domain: string) {
     metadata: {
       name,
       annotations: {
-        'cert-manager.io/issuer': 'own-domains',
+        'cert-manager.io/issuer': issuer,
         'traefik.ingress.kubernetes.io/router.entrypoints': 'websecure',
         'traefik.ingress.kubernetes.io/router.tls': 'true',
       },
@@ -64,7 +66,7 @@ export function domainIngress(domain: string) {
       tls: [{ hosts: [domain], secretName: name }],
       rules: [{
         host: domain,
-        http: { paths: [{ path: '/', pathType: 'Prefix', backend: { service: { name: 'pages', port: { number: 8081 } } } }] },
+        http: { paths: [{ path: '/', pathType: 'Prefix', backend: { service: { name: service, port: { number: port } } } }] },
       }],
     },
   };
@@ -76,7 +78,7 @@ function defaultServer(): string {
   return `https://${host.includes(':') ? `[${host}]` : host}:${port}`;
 }
 
-export function createIngressRoutes({ namespace, server, mount = MOUNT }: IngressRoutesOptions): DomainRoutes {
+export function createIngressRoutes({ namespace, server, mount = MOUNT, ...backend }: IngressRoutesOptions): DomainRoutes {
   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(namespace)) throw new TypeError('domain routes: invalid namespace');
   const base = `/apis/networking.k8s.io/v1/namespaces/${namespace}/ingresses`;
 
@@ -117,17 +119,16 @@ export function createIngressRoutes({ namespace, server, mount = MOUNT }: Ingres
         const { items } = JSON.parse(text) as { items: ReturnType<typeof domainIngress>[] };
         // cert-manager keeps its own short routes in the same namespace.
         return items.filter(({ metadata }) => ROUTE_NAME.test(metadata.name)).map(({ metadata, spec }) => {
-          const createdAt = new Date((metadata as unknown as { creationTimestamp: string }).creationTimestamp).toISOString();
           const domain = spec.rules[0]!.host;
           if (domainRouteName(domain) !== metadata.name) throw new Error('unexpected route');
-          return { domain, createdAt };
+          return domain;
         });
       } catch {
         throw new DomainRouteError();
       }
     },
     async create(domain) {
-      const { status } = await call('POST', base, domainIngress(domain));
+      const { status } = await call('POST', base, domainIngress(domain, backend));
       if (status === 201) return 'changed';
       if (status === 409) return 'unchanged';
       throw new DomainRouteError(status);

@@ -9,6 +9,7 @@ import { createIngressRoutes, domainIngress, domainRouteName, type DomainRoutes 
 import { selfSigned } from './fixtures/domains/certificate.js';
 
 const path = '/apis/networking.k8s.io/v1/namespaces/own-names/ingresses';
+const backend = { issuer: 'names', service: 'site', port: 8080 };
 const api = selfSigned('127.0.0.1');
 let server: Server, mount: string, origin: string, routes: DomainRoutes;
 let calls: { method?: string; url?: string; token?: string; body: string }[] = [];
@@ -25,7 +26,7 @@ beforeAll(async () => {
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   origin = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  routes = createIngressRoutes({ namespace: 'own-names', server: origin, mount });
+  routes = createIngressRoutes({ namespace: 'own-names', server: origin, mount, ...backend });
 });
 beforeEach(async () => {
   calls = [];
@@ -46,14 +47,14 @@ it('creates exactly the object of the admission rule', async () => {
   expect(JSON.parse(calls[0]!.body)).toEqual({
     apiVersion: 'networking.k8s.io/v1', kind: 'Ingress',
     metadata: { name, annotations: {
-      'cert-manager.io/issuer': 'own-domains',
+      'cert-manager.io/issuer': 'names',
       'traefik.ingress.kubernetes.io/router.entrypoints': 'websecure',
       'traefik.ingress.kubernetes.io/router.tls': 'true',
     } },
     spec: {
       ingressClassName: 'traefik', tls: [{ hosts: ['www.example.test'], secretName: name }],
       rules: [{ host: 'www.example.test', http: { paths: [{
-        path: '/', pathType: 'Prefix', backend: { service: { name: 'pages', port: { number: 8081 } } } }] } }],
+        path: '/', pathType: 'Prefix', backend: { service: { name: 'site', port: { number: 8080 } } } }] } }],
     },
   });
   reply = { status: 409 };
@@ -72,13 +73,11 @@ it('deletes one route by its name and reads the renewed token', async () => {
 });
 
 it('lists its own routes and leaves those of the certificate check', async () => {
-  const own = domainIngress('www.example.test');
-  const creationTimestamp = '2026-12-29T10:00:00Z';
-  const item = { ...own, metadata: { ...own.metadata, creationTimestamp } };
-  reply = { status: 200, body: { items: [item, { metadata: { name: 'cm-acme-http-solver-abc' }, spec: {} }] } };
-  expect(await routes.list()).toEqual([{ domain: 'www.example.test', createdAt: '2026-12-29T10:00:00.000Z' }]);
+  const own = domainIngress('www.example.test', backend);
+  reply = { status: 200, body: { items: [own, { metadata: { name: 'cm-acme-http-solver-abc' }, spec: {} }] } };
+  expect(await routes.list()).toEqual(['www.example.test']);
   expect(calls).toMatchObject([{ method: 'GET', url: path }]);
-  for (const body of ['no json', {}, { items: [own] }, { items: [{ ...item, spec: domainIngress('docs.example.test').spec }] }]) {
+  for (const body of ['no json', {}, { items: [{ metadata: own.metadata }] }, { items: [{ ...own, spec: domainIngress('docs.example.test', backend).spec }] }]) {
     reply = { status: 200, body };
     await expect(routes.list()).rejects.toMatchObject({ name: 'DomainRouteError', status: undefined });
   }
@@ -89,7 +88,7 @@ it('sends nothing for an invalid domain or namespace', async () => {
     await expect(routes.create(domain)).rejects.toThrow('invalid domain');
     await expect(routes.delete(domain)).rejects.toThrow('invalid domain');
   }
-  expect(() => createIngressRoutes({ namespace: 'a/b' })).toThrow('invalid namespace');
+  expect(() => createIngressRoutes({ namespace: 'a/b', ...backend })).toThrow('invalid namespace');
   expect(calls).toEqual([]);
 });
 
