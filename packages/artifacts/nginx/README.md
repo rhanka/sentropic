@@ -26,7 +26,7 @@ the place (DNS, certificates, store host, socket, ports); `installation.example.
 form the whole `/etc/nginx`. The container keeps the start line and the stop signal of its image: no `command`, no `args`.
 `contract-vectors.json` holds valid and invalid answers for the tests of an application or of another engine.
 
-Bench, without any service of the repository (phases: load, files, store, absent, ceilings, stop):
+Bench, without any service of the repository (phases: load, files, store, absent, ceilings, limits, stop):
 
     make -f packages/artifacts/nginx/bench.mk test-private-files ENV=test-ci-private-files
 

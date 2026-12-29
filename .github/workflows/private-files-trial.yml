@@ -10,9 +10,13 @@ permissions:
 
 jobs:
   private-files:
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [load, files, store, absent, ceilings, limits, stop]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Private files bench (lot 0)
-        run: make -f packages/artifacts/nginx/bench.mk test-private-files ENV=test-ci-private-files
+      - name: Private files bench (lot 0), ${{ matrix.phase }}
+        run: make -f packages/artifacts/nginx/bench.mk test-private-files PHASE=${{ matrix.phase }} ENV=test-ci-private-files

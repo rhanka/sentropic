@@ -2,7 +2,7 @@
   "contract": "private-files/1",
   "note": [
     "yes: two valid answers, a file and a page. Each vector starts from one of them (file unless said) and changes one thing: set, drop, status, method, body. A vector with answer is a complete answer of its own.",
-    "expect: file = the object is served; refused = 503 storage_unavailable, without an address or a byte of the answer's body; unchanged = the visitor receives the answer as it is.",
+    "expect: file = the object is served; refused = 503 storage_unavailable, without an address or a byte of the answer's body; unchanged = the visitor receives the answer as it is, without its X-Object* headers.",
     "Header values are bytes, written here as latin1. A bench with a real store signs the path of X-Object itself, with X-Object-Range, unless the vector sets X-Object."
   ],
   "yes": {
@@ -75,6 +75,7 @@
     {"id":"bad-page-nofind","yes":"page","drop":["X-Object-Find"],"expect":"refused"},
     {"id":"bad-page-noreplace","yes":"page","drop":["X-Object-Replace"],"expect":"refused"},
     {"id":"bad-find-65-bytes","yes":"page","set":{"X-Object-Find":"<!doctype html><head><!-- 65 bytes one more than the contract -->"},"expect":"refused"},
+    {"id":"no-with-address","drop":["X-Accel-Redirect"],"expect":"unchanged"},
     {"id":"no-404","answer":{"status":404,"headers":{"Content-Type":"application/json","Cache-Control":"no-store","X-Record":"kept"},"body":"{\"code\":\"not_found\"}"},"expect":"unchanged"},
     {"id":"no-302","answer":{"status":302,"headers":{"Location":"https://pages.example/x","Cache-Control":"no-store","Set-Cookie":"a=b; HttpOnly"},"body":""},"expect":"unchanged"},
     {"id":"no-500","answer":{"status":500,"headers":{"Content-Type":"application/json","Cache-Control":"no-store"},"body":"{\"code\":\"application\"}"},"expect":"unchanged"},

@@ -63,9 +63,9 @@ export function served(yes, object) {
   return { status: from ? 206 : 200, lines: [...lines, 'accept-ranges: bytes', `content-length: ${body.length}`].sort(), body };
 }
 
-/** What a visitor receives for a no: the application's answer, and nginx's own Server line. */
+/** What a visitor receives for a no: the application's answer without any X-Object* header, and nginx's own Server line. */
 export const unchanged = ({ status, headers, body }) => ({ status, body, lines: ['connection: *', 'date: *', 'server: nginx',
-  ...Object.entries({ 'Content-Length': Buffer.byteLength(body), ...headers }).map(([name, value]) => `${name.toLowerCase()}: ${value}`)].sort() });
+  ...Object.entries({ 'Content-Length': Buffer.byteLength(body), ...headers }).filter(([name]) => !name.startsWith('X-Object')).map(([name, value]) => `${name.toLowerCase()}: ${value}`)].sort() });
 
 export const REFUSAL = {
   status: 503, body: '{"code":"storage_unavailable"}',

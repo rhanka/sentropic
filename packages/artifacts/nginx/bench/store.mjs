@@ -50,6 +50,11 @@ function double(req, res) {
     held++; res.on('close', () => { held--; });
     return res.writeHead(200, { 'Content-Length': 10_000_000 }).write(Buffer.alloc(40_960, 'h'));
   }
+  if (name === 'flood') { // 100 MiB, as fast as nginx takes them
+    let left = 1600; const part = Buffer.alloc(65_536, 'f'), more = () => { while (left-- > 0 && res.write(part)); };
+    held++; res.on('close', () => { held--; }).on('drain', more).writeHead(200, { 'Content-Length': left * part.length });
+    return more();
+  }
   if (name.startsWith('drip-')) { // 128 KiB per second for the given number of seconds
     let left = Number(name.slice(5)) * 4;
     res.writeHead(200, { 'Content-Length': left * 32_768 });

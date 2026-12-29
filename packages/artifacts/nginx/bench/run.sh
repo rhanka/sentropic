@@ -11,7 +11,7 @@ MINIO='cgr.dev/chainguard/minio:latest@sha256:bd014394a80898e68c149f2311fdf8d5a2
 BROWSER='mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27'
 
 if [ -z "${BENCH_PHASE:-}" ]; then
-  [ $# -gt 0 ] || set -- load files store absent ceilings stop
+  [ $# -gt 0 ] || set -- load files store absent ceilings limits stop
   summary=; status=0
   for phase; do
     echo "=== phase $phase"
@@ -44,8 +44,13 @@ nginx() {
     --memory 128m --memory-swap 128m --ulimit nofile=1024:4096 -v "$STATE/$1:/etc/nginx:ro" \
     -v "$STATE/sock:/run/instance/slots/site:ro" -v "$STATE/certs/ca.crt:/bench-ca/ca.crt:ro" "${@:2}"
 }
-start() { nginx "$1" -d --name "$P-nginx" --network-alias nginx "$WEB" >/dev/null; }
+start() { nginx "$1" -d --name "$P-nginx" --network-alias nginx "${@:2}" "$WEB" >/dev/null; }
 retire() { docker logs "$P-nginx" >>"$STATE/nginx.log" 2>&1; docker rm -f "$P-nginx" >/dev/null; }
+
+measure() { # what the kernel counted for nginx since its start
+  local group; group=/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' "$P-nginx" 2>/dev/null).scope
+  [ ! -r "$group/memory.peak" ] || echo "MEASURE $BENCH_PHASE $*: memory peak $(($(cat "$group/memory.peak") >> 20)) MiB, $(grep -h -E '^(oom_kill|usage_usec|throttled_usec) ' "$group/memory.events" "$group/cpu.stat" | tr '\n' ' ')"
+}
 
 phase_load() {
   local i line
@@ -78,6 +83,10 @@ phase_absent() {
   app; check 'the application answers again' expect answered; docker rm -f "$P-store" >/dev/null; check 'T5 the store stopped: refused' expect refused
 }
 phase_ceilings() { store double; app; start etc; check 'ready' expect served; check 'T8 ceilings' tests ceilings; }
+phase_limits() {
+  local cpus; store double; app
+  for cpus in 0.1 0.5 2; do start etc --cpus "$cpus"; check "ready with $cpus CPU" expect served; check "120 files with $cpus CPU" tests limits; measure "$cpus CPU"; retire; done
+}
 phase_stop() {
   local visitors from took
   store double; app; start etc; check 'ready' expect served
@@ -92,7 +101,6 @@ phase_stop() {
 mkdir "$STATE/sock" "$STATE/certs"; chmod -R a+rwX "$STATE"; docker network create "$P" >/dev/null
 docker run --rm "${VISITOR[@]}" "$NODE" node /pkg/bench/certs.mjs /state/certs; etc etc "$HERE/installation.conf"
 "phase_$BENCH_PHASE"
-group=/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' "$P-nginx" 2>/dev/null).scope
-[ ! -r "$group/memory.peak" ] || echo "MEASURE $BENCH_PHASE nginx: memory peak $(cat "$group/memory.peak") bytes, $(head -1 "$group/cpu.stat")"
+measure
 [ -z "$(docker ps -aq --filter "name=^$P-nginx$")" ] || retire
 check 'T9 logs' tests logs
