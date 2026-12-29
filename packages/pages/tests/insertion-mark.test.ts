@@ -80,3 +80,8 @@ test('usable text: controls and edge spaces excluded, sixty-four bytes at most, 
   assert.equal(findInsertionMark(Buffer.from('hello <b>x</b>'), 0)?.find.toString('latin1'), 'hello <b>x</b>');
   assert.equal(findInsertionMark(Buffer.from('abc'), 4), undefined);
 });
+
+test('the find text owns its backing store instead of retaining the shared pool', () => {
+  const mark = check('<!doctype html><head><title>t</title></head><body>x</body>');
+  assert.equal(mark.find.buffer.byteLength, mark.find.length);
+});
