@@ -20,6 +20,7 @@ import { constructPages, createPagesDrain, type OnClose, type PagesLifecycle } f
 import type { PagesOptions } from './options.ts';
 import { createPagesMcpAuth } from './v1/mcp-auth.ts';
 import { createPagesModeration } from './v1/moderation.ts';
+import { createPublicPages } from './v1/public-pages.ts';
 import { createPagesReader, revokeReaderSession } from './v1/reader.ts';
 import { createPagesSharing } from './v1/sharing.ts';
 import { DownloadError, pipeBody, StreamedResponse } from './stream.ts';
@@ -89,6 +90,8 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
       const reader = createPagesReader(host, site, readerKey, registryPool);
       const sharing = createPagesSharing(host);
       const readOnly = mode === 'readonly';
+      const publicPages = options.publicBase === undefined ? undefined : createPublicPages({ pool: host.pool,
+        storageScopeId: host.storageScopeId, site, base: options.publicBase, readOnly, assets, log });
       const auth = createOidcSession({
         ...sessionOptions, revokeSession, sessions: reader.sessions, sessionAudience: readOnly ? 'v1-readonly' : 'v1',
         recordSignIn: readOnly ? undefined : async (session) => {
@@ -105,7 +108,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
         siteRoute: createSiteRouter({
           shell, auth, zip, comments, log, admission,
           v1: { artifacts: { ...artifacts, actor: auth.artifactsActor }, reader, sharing, browserUpload: artifacts.browserUpload,
-            moderation: createPagesModeration(host), countUpload: artifacts.countUpload,
+            moderation: createPagesModeration(host), publicPages, countUpload: artifacts.countUpload,
             publishUploadedFiles: artifacts.publishUploadedFiles, readOnly,
             mcpAuth: createPagesMcpAuth({ siteOrigin: site, oidcIssuer: sessionOptions.issuer, env: options.mcp }).mcp },
           ready: artifacts.ready,

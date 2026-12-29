@@ -34,6 +34,7 @@ import type { createPagesReader, ReaderGrantResult } from './v1/reader.ts';
 import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
 import type { createPagesModeration } from './v1/moderation.ts';
+import type { PublicPages } from './v1/public-pages.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
 // @sentropic/design-system-review-core 0.2.2, ./agent export (22,754 bytes).
@@ -559,6 +560,8 @@ type ArtifactSite = {
   reader: ReturnType<typeof createPagesReader>;
   sharing: ReturnType<typeof createPagesSharing>;
   moderation: ReturnType<typeof createPagesModeration>;
+  /** Absent: every page is private. */
+  publicPages?: PublicPages;
   browserUpload: boolean;
   countUpload: NonNullable<ReturnType<typeof openPagesArtifacts>>['countUpload'];
   publishUploadedFiles: NonNullable<ReturnType<typeof openPagesArtifacts>>['publishUploadedFiles'];
