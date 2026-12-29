@@ -416,6 +416,8 @@ export interface TermIn {
    * to the channel's own revision.
    */
   readonly shareRevision?: string;
+  /** A text of the chat, or its Return. Absent for the terminal view, and from an older site. */
+  readonly chat?: true;
 }
 
 export interface TermInAck {
@@ -926,7 +928,8 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         isSafePosInt(rec["inSeq"]) &&
         isSafeNonNegInt(rec["ackThrough"]) &&
         (rec["origin"] === "user" || rec["origin"] === "terminal-reply") &&
-        typeof rec["dataB64"] === "string"
+        typeof rec["dataB64"] === "string" &&
+        (rec["chat"] === undefined || rec["chat"] === true)
       );
     case "term.in.ack":
       return (
