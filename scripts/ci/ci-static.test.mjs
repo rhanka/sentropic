@@ -14,7 +14,7 @@ test('should reject each missing, failed, cancelled or skipped static and artifa
   const expected = workflowExpected(workflow, { changes: { global: 'true' }, event: 'pull_request' });
   const members = expected.filter(row => /^(api-static|artifacts-qualification) \(/.test(row.job)
     || row.job === 'idp-web-static');
-  assert.equal(members.length, 10);
+  assert.equal(members.length, 11);
   const executed = expected.filter(row => row.selected).map(row => ({ job: row.job, conclusion: 'success' }));
   assert.equal(evaluateExpected({ expected, executed }).ok, true);
   for (const member of members) {
@@ -27,15 +27,15 @@ test('should reject each missing, failed, cancelled or skipped static and artifa
   }
 });
 
-test('should keep all five artifact obligations and parallel static tools selected by their owning paths', () => {
+test('should keep all six artifact obligations and parallel static tools selected by their owning paths', () => {
   assert.deepEqual(workflow.jobs['artifacts-qualification'].strategy.matrix.include.map(row => row.lane),
-    ['budget', 'static-package', 'unit', 'integration', 'activation']);
+    ['budget', 'static-package', 'unit', 'integration', 'activation', 'private-files']);
   assert.deepEqual(sourceMatrices({ api: 'true' })['api-static'].map(row => row.lane), ['typecheck', 'lint']);
   for (const owner of ['api', 'artifacts']) {
     const expected = workflowExpected(workflow, { changes: { [owner]: 'true' }, event: 'pull_request' });
     const prefix = owner === 'api' ? 'api-static (' : 'artifacts-qualification (';
     const selected = expected.filter(row => row.job.startsWith(prefix) && row.selected);
-    assert.equal(selected.length, owner === 'api' ? 2 : 5);
+    assert.equal(selected.length, owner === 'api' ? 2 : 6);
     if (owner === 'api') assert.deepEqual(selected.map(row => row.job), ['api-static (typecheck)', 'api-static (lint)']);
   }
   for (const join of ['ci-gate', 'ci-capacity-receipts']) {
