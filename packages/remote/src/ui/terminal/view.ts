@@ -1259,8 +1259,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     interrupt,
     /** Another way in may have reached the terminal: the person looks at it before anything else leaves. */
     doubt() {
-      if (disposed || ended || uncertain) return;
+      if (disposed || ended || (uncertain && !submission.active)) return;
       markUncertain();
+      submission.lose();
       refresh();
     },
     start() {
