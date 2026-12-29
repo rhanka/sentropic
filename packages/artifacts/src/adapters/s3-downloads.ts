@@ -17,6 +17,8 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 export interface S3DownloadSignerOptions {
   client: S3Client;
   bucket: string;
+  /** The one storage scope this signer may sign keys for; any other scope is refused. */
+  storageScopeId: string;
   /** Host of `installation.conf`; a signed URL for any other host is refused. */
   storeHost: string;
 }
@@ -34,14 +36,14 @@ export interface DownloadSignerPort {
 
 export const DOWNLOAD_EXPIRES_SECONDS = 60;
 
-const KEY_PATTERN = /^artifacts\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+$/;
+const BLOB_KEY_PATTERN = /^artifacts\/([A-Za-z0-9_-]+)\/blobs\/sha256\/[0-9a-f]{64}$/;
 const RANGE_PATTERN = /^bytes=(\d+)-(\d+)$/;
 // The path and query shape of the first nginx map (contract section 2).
 const CONTRACT_OBJECT = /^\/[A-Za-z0-9._/-]+\?[A-Za-z0-9._~%&=+-]+$/;
 
-function assertDownloadKey(key: string): void {
-  const segments = key.split('/');
-  if (!KEY_PATTERN.test(key) || segments.includes('.') || segments.includes('..')) {
+function assertDownloadKey(key: string, storageScopeId: string): void {
+  const found = BLOB_KEY_PATTERN.exec(key);
+  if (found === null || found[1] !== storageScopeId) {
     throw new Error('invalid download key for a signed GET');
   }
 }
@@ -59,7 +61,7 @@ function assertRange(range: string): void {
 export function createS3DownloadSigner(options: S3DownloadSignerOptions): DownloadSignerPort {
   return {
     async signGet(input) {
-      assertDownloadKey(input.key);
+      assertDownloadKey(input.key, options.storageScopeId);
       if (input.range !== undefined) assertRange(input.range);
       const command = new GetObjectCommand({
         Bucket: options.bucket,
