@@ -72,7 +72,7 @@ run_test() { # $1 PHASE $2 file
     "$NODE" node --test "/pkg/bench/$2"
 }
 echo '== certificates (bench CA, minio cert, bad CA cert)'
-docker run --rm --user 1000 -v "$STATE/certs:/certs" -w /certs "$NODE" sh -c 'set -eu
+docker run --rm --user 1000 -v "$STATE/certs:/certs" -w /certs --entrypoint /bin/sh "$WEB" -c 'set -eu
 openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -days 2 -subj /CN=bench-ca
 mk(){ openssl req -newkey rsa:2048 -nodes -keyout "$1.key" -out "$1.csr" -subj /CN=minio; printf "subjectAltName=DNS:minio\n" > "$1.ext"; openssl x509 -req -in "$1.csr" -CA "$2.crt" -CAkey "$2.key" -CAcreateserial -out "$1.crt" -days 2 -extfile "$1.ext"; }
 mk minio ca
