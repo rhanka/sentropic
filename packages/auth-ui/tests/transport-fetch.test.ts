@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { formatRateLimitedRetry } from '../src/errors.js';
-import { createFrenchAuthUiLabels } from '../src/labels.js';
+import { formatRateLimitedError, formatRateLimitedRetry } from '../src/errors.js';
+import { createDefaultAuthUiLabels, createFrenchAuthUiLabels } from '../src/labels.js';
 import { createDefaultFetchTransport } from '../src/transport-fetch.js';
 import { assertAuthUiTransport } from '../src/index.js';
 
@@ -105,7 +105,7 @@ describe('default fetch transport', () => {
 
   it('maps a 429 to a typed rate_limited error carrying the wait', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify({
-      error: { code: 'rate_limited', message: 'Too many registration attempts. Try again later.', retryAfterSeconds: 1800 },
+      error: { code: 'rate_limited', message: 'Too many attempts. Try again later.', retryAfterSeconds: 1800 },
     }), { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '1800' } }));
     const transport = createDefaultFetchTransport({ baseUrl: '/api/v1/auth', fetch: fetchMock });
 
@@ -136,6 +136,17 @@ describe('default fetch transport', () => {
       labels.registerErrorRateLimited, undefined, labels.registerErrorRateLimitedNoWait))
       .toBe("Trop d'essais. Réessayez plus tard.");
     expect(labels.registerErrorCodeExpired).toBe('Votre code a expiré. Demandez-en un nouveau.');
+  });
+
+  it('says a wait above 90 minutes in hours, in both languages', () => {
+    const french = createFrenchAuthUiLabels();
+    const english = createDefaultAuthUiLabels();
+    expect(formatRateLimitedError(french, 5_400)).toBe("Trop d'essais. Réessayez dans environ 90 minutes.");
+    expect(formatRateLimitedError(french, 5_401)).toBe("Trop d'essais. Réessayez dans environ 2 heures.");
+    expect(formatRateLimitedError(french, 86_400)).toBe("Trop d'essais. Réessayez dans environ 24 heures.");
+    expect(formatRateLimitedError(english, 86_399)).toBe('Too many attempts. Try again in about 24 hours.');
+    expect(formatRateLimitedError(english, 5_400)).toBe('Too many attempts. Try again in about 90 minutes.');
+    expect(formatRateLimitedError(english, undefined)).toBe('Too many attempts. Try again later.');
   });
 
   it('triggers onUnauthorized when an authenticated request gets 401', async () => {

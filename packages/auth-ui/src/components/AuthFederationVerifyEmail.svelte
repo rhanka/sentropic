@@ -3,7 +3,7 @@
   import {
     createAuthUiError,
     createDefaultAuthUiLabels,
-    formatRateLimitedRetry,
+    formatRateLimitedError,
     normalizeAuthEmail,
     type AuthUiError,
     type AuthUiLabels,
@@ -35,9 +35,7 @@
 
   function fail(err: AuthUiError, fallback: string): void {
     error = err.code === 'rate_limited'
-      ? formatRateLimitedRetry(
-          resolvedLabels.registerErrorRateLimited, err.retryAfterSeconds,
-          resolvedLabels.registerErrorRateLimitedNoWait)
+      ? formatRateLimitedError(resolvedLabels, err.retryAfterSeconds)
       : err.message || fallback;
     onError?.(err);
   }

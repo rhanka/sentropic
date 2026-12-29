@@ -185,6 +185,7 @@ describe('shared auth rate limiter', () => {
     expect(statuses).toEqual([200, 200, 200, 429]);
     const body = await refused!.json();
     expect(body.error.code).toBe('rate_limited');
+    expect(body.error.message).toBe('Too many attempts. Try again later.');
     expect(body.error.retryAfterSeconds).toBeGreaterThan(0);
     expect(refused!.headers.get('retry-after')).toBe(String(body.error.retryAfterSeconds));
     expect(JSON.stringify(body)).not.toContain('203.0.113');

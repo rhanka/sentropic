@@ -3,7 +3,7 @@
   import { Alert, Button, Input, Typography } from '@sentropic/design-system-svelte';
   import {
     createDefaultAuthUiLabels,
-    formatRateLimitedRetry,
+    formatRateLimitedError,
     normalizeAuthEmail,
     type AuthUiError,
     type AuthUiFederationProvider,
@@ -107,9 +107,7 @@
     // A 429 keeps the current step and its proof (verified code, email) untouched:
     // only the localized wait replaces the raw status.
     error = err.code === 'rate_limited'
-      ? formatRateLimitedRetry(
-          resolvedLabels.registerErrorRateLimited, err.retryAfterSeconds,
-          resolvedLabels.registerErrorRateLimitedNoWait)
+      ? formatRateLimitedError(resolvedLabels, err.retryAfterSeconds)
       : err.message || fallback;
     onError?.(err);
   }

@@ -3,7 +3,7 @@
   import { Alert, Button, Card, Input, Typography } from '@sentropic/design-system-svelte';
   import {
     createDefaultAuthUiLabels,
-    formatRateLimitedRetry,
+    formatRateLimitedError,
     type AuthUiError,
     type AuthUiLabels,
     type AuthUiTransport,
@@ -55,9 +55,7 @@
     if (!result.ok) {
       const message = result.error.message || resolvedLabels.devicePairErrorGeneric;
       error = result.error.code === 'rate_limited'
-        ? formatRateLimitedRetry(
-            resolvedLabels.registerErrorRateLimited, result.error.retryAfterSeconds,
-            resolvedLabels.registerErrorRateLimitedNoWait)
+        ? formatRateLimitedError(resolvedLabels, result.error.retryAfterSeconds)
         : /not[\s-]?found|expired|invalid/i.test(message)
           ? resolvedLabels.devicePairErrorNotFound
           : message;

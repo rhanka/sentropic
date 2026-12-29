@@ -20,11 +20,11 @@ import { revocationPath } from '../services/auth/remote-revocation-transport';
  * is derived from the visitor address or from forwarding headers.
  */
 
-/** Stable 429 body for registration limits: no address or email is echoed back. */
+/** Stable 429 body for every auth limit: no address or email is echoed back. */
 export const registerRateLimitedBody = (retryAfterSeconds: number) => ({
   error: {
     code: 'rate_limited',
-    message: 'Too many registration attempts. Try again later.',
+    message: 'Too many attempts. Try again later.',
     retryAfterSeconds: Math.max(1, Math.ceil(retryAfterSeconds)),
   },
 });

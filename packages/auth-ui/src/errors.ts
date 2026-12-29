@@ -1,4 +1,4 @@
-import type { AuthUiError, AuthUiErrorCode } from './types.js';
+import type { AuthUiError, AuthUiErrorCode, AuthUiLabels } from './types.js';
 
 export const createAuthUiError = (
   code: AuthUiErrorCode,
@@ -32,3 +32,13 @@ export const formatRateLimitedRetry = (
   const minutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
   return template.replace('{minutes}', String(minutes));
 };
+
+/** Localized refusal for any screen: minutes up to 90 minutes, whole hours above. */
+export const formatRateLimitedError = (
+  labels: Pick<AuthUiLabels,
+    'registerErrorRateLimited' | 'registerErrorRateLimitedHours' | 'registerErrorRateLimitedNoWait'>,
+  retryAfterSeconds: number | undefined,
+): string => retryAfterSeconds !== undefined && retryAfterSeconds > 90 * 60
+  ? labels.registerErrorRateLimitedHours.replace('{hours}', String(Math.ceil(retryAfterSeconds / 3600)))
+  : formatRateLimitedRetry(
+      labels.registerErrorRateLimited, retryAfterSeconds, labels.registerErrorRateLimitedNoWait);
