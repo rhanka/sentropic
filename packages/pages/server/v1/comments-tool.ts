@@ -112,14 +112,23 @@ export interface CommentsToolDeps<Comments = ArtifactComments> {
   signal?: AbortSignal;
 }
 
-const invalid = () => ({ ok: false as const, body: { code: 'invalid_request' } });
+/** Input refusal naming the field and the rule only; values are never echoed. */
+const invalid = (field: string, reason: string) => ({ ok: false as const, body: { code: 'invalid_request', field, reason } });
+/** The store gives no fixed delay here (disabled deployment or a passing driver failure), so none is promised. */
+const unavailable = () => ({ ok: false as const, body: { code: 'comments_unavailable', retryable: true,
+  message: 'Comments are temporarily unavailable. Retry the same call later: the comments store may be disabled by the deployment or briefly unreachable.' } });
 const notFound = () => ({ ok: false as const, body: projectArtifactHttpOutcome({ ok: false, failure: classifyArtifactFailure(
   new ArtifactOperationError('not_found'),
   { invocationId: randomUUID(), operation: 'comments_list', phase: 'admit', commitState: 'not_committed' }) }, true).body });
 
-function argumentsOf(raw: unknown, allowed: readonly string[]): Record<string, unknown> | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  return Object.keys(raw).every((key) => allowed.includes(key)) ? raw as Record<string, unknown> : null;
+const shownKey = (key: string): string => /^[^\s]{1,64}$/.test(key) ? key : 'arguments';
+function checkedArguments(raw: unknown, allowed: readonly string[]):
+  | { ok: true; args: Record<string, unknown> }
+  | { ok: false; outcome: ReturnType<typeof invalid> } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, outcome: invalid('arguments', 'must be an object') };
+  const unknownKey = Object.keys(raw).find((key) => !allowed.includes(key));
+  if (unknownKey !== undefined) return { ok: false, outcome: invalid(shownKey(unknownKey), 'is not an allowed property') };
+  return { ok: true, args: raw as Record<string, unknown> };
 }
 const isUuid = (value: unknown): value is string => typeof value === 'string' && new RegExp(uuid).test(value);
 
@@ -133,13 +142,18 @@ async function refusal(artifactId: string, deps: Pick<CommentsToolDeps, 'get'>):
 export async function runCommentsWrite(name: CommentsWriteToolName, rawArgs: unknown, actor: SiteActor,
   deps: CommentsToolDeps): Promise<CommentsToolOutcome> {
   const replying = name === 'artifacts_comments_reply';
-  const args = argumentsOf(rawArgs, replying ? ['artifactId', 'threadId', 'body', 'idempotencyKey'] : ['artifactId', 'threadId']);
-  if (!args) return invalid();
-  const { artifactId, threadId, body, idempotencyKey } = args;
-  if (!isUuid(artifactId) || !isUuid(threadId)) return invalid();
-  if (replying && (typeof body !== 'string' || !body.trim() || Buffer.byteLength(body) > COMMENT_MAX_BYTES ||
-      typeof idempotencyKey !== 'string' || !idempotencyKey || idempotencyKey.length > 256)) return invalid();
-  if (!deps.comments?.enabled) return { ok: false, body: { code: 'comments_unavailable' } };
+  const checked = checkedArguments(rawArgs, replying ? ['artifactId', 'threadId', 'body', 'idempotencyKey'] : ['artifactId', 'threadId']);
+  if (!checked.ok) return checked.outcome;
+  const { artifactId, threadId, body, idempotencyKey } = checked.args;
+  if (!isUuid(artifactId)) return invalid('artifactId', 'must be an artifact id');
+  if (!isUuid(threadId)) return invalid('threadId', 'must be an artifact id');
+  if (replying) {
+    if (typeof body !== 'string' || !body.trim()) return invalid('body', 'must be a non-blank string');
+    if (Buffer.byteLength(body) > COMMENT_MAX_BYTES) return invalid('body', 'must be at most 8192 bytes of UTF-8');
+    if (typeof idempotencyKey !== 'string' || idempotencyKey.length === 0) return invalid('idempotencyKey', 'must be a non-blank string');
+    if (idempotencyKey.length > 256) return invalid('idempotencyKey', 'must be at most 256 characters');
+  }
+  if (!deps.comments?.enabled) return unavailable();
   const refused = await refusal(artifactId, deps);
   if (refused) return refused;
   try {
@@ -151,23 +165,23 @@ export async function runCommentsWrite(name: CommentsWriteToolName, rawArgs: unk
     return { ok: true, body: { threadId, threadState: result.state, changed: result.changed,
       ...(result.commentId && { commentId: result.commentId }) } };
   } catch {
-    return { ok: false, body: { code: 'comments_unavailable' } };
+    return unavailable();
   }
 }
 
 export async function runCommentsList(rawArgs: unknown, actor: SiteActor,
   deps: CommentsToolDeps<Pick<ArtifactComments, 'enabled' | 'listArtifactComments'>>): Promise<CommentsToolOutcome> {
-  const args = argumentsOf(rawArgs, ['artifactId', 'since', 'limit']);
-  if (!args) return invalid();
-  const { artifactId, since, limit = COMMENTS_LIST_DEFAULT_LIMIT } = args;
-  if (!isUuid(artifactId)) return invalid();
-  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > COMMENTS_LIST_MAX_LIMIT) return invalid();
+  const checked = checkedArguments(rawArgs, ['artifactId', 'since', 'limit']);
+  if (!checked.ok) return checked.outcome;
+  const { artifactId, since, limit = COMMENTS_LIST_DEFAULT_LIMIT } = checked.args;
+  if (!isUuid(artifactId)) return invalid('artifactId', 'must be an artifact id');
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > COMMENTS_LIST_MAX_LIMIT) return invalid('limit', 'must be an integer between 1 and 100');
   let cursor: Cursor | null = null;
   if (since !== undefined) {
     cursor = typeof since === 'string' && since.length <= 512 ? decode(since) : null;
-    if (!cursor) return invalid();
+    if (!cursor) return invalid('since', 'must be a valid cursor');
   }
-  if (!deps.comments?.enabled) return { ok: false, body: { code: 'comments_unavailable' } };
+  if (!deps.comments?.enabled) return unavailable();
   const refused = await refusal(artifactId, deps);
   if (refused) return refused;
   let read: ArtifactCommentsRead | null;
@@ -175,7 +189,7 @@ export async function runCommentsList(rawArgs: unknown, actor: SiteActor,
     read = await deps.comments.listArtifactComments(actor, artifactId, deps.signal);
   } catch (error) {
     const code = error instanceof CommentsReadError && error.code !== 'gone' ? 'comments_' + error.code : 'comments_unavailable';
-    return { ok: false, body: { code } };
+    return code === 'comments_unavailable' ? unavailable() : { ok: false, body: { code } };
   }
   if (!read) return notFound();
   const { rows, truncated, names } = read;
