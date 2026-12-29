@@ -102,3 +102,85 @@ test('a sole visitor who leaves stops the read, and nothing is remembered', asyn
   assert.ok((await check.check(input)).ok);
   assert.equal(calls.length, 2);
 });
+
+test('wrong content: digest and length failures are kept one minute, then retried', async () => {
+  let now = 0;
+  const { check, calls } = harness({ k: page, s: page }, { now: () => now });
+  const wrong = { key: 'k', digest: hex(Buffer.from('other')), size: page.length, account: 'a' };
+  assert.deepEqual(await check.check(wrong), { ok: false, reason: 'digest' });
+  assert.deepEqual(await check.check(wrong), { ok: false, reason: 'digest' });
+  assert.equal(calls.filter(key => key === 'k').length, 1);
+  assert.deepEqual(await check.check({ key: 's', digest: hex(page), size: page.length - 1, account: 'a' }),
+    { ok: false, reason: 'digest' });
+  now += 60_000;
+  assert.deepEqual(await check.check(wrong), { ok: false, reason: 'digest' });
+  assert.equal(calls.filter(key => key === 'k').length, 2);
+});
+
+test('storage down: the failure is not remembered', async () => {
+  const { check, calls } = harness({});
+  const input = { key: 'missing', digest: hex(page), size: page.length, account: 'a' };
+  assert.deepEqual(await check.check(input), { ok: false, reason: 'storage' });
+  assert.deepEqual(await check.check(input), { ok: false, reason: 'storage' });
+  assert.equal(calls.length, 2);
+});
+
+test('the download place is given back on every way out', async () => {
+  const counting = () => {
+    let releases = 0;
+    return { releases: () => releases, takePlace: async () => ({ waited: false, release() { releases += 1; } }) };
+  };
+  const input = { key: 'k', digest: hex(page), size: page.length, account: 'a' };
+  {
+    const place = counting();
+    const { check } = harness({ k: page }, { takePlace: place.takePlace });
+    assert.ok((await check.check(input)).ok);
+    assert.equal(place.releases(), 1);
+  }
+  {
+    const place = counting();
+    const { check } = harness({ k: page }, { takePlace: place.takePlace });
+    assert.deepEqual(await check.check({ ...input, digest: hex(Buffer.from('other')) }), { ok: false, reason: 'digest' });
+    assert.equal(place.releases(), 1);
+  }
+  {
+    const place = counting();
+    const { check } = harness({}, { takePlace: place.takePlace });
+    assert.deepEqual(await check.check(input), { ok: false, reason: 'storage' });
+    assert.equal(place.releases(), 1);
+  }
+  {
+    const place = counting();
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const { check } = createFileCheck({
+      takePlace: place.takePlace,
+      open: async () => { started.resolve(); return openedBody(page, gate.promise); },
+    });
+    const leaving = new AbortController();
+    const pending = check.check({ ...input, signal: leaving.signal });
+    await started.promise;
+    leaving.abort();
+    gate.resolve();
+    assert.deepEqual(await pending, { ok: false, reason: 'left' });
+    assert.equal(place.releases(), 1);
+  }
+  {
+    const { check, calls } = harness({ k: page }, { takePlace: async () => undefined });
+    assert.deepEqual(await check.check(input), { ok: false, reason: 'busy' });
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('20 000 files at most: the oldest checked file is read again', async () => {
+  let calls = 0;
+  const empty = Buffer.alloc(0);
+  const { check } = createFileCheck({ open: async () => { calls += 1; return openedBody(empty); } });
+  const input = (i: number) => ({ key: 'k' + i, digest: hex(empty), size: 0, account: 'a' });
+  for (let i = 0; i <= 20_000; i++) assert.ok((await check.check(input(i))).ok);
+  assert.equal(calls, 20_001);
+  assert.ok((await check.check(input(20_000))).ok);
+  assert.equal(calls, 20_001);
+  assert.ok((await check.check(input(0))).ok);
+  assert.equal(calls, 20_002);
+});

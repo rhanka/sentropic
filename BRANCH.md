@@ -107,6 +107,7 @@
   - [x] C11c tests: one page per case, totals, stop, one read at a time, seeded text and values never reported (`page-survey.test.ts`)
   - [x] C11a: full read through `pacedBody` shared by waiting callers, 24 h success, 1 min wrong content, 20 000 files in memory
   - [x] C11a tests (1): 24 h boundary with the mark, one shared read, a sole visitor who leaves
+  - [x] C11a tests (2): wrong digest and length kept one minute, storage down not kept, every way out gives its place back, 20 000 files
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI
