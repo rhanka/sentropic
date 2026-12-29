@@ -189,7 +189,13 @@
           {#each entries as entry (entry.id)}
             <li>
               <Card class="page-card">
-                <h2><Link href={'/p/' + entry.id}>{entry.title}</Link></h2>
+                <h2>
+                  {#if entry.lastPublishedAt}
+                    <Link href={'/p/' + entry.id}>{entry.title}</Link>
+                  {:else}
+                    {entry.title}
+                  {/if}
+                </h2>
                 <p class="field-hint">
                   {#if entry.lastPublishedAt}
                     {$translate('Dernière version publiée le', 'Last version published on')}
@@ -199,10 +205,13 @@
                   {:else}
                     {$translate('Page créée le', 'Page created on')}
                     <time datetime={entry.createdAt}>{dateFormat.format(Date.parse(entry.createdAt))}</time>
+                    <span>· {$translate('Pas encore publiée', 'Not published yet')}</span>
                   {/if}
                 </p>
                 <div class="page-actions">
-                  <Button size="sm" variant="secondary" onclick={() => copy(entry)}>{$translate('Copier le lien', 'Copy link')}</Button>
+                  {#if entry.lastPublishedAt}
+                    <Button size="sm" variant="secondary" onclick={() => copy(entry)}>{$translate('Copier le lien', 'Copy link')}</Button>
+                  {/if}
                   {#if !adminView && (account.artifacts || !account.readOnly)}
                     <Button size="sm" variant="secondary" onclick={() => openVersions(entry)}
                       aria-haspopup="dialog" disabled={busy || !account.approved}>
