@@ -17,7 +17,7 @@ concurrency:
 jobs:
   dry:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}
       SITE_RUN: '52474660927'
@@ -50,11 +50,21 @@ jobs:
           archive=$(ls "$RUNNER_TEMP"/mesh/*cluster-mesh-0.55.12.tgz)
           sha256sum "$archive"
           echo "CLUSTER_MESH_TGZ=$archive" >> "$GITHUB_ENV"
-      - name: Dry start
-        run: make -f packages/remote/lab/trial/Makefile trial-dry RUN="$SITE_RUN" TRIAL_H2A="$RUNNER_TEMP/h2a" ENV=test-remote-trial
-      - name: Log of the dry start
+      - name: The site starts
+        run: |
+          command -v tmux || { sudo apt-get update -q && sudo apt-get install -y -q tmux; }
+          make -f packages/remote/lab/trial/Makefile trial-up RUN="$SITE_RUN" ENV=test-remote-trial
+      - name: The workstation side of the rehearsal
+        run: bash packages/remote/lab/trial/h2a-part.sh
+      - name: What the site says
         if: always()
-        run: tail -n 250 "$TRIAL_DIR"/out/dry-*.log || true
+        run: make -f packages/remote/lab/trial/Makefile trial-logs ENV=test-remote-trial || true
+      - name: What failed at the workstation side
+        if: failure()
+        run: for one in "$TRIAL_DIR"/out/h2a/*.log; do echo "--- $one"; tail -n 25 "$one" | cut -c1-600; done
+      - name: The end of the trial
+        if: always()
+        run: make -f packages/remote/lab/trial/Makefile trial-down ENV=test-remote-trial
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
