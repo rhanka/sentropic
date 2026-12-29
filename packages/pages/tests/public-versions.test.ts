@@ -60,8 +60,14 @@ test('a version that is not accepted never opens, and the one before stays', liv
   assert.equal(await shown(id), second);
   await next(id, form);
   assert.equal(await shown(id), second, 'it waits');
+  const checking = await pages.look(id, owner, 'private');
+  assert.equal(checking.state?.publicState, 'waiting');
+  assert.equal(checking.state?.publicReleaseId, second);
   await pages.hooks.after(id);
   assert.equal(await shown(id), second, 'it was refused');
+  const refused = await pages.look(id, owner, 'private');
+  assert.equal(refused.state?.publicState, 'refused');
+  assert.deepEqual(refused.state?.reasons, [{ code: 'password_field', path: 'index.html', line: 2 }]);
   const fourth = await next(id, good('Fourth'));
   assert.equal(await shown(id), second);
   await pages.hooks.after(id);

@@ -168,6 +168,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   /** The page as shown to somebody who may make this change. */
   async function look(artifactId: string, actor: SiteActor, wanted: Visibility) {
     const page = await transaction(pool, async (client) => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const tx = finalizeClient(client);
       const { principal, visibility, present } = await admit(tx, artifactId, actor, wanted, 'site', false);
       const { rows: [page] } = await tx.query<{ title: string | null; owner_id: string; blocked: boolean }>(
@@ -180,13 +181,14 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
       const review = actor.admin && actor.emailVerified && present.releaseId ? { verdict: null, reasons: [], byPerson: false, ...check, releaseId: present.releaseId } : undefined;
       return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal, blocked: page.blocked, review,
         ownerId: page.owner_id, version: present.releaseId,
+        state: visibility === 'private' ? undefined : (await openAmong([artifactId], tx)).get(artifactId),
         currentCheck: check?.verdict ? { verdict: check.verdict, reasons: check.reasons } : undefined };
     });
     // Without a state: private, or closed by a block.
     const { ownerId, version, ...details } = page;
     const account: AccountState | undefined = page.blocked ? undefined : await accounts?.state(ownerId);
     const causedSuspension = Boolean(version && account?.suspension?.reasons.some((reason) => reason.releaseId === version));
-    return { ...details, account, causedSuspension, state: page.visibility === 'private' ? undefined : (await openAmong([artifactId])).get(artifactId) };
+    return { ...details, account, causedSuspension };
   }
 
   /** An administrator accepts or refuses a version, on their own account too. */
@@ -246,9 +248,9 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
     });
   }
 
-  async function readStates(ids: readonly string[]) {
+  async function readStates(ids: readonly string[], tx = finalizeClient(pool)) {
     if (!ids.length) return [];
-    const { rows } = await pool.query<{ artifact_id: string; visibility: OpenVisibility | null; present: string | null; shown: string | null; verdict: Verdict | null; reasons: Reason[] | null }>(
+    const { rows } = await tx.query<{ artifact_id: string; visibility: OpenVisibility | null; present: string | null; shown: string | null; verdict: Verdict | null; reasons: Reason[] | null }>(
       `SELECT a.id AS artifact_id, v.visibility, c.release_id AS present, r.id AS shown, k.verdict, k.reasons FROM artifacts.artifacts a
       JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
       LEFT JOIN pages_app.public_pages v ON v.artifact_id=a.id
@@ -261,9 +263,9 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   }
 
   /** The state of each page that its owner opened, and that no block or deletion closes. */
-  async function openAmong(ids: readonly string[]): Promise<Map<string, PublicState>> {
+  async function openAmong(ids: readonly string[], tx?: FinalizeTxClient): Promise<Map<string, PublicState>> {
     const result = new Map<string, PublicState>();
-    for (const { artifact_id, visibility, present, shown, verdict, reasons } of await readStates(ids)) {
+    for (const { artifact_id, visibility, present, shown, verdict, reasons } of await readStates(ids, tx)) {
       if (!visibility) continue;
       const refused = verdict === 'refused' || verdict === 'bad';
       result.set(artifact_id, { visibility, publicState: refused ? 'refused' : shown && shown === present ? 'open' : 'waiting',
