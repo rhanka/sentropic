@@ -27,14 +27,14 @@ const draft: PortfolioRecord = { version: 1, revision: 0, namesAllowedAt: '2026-
   portfolios: [{ id: place.portfolioId, name: 'Tools', order: 2 }],
   workspaces: [{ id: place.repoId, portfolioId: place.portfolioId, label: 'garden', order: 5, active: true, folder: '/work/garden',
     seats: [{ role: 'CONDUCTOR', conversationId: 'talk-1' }] }] };
-const terminal = (id: string) => ({ id, generation: 'g1', incarnation: 'i1', pid: process.pid, status: 'running' as const,
+const terminal = (id: string, status: 'running' | 'stopping' = 'running') => ({ id, generation: 'g1', incarnation: 'i1', pid: process.pid, status,
   socketPath: '/fixture.sock', cliHost: id === 'one' ? 'claude' as const : 'codex' as const });
 const triple = (id: string) => ({ sid: sidOf(id), hostGeneration: 'g1', incarnation: 'i1' });
 
 /** One: Claude with its conversation. Two: a terminal alone. Three: not shared. */
 async function watching(summaries = false) {
   const box = createRemoteAgentSandbox();
-  let sessions = ['one', 'two', 'three'].map(terminal);
+  let sessions = ['one', 'two', 'three'].map(id => terminal(id));
   const read = vi.fn(async (): Promise<RemoteNativeInventory> => ({ complete: true, sessions }));
   const watch = createCatalogueProjector({ ...box, readPresences: () => [], readNativeInventory: read, pollIntervalMs: 10,
     findConversation: async () => null });
@@ -47,7 +47,7 @@ async function watching(summaries = false) {
   else watch.startWatch(() => {});
   await expect.poll(() => watch.getProjection()?.rows.length).toBe(2);
   return { box, watch, row, plain: { one: row('one')!, two: row('two')! },
-    show: (ids: string[]) => { sessions = ids.map(terminal); },
+    show: (ids: string[], status?: 'stopping') => { sessions = ids.map(id => terminal(id, status)); },
     save: (change: Partial<PortfolioRecord>) => { record = writePortfolioRecord({ ...record, ...change }, box); },
     polls: async () => {
       const before = read.mock.calls.length;
@@ -55,16 +55,17 @@ async function watching(summaries = false) {
     } };
 }
 
-it('places shared rows after the yes of the owner, and sends the rows of before without a yes or a readable record', async () => {
+it('places shared rows after the yes of the owner, and names nothing without a yes or a readable record', async () => {
   const { box, watch, row, plain, save, polls } = await watching();
   save({ namesAllowedAt: null });
   await polls();
   expect([row('one'), row('two')]).toEqual([plain.one, plain.two]);
   expect(host.collect).not.toHaveBeenCalled();
+  expect(row('one')).not.toHaveProperty('portfolioId');
   save({ namesAllowedAt: draft.namesAllowedAt });
   // No proof was made yet for the conversation of the first one.
   await expect.poll(() => row('one')).toEqual({ ...plain.one, ...place, role: 'conductor', canSend: true });
-  expect(row('two')).toEqual({ ...plain.two, ...place, parentSid: sidOf('one'), canSend: true, canAnswer: false, canRead: false });
+  expect(row('two')).toEqual({ ...plain.two, ...place, parentSid: sidOf('one'), canSend: false, canAnswer: false, canRead: false });
   expect(row('three')).toBeUndefined();
   expect(JSON.stringify(watch.getProjection())).not.toMatch(/talk-1|\/work/);
   writeFileSync(portfolioRecordPath(box), '{');
@@ -85,10 +86,20 @@ it('keeps the place of a finished session, follows a new name, and removes both 
   await expect.poll(() => row('two')).toEqual(finished);
 });
 
-it('says that a conversation can be read once its agreement is proven', async () => {
-  const { row, save } = await watching(true);
-  save({});
+it('says without the yes for names that a conversation can be read once its agreement is proven', async () => {
+  const { row } = await watching(true);
   await expect.poll(() => row('one')).toMatchObject({ canSend: true, canAnswer: false, canRead: true });
+  expect(row('two')).toMatchObject({ canSend: false, canAnswer: false, canRead: false });
+});
+
+it('never says that Claude cannot be written to because of a state that passes', async () => {
+  const { row, show } = await watching(true);
+  await expect.poll(() => row('one')?.canRead).toBe(true);
+  show(['one', 'two'], 'stopping');
+  await expect.poll(() => row('one')?.operable).toBe(false);
+  expect(row('one')).not.toHaveProperty('canSend');
+  show(['one', 'two']);
+  await expect.poll(() => row('one')?.canSend).toBe(true);
 });
 
 it('adds no field above 200 rows, and keeps every row', async () => {
@@ -101,5 +112,5 @@ it('adds no field above 200 rows, and keeps every row', async () => {
   await expect.poll(() => rows().length).toBe(201);
   expect(rows().some(item => 'canSend' in item || 'portfolioId' in item)).toBe(false);
   expect(clearShareOptIn(sidOf('extra-0'), box).ok).toBe(true);
-  await expect.poll(() => rows().filter(item => item.canSend === true).length).toBe(200);
+  await expect.poll(() => rows().filter(item => item.canSend !== undefined).length).toBe(200);
 });

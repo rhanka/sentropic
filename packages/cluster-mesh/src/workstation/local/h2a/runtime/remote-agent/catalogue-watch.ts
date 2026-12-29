@@ -340,7 +340,7 @@ export function createCatalogueProjector(
     return next;
   }
 
-  /** The owner's yes and the limit of the list decide for every new field. Without them the rows stay as they are. */
+  /** The owner's yes and the limit of the list decide for the names and the places. */
   function portfolioOf(rows: readonly CatalogueSessionRow[]) {
     if (rows.length > PLACEMENT_MAX_ROWS) return null;
     const record = readPortfolioRecord({ configDir, env });
@@ -368,18 +368,22 @@ export function createCatalogueProjector(
 
   function placeRows(rows: CatalogueSessionRow[], record: ReturnType<typeof portfolioOf>,
     grants: ReadonlyMap<string, StoredShareOptInEntry>, toolOf: (row: CatalogueSessionRow) => string | undefined): CatalogueSessionRow[] {
-    if (!record) return rows;
+    if (rows.length > PLACEMENT_MAX_ROWS) return rows;
     const placed = placeSessions(record, rows.map(row => memoryOf(row).facts ?? { sid: row.sessionId }));
+    // What the page can do names nothing, so it needs no yes.
     return rows.map(row => {
       const { allowed, installed, plugin } = memoryOf(row);
       const grant = grants.get(row.sessionId);
       const revision = grant?.shareRevision;
-      const tool = cliHost(toolOf(row));
       const shared = revision !== undefined && revision === row.shareRevision;
+      const agreed = shared && grant?.liveChatRevision === revision && grant?.historyRevision === revision
+        ? grant?.captureConsent?.tool ?? "claude" : undefined;
+      // A list that does not name the tool for a moment takes nothing from the agreement.
+      const tool = cliHost(toolOf(row)) ?? agreed;
+      const over = finished.matches(row) || row.instanceStatus === "revoked";
       return { ...row, ...placed.get(row.sessionId), ...rowAbilities({
-        shared, tool, running: row.operable,
-        agreed: shared && grant?.liveChatRevision === revision && grant?.historyRevision === revision &&
-          (grant?.captureConsent?.tool ?? "claude") === tool,
+        shared, tool, running: over ? false : row.operable || undefined,
+        agreed: agreed !== undefined && agreed === tool,
         proven: tool === "claude" ? allowed : allowed && installed,
         answers: shared && plugin === true && answersAllowed(revision) && liveText.answersEnabled()
       }) };
