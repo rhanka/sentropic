@@ -38,3 +38,18 @@ it('fills, allows, changes, exports and hides', async () => {
   expect((await run('names', 'off')).code).toBe(0);
   expect(JSON.parse((await run('list', '--json')).out)).toMatchObject({ revision: 4, namesAllowedAt: null });
 });
+
+it('never imports over later changes, also once the names are hidden again', async () => {
+  const { env, list, layout, run } = setup();
+  const load = (...more: string[]) => run('import', '--list', list, '--layout', layout, ...more);
+  expect((await load('--write')).out).toContain('Saved, revision 1.');
+  expect(await load('--write')).toMatchObject({ code: 0, out: expect.stringContaining('already says the same') });
+  expect(readPortfolioRecord({ env })?.revision).toBe(1);
+  for (const words of [['names', 'on'], ['label', 'atlas', 'World map'], ['role', 'World map', 'control', 'talk-1'], ['create', 'Games'], ['names', 'off']]) {
+    expect((await run(...words)).code).toBe(0);
+  }
+  const kept = readPortfolioRecord({ env });
+  expect(await load()).toMatchObject({ code: 0, out: expect.stringContaining('is refused') });
+  expect(await load('--write')).toMatchObject({ code: 1, err: expect.stringContaining('The record is not empty') });
+  expect(readPortfolioRecord({ env })).toEqual(kept);
+});

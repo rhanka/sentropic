@@ -1,6 +1,7 @@
 /** First filling of the record, from the list of swarm and the layout of h2a. It can be repeated: identifiers are kept. */
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { durableWorkspaceIdAsync } from '../local/h2a/runtime/identity/workspace-id.js';
 import { EMPTY_PORTFOLIO_RECORD, isDisplayName, isUlid, type Portfolio, type PortfolioRecord, type PortfolioWorkspace } from './record.js';
 import { displayTitle, folderOf, homeEntries, isLane, seatOf, type LayoutGroup, type SwarmList } from './swarm-list.js';
@@ -15,6 +16,12 @@ export interface ImportResult {
 /** Only the top folder of a repository has a git identity: a folder inside it would claim the same one. */
 export async function gitIdOf(folder: string): Promise<string | undefined> {
   return existsSync(join(folder, '.git')) ? durableWorkspaceIdAsync(folder).catch(() => undefined) : undefined;
+}
+
+/** Same portfolios, repositories and roles, whatever their place in the file. */
+export function sameContent(a: PortfolioRecord, b: PortfolioRecord): boolean {
+  const byId = <T extends { readonly id: string }>(items: readonly T[]) => new Map(items.map(item => [item.id, item]));
+  return isDeepStrictEqual([byId(a.portfolios), byId(a.workspaces)], [byId(b.portfolios), byId(b.workspaces)]);
 }
 
 export async function importPortfolios(list: SwarmList, layout: readonly LayoutGroup[],

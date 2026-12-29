@@ -1,7 +1,7 @@
 import { mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { importPortfolios } from '../../src/workstation/portfolio/import.js';
+import { importPortfolios, sameContent } from '../../src/workstation/portfolio/import.js';
 import { checkPortfolioRecord } from '../../src/workstation/portfolio/record.js';
 import type { SwarmList } from '../../src/workstation/portfolio/swarm-list.js';
 import { temporaryFolder } from './conversation/fixtures.js';
@@ -37,6 +37,19 @@ it('fills the record with the order, the folders and the seats of the list', asy
   for (const text of ['No seat made', 'Listed twice', 'Lane or worktree', 'Folder not found', 'title is not valid']) {
     expect(notes.filter(note => note.includes(text))).toHaveLength(1);
   }
+});
+
+it('compares the content, not the revision or the place in the file', async () => {
+  const { home, list } = setup();
+  const { record } = await importPortfolios(list, [], null, home);
+  const { gitId: _none, seats, ...rest } = record.workspaces[0]!;
+  const moved = { ...record, revision: 9, namesAllowedAt: '2026-12-29T00:00:00.000Z', portfolios: [...record.portfolios].reverse(),
+    workspaces: [...record.workspaces.slice(1), { seats, ...rest }] };
+  expect(sameContent(record, moved)).toBe(true);
+  for (const more of [{ label: 'other' }, { order: 7 }, { active: true }, { seats: [{ role: 'CONTROL' as const, conversationId: 'talk-9' }] }]) {
+    expect(sameContent(record, { ...record, workspaces: [{ ...record.workspaces[0]!, ...more }, ...record.workspaces.slice(1)] })).toBe(false);
+  }
+  expect(sameContent(record, { ...record, workspaces: record.workspaces.slice(1) })).toBe(false);
 });
 
 it('keeps the identifiers when it is repeated', async () => {

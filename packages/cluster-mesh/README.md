@@ -186,8 +186,10 @@ portfolios, their repositories and the roles. Only this command writes it. `clus
 portfolio` alone prints every word: create, rename, order, move, role and the others.
 
 * `import` fills the record from a list of portfolios and the output of `h2a layout ls --json`.
-  Without `--write` it only shows the result. It is refused once names are shown:
-  the record is then the source, and `export <file>` writes its changes back to the list.
+  Without `--write` it only shows the result. `--write` fills an empty record: it is refused
+  on a record that holds something else than the list, so your later changes are never lost.
+  `import` is also refused while names are shown. `export <file>` writes the changes of the
+  record back to the list.
 * `check --layout <file>` ends with code 1 when h2a shows other names, folders or another order.
 * `names on` shows what will leave the workstation and asks for a typed code at a terminal.
   From then on, shared sessions carry their portfolio, repository and role, later changes

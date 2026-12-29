@@ -6,7 +6,7 @@ import type { ConsentTtyPort } from '../consent/tty-prompt.js';
 import { checkPortfolios } from './check.js';
 import { EDITS } from './command-edits.js';
 import { describe } from './describe.js';
-import { importPortfolios } from './import.js';
+import { importPortfolios, sameContent } from './import.js';
 import { writeSwarmList } from './list-file.js';
 import { allowNames } from './names.js';
 import { EMPTY_PORTFOLIO_RECORD, type PortfolioRecord } from './record.js';
@@ -77,6 +77,15 @@ async function run(argv: readonly string[], io: PortfolioIo): Promise<number> {
     const list = readInput(args[1]!, parseSwarmList, 'a list of portfolios');
     const { record, notes } = await importPortfolios(list, readLayout(args[3]!), current, home);
     for (const line of [...describe(record), ...notes]) io.out(line);
+    if (current.portfolios.length > 0) {
+      if (!sameContent(record, current)) {
+        const refusal = 'The record is not empty and holds something else: import --write would lose it, and is refused. Nothing was written. ' +
+          'Change the record with the other words of this command.';
+        if (args.length === 5) throw new PortfolioError(refusal);
+        io.out(refusal);
+      } else io.out('The record already says the same. Nothing was written.');
+      return DONE;
+    }
     if (args.length === 5) return save(record);
     io.out('Nothing was written. Add --write to save.');
     return DONE;
