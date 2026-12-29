@@ -101,6 +101,21 @@ onEachStore('checking a domain', (make) => {
     }
   });
 
+  it.each([['right lines', true, DAY], ['a problem', false, HOUR]])('goes on when a copy with a clock 30 days ahead wrote the last check, with %s', async (_, ok, wait) => {
+    const world = createWorld(make());
+    const { id, label } = await world.activate();
+    const sight = ok ? right(label) : nothing;
+    await world.lookAfter(id, 30 * DAY, sight);
+    world.now -= 30 * DAY;
+    expect(await world.register.due(10)).toMatchObject([{ id }]);
+    const looks = world.looks;
+    const { state, nextCheckAt } = await world.lookAfter(id, 0, sight);
+    expect(world.looks).toBe(looks + 1);
+    expect(state).toBe('active');
+    expect(Date.parse(nextCheckAt!) - world.now).toBe(wait);
+    expect(await world.register.due(10)).toEqual([]);
+  });
+
   it('warns 10 days before the end of the certificate, until a new one is seen', async () => {
     const world = createWorld(make());
     const { id, label } = await world.activate();

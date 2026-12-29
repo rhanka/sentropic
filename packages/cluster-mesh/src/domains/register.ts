@@ -110,7 +110,9 @@ export const createDomainRegister = (options: DomainRegisterOptions): DomainRegi
       if (!record || record.state === 'ended') return record && shown(record);
       const start = time();
       if (isWaiting(record) && start >= endOf(record)!) return save(record, ended(record, 'expired', start));
-      if (start - at(record.checkedAt ?? record.createdAt) < STORED_ANSWER) return shown(record, start);
+      // Below zero, another copy with a clock ahead wrote the time: it says nothing about the age.
+      const age = start - at(record.checkedAt ?? record.createdAt);
+      if (age >= 0 && age < STORED_ANSWER) return shown(record, start);
       const sight = await options.dns.look(record.name);
       return save(record, afterLook(record, sight, time()));
     },

@@ -2,7 +2,8 @@ import type { DomainEndReason, DomainProblem, DomainRecord, DomainSight } from '
 
 export const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
+/** Also the longest time between two checks. */
+export const DAY = 24 * HOUR;
 const REQUEST_LIFE = 7 * DAY;
 const ATTENTION_LIFE = 14 * DAY;
 /** A look younger than this is not repeated. */

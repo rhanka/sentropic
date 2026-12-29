@@ -1,4 +1,5 @@
 import type { DomainRecord, DomainsStore } from './contract.js';
+import { at, DAY, iso } from './rules.js';
 
 /** In-memory store, with the same rules as the PostgreSQL one. */
 export const createMemoryDomainsStore = (): DomainsStore => {
@@ -36,7 +37,8 @@ export const createMemoryDomainsStore = (): DomainsStore => {
       return [...last.values()].sort(byName);
     },
     listDue: async (scope, now, limit) => live()
-      .filter((record) => record.scope === scope && record.nextCheckAt !== null && record.nextCheckAt <= now)
+      .filter((record) => record.scope === scope && record.nextCheckAt !== null
+        && (record.nextCheckAt <= now || record.nextCheckAt > iso(at(now) + DAY)))
       .sort((a, b) => (a.nextCheckAt! < b.nextCheckAt! ? -1 : 1)).slice(0, limit),
     listHeld: async (scope) => live().filter((record) => record.scope === scope && isHeld(record)).sort(byName),
     async save(previous, next) {

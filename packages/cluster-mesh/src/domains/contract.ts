@@ -40,7 +40,10 @@ export interface DomainRecord {
   readonly provedAt: string | null;
   readonly checkedAt: string | null;
   readonly nextCheckAt: string | null;
-  /** First failed check of an active name, then the start of `attention`. */
+  /**
+   * In `active`: the first failed check of the present problem. In `attention`: the start of `attention`, from which
+   * the 14 days run. Back to null when the lines are right. It never decides when the next check comes.
+   */
   readonly problemSince: string | null;
   readonly createdAt: string;
   readonly endedAt: string | null;
@@ -83,7 +86,7 @@ export interface DomainsStore {
   get(id: string): Promise<DomainRecord | null>;
   /** The last record of each scope and name of the account: live, or ended after `endedAfter`. */
   listAccount(accountId: string, endedAfter: string): Promise<readonly DomainRecord[]>;
-  /** Live records whose next check is due, oldest first. */
+  /** Live records whose next check is due, oldest first. No check waits over a day: a later time comes from a wrong clock and is due. */
   listDue(scope: string, now: string, limit: number): Promise<readonly DomainRecord[]>;
   /** Live records whose account holds the name. */
   listHeld(scope: string): Promise<readonly DomainRecord[]>;

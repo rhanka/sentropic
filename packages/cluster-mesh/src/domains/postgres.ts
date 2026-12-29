@@ -84,7 +84,8 @@ export const createPostgresDomainsStore = ({ executor, schema }: DomainsPostgres
       ' WHERE account_id = $1 AND (ended_at IS NULL OR ended_at > $2::timestamptz)' +
       ' ORDER BY scope, name, ended_at DESC NULLS FIRST) last ORDER BY name COLLATE "C"', [accountId, endedAfter]),
     listDue: (scope, now, limit) => run(
-      `SELECT * FROM ${table} WHERE scope = $1 AND ended_at IS NULL AND next_check_at <= $2::timestamptz` +
+      `SELECT * FROM ${table} WHERE scope = $1 AND ended_at IS NULL` +
+      " AND (next_check_at <= $2::timestamptz OR next_check_at > $2::timestamptz + interval '24 hours')" +
       ' ORDER BY next_check_at LIMIT $3', [scope, now, limit]),
     listHeld: (scope) => run(
       `SELECT * FROM ${table} WHERE scope = $1 AND proved_at IS NOT NULL AND ended_at IS NULL ORDER BY name COLLATE "C"`, [scope]),
