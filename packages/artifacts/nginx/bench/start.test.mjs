@@ -18,7 +18,7 @@ test('configs carry the pattern invariants', () => {
   for (const s of ['worker_shutdown_timeout 25s', 'error_log stderr emerg', 'limit_conn_zone $object_account zone=account:1m', 'include installation.conf']) {
     assert.match(main, new RegExp(s.replace(/[$]/g, '\\$')), s);
   }
-  for (const s of ['location @private_file_1', 'limit_conn account 256', 'limit_conn all 500', 'sub_filter $object_find $object_replace', 'proxy_ssl_verify on', 'error_page 300', 'error_page 599']) {
+  for (const s of ['location @private_file_1', 'limit_conn account 256', 'limit_conn all 500', 'sub_filter $object_find $object_replace', 'proxy_ssl_verify on', 'error_page 300', '599 = @unavailable']) {
     assert.ok(server.includes(s), s);
   }
   assert.match(bench, /unix:\/run\/instance\/slots\/site\/files\.sock/);
