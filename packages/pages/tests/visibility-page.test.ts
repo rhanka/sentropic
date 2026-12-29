@@ -188,6 +188,19 @@ test('after a click the page shows the state that was read, and a failure never 
   assert.match((await call(path('neutral'), { headers })).body, /current state could not be read/);
 });
 
+test('both pages of a click accept a change only from the site itself', async (t) => {
+  const { state, call, sign } = await fixture(t);
+  const Cookie = await sign('owner');
+  for (const target of [path('neutral'), deleteConfirmationPath + ref]) {
+    for (const from of [{ Origin: 'https://example.test', 'Sec-Fetch-Site': 'cross-site' }, { Origin: 'null', 'Sec-Fetch-Site': 'same-origin' },
+      { Origin: site, 'Sec-Fetch-Site': 'same-site' }, { 'Sec-Fetch-Site': 'same-origin' }, {}]) {
+      const { status, body } = await call(target, { method: 'POST', headers: { Cookie, 'Sec-Fetch-Dest': 'document', ...from } as Record<string, string> });
+      assert.deepEqual([status, JSON.parse(body).code], [403, 'origin_forbidden'], `${target} ${JSON.stringify(from)}`);
+    }
+  }
+  assert.deepEqual([state.visibility, state.approved], ['private', 0]);
+});
+
 test('only the signed-in owner, from the site itself, makes the change', async (t) => {
   const { state, call, sign, idp } = await fixture(t);
   const [owner, other] = [await sign('owner'), await sign('other')];
