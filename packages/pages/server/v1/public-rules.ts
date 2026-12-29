@@ -36,11 +36,13 @@ const program = raw`\.(?:exe|msix?|appx|dmg|pkg|deb|rpm|apk|ipa|bat|cmd|ps1|vbs|
 const programFile = new RegExp(raw`${program}$`, 'i');
 const programAddress = new RegExp(raw`${program}(?=$|[?#&])|^data:application/(?:x-ms|x-dosexec|vnd\.microsoft\.portable|vnd\.android\.package|x-apple-disk|java-archive|hta)`, 'i');
 const textTypesByExtension = new Map([
-  ['html', 'text/html'], ['htm', 'text/html'], ['xhtml', 'application/xhtml+xml'], ['svg', 'image/svg+xml'], ['xml', 'application/xml'],
+  ['html', 'text/html'], ['htm', 'text/html'], ['shtml', 'text/html'], ['shtm', 'text/html'],
+  ['xhtml', 'application/xhtml+xml'], ['xht', 'application/xhtml+xml'], ['svg', 'image/svg+xml'], ['xml', 'application/xml'],
+  ['xsl', 'application/xslt+xml'], ['xslt', 'application/xslt+xml'],
   ['js', 'text/javascript'], ['mjs', 'text/javascript'], ['cjs', 'text/javascript'],
   ['css', 'text/css'], ['json', 'application/json'], ['map', 'application/json'], ['txt', 'text/plain'],
 ]);
-const textType = (mime: string) => mime === 'text/html' ? 'html' : mime.endsWith('xml') ? 'xml'
+const textType = (mime: string) => mime === 'text/html' ? 'html' : mime === 'text/xsl' || mime.endsWith('xml') ? 'xml'
   : /(?:java|ecma)script$/.test(mime) ? 'script' : mime === 'text/css' ? 'style' : 'text';
 type TextType = ReturnType<typeof textType>;
 
@@ -75,7 +77,8 @@ const hidden: Patterns<Finding> = [
 ];
 
 /** An address of another site, written in full. The names kept for examples receive nothing. */
-const example = raw`(?:[\w.-]{0,80}\.)?(?:localhost|example(?:\.(?:com|org|net))?|test|invalid)(?![\w.-])|127\.|\[::1\]`;
+const octet = raw`(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)`;
+const example = raw`(?:(?:[\w.-]{0,80}\.)?(?:localhost|example(?:\.(?:com|org|net))?|test|invalid)\.?|127(?:\.${octet}){3}|\[::1\])(?::\d{1,5})?(?=$|[/?#"'\x60\\])`;
 const remote = raw`\s{0,9}["'\x60](?:(?:https?|wss?):)?//(?!${example})`;
 const remoteAddress = new RegExp(raw`^(?:https?:)?[\\/]{2}(?!${example})`, 'i');
 /** Navigation only counts when it names a complete literal web address. */
@@ -186,24 +189,37 @@ async function checkText(path: string, type: TextType, text: string, findings: F
           baseSeen = true;
           outsideBase = remoteAddress.test(address(attributes.get('href')!));
         }
+        const decodedUrl = (body: string) => {
+          try { return decodeURIComponent(body); }
+          catch { note('hidden_code', line); return body; }
+        };
+        const scanValue = (kind: 'style' | 'script', value: string) => {
+          if (value.length > 4096) later(kind, value, line);
+          else { scans[kind].add(value, line); scans[kind].separate(); }
+        };
         for (const [key, value] of attributes) {
           const source = name === 'script' && (key === 'src' || key === 'href' || key === 'xlink:href');
+          const embedded = (key === 'src' && (name === 'iframe' || name === 'frame' || name === 'embed')) ||
+            (key === 'data' && name === 'object');
           const form = key === 'formaction' || (name === 'form' && key === 'action');
           const url = source || form || value.includes(':') ? address(value) : value;
           if (source && /^(?:data|blob):/i.test(url)) {
             note('hidden_code', line);
             const comma = url.indexOf(',');
             if (/^data:/i.test(url) && comma !== -1 && !/;base64$/i.test(url.slice(0, comma))) {
-              const body = url.slice(comma + 1);
-              let decoded = body;
-              try { decoded = decodeURIComponent(body); } catch { /* An invalid escape still leaves a hidden-code reason. */ }
-              later('script', decoded, line);
+              later('script', decodedUrl(url.slice(comma + 1)), line);
             }
           }
+          if (embedded && /^blob:/i.test(url)) note('hidden_code', line);
+          if (embedded && /^data:(?:text\/html|(?:text|application)\/xml|application\/xhtml\+xml|image\/svg\+xml)[;,]/i.test(url)) {
+            const comma = url.indexOf(',');
+            if (comma < 0 || /;base64\s*$/i.test(url.slice(0, comma))) note('hidden_code', line);
+            else later('html', decodedUrl(url.slice(comma + 1)), line);
+          }
           if (form && url && !anotherSite(url)) relativeForm ??= line;
-          const kind = key.startsWith('on') || /^javascript:/i.test(url) ? 'script' : key === 'style' ? key : undefined;
-          if (kind && value.length > 4096) later(kind, value, line);
-          else if (kind) { scans[kind].add(value, line); scans[kind].separate(); }
+          if (/^javascript:/i.test(url)) scanValue('script', decodedUrl(url.slice('javascript:'.length)));
+          else if (key.startsWith('on')) scanValue('script', value);
+          else if (key === 'style') scanValue(key, value);
           else if (key === 'srcdoc') later('html', value, line);
         }
         tagFindings(name, attributes, (finding) => note(finding, line));

@@ -159,6 +159,15 @@ test('a self-contained page may use its text budget for an inline raster image',
   assert.equal(await codes(`<img src="data:image/png;base64,${image}" alt="Drawing">`), '');
 });
 
+test('ordinary inline documents, scripts and documentation addresses remain readable', async () => {
+  assert.equal(await codes('<iframe src="data:text/html,%3Cp%3EHelp%3C%2Fp%3E"></iframe>'), '');
+  assert.equal(await codes('<a href="javascript:show(%27Help%27)">Help</a>'), '');
+  for (const host of ['docs.example.com', '127.0.0.1:8080', '[::1]:8080', 'localhost']) {
+    assert.equal(await codes(`window.location.href = "http://${host}/docs"`, 'app.js'), '');
+  }
+  assert.equal(await codes('<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><p>Help</p></xsl:template></xsl:stylesheet>', 'help.xsl'), '');
+});
+
 test('a file that cannot be read gives no verdict', async () => {
   await assert.rejects(checkVersion([{ ...file('a.html', ''), read: async () => { throw new Error('storage lost'); } }], { maxTextMiB: 4 }), /storage lost/);
 });
