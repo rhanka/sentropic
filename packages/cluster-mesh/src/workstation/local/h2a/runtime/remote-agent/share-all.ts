@@ -4,13 +4,22 @@
  * shown can be written.
  */
 import { cliHost, type Cli } from "../../../../conversation/adapters/contract.js";
-import { isSidExcluded, type StoredExclusionsFile } from "../../../../link/exclusions.js";
+import { isSidExcluded, readExclusions, type StoredExclusionsFile } from "../../../../link/exclusions.js";
+import { askShareListConsent, HISTORY_CONSENT } from "../../../../conversation/consent.js";
+import { readRemoteControlKillFlag } from "../../../../consent/stop-state.js";
 import type { RemoteEnvironment } from "../../../remote-setting.js";
+import { listPresenceWithDiagnostics } from "../local-files/presence.js";
 import { pickFreshSessions, type H2ASession } from "../../session.js";
 import { isInternalCompanionNativeId, sanitizeDisplayScalar } from "./catalogue.js";
-import type { RemoteNativeInventory, RemoteNativeInventoryReader, RemoteNativeSessionSnapshot } from "./catalogue-watch.js";
-import { claudeProof, type FindClaude } from "./resume-shares.js";
-import { reserveShareRevision, type StoredShareAllowlistFile, type StoredShareOptInEntry } from "./share-allowlist.js";
+import {
+  defaultListNativeInventoryForRemote, type RemoteNativeInventory, type RemoteNativeInventoryReader, type RemoteNativeSessionSnapshot
+} from "./catalogue-watch.js";
+import { claudeProof, sameOwner, type FindClaude } from "./resume-shares.js";
+import { deadRunnerLock, outdatedAgent, outdatedAgentMessage, readRunnerLockOwner } from "./runner-lock.js";
+import { readRemoteControlServingState } from "./serving-state.js";
+import {
+  readShareAllowlist, reserveShareRevision, setShareOptIns, shareStoreStamp, type StoredShareAllowlistFile, type StoredShareOptInEntry
+} from "./share-allowlist.js";
 import { nativeCatalogueSid, presenceCatalogueSid } from "./wire-ids.js";
 
 export const INVENTORY_EXTRA_READS = 5;
@@ -162,4 +171,103 @@ export async function listSessions(input: {
     }
   }
   return { toShare, alreadyShared, leftOut };
+}
+
+export interface ShareAllOptions {
+  readonly root: string;
+  readonly configDir?: string;
+  readonly env: RemoteEnvironment;
+  readonly liveChat?: boolean;
+  readonly findConversation?: FindClaude;
+  readonly readNativeInventory?: RemoteNativeInventoryReader;
+}
+export type ShareAllResult = { readonly ok: true; readonly message: string } |
+  { readonly ok: false; readonly reason: string; readonly message: string };
+
+const INCOMPLETE = "The list of sessions could not be read completely. Nothing was shared. The workstation may be busy: run the command again.";
+const STOPPED = "Remote was stopped, blocked or restarted while you were reading. Nothing was shared.";
+const CHANGED = "The share list changed while you were reading. Nothing was shared. Run the command again.";
+
+const refused = (reason: string, message: string): ShareAllResult => ({ ok: false, reason, message });
+const lines = (...parts: readonly (string | false)[]): string => parts.filter(Boolean).join("\n");
+
+function grant({ owner, sid, aliases, reservation, proof, kind }: ListedSession): Parameters<typeof setShareOptIns>[0]["requests"][number] {
+  const conversation = kind === "conversation";
+  return {
+    sid, aliases, reservation, hostGeneration: owner.generation, incarnation: owner.incarnation,
+    ...(conversation && { liveChat: true, historyConsent: HISTORY_CONSENT }),
+    ...(proof?.tool === "claude" && { claudeProof: proof.value }),
+    ...(conversation && proof && proof.tool !== "claude" && { captureConsent: { tool: proof.tool, proof: proof.value } })
+  };
+}
+
+/** The listed sessions that are still exactly what the person read. */
+async function stillSame(listed: readonly ListedSession[], inventory: RemoteNativeInventory, presences: readonly H2ASession[],
+  options: ShareAllOptions): Promise<readonly ListedSession[]> {
+  const kept: ListedSession[] = [];
+  for (let offset = 0; offset < listed.length; offset += 8) {
+    const checked = await Promise.all(listed.slice(offset, offset + 8).map(async item => {
+      const rows = inventory.sessions.filter(row => nativeCatalogueSid(row.id) === item.sid);
+      if (rows.length !== 1 || !sameOwner(item.owner, rows[0]) || (sessionTool(rows[0]!, presences) ?? item.tool) !== item.tool) return false;
+      const proof = await conversationProof({ ...item, owner: rows[0]! }, options.env, options.findConversation);
+      return proof?.tool === item.proof?.tool && proof?.value === item.proof?.value;
+    }));
+    kept.push(...listed.slice(offset, offset + 8).filter((_, index) => checked[index]));
+  }
+  return kept;
+}
+
+export async function shareEverySession(options: ShareAllOptions, sleep?: (ms: number) => Promise<void>): Promise<ShareAllResult> {
+  const outdated = outdatedAgent(options);
+  if (outdated) return refused("agent-outdated", outdatedAgentMessage("on", outdated));
+  const running = () => deadRunnerLock(options) ? null : readRunnerLockOwner(options);
+  const open = () => readRemoteControlServingState(options.root).serving && !readRemoteControlKillFlag(options.root).kill;
+  const agent = running();
+  if (!agent) return refused("agent-not-running", "Remote is not running. Nothing was changed. Start it first: h2a remote up --confirm up");
+  if (!open()) return refused("serving-disabled", "Remote is blocked. Nothing was changed. Run h2a remote down, then h2a remote up --confirm up.");
+  const current = () => running()?.token === agent.token && open();
+  const readInventory = () => readCompleteInventory(options.readNativeInventory ?? defaultListNativeInventoryForRemote, options.env, sleep);
+  const readPresences = () => listPresenceWithDiagnostics(options.root, { includeExpired: true, sweep: false }).sessions;
+  try {
+    // Taken first: any later write by another program changes it.
+    const expectedStoreStamp = shareStoreStamp(options);
+    const shares = readShareAllowlist(options);
+    const exclusions = readExclusions(options);
+    if (!shares.ok) return refused(shares.reason, `Nothing was shared. ${shares.message}`);
+    if (!exclusions.ok) return refused(exclusions.reason, `Nothing was shared. ${exclusions.message}`);
+    const inventory = await readInventory();
+    if (!inventory) return refused("native-inventory-unavailable", INCOMPLETE);
+    const { toShare, alreadyShared, leftOut } = await listSessions({ inventory, presences: readPresences(), shares: shares.file,
+      exclusions: exclusions.file, agentStartedAt: agent.startedAt, liveChat: options.liveChat === true, env: options.env,
+      find: options.findConversation });
+    const already = alreadyShared.length;
+    const omitted = (names: readonly string[]) => names.length > 0 && `Left out: ${names.join(", ")}`;
+    if (toShare.length === 0) {
+      return { ok: true, message: lines(already === 0 ? "No session can be shared. Nothing changed."
+        : already === 1 ? "The only session is already shared. Nothing changed."
+          : `All ${already} sessions are already shared. Nothing changed.`, omitted(leftOut)) };
+    }
+    const answer = await askShareListConsent({ alreadyShared: already, leftOut, rows: toShare.map(item => ({
+      kind: item.kind, tool: item.tool ?? "unknown", label: item.label, detail: sessionDetail(item.owner, item.sid) })) });
+    if (answer !== "accepted") return refused("terminal-gate", "h2a remote on: nothing was shared.");
+    if (!current()) return refused("remote-stopped", STOPPED);
+    const latest = await readInventory();
+    if (!latest) return refused("native-inventory-unavailable", INCOMPLETE);
+    const same = await stillSame(toShare, latest, readPresences(), options);
+    const result = setShareOptIns({ ...options, requests: same.map(grant), expectedStoreStamp, current });
+    if (!result.ok) {
+      return refused(result.reason, result.reason === "share-list-changed" ? CHANGED : result.reason === "remote-stopped" ? STOPPED
+        : result.reason === "agent-outdated" ? outdatedAgentMessage("on", outdatedAgent(options) ?? {}) : `Nothing was shared. ${result.message}`);
+    }
+    const skipped = toShare.filter(item => !same.includes(item)).map(item => item.label);
+    const excluded = same.filter(item => result.excluded.includes(item.sid)).map(item => `${item.name} (excluded)`);
+    const details = [skipped.length > 0 && `Skipped, changed while you were reading: ${skipped.join(", ")}`, omitted([...leftOut, ...excluded])];
+    const count = result.shared.length;
+    if (count === 0) return refused("sessions-changed", lines("Nothing was shared.", ...details));
+    const conversations = result.shared.filter(entry => entry.historyRevision !== undefined).length;
+    return { ok: true, message: lines(`Shared ${count} session${count === 1 ? "" : "s"}${
+      conversations ? ` (${conversations} with their conversation)` : ""}.${already ? ` Already shared: ${already}.` : ""}`, ...details) };
+  } catch (err) {
+    return refused("share-allowlist-unavailable", `Nothing was shared. ${err instanceof Error ? err.message : String(err)}`);
+  }
 }

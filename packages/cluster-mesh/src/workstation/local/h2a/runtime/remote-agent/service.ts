@@ -51,6 +51,7 @@ import { runnerMayBeRunning } from "./runner-control.js";
 import { acquireRunnerLock, outdatedAgent, outdatedAgentMessage } from "./runner-lock.js";
 import { clearTrunkPongAnchor, obsoletePongAnchor, readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
+import { shareEverySession } from "./share-all.js";
 import { revokeAllSessionShares, revokeSessionShare, stopAllSharesForOlderAgent } from "./share-revocation.js";
 import {
   disableRemoteControlServing,
@@ -368,13 +369,15 @@ export type RemoteControlResult =
       /** `off` under an older agent: how many sessions were shared. */
       readonly stoppedCount?: number;
       readonly message?: string;
+      /** `on` / `off` with `all`: `message` is the whole plain text to print. */
+      readonly all?: true;
       readonly generation?: string;
       readonly incarnation?: string;
       readonly enforcement?: RemoteShareEnforcement;
       readonly status?: RemoteControlStatus;
       readonly line?: string;
     }
-  | { readonly ok: false; readonly verb: string; readonly reason: string; readonly message: string };
+  | { readonly ok: false; readonly verb: string; readonly reason: string; readonly message: string; readonly all?: true };
 
 /**
  * REVUE PR #691 P0-2: what the production `up` entry point must supply for the
@@ -405,6 +408,8 @@ export interface RemoteControlRunOptions {
   readonly confirm?: string;
   readonly liveChat?: boolean;
   readonly session?: string;
+  /** `on` / `off`: every running session of this workstation. Never with `session`. */
+  readonly all?: boolean;
   /** `on` with live chat: ask for the conversation agreement. Defaults to the local terminal. */
   readonly askConversation?: (session: string, tool: Cli) => Promise<ConversationAnswer>;
   /** `up`: is the per-account agent already running? */
@@ -762,6 +767,11 @@ function checkRemoteControlDispatchGate(
   };
 }
 
+function refuseAllWithSession(verb: string, options: RemoteControlRunOptions): Extract<RemoteControlResult, { ok: false }> | null {
+  return options.session === undefined ? null : { ok: false, verb, reason: "invalid-session",
+    message: `h2a remote ${verb}: invalid-session (--all and a session name cannot be used together)` };
+}
+
 /**
  * Run one remote-control verb against the shared service.
  */
@@ -794,6 +804,8 @@ export function runRemoteControlVerb(
     }
   }
   if (verb === "off" || verb === "on") {
+    if (options.all === true) return { ...(refuseAllWithSession(verb, options) ?? {
+      ok: false, verb, reason: "async-required", message: `h2a remote ${verb}: runRemoteControlVerbAsync is required` }), all: true };
     if (!validateSessionTarget(options.session)) {
       return {
         ok: false,
@@ -929,6 +941,11 @@ export async function runRemoteControlVerbAsync(
   if (verb !== "off" && verb !== "on") {
     return runRemoteControlVerb(verb, options);
   }
+  const result = await runSharingVerb(verb, options);
+  return options.all === true ? { ...result, all: true } : result;
+}
+
+async function runSharingVerb(verb: "on" | "off", options: RemoteControlRunOptions): Promise<RemoteControlResult> {
   const env = options.env ?? process.env;
   const gateRefusal = checkRemoteControlDispatchGate(verb, env);
   if (gateRefusal !== null) return gateRefusal;
@@ -943,6 +960,14 @@ export async function runRemoteControlVerbAsync(
           `h2a remote ${verb}: requires an interactive terminal and typed ` +
           `confirmation (--confirm ${verb}); site-side approval is the human boundary`
       };
+    }
+  }
+  if (options.all === true) {
+    const conflict = refuseAllWithSession(verb, options);
+    if (conflict) return conflict;
+    if (verb === "on") {
+      const shared = await shareEverySession({ ...options, env });
+      return shared.ok ? { ...shared, verb, state: "ok" } : { ...shared, verb };
     }
   }
   if (!validateSessionTarget(options.session)) {
