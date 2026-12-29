@@ -351,12 +351,17 @@ function parseDatabase(databaseFile, workspaceId) {
         const prefix = `${parts[0]}/${parts[1]}`;
         const slot = digestShape.records[prefix] ??= { checked: 0, mismatched: 0, formats: {} };
         slot.formats[String(value.bytes?.format)] = true;
+        // Writers prefix the digest with `sha256:` (session-front record())
+        // or store the bare hex (session-db/entries.ts session-entry
+        // records); the digest itself must match either way.
+        const storedDigest = typeof value.contentHash === 'string'
+          ? value.contentHash.replace(/^sha256:/, '') : null;
         if (typeof data === 'string' && typeof value.contentHash === 'string') {
           slot.checked += 1;
-          if (value.contentHash !== `sha256:${sha256Text(data)}`) slot.mismatched += 1;
+          if (storedDigest !== sha256Text(data)) slot.mismatched += 1;
         }
         if (typeof data === 'string' && typeof value.contentHash === 'string'
-          && value.contentHash !== `sha256:${sha256Text(data)}`) problems.digestMismatches += 1;
+          && storedDigest !== sha256Text(data)) problems.digestMismatches += 1;
         if (parts[0] === 'session-front' && parts[1] === 'replay-v1' && parts[2] === 'event') {
           replays.set(parts[3], value);
         } else if (parts[0] === 'session-front' && parts[1] === 'event-v1') {
