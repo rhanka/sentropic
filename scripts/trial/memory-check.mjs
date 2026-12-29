@@ -338,7 +338,9 @@ function parseDatabase(databaseFile, workspaceId) {
       }
       const parts = parseCompound(keyText);
       if (parts === null) { problems.malformedRows += 1; continue; }
-      if (row.kind === 'records') {
+      // On-disk kinds are the MAP_KINDS keys of storage/sqlite/scope-rows.ts:
+      // 'record' and 'aggregate' (singular), not the map field names.
+      if (row.kind === 'record') {
         const data = value.bytes?.data;
         if (typeof data === 'string' && typeof value.contentHash === 'string'
           && value.contentHash !== `sha256:${sha256Text(data)}`) problems.digestMismatches += 1;
@@ -347,7 +349,7 @@ function parseDatabase(databaseFile, workspaceId) {
         } else if (parts[0] === 'session-front' && parts[1] === 'event-v1') {
           eventRecords.set(parts[2], value);
         }
-      } else if (row.kind === 'aggregates'
+      } else if (row.kind === 'aggregate'
         && parts[0] === 'session-front' && parts[1] === 'cursor-v1') {
         positionRaw = typeof value.value?.data === 'string' ? value.value.data : null;
         if (positionRaw === null) problems.malformedRows += 1;
