@@ -3,7 +3,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { Alert, Button, REVIEW_LABELS_FR, CommentComposer, CommentLayer, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
-  import { readerAnchorLabel } from './comment-labels.ts';
+  import { readerAnchorLabel } from './reader-anchor-label.ts';
   import type { Account, ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
   import { locale, translate } from './locale.ts';
@@ -663,6 +663,25 @@
   function reopenThread(threadId: string) {
     const client = commentsClient;
     return writeComment(() => client ? client.setClosed(threadId, false) : missingClient(), 'reopen');
+  }
+
+  async function approveComment(id: string, revision: string, body: string): Promise<'approved' | 'changed'> {
+    const client = commentsClient;
+    if (!client || !canLifecycle) throw new CommentsRequestError(403);
+    try {
+      await client.approve(id, revision, body);
+    } catch (cause) {
+      if (!(cause instanceof CommentsRequestError) || cause.status !== 409) throw cause;
+      await reloadComments();
+      if (client === commentsClient && !commentsFailed) return 'changed';
+      throw cause;
+    }
+    await reloadComments();
+    const current = comments.find(row => row.id === id);
+    if (client === commentsClient && !commentsFailed && current?.approval?.sameText && current.body === body) {
+      return 'approved';
+    }
+    throw new CommentsRequestError(503);
   }
 
   function dismissAgentBanner() {

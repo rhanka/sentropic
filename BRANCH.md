@@ -29,7 +29,7 @@
 
 ## Plan / Todo
 - [ ] A3. Map the latest revision to localized origin labels and test the labels and reader view.
-- [ ] A5. Approve the displayed text and revision through the reader client and test stale requests.
+- [x] A5. Approve the displayed text and revision through the reader client and test stale requests.
 - [ ] A6. Add the owner action, status, and focus behavior and cover it in a browser suite.
 - [ ] Capture all requested states at 390 px and 1440 px in both themes.
 - [ ] GitHub runs the container-backed browser and database tests.

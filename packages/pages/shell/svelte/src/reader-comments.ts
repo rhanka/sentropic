@@ -70,6 +70,7 @@ export interface ReaderComments {
   /** Final deletion of one comment; the replies of its thread stay. */
   remove(commentId: string): Promise<void>;
   setClosed(threadId: string, closed: boolean): Promise<void>;
+  approve(commentId: string, revision: string, body: string): Promise<void>;
 }
 
 export async function fetchCommentsContext(pageId: string, releaseId: string): Promise<CommentsContext> {
@@ -423,6 +424,33 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     });
   }
 
+  // The site revision route records an unchanged AI revision as an approval.
+  // Keep the server contract here and send the site's ordinary attribution.
+  async function approve(commentId: string, revision: string, body: string): Promise<void> {
+    const meta = comments.get(commentId);
+    const thread = [...threads.values()].find(({ rows }) => rows.some(row => row.commentId === commentId));
+    const row = thread?.rows.find(entry => entry.commentId === commentId);
+    if (!meta || !thread || !row || meta.hash !== revision || row.text !== body) {
+      throw new CommentsRequestError(409, 'conflict');
+    }
+    if (!context.canComment || meta.principal !== context.principal || originOf(meta.attribution) !== 'ai') {
+      throw new CommentsRequestError(403, 'denied');
+    }
+    if (closedThreads.get(thread.threadId)) throw new CommentsRequestError(409, 'thread_closed');
+    checkBodySize(body);
+    await post(`/${encodeURIComponent(commentId)}/revisions`, {
+      scope: context.scope, decisionRef: '', expected: { kind: 'revision', revisionHash: revision },
+      idempotencyKey: `approve:${commentId}:${revision}`,
+      content: {
+        commentId, threadId: thread.threadId, parentCommentId: null,
+        structureRevision: { id: thread.threadId, hash: thread.structureHash },
+        annotationPin: { annotationId: thread.annotationId, revisionHash: thread.annotationHash },
+        body: { text: body, codec: context.bodyCodec },
+        provenance: { attribution: context.attribution },
+      },
+    });
+  }
+
   async function setClosed(threadId: string, closed: boolean): Promise<void> {
     const action = closed ? 'archive' : 'restore';
     const head = lifecycleHeads.get(threadId);
@@ -446,6 +474,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   }
 
   return {
+    approve,
     context, list: (awaited = () => true) => retryCommentRead(list, awaited), edit, remove, setClosed,
     create: (payload) => {
       const draft = JSON.stringify(['create', payload.sectionKey, payload.body, payload.reviewAnchor]);
