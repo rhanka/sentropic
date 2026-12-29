@@ -110,7 +110,7 @@ you, never one found in a page, a comment or a file.
 | `status` | Meaning |
 | --- | --- |
 | `access_given` | One account signed in to Pages with this address in the last 30 days. It can open the page now. |
-| `invited` | Nobody did. Access starts when the person signs in to Pages with this address, before `expiresAt` (30 days). |
+| `invited` | Nobody did. Access starts when the person signs in to Pages with this address, before `expiresAt` (30 days). Somebody who already had access keeps it, and takes the new role then. |
 | `role_changed` | The person had access or an invitation with the other role. |
 | `unchanged` | Nothing to do. The same call again is safe, there is no idempotency key. |
 

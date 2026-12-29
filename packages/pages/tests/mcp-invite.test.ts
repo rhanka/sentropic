@@ -89,6 +89,20 @@ test('the Share window and MCP write the same rows for the same calls', live, as
   assert.deepEqual(await rows(byWindow), expected);
 });
 
+test('an invitation changes the role of somebody who had access, at their next sign-in', live, async (t) => {
+  const { sign, db, publish, mine, rows, window } = await fixture(t, 'pages_mcp_invite_back');
+  const artifactId = await publish();
+  await sign('back');
+  await mine('invite', { artifactId, email: address('back'), grant: 'comment' });
+  const [{ grantId }] = await window(artifactId);
+  await db.query(`UPDATE pages_app.artifact_principals SET verified_email_at=now()-interval '31 days' WHERE email=$1`, [address('back')]);
+  assert.equal((await mine('invite', { artifactId, email: address('back'), grant: 'read' })).status, 'invited');
+  await sign('back');
+  assert.deepEqual(await rows(artifactId), { access: [{ email: address('back'), role: 'viewer' }], invitations: [],
+    audit: ['commenter', 'invite', 'redeem'] });
+  assert.equal((await window(artifactId))[0].grantId, grantId);
+});
+
 test('a cancelled invitation leaves both lists and its link opens nothing', live, async (t) => {
   const { sign, db, publish, mine, rows, window, get } = await fixture(t, 'pages_mcp_invite_cancel');
   const artifactId = await publish();

@@ -318,9 +318,9 @@ export function createPagesSharing({ pool, storageScopeId, directory, approved, 
             WHERE artifact_id=$1 AND email=$2 AND grantor_id=$3 AND expires_at>clock_timestamp() RETURNING *`,
           [id, email, target.acl.ownerId]);
           if (!invite) return;
-          if (await namedGrant(tx, unit, id, invite.grantor_id, principal, 'grant')) {
-            await setBoundRole(tx, id, principal, invite.role, invite.grant_id);
-          }
+          // Somebody who had access all along keeps its identifier, and takes the role of the invitation.
+          const given = await namedGrant(tx, unit, id, invite.grantor_id, principal, 'grant');
+          await setBoundRole(tx, id, principal, invite.role, given ? invite.grant_id : undefined);
           await auditAccess(tx, id, principal, 'redeem', invite.grant_id);
         });
       }
