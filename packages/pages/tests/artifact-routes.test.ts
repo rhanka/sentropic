@@ -44,11 +44,14 @@ async function serveShell(route: Route) {
     : route.fulfill({ status: 404 });
 }
 
-function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = false, turn?: (owner: string) => Promise<void>) {
+function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = false,
+  turn?: (owner: string) => Promise<void>, readOnly = false) {
   /** The staged file, with the exact size that its signed address accepts. */
   const staged = { maxSize: 0 };
   const calls: unknown[] = [];
+  const approvals: string[] = [];
   const artifactId = randomUUID();
+  const releaseId = randomUUID();
   const sessionId = randomUUID();
   const signer = createHmacUploadPageCookieSigner({ secret: 'ab'.repeat(32) });
   const host: PagesArtifactHost = {
@@ -84,15 +87,22 @@ function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = fal
       },
     },
     confirmation: {
-      read: async () => undefined, approve: async () => false, install: async () => {},
+      read: async (ref: string, actorId: string) => actorId === userKeyFor(actor.iss, actor.sub)
+        ? { ref, artifactId, expectedCurrentReleaseId: releaseId,
+          expiresAt: new Date(Date.now() + 600_000) } : undefined,
+      approve: async (_ref: string, actorId: string) => {
+        approvals.push(actorId);
+        return actorId === userKeyFor(actor.iss, actor.sub);
+      },
+      install: async () => {},
       port: { async request() { throw new Error('unexpected request'); }, async consume() { return 'invalid'; } },
     },
     ...overrides,
   };
-  const route = createPagesArtifactRoutes(host, false, browserUpload);
+  const route = createPagesArtifactRoutes(host, readOnly, browserUpload);
   const request = (path: string, args: Record<string, unknown> = {}, headers: Record<string, string> = sameOrigin(site)) =>
     route(new Request(site + path, { method: 'POST', headers }), async (take) => take(args, () => {}), turn);
-  return { calls, artifactId, sessionId, signer, staged, request };
+  return { calls, approvals, artifactId, releaseId, sessionId, signer, staged, request, route };
 }
 
 test('browser and MCP dispatch the same selected versions tool under the verified principal', async () => {
@@ -105,7 +115,20 @@ test('browser and MCP dispatch the same selected versions tool under the verifie
   const rpc = (method: string, params: Record<string, unknown> = {}) =>
     request(endpoint, { jsonrpc: '2.0', id: 1, method, params }, { Authorization: 'Bearer fixture' });
   const initialized = await rpc('initialize', { protocolVersion: '2025-06-18' });
-  assert.equal((await initialized?.json()).result.protocolVersion, '2025-06-18');
+  const initBody = await initialized?.json();
+  assert.equal(initBody.result.protocolVersion, '2025-06-18');
+  const instructions = initBody.result.instructions;
+  assert.match(instructions, /artifacts_publish/);
+  assert.match(instructions, /edits/);
+  assert.match(instructions, /expectedCurrentReleaseId/);
+  assert.match(instructions, /same idempotencyKey/);
+  assert.match(instructions, /confirmationRef/);
+  assert.match(instructions, /artifacts_list/);
+  assert.match(instructions, /index\.html/);
+  assert.match(instructions, /stableUrl/);
+  assert.match(instructions, /never you/);
+  assert.match(instructions, /confirmation_invalid/);
+  assert.match(instructions, /confirmation_expired/);
   const tools = (await (await rpc('tools/list'))?.json()).result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === 'artifacts_list_versions'));
   const mcp = await rpc('tools/call', { name: 'artifacts_list_versions', arguments: args });
@@ -121,6 +144,151 @@ test('write-scoped tools are refused to read-only MCP clients', async () => {
   }, { Authorization: 'Bearer fixture' });
   assert.equal(outcome?.status, 403);
   assert.deepEqual(calls, []);
+});
+
+test('the delete confirmation page is French by default, English on request, and escapes the page title', async () => {
+  const { route, artifactId, releaseId, approvals } = fixture();
+  const path = '/api/v1/artifacts/control/delete-confirmations/' + randomUUID();
+  const get = async (headers: Record<string, string> = {}) =>
+    route(new Request(site + path, { method: 'GET', headers }), async (take) => take({}, () => {}));
+  const french = await get();
+  assert.equal(french?.status, 200);
+  const frenchHtml = await french?.text();
+  assert.match(frenchHtml ?? '', /lang="fr"/);
+  assert.match(frenchHtml ?? '', /<title>Supprimer « [0-9a-f]{8} » \?<\/title>/);
+  assert.match(frenchHtml ?? '', /<h1>Supprimer « [0-9a-f]{8} » \?<\/h1>/);
+  assert.match(frenchHtml ?? '', /Une IA connectée à votre compte le demande/);
+  assert.match(frenchHtml ?? '', /Son lien et toutes ses versions disparaîtront/);
+  assert.match(frenchHtml ?? '', /Ses commentaires ne seront plus accessibles/);
+  assert.match(frenchHtml ?? '', /Personne ne pourra la récupérer/);
+  assert.match(frenchHtml ?? '', /se terminera d’elle-même dans \d+ minutes?/);
+  assert.doesNotMatch(frenchHtml ?? '', /UTC|<time/);
+  assert.match(frenchHtml ?? '', /<button class="button danger" type="submit">Autoriser la suppression<\/button>/);
+  assert.match(frenchHtml ?? '', /ne supprime pas encore la page/);
+  assert.ok(frenchHtml?.includes('/p/' + artifactId), frenchHtml);
+  assert.ok(frenchHtml?.includes('>Voir la page</a>'), frenchHtml);
+  assert.ok(frenchHtml?.includes(artifactId.slice(0, 8)), frenchHtml);
+  assert.ok(frenchHtml?.includes(releaseId.slice(0, 8)), frenchHtml);
+  assert.match(frenchHtml ?? '', /<a class="button" href="\/">Ne pas supprimer<\/a>/);
+  assert.doesNotMatch(frenchHtml ?? '', /<script/);
+  assert.equal((frenchHtml ?? '').match(/<style>/g)?.length, 1);
+  assert.match(frenchHtml ?? '', /overflow-wrap:anywhere/);
+  assert.equal(french?.headers.get('cache-control'), 'no-store');
+  assert.equal(french?.headers.get('referrer-policy'), 'same-origin');
+  const csp = french?.headers.get('content-security-policy') ?? '';
+  assert.match(csp, /default-src 'none'; style-src 'sha256-[A-Za-z0-9+/=]+'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'/);
+  assert.doesNotMatch(csp, /unsafe-inline/);
+  assert.deepEqual(approvals, []);
+  const english = await get({ 'Accept-Language': 'en' });
+  const englishHtml = await english?.text();
+  assert.match(englishHtml ?? '', /lang="en"/);
+  assert.match(englishHtml ?? '', /<title>Delete “[0-9a-f]{8}”\?<\/title>/);
+  assert.match(englishHtml ?? '', /An AI connected to your account is asking for this/);
+  assert.match(englishHtml ?? '', /Its comments will no longer be available/);
+  assert.match(englishHtml ?? '', /<button class="button danger" type="submit">Allow the deletion<\/button>/);
+  assert.match(englishHtml ?? '', /will end by itself in \d+ minutes?/);
+  assert.doesNotMatch(englishHtml ?? '', /UTC/);
+  assert.match(englishHtml ?? '', /<a class="button" href="\/">Do not delete<\/a>/);
+  const hostile = fixture({ async invoke() {
+    return { ok: true, replayed: false, invocationId: randomUUID(), commitState: 'not_committed',
+      result: { status: 200, body: { title: '<b>x</b>', permissions: { write: true } } } } as never;
+  } });
+  const hostileHtml = await hostile.route(new Request(site + path, { method: 'GET' }),
+    async (take) => take({}, () => {}))?.then((r) => r?.text());
+  assert.ok(hostileHtml?.includes('<title>Supprimer « &lt;b&gt;x&lt;/b&gt; » ?</title>'), hostileHtml);
+  assert.ok(hostileHtml?.includes('<h1>Supprimer « &lt;b&gt;x&lt;/b&gt; » ?</h1>'), hostileHtml);
+  assert.ok(hostileHtml?.includes('&lt;b&gt;x&lt;/b&gt;'), hostileHtml);
+  assert.ok(!hostileHtml?.includes('<b>x</b>'), hostileHtml);
+});
+
+test('the confirmation page is cookie-only: Bearer refused, foreign actor not found, signed-in POST approves', async () => {
+  const { route, approvals } = fixture();
+  const path = '/api/v1/artifacts/control/delete-confirmations/' + randomUUID();
+  const send = (method: string, headers: Record<string, string>) =>
+    route(new Request(site + path, { method, headers }), async (take) => take({}, () => {}));
+  assert.equal((await send('GET', { Authorization: 'Bearer token' }))?.status, 401);
+  const owner = await send('GET', {});
+  assert.equal(owner?.status, 200);
+  assert.match((await owner?.text()) ?? '', /Supprimer «/);
+  assert.deepEqual(approvals, []);
+  const foreign = fixture({ actor: async () => ({ ...actor, sub: 'other' }) });
+  assert.equal((await foreign.route(new Request(site + path, { method: 'GET' }),
+    async (take) => take({}, () => {})))?.status, 404);
+  assert.deepEqual(foreign.approvals, []);
+  assert.equal((await send('POST', sameOrigin(site)))?.status, 204);
+  assert.deepEqual(approvals, [userKeyFor(actor.iss, actor.sub)]);
+  const navigate = { ...sameOrigin(site), 'Sec-Fetch-Mode': 'navigate', 'Accept-Language': 'en' };
+  const nav = fixture();
+  const navPath = '/api/v1/artifacts/control/delete-confirmations/' + randomUUID();
+  const allowed = await nav.route(new Request(site + navPath, { method: 'POST', headers: navigate }),
+    async (take) => take({}, () => {}));
+  assert.equal(allowed?.status, 200);
+  const allowedHtml = (await allowed?.text()) ?? '';
+  assert.match(allowedHtml, /Deletion allowed/);
+  assert.match(allowedHtml, /not deleted yet/);
+  assert.match(allowedHtml, /Approval valid for \d+ more minutes?/);
+  assert.doesNotMatch(allowedHtml, /UTC/);
+  assert.equal(allowed?.headers.get('referrer-policy'), 'same-origin');
+  const foreignNav = fixture({ actor: async () => ({ ...actor, sub: 'other' }) });
+  const gone = await foreignNav.route(new Request(site + navPath, { method: 'GET', headers: navigate }),
+    async (take) => take({}, () => {}));
+  assert.equal(gone?.status, 404);
+  const goneHtml = (await gone?.text()) ?? '';
+  assert.match(goneHtml, /no longer valid/);
+  assert.match(goneHtml, /new link/);
+  const signedOut = fixture({ actor: async () => null });
+  const signIn = await signedOut.route(new Request(site + navPath, { method: 'GET',
+    headers: { 'Sec-Fetch-Mode': 'navigate', 'Accept-Language': 'en' } }), async (take) => take({}, () => {}));
+  assert.equal(signIn?.status, 401);
+  const signInHtml = (await signIn?.text()) ?? '';
+  assert.match(signInHtml, /Sign in to continue/);
+  assert.ok(signInHtml.includes('/auth/login?return_to=' + encodeURIComponent(navPath)), signInHtml);
+});
+
+test('a very long page title is shown in full in the title element and heading', async () => {
+  const longTitle = 'rapport-'.repeat(80) + 'fin';
+  const long = fixture({ async invoke() {
+    return { ok: true, replayed: false, invocationId: randomUUID(), commitState: 'not_committed',
+      result: { status: 200, body: { title: longTitle, permissions: { write: true } } } } as never;
+  } });
+  const path = '/api/v1/artifacts/control/delete-confirmations/' + randomUUID();
+  const html = await long.route(new Request(site + path, { method: 'GET', headers: { 'Accept-Language': 'en' } }),
+    async (take) => take({}, () => {}))?.then((r) => r?.text());
+  assert.ok(html?.includes(`<title>Delete “${longTitle}”?</title>`), html);
+  assert.ok(html?.includes(`<h1>Delete “${longTitle}”?</h1>`), html);
+  assert.match(html ?? '', /overflow-wrap:anywhere/);
+});
+
+test('a hostile page title is escaped on the allowed page too', async () => {
+  const hostile = fixture({ async invoke() {
+    return { ok: true, replayed: false, invocationId: randomUUID(), commitState: 'not_committed',
+      result: { status: 200, body: { title: '<script>alert(1)</script>', permissions: { write: true } } } } as never;
+  } });
+  const path = '/api/v1/artifacts/control/delete-confirmations/' + randomUUID();
+  const headers = { ...sameOrigin(site), 'Sec-Fetch-Mode': 'navigate', 'Accept-Language': 'en' };
+  const allowed = await hostile.route(new Request(site + path, { method: 'POST', headers }),
+    async (take) => take({}, () => {}));
+  assert.equal(allowed?.status, 200);
+  const html = await allowed?.text();
+  assert.ok(html?.includes('“&lt;script&gt;alert(1)&lt;/script&gt;” is not deleted yet'), html);
+  assert.doesNotMatch(html ?? '', /<script>alert/);
+});
+
+test('read-only maintenance serves a readable page to a browser navigation and JSON to fetch clients', async () => {
+  const readOnlyRoute = fixture({}, false, undefined, true).route;
+  const path = '/api/v1/artifacts/control/delete-confirmations/' + randomUUID();
+  const navigate = { 'Sec-Fetch-Mode': 'navigate', 'Accept-Language': 'en' };
+  const page = await readOnlyRoute(new Request(site + path, { method: 'GET', headers: navigate }),
+    async (take) => take({}, () => {}));
+  assert.equal(page?.status, 503);
+  const html = await page?.text();
+  assert.match(html ?? '', /lang="en"/);
+  assert.match(html ?? '', /<h1>Pages is read-only for now<\/h1>/);
+  assert.match(html ?? '', /temporarily unavailable/);
+  const fetchResponse = await readOnlyRoute(new Request(site + path, { method: 'GET' }),
+    async (take) => take({}, () => {}));
+  assert.equal(fetchResponse?.status, 503);
+  assert.deepEqual(await fetchResponse?.json(), { code: 'pages_read_only' });
 });
 
 test('upload operations use the artifact from the owner-checked page and the cookie must match its URL', async () => {
@@ -404,6 +572,21 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
   assert.match(conflict.message, /another path/u);
   const { rows } = await pool.query('SELECT path FROM artifacts.staged_files WHERE path LIKE $1 ORDER BY path', ['notes%']);
   assert.deepEqual(rows, [{ path: 'notes-2.css' }, { path: 'notes.css' }]);
+
+  // A real browser click approves: the form POST carries the site origin only
+  // when the page allows same-origin referrers.
+  const challenge = await page.evaluate(async ({ id, release }) => {
+    const response = await fetch('/api/artifacts_delete', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ artifactId: id, expectedCurrentReleaseId: release, idempotencyKey: crypto.randomUUID() }) });
+    return { status: response.status, body: await response.json() };
+  }, { id: artifactId, release: releaseId });
+  assert.equal(challenge.status, 409, JSON.stringify(challenge.body));
+  const { managementUrl } = challenge.body.error.details;
+  await page.setExtraHTTPHeaders({ 'Accept-Language': 'en' });
+  await page.goto(managementUrl);
+  await page.getByRole('button', { name: 'Allow the deletion' }).click();
+  await page.getByRole('heading', { name: 'Deletion allowed' }).waitFor();
 });
 
 test('a large file committed by the upload page waits for its turn, after the page is checked; a small one does not', async () => {

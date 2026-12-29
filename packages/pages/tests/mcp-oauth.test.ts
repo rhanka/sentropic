@@ -177,7 +177,7 @@ type FlowEntry = { releases: string[]; current: string | null; access: Map<strin
 
 function createFlowHost(calls: unknown[]): PagesArtifactHost & { store: Map<string, FlowEntry> } {
   const store = new Map<string, FlowEntry>();
-  const pending = new Map<string, { artifactId: string; expectedCurrentReleaseId: string | null }>();
+  const pending = new Map<string, { artifactId: string; expectedCurrentReleaseId: string | null; idempotencyKey: string }>();
   const ok = (body: unknown) => ({ ok: true as const, replayed: false, invocationId: randomUUID(),
     commitState: 'not_committed' as const, result: { status: 200, body } });
   const confirmationFailure = (confirmationRef: string, managementUrl: string) => {
@@ -186,6 +186,13 @@ function createFlowHost(calls: unknown[]): PagesArtifactHost & { store: Map<stri
       failure: { kind: 'operational', category: 'unauthorized_at_commit', httpStatus: 409,
         publicCode: 'confirmation_required', retriable: false,
         details: { confirmationRef, managementUrl, expiresAt: new Date(Date.now() + 600_000).toISOString() },
+        invocationId, commitState: 'not_committed' as const, operation: 'delete', phase: 'commit' } };
+  };
+  const invalidFailure = () => {
+    const invocationId = randomUUID();
+    return { ok: false as const, replayed: false, invocationId, commitState: 'not_committed' as const,
+      failure: { kind: 'operational', category: 'unauthorized_at_commit', httpStatus: 403,
+        publicCode: 'confirmation_invalid', retriable: false,
         invocationId, commitState: 'not_committed' as const, operation: 'delete', phase: 'commit' } };
   };
   return {
@@ -238,14 +245,23 @@ function createFlowHost(calls: unknown[]): PagesArtifactHost & { store: Map<stri
         const entry = store.get(artifactId);
         const expected = (body.expectedCurrentReleaseId ?? null) as string | null;
         if (!entry || entry.deleted || entry.current !== expected) throw new Error('unexpected delete state in test');
+        const key = body.idempotencyKey as string;
+        const fresh = () => {
+          const confirmationRef = randomUUID();
+          pending.set(confirmationRef, { artifactId, expectedCurrentReleaseId: expected, idempotencyKey: key });
+          return confirmationFailure(confirmationRef,
+            SITE + '/api/v1/artifacts/control/delete-confirmations/' + confirmationRef) as never;
+        };
         const ref = body.confirmationRef as string | undefined;
         if (typeof ref !== 'string' || !ref) {
-          const confirmationRef = randomUUID();
-          pending.set(confirmationRef, { artifactId, expectedCurrentReleaseId: expected });
-          return confirmationFailure(confirmationRef, SITE + '/api/v1/artifacts/control/delete-confirmations/' + confirmationRef) as never;
+          const known = [...pending.entries()].find(([, c]) => c.artifactId === artifactId &&
+            c.idempotencyKey === key && c.expectedCurrentReleaseId === expected);
+          return known ? confirmationFailure(known[0],
+            SITE + '/api/v1/artifacts/control/delete-confirmations/' + known[0]) as never : fresh();
         }
         const challenge = pending.get(ref);
-        if (!challenge || challenge.artifactId !== artifactId) throw new Error('unknown confirmationRef in test');
+        if (!challenge || challenge.artifactId !== artifactId || challenge.idempotencyKey !== key ||
+            challenge.expectedCurrentReleaseId !== expected) return invalidFailure() as never;
         pending.delete(ref);
         entry.deleted = true;
         return ok({ artifactId, terminal: true });
@@ -508,6 +524,14 @@ test('production tools/list composition and the publish/version/revert/access/de
   assert.equal(both.length, 22);
   assert.ok(!both.includes('artifacts_create_upload_page'));
   assert.ok(both.includes('artifacts_delete'));
+  const fullTools = await (await fetch(origin + pagesMcpPath, { method: 'POST',
+    headers: { Authorization: `Bearer ${bothToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }) })).json();
+  for (const name of ['artifacts_publish', 'artifacts_delete', 'artifacts_revert']) {
+    assert.ok(fullTools.result.tools.find((tool: { name: string }) => tool.name === name)
+      .inputSchema.required.includes('expectedCurrentReleaseId'), name);
+  }
+  assert.match(fullTools.result.tools.find((tool: { name: string }) => tool.name === 'artifacts_delete').description, /never you/);
 
   const artifactId = randomUUID();
   const files = [{ path: 'index.html', mimeType: 'text/html', text: '<h1>Flow page</h1>' }];
@@ -546,20 +570,34 @@ test('production tools/list composition and the publish/version/revert/access/de
   });
   assert.equal(granted.isError, false, JSON.stringify(granted));
 
+  const deleteKey = randomUUID();
   const challenged = await call(bothToken, 'artifacts_delete', {
-    artifactId, expectedCurrentReleaseId: releaseC, idempotencyKey: randomUUID(),
+    artifactId, expectedCurrentReleaseId: releaseC, idempotencyKey: deleteKey,
   });
   assert.equal(challenged.isError, true);
   assert.equal(challenged.structuredContent.error?.code, 'confirmation_required');
   const details = challenged.structuredContent.error?.details as {
     confirmationRef?: unknown; managementUrl?: unknown; expiresAt?: unknown };
   assert.equal(typeof details.confirmationRef, 'string');
-  // Browser approval itself stays out of MCP: the client follows the
+  // Browser approval itself stays out of MCP: the user opens the
   // managementUrl in a browser, then repeats the call with confirmationRef.
   assert.match(String(details.managementUrl),
     new RegExp(`^${SITE.replaceAll('.', '[.]')}/api/v1/artifacts/control/delete-confirmations/[0-9a-f-]{36}$`));
-  const deleted = await call(bothToken, 'artifacts_delete', {
+  // Lost answer: the identical call with the same key returns the same challenge.
+  const repeated = await call(bothToken, 'artifacts_delete', {
+    artifactId, expectedCurrentReleaseId: releaseC, idempotencyKey: deleteKey,
+  });
+  assert.equal((repeated.structuredContent.error?.details as { confirmationRef?: unknown })?.confirmationRef,
+    details.confirmationRef);
+  // A different key cannot spend this challenge: the server refuses it, with no new link.
+  const wrongKey = await call(bothToken, 'artifacts_delete', {
     artifactId, expectedCurrentReleaseId: releaseC, idempotencyKey: randomUUID(),
+    confirmationRef: details.confirmationRef,
+  });
+  assert.equal(wrongKey.isError, true);
+  assert.equal(wrongKey.structuredContent.error?.code, 'confirmation_invalid');
+  const deleted = await call(bothToken, 'artifacts_delete', {
+    artifactId, expectedCurrentReleaseId: releaseC, idempotencyKey: deleteKey,
     confirmationRef: details.confirmationRef,
   });
   assert.equal(deleted.isError, false, JSON.stringify(deleted));

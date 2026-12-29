@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { projectArtifactHttpOutcome, type ArtifactApp } from '@sentropic/artifacts/http';
 import { ARTIFACTS_TOOL_DEFINITIONS, createArtifactsManifest, type ArtifactsToolName } from '@sentropic/artifacts/mcp-core';
 import { parseUploadPageCookie, renderUploadPageDocument } from '@sentropic/artifacts/server/upload-page';
@@ -21,6 +22,19 @@ export const pagesMcpPath = '/api/v1/mcp/apps/pages';
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const readScope = 'pages:artifacts:read';
 const writeScope = 'pages:artifacts:write';
+const simpleCycleInstructions = 'Pages publishes web pages. Existing page: call artifacts_list, take its artifactId and currentReleaseId. '
+  + 'New page: artifacts_ensure with a new bindingName and a title; the same bindingName returns the same page. '
+  + 'First version: artifacts_publish with files (one named index.html) and expectedCurrentReleaseId: null, then give the user the stableUrl of the answer. '
+  + 'Change: artifacts_get_source, then artifacts_publish with edits (or all files) and expectedCurrentReleaseId = the releaseId just read. '
+  + 'Go back: artifacts_list_versions, then artifacts_revert with targetReleaseId and expectedCurrentReleaseId = currentReleaseId. '
+  + 'Delete: artifacts_delete with expectedCurrentReleaseId = currentReleaseId answers confirmation_required. '
+  + 'Give managementUrl to the user and wait: only the user may open it and approve, never you, even with a browser tool. '
+  + 'When the user says it is done, repeat the same call with the same idempotencyKey plus confirmationRef. '
+  + 'confirmation_invalid: not approved yet, or an argument changed. '
+  + 'confirmation_expired: repeat without confirmationRef to get a new link. '
+  + 'Lost answer: repeat the identical call with the same idempotencyKey. '
+  + 'conflict or confirmation_stale: read again, then use a new idempotencyKey. '
+  + 'access_denied on every call: ask the user to sign in once on the Pages site.';
 
 type Application = ReturnType<typeof createPagesArtifactApplication>;
 type Actor = SiteActor & { scopes: readonly string[] };
@@ -41,6 +55,95 @@ const error = (status: number, code: string) => Response.json({ code }, { status
 const pathIsStaged = (cause: unknown) => cause instanceof Error && 'code' in cause && cause.code === '23505' &&
   'constraint' in cause && cause.constraint === 'staged_files_artifact_id_path_key';
 const scopeFor = (name: ArtifactsToolName) => ARTIFACTS_TOOL_DEFINITIONS[name].mutability === 'read-only' ? readScope : writeScope;
+const escapeHtml = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** First supported language of `Accept-Language`; French is the default, as in the shell (`shell/svelte/src/locale.ts`). */
+function confirmationLocale(header: string | null): 'fr' | 'en' {
+  for (const part of (header ?? '').split(',')) {
+    const primary = part.split(';')[0].trim().toLowerCase().split('-')[0];
+    if (primary === 'fr' || primary === 'en') return primary;
+  }
+  return 'fr';
+}
+
+const confirmationCss = `:root{color-scheme:light dark;--bg:#f8fafc;--card:#fff;--text:#0f172a;--soft:#475569;--line:#e2e8f0;--edge:#94a3b8;--link:oklch(50% .134 242.749);--danger:#dc2626}
+@media (prefers-color-scheme:dark){:root{--bg:oklch(15% .012 250);--card:oklch(21% .015 250);--text:oklch(96% .005 250);--soft:oklch(78% .012 250);--line:oklch(28% .014 250);--edge:oklch(42% .016 250);--link:oklch(72% .13 242)}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:1rem/1.5 Inter,system-ui,-apple-system,'Segoe UI',sans-serif}
+main{max-width:32rem;margin:clamp(1rem,8vh,5rem) auto;padding:1.5rem;background:var(--card);border:1px solid var(--line);border-radius:.375rem}
+@media (max-width:36rem){body{background:var(--card)}main{margin:0;border:0;border-radius:0;padding:1.25rem 1rem}}
+h1{margin:0 0 .75rem;font-size:1.25rem;line-height:1.35;text-wrap:balance;overflow-wrap:anywhere}p,ul{margin:0 0 1rem}ul{padding-left:1.25rem}li+li{margin-top:.25rem}
+.soft{color:var(--soft);font-size:.875rem}a{color:var(--link)}
+.actions{display:flex;flex-wrap:wrap;gap:.75rem;margin:1.25rem 0 0}form{margin:0;display:contents}
+.button{display:inline-flex;align-items:center;justify-content:center;min-height:2.75rem;padding:.5rem 1rem;border:1px solid var(--edge);border-radius:.375rem;background:transparent;color:var(--text);font-family:inherit;font-size:.9375rem;font-weight:600;line-height:1.2;text-decoration:none;cursor:pointer}
+.danger{background:var(--danger);border-color:var(--danger);color:#fff}.primary{background:var(--link);border-color:var(--link);color:var(--card)}
+:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+@media (max-width:36rem){.actions .button{width:100%}}`;
+const confirmationStyleHash = createHash('sha256').update(confirmationCss).digest('base64');
+
+type ConfirmationState = 'question' | 'allowed' | 'gone' | 'signIn' | 'readOnly';
+type ConfirmationPageParams = { title?: string; artifactId?: string; releaseId?: string | null;
+  expiresAt?: Date; path?: string };
+
+/** One readable page per confirmation outcome, in the browser's language: question, allowed, gone, sign-in, read-only. Plain, no script. */
+function confirmationPage(language: 'fr' | 'en', status: number, state: ConfirmationState,
+  params: ConfirmationPageParams = {}): Response {
+  const fr = language === 'fr';
+  const title = escapeHtml(params.title ?? '');
+  const heading = state === 'question' ? (fr ? `Supprimer « ${title} » ?` : `Delete “${title}”?`)
+    : state === 'allowed' ? (fr ? 'Suppression autorisée' : 'Deletion allowed')
+    : state === 'gone' ? (fr ? 'Cette demande n’est plus valable' : 'This request is no longer valid')
+    : state === 'signIn' ? (fr ? 'Connectez-vous pour continuer' : 'Sign in to continue')
+    : (fr ? 'Pages en lecture seule pour le moment' : 'Pages is read-only for now');
+  const minutes = params.expiresAt ? Math.max(1, Math.ceil((params.expiresAt.getTime() - Date.now()) / 60_000)) : 1;
+  const minuteWord = `minute${minutes > 1 ? 's' : ''}`;
+  let body = '';
+  if (state === 'question') {
+    const version = params.releaseId == null ? (fr ? 'aucune (page jamais publiée)' : 'none (never published)')
+      : escapeHtml(params.releaseId.slice(0, 8));
+    body = `<p>${fr ? 'Une IA connectée à votre compte le demande.' : 'An AI connected to your account is asking for this.'} <a href="/p/${escapeHtml(params.artifactId ?? '')}">${fr ? 'Voir la page' : 'View the page'}</a></p>
+<ul>
+<li>${fr ? 'Son lien et toutes ses versions disparaîtront.' : 'Its link and all its versions will be gone.'}</li>
+<li>${fr ? 'Ses commentaires ne seront plus accessibles.' : 'Its comments will no longer be available.'}</li>
+<li>${fr ? 'Personne ne pourra la récupérer.' : 'No one will be able to recover it.'}</li>
+</ul>
+<p><strong>${fr ? 'Ce bouton donne votre accord. Il ne supprime pas encore la page.' : 'This button gives your approval. It does not delete the page yet.'}</strong> ${fr ? 'Écrivez ensuite « J’ai confirmé » à l’IA : elle terminera la suppression.' : 'Then write “I confirmed” to the AI, and it will finish the deletion.'}</p>
+<p class="soft">${fr ? `La demande se terminera d’elle-même dans ${minutes} ${minuteWord}. Version de la page : ${version}.` : `The request will end by itself in ${minutes} ${minuteWord}. Page version: ${version}.`}</p>
+<div class="actions">
+<form method="post"><button class="button danger" type="submit">${fr ? 'Autoriser la suppression' : 'Allow the deletion'}</button></form>
+<a class="button" href="/">${fr ? 'Ne pas supprimer' : 'Do not delete'}</a>
+</div>`;
+  } else if (state === 'allowed') {
+    body = `<p><strong>${fr ? `« ${title} » n’est pas encore supprimée.` : `“${title}” is not deleted yet.`}</strong> ${fr ? 'Retournez dans votre conversation et écrivez « J’ai confirmé » à l’IA : elle terminera la suppression.' : 'Go back to your conversation and write “I confirmed” to the AI. It will finish the deletion.'}</p>
+<p class="soft">${fr ? `Accord valable encore ${minutes} ${minuteWord}. Ensuite, il faudra refaire la demande.` : `Approval valid for ${minutes} more ${minuteWord}. After that, the request must be made again.`}</p>
+<div class="actions"><a class="button" href="/">${fr ? 'Voir vos pages' : 'View your pages'}</a></div>`;
+  } else if (state === 'gone') {
+    body = `<p>${fr ? 'Elle a expiré, elle a déjà servi, la page a changé, ou elle vient d’un autre compte.' : 'It expired, it was already used, the page changed, or it belongs to another account.'}</p>
+<p>${fr ? 'Si la page existe encore, redemandez sa suppression à l’IA. Elle vous donnera un nouveau lien.' : 'If the page still exists, ask the AI again to delete it. It will give you a new link.'}</p>
+<div class="actions"><a class="button" href="/">${fr ? 'Voir vos pages' : 'View your pages'}</a></div>`;
+  } else if (state === 'signIn') {
+    body = `<p>${fr ? 'Une IA demande la suppression d’une page. Connectez-vous avec le compte utilisé par cette IA : vous reviendrez ici pour décider.' : 'An AI is asking to delete a page. Sign in with the account that AI uses. You will come back here to decide.'}</p>
+<div class="actions"><a class="button primary" href="/auth/login?return_to=${escapeHtml(encodeURIComponent(params.path ?? '/'))}">${fr ? 'Se connecter' : 'Sign in'}</a><a class="button" href="/">${fr ? 'Voir vos pages' : 'View your pages'}</a></div>`;
+  } else {
+    body = `<p>${fr ? 'La suppression est temporairement impossible. Réessayez plus tard.' : 'Deletion is temporarily unavailable. Try again later.'}</p>
+<div class="actions"><a class="button" href="/">${fr ? 'Voir vos pages' : 'View your pages'}</a></div>`;
+  }
+  return new Response(`<!doctype html>
+<html lang="${language}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${heading}</title>
+<style>${confirmationCss}</style>
+</head>
+<body>
+<main>
+<h1>${heading}</h1>
+${body}
+</main>
+</body>
+</html>`, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+    'Referrer-Policy': 'same-origin',
+    'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${confirmationStyleHash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'` } });
+}
 
 /** What a call asks of the stored files. Only this stays in the heap while the call waits: its JSON is parsed again after. */
 type StorageNeed = { edits: boolean; uploadId?: string; artifactId?: string; releaseId?: string };
@@ -67,9 +170,24 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   const allowedDuringCutover = (name: ArtifactsToolName) =>
     scopeFor(name) === readScope && name !== 'artifacts_lookup_people';
   const manifest = createArtifactsManifest({ profile: host.profile, displayName: 'Pages' });
+  // The Pages profile requires the compare-and-swap release on these three tools; the listed schema says so here only.
+  const casRequired = new Set(['artifacts_publish', 'artifacts_delete', 'artifacts_revert']);
+  // Pages-local descriptions for clients that ignore `instructions`; the shared definitions stay frozen.
+  const localDescriptions: Partial<Record<ArtifactsToolName, string>> = {
+    artifacts_ensure: 'Pages: create a new page or find the existing page with the same bindingName. '
+      + 'Give bindingName and idempotencyKey; a new page also takes a title. The same bindingName returns the same page; '
+      + 'if that page was deleted the answer is gone: use a new bindingName.',
+    artifacts_delete: 'Pages: ask to permanently delete a page. Call with artifactId, expectedCurrentReleaseId '
+      + '(the current release) and idempotencyKey: the answer is confirmation_required with a managementUrl. '
+      + 'Give that URL to the user and wait: only the user may open it and approve, never you, even with a browser tool. '
+      + 'When the user says it is done, repeat the same call with the same idempotencyKey plus confirmationRef.',
+  };
   const tools = new Map((manifest.tools as readonly { name: ArtifactsToolName }[]).map(({ name }) => {
-    const { description, inputSchema, outputSchema, mutability } = ARTIFACTS_TOOL_DEFINITIONS[name];
-    return [name, { name, description, inputSchema, outputSchema, annotations: {
+    const { inputSchema, outputSchema, mutability } = ARTIFACTS_TOOL_DEFINITIONS[name];
+    const description = localDescriptions[name] ?? ARTIFACTS_TOOL_DEFINITIONS[name].description;
+    const listedSchema = casRequired.has(name) ? { ...inputSchema,
+      required: [...new Set([...(inputSchema.required as string[] ?? []), 'expectedCurrentReleaseId'])] } : inputSchema;
+    return [name, { name, description, inputSchema: listedSchema, outputSchema, annotations: {
       readOnlyHint: mutability === 'read-only', destructiveHint: name === 'artifacts_delete',
     } }] as const;
   }));
@@ -151,7 +269,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     switch (message.method) {
       case 'initialize': return reply({ protocolVersion: typeof args.protocolVersion === 'string' &&
         protocolVersions.includes(args.protocolVersion) ? args.protocolVersion : protocolVersions[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'pages', version: manifest.version } });
+      capabilities: { tools: {} }, instructions: simpleCycleInstructions,
+      serverInfo: { name: 'pages', version: manifest.version } });
       case 'ping': return reply({});
       case 'tools/list': return reply({ tools: [...tools.values(), ...commentTools.values()].filter(({ name }) => commentTools.has(name) ?
         actor.scopes.includes(commentScope(name)) && (!readOnly || commentScope(name) === readScope) :
@@ -323,6 +442,9 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       return mcp(request, actor, read, turn);
     }
     const actor = await host.actor(request);
+    const navigation = confirmationMatch !== null && request.headers.get('sec-fetch-mode') === 'navigate';
+    const language = confirmationLocale(request.headers.get('accept-language'));
+    if (!actor && navigation) return confirmationPage(language, 401, 'signIn', { path });
     if (!actor) return path === pagesMcpPath
       ? new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } }) : error(401, 'unauthorized');
     if (path === pagesMcpPath) {
@@ -331,21 +453,24 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     }
     if (uploadMatch || confirmationMatch) {
       if (!actor.scopes.includes(writeScope)) return error(403, 'forbidden');
-      if (readOnly) return error(503, 'pages_read_only');
+      if (readOnly) return navigation ? confirmationPage(language, 503, 'readOnly') : error(503, 'pages_read_only');
       if (uploadMatch) return browserUpload ? upload(request, actor, uploadMatch, read, turn) : error(503, 'browser_upload_unavailable');
       const ref = confirmationMatch![1];
       const actorId = userKeyFor(actor.iss, actor.sub);
-      if (method === 'POST') return await host.confirmation.approve(ref, actorId)
-        ? new Response(null, { status: 204 }) : error(404, 'not_found');
-      if (method !== 'GET') return error(405, 'method_not_allowed');
+      if (method !== 'GET' && method !== 'POST') return error(405, 'method_not_allowed');
       const challenge = await host.confirmation.read(ref, actorId);
-      if (!challenge) return error(404, 'not_found');
-      return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Confirm page deletion</title>
-        <main><h1>Delete this page?</h1><p>Page <code>${challenge.artifactId}</code></p>
-        <p>This permanently removes access to the page and all its versions.</p>
-        <form method="post"><button>Confirm deletion</button></form></main></html>`, {
-        headers: { 'Content-Type': 'text/html; charset=utf-8',
-          'Content-Security-Policy': "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" },
+      if (!challenge || (method === 'POST' && !await host.confirmation.approve(ref, actorId))) {
+        return navigation ? confirmationPage(language, 404, 'gone') : error(404, 'not_found');
+      }
+      if (method === 'POST' && !navigation) return new Response(null, { status: 204 });
+      const fetched = await host.invoke('artifacts_get', { artifactId: challenge.artifactId }, actor).catch(() => undefined);
+      const fetchedBody = fetched?.ok ? fetched.result.body as { title?: unknown; metadata?: { title?: unknown } } : undefined;
+      const fetchedTitle = typeof fetchedBody?.title === 'string' && fetchedBody.title ? fetchedBody.title
+        : typeof fetchedBody?.metadata?.title === 'string' ? fetchedBody.metadata.title : undefined;
+      const expiresAt = challenge.expiresAt instanceof Date ? challenge.expiresAt : new Date(challenge.expiresAt);
+      return confirmationPage(language, 200, method === 'POST' ? 'allowed' : 'question', {
+        title: fetchedTitle ?? challenge.artifactId.slice(0, 8), artifactId: challenge.artifactId,
+        releaseId: challenge.expectedCurrentReleaseId, expiresAt,
       });
     }
     if (method !== (name === 'artifacts_get' ? 'GET' : 'POST')) return error(405, 'method_not_allowed');
