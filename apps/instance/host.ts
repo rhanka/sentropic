@@ -367,7 +367,12 @@ export async function serve(config: Config, {
         const read = publicRead(req);
         if (!read) return false;
         const res = new ServerResponse(req);
-        res.assignSocket(req.socket);
+        try { res.assignSocket(req.socket); } catch {
+          // A preceding HTTP response can still own a pipelined socket.
+          read.gate.refuse(req, res, read.page, false);
+          req.socket.destroy();
+          return true;
+        }
         res.setHeader('Connection', 'close');
         res.once('finish', () => req.socket.end());
         if (!read.gate.refuse(req, res, read.page)) res.writeHead(405).end();

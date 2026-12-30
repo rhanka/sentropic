@@ -44,5 +44,6 @@
 - [x] Verify policy requirements for both tiers in `render.test.mjs`.
 - [x] Gate the public wildcard before relay.
 - [x] Cover provenance, refusals and cleanup in `public-reads.test.ts`.
+- [x] Add an instance test for a paused wildcard that never reaches the worker.
 - [x] Render private download logs in both tiers and document release and rollback.
 - [ ] Qualify the integrated image, nginx and preproduction route.

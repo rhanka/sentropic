@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { randomInt } from 'node:crypto';
+import { EventEmitter, once } from 'node:events';
 import { readFileSync } from 'node:fs';
-import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer, request, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { parseConfig } from './config.ts';
 import type { ReadReason, ReadStart } from './read-log.ts';
 import { publicReads, visitorDigest } from './public-reads.ts';
 
@@ -104,6 +109,21 @@ test('off ignores address evidence and admitted requests release on either end e
   assert.deepEqual(starts.slice(0, 3).map(r => [r.visitor, r.document]), [[null, true], [null, false], [null, false]]);
 });
 
+test('a public tunnel without a writable response records a close and frees its place', () => {
+  const limits = JSON.parse(policy);
+  limits.page.inFlight = 1;
+  const { ask, gate, starts } = fixture(JSON.stringify(limits));
+  const response = new Response();
+  let closed = false;
+  response.once('close', () => { closed = true; });
+  assert.equal(gate.refuse({ method: 'CONNECT', headersDistinct: {} } as IncomingMessage,
+    response as unknown as ServerResponse, page, false), true);
+  assert.equal(closed, true);
+  assert.equal(response.status, undefined);
+  assert.deepEqual(starts, [{ method: 'CONNECT', page, visitor: null, document: false }]);
+  assert.equal(ask(host).refused, false);
+});
+
 test('verified mode uses one canonical address, shares its quota and falls back to shared limits', () => {
   const limits = JSON.parse(policy);
   limits.addressSource = 'traefik-real-ip';
@@ -134,3 +154,54 @@ test('digest changes at UTC midnight and at restart, and rejects ambiguous liter
   assert.notEqual(first, digest(['2001:db8::1']));
   assert.notEqual(digest(['2001:db8::1']), visitorDigest(() => wall)(['2001:db8::1']));
 });
+
+test('the instance refuses a paused wildcard before the worker and keeps the report root reachable',
+  { timeout: 5000 }, async t => {
+    const { serve } = await import('./host.ts');
+    const { probePath } = await import('./relay.ts');
+    const dir = await mkdtemp(join(tmpdir(), 'public-reads-'));
+    const socketPath = join(dir, 'worker.sock');
+    let wireRequests = 0;
+    const worker = createServer((req, res) => {
+      if (req.url === probePath) return res.writeHead(204).end();
+      wireRequests++;
+      res.end('worker');
+    });
+    let app: Awaited<ReturnType<typeof serve>> | undefined;
+    t.after(async () => {
+      await app?.close();
+      if (worker.listening) await new Promise<void>(resolve => worker.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    });
+    worker.listen(socketPath);
+    await once(worker, 'listening');
+
+    const example = JSON.parse(readFileSync(new URL('./examples/preproduction.json', import.meta.url), 'utf8'));
+    const port = randomInt(26000, 30000);
+    example.host.health = port + 1;
+    example.modules = [example.modules[1]];
+    example.migrations = [example.migrations[1]];
+    example.modules[0].port = port;
+    example.modules[0].options.PAGES_PUBLIC_READS_JSON = JSON.stringify({ ...JSON.parse(policy), paused: true });
+    const config = parseConfig(JSON.stringify(example));
+    config.modules[0].relay!.socketPath = socketPath;
+    app = await serve(config);
+
+    const hit = (name: string, path: string, method = 'GET', targetPort = port, headers = {}) =>
+      new Promise<number | undefined>((resolve, reject) => {
+        const req = request({ host: '127.0.0.1', port: targetPort, path, method,
+          headers: { Host: name, ...headers }, agent: false }, res => {
+          res.resume();
+          res.once('end', () => resolve(res.statusCode));
+        });
+        req.once('error', reject);
+        req.end();
+      });
+    assert.equal(await hit(base, '/'), 200);
+    assert.equal(wireRequests, 1);
+    assert.equal(await hit(host, '/missing?secret=test', 'HEAD'), 503);
+    assert.equal(await hit(host, '/asset', 'POST'), 503);
+    assert.equal(await hit(host, '/asset', 'GET', port, { Connection: 'Upgrade', Upgrade: 'websocket' }), 503);
+    assert.equal(await hit(host, '/livez', 'GET', config.host.health), 200);
+    assert.equal(wireRequests, 1);
+  });

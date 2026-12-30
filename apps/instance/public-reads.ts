@@ -57,7 +57,7 @@ export function publicReads(slot: Pick<Slot, 'hosts' | 'options'>, log: ReadLog,
     return matches(wildcard, host) ? label : null;
   }
 
-  function refuse(req: IncomingMessage, res: ServerResponse, page: string | null) {
+  function refuse(req: IncomingMessage, res: ServerResponse, page: string | null, canReply = true) {
     const visitor = policy?.addressSource === 'traefik-real-ip' ? digest(req.headersDistinct['x-real-ip']) : null;
     const destination = req.headersDistinct['sec-fetch-dest'];
     const read = log.begin(res, {
@@ -66,6 +66,11 @@ export function publicReads(slot: Pick<Slot, 'hosts' | 'options'>, log: ReadLog,
         destination[0] === 'document' && !req.headersDistinct.range,
     });
     const decision = reserve?.({ page: page ?? invalidPage, visitor: visitor ?? undefined }) ?? unavailable;
+    if (!canReply) {
+      if ('release' in decision) decision.release();
+      res.emit('close');
+      return true;
+    }
     if ('release' in decision) {
       const release = () => {
         res.off('finish', release);
