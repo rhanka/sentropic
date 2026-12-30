@@ -8,7 +8,8 @@ export interface ListedThread {
   reviewAnchor?: ReturnType<typeof reviewAnchorOf>;
 }
 
-const BATCH = 8;
+// One batch fills the three gate places and no more, so these long readings never queue behind themselves.
+const BATCH = 3;
 
 async function* follow(read: ListingReader, list: Parameters<ListingReader>[0], signal?: AbortSignal, first?: ListingPage): AsyncGenerator<ListingPage> {
   const seen = new Set<string>();
@@ -22,8 +23,8 @@ async function* follow(read: ListingReader, list: Parameters<ListingReader>[0], 
   }
 }
 
-/** Every listing page of every visible thread, thread after thread, until `signal` aborts. */
-export async function* commentPages(read: ListingReader, ctx: D12Ctx, signal?: AbortSignal): AsyncGenerator<{ thread: ListedThread; page: ListingPage }> {
+/** Every listing page of every visible thread (one thread alone when `onlyThreadId` is given), thread after thread, until `signal` aborts. */
+export async function* commentPages(read: ListingReader, ctx: D12Ctx, signal?: AbortSignal, onlyThreadId?: string): AsyncGenerator<{ thread: ListedThread; page: ListingPage }> {
   const own = pageResource(ctx);
   const anchors = new Map<string, Omit<ListedThread,'threadId'|'closed'>>();
   const threads: { threadId: string; annotationId: string; closed: boolean }[] = [];
@@ -40,7 +41,7 @@ export async function* commentPages(read: ListingReader, ctx: D12Ctx, signal?: A
   }
   const visible = threads.flatMap(({ threadId, annotationId, closed }) => {
     const anchor = anchors.get(annotationId);
-    return anchor ? [{ threadId, closed, ...anchor }] : [];
+    return anchor && (onlyThreadId === undefined || threadId === onlyThreadId) ? [{ threadId, closed, ...anchor }] : [];
   });
   for (let at = 0; at < visible.length; at += BATCH) {
     signal?.throwIfAborted();

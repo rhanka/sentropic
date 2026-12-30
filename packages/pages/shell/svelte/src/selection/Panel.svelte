@@ -1,13 +1,14 @@
 <script lang="ts">
   import { getContext, tick, untrack } from 'svelte';
-  import { Button, CommentComposer, IconButton, Tabs, type ThreadPanelProps } from '@sentropic/design-system-svelte';
+  import { Button, CommentComposer, IconButton, Menu, MenuPopover, Tabs, Tooltip, type ThreadPanelProps } from '@sentropic/design-system-svelte';
   import type { ReviewThread } from '@sentropic/design-system-review-core';
-  import { MessageSquare, X } from '@lucide/svelte';
-  import { translate } from '../locale.ts';
+  import { Bot, CircleDashed, Clock, MessageSquare, Pause, Play, X } from '@lucide/svelte';
+  import { locale, translate } from '../locale.ts';
   import Byline from './Byline.svelte';
   import DraftKept from './DraftKept.svelte';
   import Origin from './Origin.svelte';
-  import { commentOriginContext, type CommentOriginView } from '../comment-labels.ts';
+  import { commentOriginContext, followActionFailed, followView, type CommentOriginView, type FollowActionKind } from '../comment-labels.ts';
+  import type { ReaderFollowState } from '../reader-follow.ts';
   import ReviewThreadView from './ThreadDetail.svelte';
 
   let props: ThreadPanelProps = $props();
@@ -32,6 +33,8 @@
     orphanedDrafts: { key: string; text: string; label: string }[];
     moveOrphanToPage: (key: string) => boolean;
     writing: boolean;
+    follow?: ReaderFollowState | null;
+    setFollowStopped?: (stopped: boolean) => Promise<void>;
     focusKey?: string;
     clearFocus: () => void;
   }>('pages-panel');
@@ -68,6 +71,42 @@
     return () => cancelAnimationFrame(frame);
   });
   let panel = $state<HTMLElement>();
+  const pageUrl = location.href.split('#')[0];
+  const follow = $derived(followView(review.follow ?? null, $locale, pageUrl));
+  const followIcons = { agent: Bot, clock: Clock, pause: Pause, off: CircleDashed };
+  const agentLabel = $derived($translate('Agent', 'Agent'));
+  let followBusy = $state(false);
+  let followError = $state(false);
+  let menuOpen = $state(false);
+  let trigger = $state<HTMLElement | null>(null);
+  async function followAction(kind: FollowActionKind) {
+    if (!review.setFollowStopped || followBusy) return;
+    followBusy = true;
+    followError = false;
+    try { await review.setFollowStopped(kind === 'stop'); }
+    catch { followError = true; }
+    finally { followBusy = false; }
+  }
+  async function toggleMenu(event: MouseEvent) {
+    trigger = event.currentTarget as HTMLElement;
+    menuOpen = !menuOpen;
+    if (menuOpen) {
+      await tick();
+      const pop = trigger?.closest('aside')?.querySelector('.follow-menu');
+      (pop?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? pop?.querySelector<HTMLElement>('[role="menu"]'))?.focus({ preventScroll: true });
+    }
+  }
+  function menuKeydown(event: KeyboardEvent) {
+    if (!menuOpen || (event.key !== 'Escape' && event.key !== 'Tab')) return;
+    if (event.key === 'Escape') event.preventDefault();
+    menuOpen = false;
+    trigger?.focus({ preventScroll: true });
+  }
+  async function selectFollow(value: string) {
+    menuOpen = false;
+    trigger?.focus({ preventScroll: true });
+    await followAction(value as FollowActionKind);
+  }
   const pageTarget = (row: ReviewThread) => row.anchor?.t === 'element' && row.anchor.sel === ':scope' &&
     !row.anchor.aid && !review.label(row.threadId);
   const missing = $derived(new Set(props.orphaned?.filter(row => !pageTarget(row)).map(row => row.threadId)));
@@ -133,8 +172,33 @@
   <aside bind:this={panel} class="st-review-panel" aria-label={props.labels?.panelTitle} tabindex="-1">
     <header>
       <h2>{active ? $translate('Fil nº ','Thread ')+review.number(active.threadId) : props.labels?.panelTitle}</h2>
-      <IconButton size="sm" disabled={review.writing} aria-label={props.labels?.panelClose ?? $translate('Fermer','Close')} onclick={props.onClose}><X size={17}/></IconButton>
+      <div class="head-actions">
+        {#if follow}
+          {@const FollowIcon = followIcons[follow.icon]}
+          <Tooltip content={follow.title ?? follow.status} placement="bottom">
+            <IconButton size="sm" disabled={review.writing} aria-label={`${agentLabel} : ${follow.status}${follow.title ? '. ' + follow.title : ''}`}
+              aria-haspopup="menu" aria-expanded={menuOpen} onclick={toggleMenu} onkeydown={menuKeydown}>
+              <FollowIcon size={17} aria-hidden="true"/>
+            </IconButton>
+          </Tooltip>
+        {/if}
+        <IconButton size="sm" disabled={review.writing} aria-label={props.labels?.panelClose ?? $translate('Fermer','Close')} onclick={props.onClose}><X size={17}/></IconButton>
+      </div>
     </header>
+    {#if follow && menuOpen}
+      <MenuPopover bind:open={menuOpen} {trigger} placement="bottom-end" label={agentLabel} class="follow-menu" closeOnEscape={false} onkeydown={menuKeydown}>
+        <p class="follow-status">{follow.status}</p>
+        {#if follow.action}
+          <Menu label={agentLabel} tabindex={-1} dense onselect={selectFollow} items={[
+            { value: follow.action.kind, label: follow.action.label,
+              icon: follow.action.kind === 'stop' ? Pause : Play, disabled: review.writing || followBusy },
+          ]} />
+        {/if}
+      </MenuPopover>
+    {/if}
+    {#if followError}
+      <p class="follow-note" role="alert">{followActionFailed[$locale]}</p>
+    {/if}
     {#if review.canWrite && keptKey}
       {@const key = keptKey}
       <DraftKept draftKey={key} open={() => openKeptDraft(key)} disabled={review.writing}/>
@@ -176,7 +240,7 @@
       </div>
       {#each review.orphanedDrafts as orphanDraft (orphanDraft.key)}
         <div class="review-orphan" role="status">
-          <p>{$translate('Votre brouillon est conservé : « ' + orphanDraft.label + ' ».',
+          <p>{$translate('Ton brouillon est conservé : « ' + orphanDraft.label + ' ».',
             'Your draft is kept: “' + orphanDraft.label + '”.')}</p>
           <p class="orphan-text">{orphanDraft.text}</p>
           {#if review.getDraftBody(review.pageDraftKey)}
@@ -205,6 +269,9 @@
     color:var(--st-semantic-text-primary); background:var(--st-semantic-surface-raised)}
   header {display:flex; align-items:center; justify-content:space-between; padding:5px 10px 5px 14px; min-height:42px}
   h2 {font:600 14px/1.3 var(--st-font-display)}
+  .head-actions {display:flex; align-items:center; gap:4px}
+  .follow-status {padding:8px 12px 2px; font-size:14px; color:var(--muted); white-space:nowrap}
+  .follow-note {padding:0 14px 8px; color:var(--muted); text-align:center; overflow-wrap:anywhere}
   button.summary {font-family:inherit}
   .tabs {display:flex; align-items:center; justify-content:space-between; padding-inline:10px;
     --st-component-tabs-tabPaddingBlock:10px; --st-component-tabs-tabPaddingInline:5px; --st-spacing-4:0px}
