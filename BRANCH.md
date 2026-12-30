@@ -1,8 +1,9 @@
-# Feature: Public access data for Pages
+# Feature: Public access for Pages
 
 ## Objective
 
 - [x] Supply authorized page lists and the sharing dialog with public visibility data.
+- [ ] Deliver the approved public-access controls and browser evidence.
 
 ## Scope / Guardrails
 
@@ -28,12 +29,22 @@
   - `packages/pages/tests/public-access-data.test.ts`
   - `packages/pages/tests/public-versions.test.ts`
   - `packages/pages/tests/visibility-page.test.ts`
+  - `packages/pages/core/src/public-access-copy.ts`
+  - `packages/pages/server/v1/plain-screens.ts`
+  - `packages/pages/shell/svelte/build.mjs`
+  - `packages/pages/shell/svelte/src/{api,main,public-access}.ts`
+  - `packages/pages/shell/svelte/src/{CompactPageRow,GeneralAccess,PersonalPages,PublicAccessDialog,Sharing}.svelte`
+  - `packages/pages/shell/svelte/src/{compact-page-list,style}.css`
+  - `packages/pages/tests/public-access-{ui,browser,screenshots}.test.ts`
+  - `packages/pages/tests/fixtures/v0/public-access.ts`
+  - `packages/pages/Makefile`
+  - `.github/workflows/ci.yml`
+  - `scripts/ci/{ci-dag,publishable-ci-wiring}.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md`
-  - `packages/pages/shell/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `packages/pages/server/v1/migrations/**`
   - `.github/workflows/**`
@@ -42,7 +53,8 @@
 
 ## Feedback Loop
 
-- [ ] Confirm the Design System mockup before screen implementation.
+- [x] Owner approved the Design System mockup on December 30.
+- [x] BRPA-EX1 allows the named shell, tests and CI paths for the approved screen and screenshot artifact. The existing Pages PostgreSQL lane runs the browser tests. Roll back the screen and artifact commits independently of the data handoff.
 
 ## AI Flaky tests
 
@@ -54,7 +66,7 @@
 
 ## UAT Management (in orchestration context)
 
-- [ ] Validate the screens during the subsequent UI lot.
+- [ ] Compare the screenshots at 390 and 1440 pixels in both themes after the GitHub browser run.
 
 ## Plan / Todo (lot-based)
 
@@ -71,3 +83,9 @@
   - [x] Verify the branch scope and patch whitespace locally.
   - [x] Record the response contract and open validation in the handoff report.
   - [ ] Run the Pages typecheck and PostgreSQL suite in GitHub Actions.
+- [ ] **Lot 3 — Approved screen**
+  - [ ] Render public-access states and reuse the visibility confirmation from sharing and the list.
+  - [ ] Apply the four phone layout and focus changes.
+  - [ ] Cover visibility presentation in `public-access-ui.test.ts`.
+  - [ ] Exercise both confirmation entry points and the named reader in `public-access-browser.test.ts`.
+  - [ ] Generate the mockup states in `public-access-screenshots.test.ts` and upload them from the Pages lane.
