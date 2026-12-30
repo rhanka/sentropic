@@ -31,7 +31,7 @@ export function parseAttachmentEcho(text: string) {
   return { text: text.slice(0, match.index), files: match[1].split(' ').map((fileName, index) => ({ id: String(index), fileName })) };
 }
 
-/** Place confirmed typed sends beside their transcript turns after a reconnect. */
+/** Place typed sends beside their transcript turns after a reconnect. */
 export function reconcileEchoes(deliveries: readonly Delivery[], messages: readonly Message[], place: object) {
   const positions = new Map(messages.map(({ key }, index) => [key, index]));
   const anchor = ({ after }: Delivery) => after === undefined ? -1 : positions.get(after);
@@ -39,20 +39,27 @@ export function reconcileEchoes(deliveries: readonly Delivery[], messages: reado
   for (const [index, entry] of deliveries.entries()) {
     const matched = positions.get(entry.echo ?? '');
     if (matched !== undefined) previous = Math.max(previous, matched);
-    if (entry.status !== 'applied' || entry.inputId || entry.echo || !entry.place || entry.place === place) continue;
+    const recovering = entry.status === 'unconfirmed' && entry.expected && entry.after !== undefined;
+    if ((!recovering && entry.status !== 'applied') || entry.inputId || entry.echo || !entry.place || entry.place === place) continue;
     const after = anchor(entry);
     if (after === undefined) continue;
     const next = deliveries.slice(index + 1).find(other => positions.has(other.echo ?? ''));
     const end = positions.get(next?.echo ?? '') ?? messages.length;
     const content = (entry.expected ?? entry.content).trim();
+    let found = -1;
     for (let at = Math.max(previous, after) + 1; at < end; at++) {
       const message = messages[at];
-      if (message.gap) break;
+      if (message.gap) { if (recovering) found = -1; break; }
       const [block] = message.blocks;
       if (message.role !== 'user' || message.inputId || block?.type !== 'text' || block.cut || block.text.trim() !== content) continue;
-      entry.echo = message.key;
-      previous = at;
-      break;
+      if (found !== -1) { found = -1; break; }
+      found = at;
+      if (!recovering) break;
+    }
+    if (found !== -1) {
+      entry.echo = messages[found].key;
+      entry.status = 'applied';
+      previous = found;
     }
   }
 }

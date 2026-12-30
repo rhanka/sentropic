@@ -10,14 +10,16 @@ export interface DraftFile extends FileLabel {
   kept?: { epoch: number; file: string; name: string };
 }
 
-const extensions = {
-  image: 'image/*,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif,.avif,.bmp',
-  pdf: '.pdf', text: '.txt,.md,.csv,.json,.log', office: '.docx,.xlsx,.pptx',
-} satisfies Record<SessionFileType, string>;
+const extensions = new Map<SessionFileType, readonly string[]>([
+  ['image', ['image/*', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.heif', '.avif', '.bmp']],
+  ['pdf', ['.pdf']],
+  ['text', ['.txt', '.md', '.csv', '.json', '.log']],
+  ['office', ['.docx', '.xlsx', '.pptx']],
+]);
 const imageLimit = 1536 * 1024;
 const imageSide = 2000;
 export const FILE_TEXT_BYTES = 3400;
-export const fileAccept = (offer: FileOffer) => offer.types.map(type => extensions[type]).join(',');
+export const fileAccept = (offer: FileOffer) => offer.types.flatMap(type => extensions.get(type) ?? []).join(',');
 
 export const fileReasons = [
   'file-type', 'file-unreadable', 'file-large', 'file-many', 'file-text', 'file-full', 'file-gone',
@@ -33,7 +35,7 @@ export function fileOffer({ revision, files }: Fields): FileOffer | undefined {
       !files || typeof files !== 'object') return;
   const value = files as SessionFilesOption;
   if (value.maxFiles !== 4 || value.maxBytes !== 10 * 1024 * 1024 ||
-      !Array.isArray(value.types) || !value.types.length || value.types.some(type => !Object.hasOwn(extensions, type))) return;
+      !Array.isArray(value.types) || !value.types.length || value.types.some(type => !extensions.has(type))) return;
   return { revision, types: value.types, maxFiles: value.maxFiles, maxBytes: value.maxBytes };
 }
 
@@ -41,7 +43,7 @@ function classify(file: File): SessionFileType | undefined {
   if (/\.svgz?$/i.test(file.name) || file.type === 'image/svg+xml') return;
   if (file.type.startsWith('image/')) return 'image';
   const suffix = '.' + file.name.split('.').at(-1)?.toLowerCase();
-  return (Object.keys(extensions) as SessionFileType[]).find(type => extensions[type].split(',').includes(suffix));
+  for (const [type, formats] of extensions) if (formats.includes(suffix)) return type;
 }
 
 async function redraw(source: File, doc: Document): Promise<{ file: File; previewUrl: string } | FileReason> {
@@ -74,7 +76,7 @@ async function redraw(source: File, doc: Document): Promise<{ file: File; previe
     if (blob.size > imageLimit) return 'file-large';
     const name = source.name.replace(/\.[^.]*$/, '') + (blob.type === 'image/png' ? '.png' : '.jpg');
     draw(Math.min(1, 160 / long));
-    return { file: new File([blob], name, { type: blob.type }), previewUrl: canvas.toDataURL('image/jpeg', .8) };
+    return { file: new File([blob], name, { type: blob.type }), previewUrl: canvas.toDataURL(blob.type, .8) };
   } catch {
     return 'file-unreadable';
   } finally {

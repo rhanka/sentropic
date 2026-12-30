@@ -383,6 +383,9 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     get locked() { return draft.sent !== undefined; },
     /** This text may be in the session: the same one can leave again, or it goes from this field. */
     get doubt() { return doubt(); },
+    restoreAttachmentReceipt() {
+      if (doubt() && delivery?.expected && delivery.echo && delivery.status === 'applied') end('applied');
+    },
     /** The session and its control can take it now. */
     get retries() {
       const { send, unsure, canAcquire, epoch } = terminal.snapshot();

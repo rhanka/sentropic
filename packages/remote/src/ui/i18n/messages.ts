@@ -445,7 +445,7 @@ export const messages = {
   'chat.files.enlarge': { en: 'Enlarge image', fr: 'Agrandir l’image' },
   'chat.files.preparing': { en: 'Preparing files…', fr: 'Préparation des fichiers…' },
   'chat.files.ready': { en: 'Ready to send', fr: 'Prêt à envoyer' },
-  'chat.files.download': { en: 'Download image', fr: 'Télécharger l’image' },
+  'chat.files.download': { en: 'Download preview', fr: 'Télécharger l’aperçu' },
   'chat.files.close': { en: 'Close preview', fr: 'Fermer l’aperçu' },
   'chat.result': { en: 'Result', fr: 'Résultat' },
   // How a turn ended, when that needs a word

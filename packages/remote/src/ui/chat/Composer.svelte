@@ -41,7 +41,7 @@
   const labels = $derived(words(locale));
   const writing = $derived(labels.write);
   const fileWords = $derived(messages['chat.files.add'][locale]);
-  const offered = $derived(controls.fileOffer && !controls.readOnly && !controls.disabled && !controls.fieldWhy && !controls.running);
+  const offered = $derived(controls.readOnly || controls.disabled || controls.fieldWhy || controls.running ? undefined : controls.fileOffer);
   const items = $derived(buildAttachmentBandItems(controls.draftFiles.map(file => ({
     ...file, kind: file.type === 'image' ? 'image' : 'file', state: 'ready', mimeType: messages['chat.files.ready'][locale],
   }))));

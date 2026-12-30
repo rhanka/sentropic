@@ -161,6 +161,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const deliveries = surfaceOf(parent) ? actions.deliveries : [];
     if (state === 'live' && !feed.reading) {
       reconcileEchoes(deliveries, messages, feed.place);
+      actions.restoreAttachmentReceipt();
       retireMissingEchoes(deliveries, messages);
     }
     say(state, !messages.length && !deliveries.length);

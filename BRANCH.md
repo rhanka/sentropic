@@ -113,4 +113,5 @@
   - [x] Add browser gate coverage for both widths and themes.
   - [x] Verify attachment-only messages, refusal recovery and same-epoch retry without a browser.
   - [x] Compile the changed components with the pinned Svelte compiler.
+  - [x] Verify the localization and relocation checks.
   - [ ] Run the browser gate and capture screenshots at 390 and 1440 pixels in light and dark.

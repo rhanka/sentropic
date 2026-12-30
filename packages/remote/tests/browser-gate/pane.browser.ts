@@ -34,7 +34,7 @@ for (const device of ['phone', 'desktop'] as const) {
   for (const theme of ['light', 'dark'] as const) {
     test(`should show attachment offers, ready files and refusals on ${device} in ${theme}`, async t => {
       const lang = 'fr';
-      const { page, row, desk } = await paneFixture(t, lang, theme, device);
+      const { page, row, desk } = await paneFixture(t, lang, theme, device, false, false, true);
       await row.click();
       const conversation = page.locator('#conversation');
       const composer = conversation.locator('.compose');
@@ -92,6 +92,7 @@ for (const device of ['phone', 'desktop'] as const) {
       assert.equal(desk.all('term.in').length, 0);
       assert.equal(await input.inputValue(), '');
       await shot('refused');
+      assert.doesNotMatch(await conversation.innerText(), /\b(?:terminal|attente)\b/iu);
       desk.refuseUpload();
       await send.click();
       const typed = await desk.next('term.in', frame => frame.dataB64 === 'IA==');
@@ -117,10 +118,14 @@ const names = {
 };
 const projects = ['sent-tech-design-system', 'sentropic', 'sent-tech-design-system', 'h2a', 'h2a', 'stp-games', 'stp-games', 'sentropic'];
 
-async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | 'dark', capture?: 'phone' | 'desktop', waiting = false, scrolling = false) {
+async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | 'dark', capture?: 'phone' | 'desktop',
+  waiting = false, scrolling = false, attachments = false) {
   const { page, live } = await liveBrowser(t, {}, lang, theme, capture === 'desktop' ? undefined : capture === 'phone' ? phoneCapture : screen);
   const turn = tape('resume');
-  if (capture && !scrolling) {
+  if (attachments) {
+    turn.user('Vérifie le retour du focus avec Échap.');
+    turn.words('Le focus revient sur le bouton qui a ouvert le menu.');
+  } else if (capture && !scrolling) {
     turn.user(lang === 'fr' ? 'Après une reprise, le fil revient mais le terminal reste vide. Tu peux regarder ?' : 'After reconnecting, the thread comes back but the terminal stays empty. Can you check?');
     turn.words(lang === 'fr' ? 'La reprise garde le curseur du terminal. J’ai ajouté un test qui coupe le broker et vérifie que la sortie reprend au bon endroit.' : 'Reconnect keeps the terminal cursor. I added a test that replaces the broker and verifies that output resumes at the right offset.');
   } else {
@@ -140,7 +145,7 @@ async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | '
     name: names[lang][index], workspaceName: capture ? projects[index] : 'sentropic',
     workspaceId: capture ? 'fixture-' + projects[index] : 'ws-live',
     ...(waiting && index >= 4 ? { workStatus: 'waiting' } : {}),
-    ...(capture && index === 1 ? { summary: { model: 'claude-opus-4-6' } } : {}),
+    ...(capture && index === (attachments ? 0 : 1) ? { summary: { model: 'claude-opus-4-6' } } : {}),
   }])));
   await page.reload();
   const desk = await workstation(t, live, [...shares].sort(), 'state.active', { workspaceId: 'ws-live' }, turn.events);

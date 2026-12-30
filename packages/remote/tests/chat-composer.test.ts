@@ -15,6 +15,31 @@ import { saveMenuTest, tape, menuReview } from './fixtures/ui/tape.ts';
 const says = (key: keyof typeof messages) => messages[key].en;
 const nameOf = (node: Element) => node.getAttribute('aria-label');
 
+test('the composer offers files only while the workstation advertises them', async t => {
+  const { root, window, field, site, main, wait } = await conversation(t, { story: menuReview() });
+  const add = () => root.querySelector('button[aria-label="Add a file"]');
+  assert.equal(add(), null);
+  await site.say({ state: 'session_options', revision: 1, files: { types: ['text'], maxFiles: 4, maxBytes: 10485760 } });
+  await wait();
+  assert.ok(add());
+  assert.equal(root.querySelector('input[type=file]')?.getAttribute('accept'), '.txt,.md,.csv,.json,.log');
+  const paste = new window.Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', { value: { files: [new File(['added'], 'notes.txt')] } });
+  field.dispatchEvent(paste as unknown as Event);
+  await wait();
+  assert.equal(paste.defaultPrevented, true);
+  assert.equal(main().disabled, false);
+  assert.equal(site.asked('files').length, 0);
+  assert.match(root.querySelector('[data-testid=chat-composer-attachment-band]')?.textContent ?? '', /notes\.txt/);
+  button(root, says('chat.files.remove')).click();
+  await wait();
+  assert.equal(main().disabled, true);
+  await site.say({ state: 'session_options', revision: 2 });
+  await wait();
+  assert.equal(add(), null);
+  assert.equal(root.querySelector('input[type=file]'), null);
+});
+
 /** Hold the browser frame until all the events have reached the session. No timer or second paint can repair Send. */
 async function oneFrame(t: TestContext, field: HTMLTextAreaElement, deliver: () => Promise<void>) {
   const win = field.ownerDocument.defaultView!;

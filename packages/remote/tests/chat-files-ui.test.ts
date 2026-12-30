@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { commands, type Reach } from '../src/ui/chat/commands.ts';
-import { parseAttachmentEcho } from '../src/ui/chat/delivery.ts';
+import { parseAttachmentEcho, reconcileEchoes, type Delivery } from '../src/ui/chat/delivery.ts';
 import type { Draft } from '../src/ui/chat/drafts.ts';
-import type { FileOffer } from '../src/ui/chat/files.ts';
+import { prepareFile, type FileOffer } from '../src/ui/chat/files.ts';
+import type { Message } from '../src/ui/chat/model.ts';
 
 const names = ['notes.txt', 'report.pdf'];
 const offer: FileOffer = { revision: 1, types: ['text', 'pdf'], maxFiles: 4, maxBytes: 10 * 1024 * 1024 };
@@ -98,4 +99,39 @@ test('a refused upload keeps the whole draft and a second tap reuses ordered rec
   messages[1].done('sent');
   actions.said('Read these (attached: notes.txt report.pdf )', 'received');
   assert.equal(actions.delivery?.status, 'applied');
+});
+
+test('only an unambiguous replay after the preceding turn confirms an attachment message', () => {
+  const expected = '(attached: notes.txt )';
+  const row: Delivery = { id: 1, content: '', expected, after: 'anchor', status: 'unconfirmed', place: {} };
+  const turn = (key: string, text: string): Message => ({
+    key, role: 'user', version: key, blocks: [{ type: 'text', key: 'text', text, cut: false }],
+  });
+  const anchor = turn('anchor', 'Opening message');
+  const echo = turn('echo', expected);
+  reconcileEchoes([row], [echo], {});
+  reconcileEchoes([row], [anchor, echo, turn('duplicate', expected)], {});
+  reconcileEchoes([row], [anchor, { ...echo, gap: true }], {});
+  assert.equal(row.status, 'unconfirmed');
+  reconcileEchoes([row], [anchor, echo], {});
+  assert.deepEqual([row.status, row.echo], ['applied', 'echo']);
+});
+
+test('a large PNG is drawn within the pixel limit and re-encoded to fit the byte limit', async () => {
+  const draws: number[][] = [];
+  const canvas = {
+    width: 0, height: 0,
+    getContext: () => ({ drawImage() { draws.push([canvas.width, canvas.height]); } }),
+    toBlob(done: (blob: Blob) => void, type: string) {
+      done(new Blob([new Uint8Array(type === 'image/png' ? 2 * 1024 * 1024 : 1024)], { type }));
+    },
+    toDataURL: () => 'data:image/jpeg;base64,AA==',
+  };
+  const image = { naturalWidth: 5000, naturalHeight: 2500, decode: async () => {} };
+  const document = { createElement: (tag: string) => tag === 'canvas' ? canvas : image } as unknown as Document;
+  const result = await prepareFile(new File(['pixels'], 'phone.png', { type: 'image/png' }), { ...offer, types: ['image'] }, document);
+  assert.ok(typeof result === 'object');
+  assert.deepEqual(draws, [[2000, 1000], [2000, 1000], [160, 80]]);
+  assert.equal(result.file.name, 'phone.jpg');
+  assert.equal(result.file.size, 1024);
 });
