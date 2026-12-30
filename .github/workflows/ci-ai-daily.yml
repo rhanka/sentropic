@@ -57,10 +57,6 @@ jobs:
         run: make pull-api-tool-registry ENV=test-ci-api
       - name: Verify toolbox runner and compiler interfaces
         run: make test-ci-api-tool-runtime ENV=test-ci-api
-      - name: Save CI toolbox
-        run: make save-api-tool ENV=test-ci-api
-      - name: Load CI toolbox
-        run: make load-api-tool ENV=test-ci-api
       - name: Start API test stack
         run: make up-api-test-ci ENV=test-ci-api
       - name: Test API (ai)

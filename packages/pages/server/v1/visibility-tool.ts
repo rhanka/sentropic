@@ -66,7 +66,7 @@ export async function runVisibilityTool(rawArgs: unknown, actor: SiteActor, page
     // Closed again since the change.
     if (!open) return unavailable;
     return { ok: true, body: { status, message: `Everyone can open the page, without an account: ${pages.publicUrl(artifactId, visibility)} ` +
-      'Every later version is checked first, then open.', ...describe(pages, artifactId, open) } };
+      'Every later version is checked first, then open.', ...describe(pages, artifactId, open, true) } };
   } catch (cause) {
     if (!(cause instanceof RequestError)) return unavailable;
     return refused(cause.code === 'page_not_found' ? 'not_found' : cause.code);
@@ -92,14 +92,14 @@ function reasonText({ code, path, line, maxMiB = defaultProtection.check.maxText
 }
 
 /** `message` only when visitors do not see the present version. */
-function describe(pages: PublicPages, artifactId: string, { visibility, publicState, publicReleaseId, reasons }: PublicState) {
+function describe(pages: PublicPages, artifactId: string, { visibility, publicState, publicReleaseId, reasons }: PublicState, isOwner: boolean) {
   const seen = publicReleaseId ? 'Visitors still see the version before.' : 'The page is not open yet.';
   const byPerson = reasons.some(({ code }) => code === 'administrator');
   const contact = pages.settings.contact;
   const reopen = contact ? `Only an administrator can reopen: write to ${contact} with the link of the page.` : 'Only an administrator can reopen.';
   return { visibility, publicState, publicReleaseId, ...(publicReleaseId && { publicUrl: pages.publicUrl(artifactId, visibility) }),
     ...(publicState === 'waiting' && { message: `The present version is being checked. ${seen} Read the page again in a minute.` }),
-    ...(publicState === 'refused' && { reasons, message: `The present version cannot be opened to everyone. ${reasons.map(reasonText).join(' ')} ${seen} ` +
+    ...(publicState === 'refused' && { ...(isOwner && { reasons }), message: `The present version cannot be opened to everyone. ${isOwner ? reasons.map(reasonText).join(' ') + ' ' : ''}${seen} ` +
       `Tell the user. ${byPerson ? reopen : 'Correct the page, then publish a new version.'}` }) };
 }
 
@@ -108,7 +108,7 @@ type Outcome = Awaited<ReturnType<ArtifactApp['execute']>>;
 type Entry = { artifactId: string };
 
 /** Adds what everyone sees to the pages of the three read tools and of the four that change the present version. Without an answer of the database, they stay out. */
-export async function withVisibility(tool: string, outcome: Outcome, pages: PublicPages): Promise<Outcome> {
+export async function withVisibility(tool: string, outcome: Outcome, pages: PublicPages, principal?: string): Promise<Outcome> {
   if (!outcome.ok || !describedTools.has(tool)) return outcome;
   const body = outcome.result.body as Entry & { artifacts?: Entry[] };
   const listed = (tool === 'artifacts_list' ? body.artifacts ?? [] : [body]).filter(({ artifactId }) => artifactId);
@@ -117,7 +117,8 @@ export async function withVisibility(tool: string, outcome: Outcome, pages: Publ
   if (!open) return outcome;
   const shown = listed.map((entry) => {
     const state = open.get(entry.artifactId);
-    return { ...entry, ...(state ? describe(pages, entry.artifactId, state) : { visibility: 'private' }) };
+    return { ...entry, ...(state ? describe(pages, entry.artifactId, state, state.ownerId !== undefined && state.ownerId === principal)
+      : { visibility: 'private' }) };
   });
   return { ...outcome, result: { ...outcome.result, body: tool === 'artifacts_list' ? { ...body, artifacts: shown } : shown[0] } };
 }

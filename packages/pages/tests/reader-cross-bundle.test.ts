@@ -150,9 +150,10 @@ test('confirmed-cross-bundle-navigation', { timeout: 90_000 }, async (t) => {
   await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
   // The shell names the destination itself, and nothing has moved yet.
   await confirmation(page).waitFor();
+  assert.deepEqual((await confirmation(page).getByRole('button').allTextContents()).map((text) => text.trim()), ['Valider', 'Annuler']);
   assert.ok((await confirmationText(page)).includes(B), `confirmation does not name ${B}`);
   assert.equal(page.url(), destination(A));
-  await page.getByRole('button', { name: 'Ouvrir', exact: true }).click();
+  await page.getByRole('button', { name: 'Valider', exact: true }).click();
   await page.waitForURL(destination(B, '#target'));
   await bundle(page, 'Bundle B').waitFor();
   assert.equal(await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Bundle A' }).count(), 0);
@@ -195,7 +196,7 @@ test('request-before-initial-load-survives', { timeout: 90_000 }, async (t) => {
   await delay(500);
   assert.equal(await confirmation(page).count(), 1, 'the initial frame load dropped the pending request');
   // The preserved request is still a live destination, not just a stale banner.
-  await page.getByRole('button', { name: 'Ouvrir', exact: true }).click();
+  await page.getByRole('button', { name: 'Valider', exact: true }).click();
   await page.waitForURL(destination(B, '#target'));
   await bundle(page, 'Bundle B').waitFor();
 });
@@ -208,7 +209,7 @@ test('trailing-space-fragment-preserved', { timeout: 90_000 }, async (t) => {
   await bundle(page, 'Bundle A').waitFor();
   await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Ancre avec espace' }).click();
   await confirmation(page).waitFor();
-  await page.getByRole('button', { name: 'Ouvrir', exact: true }).click();
+  await page.getByRole('button', { name: 'Valider', exact: true }).click();
   await page.waitForURL(destination(B, '#target%20'));
   assert.ok(page.url().endsWith('#target%20'), `the destination lost the trailing space: ${page.url()}`);
 });
@@ -251,7 +252,7 @@ test('destination-consent-enforced', { timeout: 90_000 }, async (t) => {
   await bundle(page, 'Bundle A').waitFor();
   await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
   await confirmation(page).waitFor();
-  await page.getByRole('button', { name: 'Ouvrir', exact: true }).click();
+  await page.getByRole('button', { name: 'Valider', exact: true }).click();
   await page.waitForURL(destination(B, '#target'));
   await bundle(page, 'Bundle B').waitFor();
   assert.deepEqual(trail.filter((entry) => entry.endsWith(B)), [`gate ${B}`, `grant ${B}`, `frame ${B}`]);
@@ -274,7 +275,7 @@ test('pending-request-cannot-replace-target', { timeout: 90_000 }, async (t) => 
   assert.equal(page.url(), destination(A));
   // Displayed text alone could hide a retarget: accept and check where the tab
   // actually lands — B with its anchor, never the later C.
-  await page.getByRole('button', { name: 'Ouvrir', exact: true }).click();
+  await page.getByRole('button', { name: 'Valider', exact: true }).click();
   await page.waitForURL(destination(B, '#target'));
   await bundle(page, 'Bundle B').waitFor();
   assert.deepEqual(page.frames().filter((child) => child.url().startsWith(originOf(C))), [], 'the tab opened the replaced target');
@@ -305,7 +306,7 @@ test('stale-confirmation-rejected', { timeout: 90_000 }, async (t) => {
   await confirmation(page).waitFor({ state: 'detached' });
   await delay(500);
   assert.equal(page.url(), destination(A));
-  assert.equal(await page.getByRole('button', { name: 'Ouvrir', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Valider', exact: true }).count(), 0);
 });
 
 test('release-replacement-rejects-confirmation', { timeout: 90_000 }, async (t) => {

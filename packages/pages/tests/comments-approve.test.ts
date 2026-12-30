@@ -50,7 +50,7 @@ test('approval preserves drafts and reports success, failure and changed text fo
       return page;
     };
     const other = await visit(guest);
-    const approveName = /^Approve the comment of /;
+    const approveName = /^Confirm the comment of /;
     assert.equal(await other.getByRole('button', { name: approveName }).count(), 0);
 
     await guestClient.create('Where is the workshop?');

@@ -24,7 +24,7 @@ export async function deletePage(confirmation: Pick<DeleteConfirmation, 'read' |
     const page = { title: challenge.title, artifactId: challenge.artifactId };
     return challenge.approved
       ? plainScreen(language, 'delete_approved', page)
-      : plainScreen(language, 'delete', { ...page, actions: [{ code: 'delete', post: null }] });
+      : plainScreen(language, 'delete', { ...page, actions: [{ code: 'delete', post: null }, { code: 'cancel', href: '/' }] });
   } catch {
     return plainScreen(language, method === 'POST' ? 'not_confirmed' : 'unreadable',
       { actions: [{ code: 'refresh', href: path }] }, 503);

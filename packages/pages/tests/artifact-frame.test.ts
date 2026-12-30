@@ -2336,12 +2336,12 @@ test('a concurrent edit preserves the draft and deleting the author’s message 
   await page.getByText('My edit',{exact:true}).waitFor();
   await button('Supprimer le commentaire').click();
   const height = async (name:string) => (await button(name).boundingBox())!.height;
-  assert.equal(await height('Supprimer'),await height('Résoudre'));
+  assert.equal(await height('Valider'),await height('Résoudre'));
   assert.equal(await height('Annuler'),await height('Résoudre'));
   await button('Annuler').click();
   assert.equal(removed,false);
   await button('Supprimer le commentaire').click();
-  await button('Supprimer').click();
+  await button('Valider').click();
   await page.getByText('My edit',{exact:true}).waitFor({state:'detached'});
   await page.getByText('Guest reply',{exact:true}).waitFor();
   assert.ok(removed);

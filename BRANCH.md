@@ -1,127 +1,158 @@
-# Feature: Page comments reach the session, read faster, and a page deletion can be confirmed (Pages side)
+# Feature: Public access for Pages
 
 ## Objective
+
+- [x] Supply authorized page lists and the sharing dialog with public visibility data.
+- [x] Deliver the approved public-access controls and wire browser screenshot capture.
 - [ ] A signed follow question tells whether a comment of the page owner waits, with no text and no new secret.
 - [ ] Identical simultaneous comment readings of one person in one session are shared; at most three store readings at a time per pod.
 - [ ] A person can judge and approve a page deletion asked by an AI, in French or English; the AI never approves.
 - [ ] Server and reader: a comment reaches the session by itself, the page shows who listens, and the owner can stop it.
-- [x] Ship the compact Pages list approved on 29 December, with direct opening, row actions, and dialog-based publishing.
 
 ## Scope / Guardrails
-- [x] Scope limited to the Allowed Paths below, in worktree `tmp/mesh-levels` on branch `feat/pages-comment-follow`, on top of `feat/pages-comment-origin`.
-- [x] No migration, no new dependency, no package version change. The follow rows reuse `pages_app.reader_sessions`.
-- [x] Make-only workflow, no direct Docker commands. Root workspace left untouched; tests run in CI on dedicated environments, never `ENV=dev`.
-- [x] All new code text in English; the page texts of S6 (later) in French and English as the existing code does.
-- [x] `tmp/conductor-perf` is never touched: another builder works there at the same time.
+
+- [x] Work in `tmp/public-access-ui` on `feat/public-access-ui`.
+- [x] Deliver the design and report in the handoff directory.
+- [x] Preserve existing visibility decisions and the confirmation flow.
+- [x] Reserve screen changes for the approved mockup.
+- [x] Use named staging and Make commits under 150 changed lines.
+- [x] Leave runtime validation to GitHub Actions for this handoff.
 
 ## Branch Scope Boundaries (MANDATORY)
-- [x] **Allowed Paths (implementation scope)**:
-  - [x] `BRANCH.md`
-  - [x] `packages/pages/server/comments/comment-follow.ts`
-  - [x] `packages/pages/server/comments/page-writes.ts`
-  - [x] `packages/pages/server/comments/comments.ts`
-  - [x] `packages/pages/server/v1/follow-question.ts`
-  - [x] `packages/pages/server/v1/follow-rows.ts`
-  - [x] `packages/pages/server/v1/follow-service.ts`
-  - [x] `packages/pages/server/v1/comments-authority.ts`
-  - [x] `packages/pages/server/v1/comments-tool.ts`
-  - [x] `packages/pages/server/v1/artifact-routes.ts`
-  - [x] `packages/pages/server/comments/read-retry.ts`
-  - [x] `packages/pages/server/comments/read-share.ts`
-  - [x] `packages/pages/server/comments/read-gate.ts`
-  - [x] `packages/pages/server/comments/read.ts`
-  - [x] `packages/pages/server/comments-authority-v0.ts`
-  - [x] `packages/pages/shell/**`
-  - [x] `packages/pages/tests/**`
-- [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`
-  - [x] `docker-compose*.yml`
-  - [x] `.cursor/rules/**`
-  - [x] `.track/**`
-  - [x] `tmp/conductor-perf/**`
-- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [x] `.github/workflows/**`
-- [x] **Exception process**:
-  - [x] Record reason, impact and rollback in the feedback loop.
+
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `packages/pages/core/src/ports/pages.ts`
+  - `packages/pages/server/app.ts`
+  - `packages/pages/server/router.ts`
+  - `packages/pages/server/v1/artifact-routes.ts`
+  - `packages/pages/server/v1/artifacts.ts`
+  - `packages/pages/server/v1/moderation.ts`
+  - `packages/pages/server/v1/public-pages.ts`
+  - `packages/pages/server/v1/visibility-page.ts`
+  - `packages/pages/server/v1/visibility-tool.ts`
+  - `packages/pages/tests/public-access-data.test.ts`
+  - `packages/pages/tests/public-versions.test.ts`
+  - `packages/pages/tests/visibility-page.test.ts`
+  - `packages/pages/core/src/public-access-copy.ts`
+  - `packages/pages/server/v1/plain-screens.ts`
+  - `packages/pages/server/v1/delete-page.ts`
+  - `packages/pages/shell/svelte/build.mjs`
+  - `packages/pages/shell/svelte/src/api.ts`
+  - `packages/pages/shell/svelte/src/main.ts`
+  - `packages/pages/shell/svelte/src/public-access.ts`
+  - `packages/pages/shell/svelte/src/CompactPageRow.svelte`
+  - `packages/pages/shell/svelte/src/GeneralAccess.svelte`
+  - `packages/pages/shell/svelte/src/PersonalPages.svelte`
+  - `packages/pages/shell/svelte/src/PublicAccessDialog.svelte`
+  - `packages/pages/shell/svelte/src/DialogActions.svelte`
+  - `packages/pages/shell/svelte/src/ConfirmationDialog.svelte`
+  - `packages/pages/shell/svelte/src/App.svelte`
+  - `packages/pages/shell/svelte/src/ArtifactPublication.svelte`
+  - `packages/pages/shell/svelte/src/Reader.svelte`
+  - `packages/pages/shell/svelte/src/selection/ThreadDetail.svelte`
+  - `packages/pages/shell/svelte/src/Sharing.svelte`
+  - `packages/pages/shell/svelte/src/compact-page-list.css`
+  - `packages/pages/shell/svelte/src/style.css`
+  - `packages/pages/tests/public-access-ui.test.ts`
+  - `packages/pages/tests/public-access-browser.test.ts`
+  - `packages/pages/tests/public-access-screenshots.test.ts`
+  - `packages/pages/tests/page-list.test.ts`
+  - `packages/pages/tests/plain-screens.test.ts`
+  - `packages/pages/tests/mcp-visibility.test.ts`
+  - `packages/pages/tests/reader-cross-bundle.test.ts`
+  - `packages/pages/tests/fixtures/v0/public-access.ts`
+  - `packages/pages/Makefile`
+  - `.github/workflows/ci.yml`
+  - `scripts/ci/ci-dag.test.mjs`
+  - `scripts/ci/ci-unit-graph.test.mjs`
+  - `scripts/ci/publishable-ci-wiring.test.mjs`
+  - `packages/remote/tests/repository/ci-workflow.repo-test.ts`
+  - `packages/pages/server/comments/comment-follow.ts`
+  - `packages/pages/server/comments/page-writes.ts`
+  - `packages/pages/server/comments/comments.ts`
+  - `packages/pages/server/comments/read-retry.ts`
+  - `packages/pages/server/comments/read-share.ts`
+  - `packages/pages/server/comments/read-gate.ts`
+  - `packages/pages/server/comments/read.ts`
+  - `packages/pages/server/comments-authority-v0.ts`
+  - `packages/pages/server/v1/follow-question.ts`
+  - `packages/pages/server/v1/follow-rows.ts`
+  - `packages/pages/server/v1/follow-service.ts`
+  - `packages/pages/server/v1/comments-authority.ts`
+  - `packages/pages/server/v1/comments-tool.ts`
+  - `packages/pages/server/options.ts`
+  - `packages/pages/docs/mcp.md`
+  - `packages/pages/deploy/v1/k8s/base/ingress.yaml`
+  - `packages/pages/shell/**`
+  - `packages/pages/tests/**`
+  - `apps/joint/src/config.ts`
+  - `apps/instance/uses/pages.ts`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `.track/**`
+  - `tmp/conductor-perf/**`
+  - `plan/NN-BRANCH_*.md`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `packages/pages/server/v1/migrations/**`
+  - `.github/workflows/**`
+- **Exception process**:
+  - Declare a BRxx-EXn exception in the feedback loop with reason, impact and rollback before changing scope.
 
 ## Feedback Loop
-- [x] `BR1414-EX1`: `packages/pages/server/router.ts`, `packages/pages/server/app.ts`; reason: the follow address and its wiring (counter, service, comments option) live there; impact: routing and construction only, no other route changes; rollback: revert the wiring lines.
-- [x] `BR1414-EX2`: `packages/pages/docs/mcp.md`; reason: the document of the tools must name `waiting` and the follow tool; impact: text only; rollback: revert.
-- [x] `BR1414-EX3`: `packages/pages/deploy/v1/k8s/base/ingress.yaml`; reason: the follow address is public on the site host like `api/comments`, which the same rule already lists; impact: one `api/follow` alternative in that rule only, overlays replace the host argument unchanged; rollback: remove the alternative.
-- [x] `BR1414-EX4`: `packages/pages/shell/svelte/src/**`; reason: the reader shows who listens and the stop (screens S6); impact: one line under the panel title and one repeated question; rollback: revert the shell commits.
-- [x] `BR1414-EX5`: `apps/joint/src/config.ts`, `apps/instance/uses/pages.ts`; reason: the operator must be able to set `PAGES_FOLLOW_SENDING`; impact: one accepted name in each list; rollback: remove it.
-- [x] `BR1414-EX6`: `packages/pages/Makefile`, `.github/workflows/ci.yml`; reason: the `comment-follow-screenshots` artifact of the database gate, as for public access; impact: opt-in `PAGES_FOLLOW_SCREENSHOTS=1` only; rollback: remove the two blocks and the upload step.
-- [x] `BR1414-EX7`: `packages/remote/tests/repository/ci-workflow.repo-test.ts`; reason: the pipeline contract test compares the whole `test-pages-db` command, which now carries `PAGES_FOLLOW_SCREENSHOTS=1` (EX6); impact: one expected command string only; rollback: remove the variable from the workflow and this line together.
-- [x] `BR1414-EX8`: `packages/remote/src/ui/chat/**`, `packages/remote/tests/browser-gate/**`; reason: the Design System points on the Remote question card ship in the same image; impact: spacing, alignment and button width only; rollback: revert the merge of `fix/remote-bar-look`.
-- [x] `BR1414-EX9`: `.github/workflows/ci.yml`; reason: `ci-capacity-receipts` waited for a runner in a cancelled run and held the next one; impact: no receipt for a cancelled run; rollback: remove the `!cancelled()` condition.
-- [x] `BR1414-EX10`: `apps/instance/deploy/OPERATOR.md`; reason: the operator must know the exact value and the rollback of `PAGES_FOLLOW_SENDING`; impact: text only; rollback: revert.
+
+- [x] Owner approved the Design System mockup on December 30.
+- [x] BRPA-EX1 allows the named shell, tests and CI paths for the approved screen and screenshot artifact. The existing Pages PostgreSQL lane runs the browser tests. Roll back the screen and artifact commits independently of the data handoff.
+- [x] Keep screenshot capture and upload on the main PostgreSQL shard and check both shard invocations.
+- [x] Correct the API and shell types, keep select focus after Escape, and apply the December 30 confirmation and copy decisions.
+- [x] BR1414-EX1 allows `packages/pages/server/router.ts` and `packages/pages/server/app.ts` for the follow address and its wiring; rollback: revert the wiring lines.
+- [x] BR1414-EX2 allows `packages/pages/docs/mcp.md` so the tool document names `waiting` and the follow tool; rollback: revert.
+- [x] BR1414-EX3 allows `packages/pages/deploy/v1/k8s/base/ingress.yaml` so the follow address is public on the site host like `api/comments`; rollback: remove the alternative.
+- [x] BR1414-EX4 allows `packages/pages/shell/svelte/src/**` for the listener display and stop; rollback: revert the shell commits.
+- [x] BR1414-EX5 allows `apps/joint/src/config.ts` and `apps/instance/uses/pages.ts` for the `PAGES_FOLLOW_SENDING` operator switch; rollback: remove the accepted name in each list.
+- [x] BR1414-EX6 allows `packages/pages/Makefile` and `.github/workflows/ci.yml` for the `comment-follow-screenshots` artifact, opt-in only; rollback: remove the two blocks and the upload step.
+- [x] BR1414-EX7 allows `packages/remote/tests/repository/ci-workflow.repo-test.ts` whose pipeline contract compares the whole `test-pages-db` command; rollback: remove the variable from the workflow and the expectation together.
 
 ## AI Flaky tests
-- [x] No model call in this branch.
-- [x] Never amend tests with additive timeouts.
+
+- [x] This lot adds deterministic HTTP and database coverage.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick**
-- [x] Rationale: one server change built beside the workstation one; they meet only in the shared contract.
+
+- [x] Single branch with one final validation cycle.
 
 ## UAT Management (in orchestration context)
-- [x] **Mono-branch**: no new screen here; S6a/S6b show the state after the next merge.
+
+- [ ] Compare the screenshots at 390 and 1440 pixels in both themes after the GitHub browser run.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — What waits (S1)**
-  - [x] `waitingComments`: owner page comments, unanswered, unclosed, under 7 days; `waiting` filter of the list tool.
-- [x] **Lot 2 — The question (S2a)**
-  - [x] `follow-question.ts`: pure form, time and signature checks in contract order.
-- [x] **Lot 3 — Who follows (S2b)**
-  - [x] `follow-rows.ts`: accept (7 days, 10 pages), find, stop, in `reader_sessions` rows.
-- [x] **Lot 4 — The owner without a sign-in (S3a)**
-  - [x] `openAsPrincipal` and `listArtifactCommentsAsPrincipal`, read-only.
-- [x] **Lot 5 — The counter (S3b)**
-  - [x] `page-writes.ts`; one count per settled non-read grant.
-- [x] **Lot 6 — The memory (S3c)**
-  - [x] `follow-service.ts`: one shared reading per page, last values kept, `stored` rules.
-- [x] **Lot 7 — The address (S3d)**
-  - [x] `GET /api/follow/<artifactId>` before sign-in and same-origin checks.
-- [x] **Lot 8 — The tool (S4)**
-  - [x] `artifacts_comments_follow`: write scope, page owner only.
-- [x] **Lot 9 — Stop and state (S5)**
-  - [x] `POST /api/comments/<artifactId>/follow`; `follow` field of `/context` for the owner.
-- [x] **Speed P0 — Stopped-read cause**
-  - [x] `read-retry.ts`: share the failure slot with `withinReadTime`; a stopped read logs its noted SQLSTATE.
-  - [x] `tests/comments-read-retry.test.ts`: timeout log carries `57014`, not null.
-- [x] **Speed P1a — Share core**
-  - [x] `read-share.ts`: one generation per key, started generations never joined, fresh body per waiter, entry deleted on settle.
-  - [x] `tests/comments-read-share.test.ts`: fake deferred store, no real waiting.
-- [x] **Speed P1b — Share wiring**
-  - [x] `shareId` from the two browser authorities only; key adds scope, resource triple, raw query; listing tails only.
-  - [x] `tests/comments-parallel-reads.test.ts`: separation cases and write-then-read.
-- [x] **Speed P2 — Gate core**
-  - [x] `read-gate.ts`: at most three inside, FIFO, slot held until the work settles.
-  - [x] `tests/comments-read-gate.test.ts`: cap, order, abort while queued and while running.
-- [x] **Speed P3 — Gate and idle retry**
-  - [x] `read-retry.ts`, `comments.ts`: acquire per attempt; retry only when the gate is idle; writes bypass.
-  - [x] Extend the gate and retry tests; parallel-reads cases.
-- [x] **Deletion 1 — Human confirmation page**
-  - [x] FR/EN page from `Accept-Language` (FR default): escaped linked page title, what is lost (comments included), minutes left, current version, signed-in confirmation only, way back to `/`.
-  - [x] `Cache-Control: no-store` and `Referrer-Policy: same-origin`; browser navigations get question/allowed/gone/sign-in pages, fetch clients keep 204 and JSON codes; Origin and Sec-Fetch-Site checks unchanged.
-  - [x] Tests in `packages/pages/tests/artifact-routes.test.ts`, real click included.
-- [x] **Deletion 2 — Recipe where the model reads it**
-  - [x] `instructions` of the `initialize` result with the full simple cycle; the user alone approves a deletion, never the model.
-  - [x] Same worked cycle in `packages/pages/docs/mcp.md`.
-  - [x] Test on the `initialize` instructions.
-- [x] **Deletion 3 — Truthful schemas, same-key retry**
-  - [x] Pages-local `required` lists of `artifacts_publish`, `artifacts_delete`, `artifacts_revert` in `tools/list`; owner told that claude.ai drops "Always allow" once for these four tools (the three schemas plus the `artifacts_ensure` description).
-  - [x] Delete double bound to the first key; retry with the same key; a different key with that reference gets `confirmation_invalid` (403, no new link).
-  - [x] Real-database proof in `packages/pages/tests/artifacts-host.test.ts`: same key, same reference; another key refused.
-- [x] **Compact list (from `origin/main`, PR feat/pages-compact-list)**
-  - [x] Render linked title and publication date, with an unpublished state; compact rows, responsive actions, dialog publishing.
-  - [x] Localize publishing and managed-access errors and dates in French and English.
-  - [x] Covered by `tests/page-list.test.ts`; shell exercised at 360, 390 and 1440 px in both languages and themes.
-- [ ] **Lot 1 finish — Person parameter and icon screen (DESIGN-3 section 4)**
-  - [x] Server: a person parameter for waiting/stamping, per-person follow rows and stop, tool words for that person.
-  - [x] Screen: one agent icon and its menu on the panel title line; short status words in tu form; opposed Valider/Annuler buttons.
-  - [x] Tests: two people on one page, browser test of the icon/menu with 390/1440 light/dark screenshots as CI artifact.
-  - [x] Switch `PAGES_FOLLOW_SENDING` off proves the page unchanged (no display state, no icon).
-- [ ] **Lot N — Final validation**
-  - [ ] Independent review of the branch.
+
+- [x] **Lot 0 — Baseline and design**
+  - [x] Verify the isolated branch using the host harness and read the requirements.
+  - [x] Write the one-page public access design.
+- [x] **Lot 1 — Server data**
+  - [x] Read visibility with owned and admin list rows and preserve list membership.
+  - [x] Include public state for named shares in the Artifacts list.
+  - [x] Add owner-only opening eligibility to the existing visibility data.
+  - [x] Cover page states, named sharing and opening quota in `packages/pages/tests/public-access-data.test.ts`.
+  - [x] Cover suspension in `packages/pages/tests/public-versions.test.ts` and the visibility JSON response in `packages/pages/tests/visibility-page.test.ts`.
+- [ ] **Lot 2 — Validation**
+  - [x] Verify the branch scope and patch whitespace locally.
+  - [x] Record the response contract and open validation in the handoff report.
+  - [ ] Run the Pages typecheck and PostgreSQL suite in GitHub Actions.
+- [x] **Lot 3 — Approved screen**
+  - [x] Render public-access states and reuse the visibility confirmation from sharing and the list.
+  - [x] Apply the four phone layout and focus changes.
+  - [x] Cover visibility presentation in `public-access-ui.test.ts`.
+  - [x] Add both confirmation entry points and the named reader to `public-access-browser.test.ts`.
+  - [x] Wire the mockup states in `public-access-screenshots.test.ts` to upload from the Pages lane.
+  - [x] Run the CI DAG and publishable wiring checks locally.
+- [x] **Comment follow (joined branch)**
+  - [x] Waiting counts per person and thread, follow question, rows, service and tool.
+  - [x] Shared comment readings, access gate and idle retry.
+  - [x] Human confirmation page for an AI-asked page deletion.
+  - [x] Person parameter and agent icon screen with opposed Valider/Annuler buttons.
+  - [x] Independent review of the joined branch (this handoff).
   - [ ] CI green, database suite included (`make test-pages`, `test-pages-db`).

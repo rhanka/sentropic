@@ -37,6 +37,8 @@ import type { FilesReport } from '../app.ts';
 import { createPagesArtifactApplication } from './artifact-application.ts';
 import { approvedImportQuery, approvedV0Import } from './cutover.ts';
 import type { PagesModerationOptions } from './moderation.ts';
+import { listedVisibility, pageCheckColumns, pageCheckJoins, type PageCheckRow } from './public-pages.ts';
+import { rulesRevision } from './public-rules.ts';
 import { MissingBlobError, type PagesReaderOptions } from './reader.ts';
 import { createPageSurvey, surveyHeaderName, type SurveyEntry } from './page-survey.ts';
 import { createPagesManagementUnit, finalizeClient, pendingInvitations, principalOf, transaction } from './sharing.ts';
@@ -490,7 +492,7 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
       (ctx) => app.execute({ ...request, actorId: ctx.actorId, storageScopeId }, ctx));
   }
 
-  function invoke(tool: ArtifactsToolName, input: unknown, actor: ArtifactActor) {
+  function invoke(tool: ArtifactsToolName, input: unknown, actor: ArtifactActor, listVisibility = false) {
     const { args, role } = tool === 'artifacts_set_access' ? splitAccess(input) : { args: input, role: undefined };
     return dispatch(profile.selectedCapabilities.includes(tool) ? tool : undefined, args, actor, async (ctx) => {
       invocation.getStore()!.role = role;
@@ -504,21 +506,29 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
         }
       }
       if (tool === 'artifacts_list_access') return withRoles(outcome);
-      return tool === 'artifacts_list' ? withLastPublished(outcome) : outcome;
+      return tool === 'artifacts_list' ? withListDetails(outcome, ctx.actorId, listVisibility) : outcome;
     });
   }
 
-  // The package lists pages without the date of their current version: one query adds it to the page of results.
+  // Add the date and visibility to the authorized page of results in one query.
   // The order stays the package's: its cursor follows it, so a sort by this date inside one page of results would be wrong.
-  async function withLastPublished(outcome: Awaited<ReturnType<ArtifactApp['execute']>>): Promise<typeof outcome> {
+  async function withListDetails(outcome: Awaited<ReturnType<ArtifactApp['execute']>>, actorId: string, listVisibility: boolean): Promise<typeof outcome> {
     const listed = outcome.ok && (outcome.result.body as { artifacts?: { artifactId: string }[] }).artifacts;
     if (!outcome.ok || !listed || !listed.length) return outcome;
-    const { rows } = await pool.query<{ artifact_id: string; created_at: Date }>(`SELECT c.artifact_id, r.created_at
-      FROM artifacts.artifact_current c JOIN artifacts.releases r ON r.id = c.release_id
-      WHERE c.artifact_id = ANY($1::uuid[])`, [listed.map(({ artifactId }) => artifactId)]);
-    const published = new Map(rows.map((row) => [row.artifact_id, row.created_at.toISOString()]));
+    const ids = listed.map(({ artifactId }) => artifactId);
+    const { rows } = await pool.query<PageCheckRow & { id: string; owner_id: string; published_at: Date | null }>(
+      `SELECT a.id, a.owner_id, r.created_at AS published_at ${listVisibility ? `, ${pageCheckColumns}` : ''}
+      FROM artifacts.artifacts a
+      LEFT JOIN artifacts.artifact_current c ON c.artifact_id=a.id
+      LEFT JOIN artifacts.releases r ON r.id=c.release_id
+      ${listVisibility ? pageCheckJoins : ''}
+      WHERE a.id=ANY($1::uuid[]) AND a.storage_scope_id=$2`, listVisibility ? [ids, storageScopeId, rulesRevision] : [ids, storageScopeId]);
+    const details = new Map(rows.map((row) => [row.id, {
+      lastPublishedAt: row.published_at?.toISOString() ?? null,
+      ...(listVisibility && listedVisibility(row, row.owner_id === actorId)),
+    }]));
     return { ...outcome, result: { ...outcome.result, body: { ...outcome.result.body as object,
-      artifacts: listed.map((entry) => ({ ...entry, lastPublishedAt: published.get(entry.artifactId) ?? null })) } } };
+      artifacts: listed.map((entry) => ({ ...entry, ...(details.get(entry.artifactId) ?? { lastPublishedAt: null }) })) } } };
   }
 
   /** The package knows only the grant `read`: the role of each person, by userRef, comes from Pages. */

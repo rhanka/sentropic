@@ -59,4 +59,3 @@ export function stampWaiting(rows: ArtifactCommentRow[], now: number, person: st
   }
   return rows;
 }
-
