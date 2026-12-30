@@ -449,11 +449,10 @@ test('each refusal of the workstation reaches the card it was for, and only that
     const card = cardWith(cards[which], { requestId: record.requestId, argsDigest: record.argsDigest });
     const { data: { approvalId } } = await s.shown(a, card);
     const decision = record.decision === 'allow' ? 'allow-once' : 'deny';
-    const single = record.answers?.length === 1 && record.answers[0].options.length === 1;
-    const body = { approvalId, argsDigest: record.argsDigest, decision, ...(single ? { answers: record.answers } : {}) };
+    const body = { approvalId, argsDigest: record.argsDigest, decision, ...(record.answers ? { answers: record.answers } : {}) };
     assert.equal((await a.post(body)).status, 202);
-    // The site sends no words, several choices or a record without the epoch: the others are the same.
-    if (record.epoch && !record.words && (!record.answers || single)) assert.deepEqual(s.sent(), [recordOf(record)]);
+    // The site sends no words with a no and no record without the epoch: the others are the same.
+    if (record.epoch && !record.words) assert.deepEqual(s.sent(), [recordOf(record)]);
     assert.equal(s.sent().length, 1);
     const metadata = { ...receipt.record.payload.data.metadata, requestId: 'another-request' };
     await a.tell({ ...receipt.record, payload: { ...receipt.record.payload, turnId: 'view:another-request',
@@ -882,6 +881,25 @@ test('no handle, option or word in audit, logs or address', async t => {
   // The handle stays between the site and its page: the workstation never sees it.
   assert.equal(JSON.stringify(s.frames).includes(approvalId), false);
   assert.deepEqual(s.answerRows().map(row => row.approvalSha256), [sha256(approvalId), sha256(approvalId)]);
+});
+
+test('several options and own words reach the workstation alone, and an answer that is too long gives the card back', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const { data: { displayId, argsDigest } } = await s.shown(a, cards.question);
+  const send = async (words: string, key: string) => {
+    const { events } = await a.bootstrap();
+    const card = events.find((event: any) => event.data.state === 'approval_required' && event.data.displayId === displayId);
+    return replyOf(await a.post({ approvalId: card.data.approvalId, argsDigest, decision: 'allow-once',
+      answers: [{ options: [2, 0] }, { options: [], words }] }, { 'Idempotency-Key': `${epoch}:${key}-0123456789abcdef` }));
+  };
+  assert.deepEqual(await send('é'.repeat(4096), 'long'), [413, { reason: 'too-large' }]);
+  assert.deepEqual([s.sent(), s.answerRows()], [[], []]);
+  assert.equal((await send('Mot privé', 'short'))[0], 202);
+  assert.deepEqual(s.sent().map((record: any) => record.answers), [[{ options: [2, 0] }, { options: [], words: 'Mot privé' }]]);
+  const told = JSON.stringify([s.rows, s.logs]);
+  for (const secret of ['privé', '"words"', '"options"', '[2,0]']) assert.equal(told.includes(secret), false, secret);
+  for (const row of s.answerRows()) assert.equal('byteCount' in row, false, 'the size would tell the answer');
 });
 
 test('the digest the workstation gave is the only one compared: the escapes of its request change nothing', async t => {
