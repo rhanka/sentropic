@@ -18,6 +18,7 @@ test('retains owner-added sessions and handles a concurrent press across worker 
       const afterRestart = createSendJournal(createSessionStore(() => now).sendStates('one'));
       const presses = await Promise.all([journal.beginPress('a'), afterRestart.beginPress('a')]);
       const recovered = await afterRestart.recover('a');
+      now += retentionMs - 1;
       const beforeExpiry = (await store.get('one')).page;
       const unknown = await store.get('missing');
       now += retentionMs;

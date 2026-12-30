@@ -54,9 +54,12 @@ export function createSessionStore(now = Date.now) {
     add: (record: SessionRecord) => transact('readwrite', async sessions => {
       await result(sessions.add({ id: record.id, record, expiresAt: expiry() } satisfies StoredSession));
     }),
-    get: (id: string) => transact('readonly', async sessions => {
+    get: (id: string) => transact('readwrite', async sessions => {
       const row: StoredSession | undefined = await result(sessions.get(id));
-      return alive(row) ? row : undefined;
+      if (!alive(row)) return;
+      const current = { ...row, expiresAt: expiry() };
+      await result(sessions.put(current));
+      return current;
     }),
     list: () => transact('readonly', async sessions => {
       const rows: StoredSession[] = await result(sessions.index('expiresAt').getAll(IDBKeyRange.lowerBound(now(), true)));
