@@ -120,7 +120,8 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     return asked.get(id)!.args;
   }
 
-  function blockOf(message: Message, block: Block, active: boolean, agent: string, separate: ReadonlySet<Tool>): ChatBlock {
+  function blockOf(message: Message, block: Block, active: boolean, agent: string,
+    separate: ReadonlySet<Tool>, covered: ReadonlySet<Tool>): ChatBlock {
     const id = numberOf(message, block);
     if (block.type === 'text') return { type: 'text', id, text: block.text, ...(block.cut ? { notice: t(doc, 'chat.truncated') } : {}) };
     if (block.type === 'tool-call') {
@@ -133,6 +134,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
         statusLabels: { running: t(doc, 'chat.tool.running'), completed: t(doc, 'chat.tool.completed'), failed: t(doc, 'chat.tool.failed') },
         labels: { args: t(doc, 'chat.args'), result: t(doc, 'chat.result'), truncated: t(doc, 'chat.truncated') },
         ...(question.length ? { question: { args: question, instruction: t(doc, 'chat.ask.terminal') } } : {}),
+        ...(covered.has(block) ? { coveredByQuestion: true } : {}),
       };
     }
     return permissionOf(message, block, agent);
@@ -148,10 +150,9 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
    * The questions of a request that is not answered here. It can say little of them, or not even that it asks one: the call that
    * still waits for its result then has them. The request can have a turn of its own, right after the one of its call.
    */
-  function questionsOf({ key }: Message, request: Permission) {
+  function questionsOf(messages: readonly Message[], { key }: Message, request: Permission) {
     const { tool, target, cut } = request;
     if (tool !== QUESTION && tool !== 'unknown') return undefined;
-    const { messages } = reading!;
     const at = messages.findIndex((message) => message.key === key);
     const calls = callsNear(messages, at);
     const questions = calls.filter(({ name }) => name === QUESTION);
@@ -184,7 +185,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const answerable = reading!.answerable?.includes(block);
     const raw = refused?.request ?? submittedQuestion?.request ?? (answerable ? block.card?.request : undefined);
     const asked = raw ? askedOf(block.tool, raw, t(doc, 'chat.file'), unseen) : undefined;
-    const read = asked ? undefined : questionsOf(message, block);
+    const read = asked ? undefined : questionsOf(reading!.messages, message, block);
     const tool = read ? QUESTION : block.tool;
     // The workstation knows that the agent waits, and not for what. It then gives the reason of the agent as it is.
     const known = tool !== 'unknown';
@@ -207,10 +208,11 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     };
   }
 
-  function messageOf(message: Message, active: boolean, agent: string, separate: ReadonlySet<Tool>, notice?: MessageKey): ChatMessage {
+  function messageOf(message: Message, active: boolean, agent: string,
+    separate: ReadonlySet<Tool>, covered: ReadonlySet<Tool>, notice?: MessageKey): ChatMessage {
     const failure = ENDS.get(message.end ?? '');
     return {
-      id: number(message.key), role: message.role, variant: 'code', blocks: message.blocks.map((block) => blockOf(message, block, active, agent, separate)),
+      id: number(message.key), role: message.role, variant: 'code', blocks: message.blocks.map((block) => blockOf(message, block, active, agent, separate, covered)),
       status: active ? 'processing' : failure && message.end !== 'cancelled' ? 'failed' : 'completed',
       authorLabel: message.role === 'user' ? t(doc, 'chat.you') : agent || t(doc, 'chat.assistant'),
       ...(notice ? { notice: t(doc, notice) } : {}), ...(failure ? { outcome: t(doc, failure) } : {}),
@@ -222,21 +224,29 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const { messages, agent, working, requests, answerable, given } = next;
     const separate = new Set<Tool>();
     const represented = new Set<Tool>();
+    const covered = new Set<Tool>();
     for (const request of requests) {
       if (request.tool !== QUESTION && request.tool !== 'unknown') continue;
-      const calls = callsNear(messages, messages.findIndex(({ blocks }) => blocks.includes(request)));
+      const at = messages.findIndex(({ blocks }) => blocks.includes(request));
+      if (at === -1) continue;
+      const calls = callsNear(messages, at);
       const questions = calls.filter(({ name }) => name === QUESTION);
       if (questions.length > 1 || (mayBePermission(request) && questions.length < calls.length)) {
         for (const question of questions) separate.add(question);
       }
-      if (request.tool !== QUESTION || !request.callKey) continue;
       const answer = given?.(request);
       const raw = answer?.refused?.request ?? answer?.submitted?.request ??
         (answerable?.includes(request) ? request.card?.request : undefined);
-      if (raw && askedOf(QUESTION, raw, '', unseen)?.questions) {
-        const matches = questions.filter(call => call.key === request.callKey);
-        if (matches.length === 1) represented.add(matches[0]);
+      const match = questions.find(call => call.key === request.callKey);
+      const offered = request.tool === QUESTION && raw && askedOf(QUESTION, raw, '', unseen)?.questions;
+      if (offered && !answer?.refused) {
+        if (match) represented.add(match);
+        continue;
       }
+      const read = questionsOf(messages, messages[at], request);
+      const shown = read ? match ?? (questions.length === 1 ? questions[0] : undefined)
+        : match && request.tool === QUESTION && !separate.has(match) ? match : undefined;
+      if (shown) { covered.add(shown); represented.add(shown); }
     }
     for (const call of represented) separate.delete(call);
     const names = new Set(messages.map(({ key }) => key));
@@ -284,10 +294,12 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       const earlier = blocks.some(({ type }) => type === 'permission') ? messages[index - 1]?.version : '';
       const delivery = byKey.get(message.key);
       const standalone = blocks.filter((block): block is Tool => block.type === 'tool-call' && separate.has(block));
+      const hiddenHeadings = blocks.filter((block): block is Tool => block.type === 'tool-call' && covered.has(block));
       const from = [message.version, earlier, notice, active, agent, localeOf(doc), next.revision, JSON.stringify(delivery),
-        JSON.stringify(standalone.map(({ key }) => key)), JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
+        JSON.stringify(standalone.map(({ key }) => key)), JSON.stringify(hiddenHeadings.map(({ key }) => key)),
+        JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
       const before = drawn.get(message.key);
-      const now = before?.from === from ? before : { from, message: { ...messageOf({ ...message, blocks }, active, agent, separate, notice), delivery } };
+      const now = before?.from === from ? before : { from, message: { ...messageOf({ ...message, blocks }, active, agent, separate, covered, notice), delivery } };
       kept.set(message.key, now);
       return [now.message, ...(prior.get(message.key) ?? [])];
     }), ...(prior.get('') ?? [])];

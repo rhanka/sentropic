@@ -275,17 +275,22 @@ test('a refused question loses its workstation instruction at expiry during a cu
   assert.doesNotMatch(f.root.textContent!, /Réponds sur ton poste\./);
 });
 
-test('a question that the workstation does not name is read whole from its call, with one line that says where to answer', async (t) => {
+test('a question that the workstation does not name takes the place of its tool line', async (t) => {
   for (const detail of ['input needed', 'permission prompt']) await t.test(detail, async (t) => {
     const f = await reading(t, but(cards.subAgent, { detail }));
-    const { streamId } = cards.subAgent.page.data;
+    const { streamId, data: { displayId } } = cards.subAgent.page.data;
     assert.match(f.root.textContent!, /Le détail est sur ton poste\./);
     await f.tell({ type: 'tool_call_start', streamId, sequence: 3, data: { tool_call_id: 'call', name: 'AskUserQuestion', args: several } } as ChatEvent);
     assert.deepEqual([f.text('.argument strong'), f.text('.argument code')], [['Base', 'Suites', 'Nom'], JSON.parse(several).questions.flatMap(
       ({ question, options }: any) => [question, ...options.map(({ label, description }: any) => `• ${label} — ${description}`)])]);
-    const said = f.root.querySelector('#conversation')!.textContent!;
+    const log = f.root.querySelector('#conversation [role=log]')!;
+    const said = log.textContent!;
     assert.deepEqual([' te pose une question', 'Réponds sur ton poste.', 'Le détail est sur ton poste.'].map((words) => said.split(words).length - 1), [1, 1, 0]);
     assert.deepEqual([f.buttons(), f.root.querySelectorAll('.st-chatQuestion input, .st-chatQuestion textarea').length], [[], 0]);
+    assert.doesNotMatch(said, /AskUserQuestion ·/);
+    await f.tell({ type: 'status', streamId, sequence: 4, data: { state: 'approval_resolved', displayId, outcome: 'cancelled' } } as ChatEvent);
+    assert.equal(log.querySelector('.st-chatQuestion'), null);
+    assert.match(log.textContent!, /AskUserQuestion · en cours/);
   });
 });
 
@@ -498,7 +503,7 @@ test('a session that takes no answer from here shows its request without a butto
   f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, canAnswer: false }] });
   await f.wait();
   assert.deepEqual(f.buttons(), []);
-  assert.equal(f.root.querySelector('#conversation')!.textContent!.split('Réponds sur ton poste.').length, 2);
+  assert.equal(f.root.querySelector('#conversation [role=log]')!.textContent!.split('Réponds sur ton poste.').length, 2);
   assert.equal(f.field.readOnly, true);
   assert.equal(f.root.querySelector<HTMLButtonElement>('.chat-composer-stop-button')!.disabled, false);
 });

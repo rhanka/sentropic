@@ -103,6 +103,7 @@ export type ChatBlock =
     /** Ask: what an open call asks, one argument after the other. The same list is not drawn again, and what is on screen stays when it grows. */
     readonly args: readonly ChatArgument[];
     readonly question?: { readonly args: readonly ChatArgument[]; readonly instruction: string };
+    readonly coveredByQuestion?: boolean;
     readonly truncated: boolean; readonly expanded: boolean; readonly statusLabels: Words;
     readonly labels: { readonly args: string; readonly result: string; readonly truncated: string };
   }
