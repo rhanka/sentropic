@@ -13,7 +13,7 @@ import { plain } from './model.ts';
 import type { Block, Message, Permission, Tool } from './model.ts';
 import { chosenIn } from './questions.ts';
 import type { Question } from './questions.ts';
-import { askedOf, requestOf } from './request.ts';
+import { askedOf, questionsTold, requestOf } from './request.ts';
 
 export interface Reading {
   readonly revision?: unknown;
@@ -48,7 +48,8 @@ const ENDS = new Map<string, MessageKey>([
   ['error', 'chat.end.failed'], ['failed', 'chat.end.failed'], ['unavailable', 'chat.end.failed'],
 ]);
 // What an agent waits for, by the name of its tool. Any other tool waits for a permission.
-const ASKS = new Map<string, MessageKey>([['AskUserQuestion', 'chat.ask.question'], ['ExitPlanMode', 'chat.ask.plan']]);
+const QUESTION = 'AskUserQuestion';
+const ASKS = new Map<string, MessageKey>([[QUESTION, 'chat.ask.question'], ['ExitPlanMode', 'chat.ask.plan']]);
 /** A line is as long as this at most. */
 const LINE = 120;
 // The argument that says what a call is about. Its text can be cut before the end.
@@ -133,6 +134,17 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     return permissionOf(message, block, agent);
   }
 
+  const unseen = (code: string) => t(doc, 'chat.unseen', { code });
+  /**
+   * The questions of a request that is not answered here. It can say little of them, or not even that it asks one: the call that
+   * still waits for its result then has them.
+   */
+  function questionsOf({ blocks }: Message, { tool, detail, target, cut }: Permission) {
+    if (tool !== QUESTION && (tool !== 'unknown' || detail !== 'input needed')) return undefined;
+    const calls = blocks.filter((block): block is Tool => block.type === 'tool-call' && block.name === QUESTION && block.status === 'running');
+    return [{ args: target, cut }, ...calls.reverse()].map(({ args, cut }) => ({ args: questionsTold(args, unseen), cut })).find(({ args }) => args.length);
+  }
+
   /** A request that waits. Once it is over, only what became of its answer stays. */
   function permissionOf(message: Message, block: Permission, agent: string): ChatBlock {
     const waits = reading!.requests.includes(block);
@@ -147,13 +159,15 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       ...(said.length ? { status: t(doc, said), delivery: said[0] } : {}),
     } as const;
     if (!waits) return { ...shown, labels: { title: '', fallbackAction: '' } };
-    // The workstation knows that the agent waits, and not for what. It then gives the reason of the agent as it is.
-    const known = block.tool !== 'unknown';
-    const asks = ASKS.get(block.tool);
-    const title = t(doc, asks ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer'), { agent: who });
     const answerable = reading!.answerable?.includes(block);
     const raw = refused?.request ?? (answerable ? block.card?.request : undefined);
-    const asked = raw ? askedOf(block.tool, raw, t(doc, 'chat.file'), (code) => t(doc, 'chat.unseen', { code })) : undefined;
+    const asked = raw ? askedOf(block.tool, raw, t(doc, 'chat.file'), unseen) : undefined;
+    const read = asked ? undefined : questionsOf(message, block);
+    const tool = read ? QUESTION : block.tool;
+    // The workstation knows that the agent waits, and not for what. It then gives the reason of the agent as it is.
+    const known = tool !== 'unknown';
+    const asks = ASKS.get(tool);
+    const title = t(doc, asks ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer'), { agent: who });
     if (asked && !refused && answerable) {
       cards.set(id, { request: block, revision: revisionOf(block) });
       const choices = asked.questions ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
@@ -161,11 +175,13 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       return { ...shown, ...asked, choices, disabled: !open, ...(open ? {} : { chosen }),
         labels: { title, more: t(doc, 'chat.answer.more'), fallbackAction: lost ? t(doc, 'chat.ask.terminal') : '' } };
     }
+    const labels = { title, fallbackAction: t(doc, 'chat.ask.terminal') };
+    if (read) return { ...shown, toolName: tool, args: read.args, ...(read.cut ? { notice: t(doc, 'chat.ask.cut') } : {}), labels };
     // Without a reason of the agent, it gives the name of the tool: the title says this one in plain words.
     const detail = asks && block.detail === block.tool ? '' : block.detail;
     return {
       ...shown, ...asked, detail: known ? detail : t(doc, 'chat.ask.unknown'), target: known && !asked ? block.target : '',
-      ...(known && block.cut ? { notice: t(doc, 'chat.ask.cut') } : {}), labels: { title, fallbackAction: t(doc, 'chat.ask.terminal') },
+      ...(known && block.cut ? { notice: t(doc, 'chat.ask.cut') } : {}), labels,
     };
   }
 

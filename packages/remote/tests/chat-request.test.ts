@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { askedOf, requestOf } from '../src/ui/chat/request.ts';
+import { askedOf, questionsTold, requestOf } from '../src/ui/chat/request.ts';
 
 const ask = (args: unknown) => requestOf(JSON.stringify(args), 'File');
 /** The lines of a change as a person reads them: what goes, what comes, what stays. */
@@ -143,6 +143,16 @@ test('one call asks up to four questions, with one choice or several, and none t
   assert.equal(read(ask(1), ask(2, { options: [] })), undefined, 'one that cannot be answered leaves them all to the workstation');
   const comma = { options: [{ label: 'A, then B', description: '' }] };
   assert.deepEqual([read(ask(1, comma)), read(ask(1, { ...comma, multiSelect: true }))], [[['H1', false, 1]], undefined], 'several labels are one text for Claude');
+});
+
+test('the questions of a call can be read whole when they are not answered on the page', () => {
+  const told = (json: string) => questionsTold(json, (code) => code).map((arg) => [arg.name, ...'lines' in arg ? arg.lines.map(({ text }) => text) : []]);
+  const [first] = question.options;
+  const call = { questions: [{ ...question, multiSelect: true, options: [{ ...first, preview: '<b>' }, { label: 'B, C' }] }, { question: 'Why?\nSay it.' }], metadata: {} };
+  const whole = [['Base', 'Which one?', '• A — First', '• B, C'], [undefined, 'Why?', 'Say it.']];
+  assert.deepEqual(told(JSON.stringify(call)), whole, 'also with what this page cannot answer');
+  assert.deepEqual(told(JSON.stringify(call).slice(0, -22)), [whole[0], [undefined, 'Why?', 'Say']], 'the end is on its way, or was cut');
+  for (const json of ['', '{', '[]', 'null', '{"questions":5}', '{"questions":[1,{"question":" "}]}', '{"command":"ls"}']) assert.deepEqual(told(json), [], json);
 });
 
 test('a sign that no one sees never looks like the same letters typed in the request', () => {

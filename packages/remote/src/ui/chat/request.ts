@@ -134,6 +134,8 @@ const told = (call: unknown, spell: Spell): ChatArgument[] => listOf(isObject(ca
   lines: spelled([question, ...listOf(options).filter(({ label }) => some(label)).map(({ label, description }) =>
     '• ' + label + (words(description) && description ? ' — ' + description : ''))].flatMap((text) => linesOf(String(text))), spell),
 }));
+/** The questions of a request that is not answered here, or of its call. Whatever can be read of them is read, also when the end is missing. */
+export const questionsTold = (json: string, unseen: (code: string) => string) => told(read(json), (text) => exact(text, unseen));
 
 /** One question. Its options keep their order: an answer names their places, and Claude reads their labels. Claude takes a text in their place too. */
 function questionOf(asked: unknown, spell: Spell): Question | undefined {
