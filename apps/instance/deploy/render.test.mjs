@@ -94,6 +94,11 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   assert.equal(site.options.PAGES_REPORT_CONTACT, values.PAGES_REPORT_CONTACT);
   assert.equal(site.options.PAGES_PUBLIC_READS_JSON, JSON.stringify(readPolicy));
   assert.equal(readPolicy.addressSource, 'off');
+  const route = readFileSync(new URL('./public-reads/pages-public-content.' + tier + '.yaml', import.meta.url), 'utf8');
+  assert.ok(route.includes('  namespace: ' + namespace + '\n'));
+  assert.ok(route.includes('HostRegexp(`^[a-z0-9-]+[.]' + publicBase.replaceAll('.', '[.]') + '$`)'));
+  assert.match(route, /name: pages\n\s+port: 8081\n\s+passHostHeader: true/);
+  assert.match(route, /secretName: pages-public-tls/);
   assert.equal(site.options.PAGES_UPLOAD_ATTEMPTS_PER_HOUR, '120');
   const deployment = docs.find(d => d.kind === 'Deployment');
   assert.equal(deployment.metadata.name, 'remote');
@@ -144,6 +149,21 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
     assert.equal(containers[2].image,
       'ghcr.io/rhanka/base/web@sha256:e57c04b74900e2d844742ff579429b2d0c1cc05d681d3d2ff1ccaf1c9b41df70');
     assert.equal(containers.reduce((sum, c) => sum + Number(c.resources.limits.cpu.slice(0, -1)), 0), 1000);
+    const files = docs.find(d => d.kind === 'ConfigMap' && Object.hasOwn(d.data, 'installation.conf'));
+    const installation = files.data['installation.conf'];
+    assert.match(installation, /server \{\s+listen 8082 sndbuf=32k;\s+access_log \/dev\/stdout pages_read_v1;\s+include private-files\.conf;\s+\}/);
+    assert.match(installation, /server \{ listen 9092; access_log off; location = \/livez \{ return 204; \}/);
+    const format = /log_format pages_read_v1 escape=json\n([\s\S]+?)\nserver/.exec(installation)[1];
+    const sample = { msec: '1798671000.125', read_method: 'GET', read_status: '206', body_bytes_sent: '128',
+      request_time: '0.017', read_complete: 'true', read_reason: 'ok' };
+    const schema = [...format.matchAll(/'([^']+)'/g)].map(([, part]) => part).join('');
+    assert.deepEqual([...schema.matchAll(/\$(\w+)/g)].map(([, name]) => name), Object.keys(sample));
+    const line = schema.replace(/\$(\w+)/g, (_, name) => sample[name]);
+    assert.deepEqual(JSON.parse(line), {
+      event: 'pages.read', v: 1, route: 'pages-files', source: 'nginx', ts: 1798671000.125, method: 'GET',
+      page: null, release: null, visitor: null, status: 206, bytes: 128, seconds: 0.017,
+      complete: true, reason: 'ok', document: false,
+    });
   }
   for (const probe of ['livenessProbe', 'readinessProbe']) {
     assert.deepEqual(containers[0][probe].httpGet, { path: '/livez', port: 'health' });
