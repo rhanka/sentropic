@@ -280,7 +280,7 @@
         {#each entries as entry (entry.id)}
           <CompactPageRow {entry} {primary} {busy} phone={phone.current} canDelete={!account.readOnly}
             onprimary={(opener) => openPrimary(entry, opener)} onremove={(opener) => openDelete(entry, opener)}
-            onvisibility={!adminView && account.artifacts && canPublish ? (choice, opener) => openVisibility(entry, choice, opener) : undefined}
+            onvisibility={account.artifacts && canPublish && (!adminView || entry.isOwner) ? (choice, opener) => openVisibility(entry, choice, opener) : undefined}
             oncopy={announce} />
         {/each}
       </ul>

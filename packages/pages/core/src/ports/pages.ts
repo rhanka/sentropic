@@ -50,7 +50,7 @@ export type PageVisibility = {
   publicClosed?: true;
 };
 /** lastPublishedAt: when the version readers see was published. Absent when the store does not know it. */
-export type PageSummary = { id: string; title: string; createdAt: string; lastPublishedAt?: string } & Partial<PageVisibility>;
+export type PageSummary = { id: string; title: string; createdAt: string; lastPublishedAt?: string; isOwner?: true } & Partial<PageVisibility>;
 /** Newest publication first; a page without a known publication counts from its creation. */
 export const byLastPublished = (a: PageSummary, b: PageSummary) =>
   (Date.parse(b.lastPublishedAt ?? b.createdAt) || 0) - (Date.parse(a.lastPublishedAt ?? a.createdAt) || 0) ||

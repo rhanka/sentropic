@@ -18,9 +18,9 @@ test('page lists and sharing agree on the public state and respect named access'
   const post = (path: string, Cookie: string, body?: object) => call(path, {
     method: 'POST', headers: { ...sameOrigin(site), Cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-  const publish = async (html = testHtml): Promise<string> => {
+  const publish = async (html = testHtml, Cookie = owner): Promise<string> => {
     const response = await call('/upload/publish?title=Page', {
-      method: 'POST', headers: { ...sameOrigin(site), Cookie: owner, 'Content-Type': 'text/html' }, body: html,
+      method: 'POST', headers: { ...sameOrigin(site), Cookie, 'Content-Type': 'text/html' }, body: html,
     });
     assert.equal(response.status, 201, response.body);
     return JSON.parse(response.body).artifactId;
@@ -30,7 +30,7 @@ test('page lists and sharing agree on the public state and respect named access'
   const pageList = async (Cookie: string, path = '/api/pages') => {
     const response = await call(path, { headers: { Cookie } });
     assert.equal(response.status, 200, response.body);
-    return JSON.parse(response.body) as (PageVisibility & { id: string })[];
+    return JSON.parse(response.body) as (PageVisibility & { id: string; isOwner?: true })[];
   };
   const artifactsList = async (Cookie: string) => {
     const response = await post('/api/artifacts_list', Cookie, { workspaceRef: 'personal' });
@@ -50,6 +50,11 @@ test('page lists and sharing agree on the public state and respect named access'
   };
 
   const id = await publish();
+  const adminPage = await publish(testHtml, admin);
+  const all = await pageList(admin, '/admin/pages');
+  assert.equal((await pageList(owner)).find((page) => page.id === id)?.isOwner, true);
+  assert.equal(all.find((page) => page.id === id)?.isOwner, undefined);
+  assert.equal(all.find((page) => page.id === adminPage)?.isOwner, true);
   await expectState(id, { visibility: 'private', publicState: 'private', olderVersionVisible: false });
   const refused = await publish(refusedPage);
   const firstAttempt = await choose(refused, 'neutral');

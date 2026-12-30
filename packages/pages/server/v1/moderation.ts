@@ -23,12 +23,13 @@ export function createPagesModeration(options: PagesModerationOptions, publicPag
     }
   }
 
-  async function list(ownerId: string | null) {
+  async function list(ownerId: string | null, viewerId = ownerId) {
     const { rows } = await pool.query<PageCheckRow & {
       id: string; title: string | null; display_title: string | null; created_at: Date; published_at: Date | null;
+      owner_id?: string; lifecycle_state?: string;
     }>(
       `SELECT a.id, a.metadata->>'title' AS title, i.display_title, a.created_at, r.created_at AS published_at
-         ${publicPagesEnabled ? `, ${pageCheckColumns}` : ''}
+         ${publicPagesEnabled ? `, a.owner_id, a.lifecycle_state, ${pageCheckColumns}` : ''}
          FROM artifacts.artifacts a
          LEFT JOIN artifacts.artifact_current c ON c.artifact_id=a.id
          LEFT JOIN artifacts.releases r ON r.id=c.release_id
@@ -42,10 +43,11 @@ export function createPagesModeration(options: PagesModerationOptions, publicPag
     return rows.map((row) => {
       const { id, title, display_title, created_at, published_at } = row;
       const access = publicPagesEnabled ? listedVisibility(row) : undefined;
+      const ownActivePage = row.owner_id === viewerId && row.lifecycle_state === 'active';
       return {
         id, title: pageDisplayTitle(title ?? '', display_title), createdAt: created_at.toISOString(),
         ...(published_at && { lastPublishedAt: published_at.toISOString() }),
-        ...(access && { ...access, ...(ownerId && { state: windowState(access.publicState) }) }),
+        ...(access && { ...access, ...(ownerId && { state: windowState(access.publicState) }), ...(ownActivePage && { isOwner: true }) }),
       };
     }).sort(byLastPublished);
   }
@@ -53,7 +55,7 @@ export function createPagesModeration(options: PagesModerationOptions, publicPag
   return {
     async list(actor: SiteActor) {
       await admin(actor);
-      return list(null);
+      return list(null, principalOf(actor));
     },
     async listOwned(actor: SiteActor) {
       const principal = principalOf(actor);
