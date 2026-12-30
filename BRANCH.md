@@ -77,6 +77,7 @@
 - [ ] **Lot 1 — Wire and storage**
   - [x] Define and validate file and options records in `src/trunk/session-files.ts` and `src/trunk/session-options.ts`.
   - [x] Identify supported formats without decoding images or unpacking Office files.
+  - [x] Anchor storage and cleanup in private runtime directories.
   - [ ] Stream pieces into private directories, identify formats and apply limits and retention.
 - [ ] **Lot 2 — Workstation conversation**
   - [ ] Gate uploads and options on the conversation and its control lease.
