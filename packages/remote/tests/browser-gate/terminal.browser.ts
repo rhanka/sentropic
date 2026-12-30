@@ -173,7 +173,8 @@ test('should end writing with the general stop, and open its session again once 
   await press('recover.reactivate');
   await confirmPasskey(await popup);
   await page.getByText(fr('recover.done'), { exact: true }).waitFor({ timeout: 5_000 });
-  await page.getByText(fr('chat.feed.closed'), { exact: true }).waitFor();
+  await page.locator('#conversation').getByRole('status')
+    .and(page.getByText(fr('chat.feed.closed'), { exact: true })).waitFor();
   assert.equal(desk.all('term.open').length, 1, 'no reopening before the workstation returns');
   await screenshots(page, 'terminal-stop-lifted');
 
