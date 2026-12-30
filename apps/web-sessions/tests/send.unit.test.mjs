@@ -39,6 +39,24 @@ test('pressing is durable before the single click and a missing trace remains un
     delivery: { inputId: 'once', disposition: 'uncertain' }, remaining: 'Text' });
 });
 
+test('navigation while pressing is stored prevents the click, and a fresh send can observe its turn', async () => {
+  const result = await onPage('<textarea></textarea><button>Send</button>', ['page/typing'], async () => {
+    let bound = true;
+    let clicks = 0;
+    document.querySelector('button').onclick = () => { clicks++; };
+    const options = { document, composer: 'textarea', send: 'button', request: { inputId: 'moved', text: 'Text' },
+      signal: new AbortController().signal, check: () => bound ? undefined : 'wrong_session',
+      pressing: async () => { bound = false; return true; }, seen: () => ({ turnKey: 'user:one' }) };
+    const crossed = await fixture.sendInPage(options);
+    const cleaned = document.querySelector('textarea').value;
+    bound = true;
+    const applied = await fixture.sendInPage({ ...options, request: { inputId: 'fresh', text: 'Text' }, pressing: async () => true });
+    return JSON.stringify({ crossed, applied, cleaned, clicks });
+  });
+  assert.deepEqual(JSON.parse(result), { crossed: { inputId: 'moved', disposition: 'uncertain' },
+    applied: { inputId: 'fresh', disposition: 'applied', turnKey: 'user:one' }, cleaned: '', clicks: 1 });
+});
+
 test('Stop presses the visible native control in the bound conversation', async () => {
   const result = await onPage('<button class="stop">Stop</button>', ['page/stop'], async () => {
     const button = document.querySelector('button');
