@@ -161,14 +161,19 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       .map(({ args, cut }) => ({ args: questionsTold(args, unseen), cut })).find(({ args }) => args.length);
   }
 
+  const submittedFor = (message: Message, block: Permission, answer?: Given) =>
+    message.key === reading!.messages.at(-1)?.key && !message.end && block.tool === QUESTION &&
+      !block.outcome && block.expiresAt > Date.now() ? answer?.submitted : undefined;
+
   /** A request that waits. Once it is over, only what became of its answer stays. */
   function permissionOf(message: Message, block: Permission, agent: string): ChatBlock {
     const waits = reading!.requests.includes(block);
     // Told again, a request has another card: it is a new one, also under the finger.
     const id = number(JSON.stringify([message.key, block.key, block.card?.approvalId, block.card?.argsDigest,
       block.expiresAt, reading!.revision]));
-    const { value: chosen, said = [], open = true, lost = false, refused, submitted } = reading!.given?.(block) ?? {};
-    const submittedQuestion = block.tool === QUESTION && !block.outcome && !message.end ? submitted : undefined;
+    const answer = reading!.given?.(block);
+    const { value: chosen, said = [], open = true, lost = false, refused } = answer ?? {};
+    const submittedQuestion = submittedFor(message, block, answer);
     const who = agent || t(doc, 'chat.agent');
     const shown = {
       type: 'permission', id, toolCallId: id, toolName: block.tool, choices: [], controlled: true, cancelValue: null, disabled: true,
@@ -269,7 +274,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       const asks = (block: Permission) => {
         const waits = requests.includes(block);
         const answer = given?.(block);
-        return [waits, answer?.refused && !waits ? undefined : answer, answerable?.includes(block)] as const;
+        return [waits, answer?.refused && !waits ? undefined : answer, answerable?.includes(block), submittedFor(message, block, answer)] as const;
       };
       const blocks = message.blocks.filter((block) => block.type !== 'permission' || asks(block).some(Boolean));
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.

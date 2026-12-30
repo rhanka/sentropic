@@ -229,6 +229,20 @@ test('the submitted question stays disabled when the site withdraws its offer', 
   assert.deepEqual([f.text('.st-chatQuestion'), f.posts().length], [[], 1]);
 });
 
+test('a submitted question expires during a cut and leaves its receipt', async (t) => {
+  const expiresAt = cards.bash.page.data.data.expiresAt - 3_600_000 + 10_000;
+  const f = await reading(t, but(cards.question, { expiresAt }));
+  f.take();
+  await f.tap('SQLite');
+  const answer = examples.answers.find(({ card }: any) => card === 'question');
+  await f.tell(told(answer.receipt.page));
+  await f.site.cut();
+  await f.wait();
+  assert.equal(f.text('.st-chatQuestion').length, 1);
+  await f.advance(expiresAt - Date.now());
+  assert.deepEqual([f.text('.st-chatQuestion'), f.said(), f.posts().length], [[], APPLIED, 1]);
+});
+
 test('a question that the workstation does not name is read whole from its call, with one line that says where to answer', async (t) => {
   for (const detail of ['input needed', 'permission prompt']) await t.test(detail, async (t) => {
     const f = await reading(t, but(cards.subAgent, { detail }));

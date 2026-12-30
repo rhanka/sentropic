@@ -97,6 +97,23 @@ test('a pending answer blocks repeat taps and carries no final receipt until app
   assert.equal(confirmed.chosen, 'deny');
 });
 
+test('an applied answer leaves only its receipt after the question expires or a newer turn arrives', (t) => {
+  const input = { questions: [{ header: 'Build', question: 'Which one?', options: [{ label: 'A', description: '' }] }] };
+  const request = permission('AskUserQuestion', input);
+  const { render } = surface();
+  const given = (): Given => ({ value: 'deny', open: false, lost: false, said: ['chat.answer.applied'], submitted: { request: request.target } });
+  const options = { requests: [], answerable: [], given };
+  const asked = { key: 'private-turn', role: 'assistant' as const, blocks: [request], version: '1' };
+  const next = { key: 'newer', role: 'assistant' as const, blocks: [], version: '2' };
+  assert.equal(render(request, options).questions?.length, 1, 'a current question stays visible after the offer is withdrawn');
+  const older = render(request, { ...options, messages: [asked, next] });
+  assert.deepEqual([older.questions, older.labels.title, older.delivery], [undefined, '', 'chat.answer.applied']);
+  assert.equal(render(request, options).questions?.length, 1);
+  t.mock.method(Date, 'now', () => request.expiresAt);
+  const expired = render(request, options);
+  assert.deepEqual([expired.questions, expired.labels.title, expired.delivery], [undefined, '', 'chat.answer.applied']);
+});
+
 test('one complete question preserves option order and cannot grant outside that list', () => {
   const { answers, render, choose } = surface();
   const question = { header: 'System', question: 'Where?', multiSelect: false,

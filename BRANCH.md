@@ -76,3 +76,4 @@
   - [x] Keep checked attempts unconfirmed when matching text appears without a receipt.
   - [x] Place confirmed retries once in the transcript while retaining older unconfirmed attempts.
   - [x] Suppress duplicate instructions when a question call has a card.
+  - [x] Keep only the receipt when a submitted question expires or a newer turn starts.
