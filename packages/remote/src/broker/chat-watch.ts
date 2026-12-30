@@ -1,5 +1,5 @@
 import { isSxRecord, isSxWatch, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
-import type { SxEvent, SxWatch } from '#cluster-mesh/trunk';
+import type { SessionOptionsState, SxEvent, SxWatch } from '#cluster-mesh/trunk';
 import { CreditLedger, windowBytes, windowRecords } from './flow.ts';
 import type { BrokerClock } from './protocol.ts';
 
@@ -8,6 +8,7 @@ export interface ChatSink {
   authorized?(): boolean;
   /** Resolve only after the bounded projection has room for more records. */
   onEvent(event: SxEvent): void | Promise<void>;
+  onOptions?(state: SessionOptionsState): void;
   onUnavailable(): void;
   onClose(reason: 'parked' | 'closed'): void;
 }
@@ -32,6 +33,7 @@ export class ChatWatch {
   #cancel?: () => void;
   #closed = false;
   #pending = 0;
+  options?: SessionOptionsState;
 
   constructor(ch: number, sid: string, sink: ChatSink, live: () => boolean,
               send: (grant: Grant) => boolean, checkpoint?: ChatCheckpoint) {
@@ -43,6 +45,12 @@ export class ChatWatch {
   }
 
   get closed() { return this.#closed; }
+
+  receiveOptions(state: SessionOptionsState) {
+    if (this.#closed || !this.#live() || state.revision <= (this.options?.revision ?? 0)) return;
+    this.options = state;
+    this.#sink.onOptions?.(state);
+  }
 
   /**
    * The workstation may still send one record of any size, a receipt included, without new credit,

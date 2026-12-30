@@ -93,7 +93,7 @@
   - [x] Record the site handoff, evidence and live checks in `ATTACH-B1.md`.
 - [x] **Integration** — Merge the local Pages comments and composer baseline.
 - [ ] **B2 — Site**
-  - [ ] Carry the options announcement to the conversation feed.
+  - [x] Carry the options announcement to the conversation feed.
   - [ ] Stream the upload under the message authorization and control lease.
   - [ ] Pass ordered attachment identifiers on the existing message path.
   - [ ] Exercise route, transport and message limits with synthetic requests.

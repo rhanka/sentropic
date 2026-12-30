@@ -1584,7 +1584,8 @@ export class RemoteBroker {
     const watch = new ChatWatch(mapping.ch, channel.sid, sink,
       () => this.#chatLive(channel, view), frame => this.#sendTrunk(mapping.link, frame), checkpoint);
     mapping.chat.watch = watch;
-    return watch.start(this.#clock, this.#chatDiscoveryMs);
+    return watch.start(this.#clock, this.#chatDiscoveryMs) &&
+      this.#sendTrunk(mapping.link, { t: 'x-sx-options', ch: mapping.ch, kind: 'query' });
   }
 
   #chatLive(channel: Channel, view: ChatView): boolean {
@@ -1927,6 +1928,11 @@ export class RemoteBroker {
       if (!mapping.chat?.watch?.receive(record, encodedBytes)) this.#dropLink(link, 'protocol-error');
       return;
     }
+    if (record.t === 'x-sx-options') {
+      mapping.chat?.watch?.receiveOptions(record);
+      return;
+    }
+    if (record.t === 'x-sx-file') return;
     // Leave the original binding live for exits and withdrawals. Ignore all
     // further stream frames, including gaps, without advancing either cursor.
     if (channel.waitingForObserve && (record.t === 'term.out' || record.t === 'term.gap' || record.t === 'term.opened')) {
