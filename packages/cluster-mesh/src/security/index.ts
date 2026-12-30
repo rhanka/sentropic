@@ -27,4 +27,5 @@ export { suspensionOf, type Suspension, type SuspensionStep } from './suspension
 export { createSecurity, SecurityUnavailableError, type Security, type SecurityOptions } from './security.js';
 export { createMemorySecurityStore, type MemorySecurityStoreOptions } from './memory.js';
 export { createPostgresSecurityStore, type SecurityPgExecutor, type SecurityPostgresOptions } from './postgres.js';
+export { refusalMessage, type RefusalMessageOptions } from './messages.js';
 export { matchSecretRule } from '../shared/secret-text.js';

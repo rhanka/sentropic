@@ -24,6 +24,7 @@ export interface SecurityPostgresOptions {
 
 const time = (value: unknown): string => new Date(value as string | Date).toISOString();
 const timeOrNull = (value: unknown): string | null => (value == null ? null : time(value));
+const actorOrNull = (value: unknown): string | null => (value == null ? null : String(value));
 const reasonsOf = (value: unknown): StoredStrike['reasons'] =>
   (typeof value === 'string' ? JSON.parse(value) : value) as StoredStrike['reasons'];
 const strikeOf = (row: Row): StoredStrike => ({
@@ -31,6 +32,7 @@ const strikeOf = (row: Row): StoredStrike => ({
   admittedAt: time(row.admitted_at), admissionId: String(row.admission_id), trace: row.trace === true,
   reasons: reasonsOf(row.reasons),
   liftedAt: timeOrNull(row.lifted_at), cancelledAt: timeOrNull(row.cancelled_at),
+  liftedBy: actorOrNull(row.lifted_by), cancelledBy: actorOrNull(row.cancelled_by),
 });
 
 /**

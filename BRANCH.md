@@ -43,4 +43,5 @@
   - [x] Purge expired reports while preserving remembered steps.
   - [x] Ship a checksummed PostgreSQL manifest for hosts.
   - [x] Require validated settings when creating the module.
+  - [x] Expose assistant refusal text and administrator audit actors.
 - [ ] **Lot 2**: CI green, review, publication on npm.

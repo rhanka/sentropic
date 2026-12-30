@@ -66,6 +66,8 @@ export interface StoredStrike extends Strike {
   /** A store-assigned identity, in write order within an account. */
   readonly id: string;
   readonly admissionId: string;
+  readonly liftedBy: string | null;
+  readonly cancelledBy: string | null;
 }
 
 export type StrikeReport = Pick<StoredStrike, 'ref' | 'reasons' | 'admissionId' | 'admittedAt'>;

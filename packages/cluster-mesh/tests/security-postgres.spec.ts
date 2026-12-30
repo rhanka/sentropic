@@ -23,7 +23,7 @@ describe('security PostgreSQL store', () => {
     const read = (row: Record<string, unknown>) => recording(() => [{ now: new Date(time), ...row }]).store.strikes(alice);
     const known = { now: time, strikes: [{
       id: '7', at: time, admittedAt: time, admissionId: 'one', trace: false, ref: 'v1',
-      reasons: strike.reasons, liftedAt: null, cancelledAt: time,
+      reasons: strike.reasons, liftedAt: null, cancelledAt: time, liftedBy: null, cancelledBy: 'admin',
     }] };
     expect(await read(strike)).toEqual(known);
     expect(await read({ ...strike, reasons: JSON.stringify(strike.reasons) })).toEqual(known);
@@ -54,7 +54,7 @@ describe('security PostgreSQL store', () => {
     await store.lift(alice, {
       from: {
         id: '7', at: time, admittedAt: time, admissionId: 'one', trace: false,
-        ref: 'v1', reasons: strike.reasons, liftedAt: null, cancelledAt: null,
+        ref: 'v1', reasons: strike.reasons, liftedAt: null, cancelledAt: null, liftedBy: null, cancelledBy: null,
       }, through: '7',
     }, 'admin');
     for (const { text, values } of statements) {

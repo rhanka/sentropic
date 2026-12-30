@@ -68,7 +68,7 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
         || history.some((row) => row.admissionId === admissionId);
       const strike: StoredStrike = {
         id: String(++nextId), at, admissionId, admittedAt: iso(admitted), trace,
-        ref, reasons: structuredClone(reasons), liftedAt: null, cancelledAt: null,
+        ref, reasons: structuredClone(reasons), liftedAt: null, liftedBy: null, cancelledAt: null, cancelledBy: null,
       };
       const previous = history.at(-1);
       history.push(strike);
@@ -87,26 +87,26 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
         strike.cancelledAt === null && BigInt(strike.id) > BigInt(latest) ? strike.id : latest, last.strike.id);
       return { now: nowAt, last: { ...last, strike: structuredClone(last.strike), through } };
     },
-    async cancel(of, ref, _by, settings) {
+    async cancel(of, ref, by, settings) {
       const nowAt = now().toISOString();
       const history = historyOf(of);
       if (!history.some((strike) => strike.ref === ref && strike.cancelledAt === null)) return;
       const before = activeSuspension(lastSuspensionStep(history, settings, nowAt), nowAt);
       const cancelled = history.map((strike) =>
-        strike.ref === ref && strike.cancelledAt === null ? { ...strike, cancelledAt: nowAt } : strike);
+        strike.ref === ref && strike.cancelledAt === null ? { ...strike, cancelledAt: nowAt, cancelledBy: by } : strike);
       const mustOpen = !before || before.strike.ref === ref;
       const promoted = mustOpen ? activeSuspension(lastSuspensionStep(cancelled, settings, nowAt), nowAt) : undefined;
       const keptOpen = promoted ? cancelled.map((strike) => (
         compareStrikes(strike, promoted.strike) >= 0 && strike.cancelledAt === null
         && (strike.liftedAt === null || Date.parse(strike.liftedAt) > Date.parse(nowAt))
-          ? { ...strike, liftedAt: nowAt } : strike
+          ? { ...strike, liftedAt: nowAt, liftedBy: by } : strike
       )) : cancelled;
       saveHistory(of, keptOpen);
     },
-    async lift(of, { from, through }) {
+    async lift(of, { from, through }, by) {
       change(of, (strike, time) => (compareStrikes(strike, from) >= 0 && BigInt(strike.id) <= BigInt(through)
         && strike.liftedAt === null && strike.cancelledAt === null
-        ? { ...strike, liftedAt: time } : strike));
+        ? { ...strike, liftedAt: time, liftedBy: by } : strike));
     },
     async purge(app, settings) {
       const time = now().getTime();

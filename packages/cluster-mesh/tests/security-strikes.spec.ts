@@ -187,4 +187,19 @@ onEachStore('security strikes', (open) => {
     expect((await world.store.strikes({ app: 'pages', account: 'alice' })).strikes).toMatchObject([{ ref: 'v1', liftedAt: null }]);
     await expect(security.lift('alice', '')).rejects.toThrow('by is required');
   });
+
+  it('keeps the actors and times of the first lift and cancellation', async () => {
+    const world = open();
+    const security = securityOn(world);
+    const permit = await permitFor(security);
+    await security.strike(permit, bad('v1'));
+    await security.lift('alice', 'lift-admin');
+    await world.wait(MINUTE);
+    await security.cancel('alice', 'v1', 'cancel-admin');
+    await security.cancel('alice', 'v1', 'later-admin');
+    expect((await world.store.strikes(permit)).strikes).toMatchObject([{
+      liftedAt: permit.admittedAt, liftedBy: 'lift-admin',
+      cancelledAt: new Date(Date.parse(permit.admittedAt) + MINUTE).toISOString(), cancelledBy: 'cancel-admin',
+    }]);
+  });
 });
