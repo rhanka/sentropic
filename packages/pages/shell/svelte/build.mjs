@@ -82,10 +82,19 @@ import { tick, untrack }`],
           }
         }
         if (path.endsWith('/@sentropic/design-system-svelte/dist/Modal.svelte')) {
-          // Let controls such as the Combobox dismiss their popup first on Escape.
-          const keydown = 'if (!open) return;\n\tif (event.key === "Escape")';
-          if (!source.includes(keydown)) throw new Error('Recheck nested popups after updating the design system.');
-          source = source.replace(keydown, keydown.replace('!open', '!open || event.defaultPrevented'));
+          // Keep the underlying dialog visible and inert while a confirmation owns focus.
+          const adaptations = [
+            ['if (!open) return;\n\tif (event.key === "Escape")',
+              'if (!open || event.defaultPrevented || dialog?.inert) return;\n\tif (event.key === "Escape")'],
+            ['children, footer, onclose,', 'children, footer, headingIcon, onclose,'],
+            ['<header class="st-modal__header">', '<header class="st-modal__header">{@render headingIcon?.()}'],
+            ['tick().then(() => closeButton?.focus());',
+              'tick().then(() => (dialog?.querySelector("[data-modal-initial-focus]") ?? closeButton)?.focus());'],
+          ];
+          for (const [before, after] of adaptations) {
+            if (!source.includes(before)) throw new Error('Recheck Pages confirmations after updating the design system.');
+            source = source.replace(before, after);
+          }
         }
         const { js, css, warnings } = compile(source, { filename: path, generate: 'client', css: 'external' });
         if (css) styles.set(relative(app, path), css.code);
