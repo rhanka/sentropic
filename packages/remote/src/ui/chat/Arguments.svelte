@@ -26,8 +26,8 @@
 {/each}
 
 <style>
-  .argument { margin-block: .375rem; font-size: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
-  code { display: block; unicode-bidi: isolate; tab-size: 4; }
+  .argument { margin-block: .375rem; font: var(--remote-chat-secondary) var(--st-font-sans); white-space: pre-wrap; overflow-wrap: anywhere; }
+  code { display: block; font: var(--remote-chat-code) var(--st-font-mono, monospace); unicode-bidi: isolate; tab-size: 4; }
   .line { min-height: 1lh; }
   .removed { background: color-mix(in srgb, #ef4444 15%, transparent); }
   .added { background: color-mix(in srgb, #22c55e 15%, transparent); }

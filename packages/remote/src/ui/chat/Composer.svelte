@@ -106,7 +106,7 @@
   }
   textarea {
     box-sizing: border-box; field-sizing: content; resize: none; width: 100%; display: block;
-    font: 400 .75rem/1.25rem var(--st-font-sans); color: inherit; background: transparent; border: 0;
+    font: var(--remote-chat-input) var(--st-font-sans); color: inherit; background: transparent; border: 0;
     padding: .625rem 0; min-height: 2.5rem; max-height: min(9rem, calc(var(--remote-viewport-height, 100dvh) * .3));
   }
   .shut, .shut :global(.chat-composer-surface) { background: var(--st-semantic-surface-subtle); }
@@ -123,7 +123,7 @@
   }
   .compose :global(.ml-auto button:disabled) { opacity: .6; cursor: default; }
   .compose :global(.chat-composer-stop-button) { color: inherit; background: var(--st-semantic-surface-subtle); }
-  .model, p { margin: 0; font-size: .6875rem; color: var(--st-semantic-text-secondary); }
+  .model, p { margin: 0; font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
   /* In line with the text of the field. */
   p { padding-inline: .5rem; }
   .model { display: flex; align-items: center; gap: .375rem; min-width: 0; padding-left: .5rem; }
@@ -136,8 +136,5 @@
     .compose :global(.ml-auto button)::after {
       content: ''; position: absolute; inset: 0 -6px -12px; min-width: 44px; min-height: 44px;
     }
-  }
-  @supports (-webkit-touch-callout: none) {
-    @media (pointer: coarse) { textarea { font-size: 1rem; } }
   }
 </style>

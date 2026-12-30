@@ -38,6 +38,6 @@
   - [x] Preserve history control focus through loading and suppress the outline during programmatic focus transfers.
   - [x] Cover loading, focus restoration and keyboard entry in `packages/remote/tests/browser-gate/phone.browser.ts`.
 - [ ] **Lot 2 — Responsive typography**
-  - [ ] Apply the desktop and phone font metrics and preserve touch target dimensions.
+  - [x] Apply the desktop and phone font metrics while retaining touch target minimums.
   - [ ] Cover computed styles and narrow layouts in `packages/remote/tests/browser-gate/pane.browser.ts`.
   - [ ] Run the Remote browser gate and compare captures on GitHub.

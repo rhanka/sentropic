@@ -158,7 +158,7 @@
     margin: 0 auto; width: min(100%, 840px); min-height: 0; flex: auto;
     display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto auto auto;
   }
-  .status :global(p) { margin: .5rem; text-align: center; font-size: .8125rem; }
+  .status :global(p) { margin: .5rem; text-align: center; font: var(--remote-chat-secondary) var(--st-font-sans); }
   .status :global(p[data-empty]) { white-space: pre-line; }
   .status :global(p:empty) { display: none; }
   .column:has(> .status > :global(p[data-empty]:not(:empty))) {
@@ -178,27 +178,26 @@
   .timeline :global(.st-chatThread) { height: 100%; box-sizing: border-box; overflow-anchor: none; scroll-behavior: auto; }
   .timeline :global(.st-chatThread__list) { flex: none; }
   .timeline :global(.st-chatMessage__body), .timeline :global(.st-chatMessage__bubble) { width: 100%; box-sizing: border-box; }
-  .timeline :global(.st-chatMessage__bubble) { font-size: .75rem; line-height: 1rem; overflow-wrap: anywhere; }
+  .timeline :global(.st-chatMessage__bubble) { overflow-wrap: anywhere; }
   .timeline :global(.st-chatMessage__text) { white-space: pre-wrap; }
   .timeline :global(.st-chatMessage--user .st-chatMessage__bubble) { border: 0; }
   .timeline :global(.st-collapsible) {
-    --st-component-collapsible-sm-fontSize: .6875rem;
     --st-component-collapsible-sm-paddingBlock: 2px;
     --st-component-collapsible-sm-paddingInline: 0;
     --st-component-accordion-text: var(--st-semantic-text-secondary);
-    width: 85%; font-size: .6875rem; overflow-wrap: anywhere;
+    width: 85%; font: var(--remote-chat-secondary) var(--st-font-sans); overflow-wrap: anywhere;
   }
-  h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .96875rem; line-height: 1.5rem; margin: 0; }
+  h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--remote-chat-session) var(--st-font-sans); margin: 0; }
   /* Keep the heading for navigation when the header already shows the session name. */
   :global(#main-panel:has(> [slot=header-actions]:not([hidden]) .remote-name)) .timeline h1 {
     position: absolute; width: 1px; height: 1px; clip-path: inset(50%);
   }
   button { border: 1px solid var(--st-semantic-border-subtle); padding: .5rem; color: inherit;
-    background: var(--st-semantic-surface-default); font-size: .75rem; cursor: pointer; }
+    background: var(--st-semantic-surface-default); cursor: pointer; }
   .latest { position: absolute; right: 1rem; bottom: .5rem; }
   .older { align-self: center; }
   .doubt { display: flex; flex-wrap: wrap; }
   .doubt button { flex: 1 0 auto; }
-  .note { margin: 0; padding: 0 1rem; font-size: .6875rem; color: var(--st-semantic-text-secondary); }
+  .note { margin: 0; padding: 0 1rem; font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
   @media (any-pointer: coarse) { .doubt button { min-height: 44px; } }
 </style>

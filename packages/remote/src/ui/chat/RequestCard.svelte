@@ -145,8 +145,9 @@
 {/if}
 
 <style>
-  .more { color: var(--st-semantic-text-secondary); font-size: .6875rem; }
+  .more { color: var(--st-semantic-text-secondary); font: var(--remote-chat-detail) var(--st-font-sans); }
   .seen { visibility: hidden; }
-  p, pre { margin: .25rem 0; font-size: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  p, pre { margin: .25rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  p { font: var(--remote-chat-secondary) var(--st-font-sans); }
   div :global(.st-chatQuestion__stack) { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

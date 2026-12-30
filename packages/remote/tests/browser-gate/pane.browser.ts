@@ -73,8 +73,8 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     assert.equal(await split.getAttribute('aria-valuenow'), '30');
     assert.equal((await split.boundingBox())!.height, 44);
     const tree = pane.locator('[data-zone=tree]');
-    assert.equal(await tree.locator('.st-chatSessionList__title').first().evaluate(node => getComputedStyle(node).fontSize), '13px');
-    assert.equal(await tree.locator('.st-chatSessionList__meta').first().evaluate(node => getComputedStyle(node).fontSize), '11px');
+    assert.equal(await tree.locator('.st-chatSessionList__title').first().evaluate(node => getComputedStyle(node).fontSize), '14px');
+    assert.equal(await tree.locator('.st-chatSessionList__meta').first().evaluate(node => getComputedStyle(node).fontSize), '14px');
     assert.equal(await tree.getByText("agent", { exact: true }).filter({ visible: true }).count(), 0);
     const last = tree.locator('[data-row]').last();
     const box = (await tree.boundingBox())!;
@@ -223,9 +223,9 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
   const thread = page.locator('#conversation').getByRole('log');
   const draft = page.locator('#conversation textarea');
   await thread.getByText('Escape restores focus to the menu button.').waitFor({ timeout: 5000 });
-  assert.deepEqual(await thread.locator('.st-chatMessage__text').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]), ['12px']);
-  assert.equal(await draft.evaluate(node => getComputedStyle(node).fontSize), '12px');
-  assert.equal(await page.locator('.remote-name > strong').evaluate(node => getComputedStyle(node).fontSize), '15.5px');
+  assert.deepEqual(await thread.locator('.st-chatMessage__text').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]), ['15px']);
+  assert.equal(await draft.evaluate(node => getComputedStyle(node).fontSize), '16px');
+  assert.equal(await page.locator('.remote-name > strong').evaluate(node => getComputedStyle(node).fontSize), '14px');
   assert.equal(await page.locator('.remote-tabs').count(), 0);
   await draft.fill('Still writing', { timeout: 5000 });
   await thread.evaluate(el => { el.scrollTop = 100; });
@@ -274,8 +274,8 @@ test('should keep the title and centered composer at their production sizes with
   const composer = page.locator('#conversation textarea');
   await composer.waitFor();
   assert.equal(await page.locator('.remote-tabs').count(), 0);
-  assert.equal(await page.locator('.remote-name > strong').evaluate(node => getComputedStyle(node).fontSize), '15.5px');
-  assert.equal(await composer.evaluate(node => getComputedStyle(node).fontSize), '12px');
+  assert.equal(await page.locator('.remote-name > strong').evaluate(node => getComputedStyle(node).fontSize), '14px');
+  assert.equal(await composer.evaluate(node => getComputedStyle(node).fontSize), '15px');
   const center = await composer.evaluate(node => {
     const style = getComputedStyle(node);
     return parseFloat(style.paddingBlockStart) + parseFloat(style.lineHeight) / 2 - node.clientHeight / 2;

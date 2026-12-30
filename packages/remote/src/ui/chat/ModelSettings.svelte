@@ -44,5 +44,5 @@
 {/if}
 
 <style>
-  span { font-size: .6875rem; overflow-wrap: anywhere; }
+  span { font: var(--remote-chat-detail) var(--st-font-sans); overflow-wrap: anywhere; }
 </style>

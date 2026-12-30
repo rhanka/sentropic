@@ -83,6 +83,6 @@
 {#if turn.outcome}<p role="status">{turn.outcome}</p>{/if}
 
 <style>
-  p, small { display: block; margin: 0; font-size: .75rem; color: var(--st-semantic-text-secondary); }
+  p, small { display: block; margin: 0; font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .25rem 0; }
 </style>

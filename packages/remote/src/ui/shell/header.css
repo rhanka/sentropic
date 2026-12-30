@@ -72,7 +72,10 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   grid-template-rows: auto auto minmax(0, 1fr);
   border-right: 1px solid var(--st-semantic-border-subtle);
 }
-#remote-root .remote-pane { font-size: 1rem; }
+#remote-root .remote-pane { font: var(--remote-chat-session) var(--st-font-sans); }
+#remote-root .remote-pane .groupLine .group { font: 660 var(--remote-chat-session) var(--st-font-sans); }
+#remote-root .remote-pane .repo .group { font-weight: 520; }
+#remote-root .remote-pane .st-panelSection__title { font: 600 var(--remote-chat-button) var(--st-font-sans); }
 #remote-root .remote-pane .st-navShell__body { padding: 0; }
 #remote-root aside > .st-filterBar { padding: var(--st-spacing-3); align-items: center; }
 #remote-root .remote-text { flex: 1 0 100%; display: grid; justify-items: start; gap: var(--st-spacing-2); }
@@ -104,7 +107,7 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 .remote-pane [data-row] .leaf .st-agentRow__toggle,
 .remote-pane [data-row] .unknownRole .st-agentRow__role { display: none; }
 .remote-pane [data-row] .st-agentRow__role {
-  font-size: .8125rem; font-weight: 620; color: inherit; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 620 var(--remote-chat-secondary) var(--st-font-sans); color: inherit; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .remote-pane [data-row] .st-agentRow__role::after { content: ' ·'; font-weight: 400; }
 /* Centre the guide on the conductor chevron, with room for either a role or a plain title. */
@@ -138,7 +141,7 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 #remote-root .remote-pane [data-row] .st-chatSessionList__item .st-agentRow__name {
   flex: 1 1 auto;
   min-width: 0;
-  font: 400 .8125rem/1.35 var(--st-font-sans);
+  font: var(--remote-chat-session) var(--st-font-sans);
 }
 .remote-pane [data-row] .st-chatSessionList__item :is(.st-chatSessionList__meta, .st-chatSessionList__last, .st-chatSessionList__end) {
   position: absolute;
@@ -147,7 +150,7 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   clip-path: inset(50%);
 }
 /* What a person has to know before a tap stands before the state, or in its place. */
-.remote-pane [data-row] .remote-mark { order: 3; flex: none; font-size: .75rem; color: var(--st-semantic-text-secondary); }
+.remote-pane [data-row] .remote-mark { order: 3; flex: none; font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
 .remote-pane [data-row] [data-marked]:not(:has([data-shown])) .st-chatSessionList__sign { display: none; }
 /* The title and the sign always win: a mark that has no room for them stays in the tooltip and in the spoken text. */
 .remote-pane [data-row] .st-agentRow button.st-chatSessionList__item { container: remote-row / inline-size; flex: 1 1 0; }
@@ -226,9 +229,9 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 .remote-pane .paneActivity.reply { height: 100%; padding: 0 .75rem; }
 .remote-request {
   width: 100%; display: flex; gap: .375rem; align-items: center; min-height: 44px;
-  font: 450 .875rem/1.35 var(--st-font-sans); color: inherit; padding: 0; cursor: pointer;
+  font: 450 var(--remote-chat-session) var(--st-font-sans); color: inherit; padding: 0; cursor: pointer;
   text-align: start; background: transparent;
 }
 .remote-request > span:nth-child(2) { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.remote-request small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: .75rem; color: var(--st-semantic-text-secondary); }
+.remote-request small { display: block; overflow: hidden; text-overflow: ellipsis; font: var(--remote-chat-secondary) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
 .remote-request:hover { background: var(--st-component-selectableRow-hoverBackground); }

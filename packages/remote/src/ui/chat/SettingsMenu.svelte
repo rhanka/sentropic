@@ -74,7 +74,7 @@
 <style>
   button, .setting, strong {
     display: flex; align-items: center; gap: .375rem; min-width: 0; padding: 0 .25rem;
-    font-size: .6875rem; color: var(--st-semantic-text-primary);
+    font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-primary);
   }
   button { background: transparent; border: 0; cursor: pointer; height: 2rem; }
   span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
