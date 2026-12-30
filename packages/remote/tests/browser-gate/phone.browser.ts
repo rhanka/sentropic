@@ -537,7 +537,7 @@ test('should say that a stop never left when control is held elsewhere', async (
   turn.words('I am reading the file.');
   const { page, desk, conversation } = await opened(t, turn.events, short);
   desk.says.control = 'refused-held';
-  await conversation.getByRole('button', { name: fr('chat.stop'), exact: true }).tap({ timeout: 5_000 });
+  await conversation.getByRole('button', { name: fr('chat.stop'), exact: true }).tap({ position: { x: 1, y: 43 }, timeout: 5_000 });
   const said = conversation.getByText(fr('chat.stopUnsent'));
   await said.waitFor({ timeout: 5_000 });
   assert.ok(await inSight(heldNotice(page)));
@@ -823,17 +823,17 @@ async function relay(page: Page, rows: Record<string, object>) {
 }
 
 // Test the actual hit area, including the transparent part outside the artwork.
-async function target(part: Locator, drawnWidth: number, drawnHeight: number, below = false) {
-  const hit = await part.evaluate((node, below) => {
+async function target(part: Locator, width: number, height: number) {
+  const hit = await part.evaluate(node => {
     const r = node.getBoundingClientRect();
     const x = r.x + r.width / 2 - 22;
-    const y = below ? r.top : r.y + r.height / 2 - 22;
+    const y = r.y + r.height / 2 - 22;
     for (const dx of [1, 22, 43]) for (const dy of [1, 22, 43]) {
       if (!node.contains(document.elementFromPoint(x + dx, y + dy))) return [dx, dy, node.className];
     }
     return [r.width, r.height];
-  }, below);
-  assert.deepEqual(hit, [drawnWidth, drawnHeight]);
+  });
+  assert.deepEqual(hit, [width, height]);
 }
 
 test('should fit one session header and composer with separate touch targets at 360 px', async (t) => {
@@ -874,7 +874,7 @@ test('should fit one session header and composer with separate touch targets at 
     const style = getComputedStyle(node);
     return [style.outlineStyle, style.borderWidth, style.boxShadow];
   }), ['none', '0px', 'none']);
-  await target(sendOf(page), 32, 32, true);
+  await target(sendOf(page), 44, 44);
   for (const action of [words('fr').copy, words('fr').edit]) {
     await target(conversation.getByRole('button', { name: action, exact: true }), 26, 24);
   }
@@ -1209,7 +1209,7 @@ test('should take control and send one answer for a double tap, and keep its lin
   assert.equal(await inSight(request), true, 'from its title to its last button');
   answers({ status: 200, disposition: 'applied' });
   desk.says.control = 'later';
-  await target(conversation.getByRole('button', { name: fr('chat.stop'), exact: true }), 32, 32, true);
+  await target(conversation.getByRole('button', { name: fr('chat.stop'), exact: true }), 44, 44);
   const { x, y } = await middle(yes);
   await page.touchscreen.tap(x, y);
   await page.touchscreen.tap(x, y);

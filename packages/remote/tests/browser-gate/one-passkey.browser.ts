@@ -131,7 +131,7 @@ for (const theme of ['light', 'dark'] as const) {
     });
     const bounds = (await send.boundingBox())!;
     assert.ok(bounds.y + bounds.height <= 460 && bounds.y >= 30, JSON.stringify(bounds));
-    await send.tap();
+    await send.tap({ position: { x: 1, y: 43 } });
     await conversation.getByRole('log').getByText(fr('chat.received'), { exact: true }).waitFor();
     assert.deepEqual(posted, [{ content: 'Vérifie aussi la navigation par tabulation.', epoch: '1' }]);
     assert.deepEqual(acquires.map(({ action, acquireChallengeId }) => [action, acquireChallengeId]), [['acquire', undefined]]);

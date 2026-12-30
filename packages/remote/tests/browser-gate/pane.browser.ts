@@ -355,13 +355,15 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
       assert.deepEqual(await metrics(composer.locator('.setting').first()), ['11px', '17px']);
       const bounds = (await send.boundingBox())!;
       const bar = (await composer.boundingBox())!;
-      assert.deepEqual([bounds.width, bounds.height, bar.y + bar.height - bounds.y - bounds.height], [32, 32, 8]);
+      const below = bar.y + bar.height - bounds.y - bounds.height;
       if (phone) {
-        assert.equal(await send.evaluate(button => {
-          const { left, bottom } = button.getBoundingClientRect();
-          return document.elementFromPoint(left - 5, bottom + 7) === button;
-        }), true);
-      }
+        assert.deepEqual([bounds.width, bounds.height, below], [44, 44, 0]);
+        assert.deepEqual(await send.evaluate(button => {
+          const { width, height, bottom } = getComputedStyle(button, '::before');
+          const rect = button.getBoundingClientRect();
+          return [width, height, bottom, document.elementFromPoint(rect.left + 1, rect.bottom - 1) === button];
+        }), ['32px', '32px', '8px', true]);
+      } else assert.deepEqual([bounds.width, bounds.height, below], [32, 32, 8]);
       assert.deepEqual(await metrics(conversation.locator('.chat-message-action-button').first()), ['13px', '19px']);
       if (phone) {
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
@@ -383,8 +385,8 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
         const stop = composer.getByRole('button', { name: messages['chat.stop'].fr, exact: true });
         await stop.waitFor();
         const [left, right] = [(await stop.boundingBox())!, (await send.boundingBox())!];
-        assert.deepEqual([left.width, left.height, left.y], [32, 32, right.y]);
-        assert.ok(left.x + left.width < right.x);
+        const gap = right.x - left.x - left.width;
+        assert.deepEqual([left.width, left.height, left.y, gap], phone ? [44, 44, right.y, 0] : [32, 32, right.y, 8]);
         assert.equal(await send.isDisabled(), true);
         assert.equal(await input.inputValue(), 'Vérifie le retour du focus.');
         await shot('running');

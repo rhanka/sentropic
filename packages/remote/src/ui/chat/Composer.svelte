@@ -126,17 +126,25 @@
   .compose :global(.ml-auto) { margin-left: auto; flex: none; gap: .5rem; }
   .compose :global(.ml-auto button:focus-visible) { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: 2px; }
   .compose :global(.ml-auto button) {
+    --remote-action-background: var(--st-semantic-action-primary);
     width: 2rem; height: 2rem; display: grid; place-items: center; border: none; cursor: pointer;
-    color: var(--st-semantic-action-primaryText, white); background: var(--st-semantic-action-primary); border-radius: .25rem;
+    color: var(--st-semantic-action-primaryText, white); background: var(--remote-action-background); border-radius: .25rem;
   }
   .compose :global(.ml-auto button:disabled) { opacity: .6; cursor: default; }
-  .compose :global(.ml-auto .chat-composer-stop-button) { color: var(--st-semantic-text-secondary); background: transparent; }
-  .compose :global(.ml-auto .chat-composer-stop-button:hover:not(:disabled)) { background: var(--st-semantic-surface-subtle); }
+  .compose :global(.ml-auto .chat-composer-stop-button) { color: var(--st-semantic-text-secondary); --remote-action-background: transparent; }
+  .compose :global(.ml-auto .chat-composer-stop-button:hover:not(:disabled)) { --remote-action-background: var(--st-semantic-surface-subtle); }
   @media (any-pointer: coarse) {
     .compose :global(.ml-auto) { gap: 12px; }
-    .compose :global(.ml-auto button) { position: relative; }
-    .compose :global(.ml-auto button)::after {
-      content: ''; position: absolute; inset: -4px -6px -8px; min-width: 44px; min-height: 44px;
+    /* Keep the artwork on the 32 px row. Its native button includes the surrounding touch area. */
+    .compose :global(.ml-auto button) {
+      --remote-action-inset: 4px 6px 8px;
+      box-sizing: border-box; width: 44px; height: 44px; position: relative;
+      margin: -4px -6px -8px; padding: var(--remote-action-inset); background: transparent; border-radius: 0;
     }
+    .compose :global(.ml-auto button)::before {
+      content: ''; position: absolute; inset: var(--remote-action-inset); pointer-events: none;
+      background: var(--remote-action-background); border-radius: .25rem;
+    }
+    .compose :global(.ml-auto button svg) { position: relative; }
   }
 </style>

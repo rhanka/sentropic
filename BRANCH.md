@@ -89,3 +89,4 @@
   - [x] Attach an early Claude terminal echo when its send is confirmed.
 - [ ] **Lot 7 — PR 1443 browser gate**
   - [x] Keep the refused message recoverable from its own action after the pending label changes.
+  - [x] Give Send and Stop native 44 px touch areas and check the corners and the approved artwork.
