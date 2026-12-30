@@ -114,6 +114,24 @@ onEachStore('security strikes', (open) => {
     expect((await report(security, 'v1'))!.retryAfterSeconds).toBeLessThanOrEqual(301);
   });
 
+  it.each(['suspended', 'administrator_required'])('cancels a %s closure immediately when a trace exists', async (code) => {
+    const world = open();
+    const security = securityOn(world, { suspension: { stepsMinutes: [1] } });
+    const needsAdmin = code === 'administrator_required';
+    if (needsAdmin) {
+      await report(security, 'previous');
+      await world.wait(MINUTE);
+    }
+    const pending = await permitFor(security);
+    expect(await report(security, 'closing')).toMatchObject({ code });
+    await world.wait(10_000);
+    await security.strike(pending, bad('trace'));
+    await security.cancel('alice', 'closing', 'admin');
+    const next = needsAdmin ? { administrator: true } : { minutes: 1 };
+    expect(await security.state('alice')).toEqual({ suspension: undefined, next });
+    expect(await security.admit('publish', 'alice')).toMatchObject({ ok: true });
+  });
+
   it('reports the next suspension before, during, and after the remembered steps', async () => {
     const world = open();
     const security = securityOn(world, { suspension: { stepsMinutes: [1, 2] } });

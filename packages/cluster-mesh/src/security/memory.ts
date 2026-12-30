@@ -80,7 +80,8 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
       const before = activeSuspension(lastSuspensionStep(history, settings, nowAt), nowAt);
       const cancelled = history.map((strike) =>
         strike.ref === ref && strike.cancelledAt === null ? { ...strike, cancelledAt: nowAt } : strike);
-      const promoted = before ? undefined : activeSuspension(lastSuspensionStep(cancelled, settings, nowAt), nowAt);
+      const mustOpen = !before || before.strike.ref === ref;
+      const promoted = mustOpen ? activeSuspension(lastSuspensionStep(cancelled, settings, nowAt), nowAt) : undefined;
       const keptOpen = promoted ? cancelled.map((strike) => (
         compareStrikes(strike, promoted.strike) >= 0 && strike.cancelledAt === null
         && (strike.liftedAt === null || Date.parse(strike.liftedAt) > Date.parse(nowAt))

@@ -162,17 +162,18 @@ CREATE FUNCTION "__SECURITY_SCHEMA__".security_cancel(
 DECLARE
   observed_at timestamptz;
   previous_end timestamptz;
+  previous_ref text;
   promoted record;
 BEGIN
   PERFORM "__SECURITY_SCHEMA__".security_lock(app_name, account_key);
   observed_at := "__SECURITY_SCHEMA__".security_now();
-  SELECT previous.ends_at INTO previous_end FROM "__SECURITY_SCHEMA__".security_last_strike(
+  SELECT previous.ends_at, s.ref INTO previous_end, previous_ref FROM "__SECURITY_SCHEMA__".security_last_strike(
     app_name, account_key, steps, remember_hours, observed_at
-  ) AS previous;
+  ) AS previous JOIN "__SECURITY_SCHEMA__".security_strikes AS s ON s.id = previous.strike_id;
 
   UPDATE "__SECURITY_SCHEMA__".security_strikes AS s SET cancelled_at = observed_at, cancelled_by = operated_by
   WHERE s.app = app_name AND s.account = account_key AND s.ref = bad_ref AND s.cancelled_at IS NULL;
-  IF NOT FOUND OR previous_end > observed_at THEN
+  IF NOT FOUND OR (previous_end > observed_at AND previous_ref <> bad_ref) THEN
     RETURN;
   END IF;
 
