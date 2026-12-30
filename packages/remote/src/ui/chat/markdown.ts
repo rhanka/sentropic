@@ -7,8 +7,17 @@ export type MarkdownPart = {
   readonly runs: TextRun[];
 };
 
+const MAX_MARKDOWN_LENGTH = 16 * 1024;
+const MAX_MARKDOWN_DEPTH = 32;
+const deepMarkup = /(?:^[ \t]{64}|(?:>[ \t]*){33}|[*_~`]{65}|\[{33})/mu;
+
 // Marked normalizes newlines before producing tokens. Keep offsets in the wire text.
-export function markdownParts(raw: string): MarkdownPart[] {
+export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
+  const plain = (): MarkdownPart[] => [{
+    token: { type: 'text', raw, text: raw }, children: [], runs: [{ text: raw, offset: 0 }],
+  }];
+  if (raw.length > MAX_MARKDOWN_LENGTH || deepMarkup.test(raw)) return plain();
+
   const source = raw.replace(/\r\n?/gu, '\n');
   const carriageReturns = [...raw.matchAll(/\r\n/gu)].map((match, index) => match.index - index);
   function rawOffset(offset: number): number {
@@ -22,13 +31,14 @@ export function markdownParts(raw: string): MarkdownPart[] {
     return offset + low;
   }
 
-  function place(tokens: readonly StreamdownToken[], start: number, end: number): MarkdownPart[] {
+  function place(tokens: readonly StreamdownToken[], start: number, end: number, depth = 0): MarkdownPart[] {
     let cursor = start;
     function find(text: string, from: number, to: number): number {
       const offset = source.indexOf(text, from);
       return offset >= from && offset + text.length <= to ? offset : -1;
     }
-    function part(token: StreamdownToken): MarkdownPart {
+    function part(token: StreamdownToken, nesting: number): MarkdownPart {
+      if (nesting > MAX_MARKDOWN_DEPTH) throw new RangeError('Markdown depth');
       // Table rows and sections have no raw string. Their cells share the table's cursor.
       let raw = 'raw' in token ? token.raw : '';
       let at = raw ? find(raw, cursor, end) : -1;
@@ -56,8 +66,8 @@ export function markdownParts(raw: string): MarkdownPart[] {
       if ('tokens' in token && token.tokens?.length && token.type !== 'image') {
         // Inline children start after their opening Markdown markers and end before a link destination.
         const children = at >= 0 || first >= 0
-          ? place(token.tokens as StreamdownToken[], first < 0 ? body : first, first < 0 ? to : first + text.length)
-          : (token.tokens as StreamdownToken[]).map(part);
+          ? place(token.tokens as StreamdownToken[], first < 0 ? body : first, first < 0 ? to : first + text.length, nesting + 1)
+          : (token.tokens as StreamdownToken[]).map(child => part(child, nesting + 1));
         if (at < 0 && first >= 0) cursor = first + text.length;
         return { token, children, runs: [] };
       }
@@ -74,10 +84,14 @@ export function markdownParts(raw: string): MarkdownPart[] {
       if (at < 0) cursor = scan;
       return { token, children: [], runs };
     }
-    return tokens.map(part);
+    return tokens.map(token => part(token, depth));
   }
 
-  return place(lex(source), 0, source.length);
+  try {
+    return place(tokenize(source), 0, source.length);
+  } catch {
+    return plain();
+  }
 }
 
 export function markdownUrl(value: string, base: string): string | undefined {
