@@ -20,7 +20,7 @@ export function createReadGate(limit = 3, heldMs = 30_000): ReadGate {
   const pump = () => {
     while (running < limit && queue.length) { running += 1; queue.shift()!.start(); }
   };
-  async function run<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  async function runQueued<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     if (signal?.aborted) throw signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
     if (running >= limit || queue.length) {
       await new Promise<void>((resolve, reject) => {
@@ -41,6 +41,13 @@ export function createReadGate(limit = 3, heldMs = 30_000): ReadGate {
     const free = () => { if (held) { held = false; running -= 1; pump(); } };
     const overdue = setTimeout(() => { console.error(JSON.stringify({ event: 'comments_read_place_overdue' })); free(); }, heldMs);
     try { return await work(); } finally { clearTimeout(overdue); free(); }
+  }
+  // Same tap as the read share: a signal already aborted rejects at once, possibly before
+  // the caller attaches its handler a turn later; awaiters still see the rejection.
+  function run<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const result = runQueued(work, signal);
+    result.catch(() => undefined);
+    return result;
   }
   return { run, idle: () => running === 0 && queue.length === 0,
     get running() { return running; }, get queued() { return queue.length } };

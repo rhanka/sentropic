@@ -45,8 +45,8 @@ export function createReadShare(): ReadShare {
     signal?.addEventListener('abort', onAbort, { once: true });
     return member;
   }
-  return { get size() { return entries.size; },
-    async run(key, signal, work) {
+  async function runGeneration(key: string, signal: AbortSignal | undefined,
+    work: (signal: AbortSignal, begin: () => void) => Promise<Response>): Promise<Response> {
       for (;;) {
         if (signal?.aborted) throw signal.reason ?? abortError();
         const existing = entries.get(key);
@@ -76,5 +76,15 @@ export function createReadShare(): ReadShare {
           throw error;
         } finally { member.leave(); }
       }
+  }
+  // A member that is already over rejects before its caller can attach a handler (it may
+  // legitimately do so a turn later, once it has seen the store was not read); the tap keeps
+  // that rejection from surfacing as unhandled, while every awaiter still sees it. The shared
+  // generation promise is tapped the same way inside runGeneration.
+  return { get size() { return entries.size; },
+    run(key, signal, work) {
+      const result = runGeneration(key, signal, work);
+      result.catch(() => undefined);
+      return result;
     } };
 }
