@@ -87,7 +87,8 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   }
   const dir = join(root, 'sentropic', 'live-text');
   mkdirSync(dir, { mode: 0o700, recursive: true });
-  const file = (ext: string) => join(dir, SESSION + '.' + ext);
+  let sessionId = SESSION;
+  const file = (ext: string) => join(dir, sessionId + '.' + ext);
   const ask = (notices = false, grant = fixtureGrant) => {
     writeFileSync(file('want'), grant + (notices ? '?' : ''), { mode: 0o600 });
     utimesSync(file('want'), new Date(now), new Date(now));
@@ -154,7 +155,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
     return { next: api('child', () => ended), return: async () => { child.exit(); return { done: true }; } };
   };
   let percentage: number | undefined;
-  const transcript = root.endsWith('/.config')
+  let transcript = root.endsWith('/.config')
     ? join(root, '..', '.claude', 'projects', '-work', SESSION + '.jsonl') : fixtureSource.transcript.path;
   const probe = api('probe', (argv: string[]) => {
     const path = argv.at(-1)!;
@@ -165,7 +166,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   const engine = {
     process: { hookEnv: api('env', () => ({ CLAUDE_PID: '4242' })), run: probe, spawn },
     session: {
-      id: api('id', () => SESSION), info: api('info', () => ({ promptId: 'prompt-1' })),
+      id: api('id', () => sessionId), info: api('info', () => ({ promptId: 'prompt-1' })),
       usage: api('usage', (options: { breakdown: string }) => {
         if (options.breakdown !== 'summary') throw new Error('unexpected breakdown');
         return { context: { breakdown: { percentage } } };
@@ -203,7 +204,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
         });
       }),
       write: api('write', async (path: string, raw: string, options: { ifVersion: number }) => {
-        const pane = path === join(root, 'sentropic', 'pane', SESSION + '.part');
+        const pane = path === join(root, 'sentropic', 'pane', sessionId + '.part');
         if (options?.ifVersion !== 0 || (!pane && path !== file('part') &&
             !(path.startsWith(file('')) && /^[a-f0-9-]{36}\.part$/.test(path.slice(file('').length))))) {
           throw new Error('expected exclusive creation');
@@ -269,7 +270,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   const permission = (fields = {}, answer: Promise<unknown> = Promise.resolve({}), signal?: AbortSignal) => {
     const hook = { spent: 0, stop: new AbortController() };
     const fired = fire('classic.PermissionRequest', {
-      session_id: SESSION, transcript_path: transcript, prompt_id: 'prompt-1', tool_name: 'Bash', tool_input: { command: 'ls' }, ...fields,
+      session_id: sessionId, transcript_path: transcript, prompt_id: 'prompt-1', tool_name: 'Bash', tool_input: { command: 'ls' }, ...fields,
     }, answer, AbortSignal.any([hook.stop.signal, ...(signal ? [signal] : [])]));
     held.add(hook);
     open++;
@@ -280,7 +281,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   let submitted = false;
   function submit(fields = {}) {
     submitted = true;
-    fire('classic.UserPromptSubmit', { session_id: SESSION, transcript_path: transcript, cwd: '/work', ...fields });
+    fire('classic.UserPromptSubmit', { session_id: sessionId, transcript_path: transcript, cwd: '/work', ...fields });
   }
 
   let end = async () => {};
@@ -343,6 +344,11 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   return { fire, dir, file, ask, detach, withdraw, read, calls, early, events, requests, run, advance, timers, children, faults,
     setUsage: (value?: number) => { percentage = value; },
     permission, submit, state, engine, reply: () => reply, now: () => now,
+    switchSession(id: string, path: string) {
+      sessionId = id;
+      transcript = path;
+      submitted = false;
+    },
     setClock(fn: () => number) { arrival = fn; engine.clock.now = async () => fn(); },
     start: (cwd: string, interactive: boolean) => fire('session.start', {
       cwd, isInteractive: interactive, surface: interactive ? 'terminal' : null,

@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { fixtureGrant } from './fixtures.js';
+import { fixtureGrant, user } from './fixtures.js';
 import { digestOf, examples, terminalHost } from './plugin-terminal.js';
 
 const renewed = 'b'.repeat(64);
@@ -257,20 +257,64 @@ it.each([2, 3])('looks again, twice, when the probe of the process misses its ha
   expect(await state(result)).toEqual(recovers ? 'open' : {});
 });
 
-it.each(['clear', 'resume', 'other'])('offers questions of the same terminal after %s, unless its session is over', async reason => {
-  const { h, ask } = await terminalHost('question');
+it.each(['clear', 'resume'])('answers in the new conversation after %s once its reader opens', async reason => {
+  const { h, ask, answer, root } = await terminalHost('question');
+  ask();
+  const previous = h.reply();
+  h.state();
+  const { id: oldId } = await vi.waitFor(() => {
+    const card = h.read('ask').asks[0];
+    expect(card.id).toBeTruthy();
+    return card;
+  }, { interval: 5 });
+  const oldOffer = h.file('ask');
+  const oldReader = h.file('want');
   h.fire('session.end', { reason });
   await h.advance(0);
+  expect(await previous).toEqual({});
+  expect(existsSync(oldOffer)).toBe(false);
+  expect(existsSync(oldReader)).toBe(true);
+
+  const session = '99999999-2222-4333-8444-555555555555';
+  const transcriptPath = join(root, session + '.jsonl');
+  writeFileSync(transcriptPath, user('u2', 'New conversation', { sessionId: session }));
+  h.switchSession(session, transcriptPath);
+  h.submit({ cwd: root });
   ask();
   const result = h.reply();
   h.state();
-  const offered = () => expect(h.read('ask').asks[0].id).toBeTruthy();
-  if (reason === 'other') expect(await result).toEqual({});
-  else await vi.waitFor(offered, { interval: 5 });
-  expect(h.children).toHaveLength(reason === 'other' ? 0 : 1);
+  await h.advance(0);
+  expect(await state(result)).toBe('open');
+  expect(existsSync(h.file('ask'))).toBe(false);
+  expect(existsSync(h.file('want'))).toBe(false);
+  h.ask(true, renewed);
+  await h.advance(1000);
+  const { id, input } = await vi.waitFor(() => {
+    const offer = h.read('ask');
+    expect(offer).toMatchObject({ session, transcriptPath, grant: renewed });
+    expect(offer.asks[0].id).toBeTruthy();
+    expect(offer.asks[0].id).not.toBe(oldId);
+    return offer.asks[0];
+  }, { interval: 5 });
+  answer({ v: 2, digest: digestOf(input), decision: 'allow', answers: [{ options: [1] }] }, id);
+  utimesSync(h.file(id + '.answer'), new Date(h.now()), new Date(h.now()));
+  await h.advance(100);
+  const { question: text, options } = input.questions[0];
+  expect(await result).toEqual({ decision: { behavior: 'allow', updatedInput: { ...input, answers: { [text]: options[1].label } } } });
+  expect(existsSync(h.file(id + '.taken'))).toBe(true);
+
   h.state('busy');
   await h.advance(0);
-  expect(await result).toEqual({});
   h.permission(); // A command still goes back to the terminal at once.
   expect(await h.reply()).toEqual({});
+});
+
+it('does not hold a question after the terminal session ends for another reason', async () => {
+  const { h, ask } = await terminalHost('question');
+  h.fire('session.end', { reason: 'other' });
+  await h.advance(0);
+  ask();
+  h.state();
+  expect(await h.reply()).toEqual({});
+  expect(h.children).toEqual([]);
 });
