@@ -47,7 +47,8 @@
   - [x] Localize publishing and managed-access errors and dates in French and English.
   - [x] Move the existing publishing form into a dialog and keep all upload paths.
 - [ ] **Lot 2 — Final validation**
-  - [ ] Update `tests/page-list.test.ts`, `tests/artifact-frame.test.ts`, `tests/artifact-routes.test.ts`, and `tests/shell-font.test.ts`.
-  - [ ] Run svelte-check, Pages tests and the shell build in sequence.
+  - [x] Update the existing integration fixtures and verify linked and unpublished rows.
+  - [ ] Cover clipboard feedback, deletion, publishing, and permissions in `tests/page-list.test.ts`.
+  - [x] Run svelte-check, Pages tests and the shell build in sequence.
   - [ ] Exercise the built shell in Chromium at 360, 390 and 1440 px in both languages and themes.
   - [ ] Compare captures with the frozen mockup and record results in the lane report.

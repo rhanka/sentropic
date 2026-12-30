@@ -190,8 +190,8 @@ test('an admin can reduce and revoke access from the page list without opening t
     }
   });
   await page.goto(site);
-  await page.getByRole('button', { name: 'All pages' }).click();
-  await page.getByRole('button', { name: 'Manage access' }).click();
+  await page.getByRole('tab', { name: 'All pages' }).click();
+  await page.getByRole('button', { name: 'Manage access, ' + title }).click();
   const dialog = page.getByRole('dialog', { name: /Manage access to/ });
   await dialog.getByRole('button', { name: 'Change to viewer' }).click();
   await dialog.getByText('Viewer', { exact: true }).waitFor();

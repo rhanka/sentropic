@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { chromium } from 'playwright-core';
+import { createShell } from '../shell/svelte/host.ts';
+import { browserOptions } from './fixtures/static-page/browser.ts';
 import { userKeyFor } from '../server/adapters/s3.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
-import { publishAndRead, site, testHtml } from './fixtures/v0/server-http.ts';
+import { publishAndRead, rawBase, site, testHtml } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
 type Row = { id: string; title: string; createdAt: string; lastPublishedAt?: string };
@@ -79,6 +82,74 @@ test('the page list carries the date of the last published version, newest first
     const cards = page.locator('.page-list > li');
     await cards.first().waitFor({ timeout: 30_000 });
     assert.equal(await cards.count(), 71);
-    assert.match(await cards.first().innerText(), /Dernière version publiée le .* · page créée le 1 oct\. 2026/s);
-    assert.match(await cards.last().innerText(), /Page 69\s+Page créée le 1 nov\. 2026/);
+    assert.equal(await cards.first().locator('a time').getAttribute('datetime'), rows[0].lastPublishedAt);
+    assert.match(await cards.first().locator('a time').getAttribute('title') ?? '', /\d{4}.*\d{2}:\d{2}/);
+    assert.equal(await cards.last().getByRole('link').count(), 0);
+    assert.match(await cards.last().innerText(), /Page 69\s+Pas encore publiée/);
   });
+
+const published = { id: 'potager', title: 'Plan du potager', createdAt: '2025-01-02T12:30:00Z', lastPublishedAt: '2026-06-12T12:00:00Z' };
+const draft = { id: 'draft', title: 'Private draft', createdAt: '2025-01-01T12:30:00Z' };
+
+type AccountOptions = { artifacts?: true; approved?: boolean; admin?: boolean; readOnly?: boolean; browserUpload?: boolean };
+
+async function compactList(t: TestContext, account: AccountOptions, width: number, locale = 'en') {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width, height: 844 }, locale, timezoneId: 'UTC' });
+  await page.clock.setFixedTime(new Date('2026-06-12T12:30:00Z'));
+  page.setDefaultTimeout(3000);
+  const shell = createShell(site, rawBase, 'v0');
+  let rows: Row[] = [published, draft];
+  const requests: string[] = [];
+  let rejectUpload = true;
+  let rejectDelete = false;
+  const fresh = { id: 'fresh', title: 'Fresh page', createdAt: published.lastPublishedAt, lastPublishedAt: published.lastPublishedAt };
+  await page.route('**/*', async route => {
+    const { pathname } = new URL(route.request().url());
+    requests.push(pathname);
+    switch (pathname) {
+      case '/auth/me': return route.fulfill({ json: { displayName: 'Camille', admin: false, approved: true, artifacts: true, ...account } });
+      case '/api/pages':
+      case '/api/artifacts_list':
+      case '/admin/pages': return route.fulfill({ json: rows });
+      case '/api/artifacts_list_versions':
+        return route.fulfill({ json: { output: { currentReleaseId: 'current', versions: [], nextCursor: null } } });
+      case '/api/artifacts_list_access': return route.fulfill({ json: [] });
+      case '/upload/publish':
+        if (rejectUpload) return route.fulfill({ status: 422, json: { code: 'invalid_bundle' } });
+        rows = [...rows, fresh];
+        return route.fulfill({ json: { artifactId: fresh.id, url: site + '/p/' + fresh.id } });
+      case '/api/artifacts_delete':
+      case '/admin/pages/delete': {
+        if (rejectDelete) return route.fulfill({ status: 503 });
+        rows = rows.filter(({ id }) => id !== route.request().postDataJSON().artifactId);
+        return route.fulfill({ status: 204 });
+      }
+      case '/p/potager': return route.fulfill({ body: '<h1>Fictional page</h1>', contentType: 'text/html' });
+    }
+    const response = await shell.render(pathname);
+    return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: Object.fromEntries(response.headers) }) : route.abort();
+  });
+  await page.goto(site);
+  const row = page.getByRole('listitem').first();
+  await row.waitFor();
+  return { page, row, requests, allowUpload: () => { rejectUpload = false; }, rejectDelete: (value: boolean) => { rejectDelete = value; } };
+}
+
+test('the compact list opens from the date line and leaves unpublished titles unlinked', async t => {
+  const { page, row } = await compactList(t, {}, 360, 'fr');
+  assert.equal(await page.getByRole('tab').count(), 0);
+  assert.equal(await page.getByRole('heading', { name: 'Mes pages' }).count(), 1);
+  const link = row.getByRole('link');
+  assert.match(await link.innerText(), /^Plan du potager\s+Aujourd[’']hui/);
+  const date = link.locator('time');
+  assert.equal(await date.getAttribute('datetime'), published.lastPublishedAt);
+  assert.match(await date.getAttribute('title') ?? '', /\d{4}.*\d{2}:\d{2}/);
+  const unlinked = page.getByRole('listitem').last();
+  assert.match(await unlinked.innerText(), /Private draft\s+Pas encore publiée/);
+  assert.equal(await unlinked.getByRole('link').count(), 0);
+  await date.click();
+  await page.waitForURL('**/p/potager');
+});
+
