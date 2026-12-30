@@ -40,7 +40,8 @@
 - [x] Verify the worktree and record scope.
 - [x] Implement local token and concurrency limits.
 - [x] Exercise pause and map reclamation in `security-public-reads.spec.ts`.
-- [ ] Validate policy, pin both tiers in `render.test.mjs` and provide the operator routes.
+- [x] Validate policy, pin both tiers and provide the operator routes.
+- [ ] Verify policy requirements for both tiers in `render.test.mjs`.
 - [ ] Gate the public wildcard and cover provenance, refusals and cleanup in `public-reads.test.ts`.
 - [ ] Render private download logs in both tiers and document release and rollback.
 - [ ] Qualify the integrated image, nginx and preproduction route.
