@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { IncomingMessage, Server, STATUS_CODES, type ServerResponse } from 'node:http';
+import { IncomingMessage, Server, ServerResponse, STATUS_CODES } from 'node:http';
 import type { Socket } from 'node:net';
 import { getRequestListener } from '@hono/node-server';
 import { anyDomain, isOwnDomain, matches, type Config, type Slot } from './config.ts';
@@ -10,6 +10,8 @@ import { BindingError } from './bindings.ts';
 import { Hono } from 'hono';
 import type { HttpBindings } from '@hono/node-server';
 import { createRelay } from './relay.ts';
+import { publicReads, visitorDigest } from './public-reads.ts';
+import { noteRead, readLog } from './read-log.ts';
 
 const workerFactory: Factory = async ({ slot }) => {
   const relay = createRelay(slot.relay!);
@@ -180,6 +182,8 @@ export async function serve(config: Config, {
   const retired = new Map<string, Promise<boolean>>();
   const listeners: (() => Promise<boolean>)[] = [];
   const handlers = new Map<string, ReturnType<typeof view>>();
+  const journal = readLog();
+  const digestVisitor = visitorDigest();
   const retries = new Set<NodeJS.Timeout>();
   const attempts = new Set<AbortController>();
   const failed = (id: string, phase: string) => console.error(`instance: ${id} ${phase} failed`);
@@ -347,6 +351,28 @@ export async function serve(config: Config, {
     for (const port of new Set(config.modules.map(s => s.port))) {
       const groups = [...config.claims].filter(([, group]) => group[0].port === port);
       const open = groups.find(([pattern]) => pattern === anyDomain)?.[1];
+      const publicGates = config.modules.filter(slot => slot.use === 'pages' && slot.port === port)
+        .map(slot => publicReads(slot, journal, noteRead, digestVisitor)).filter(gate => gate !== undefined);
+      function publicRead(req: IncomingMessage) {
+        if (!publicGates.length) return;
+        const hosts = req.headersDistinct.host;
+        if (hosts?.length !== 1) return;
+        const [host] = hosts[0].split(':', 1);
+        for (const gate of publicGates) {
+          const page = gate.match(host);
+          if (page !== undefined) return { gate, page };
+        }
+      }
+      function refusePublicTunnel(req: IncomingMessage) {
+        const read = publicRead(req);
+        if (!read) return false;
+        const res = new ServerResponse(req);
+        res.assignSocket(req.socket);
+        res.setHeader('Connection', 'close');
+        res.once('finish', () => req.socket.end());
+        if (!read.gate.refuse(req, res, read.page)) res.writeHead(405).end();
+        return true;
+      }
       function select(req: IncomingMessage) {
         if (signal.aborted) return 503;
         const name = authority(req, port);
@@ -366,6 +392,8 @@ export async function serve(config: Config, {
       }, (req, res) => {
         if (discarding.has(req.socket)) return;
         protectEarlyReply(req, res);
+        const read = publicRead(req);
+        if (read?.gate.refuse(req, res, read.page)) return;
         const handler = select(req);
         if (typeof handler === 'number') return res.writeHead(handler, { Connection: 'close' }).end();
         if (req.method === 'GET' && req.url === handler.contractPath) {
@@ -377,11 +405,15 @@ export async function serve(config: Config, {
       });
       server.on('upgrade', (req, socket, head) => {
         socket.on('error', () => socket.destroy());
-        if (discarding.has(req.socket)) return;
+        if (discarding.has(req.socket) || refusePublicTunnel(req)) return;
         const handler = select(req);
         if (typeof handler === 'number')
           return socket.end(`HTTP/1.1 ${handler} ${STATUS_CODES[handler]}\r\nConnection: close\r\n\r\n`);
         handler.upgrade(req, socket, head);
+      });
+      server.on('connect', (req, socket) => {
+        socket.on('error', () => socket.destroy());
+        if (discarding.has(req.socket) || !refusePublicTunnel(req)) socket.destroy();
       });
       await listen(server, port, groups[0][1][0].id);
     }

@@ -42,6 +42,7 @@
 - [x] Exercise pause and map reclamation in `security-public-reads.spec.ts`.
 - [x] Validate policy, pin both tiers and provide the operator routes.
 - [x] Verify policy requirements for both tiers in `render.test.mjs`.
-- [ ] Gate the public wildcard and cover provenance, refusals and cleanup in `public-reads.test.ts`.
+- [x] Gate the public wildcard before relay.
+- [ ] Cover provenance, refusals and cleanup in `public-reads.test.ts`.
 - [ ] Render private download logs in both tiers and document release and rollback.
 - [ ] Qualify the integrated image, nginx and preproduction route.
