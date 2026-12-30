@@ -2,6 +2,9 @@ export const siteLeaseMs = 30 * 24 * 60 * 60 * 1000;
 export type SiteGrant = { origin: string; expiresAt: number };
 export type Tab = { id?: number; url?: string; active?: boolean };
 export type MessageSender = { id?: string; tab?: Tab; url?: string; origin?: string; frameId?: number; documentId?: string };
+export type SavedRecipe = { source: string; taught: boolean };
+type LocalData = { p0: SiteGrant; recipes: Record<string, SavedRecipe> };
+type Teaching = { tabId: number; address: string; documentId: string; id: string; expiresAt: number };
 type Origins = { origins: string[] };
 type ContentScript = { id: string; js: string[]; matches: string[]; allFrames: false; persistAcrossSessions: false };
 
@@ -18,7 +21,16 @@ export const browser = (globalThis as unknown as { chrome: {
     onRemoved: { addListener(listener: () => void): void };
   };
   storage: {
-    local: { get(key: 'p0'): Promise<{ p0?: SiteGrant }>; set(items: { p0: SiteGrant }): Promise<void>; remove(key: 'p0'): Promise<void> };
+    local: {
+      get<K extends keyof LocalData>(key: K): Promise<Partial<Pick<LocalData, K>>>;
+      set(items: Partial<LocalData>): Promise<void>;
+      remove(key: keyof LocalData): Promise<void>;
+    };
+    session: {
+      get(key: 'teaching'): Promise<{ teaching?: Teaching }>;
+      set(items: { teaching: Teaching }): Promise<void>;
+      remove(key: 'teaching'): Promise<void>;
+    };
     onChanged: { addListener(listener: (changes: Record<string, unknown>, area: string) => void): void };
   };
   tabs: {

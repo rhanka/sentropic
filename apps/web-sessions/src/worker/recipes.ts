@@ -1,0 +1,68 @@
+import { browser, type SavedRecipe } from '../browser.js';
+import type { TeachLabels } from '../page/teach.js';
+import { sitePattern } from '../sites/addresses.js';
+import { parseRecipe } from '../sites/recipe.js';
+import type { createPageChannel } from './channel.js';
+import { enabledSite, samePage, type PageTarget } from './sites.js';
+
+export async function readCopilotRecipe(pattern: string): Promise<SavedRecipe> {
+  const { recipes } = await browser.storage.local.get('recipes');
+  const saved = recipes?.[pattern];
+  if (!saved) throw Error('site_changed');
+  return saved;
+}
+
+async function saveRecipe(pattern: string, saved: SavedRecipe) {
+  if (parseRecipe(saved.source).provider !== 'copilot-web') throw Error('invalid_recipe');
+  await navigator.locks.request('p0-sites', async () => {
+    if (pattern !== await enabledSite()) throw Error('site_off');
+    const { recipes } = await browser.storage.local.get('recipes');
+    await browser.storage.local.set({ recipes: { ...recipes, [pattern]: saved } });
+  });
+}
+
+export async function installCopilotRecipe(source: string) {
+  const pattern = await enabledSite();
+  if (!pattern) throw Error('site_off');
+  await saveRecipe(pattern, { source, taught: false });
+}
+
+export function createTeaching(channel: ReturnType<typeof createPageChannel>) {
+  const lock = <T>(operation: () => Promise<T>) => navigator.locks.request('web-sessions:teaching', operation);
+  return {
+    start: (target: PageTarget, labels: TeachLabels) => lock(async () => {
+      const { teaching } = await browser.storage.session.get('teaching');
+      if (teaching && teaching.expiresAt > Date.now() && samePage(teaching, target)) throw Error('busy');
+      const id = crypto.randomUUID();
+      const expiresAt = Date.now() + 5 * 60_000;
+      await browser.storage.session.set({ teaching: { ...target, id, expiresAt } });
+      try {
+        const reply = await channel.command<{ ok?: boolean; reason?: string }>(target, {
+          type: 'web-sessions:page', action: 'teach', address: target.address, requestId: id, expiresAt, labels,
+        });
+        if (!reply.ok) throw Error(reply.reason ?? 'site_changed');
+      } catch (error) {
+        await browser.storage.session.remove('teaching');
+        throw error;
+      }
+    }),
+    receive: (message: Record<string, unknown>, target: PageTarget) => lock(async () => {
+      const { teaching } = await browser.storage.session.get('teaching');
+      if (!teaching || teaching.expiresAt <= Date.now() || teaching.id !== message.requestId
+        || message.address !== target.address || !samePage(teaching, target)) return false;
+      try {
+        if (!samePage(target, await channel.targetForTab(target.tabId, target.address))) return false;
+        if (message.selectors == null) return true;
+        const source = JSON.stringify({ v: 1, provider: 'copilot-web', revision: 1, path: '/',
+          selectors: message.selectors, labels: {}, quietMs: 45_000, maxChars: 30_000 });
+        const { selectors } = parseRecipe(source);
+        if (Object.keys(selectors).length !== 5 || new Set(Object.values(selectors)).size !== 5) return false;
+        const pattern = sitePattern(target.address);
+        if (!pattern) return false;
+        await saveRecipe(pattern, { source, taught: true });
+        return true;
+      } catch { return false; }
+      finally { await browser.storage.session.remove('teaching'); }
+    }),
+  };
+}

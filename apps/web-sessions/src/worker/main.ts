@@ -3,11 +3,13 @@ import { browser } from '../browser.js';
 import { createSessionStore } from '../store/db.js';
 import { createPageChannel, type PagePortOptions } from './channel.js';
 import { createBrowserProvider } from './provider.js';
+import { createTeaching } from './recipes.js';
 import { authorizedPage, enabledSite, synchronizeSite } from './sites.js';
 
 const retentionAlarm = 'session-retention';
 const store = createSessionStore();
 const channel = createPageChannel();
+const teaching = createTeaching(channel);
 const sync = () => {
   void enabledSite().then(channel.revokeOutside, () => channel.revokeOutside());
   void synchronizeSite().catch(() => { /* Missing grants leave the page disabled. */ });
@@ -20,11 +22,13 @@ export function createWorkerProvider(descriptor: Parameters<typeof createBrowser
 
 browser.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== browser.runtime.id || sender.frameId !== 0 || typeof message !== 'object' || !message
-    || !('type' in message) || !['web-sessions:page-ready', 'web-sessions:pressing', 'web-sessions:session-event'].includes(String(message.type))) return;
+    || !('type' in message) || !['web-sessions:page-ready', 'web-sessions:pressing', 'web-sessions:session-event',
+      'web-sessions:teach-result'].includes(String(message.type))) return;
   void (async () => {
     const target = authorizedPage(sender, browser.runtime.id, await enabledSite());
     if (!target || (await browser.tabs.get(target.tabId)).url !== target.address) return false;
-    return channel.receive(message as Record<string, unknown>, target);
+    const payload = message as Record<string, unknown>;
+    return payload.type === 'web-sessions:teach-result' ? teaching.receive(payload, target) : channel.receive(payload, target);
   })().then(allowed => reply({ allowed }), () => reply({ allowed: false }));
   return true;
 });
