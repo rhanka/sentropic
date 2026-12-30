@@ -427,9 +427,10 @@ export function openPagesComments<Actor>(
         const event = await head({ kind: 'lifecycle-events', objectKind: 'thread', objectId: threadId });
         const last = event && 'action' in event ? event : null;
         const state = last?.action === 'archive' ? 'closed' : 'open';
-        // The seen of what waits in this thread alone, read inside the queue.
+        // The seen of what waits in this thread alone, read inside the queue. Ten seconds at most
+        // in the queue: past that the write answers comments_unavailable and can be tried again.
         const checkSeen = async (seen?: string): Promise<ArtifactThreadResult | null> => {
-          const read = await readComments(page, authority!, AbortSignal.timeout(45_000), threadId);
+          const read = await readComments(page, authority!, AbortSignal.timeout(10_000), threadId);
           const current = threadSeen(read.rows, threadId, clock.now());
           return (current === null ? seen !== undefined : seen !== current)
             ? { ok: false, code: 'comment_changed' } : null;
