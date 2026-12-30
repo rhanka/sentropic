@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Given } from '../src/ui/chat/answers.ts';
-import type { Permission } from '../src/ui/chat/model.ts';
+import type { Permission, Tool } from '../src/ui/chat/model.ts';
 import { threadView, type Reading, type RequestBlock } from '../src/ui/chat/thread.ts';
 import type { ThreadProperties } from '../src/ui/ds/contract.ts';
 
@@ -97,4 +97,27 @@ test('the answers to several questions leave together, and none of them alone', 
   const good = [{ options: [2] }, { options: [0, 2] }, { options: [], words: 'Later, in 2027' }];
   for (const value of [good.slice(0, 2), [good[1], good[0], good[2]], good]) choose(card, JSON.stringify(value));
   assert.deepEqual(answers, [JSON.stringify(good)]);
+});
+
+test('a question that is not answered here is read whole, from its request or else from the call that still waits', () => {
+  const options = [{ label: 'Zulu', description: 'First', preview: '<b>' }, { label: 'Alpha', description: '' }];
+  const input = { questions: [{ header: 'System', question: 'Where?', multiSelect: true, options }, { header: 'Why', question: 'Why there?', options: [] }] };
+  const call = (more: Partial<Tool> = {}): Tool => ({ type: 'tool-call', key: 'tool:' + JSON.stringify(more), name: 'AskUserQuestion', args: JSON.stringify(input), status: 'running', cut: false, ...more });
+  const read = (offer: Partial<Permission>, ...calls: Tool[]) => {
+    const request = { ...permission('AskUserQuestion', input), card: undefined, ...offer };
+    const blocks = [request, ...calls];
+    const { args = [], choices, disabled, toolName, detail, target, notice, labels } = surface().render(request, { answerable: [], messages: [{ key: 'private-turn', role: 'assistant', blocks, version: '1' }] });
+    assert.deepEqual([choices, disabled, labels.fallbackAction], [[], true, 'Answer in the session, on your workstation.']);
+    return { toolName, title: labels.title, said: args.map((arg) => [arg.name, ...'lines' in arg ? arg.lines.map(({ text }) => text) : []]), detail, target, notice };
+  };
+  const whole = { toolName: 'AskUserQuestion', title: 'The agent is asking you a question', said: [['System', 'Where?', '• Zulu — First', '• Alpha'], ['Why', 'Why there?']], detail: '', target: '', notice: undefined };
+  const unknown = { tool: 'unknown', detail: 'input needed', target: 'terminal' };
+  const labels = { detail: 'Where? Why there?', target: 'Zulu, Alpha' };
+  assert.deepEqual(read({}), whole, 'the request has them, and nobody takes an answer');
+  assert.deepEqual(read(labels, call()), whole, 'the request has their options alone');
+  assert.deepEqual(read(unknown, call({ args: '{"questions":[{"question":"Before?"}]}', status: 'completed' }), call()), whole, 'nobody says that it is a question');
+  assert.deepEqual(read(unknown, call({ cut: true })).notice, 'The rest is on your workstation.');
+  assert.deepEqual(read(labels, call({ status: 'completed' })), { ...whole, said: [], ...labels }, 'that call has its answer');
+  assert.deepEqual(read({ ...unknown, detail: 'permission prompt' }, call()).title, 'The agent is waiting for your permission', 'another call waits');
+  assert.deepEqual(read(unknown, call({ name: 'Bash' })).title, 'The agent is waiting for your answer');
 });

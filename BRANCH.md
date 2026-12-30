@@ -58,7 +58,7 @@
   - [x] Cover each accepted and refused form, and keep their content out of the audit.
 - [ ] **Lot 3 — Page**
   - [x] Read one to four questions, with single and multiple choice and own words, and send them together.
-  - [ ] Show the questions whole, with one line, when they are answered in the terminal.
+  - [x] Show the questions whole, with one line, when they are answered on the workstation.
   - [ ] Cover the reader of the request, the card, the answer sent and the phone gate at 390 and 1440 px.
 - [ ] **Lot 4 — Documents and versions**
   - [ ] Amend section 7.6 of the spec, the README and the changelog.
