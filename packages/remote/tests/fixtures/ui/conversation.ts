@@ -49,8 +49,18 @@ export async function conversation(t: TestContext, { says = readOnly, story = []
   const field = composer.querySelector('textarea')!;
   return {
     ...f, site, socket, field, wait,
-    main: () => composer.querySelector('button')!,
-    hint: () => composer.querySelector('p')!.textContent,
+    main: () => composer.querySelector<HTMLButtonElement>('.chat-composer-stop-button') ??
+      composer.querySelector<HTMLButtonElement>('[data-testid="chat-composer-send-button"], st-chat-composer > button')!,
+    fieldReason: () => {
+      const id = field.getAttribute('aria-describedby');
+      return id ? field.ownerDocument.getElementById(id)!.textContent! : '';
+    },
+    notice: () => f.root.querySelector('#conversation .note[role="status"]')!.textContent!.trim(),
+    delivery: (text: string) => {
+      const turn = [...f.root.querySelectorAll('article[data-role="user"]')].findLast(node =>
+        node.querySelector('.st-chatMessage__text')?.textContent === text && node.querySelector('.delivery'));
+      return Array.from(turn?.querySelectorAll('.delivery > span') ?? [], node => node.textContent).join(' ');
+    },
     write(text: string) { field.value = text; field.dispatchEvent(new f.window.Event('input', { bubbles: true }) as unknown as Event); },
     enter() {
       const event = new f.window.KeyboardEvent('keydown', { key: 'Enter', cancelable: true, bubbles: true });

@@ -71,3 +71,4 @@
   - [x] Check the exact skips in each Pages shard.
 - [ ] **Lot 5 — PR 1443 second review**
   - [x] Use keyed terminal echoes in fixtures and assert both scoped PostgreSQL jobs.
+  - [x] Read composer field descriptions, stop notices and per-message delivery labels from their rendered locations.

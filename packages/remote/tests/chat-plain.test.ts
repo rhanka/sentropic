@@ -35,17 +35,17 @@ for (const cliHost of ['codex', 'vibe', 'muse']) {
       ['lis @src/menu', says('chat.lastWord').replace('{word}', '@src/menu')], ['lis (@menu', says('chat.lastWord').replace('{word}', '@menu')], ['  /clear', says('chat.firstSign').replace('{sign}', '/')], ['lance $x ', says('chat.lastWord').replace('{word}', '$x')],
     ]) {
       f.write(text);
-      assert.deepEqual([f.main().disabled, f.hint()], [true, reason], text);
+      assert.deepEqual([f.main().disabled, f.fieldReason()], [true, reason], text);
     }
     for (const [text, reason] of [['y', 'chat.short'], ['é'.repeat(2047), 'chat.oversize']] as const) {
       f.write(text);
       f.main().click();
       await f.wait();
-      assert.equal(f.hint(), says(reason));
+      assert.equal(f.delivery(text), [says('chat.notSent'), says(reason)].join(' '));
     }
     assert.deepEqual(f.typed(), []);
     f.write('écris à marie@example.org');
-    assert.deepEqual([f.main().disabled, f.hint()], [false, '']);
+    assert.deepEqual([f.main().disabled, f.fieldReason()], [false, '']);
     await f.send('lis @src/menu puis résume\n');
     assert.deepEqual(f.typed(), ['lis @src/menu puis résume'], 'the last line end of a phone does not leave');
     await f.applied(1);
@@ -74,7 +74,7 @@ test('a text and its return say that they come from the conversation, for every 
 test('only Claude has a stop: the others say that they work', async (t) => {
   const f = await session(t, undefined, { story: told('Bonjour') });
   f.write('La suite');
-  assert.deepEqual([f.main().getAttribute('aria-label') ?? f.main().title, f.main().disabled, f.hint()], [says('chat.send'), true, says('chat.busy')]);
+  assert.deepEqual([f.main().getAttribute('aria-label') ?? f.main().title, f.main().disabled, f.fieldReason()], [says('chat.send'), true, says('chat.busy')]);
   assert.equal(f.root.querySelector('.chat-composer-stop-button'), null);
 });
 
@@ -87,14 +87,14 @@ test('the former turns show in one drawing, once they are all there: until then 
       const drawn = () => [f.root.querySelectorAll('#conversation article').length > 0, f.root.querySelector('.status p')!.textContent];
       f.write('La suite');
       for (const event of turns.slice(1).flat()) {
-        assert.deepEqual([...drawn(), f.main().disabled, f.root.querySelector('.chat-composer-stop-button'), f.hint()],
+        assert.deepEqual([...drawn(), f.main().disabled, f.root.querySelector('.chat-composer-stop-button'), f.fieldReason()],
           [false, says('chat.feed.connecting'), true, null, says('chat.connecting')], event.type);
         await f.site.tell([event]);
         await f.wait(QUIET_MS);
       }
       assert.deepEqual(drawn(), [true, '']);
       for (const id of ['un', 'deux', 'trois']) assert.ok(f.root.textContent!.includes('Question ' + id));
-      assert.deepEqual([f.main().disabled, f.hint(), f.typed()], [false, '', []]);
+      assert.deepEqual([f.main().disabled, f.fieldReason(), f.typed()], [false, '', []]);
       f.main().click();
       f.grant();
       await f.wait();
@@ -104,9 +104,9 @@ test('the former turns show in one drawing, once they are all there: until then 
   await t.test('a source that tells no more', async (t) => {
     const f = await session(t, undefined, { says: says0, story: turns[0] });
     f.write('La suite');
-    assert.deepEqual([f.main().disabled, f.hint()], [true, says('chat.unread.connecting')]);
+    assert.deepEqual([f.main().disabled, f.fieldReason()], [true, says('chat.unread.connecting')]);
     await f.wait(LONGEST_MS);
-    assert.deepEqual([f.main().disabled, f.hint()], [false, '']);
+    assert.deepEqual([f.main().disabled, f.fieldReason()], [false, '']);
     assert.match(f.root.textContent!, /Question un/);
   });
   await t.test('a source that tells nothing at all', async (t) => {
@@ -122,9 +122,9 @@ test('the former turns show in one drawing, once they are all there: until then 
     await f.site.tell(turns[1].slice(0, 1));
     await f.wait(1);
     assert.match(f.root.textContent!, /Question un.*Question deux/s);
-    assert.deepEqual([f.main().disabled, f.hint()], [true, ''], 'no line that would go with the end of the history');
+    assert.deepEqual([f.main().disabled, f.notice()], [true, ''], 'no stop notice that would go with the end of the history');
     f.write('La suite');
-    assert.deepEqual([f.main().disabled, f.hint()], [true, says('chat.unread.connecting')]);
+    assert.deepEqual([f.main().disabled, f.fieldReason()], [true, says('chat.unread.connecting')]);
   });
 });
 
@@ -146,11 +146,11 @@ test('a new reading that owes more than it can give closes the button for a limi
     await f.site.tell([event]);
     await f.wait(pause);
     left -= pause;
-    assert.deepEqual([f.main().disabled, stop(), f.hint()], [true, null, says('chat.connecting')]);
+    assert.deepEqual([f.main().disabled, stop(), f.fieldReason()], [true, null, says('chat.connecting')]);
   }
   assert.equal(left, 0);
   await f.wait(1);
-  assert.deepEqual([f.field.readOnly, f.field.value, stop()?.disabled, f.hint()], [false, 'La suite', false, '']);
+  assert.deepEqual([f.field.readOnly, f.field.value, stop()?.disabled, f.fieldReason()], [false, 'La suite', false, '']);
   turn.done();
   await f.site.tell(turn.events.slice(-1));
   await f.wait();
@@ -163,7 +163,7 @@ test('a text that the workstation refuses keeps its place and the control, and s
       const f = await session(t);
       await f.send('Bonjour');
       await f.answer(1, 'refused', reason);
-      assert.deepEqual([f.field.value, f.hint()], ['Bonjour', says('chat.unread.kept') + ' ' + says(`chat.why.${reason}`)]);
+      assert.deepEqual([f.field.value, f.delivery('Bonjour')], ['Bonjour', says('chat.notSent') + ' ' + says(`chat.why.${reason}`)]);
       f.main().click();
       await f.wait();
       assert.deepEqual([f.typed(), f.inputs().at(-1)!.inSeq], [['Bonjour', 'Bonjour'], 2]);
@@ -189,7 +189,7 @@ test('a return does not leave once the workstation takes no text any more, and C
       await f.applied(1);
       assert.deepEqual(f.typed(), keys);
       if (cliHost === 'claude') return;
-      assert.deepEqual([f.field.value, f.field.readOnly, f.hint()], ['Bonjour', true, says('chat.unconfirmed')]);
+      assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('Bonjour')], ['Bonjour', true, says('chat.unconfirmed')]);
       assert.equal(button(f.root, says('chat.retry')).disabled, true, 'nothing is taken now');
     });
   }
@@ -197,7 +197,7 @@ test('a return does not leave once the workstation takes no text any more, and C
 
 test('a return that is refused leaves a doubt: the same text can leave again, unchanged', async (t) => {
   const f = await doubted(t);
-  assert.deepEqual([f.field.value, f.field.readOnly, f.hint(), f.main().disabled], ['Bonjour', true, says('chat.unconfirmed'), true]);
+  assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('Bonjour'), f.main().disabled], ['Bonjour', true, says('chat.unconfirmed'), true]);
   assert.equal(f.root.textContent!.includes(says('control.checked')), false);
   button(f.root, says('chat.retry')).click();
   await f.wait();
@@ -211,10 +211,10 @@ test('what is cleared here goes from the field alone', async (t) => {
   const f = await doubted(t);
   button(f.root, says('chat.clear')).click();
   await f.wait();
-  assert.deepEqual([f.field.value, f.field.readOnly, f.hint(), f.typed().length], ['', false, says('chat.cleared'), 2]);
+  assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('Bonjour'), f.typed().length], ['', false, says('chat.unconfirmed'), 2]);
   await f.send('Autre chose');
   await f.answer(3, 'refused', 'text-left');
-  assert.deepEqual([f.field.value, f.hint()], ['Autre chose', says('chat.unread.kept') + ' ' + says('chat.why.text-left')]);
+  assert.deepEqual([f.field.value, f.delivery('Autre chose')], ['Autre chose', says('chat.notSent') + ' ' + says('chat.why.text-left')]);
 });
 
 test('a late answer to a text that was cleared here does not touch the next one, and brings nothing back', async (t) => {
@@ -226,10 +226,10 @@ test('a late answer to a text that was cleared here does not touch the next one,
       button(f.root, says('chat.clear')).click();
       await f.send('Autre chose');
       await f.answer(1, result, reason);
-      assert.deepEqual([f.field.value, f.root.querySelectorAll('.doubt button').length, f.hint()], ['Autre chose', 0, says('chat.pending')]);
+      assert.deepEqual([f.field.value, f.root.querySelectorAll('.doubt button').length, f.delivery('Autre chose')], ['Autre chose', 0, says('chat.sending')]);
       await f.applied(2);
       await f.applied(3);
-      assert.deepEqual([f.typed(), f.field.value, f.hint()], [['Bonjour', 'Autre chose', '\r'], '', says('chat.applied')]);
+      assert.deepEqual([f.typed(), f.field.value, f.delivery('Autre chose')], [['Bonjour', 'Autre chose', '\r'], '', says('chat.received')]);
       assert.equal(f.socket.sent.some((record) => record.t === 'term.ctl' && record.action === 'release'), false);
     });
   }
@@ -239,7 +239,7 @@ test('a late answer to a text that was cleared here does not touch the next one,
     await f.wait(30_000);
     button(f.root, says('chat.clear')).click();
     await f.answer(1, 'uncertain');
-    assert.deepEqual([f.field.value, f.field.readOnly, f.root.querySelectorAll('.doubt button').length, f.hint()], ['', false, 0, says('chat.cleared')]);
+    assert.deepEqual([f.field.value, f.field.readOnly, f.root.querySelectorAll('.doubt button').length, f.delivery('Bonjour')], ['', false, 0, says('chat.unconfirmed')]);
     assert.equal(f.root.textContent!.includes(says('control.checked')), false);
   });
 });
@@ -248,16 +248,16 @@ test('a text in doubt comes back to the field: it can change, the doubt stays sa
   const f = await doubted(t);
   button(f.root, says('chat.takeBack')).click();
   await f.wait();
-  assert.deepEqual([f.field.value, f.field.readOnly, f.main().disabled, f.hint()], ['Bonjour', false, false, says('terminal.send.uncertain')]);
+  assert.deepEqual([f.field.value, f.field.readOnly, f.main().disabled, f.delivery('Bonjour')], ['Bonjour', false, false, says('chat.unconfirmed')]);
   assert.equal(f.root.querySelectorAll('.doubt button').length, 0);
   f.write('Bonjour encore');
-  assert.equal(f.hint(), says('terminal.send.uncertain'));
+  assert.equal(f.delivery('Bonjour'), says('chat.unconfirmed'));
   assert.equal(f.typed().length, 2);
   f.main().click();
   await f.wait();
   await f.applied(3);
   await f.applied(4);
-  assert.deepEqual([f.typed().slice(2), f.field.value, f.hint()], [['Bonjour encore', '\r'], '', says('chat.applied')]);
+  assert.deepEqual([f.typed().slice(2), f.field.value, f.delivery('Bonjour encore')], [['Bonjour encore', '\r'], '', says('chat.received')]);
 });
 
 test('a message without an answer in time comes back to the field too, next to the check of the workstation', async (t) => {
@@ -266,10 +266,10 @@ test('a message without an answer in time comes back to the field too, next to t
   assert.equal(f.site.asked('messages').length, 1);
   await f.wait(30_000);
   const buttons = () => [...f.root.querySelectorAll('.doubt button')].map((node) => node.textContent!.trim());
-  assert.deepEqual([buttons(), f.field.readOnly, f.hint()], [[says('control.checked'), says('chat.takeBack')], true, says('chat.uncertain')]);
+  assert.deepEqual([buttons(), f.field.readOnly, f.delivery('Bonjour')], [[says('control.checked'), says('chat.takeBack')], true, says('chat.uncertain')]);
   button(f.root, says('chat.takeBack')).click();
   await f.wait();
-  assert.deepEqual([buttons(), f.field.value, f.field.readOnly, f.main().disabled, f.hint()], [[], 'Bonjour', false, false, says('terminal.send.uncertain')]);
+  assert.deepEqual([buttons(), f.field.value, f.field.readOnly, f.main().disabled, f.delivery('Bonjour')], [[], 'Bonjour', false, false, says('chat.uncertain')]);
   assert.equal(f.site.asked('messages').length, 1, 'nothing leaves by itself');
 });
 
@@ -301,7 +301,7 @@ test('a delayed echo of the first of two identical sends does not settle the sec
 
   await f.site.tell(told('OK', true));
   await f.wait(1000);
-  assert.deepEqual([f.field.value, f.field.readOnly, f.hint()], ['OK', true, says('chat.unconfirmed')]);
+  assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('OK')], ['OK', true, says('chat.unconfirmed')]);
   assert.equal(f.root.textContent!.split(says('chat.received')).length - 1, 1);
   assert.ok(button(f.root, says('chat.takeBack')));
 });
@@ -314,7 +314,7 @@ test('a single echo cannot identify which of two uncertain tries reached the wor
   await f.answer(4, 'uncertain');
   await f.site.tell(told('Bonjour', true));
   await f.wait(1000);
-  assert.deepEqual([f.field.value, f.field.readOnly, f.hint()], ['Bonjour', true, says('chat.unconfirmed')]);
+  assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('Bonjour')], ['Bonjour', true, says('chat.unconfirmed')]);
   assert.doesNotMatch(f.root.textContent!, /Reçu/);
 });
 
@@ -350,7 +350,7 @@ test('a return does not leave in a session that has begun something else, whatev
       await f.send('Bonjour');
       await f.activity(3, activity);
       await f.applied(1);
-      assert.deepEqual([f.typed(), f.field.value, f.hint()], [['Bonjour'], 'Bonjour', says(canRead ? 'chat.unconfirmed' : 'chat.unread.unconfirmed')]);
+      assert.deepEqual([f.typed(), f.field.value, f.delivery('Bonjour')], [['Bonjour'], 'Bonjour', says(canRead ? 'chat.unconfirmed' : 'chat.unread.unconfirmed')]);
     });
   }
 });
@@ -360,7 +360,8 @@ test('a second try that the workstation refuses leaves the same doubt, with its 
   button(f.root, says('chat.retry')).click();
   await f.wait();
   await f.answer(3, 'refused', 'question-open');
-  assert.deepEqual([f.field.value, f.field.readOnly, f.hint()], ['Bonjour', true, says('chat.unconfirmed') + ' ' + says('chat.why.question-open')]);
+  assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('Bonjour')], ['Bonjour', true, says('chat.notSent') + ' ' + says('chat.why.question-open')]);
+  assert.ok(f.root.textContent!.includes(says('chat.unconfirmed')));
   await f.site.tell(told('Bonjour', true));
   await f.wait(1000);
   assert.deepEqual([f.field.value, f.field.readOnly], ['', false], 'the first one can still show up');
@@ -383,7 +384,7 @@ test('the field is never lost: each wait has an end, and what is in doubt is cle
       await f.send('Bonjour');
       if (why.includes('cut')) f.socket.emit({ ...address, t: 'err', code: 'node-offline', retryable: true, resuming: true });
       await f.wait(30_000);
-      assert.deepEqual([f.field.value, f.field.readOnly, f.hint()], ['Bonjour', true, says('chat.unconfirmed')]);
+      assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('Bonjour')], ['Bonjour', true, says('chat.unconfirmed')]);
       if (why.includes('cut')) assert.equal(button(f.root, says('chat.retry')).disabled, true);
       button(f.root, says('chat.clear')).click();
       await f.wait();
@@ -412,12 +413,12 @@ test('what is cleared leaves no button to press, also when control does not come
 
 test('without a conversation to look at, a doubt sends the person to the workstation', async (t) => {
   const f = await doubted(t, { cliHost: 'vibe', canRead: false });
-  assert.equal(f.hint(), says('chat.unread.unconfirmed'));
+  assert.equal(f.delivery('Bonjour'), says('chat.unread.unconfirmed'));
 });
 
 test('Claude keeps its button after a doubt', async (t) => {
   const f = await doubted(t, { cliHost: 'claude' });
-  assert.deepEqual([f.hint(), f.field.readOnly], [says('terminal.send.uncertain'), false]);
+  assert.deepEqual([f.delivery('Bonjour'), f.field.readOnly], [says('terminal.send.uncertain'), false]);
   assert.ok(button(f.root, says('control.checked')));
   assert.equal(f.root.textContent!.includes(says('chat.retry')), false);
 });
