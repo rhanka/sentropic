@@ -10,8 +10,8 @@ import { userKeyFor } from '../server/adapters/s3.ts';
 import { send } from '../server/app.ts';
 import { createSiteRouter, errorFor, RequestError } from '../server/router.ts';
 import { deleteConfirmationPath } from '../server/v1/delete-confirmation.ts';
-import { CheckRefused, type PublicPages, type PublicState, type Visibility } from '../server/v1/public-pages.ts';
-import type { AccountState } from '../server/v1/public-checks.ts';
+import { AccountRefused, CheckRefused, type PublicPages, type PublicState, type Visibility } from '../server/v1/public-pages.ts';
+import type { AccountState, Refusal } from '../server/v1/public-checks.ts';
 import type { Verdict } from '../server/v1/public-rules.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
@@ -36,6 +36,8 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
     if (readingState && (state.refusal === 'check_refused' || state.refusal === 'provider_unavailable')) return;
     if (state.refusal === 'check_refused') throw new CheckRefused([{ code: 'password_field', path: '<a>.html', line: 42 }, { code: 'too_large', maxMiB: 4 }]);
     if (state.refusal === 'provider_unavailable') throw new RequestError(503, state.refusal);
+    if (state.refusal === 'suspended' || state.refusal === 'rate_limited') throw new AccountRefused({ code: state.refusal,
+      retryAt: '2026-12-30T12:01:00Z', retryAfterSeconds: 60, reasons: [], limit: 'hour' } as unknown as Refusal);
     if (state.refusal) throw new RequestError(state.refusal === 'email_not_verified' ? 403 : 409, state.refusal);
   };
   const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'settings' | 'lookAtOwner' | 'setBlocked' | 'setAccepted' | 'liftSuspension'> = {
@@ -455,12 +457,21 @@ test('a refused page that is still private offers a way back to the page', async
   const answer = await call(path('neutral'), { method: 'POST', headers: { ...sameOrigin(site), Cookie } });
   assert.equal(answer.status, 409);
   assert.ok(answer.body.includes(back), answer.body);
+  for (const [refusal, title] of [['suspended', /Publication suspendue/], ['rate_limited', /Trop d’essais/]] as const) {
+    state.refusal = refusal;
+    const { body } = await call(path('neutral'), { method: 'POST', headers: { ...sameOrigin(site), Cookie } });
+    assert.match(body, title);
+    assert.ok(body.includes(back), body);
+  }
   state.refusal = '';
   state.verdict = 'refused';
   const show = async () => (await call(path('private'), { headers: { Cookie } })).body;
   const refused = await show();
   assert.match(refused, /Page refusée/);
   assert.ok(refused.includes(back), refused);
+  // An administrator may have no access to the page itself.
+  const seenByAdmin = (await call(path('private'), { headers: { Cookie: await sign('admin') } })).body;
+  assert.ok(!seenByAdmin.includes(back) && seenByAdmin.includes('href="/"'), seenByAdmin);
   state.account = { next: { minutes: 60 }, suspension: { code: 'suspended', retryAt: '2026-12-30T12:01:00Z', retryAfterSeconds: 60, reasons: [] } };
   const suspended = await show();
   assert.match(suspended, /Publication suspendue/);

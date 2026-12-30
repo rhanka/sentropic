@@ -48,7 +48,7 @@
 ## Plan / Todo (lot-based)
 - [ ] **Separate public domain**
   - [x] A8. Separate public hosts, canonical redirects and cookie-free reading.
-  - [x] A9. A refused page offers a way back, and the address without a parameter shows the present state.
+  - [x] A15. A refused page offers a way back, and the address without a parameter shows the present state.
   - [x] A9. Reporting and shared public 404.
   - [x] A10. Preproduction configuration, rendering and operator handoff.
   - [x] A14. Production example in the final patch.
