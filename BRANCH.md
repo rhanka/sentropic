@@ -35,7 +35,7 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
   - [x] A5
   - [x] A6
   - [x] A7
-  - [ ] A8
+  - [x] A8
   - [x] B3
   - [x] B4
   - [ ] B5 B6 B7 B8

@@ -4,7 +4,7 @@ export const visibleControls = (document: Document, selector: string) =>
   Array.from(document.querySelectorAll<HTMLElement>(selector)).filter(isVisible);
 
 export const canPress = (element: HTMLElement) =>
-  element.matches('button,input[type="button"],input[type="submit"],[role="button"]')
+  element.matches('button,input[type="button"],input[type="submit"],div[role="button"],span[role="button"]')
   && !element.matches(':disabled,[aria-disabled="true"]');
 
 export function observeUntil<T>(document: Document, sample: () => T | undefined, ms: number, signal?: AbortSignal) {

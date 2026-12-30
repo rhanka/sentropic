@@ -6,16 +6,18 @@ import { mdOf } from './markdown.js';
 import { readPage, readTurns } from './reader.js';
 import { stopInPage, visibleControls } from './stop.js';
 import { showStopStrip, type StripLabels } from './strip.js';
+import { teachPage, type TeachLabels } from './teach.js';
 import { sendInPage } from './typing.js';
 import { watchSession } from './watcher.js';
 
 interface PageBinding { sessionId: string; address: string; recipe: string; firstQuestion?: string }
 export type PageCommand = { type: 'web-sessions:page' } & (
   | { action: 'ping' | 'cancel' }
+  | { action: 'teach'; address: string; requestId: string; labels: TeachLabels }
   | ({ binding: PageBinding } & (
     | { action: 'identify' | 'read'; before?: string }
     | { action: 'send'; request: SendRequest }
-    | { action: 'follow'; cursor: string; watchId: string; labels?: StripLabels }
+    | { action: 'follow'; cursor: string; watchId?: string; labels?: StripLabels }
     | { action: 'stop' }
   ))
 );
@@ -32,9 +34,10 @@ function allowedProvider(address: string) {
 }
 
 export async function installSessionPage(document: Document, runtime: PageRuntime, providerOf = allowedProvider) {
-  if (!(await runtime.sendMessage({ type: 'web-sessions:page-ready' })).allowed) return;
+  if (!(await runtime.sendMessage({ type: 'web-sessions:page-ready' })).allowed) return false;
   let sendAbort = new AbortController();
   let watchAbort = new AbortController();
+  let teachAbort = new AbortController();
   let refresh: (() => void) | undefined;
   let clearStrip: (() => void) | undefined;
 
@@ -43,8 +46,20 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
     if (command.action === 'cancel') {
       sendAbort.abort();
       watchAbort.abort();
+      teachAbort.abort();
       sendAbort = new AbortController();
       clearStrip?.();
+      return { ok: true };
+    }
+    if (command.action === 'teach') {
+      const { address, requestId, labels } = command;
+      const bound = () => document.URL === address && !!providerOf(address);
+      if (!bound()) return { reason: 'wrong_session' };
+      teachAbort.abort();
+      teachAbort = new AbortController();
+      void teachPage(document, labels, bound, teachAbort.signal).then((selectors) =>
+        runtime.sendMessage({ type: 'web-sessions:teach-result', address, requestId, selectors }),
+      ).catch(() => {});
       return { ok: true };
     }
     if (!('binding' in command)) return;
@@ -89,7 +104,9 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
     watchAbort = new AbortController();
     const watch = watchAbort;
     if (command.labels) clearStrip = showStopStrip(document, command.labels, () => {
-      void stopInPage(document, markers.stop, bound).catch(() => {});
+      void stopInPage(document, markers.stop, bound).then((result) => {
+        if (result === 'stopped') watch.abort();
+      }).catch(() => {});
     });
     refresh = watchSession({ document, markers, cursor: command.cursor, quietMs: recipe.quietMs, bound,
       check: checkNotice, signal: watch.signal, emit: (event) => {
@@ -107,8 +124,15 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
     void run(message as PageCommand).then(reply, () => reply({ reason: 'site_changed' }));
     return true;
   });
+  return true;
 }
 
-if (browser?.runtime && window.top === window) {
-  void installSessionPage(document, browser.runtime as unknown as PageRuntime).catch(() => {});
+const installation = Symbol.for('web-sessions.page-installed');
+const world = globalThis as typeof globalThis & { [installation]?: boolean };
+if (browser?.runtime && window.top === window && !world[installation]) {
+  world[installation] = true;
+  const reset = () => { delete world[installation]; };
+  void installSessionPage(document, browser.runtime as unknown as PageRuntime).then((allowed) => {
+    if (!allowed) reset();
+  }, reset);
 }
