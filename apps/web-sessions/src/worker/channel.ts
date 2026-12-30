@@ -92,6 +92,7 @@ export function createPageChannel() {
           const target = await locate(record);
           if (typeof target !== 'string') return;
           if (target !== 'not_open') throw Error(target);
+          if ((await options.binding(record)).firstQuestion !== undefined) throw Error('not_open');
           signal.throwIfAborted();
           await browser.tabs.create({ url: record.address, active: true });
           for (let attempt = 0; attempt < 60; attempt++) {

@@ -1,0 +1,75 @@
+import type { SessionProvider, SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
+import { browser } from '../browser.js';
+import { copilotHosts, copilotPattern } from '../sites/addresses.js';
+import { parseRecipe } from '../sites/recipe.js';
+import type { createSessionStore } from '../store/db.js';
+import type { createPageChannel } from './channel.js';
+import { readCopilotRecipe } from './recipes.js';
+import { enabledSite, samePage, type PageTarget } from './sites.js';
+
+export const copilot: SessionProvider['descriptor'] = {
+  id: 'copilot-web', label: 'Copilot', origins: copilotHosts.map(host => `https://${host}`),
+  caps: { read: true, send: true, follow: true, stop: true, resume: true, attach: 'owner', model: 'displayed' },
+};
+
+export type ConversationApproval = PageTarget & { firstQuestion?: string; addressless: boolean };
+export type SessionName = Pick<SessionRecord, 'name' | 'account' | 'accountKind'>;
+
+export function copilotSessions(channel: ReturnType<typeof createPageChannel>, store: ReturnType<typeof createSessionStore>) {
+  async function recipeBinding(address: string, sessionId: string) {
+    const pattern = copilotPattern(address);
+    if (!pattern || pattern !== await enabledSite()) throw Error('site_off');
+    const { source, taught } = await readCopilotRecipe(pattern);
+    return { address, sessionId, recipe: source, taught };
+  }
+  async function identify(target: PageTarget): Promise<ConversationApproval> {
+    const binding = await recipeBinding(target.address, '');
+    const addressless = binding.taught || !parseRecipe(binding.recipe).path.includes('<id>');
+    const reply = await channel.command<{ firstQuestion?: string; reason?: string }>(
+      target, { type: 'web-sessions:page', action: 'identify', binding });
+    if (reply.reason) throw Error(reply.reason);
+    if (addressless && !reply.firstQuestion) throw Error('first_question');
+    return { ...target, addressless, firstQuestion: addressless ? reply.firstQuestion : undefined };
+  }
+
+  return {
+    async target(tabId: number) {
+      const tab = await browser.tabs.get(tabId);
+      if (!tab.active || !tab.url) throw Error('not_open');
+      return channel.targetForTab(tabId, tab.url);
+    },
+    identify,
+    async add(approval: ConversationApproval, fields: SessionName): Promise<SessionRecord> {
+      const name = fields.name.trim();
+      const account = fields.account.trim();
+      if (!name || name.length > 80 || !account || account.length > 80
+        || !['work', 'personal'].includes(fields.accountKind)) throw Error('session_name');
+      return navigator.locks.request('web-sessions:add', async () => {
+        const target = await channel.locate(approval);
+        if (typeof target === 'string') throw Error(target);
+        if (!samePage(target, approval)) throw Error('wrong_session');
+        const fresh = await identify(target);
+        const current = await channel.targetForTab(target.tabId, target.address);
+        if (!samePage(target, current) || fresh.addressless !== approval.addressless
+          || fresh.firstQuestion !== approval.firstQuestion) throw Error('wrong_session');
+        for (const saved of await store.list()) {
+          if (saved.address === target.address && saved.provider === copilot.id
+            && (await store.get(saved.id))?.firstQuestion === fresh.firstQuestion) return saved;
+        }
+        const record: SessionRecord = { id: crypto.randomUUID(), provider: copilot.id, address: target.address,
+          title: name, name, account, accountKind: fields.accountKind, presence: 'bound', activity: 'unknown',
+          partial: true, addedAt: new Date().toISOString() };
+        await store.add(record, fresh.firstQuestion);
+        return record;
+      });
+    },
+    options: {
+      async binding(record: SessionRecord) {
+        const row = await store.get(record.id);
+        if (!row) throw Error('not_open');
+        return { ...await recipeBinding(record.address, record.id), firstQuestion: row.firstQuestion };
+      },
+      async start(): Promise<SessionRecord> { throw Error('unsupported'); },
+    },
+  };
+}

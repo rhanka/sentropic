@@ -1,16 +1,14 @@
 import { browser, type MessageSender } from '../browser.js';
-import { siteByHost, sitePattern } from '../sites/addresses.js';
+import { copilotPattern, sitePattern } from '../sites/addresses.js';
 
 const script = 'web-sessions-page';
-const copilotPatterns = new Set(Object.entries(siteByHost).filter(([, provider]) => provider === 'copilot-web')
-  .map(([host]) => `https://${host}/*`));
 
 export type PageTarget = { tabId: number; address: string; documentId: string };
 export const samePage = (a: PageTarget, b: PageTarget) => a.tabId === b.tabId && a.documentId === b.documentId && a.address === b.address;
 
 export async function enabledSite(): Promise<string | undefined> {
   const { p0 } = await browser.storage.local.get('p0');
-  if (!p0 || p0.expiresAt <= Date.now() || !copilotPatterns.has(p0.origin)) return;
+  if (!p0 || p0.expiresAt <= Date.now() || copilotPattern(p0.origin) !== p0.origin) return;
   if (await browser.permissions.contains({ origins: [p0.origin] })) return p0.origin;
 }
 

@@ -9,6 +9,13 @@ export const siteByHost = {
   'chat.mistral.ai': 'vibe-web',
 } as const;
 
+export const copilotHosts = Object.keys(siteByHost).filter(host => siteByHost[host as keyof typeof siteByHost] === 'copilot-web');
+
+export function copilotPattern(address?: string) {
+  const pattern = sitePattern(address);
+  return copilotHosts.some(host => pattern === `https://${host}/*`) ? pattern : undefined;
+}
+
 export function sitePattern(address?: string): string | undefined {
   try {
     if (!address) return;
