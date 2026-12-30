@@ -17,7 +17,3 @@ export function composeComments(page: string, rows: readonly Pick<Comment, 'body
   })].join('\n\n');
 }
 
-export async function pageId(source: string) {
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
-  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
-}

@@ -1,6 +1,7 @@
 import type { Delivery, SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
 import { commentOwner, createPageComments, maxCommentChars } from '../store/comments.js';
-import { composeComments, pageId } from '../viewer/compose.js';
+import { digestText } from '../store/id.js';
+import { composeComments } from '../viewer/compose.js';
 import { button, call, element, label, reasonText } from './client.js';
 import { confirmAction } from './confirm.js';
 import { text } from './text.js';
@@ -85,7 +86,7 @@ export function showPageComments(root: HTMLElement) {
     const current = ++request;
     id = undefined;
     section.hidden = true;
-    const page = await pageId(source);
+    const page = await digestText(source);
     if (current !== request) return;
     id = page;
     selection.value = plain;

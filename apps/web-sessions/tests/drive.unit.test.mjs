@@ -66,3 +66,19 @@ test('rule reservations are durable and an interrupted reservation cannot send a
   });
   assert.deepEqual(Array.from(result), [0, 1, 2, 3, 'ask', 1, 'uncertain', '', false, false]);
 });
+
+test('rule-limits-hold: returned answers require their own rule and secrets are hidden', async () => {
+  const result = await onPage('', ['worker/drive-message'], () => {
+    const until = new Date(10).toISOString();
+    const outward = { id: 'out', from: 'a', to: 'b', kinds: ['question'], returnAnswer: true, until };
+    const inward = { id: 'back', from: 'b', to: 'a', kinds: ['result'], until };
+    const unrelated = { ...inward, id: 'other', to: 'c' };
+    const state = { rules: [outward, unrelated], proposals: [{ ruleId: 'out', phase: 'sent', replyTo: 'reply' }] };
+    const turn = { role: 'assistant', state: 'complete', text: 'password: synthetic secret\nThe result.' };
+    const other = fixture.driveCandidate(state, turn, 'b', 'reply', 0);
+    state.rules.push(inward);
+    const returned = fixture.driveCandidate(state, turn, 'b', 'reply', 0);
+    return [!!other, returned.rule.id, returned.text, !!fixture.driveCandidate(state, turn, 'b', 'another', 0)];
+  });
+  assert.deepEqual(Array.from(result), [false, 'back', 'password: [masked]\nThe result.', false]);
+});
