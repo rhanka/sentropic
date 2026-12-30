@@ -38,4 +38,5 @@
   - [x] Bound database waits and return a retryable refusal.
   - [x] Add the hourly quota window to PostgreSQL.
   - [x] Apply hourly quotas through settings, memory and decisions.
+  - [x] Purge idle quota rows when called by the host.
 - [ ] **Lot 2**: CI green, review, publication on npm.

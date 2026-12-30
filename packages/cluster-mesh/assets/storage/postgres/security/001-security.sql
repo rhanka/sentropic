@@ -9,7 +9,7 @@ RETURNS timestamptz LANGUAGE sql VOLATILE AS $$
   SELECT date_trunc('milliseconds', clock_timestamp());
 $$;
 
--- One row per account and action, written again at each use: nothing to clean.
+-- One row per account and action, updated when a use is admitted.
 CREATE TABLE "__SECURITY_SCHEMA__".security_counts (
   app text NOT NULL,
   account text NOT NULL,
@@ -20,10 +20,12 @@ CREATE TABLE "__SECURITY_SCHEMA__".security_counts (
   hour_used bigint NOT NULL,
   day_start timestamptz NOT NULL,
   day_used bigint NOT NULL,
+  last_used_at timestamptz NOT NULL,
   PRIMARY KEY (app, account, action)
 );
+CREATE INDEX security_counts_idle ON "__SECURITY_SCHEMA__".security_counts (app, last_used_at);
 
--- Rows are never deleted: the suspension of an account is computed from them.
+-- Account suspensions are computed from these reports.
 CREATE TABLE "__SECURITY_SCHEMA__".security_strikes (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   app text NOT NULL,
@@ -154,15 +156,30 @@ BEGIN
     AND (per_hour IS NULL OR hour_used < per_hour) AND day_used < per_day;
   IF admitted THEN
     INSERT INTO "__SECURITY_SCHEMA__".security_counts AS c
-      (app, account, action, minute_start, minute_used, hour_start, hour_used, day_start, day_used)
-    VALUES (app_name, account_key, action_name, minute_start, minute_used + 1, hour_start, hour_used + 1, day_start, day_used + 1)
+      (app, account, action, minute_start, minute_used, hour_start, hour_used, day_start, day_used, last_used_at)
+    VALUES (app_name, account_key, action_name, minute_start, minute_used + 1, hour_start, hour_used + 1, day_start, day_used + 1, now_at)
     ON CONFLICT (app, account, action) DO UPDATE SET
       minute_start = EXCLUDED.minute_start, minute_used = EXCLUDED.minute_used,
       hour_start = EXCLUDED.hour_start, hour_used = EXCLUDED.hour_used,
-      day_start = EXCLUDED.day_start, day_used = EXCLUDED.day_used;
+      day_start = EXCLUDED.day_start, day_used = EXCLUDED.day_used, last_used_at = EXCLUDED.last_used_at;
   END IF;
   RETURN NEXT;
 END;
+$$;
+
+CREATE FUNCTION "__SECURITY_SCHEMA__".security_purge_counts(app_name text)
+RETURNS integer LANGUAGE sql VOLATILE AS $$
+  WITH cutoff AS MATERIALIZED (SELECT "__SECURITY_SCHEMA__".security_now() - interval '48 hours' AS at),
+  idle AS (
+    SELECT app, account, action FROM "__SECURITY_SCHEMA__".security_counts, cutoff
+    WHERE app = app_name AND last_used_at <= cutoff.at
+    ORDER BY last_used_at, account, action LIMIT 1000 FOR UPDATE SKIP LOCKED
+  ), removed AS (
+    DELETE FROM "__SECURITY_SCHEMA__".security_counts c USING idle
+    WHERE (c.app, c.account, c.action) = (idle.app, idle.account, idle.action)
+    RETURNING 1
+  )
+  SELECT count(*)::integer FROM removed;
 $$;
 
 CREATE FUNCTION "__SECURITY_SCHEMA__".security_cancel(

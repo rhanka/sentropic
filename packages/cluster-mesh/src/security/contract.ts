@@ -102,6 +102,10 @@ export interface UsedUp {
   readonly dayUsed: number;
 }
 
+export interface PurgeResult {
+  readonly counts: number;
+}
+
 export type CountResult =
   | { readonly now: string; readonly admitted: true }
   | { readonly admitted: false; readonly used: UsedUp }
@@ -121,4 +125,6 @@ export interface SecurityStore {
   cancel(of: SecurityAccount, ref: string, by: string, settings: SuspensionSettings): Promise<void>;
   /** Lifts from the strike that closed the account, through the last identity seen in the snapshot. */
   lift(of: SecurityAccount, range: StrikeRange, by: string): Promise<void>;
+  /** Removes one batch of expired data for this application. */
+  purge(app: string): Promise<PurgeResult>;
 }

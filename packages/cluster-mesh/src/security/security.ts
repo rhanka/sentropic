@@ -1,5 +1,5 @@
 import type {
-  ActionLimits, AdmissionResult, Permit, ProtectionUnavailable, Reason, Refusal,
+  ActionLimits, AdmissionResult, Permit, ProtectionUnavailable, PurgeResult, Reason, Refusal,
   SecurityAccount, SecuritySettings, SecurityState, SecurityStore, UsedUp,
 } from './contract.js';
 import { activeSuspension } from './suspension.js';
@@ -27,9 +27,9 @@ export class SecurityUnavailableError extends Error {
   }
 }
 
-const mutate = async (operation: () => Promise<void>): Promise<void> => {
+const mutate = async <T>(operation: () => Promise<T>): Promise<T> => {
   try {
-    await operation();
+    return await operation();
   } catch (cause) {
     throw new SecurityUnavailableError(cause);
   }
@@ -49,6 +49,8 @@ export interface Security {
   cancel(account: string, ref: string, by: string): Promise<void>;
   /** Opens the account at once. The step stays remembered. Changes nothing when the account is open. */
   lift(account: string, by: string): Promise<void>;
+  /** The host calls this periodically to remove expired data. */
+  purge(): Promise<PurgeResult>;
 }
 
 /** A whole second, never before the real end: a call made at the time told is not too early. */
@@ -143,5 +145,6 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
         }
       });
     },
+    purge: () => mutate(() => store.purge(app)),
   });
 };

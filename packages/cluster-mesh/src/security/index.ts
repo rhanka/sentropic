@@ -7,6 +7,7 @@ export type {
   NextSuspension,
   Permit,
   ProtectionUnavailable,
+  PurgeResult,
   Reason,
   Refusal,
   SecurityAccount,

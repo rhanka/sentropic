@@ -16,9 +16,10 @@ export interface MemorySecurityStoreOptions {
 
 /** In-memory store, with the same rules as the PostgreSQL one. */
 export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecurityStoreOptions = {}): SecurityStore => {
-  const counts = new Map<string, {
+  type Windows = {
     minuteStart: number; minuteUsed: number; hourStart: number; hourUsed: number; dayStart: number; dayUsed: number;
-  }>();
+  };
+  const counts = new Map<string, { app: string; lastUsedAt: number; windows: Windows }>();
   const strikes = new Map<string, StoredStrike[]>();
   let nextId = 0n;
   const iso = (time: number): string => new Date(time).toISOString();
@@ -36,7 +37,7 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
       const active = activeSuspension(lastSuspensionStep(history, settings, nowAt), nowAt);
       if (active) return { admitted: false, suspension: { now: nowAt, until: active.until, reasons: structuredClone(active.strike.reasons) } };
       const key = JSON.stringify([app, account, action]);
-      const count = { ...(counts.get(key) ?? {
+      const count = { ...(counts.get(key)?.windows ?? {
         minuteStart: time, minuteUsed: 0, hourStart: time, hourUsed: 0, dayStart: time, dayUsed: 0,
       }) };
       if (time >= count.minuteStart + MINUTE) Object.assign(count, { minuteStart: time, minuteUsed: 0 });
@@ -46,7 +47,9 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
         const used = { ...count, now: nowAt, minuteStart: iso(count.minuteStart), hourStart: iso(count.hourStart), dayStart: iso(count.dayStart) };
         return { admitted: false, used };
       }
-      counts.set(key, { ...count, minuteUsed: count.minuteUsed + 1, hourUsed: count.hourUsed + 1, dayUsed: count.dayUsed + 1 });
+      counts.set(key, { app, lastUsedAt: time, windows: {
+        ...count, minuteUsed: count.minuteUsed + 1, hourUsed: count.hourUsed + 1, dayUsed: count.dayUsed + 1,
+      } });
       return { admitted: true, now: nowAt };
     },
     async addStrike(of, { ref, reasons, admissionId, admittedAt }, settings) {
@@ -99,6 +102,16 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
       change(of, (strike, time) => (compareStrikes(strike, from) >= 0 && BigInt(strike.id) <= BigInt(through)
         && strike.liftedAt === null && strike.cancelledAt === null
         ? { ...strike, liftedAt: time } : strike));
+    },
+    async purge(app) {
+      const cutoff = now().getTime() - 2 * DAY;
+      let removed = 0;
+      for (const [key, usage] of counts) {
+        if (usage.app !== app || usage.lastUsedAt > cutoff) continue;
+        counts.delete(key);
+        if (++removed === 1000) break;
+      }
+      return { counts: removed };
     },
   });
 };
