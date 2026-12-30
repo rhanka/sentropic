@@ -67,7 +67,7 @@
   // and a moved writes mark loads the comments again.
   let followState = $state<ReaderFollowState | null>(null);
   let followPoll: ReaderFollow | undefined;
-  $effect(() => { followPoll?.setOpen(panelOpen); });
+  $effect(() => { const open = panelOpen; followPoll?.setOpen(open); });
   // Unsent texts live here, not in ReviewCapture: a republication unmounts
   // the reading view, and only the Reader outlives it. `writing` counts the
   // sends in flight (a reply, a block, the whole page), so a field created
@@ -915,13 +915,17 @@
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
           commentsClient = openReaderComments(id, access.releaseId, context, retryDrafts);
           followState = normalizeFollow(context.follow);
-          if (followState) {
+          if (followState || normalizeWrites(context.writes) !== null) {
             followPoll?.stop();
             followPoll = createReaderFollow({
               ask: async () => {
                 const next = await fetchCommentsContext(id, access.releaseId);
                 if (next.releaseId !== access.releaseId) throw new CommentsRequestError(503);
-                return { follow: normalizeFollow(next.follow), writes: normalizeWrites(next.writes) };
+                const writes = normalizeWrites(next.writes);
+                const follow = normalizeFollow(next.follow);
+                // A follow dropped while the writes mark stands is a failed question, not a state.
+                if (follow === null && writes !== null) throw new CommentsRequestError(503);
+                return { follow, writes };
               },
               onFollow: (next) => { if (awaited()) followState = next; },
               onWrites: () => { if (awaited()) void reloadComments(); },

@@ -66,8 +66,7 @@ test('it stops when the panel closes or the tab is hidden, and asks again on ret
   assert.equal(asks(), 3, 'stopped asks nothing');
 });
 
-test('a moved writes mark loads the comments once, and a draft stays', async (t) => {
-  let draft = 'a text being written';
+test('a moved writes mark loads the comments once', async (t) => {
   const moved: ReaderFollowState = { ...on, waiting: 3 };
   const { follow, follows, loads } = start(t, [
     { follow: on, writes: '1' },
@@ -83,7 +82,6 @@ test('a moved writes mark loads the comments once, and a draft stays', async (t)
   t.mock.timers.tick(FOLLOW_INTERVAL_MS);
   await settle();
   assert.equal(loads(), 1, 'the same mark loads nothing more');
-  assert.equal(draft, 'a text being written', 'loading never touches a draft');
   follow.stop();
 });
 
