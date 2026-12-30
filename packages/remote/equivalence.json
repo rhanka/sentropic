@@ -15,6 +15,7 @@
   ],
   "addedAfterRelocation": [
     "src/broker/chat-upload.ts",
+    "src/server/chat-file-routes.ts",
     "deploy/OAUTH-ROLLBACK.md",
     "deploy/README.md",
     "deploy/ROLLBACK-r4.md",

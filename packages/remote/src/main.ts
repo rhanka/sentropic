@@ -38,6 +38,7 @@ import { createLinuxQualifiedClock } from './server/qualified-clock.ts';
 import type { QualifiedClockPort } from './server/qualified-clock.ts';
 import { mountChatRoutes } from './server/chat-routes.ts';
 import { mountChatCommands } from './server/chat-command-routes.ts';
+import { mountChatFiles } from './server/chat-file-routes.ts';
 import { chatStream } from './server/chat-stream.ts';
 import { createRemoteServer } from './server/remote.ts';
 import { createSiteLoginAdapter, killPath } from './server/site-login-adapter.ts';
@@ -1144,6 +1145,7 @@ function composeRemote<T extends BrokerHost>(
     resolveChatView: server.resolveChatView,
   };
   mountChatCommands(app, { ...chat, submit: server.submitChat });
+  mountChatFiles(app, { ...chat, upload: server.uploadChatFile });
   mountChatRoutes(app, {
     ...chat,
     now: () => clock.now(),

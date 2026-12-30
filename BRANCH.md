@@ -33,6 +33,7 @@
   - [x] `packages/remote/src/broker/**`
   - [x] `packages/remote/src/audit/broker.ts`
   - [x] `packages/remote/src/chat/**`
+  - [x] `packages/remote/src/main.ts`
   - [x] `packages/remote/src/server/**`
   - [x] `packages/remote/src/ui/**`
   - [x] `packages/remote/tests/**`
@@ -95,7 +96,7 @@
 - [x] **Integration** — Merge the local Pages comments and composer baseline.
 - [ ] **B2 — Site**
   - [x] Carry the options announcement to the conversation feed.
-  - [ ] Stream the upload under the message authorization and control lease.
+  - [x] Stream the upload under the message authorization and control lease.
     - [x] Implement bounded piece streaming and cancellation.
     - [x] Bind uploads to one live controller, offer and session.
   - [ ] Pass ordered attachment identifiers on the existing message path.
