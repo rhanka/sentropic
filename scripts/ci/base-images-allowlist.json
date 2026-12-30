@@ -113,14 +113,6 @@
       "reason": "Relocated in PR #1222; pending PR6 rebase onto ghcr.io/rhanka/base/node:26."
     },
     {
-      "file": "tools/scw-tem-mock/Dockerfile",
-      "stage": "",
-      "image": "node:24-alpine",
-      "owner": "node26-pr2",
-      "removalPr": "PR2",
-      "reason": "Pending PR2 scw-tem-mock rebase onto ghcr.io/rhanka/base/node:26."
-    },
-    {
       "file": "ui/Dockerfile",
       "stage": "static-assets",
       "image": "node:24-alpine3.24",

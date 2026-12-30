@@ -1,37 +1,61 @@
-# Feature: Decision dossiers of the ontology and of the UI module
+# Feature: Move remaining images to the minimal Node base
 
 ## Objective
-- [x] Keep in the repository the two dossiers decided on 29 December 2026, with their answers.
+- [ ] Move the shared API and the active mail mock to the pinned Node 26 bases.
 
 ## Scope / Guardrails
-- [x] Two documents, and the CI rule that recognises them as documents: no product code, no migration.
-- [x] Each `dossier.html` is built by the h2a Focus tool from the `dossier.json` next to it.
+- [x] Use the designated isolated worktree and host-side static checks.
+- [ ] Build and qualify the images in GitHub CI after conductor handoff.
 
 ## Branch Scope Boundaries (MANDATORY)
-- [x] **Allowed Paths (implementation scope)**:
-  - [x] `BRANCH.md`
-  - [x] `spec/decision/ecosystem-ontology-0.0.1/**`
-  - [x] `spec/decision/pages-ui-module/**`
-- [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`
-  - [x] `docker-compose*.yml`
-  - [x] `.cursor/rules/**`
-- [x] **Conditional Paths**: `scripts/ci/compatibility-classifier*.mjs`, so that a decision dossier counts as documentation.
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `api/Dockerfile`
+  - `apps/artifact-content/src/index.ts`
+  - `deploy/ci/idp-identity-sync/import-job.tmpl.yaml`
+  - `deploy/k8s/overlays/preprod/idp-identity-sync/cronjob.yaml`
+  - `scripts/ci/base-images-allowlist.json`
+  - `scripts/security/daily/sast-contract.test.mjs`
+  - `scripts/security/hono-node-server-image.sh`
+  - `scripts/test-api-image-canonical.sh`
+  - `scripts/test-artifact-content-image.sh`
+  - `tools/scw-tem-mock/Dockerfile`
+- **Forbidden Paths (must not change in this branch)**:
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `api/drizzle/*.sql`
+  - `.github/workflows/**`
+- **Exception process**:
+  - [x] Record the reason, impact and rollback for each exception here before editing.
 
 ## Feedback Loop
-- [x] None.
+- [x] BRIMG-EX1 covers the Makefile runtime and seed commands plus API and IdP Compose probes. These commands must work in the shell-free runtime. Revert them with the API compatibility changes if needed.
 
 ## AI Flaky tests
-- [x] Not applicable: no AI test.
+- [ ] Record any GitHub CI failures after handoff.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick**
-- [x] Rationale: two documents.
+- [x] **Mono-branch + cherry-pick** with independently revertible image transitions.
+- [ ] **Multi-branch**
 
 ## UAT Management (in orchestration context)
-- [x] The owner read both pages and answered.
+- [ ] Qualify the candidate GitHub image digest in preproduction.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Ontology 0.0.1**
-- [x] **Lot 2 — UI module of Pages and Remote**
-- [x] **Lot 3 — CI recognises the three files of a decision dossier**
+- [x] **Lot 0 — Baseline and constraints**
+  - [x] Verify the existing worktree and branch with the host harness.
+  - [x] Trace image consumers and the current base pins.
+- [x] **Lot 1 — Mail mock**
+  - [x] Pin both Dockerfile stages and retire the superseded exception.
+  - [ ] In GitHub CI, run the Compose-backed E2E mail flow through MailDev.
+- [ ] **Lot 2 — Shared API and toolbox**
+  - [ ] Adapt shell-dependent consumers and image checks.
+  - [ ] Migrate the image stages and preserve the shared host and auth payloads.
+  - [ ] Qualify the canonical image and toolbox in GitHub CI.
+  - [ ] In preproduction, exercise Pages, Remote, OAuth, content and gateway routes.
+- [ ] **Lot 3 — Scheduler and product recipes**
+  - [ ] Record the scheduler exception and the standalone Pages disposition.
+  - [ ] Verify the Joint image's Remote base.
