@@ -5,6 +5,7 @@ import type { Caps, Item } from "./adapters/contract.js";
 import { isSxRecord, sanitizeTrunkLabel, trunkLabelJcsBytes, trunkLabelUtf8Bytes, type SxEvent } from '../../trunk/index.js';
 import { contentDelta, extractText, isProjection, isTurnDelta, screenedEvent, splitText, wireToolName } from './wire-text.js';
 import { screened } from './masking.js';
+import { visibleAttachmentText } from './session-file-text.js';
 export { screenedEvent } from './wire-text.js';
 
 type RecordBody = Record<string, unknown>;
@@ -202,7 +203,7 @@ export class AdapterProjection {
       if (item.kind === 'wait' && (!caps.waits || !Number.isSafeInteger(item.expiresAt) ||
           item.expiresAt <= this.now() || this.#waits.size >= 32)) continue;
       if (item.kind === 'user') {
-        const { text, ...preview } = extractText(screened(item.text));
+        const { text, ...preview } = extractText(screened(visibleAttachmentText(item.text)));
         if (text) events.push(screenedEvent(turn, 'status', { status: 'user_message', metadata: { messageId: id, text, ...preview } }));
         continue;
       }

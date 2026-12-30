@@ -8,6 +8,7 @@ import {
 import { contentDelta, extractText, screenedEvent, splitText, wireId, wireToolName } from './wire-text.js';
 import { LIVE_BYTES, livePiece, livePrefix, type LiveText } from './live-text.js';
 import { finishScreen, screenParts, TOO_LARGE } from './masking.js';
+import { visibleAttachmentText } from './session-file-text.js';
 
 export type TurnEvent = {
   [K in keyof SxData]: { readonly turnId: string; readonly kind: K; readonly data: SxData[K] };
@@ -183,7 +184,9 @@ export class ClaudeTurns {
       const events = this.end(this.#ending ?? 'stop');
       this.#turn = id;
       this.#prompt = string(record.promptId);
-      const metadata = { messageId: id, ...extractText(yield* screenBlocks(prompt, message.content)) };
+      const visible = visibleAttachmentText(prompt);
+      const safe = visible === prompt ? yield* screenBlocks(prompt, message.content) : yield* screenParts(visible);
+      const metadata = { messageId: id, ...extractText(safe) };
       return [...events, screenedEvent(id, 'status', { status: 'user_message', metadata } as SxData['status'])];
     }
 

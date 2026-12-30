@@ -2,8 +2,9 @@ import {
   closeSync, constants, fstatSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync,
   rmSync, statfsSync, unlinkSync, type Stats,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { sessionFileId, sessionFileName } from '../../../../../trunk/session-files.js';
+import { sessionAttachmentRoot } from '../../../../conversation/session-file-text.js';
 import { attachmentInstructions } from './file-types.js';
 
 export const attachmentShareId = /^[a-f0-9]{16}$/;
@@ -39,10 +40,11 @@ function noInstructions(fd: number): void {
 export class AttachmentDirectory {
   readonly root: string;
   constructor(private readonly runtime: string) {
-    if (uid === undefined || !/^\/[a-zA-Z0-9_./-]+$/.test(runtime) || resolve(runtime) !== runtime) {
+    const root = sessionAttachmentRoot(runtime);
+    if (uid === undefined || !root) {
       throw new Error('invalid runtime directory');
     }
-    this.root = join(runtime, 'sentropic-remote', 'files');
+    this.root = root;
   }
 
   #inRoot<T>(fn: (fd: number) => T, checkInstructions = true): T {
