@@ -65,8 +65,8 @@ const view = (href: string): PlainAction => ({ code: 'view', href });
 /** For an administrator: blocks or unblocks the account that owns the page. */
 async function accountPage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor) {
   const { title, blocked } = await pages.lookAtOwner(artifactId, actor);
-  return plainScreen(language, blocked ? 'blocked' : 'block', { title, fallbackTitle: artifactId,
-    actions: blocked ? [{ code: 'unblock', post: '?to=unblock' }] : [{ code: 'block', post: '?to=block' }, cancel] });
+  return plainScreen(language, blocked ? 'unblock' : 'block', { title, fallbackTitle: artifactId,
+    actions: [{ code: blocked ? 'unblock' : 'block', post: blocked ? '?to=unblock' : '?to=block' }, cancel] });
 }
 
 async function decisionPage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor, to: Decision, version: string) {

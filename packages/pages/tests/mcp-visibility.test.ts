@@ -128,7 +128,7 @@ test('an agent asks, the owner clicks, the agent gets the address, then closes t
   const page = await openPagesBrowser(t, port, cookie);
   await page.setExtraHTTPHeaders({ 'Accept-Language': 'en' });
   await page.goto(asked.managementUrl);
-  await page.getByRole('button', { name: 'Make public' }).click();
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
   await page.getByRole('heading', { name: 'Public page' }).waitFor();
   const { status, publicUrl } = await set('neutral');
   assert.deepEqual([status, publicUrl], ['unchanged', `https://${artifactId}.${rawBase}/`]);

@@ -31,6 +31,7 @@
   - `packages/pages/tests/visibility-page.test.ts`
   - `packages/pages/core/src/public-access-copy.ts`
   - `packages/pages/server/v1/plain-screens.ts`
+  - `packages/pages/server/v1/delete-page.ts`
   - `packages/pages/shell/svelte/build.mjs`
   - `packages/pages/shell/svelte/src/api.ts`
   - `packages/pages/shell/svelte/src/main.ts`
@@ -52,6 +53,8 @@
   - `packages/pages/tests/public-access-browser.test.ts`
   - `packages/pages/tests/public-access-screenshots.test.ts`
   - `packages/pages/tests/page-list.test.ts`
+  - `packages/pages/tests/plain-screens.test.ts`
+  - `packages/pages/tests/mcp-visibility.test.ts`
   - `packages/pages/tests/reader-cross-bundle.test.ts`
   - `packages/pages/tests/fixtures/v0/public-access.ts`
   - `packages/pages/Makefile`

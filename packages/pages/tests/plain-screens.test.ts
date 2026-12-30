@@ -28,7 +28,7 @@ test('every button and button link has an icon and at most 15 characters in Fren
   const codes = Object.keys(targets) as (keyof typeof targets)[];
   const actions: PlainAction[] = codes.map((code) => ({ code, ...targets[code] }));
   for (const lang of ['fr', 'en']) {
-    const html = await plainScreen(lang, 'question', { actions }).text();
+    const html = await plainScreen(lang, 'open', { actions }).text();
     const buttons = [...html.matchAll(/<(button|a\b[^>]*class="plain-button[^"]*")>(.*?)<\/(?:button|a)>/g)];
     assert.equal(buttons.length, actions.length);
     for (const [, , contents] of buttons) {
@@ -36,5 +36,13 @@ test('every button and button link has an icon and at most 15 characters in Fren
       assert.ok(label, contents);
       assert.ok([...label].length <= 15, `${lang}: ${label}`);
     }
+  }
+});
+
+test('plain confirmations put text-only Confirm before Cancel in both languages', async () => {
+  const actions: PlainAction[] = [{ code: 'delete', post: null }, { code: 'cancel', href: '/' }];
+  for (const [lang, confirm, cancel] of [['fr', 'Valider', 'Annuler'], ['en', 'Confirm', 'Cancel']]) {
+    const html = await plainScreen(lang, 'delete', { actions }).text();
+    assert.ok(html.includes(`<button>${confirm}</button></form><a href="/" class="plain-button secondary" autofocus>${cancel}</a>`));
   }
 });

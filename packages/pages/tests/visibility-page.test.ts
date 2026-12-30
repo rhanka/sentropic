@@ -112,7 +112,7 @@ test('a click opens the page to everyone, another one closes it', { timeout: 60_
   assert.equal(await page.locator('main > h1 + p > strong').innerText(), 'A <b>title</b>');
   assert.equal(await page.locator('code.plain-value').innerText(), `https://${id}.${rawBase}/`);
   assert.equal(state.visibility, 'private', 'looking changes nothing');
-  await page.getByRole('button', { name: 'Make public' }).click();
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
   await page.getByRole('heading', { name: 'Public page' }).waitFor();
   assert.deepEqual([state.visibility, page.url()], ['neutral', site + path('neutral')]);
   assert.equal(await page.getByRole('link', { name: 'View' }).getAttribute('href'), `https://${id}.${rawBase}/`);
@@ -135,9 +135,8 @@ test('an administrator closes the page, then blocks and unblocks the account of 
   await page.getByText('A <b>title</b>', { exact: true }).waitFor();
   await page.getByText('This account can no longer publish.').waitFor();
   await page.getByText('Their public pages will close.').waitFor();
-  for (const [name, blocked, heading] of [['Block', true, 'Account blocked'],
-    ['Unblock', false, 'Block account?']] as const) {
-    await page.getByRole('button', { name, exact: true }).click();
+  for (const [blocked, heading] of [[true, 'Unblock account?'], [false, 'Block account?']] as const) {
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click();
     await page.getByRole('heading', { name: heading }).waitFor();
     assert.equal(state.blocked, blocked);
   }
@@ -150,8 +149,8 @@ test('an administrator refuses the present version, then accepts it', async (t) 
   const send = (to: string, Cookie = admin, method = 'POST') => call(path(to), { method, headers: { ...sameOrigin(site), Cookie } });
   const show = async (Cookie = admin) => (await call(path('private'), { headers: { Cookie } })).body;
   const link = (to: string, label: string) => new RegExp(`<a href="\\?to=${to}&amp;version=${version}"[^>]*><svg[^>]*>.*?</svg>${label}</a>`);
-  const form = (to: string, label: string) =>
-    new RegExp(`<form method="post" action="\\?to=${to}&amp;version=${version}"><button><svg[^>]*>.*?</svg>${label}</button></form>`);
+  const form = (to: string) =>
+    new RegExp(`<form method="post" action="\\?to=${to}&amp;version=${version}"><button>Valider</button></form>`);
   const accept = 'Accepter';
   const refuse = 'Refuser';
   let body = await show();
@@ -163,7 +162,7 @@ test('an administrator refuses the present version, then accepts it', async (t) 
   assert.deepEqual([signedOut.status, signedOut.headers.location], [303, login]);
   const confirmation = await send(`refuse&version=${version}`, admin, 'GET');
   assert.equal(confirmation.status, 200);
-  assert.match(confirmation.body, form('refuse', refuse));
+  assert.match(confirmation.body, form('refuse'));
   assert.equal(state.verdict, 'ok');
   const { status, headers } = await send(`refuse&version=${version}`);
   assert.deepEqual([status, headers.location, state.verdict], [303, path('private'), 'refused']);
@@ -172,7 +171,7 @@ test('an administrator refuses the present version, then accepts it', async (t) 
   assert.deepEqual([link('accept', accept).test(body), body.includes(refuse), body.includes('>index.html:42</code>')], [true, false, true]);
   const acceptance = await send(`accept&version=${version}`, admin, 'GET');
   assert.match(acceptance.body, />index\.html:42<\/code>/);
-  assert.match(acceptance.body, form('accept', accept));
+  assert.match(acceptance.body, form('accept'));
   assert.equal(state.verdict, 'refused');
   for (const [to, Cookie, method, expected] of [[`accept&version=${version}`, owner, 'POST', 400], [`refuse&version=${version}`, admin, 'GET', 404],
     ['accept', admin, 'POST', 400], ['accept&version=other', admin, 'POST', 400], [`accept&version=${version}&more=1`, admin, 'POST', 400]] as const) {
@@ -224,7 +223,8 @@ test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
   const { state, browse } = await fixture(t);
   const page = await browse('owner');
   await page.goto(site + deleteConfirmationPath + ref);
-  await page.getByRole('button', { name: 'Delete' }).click();
+  assert.equal(await page.getByRole('link', { name: 'Cancel' }).evaluate((node) => node === document.activeElement), true);
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
   await page.getByRole('heading', { name: 'Approval saved' }).waitFor();
   await page.reload();
   assert.match(await page.locator('main').innerText(), /not deleted yet\.\s+Tell your assistant to finish\./);
@@ -279,8 +279,8 @@ test('the plain page authorizes only its own stylesheet and fixes the logo size'
   const css = /<style>([\s\S]*?)<\/style>/.exec(body)?.[1];
   assert.ok(css);
   assert.match(body, /<svg class="brand-logo" width="32" height="32" viewBox="0 0 229\.5 229\.5" aria-hidden="true">/);
-  assert.equal(createHash('sha256').update(css).digest('base64'), 'NQQcZh4ZpoFuU2wQoG3+QO8UQbGPYqzWxRDyqUS7mgQ=');
-  assert.ok(String(headers['content-security-policy']).includes("style-src 'sha256-NQQcZh4ZpoFuU2wQoG3+QO8UQbGPYqzWxRDyqUS7mgQ='"));
+  assert.equal(createHash('sha256').update(css).digest('base64'), 'nO0sVpk1drQTQROr2DjN8w8PmjALpl+/Gi8SyP2XpVs=');
+  assert.ok(String(headers['content-security-policy']).includes("style-src 'sha256-nO0sVpk1drQTQROr2DjN8w8PmjALpl+/Gi8SyP2XpVs='"));
   assert.doesNotMatch(body, /<script|<link|\sstyle=/i);
 });
 
