@@ -29,7 +29,8 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
   - [x] B1
   - [x] B2
 - [ ] **P1**: Copilot alone on the whole path.
-  - [ ] A3
+  - [x] A3 recipe validation and fingerprint
+  - [ ] A3 Copilot recipe from the owner-supplied structure
   - [x] A4
   - [x] A5
   - [x] A6

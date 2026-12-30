@@ -1,3 +1,4 @@
+import { webcrypto } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -16,6 +17,8 @@ export async function onPage(markup, modules, inspect) {
     const { JSDOM } = require(process.env.JSDOM_MODULE);
     const { window } = new JSDOM(markup, { runScripts: 'outside-only', url: 'https://fixture.invalid/chat/one' });
     try {
+      window.TextEncoder = TextEncoder;
+      Object.defineProperty(window.crypto, 'subtle', { value: webcrypto.subtle });
       window.eval(script);
       return await window.eval(`(${inspect.toString()})()`);
     } finally { window.close(); }
@@ -24,8 +27,9 @@ export async function onPage(markup, modules, inspect) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium' });
   try {
     const page = await browser.newPage();
-    await page.route('**/*', (route) => route.abort());
-    await page.setContent(markup);
+    await page.route('**/*', (route) => route.request().url() === 'https://fixture.invalid/chat/one'
+      ? route.fulfill({ contentType: 'text/html', body: markup }) : route.abort());
+    await page.goto('https://fixture.invalid/chat/one');
     await page.addScriptTag({ content: script });
     return await page.evaluate(inspect);
   } finally { await browser.close(); }
