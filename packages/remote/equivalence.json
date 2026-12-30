@@ -130,6 +130,7 @@
     "src/ui/chat/commands.ts",
     "src/ui/chat/contract.ts",
     "src/ui/chat/controls.ts",
+    "src/ui/chat/delivery.ts",
     "src/ui/chat/drafts.ts",
     "src/ui/chat/feed.ts",
     "src/ui/chat/gesture.ts",

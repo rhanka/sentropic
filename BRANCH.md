@@ -35,6 +35,8 @@
 
 ## Feedback Loop
 - [x] BR3012s-EX1 permits `.github/workflows/ci.yml` to upload synthetic pane captures from the existing browser gate. Rollback removes the upload step.
+- [x] Register the inherited `src/ui/chat/delivery.ts` addition so the Remote relocation gate covers every source file.
+- [ ] The checkout candidate stays at chat-ui 1.5.0. The owner retains the npm release decision required by the generic PR version gate.
 
 ## AI Flaky tests
 - [x] Use synthetic fixtures with no AI provider.
@@ -54,7 +56,7 @@
   - [x] Place the unique conductor, preserve descendants and account for selection, search and folded counts in the Remote catalogue.
   - [x] Preserve repository typography, hover and guide alignment in `header.css`.
 - [ ] **Lot 2 — Tests and browser evidence**
-  - [ ] Update `fleet-ui.test.ts` for structure, labels, search, inactive sessions and seat changes.
+  - [x] Update `fleet-ui.test.ts` for structure, labels, search, inactive sessions and seat changes.
   - [ ] Update `pane-tree.dom.spec.ts` for disclosure, keyboard focus, activation and keyed updates.
   - [ ] Extend `pane.browser.ts` for 44 px targets and the four pane states in both sizes and themes.
   - [ ] Run the Remote and chat-ui DOM tests and verify the pane screenshot artifact in GitHub Actions.
