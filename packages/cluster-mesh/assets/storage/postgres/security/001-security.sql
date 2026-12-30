@@ -28,6 +28,9 @@ CREATE TABLE "__SECURITY_SCHEMA__".security_strikes (
   app text NOT NULL,
   account text NOT NULL,
   at timestamptz NOT NULL DEFAULT "__SECURITY_SCHEMA__".security_now(),
+  admitted_at timestamptz NOT NULL CHECK (admitted_at <= at),
+  admission_id text NOT NULL,
+  trace boolean NOT NULL,
   ref text NOT NULL,
   reasons jsonb NOT NULL,
   lifted_at timestamptz,
@@ -37,7 +40,8 @@ CREATE TABLE "__SECURITY_SCHEMA__".security_strikes (
 );
 CREATE INDEX security_strikes_account ON "__SECURITY_SCHEMA__".security_strikes (app, account, at, id);
 CREATE INDEX security_strikes_active_order ON "__SECURITY_SCHEMA__".security_strikes (app, account, at, id)
-  INCLUDE (lifted_at) WHERE cancelled_at IS NULL;
+  INCLUDE (lifted_at, admitted_at) WHERE cancelled_at IS NULL AND NOT trace;
+CREATE INDEX security_strikes_admission ON "__SECURITY_SCHEMA__".security_strikes (app, account, admission_id);
 CREATE INDEX security_strikes_active_id ON "__SECURITY_SCHEMA__".security_strikes (app, account, id)
   WHERE cancelled_at IS NULL;
 
@@ -63,8 +67,8 @@ BEGIN
   LOOP
     SELECT s.at, s.id, s.lifted_at INTO candidate
     FROM "__SECURITY_SCHEMA__".security_strikes AS s
-    WHERE s.app = app_name AND s.account = account_key AND s.cancelled_at IS NULL
-      AND s.at >= last_end AND (s.at, s.id) > (last_at, last_id)
+    WHERE s.app = app_name AND s.account = account_key AND s.cancelled_at IS NULL AND NOT s.trace
+      AND s.at >= last_end AND s.admitted_at >= last_end AND (s.at, s.id) > (last_at, last_id)
     ORDER BY s.at, s.id LIMIT 1;
     EXIT WHEN NOT FOUND;
 
@@ -78,6 +82,26 @@ BEGIN
   IF observed_at < last_end + memory THEN
     RETURN QUERY SELECT last_id, last_step, last_end;
   END IF;
+END;
+$$;
+
+CREATE FUNCTION "__SECURITY_SCHEMA__".security_add_strike(
+  app_name text, account_key text, bad_ref text, why jsonb, permit_id text, permitted_at timestamptz,
+  steps integer[], remember_hours integer
+) RETURNS void LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+  observed_at timestamptz;
+BEGIN
+  PERFORM "__SECURITY_SCHEMA__".security_lock(app_name, account_key);
+  observed_at := "__SECURITY_SCHEMA__".security_now();
+  INSERT INTO "__SECURITY_SCHEMA__".security_strikes (app, account, at, admitted_at, admission_id, ref, reasons, trace)
+  VALUES (app_name, account_key, observed_at, permitted_at, permit_id, bad_ref, why, EXISTS (
+    SELECT 1 FROM "__SECURITY_SCHEMA__".security_last_strike(app_name, account_key, steps, remember_hours, permitted_at) AS state
+    WHERE state.ends_at > permitted_at
+  ) OR EXISTS (
+    SELECT 1 FROM "__SECURITY_SCHEMA__".security_strikes AS s
+    WHERE s.app = app_name AND s.account = account_key AND s.admission_id = permit_id
+  ));
 END;
 $$;
 

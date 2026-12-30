@@ -21,6 +21,7 @@ const reasonsOf = (value: unknown): StoredStrike['reasons'] =>
   (typeof value === 'string' ? JSON.parse(value) : value) as StoredStrike['reasons'];
 const strikeOf = (row: Row): StoredStrike => ({
   id: String(row.id), at: time(row.at), ref: String(row.ref),
+  admittedAt: time(row.admitted_at), admissionId: String(row.admission_id), trace: row.trace === true,
   reasons: reasonsOf(row.reasons),
   liftedAt: timeOrNull(row.lifted_at), cancelledAt: timeOrNull(row.cancelled_at),
 });
@@ -49,12 +50,9 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
       };
       return { admitted: false, used };
     },
-    async addStrike({ app, account }, { ref, reasons }) {
-      await run(`WITH request AS (SELECT $1::text AS app, $2::text AS account)
-        INSERT INTO ${strikes} (app, account, ref, reasons, at)
-        SELECT request.app, request.account, $3, $4::jsonb, ${clock} FROM request
-        CROSS JOIN LATERAL ${lock}(request.app, request.account)`,
-        [app, account, ref, JSON.stringify(reasons)]);
+    async addStrike({ app, account }, { ref, reasons, admissionId, admittedAt }, { stepsMinutes, rememberHours }) {
+      await run(`SELECT "${schema}".security_add_strike($1, $2, $3, $4::jsonb, $5, $6::timestamptz, $7::integer[], $8)`,
+        [app, account, ref, JSON.stringify(reasons), admissionId, admittedAt, stepArray(stepsMinutes), rememberHours]);
     },
     // The time comes even when the account has no strike.
     async strikes({ app, account }) {

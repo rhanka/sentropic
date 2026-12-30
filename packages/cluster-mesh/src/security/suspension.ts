@@ -35,9 +35,9 @@ export const lastSuspensionStep = <T extends Strike>(
   const memory = settings.rememberHours * HOUR;
   let last: SuspensionStep<T> | undefined;
   for (const strike of strikes) {
-    if (strike.cancelledAt !== null) continue;
+    if (strike.trace || strike.cancelledAt !== null) continue;
     const at = Date.parse(strike.at);
-    if (last && at < last.end) continue;
+    if (last && Date.parse(strike.admittedAt) < last.end) continue;
     const step = last && at < last.end + memory ? last.step + 1 : 1;
     const minutes = settings.stepsMinutes[step - 1];
     const end = minutes === undefined ? Infinity : at + minutes * MINUTE;

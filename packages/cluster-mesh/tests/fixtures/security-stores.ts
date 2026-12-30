@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeEach, describe } from 'vitest';
 import type { SecurityStore } from '../../src/security/contract.js';
 import { createMemorySecurityStore } from '../../src/security/memory.js';
 import { createPostgresSecurityStore, type SecurityPgExecutor } from '../../src/security/postgres.js';
-import { createSecurity } from '../../src/security/security.js';
+import { createSecurity, type Security } from '../../src/security/security.js';
 import { resolveSecuritySettings, type ActionRules } from '../../src/security/settings.js';
 
 export const MINUTE = 60_000;
@@ -26,6 +26,12 @@ export interface SecurityWorld {
 
 export const securityOn = ({ store }: SecurityWorld, input?: unknown, app = 'pages') =>
   createSecurity({ app, store, settings: resolveSecuritySettings(input, ACTIONS) });
+
+export const permitFor = async (security: Security) => {
+  const entry = await security.admit('open', 'alice');
+  if (!entry.ok) throw new Error(`expected admission, got ${entry.refusal.code}`);
+  return entry.permit;
+};
 
 export const memoryWorld = (): SecurityWorld => {
   let now = START;

@@ -1,9 +1,14 @@
 import { expect, it } from 'vitest';
-import { HOUR, memoryWorld, MINUTE, onEachStore, onPostgres, securityOn } from './fixtures/security-stores.js';
+import type { Reason, SecurityStore } from '../src/security/contract.js';
+import { HOUR, memoryWorld, MINUTE, onEachStore, onPostgres, permitFor, securityOn } from './fixtures/security-stores.js';
 
 const alice = { app: 'pages', account: 'alice' };
 const publish = { ...alice, action: 'publish' };
 const suspension = { stepsMinutes: [5], rememberHours: 24 };
+const writeBad = async (store: SecurityStore, ref: string, reasons: Reason[] = [], settings = suspension) => {
+  const { now } = await store.strikes(alice);
+  await store.addStrike(alice, { ref, reasons, admissionId: crypto.randomUUID(), admittedAt: now }, settings);
+};
 
 onEachStore('security store', (open) => {
   it.each([{ perMinute: 0, perDay: 2 }, { perMinute: 1, perDay: 0 }])('refuses the first use for %j', async (limits) => {
@@ -47,13 +52,13 @@ onPostgres('security store on two connections', (open) => {
     const limits = { perMinute: 10, perDay: 200 };
     const answers = await Promise.all(Array.from({ length: 40 }, (_, index) => (index % 2 ? store : twin).count(publish, limits, suspension)));
     expect(answers.filter((answer) => answer.admitted)).toHaveLength(10);
-    await store.addStrike(alice, { ref: 'v1', reasons: [{ code: 'collects', line: 42 }] });
+    await writeBad(store, 'v1', [{ code: 'collects', line: 42 }]);
     expect((await twin.strikes(alice)).strikes).toMatchObject([{ ref: 'v1', reasons: [{ code: 'collects', line: 42 }], liftedAt: null }]);
   });
 
   it('keeps the first lift time', async () => {
     const { store, twin, wait } = open();
-    await store.addStrike(alice, { ref: 'v1', reasons: [] });
+    await writeBad(store, 'v1');
     const { strikes: [first] } = await store.strikes(alice);
     const range = { from: first!, through: first!.id };
     await store.lift(alice, range, 'first');
@@ -70,11 +75,11 @@ onPostgres('security store on two connections', (open) => {
       ...world.store,
       async lift(account, range, by) {
         await world.wait(MINUTE);
-        await world.twin.addStrike(alice, { ref: 'later', reasons: [{ code: 'later' }] });
+        await writeBad(world.twin, 'later', [{ code: 'later' }], { ...suspension, stepsMinutes: [1] });
         await world.store.lift(account, range, by);
       },
     } }, { suspension: { stepsMinutes: [1] } });
-    await security.strike('alice', { ref: 'first', reasons: [] });
+    await security.strike(await permitFor(security), { ref: 'first', reasons: [] });
     await security.lift('alice', 'admin');
     expect(await security.status('alice')).toMatchObject({ code: 'administrator_required', reasons: [{ code: 'later' }] });
   });
@@ -82,9 +87,9 @@ onPostgres('security store on two connections', (open) => {
 
 it('orders memory strikes by time and compares lift bounds as instants', async () => {
   const { store, wait } = memoryWorld();
-  await store.addStrike(alice, { ref: 'first written', reasons: [] });
+  await writeBad(store, 'first written');
   await wait(-MINUTE);
-  await store.addStrike(alice, { ref: 'second written', reasons: [] });
+  await writeBad(store, 'second written');
   const { strikes: [earlier, later] } = await store.strikes(alice);
   expect([earlier?.ref, later?.ref]).toEqual(['second written', 'first written']);
   await wait(MINUTE);

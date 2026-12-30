@@ -6,6 +6,7 @@ const suspension = { stepsMinutes: [5], rememberHours: 24 };
 const time = '2026-12-29T10:00:00.000Z';
 const strike = {
   id: '7', ...alice, at: new Date(time), ref: 'v1', reasons: [{ code: 'collects', line: 42 }],
+  admitted_at: new Date(time), admission_id: 'one', trace: false,
   lifted_at: null, lifted_by: null, cancelled_at: new Date(time), cancelled_by: 'admin',
 };
 
@@ -19,7 +20,10 @@ const recording = (answer: (text: string) => readonly Record<string, unknown>[])
 describe('security PostgreSQL store', () => {
   it('reads the strikes, with reasons as an object or as a text, and only the time when there is none', async () => {
     const read = (row: Record<string, unknown>) => recording(() => [{ now: new Date(time), ...row }]).store.strikes(alice);
-    const known = { now: time, strikes: [{ id: '7', at: time, ref: 'v1', reasons: strike.reasons, liftedAt: null, cancelledAt: time }] };
+    const known = { now: time, strikes: [{
+      id: '7', at: time, admittedAt: time, admissionId: 'one', trace: false, ref: 'v1',
+      reasons: strike.reasons, liftedAt: null, cancelledAt: time,
+    }] };
     expect(await read(strike)).toEqual(known);
     expect(await read({ ...strike, reasons: JSON.stringify(strike.reasons) })).toEqual(known);
     expect(await read({ id: null, at: null })).toEqual({ now: time, strikes: [] });
@@ -38,12 +42,15 @@ describe('security PostgreSQL store', () => {
   it('gives each parameter once and in order', async () => {
     const { statements, store } = recording(() => [{ now: time, now_at: time, id: null, admitted: true }]);
     await store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 }, suspension);
-    await store.addStrike(alice, { ref: 'v1', reasons: strike.reasons });
+    await store.addStrike(alice, { ref: 'v1', reasons: strike.reasons, admissionId: 'one', admittedAt: time }, suspension);
     await store.strikes(alice);
     await store.readSuspension(alice, { stepsMinutes: [5], rememberHours: 24 });
     await store.cancel(alice, 'v1', 'admin', { stepsMinutes: [5], rememberHours: 24 });
     await store.lift(alice, {
-      from: { id: '7', at: time, ref: 'v1', reasons: strike.reasons, liftedAt: null, cancelledAt: null }, through: '7',
+      from: {
+        id: '7', at: time, admittedAt: time, admissionId: 'one', trace: false,
+        ref: 'v1', reasons: strike.reasons, liftedAt: null, cancelledAt: null,
+      }, through: '7',
     }, 'admin');
     for (const { text, values } of statements) {
       const used = [...text.matchAll(/\$(\d+)/g)].map(([, number]) => Number(number));

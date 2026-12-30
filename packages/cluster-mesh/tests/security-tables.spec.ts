@@ -9,7 +9,8 @@ it('ships the two tables of the security module, for the schema that the host gi
   expect(tables).toEqual({
     '"__SECURITY_SCHEMA__".security_counts': ['app', 'account', 'action', 'minute_start', 'minute_used', 'day_start', 'day_used', 'admitted'],
     '"__SECURITY_SCHEMA__".security_strikes': [
-      'id', 'app', 'account', 'at', 'ref', 'reasons', 'lifted_at', 'lifted_by', 'cancelled_at', 'cancelled_by',
+      'id', 'app', 'account', 'at', 'admitted_at', 'admission_id', 'trace', 'ref', 'reasons',
+      'lifted_at', 'lifted_by', 'cancelled_at', 'cancelled_by',
     ],
   });
   expect(sql).toContain('PRIMARY KEY (app, account, action)');

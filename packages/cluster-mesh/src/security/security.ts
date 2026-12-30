@@ -1,4 +1,4 @@
-import type { ActionLimits, AdmissionResult, Reason, Refusal, SecuritySettings, SecurityState, SecurityStore, UsedUp } from './contract.js';
+import type { ActionLimits, AdmissionResult, Permit, Reason, Refusal, SecuritySettings, SecurityState, SecurityStore, UsedUp } from './contract.js';
 import { activeSuspension } from './suspension.js';
 
 const MINUTE = 60_000;
@@ -19,8 +19,8 @@ export interface Security {
   status(account: string): Promise<Refusal | undefined>;
   /** The suspension in force and what the next counting strike would trigger. Counts nothing. */
   state(account: string): Promise<SecurityState>;
-  /** Writes one bad result and answers the suspension in force. Only for an action of the account itself, or a decision of an administrator. */
-  strike(account: string, bad: { readonly ref: string; readonly reasons: readonly Reason[] }): Promise<Refusal | undefined>;
+  /** Writes a report for a permit retained by the host and answers the suspension in force. */
+  strike(permit: Permit, bad: { readonly ref: string; readonly reasons: readonly Reason[] }): Promise<Refusal | undefined>;
   /** A false alarm: the strikes given for `ref` count no more. An open account stays open. */
   cancel(account: string, ref: string, by: string): Promise<void>;
   /** Opens the account at once. The step stays remembered. Changes nothing when the account is open. */
@@ -88,8 +88,12 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
     },
     status,
     state,
-    async strike(account, bad) {
-      await store.addStrike(of(account), { ref: required(bad.ref, 'ref'), reasons: bad.reasons });
+    async strike(permit, bad) {
+      if (permit.app !== app) throw new TypeError('security: permit belongs to another app');
+      const { account, id, admittedAt } = permit;
+      await store.addStrike(of(account), {
+        ref: required(bad.ref, 'ref'), reasons: bad.reasons, admissionId: required(id, 'permit.id'), admittedAt,
+      }, settings.suspension);
       return status(account);
     },
     cancel: async (account, ref, by) => store.cancel(of(account), required(ref, 'ref'), required(by, 'by'), settings.suspension),

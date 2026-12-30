@@ -41,6 +41,9 @@ export interface SecuritySettings {
 /** One bad result of an account. Dates are UTC ISO 8601 texts. */
 export interface Strike {
   readonly at: string;
+  readonly admittedAt: string;
+  /** A report that cannot contribute to a suspension. */
+  readonly trace: boolean;
   /** What was bad, in the words of the application, such as the id of a version. */
   readonly ref: string;
   readonly reasons: readonly Reason[];
@@ -53,7 +56,10 @@ export interface Strike {
 export interface StoredStrike extends Strike {
   /** A store-assigned identity, in write order within an account. */
   readonly id: string;
+  readonly admissionId: string;
 }
+
+export type StrikeReport = Pick<StoredStrike, 'ref' | 'reasons' | 'admissionId' | 'admittedAt'>;
 
 export interface StrikeRange {
   readonly from: StoredStrike;
@@ -99,7 +105,7 @@ export interface SecurityStore {
   /** Checks the suspension and counts one use atomically, or refuses without counting. */
   count(use: SecurityAccount & { readonly action: string }, limits: ActionLimits, settings: SuspensionSettings): Promise<CountResult>;
   /** Writes a strike at the present time. */
-  addStrike(of: SecurityAccount, bad: { readonly ref: string; readonly reasons: readonly Reason[] }): Promise<void>;
+  addStrike(of: SecurityAccount, bad: StrikeReport, settings: SuspensionSettings): Promise<void>;
   /** Every strike of the account, oldest first, with the present time. */
   strikes(of: SecurityAccount): Promise<{ readonly now: string; readonly strikes: readonly StoredStrike[] }>;
   /** The latest step still in force or remembered, and the last strike identity visible in that read. */

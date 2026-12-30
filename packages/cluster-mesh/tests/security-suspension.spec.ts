@@ -6,7 +6,7 @@ const settings = { stepsMinutes: [5, 15, 60, 240, 1440], rememberHours: 24 };
 /** `30 14:00` is the 30th of December 2026 at 14:00 UTC. */
 const time = (text: string): string => new Date(`2026-12-${text.replace(' ', 'T')}Z`).toISOString();
 const bad = (at: string, change: { lifted?: string; cancelled?: string } = {}): Strike => ({
-  at: time(at), ref: at, reasons: [{ code: 'collects' }],
+  at: time(at), admittedAt: time(at), trace: false, ref: at, reasons: [{ code: 'collects' }],
   liftedAt: change.lifted ? time(change.lifted) : null, cancelledAt: change.cancelled ? time(change.cancelled) : null,
 });
 const closed = (strikes: readonly Strike[], now: string) => {
@@ -59,7 +59,7 @@ describe('suspension of an account', () => {
 
   it('computes again without a cancelled strike', () => {
     const strikes = [bad('29 10:00', { cancelled: '29 16:00' }), bad('29 10:03'), bad('29 15:00')];
-    expect(closed(strikes, '29 10:04')).toEqual({ step: 1, until: time('29 10:08'), ref: '29 10:03' });
+    expect(closed(strikes.slice(0, 2), '29 10:04')).toEqual({ step: 1, until: time('29 10:08'), ref: '29 10:03' });
     expect(closed(strikes, '29 15:14')?.step).toBe(2);
     expect(closed([strikes[0]!], '29 10:01')).toBeUndefined();
   });

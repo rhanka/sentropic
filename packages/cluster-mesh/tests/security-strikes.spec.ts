@@ -1,10 +1,10 @@
 import { expect, it } from 'vitest';
 import type { Security } from '../src/security/security.js';
-import { HOUR, MINUTE, onEachStore, securityOn } from './fixtures/security-stores.js';
+import { HOUR, MINUTE, onEachStore, permitFor, securityOn, START } from './fixtures/security-stores.js';
 
 const bad = (ref: string) => ({ ref, reasons: [{ code: 'collects', path: 'index.html', line: 42 }] });
 
-const report = (security: Security, ref: string) => security.strike('alice', bad(ref));
+const report = async (security: Security, ref: string) => security.strike(await permitFor(security), bad(ref));
 
 onEachStore('security strikes', (open) => {
   it('closes the account, says until when and why, and opens by itself', async () => {
@@ -27,9 +27,10 @@ onEachStore('security strikes', (open) => {
   it('keeps the reasons of the strike that closed, whatever comes during the suspension', async () => {
     const world = open();
     const security = securityOn(world);
+    const pending = await permitFor(security);
     await report(security, 'v1');
     await world.wait(4 * MINUTE);
-    expect(await security.strike('alice', { ref: 'v2', reasons: [{ code: 'administrator' }] })).toMatchObject({ reasons: [{ code: 'collects' }] });
+    expect(await security.strike(pending, { ref: 'v2', reasons: [{ code: 'administrator' }] })).toMatchObject({ reasons: [{ code: 'collects' }] });
     await world.wait(MINUTE);
     expect(await security.status('alice')).toBeUndefined();
     expect((await report(security, 'v2'))!.retryAfterSeconds).toBeGreaterThan(14 * 60);
@@ -39,12 +40,14 @@ onEachStore('security strikes', (open) => {
     const world = open();
     const account = { app: 'pages', account: 'alice' };
     const settings = { stepsMinutes: [1, 5], rememberHours: 24 };
-    await Promise.all(Array.from({ length: 96 }, (_, index) => world.store.addStrike(account, bad(`old-${index}`))));
+    const admittedAt = new Date(START).toISOString();
+    await Promise.all(Array.from({ length: 96 }, (_, index) =>
+      world.store.addStrike(account, { ...bad(`old-${index}`), admissionId: `old-${index}`, admittedAt }, settings)));
     await world.wait(26 * HOUR);
     expect((await world.store.readSuspension(account, settings)).last).toBeUndefined();
     const security = securityOn(world, { suspension: settings });
     expect(await report(security, 'current')).toMatchObject({ code: 'suspended' });
-    await world.store.addStrike(account, bad('trace'));
+    await world.store.addStrike(account, { ...bad('trace'), admissionId: 'trace', admittedAt }, settings);
     const { last } = await world.store.readSuspension(account, settings);
     expect(last).toMatchObject({ step: 1, strike: { ref: 'current' } });
     expect(await security.status('alice')).toMatchObject({ reasons: bad('current').reasons });
@@ -97,9 +100,10 @@ onEachStore('security strikes', (open) => {
   it('stays open when the strike of a lifted suspension is cancelled, even with another strike during it', async () => {
     const world = open();
     const security = securityOn(world);
+    const pending = await permitFor(security);
     await report(security, 'v1');
     await world.wait(MINUTE);
-    await report(security, 'v2');
+    await security.strike(pending, bad('v2'));
     await security.lift('alice', 'admin');
     await security.cancel('alice', 'v1', 'admin');
     expect(await security.status('alice')).toBeUndefined();
@@ -108,9 +112,10 @@ onEachStore('security strikes', (open) => {
   it.each(['expired', 'lifted'])('stays open when cancelling would promote a trace after a suspension %s', async (ending) => {
     const world = open();
     const security = securityOn(world);
+    const pending = await permitFor(security);
     await report(security, 'v1');
     await world.wait(4 * MINUTE);
-    await report(security, 'v2');
+    await security.strike(pending, bad('v2'));
     await world.wait(2 * MINUTE);
     if (ending === 'lifted') {
       await report(security, 'v3');
@@ -121,7 +126,7 @@ onEachStore('security strikes', (open) => {
     await security.cancel('alice', 'v1', 'admin');
     expect(await security.status('alice')).toBeUndefined();
     const { strikes } = await world.store.strikes({ app: 'pages', account: 'alice' });
-    expect(strikes.find(({ ref }) => ref === 'v2')?.liftedAt).toEqual(expect.any(String));
+    expect(strikes.find(({ ref }) => ref === 'v2')).toMatchObject({ trace: true });
   });
 
   it('changes nothing when an open account is lifted, and asks who decides', async () => {

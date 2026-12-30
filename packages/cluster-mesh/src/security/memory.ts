@@ -43,12 +43,18 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
       counts.set(key, { ...count, minuteUsed: count.minuteUsed + 1, dayUsed: count.dayUsed + 1 });
       return { admitted: true, now: nowAt };
     },
-    async addStrike(of, { ref, reasons }) {
-      const strike: StoredStrike = {
-        id: String(++nextId), at: now().toISOString(), ref, reasons: structuredClone(reasons), liftedAt: null, cancelledAt: null,
-      };
+    async addStrike(of, { ref, reasons, admissionId, admittedAt }, settings) {
+      const at = now().toISOString();
+      const admitted = Date.parse(admittedAt);
+      if (!Number.isFinite(admitted) || admitted > Date.parse(at)) throw new TypeError('security: invalid admittedAt');
       const key = keyOf(of);
       const history = strikes.get(key) ?? [];
+      const last = lastSuspensionStep(history, settings, admittedAt);
+      const trace = (last !== undefined && admitted < last.end) || history.some((row) => row.admissionId === admissionId);
+      const strike: StoredStrike = {
+        id: String(++nextId), at, admissionId, admittedAt: iso(admitted), trace,
+        ref, reasons: structuredClone(reasons), liftedAt: null, cancelledAt: null,
+      };
       const previous = history.at(-1);
       history.push(strike);
       if (previous && compareStrikes(previous, strike) > 0) history.sort(compareStrikes);
