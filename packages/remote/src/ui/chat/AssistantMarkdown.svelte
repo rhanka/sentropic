@@ -1,8 +1,14 @@
 <script lang="ts">
-  import { markdownHref, markdownParts, type MarkdownPart } from './markdown.ts';
+  import { onDestroy, untrack } from 'svelte';
+  import { markdownHref, type MarkdownPart } from './markdown.ts';
+  import { markdownStream } from './markdown-stream.ts';
 
-  let { text }: { text: string } = $props();
-  const parts = $derived(markdownParts(text));
+  let { text, streaming }: { text: string; streaming: boolean } = $props();
+  let parts = $state.raw<MarkdownPart[]>([]);
+  const stream = markdownStream(value => { parts = value; });
+  untrack(() => stream.update(text, streaming));
+  $effect(() => stream.update(text, streaming));
+  onDestroy(stream.stop);
   const tags: Record<string, string | undefined> = {
     paragraph: 'p', blockquote: 'blockquote', alert: 'blockquote', strong: 'strong',
     em: 'em', del: 'del', codespan: 'code', sub: 'sub', sup: 'sup',

@@ -14,6 +14,7 @@ const hooks = registerHooks({
   },
 });
 const markdown = await import('../src/ui/chat/markdown.ts');
+const { markdownStream } = await import('../src/ui/chat/markdown-stream.ts');
 const { markdownParts, markdownUrl } = markdown;
 hooks.deregister();
 
@@ -124,4 +125,31 @@ test('falls back to plain text', () => {
     assert.equal(calls, 0);
     assert.deepEqual(parts.map(part => part.runs), [[{ text: raw, offset: 0 }]]);
   }
+});
+
+test('keeps growing replies formatted and flushes the final reply immediately', (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const initial = '**Trip**: ' + 'A paragraph about the trip. '.repeat(500);
+  const updates: MarkdownPart[][] = [];
+  const stream = markdownStream(parts => updates.push(parts));
+  stream.update(initial.slice(0, 4_000), true);
+  stream.update(initial.slice(0, 8_000), true);
+  stream.update(initial, true);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0][0].children[0].token.type, 'strong');
+  context.mock.timers.tick(249);
+  assert.equal(updates.length, 1);
+  context.mock.timers.tick(1);
+  assert.equal(updates.length, 2);
+  const latest = updates[1][0].token;
+  assert.ok(latest.type === 'paragraph');
+  assert.equal(latest.raw, initial);
+  const final = initial + ' [Guide](/guide)';
+  stream.update(final, true);
+  stream.update(final, false);
+  assert.equal(updates.length, 3);
+  assert.equal(updates[2][0].children.at(-1)?.token.type, 'link');
+  context.mock.timers.tick(250);
+  assert.equal(updates.length, 3);
+  stream.stop();
 });

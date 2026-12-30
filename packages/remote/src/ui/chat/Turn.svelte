@@ -71,10 +71,12 @@
     {/snippet}
   </ChatMessage>
 {:else}
-  {#each turn.blocks as block (block.id)}
+  {#each turn.blocks as block, index (block.id)}
     {#if block.type === 'text'}
       <ChatMessage role="assistant" aria-label={turn.authorLabel}>
-        <div data-message={turn.id} data-part={block.id}><AssistantMarkdown text={block.text}/></div>
+        <div data-message={turn.id} data-part={block.id}>
+          <AssistantMarkdown text={block.text} streaming={turn.status === 'processing' && index === turn.blocks.length - 1}/>
+        </div>
         {#if block.notice}<small>{block.notice}</small>{/if}
       </ChatMessage>
     {:else if block.type === 'tool-call'}
