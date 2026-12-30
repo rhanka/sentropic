@@ -68,7 +68,7 @@ export function createFollowService(deps: FollowServiceDeps) {
           const read = await withLimit(deps.readWaiting(entry.principal, artifactId), settings.readLimitMs);
           if (read === null) { entry.denied = true; return; }
           const now = clock.now();
-          const waitingRows = waitingComments(read.rows, now)
+          const waitingRows = waitingComments(read.rows, now, entry.principal)
             .sort((a, b) => activityOf(a) - activityOf(b) || (a.commentId < b.commentId ? -1 : a.commentId > b.commentId ? 1 : 0));
           const named = new Set(deps.pageWrites.takeThreads(artifactId));
           const pages = numbersByPage.get(artifactId) ?? { byComment: new Map(), last: 0, issued: new Set<number>() };
@@ -155,7 +155,7 @@ export function createFollowService(deps: FollowServiceDeps) {
     entry.session = input.instance; entry.lastSeen = now; entry.principal = row.principal;
     entry.stored = Math.max(entry.stored, input.stored);
     const { stopped }: FollowPageState = sendingOff ? { stopped: true, accepted: true }
-      : await deps.rows.pageState(input.artifactId);
+      : await deps.rows.pageState(input.artifactId, entry.principal);
     if (!stopped) {
       await refresh(entry, input.artifactId);
       if (entry.denied) {
@@ -194,9 +194,10 @@ export function createFollowService(deps: FollowServiceDeps) {
     return entry.partial ? 'partial' : entry.waitingList.length;
   }
 
-  async function stateForDisplay(artifactId: string): Promise<FollowDisplay | null> {
-    const pageState: FollowPageState = sendingOff ? { stopped: true, accepted: true }
-      : await deps.rows.pageState(artifactId);
+  async function stateForDisplay(artifactId: string, principal: string): Promise<FollowDisplay | null> {
+    // With the sending off the page shows nothing: no icon, no line.
+    if (sendingOff) return null;
+    const pageState: FollowPageState = await deps.rows.pageState(artifactId, principal);
     const now = clock.now();
     const entry = entries.get(artifactId);
     const head = { session: entry?.session ?? null, lastSeen: entry?.lastSeen ?? null, refreshedAt: now };
@@ -221,14 +222,15 @@ export function createFollowService(deps: FollowServiceDeps) {
     const accepted = await deps.rows.accept({ artifactId: input.artifactId, key: input.key, principal });
     if (!accepted.ok) return accepted;
     const pageState: FollowPageState = sendingOff ? { stopped: true, accepted: true }
-      : await deps.rows.pageState(input.artifactId);
+      : await deps.rows.pageState(input.artifactId, principal);
     return { ok: true, until: accepted.until.toISOString(), stopped: pageState.stopped };
   }
 
   // The listening state for the owner alone, for a publication answer: another account gets null.
   async function listeningFor(artifactId: string, actor: SiteActor): Promise<FollowDisplay | null> {
-    if (!await deps.openAsPrincipal(principalOf(actor), artifactId)) return null;
-    return stateForDisplay(artifactId);
+    const principal = principalOf(actor);
+    if (!await deps.openAsPrincipal(principal, artifactId)) return null;
+    return stateForDisplay(artifactId, principal);
   }
 
   return { answer, accept, stateForDisplay, listeningFor,

@@ -113,7 +113,7 @@
   - [x] Localize publishing and managed-access errors and dates in French and English.
   - [x] Covered by `tests/page-list.test.ts`; shell exercised at 360, 390 and 1440 px in both languages and themes.
 - [ ] **Lot 1 finish — Person parameter and icon screen (DESIGN-3 section 4)**
-  - [ ] Server: a person parameter for waiting/stamping, per-person follow rows and stop, tool words for that person.
+  - [x] Server: a person parameter for waiting/stamping, per-person follow rows and stop, tool words for that person.
   - [ ] Screen: one agent icon and its menu on the panel title line; short status words; per-comment waiting word.
   - [ ] Tests: two people on one page, browser test of the icon/menu with 390/1440 light/dark screenshots as CI artifact.
   - [ ] Switch `PAGES_FOLLOW_SENDING` off proves the page unchanged.

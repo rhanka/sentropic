@@ -8,6 +8,7 @@ import { hasHiddenChars, writtenByAgent } from '../comments/export.ts';
 import { approvalOf, originOf } from '../../core/src/review/origin.ts';
 import { CommentsReadError } from '../comments/read-budget.ts';
 import { seenOf, waitingComments } from '../comments/comment-follow.ts';
+import { principalOf } from './sharing.ts';
 import { isFollowKey } from './follow-question.ts';
 import type { FollowDisplay } from './follow-service.ts';
 
@@ -273,7 +274,7 @@ export async function runCommentsList(rawArgs: unknown, actor: SiteActor,
   if (!read) return notFound();
   const { truncated, partial = false, names } = read;
   // The waiting filter comes before the cursor and the limit.
-  const rows = waiting === true ? waitingComments(read.rows, Date.now()) : read.rows;
+  const rows = waiting === true ? waitingComments(read.rows, Date.now(), principalOf(actor)) : read.rows;
   // Activity time: an edit moves the item past the cursor so the caller sees the new body.
   const activity = (row: ArtifactCommentRow) => row.editedAt ?? row.createdAt;
   const ordered = [...rows].sort((a, b) => activity(a) - activity(b) || (a.commentId < b.commentId ? -1 : a.commentId > b.commentId ? 1 : 0));

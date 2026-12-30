@@ -55,7 +55,7 @@ function cursorSecret(value: string): string {
 
 /** The follow state and stop of a page, for whoever opens its context. */
 export interface FollowStatePort {
-  stateForDisplay(artifactId: string): Promise<FollowDisplay | null>;
+  stateForDisplay(artifactId: string, principal: string): Promise<FollowDisplay | null>;
   setStopped(artifactId: string, principal: string, stopped: boolean): Promise<void>;
 }
 
@@ -191,10 +191,10 @@ export function boundArtifactComments(rows: ArtifactCommentRow[], max = ARTIFACT
 
 /**
  * Keeps one thread within the read bounds while it is read. The oldest rows
- * that are neither a comment of the page owner nor an AI answer go first:
+ * that are neither a comment of the given person nor an AI answer go first:
  * what waits is decided from those two kinds alone.
  */
-export function boundThreadRows(rows: ArtifactCommentRow[], max = ARTIFACT_COMMENTS_MAX_ROWS,
+export function boundThreadRows(rows: ArtifactCommentRow[], person: string, max = ARTIFACT_COMMENTS_MAX_ROWS,
   maxChars = ARTIFACT_COMMENTS_MAX_CHARS): { rows: ArtifactCommentRow[]; truncated: boolean } {
   let count = rows.length;
   let chars = rows.reduce((sum, row) => sum + retainedChars(row), 0);
@@ -203,7 +203,7 @@ export function boundThreadRows(rows: ArtifactCommentRow[], max = ARTIFACT_COMME
   let truncated = false;
   for (const row of rows) {
     const origin = originOf(row.attribution);
-    if ((count > max || chars > maxChars) && !row.isOwner && origin !== 'ai' && origin !== 'ai_approved') {
+    if ((count > max || chars > maxChars) && row.principal !== person && origin !== 'ai' && origin !== 'ai_approved') {
       count -= 1; chars -= retainedChars(row); truncated = true;
     } else kept.push(row);
   }
@@ -431,7 +431,7 @@ export function openPagesComments<Actor>(
         // in the queue: past that the write answers comments_unavailable and can be tried again.
         const checkSeen = async (seen?: string): Promise<ArtifactThreadResult | null> => {
           const read = await readComments(page, authority!, AbortSignal.timeout(10_000), threadId);
-          const current = threadSeen(read.rows, threadId, clock.now());
+          const current = threadSeen(read.rows, threadId, clock.now(), principal);
           return (current === null ? seen !== undefined : seen !== current)
             ? { ok: false, code: 'comment_changed' } : null;
         };
@@ -527,7 +527,7 @@ export function openPagesComments<Actor>(
     let threadRows: ArtifactCommentRow[] = [];
     const flushThread = () => {
       if (!threadRows.length) return;
-      stampWaiting(threadRows, clock.now());
+      stampWaiting(threadRows, clock.now(), ownerId);
       rows.push(...threadRows);
       chars += threadRows.reduce((sum, row) => sum + retainedChars(row), 0);
       threadRows = [];
@@ -551,7 +551,7 @@ export function openPagesComments<Actor>(
           editedAt: typeof state?.editedAt === 'number' ? state.editedAt : null,
           archived: state?.archived === true || thread.closed, body: record.body.text });
       }
-      const boundedThread = boundThreadRows(threadRows);
+      const boundedThread = boundThreadRows(threadRows, ownerId);
       threadRows = boundedThread.rows;
       truncated ||= boundedThread.truncated;
     }
@@ -676,7 +676,7 @@ export function openPagesComments<Actor>(
       // a stop row that cannot be read leaves the line out instead of failing here.
       Response.json({ scope, resource, principal, canComment: canComment && !readOnly,
         ...(artifactAuthority && { canModerate: page.canModerate === true && !readOnly }),
-        ...(artifactAuthority && { follow: isOwner && follow ? await follow.stateForDisplay(page.pageId).catch(() => null) : null }),
+        ...(artifactAuthority && { follow: isOwner && follow ? await follow.stateForDisplay(page.pageId, principal).catch(() => null) : null }),
         ...(isOwner && pageWrites ? { writes: pageWrites.mark(page.pageId) } : {}),
         releaseId, bodyCodec: BODY_CODEC, attribution: ATTRIBUTION, lifecycle: artifactAuthority });
     if (artifactAuthority && req.method === 'POST' && tail === '/follow') {

@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import { originOf } from '../../core/src/review/origin.ts';
 import type { ArtifactCommentRow } from './comments.ts';
 
-// What waits, in one thread: a comment of the page owner, written on the page,
-// in an open thread, with no AI answer after its last change. Seven days count
-// from the newest such comment of the thread. AI answers never wait.
+// What waits, in one thread: a comment of one person, written on the page,
+// in an open thread, with no AI answer of that same person after its last
+// change. Seven days count from the newest such comment of the thread.
+// AI answers never wait, and one person's answer settles only their own.
 export const WAITING_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const activityOf = (row: ArtifactCommentRow) => row.editedAt ?? row.createdAt;
@@ -13,7 +14,7 @@ const isAnswer = (row: ArtifactCommentRow) => {
   return origin === 'ai' || origin === 'ai_approved';
 };
 
-export function waitingComments(rows: readonly ArtifactCommentRow[], now: number): ArtifactCommentRow[] {
+export function waitingComments(rows: readonly ArtifactCommentRow[], now: number, person: string): ArtifactCommentRow[] {
   const threads = new Map<string, ArtifactCommentRow[]>();
   for (const row of rows) {
     const group = threads.get(row.threadId);
@@ -21,8 +22,8 @@ export function waitingComments(rows: readonly ArtifactCommentRow[], now: number
   }
   const waiting: ArtifactCommentRow[] = [];
   for (const group of threads.values()) {
-    const answers = group.filter((row) => !row.archived && isAnswer(row));
-    const candidates = group.filter((row) => !row.archived && row.isOwner &&
+    const answers = group.filter((row) => !row.archived && row.principal === person && isAnswer(row));
+    const candidates = group.filter((row) => !row.archived && row.principal === person &&
       originOf(row.attribution) === 'page' &&
       !answers.some((answer) => answer.createdAt > activityOf(row)));
     if (!candidates.length) continue;
@@ -41,14 +42,14 @@ export function seenOf(waiting: readonly ArtifactCommentRow[]): string | null {
   return createHash('sha256').update(JSON.stringify(pairs)).digest('hex');
 }
 
-export function threadSeen(rows: readonly ArtifactCommentRow[], threadId: string, now: number): string | null {
-  return seenOf(waitingComments(rows.filter((row) => row.threadId === threadId), now));
+export function threadSeen(rows: readonly ArtifactCommentRow[], threadId: string, now: number, person: string): string | null {
+  return seenOf(waitingComments(rows.filter((row) => row.threadId === threadId), now, person));
 }
 
 /** Marks each waiting row with the seen of its thread (fresh readings, built by the caller). */
-export function stampWaiting(rows: ArtifactCommentRow[], now: number): ArtifactCommentRow[] {
+export function stampWaiting(rows: ArtifactCommentRow[], now: number, person: string): ArtifactCommentRow[] {
   const threads = new Map<string, ArtifactCommentRow[]>();
-  for (const row of waitingComments(rows, now)) {
+  for (const row of waitingComments(rows, now, person)) {
     const group = threads.get(row.threadId);
     if (group) group.push(row); else threads.set(row.threadId, [row]);
   }
