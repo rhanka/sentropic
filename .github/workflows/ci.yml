@@ -2033,10 +2033,11 @@ jobs:
         if: matrix.suite == 'pages-postgres'
         run: |
           make -f packages/pages/Makefile test-pages-db \
-            SCOPE='$(filter-out packages/pages/tests/artifact-frame.test.ts,$(wildcard packages/pages/tests/*.test.ts))' ENV=test-ci-pages
+            SCOPE='$(filter-out packages/pages/tests/artifact-frame.test.ts,$(wildcard packages/pages/tests/*.test.ts))' \
+            PAGES_DB_EXPECTED_SKIPS=2 ENV=test-ci-pages
       - name: Test the Pages reader frame on PostgreSQL
         if: matrix.suite == 'pages-postgres-frame'
-        run: make -f packages/pages/Makefile test-pages-db SCOPE=packages/pages/tests/artifact-frame.test.ts ENV=test-ci-pages-frame
+        run: make -f packages/pages/Makefile test-pages-db SCOPE=packages/pages/tests/artifact-frame.test.ts PAGES_DB_EXPECTED_SKIPS=0 ENV=test-ci-pages-frame
       # Only remote-real needs the pinned Remote image. Keep the full suite available locally.
       - name: Test the joint program
         if: matrix.suite == 'pages-joint'

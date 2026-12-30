@@ -25,11 +25,13 @@
   - [x] `plan/NN-BRANCH_*.md`
 - [x] **Conditional Paths**:
   - [x] `.github/workflows/**`
+  - [x] `packages/pages/Makefile`
 - [x] **Exception process**:
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
 - [x] BR3012b-EX1 allows `.github/workflows/ci.yml` to upload the synthetic composer captures from the existing Remote browser job. Rollback removes only the upload step.
+- [x] BR3012b-EX2 allows `.github/workflows/ci.yml` and `packages/pages/Makefile` to enforce exact skip counts in the two Pages database jobs. Rollback removes the shard overrides and restores the full-suite check.
 
 ## AI Flaky tests
 - [x] Browser fixtures use synthetic data and require no AI provider.
@@ -59,11 +61,11 @@
   - [x] Update delivery and layout assertions in the existing browser gate.
   - [x] Capture the bar at 390 and 1440 px in light and dark.
   - [ ] Confirm GitHub results after integration.
-- [ ] **Lot 4 — PR 1443 review**
+- [x] **Lot 4 — PR 1443 review**
   - [x] Keep identical sends independent when their echoes arrive late.
   - [x] Reconcile acknowledged messages after reconnect.
   - [x] Clear the workstation instruction after recovery.
   - [x] Keep an in-flight answer disabled until resolution.
   - [x] Show questions in mixed turns.
   - [x] Keep matched deliveries within the transcript.
-  - [ ] Check the exact skips in each Pages shard.
+  - [x] Check the exact skips in each Pages shard.
