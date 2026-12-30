@@ -1,9 +1,11 @@
 // A question stays open until someone answers it, and the page is often opened because it waits.
-import { existsSync, readdirSync, utimesSync } from 'node:fs';
+import { existsSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { fixtureGrant } from './fixtures.js';
 import { digestOf, terminalHost } from './plugin-terminal.js';
 
+const renewed = 'b'.repeat(64);
 const state = (result: unknown) => Promise.race([result, 'open']);
 
 /** A question on the terminal of a session that nobody reads yet. */
@@ -61,4 +63,76 @@ it.each([false, true])('neither writes nor makes an id while nobody reads the qu
     expect(uuid).not.toHaveBeenCalled();
     expect(await state(result)).toBe('open');
   } finally { uuid.mockRestore(); }
+});
+
+it('keeps the id of an agreement and never lends it to the next one', async () => {
+  const { h, result, look, choose } = await question();
+  h.ask(true);
+  const { id } = (await look()).asks[0];
+  h.detach();
+  await h.advance(1000);
+  expect(readdirSync(h.dir)).toEqual([]);
+  h.ask(true);
+  expect((await look()).asks[0].id).toBe(id);
+  h.ask(true, renewed);
+  const next = await look();
+  expect(next.grant).toBe(renewed);
+  expect(next.asks[0].id).not.toBe(id);
+  choose(id, 0);
+  await look();
+  expect(await state(result)).toBe('open');
+  expect(existsSync(h.file(id + '.answer'))).toBe(true);
+  const decision = choose(next.asks[0].id, 1);
+  await h.advance(100);
+  expect(await result).toEqual(decision);
+});
+
+it('keeps the question for the next reader when this one leaves with its answer', async () => {
+  const { h, result, run, look, choose } = await question();
+  h.ask(true);
+  const { id } = (await look()).asks[0];
+  choose(id, 0);
+  run.mockImplementationOnce(async () => {
+    h.detach();
+    return { exitCode: 0, stdout: 'no', stderr: '' };
+  });
+  await h.advance(100);
+  expect(await state(result)).toBe('open');
+  unlinkSync(h.file(id + '.answer')); // The workstation takes it back as it leaves.
+  h.ask(true);
+  expect((await look()).asks[0].id).toBe(id);
+  const decision = choose(id, 1);
+  await h.advance(100);
+  expect(await result).toEqual(decision);
+});
+
+it.each(['is not on the screen', 'is answered in the terminal', 'is followed by another request'])(
+  'lets go of a question that %s', async why => {
+    const { h, ask } = await terminalHost('question');
+    h.detach();
+    ask();
+    const result = h.reply();
+    if (why !== 'is not on the screen') h.state();
+    await h.advance(999);
+    expect(await state(result)).toBe('open');
+    if (why === 'is answered in the terminal') h.state('busy');
+    if (why === 'is followed by another request') ask();
+    await h.advance(1);
+    expect(await result).toEqual({});
+    h.ask(true);
+    await h.advance(1000);
+    expect(existsSync(h.file('ask'))).toBe(false);
+  });
+
+it.each(['agent', 'mcp', 'print'])('never holds the question of another conversation (%s)', async why => {
+  const { result } = await question(why);
+  expect(await result).toEqual({});
+});
+
+it('shows the question without an id once answers are stopped, and leaves it to the terminal', async () => {
+  const { h, result, look } = await question();
+  writeFileSync(join(h.dir, 'answers.off'), '');
+  h.ask(true);
+  expect((await look()).asks[0].id).toBeUndefined();
+  expect(await result).toEqual({});
 });
