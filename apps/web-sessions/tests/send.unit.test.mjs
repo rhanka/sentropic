@@ -25,6 +25,21 @@ test('draft-kept and moved-tab-refused before Send can press', async () => {
   });
 });
 
+test('an attachment-only rich draft is preserved before typing', async () => {
+  const result = await onPage('<div contenteditable="true"><span contenteditable="false"><img></span></div><button>Send</button>',
+    ['page/typing'], async () => {
+      const editor = document.querySelector('div');
+      Object.defineProperty(editor, 'isContentEditable', { value: true });
+      const delivery = await fixture.sendInPage({ document, composer: 'div', send: 'button',
+        request: { inputId: 'attachment', text: 'Text' }, signal: new AbortController().signal,
+        check: () => undefined, pressing: async () => { throw Error('Unexpected press'); }, seen: () => undefined });
+      return JSON.stringify({ delivery, attached: !!editor.querySelector('img') });
+    });
+  assert.deepEqual(JSON.parse(result), {
+    delivery: { inputId: 'attachment', disposition: 'refused', reason: 'draft_present' }, attached: true,
+  });
+});
+
 test('pressing is durable before the single click and a missing trace remains uncertain', async () => {
   const result = await onPage('<textarea></textarea><button>Send</button>', ['page/typing'], async () => {
     const order = [];

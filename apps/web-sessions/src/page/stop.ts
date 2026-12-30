@@ -9,8 +9,8 @@ export const canPress = (element: HTMLElement) =>
 
 export function observeUntil<T>(document: Document, sample: () => T | undefined, ms: number, signal?: AbortSignal) {
   return new Promise<T | undefined>((resolve) => {
-    const observer = new MutationObserver(check);
-    const timer = setTimeout(() => finish(), ms);
+    const observer = new MutationObserver(() => check());
+    const timer = setTimeout(() => check(true), ms);
     function finish(value?: T) {
       observer.disconnect();
       clearTimeout(timer);
@@ -18,11 +18,11 @@ export function observeUntil<T>(document: Document, sample: () => T | undefined,
       resolve(value);
     }
     function abort() { finish(); }
-    function check() {
+    function check(expired = false) {
       try {
         if (signal?.aborted) return finish();
         const value = sample();
-        if (value !== undefined) finish(value);
+        if (value !== undefined || expired) finish(value);
       } catch { finish(); }
     }
     observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });

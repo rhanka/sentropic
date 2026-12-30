@@ -5,7 +5,13 @@ const sending = new WeakSet<Document>();
 const normalize = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
 const plain = (box: HTMLElement): box is HTMLInputElement | HTMLTextAreaElement =>
   box.matches('textarea,input:not([type]),input[type="text"],input[type="search"]');
-const read = (box: HTMLElement) => normalize(plain(box) ? box.value : box.innerText ?? box.textContent ?? '');
+const read = (box: HTMLElement) => normalize(plain(box) ? box.value
+  : !box.textContent ? '' : box.innerText ?? box.textContent);
+const hasAttachment = (box: HTMLElement) => !plain(box)
+  && box.querySelector('[contenteditable="false"],img,video,audio,canvas,svg,iframe,object,input,[role="img"]') !== null;
+
+const hasDraft = (box: HTMLElement) => plain(box) ? read(box) !== '' : !!box.textContent
+  || box.querySelector(':not(div,p,br,span),[contenteditable="false"],[role="img"],[aria-label]') !== null;
 
 function setValue(box: HTMLElement, text: string) {
   if (plain(box)) {
@@ -58,7 +64,7 @@ export async function sendInPage(options: {
     box = boxes[0];
     if (!box || !visibleControls(document, options.send).length || (!plain(box) && !box.isContentEditable)
       || box.matches(':disabled,[readonly],[aria-disabled="true"],[aria-readonly="true"]')) return refusal('site_changed');
-    if (read(box) !== '') return refusal('draft_present');
+    if (hasDraft(box)) return refusal('draft_present');
     try { insert(box, text); } finally { ownText = read(box); }
     const moved = check();
     if (moved) return refusal(moved);
@@ -69,7 +75,7 @@ export async function sendInPage(options: {
     const button = controls[0];
     if (!button || !canPress(button)) return refusal('site_changed');
     mayBePressing = true;
-    if (!await options.pressing() || check() || read(box) !== ownText
+    if (!await options.pressing() || check() || read(box) !== ownText || hasAttachment(box)
       || !visibleControls(document, options.composer).includes(box)
       || visibleControls(document, options.send).length !== 1
       || visibleControls(document, options.send)[0] !== button || !canPress(button)) return uncertain;
@@ -81,7 +87,7 @@ export async function sendInPage(options: {
   } catch {
     return mayBePressing ? uncertain : refusal('site_changed');
   } finally {
-    try { if (!clicked && box?.isConnected && ownText && read(box) === ownText) setValue(box, ''); }
+    try { if (!clicked && box?.isConnected && ownText && read(box) === ownText && !hasAttachment(box)) setValue(box, ''); }
     finally { sending.delete(document); }
   }
 }

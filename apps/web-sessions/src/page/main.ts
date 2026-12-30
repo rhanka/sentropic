@@ -66,18 +66,21 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
     const { sessionId, address, firstQuestion } = command.binding;
     const recipe = parseRecipe(command.binding.recipe, document);
     const markers = recipe.selectors;
-    const firstUser = () => visibleControls(document, markers.user)[0];
+    const firstUser = () => {
+      const user = visibleControls(document, markers.user)[0];
+      return user ? mdOf(user) || undefined : undefined;
+    };
     const bound = () => document.URL === address && providerOf(address) === recipe.provider
       && matchesRecipePath(recipe, new URL(address).pathname)
       && (firstQuestion === undefined ? recipe.path.includes('<id>') || command.action === 'identify'
-        : !!firstUser() && mdOf(firstUser()) === firstQuestion);
+        : firstUser() === firstQuestion);
     const checkNotice = () => noticeReason(recipe, markers.notice
       ? visibleControls(document, markers.notice).map((notice) => notice.textContent ?? '') : []);
     if (!bound()) return { reason: 'wrong_session' };
     if (command.action === 'stop') return stopInPage(document, markers.stop, bound);
     const notice = checkNotice();
     if (notice) return { reason: notice };
-    if (command.action === 'identify') return { firstQuestion: firstUser() ? mdOf(firstUser()) : undefined };
+    if (command.action === 'identify') return { firstQuestion: firstUser() };
 
     if (command.action === 'read') {
       const page = readPage(document, markers, command.before);

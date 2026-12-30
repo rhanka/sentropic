@@ -39,4 +39,3 @@ test('send-without-trace stores uncertainty once and never reserves the same inp
   assert.equal(await journal.beginPress('input'), false);
   assert.deepEqual(await journal.delivery('input'), uncertain);
 });
-
