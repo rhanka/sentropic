@@ -11,15 +11,25 @@
 </script>
 
 <script lang="ts">
+  import { tick } from 'svelte';
   import { FileUploader } from '@sentropic/design-system-svelte';
   import { translate } from './locale.ts';
 
   let { files = $bindable(), busy }: { files: File[]; busy: boolean } = $props();
+  const uploaderId = $props.id();
   const file = $derived(files[0]);
   const error = $derived(uploadFileError(file));
+
+  async function focusFileControl(next: File[]) {
+    await tick();
+    const field = document.getElementById(uploaderId)?.closest('.st-fileUploader-field');
+    field?.querySelector<HTMLElement>(next.length ? '.st-fileUploader__remove' : '.st-fileUploader__trigger')?.focus();
+  }
 </script>
 
 <FileUploader
+  id={uploaderId}
+  onfiles={focusFileControl}
   label={$translate('Fichier HTML ou ZIP', 'HTML or ZIP file')}
   accept=".html,.zip"
   bind:files
