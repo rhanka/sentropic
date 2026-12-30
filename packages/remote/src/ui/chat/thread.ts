@@ -137,12 +137,18 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   const unseen = (code: string) => t(doc, 'chat.unseen', { code });
   /**
    * The questions of a request that is not answered here. It can say little of them, or not even that it asks one: the call that
-   * still waits for its result then has them.
+   * still waits for its result then has them. The request can have a turn of its own, right after the one of its call.
    */
-  function questionsOf({ blocks }: Message, { tool, detail, target, cut }: Permission) {
-    if (tool !== QUESTION && (tool !== 'unknown' || detail !== 'input needed')) return undefined;
-    const calls = blocks.filter((block): block is Tool => block.type === 'tool-call' && block.name === QUESTION && block.status === 'running');
-    return [{ args: target, cut }, ...calls.reverse()].map(({ args, cut }) => ({ args: questionsTold(args, unseen), cut })).find(({ args }) => args.length);
+  function questionsOf({ key }: Message, { tool, detail, target, cut }: Permission) {
+    if (tool !== QUESTION && tool !== 'unknown') return undefined;
+    const { messages } = reading!;
+    const at = messages.findIndex((message) => message.key === key);
+    const calls = messages.slice(Math.max(0, at - 1), at + 1).filter(({ end }) => !end).flatMap(({ blocks }) => blocks)
+      .filter((block): block is Tool => block.type === 'tool-call' && block.status === 'running');
+    const questions = calls.filter(({ name }) => name === QUESTION);
+    // The agent can wait for a permission of another call.
+    if (tool === 'unknown' && detail !== 'input needed' && questions.length < calls.length) return undefined;
+    return [{ args: target, cut }, ...questions.reverse()].map(({ args, cut }) => ({ args: questionsTold(args, unseen), cut })).find(({ args }) => args.length);
   }
 
   /** A request that waits. Once it is over, only what became of its answer stays. */
@@ -239,8 +245,10 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
       if (!blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return prior.get(message.key) ?? [];
       const notice = message.gap ? 'chat.gap' : undefined;
+      // A request can read its questions in the turn before.
+      const earlier = blocks.some(({ type }) => type === 'permission') ? messages[index - 1]?.version : '';
       const delivery = byKey.get(message.key);
-      const from = [message.version, notice, active, agent, localeOf(doc), next.revision, JSON.stringify(delivery),
+      const from = [message.version, earlier, notice, active, agent, localeOf(doc), next.revision, JSON.stringify(delivery),
         JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
       const before = drawn.get(message.key);
       const now = before?.from === from ? before : { from, message: { ...messageOf({ ...message, blocks }, active, agent, notice), delivery } };

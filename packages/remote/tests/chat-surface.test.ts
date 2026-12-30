@@ -33,7 +33,7 @@ function surface() {
       working: true, agent: '', older: 'none', requests: [offer], answerable: [offer], revision: 4, ...overrides,
     });
     assert.doesNotMatch(JSON.stringify(state), /private-|a{64}/);
-    return state.messages[0].blocks[0] as RequestBlock;
+    return state.messages.flatMap(({ blocks }) => blocks).find(({ type }) => type === 'permission') as RequestBlock;
   }
   function choose({ id }: RequestBlock, value: string) {
     events.dispatchEvent(new CustomEvent('st-permission-choice', { detail: { toolCallId: id, value } }));
@@ -103,21 +103,33 @@ test('a question that is not answered here is read whole, from its request or el
   const options = [{ label: 'Zulu', description: 'First', preview: '<b>' }, { label: 'Alpha', description: '' }];
   const input = { questions: [{ header: 'System', question: 'Where?', multiSelect: true, options }, { header: 'Why', question: 'Why there?', options: [] }] };
   const call = (more: Partial<Tool> = {}): Tool => ({ type: 'tool-call', key: 'tool:' + JSON.stringify(more), name: 'AskUserQuestion', args: JSON.stringify(input), status: 'running', cut: false, ...more });
-  const read = (offer: Partial<Permission>, ...calls: Tool[]) => {
+  const turn = (key: string, blocks: (Permission | Tool)[], end?: string) => ({ key: 'private-' + key, role: 'assistant' as const, blocks, end, version: '1' });
+  const read = (offer: Partial<Permission>, calls: Tool[] = [], end?: string) => {
     const request = { ...permission('AskUserQuestion', input), card: undefined, ...offer };
-    const blocks = [request, ...calls];
-    const { args = [], choices, disabled, toolName, detail, target, notice, labels } = surface().render(request, { answerable: [], messages: [{ key: 'private-turn', role: 'assistant', blocks, version: '1' }] });
-    assert.deepEqual([choices, disabled, labels.fallbackAction], [[], true, 'Answer on your workstation.']);
-    return { toolName, title: labels.title, said: args.map((arg) => [arg.name, ...'lines' in arg ? arg.lines.map(({ text }) => text) : []]), detail, target, notice };
+    const [shown, apart] = [[turn('turn', [...calls, request], end)], [turn('turn', calls, end), turn('ask', [request])]].map((messages) => {
+      const { args = [], choices, disabled, toolName, detail, target, notice, labels } = surface().render(request, { answerable: [], messages });
+      assert.deepEqual([choices, disabled, labels.fallbackAction], [[], true, 'Answer on your workstation.']);
+      return { toolName, title: labels.title, said: args.map((arg) => [arg.name, ...'lines' in arg ? arg.lines.map(({ text }) => text) : []]), detail, target, notice };
+    });
+    assert.deepEqual(apart, shown, 'the same when the request has a turn of its own');
+    return shown;
   };
   const whole = { toolName: 'AskUserQuestion', title: 'The agent is asking you a question', said: [['System', 'Where?', '• Zulu — First', '• Alpha'], ['Why', 'Why there?']], detail: '', target: '', notice: undefined };
-  const unknown = { tool: 'unknown', detail: 'input needed', target: 'terminal' };
   const labels = { detail: 'Where? Why there?', target: 'Zulu, Alpha' };
   assert.deepEqual(read({}), whole, 'the request has them, and nobody takes an answer');
-  assert.deepEqual(read(labels, call()), whole, 'the request has their options alone');
-  assert.deepEqual(read(unknown, call({ args: '{"questions":[{"question":"Before?"}]}', status: 'completed' }), call()), whole, 'nobody says that it is a question');
-  assert.deepEqual(read(unknown, call({ cut: true })).notice, 'The rest is on your workstation.');
-  assert.deepEqual(read(labels, call({ status: 'completed' })), { ...whole, said: [], ...labels }, 'that call has its answer');
-  assert.deepEqual(read({ ...unknown, detail: 'permission prompt' }, call()).title, 'The agent is waiting for your permission', 'another call waits');
-  assert.deepEqual(read(unknown, call({ name: 'Bash' })).title, 'The agent is waiting for your answer');
+  assert.deepEqual(read(labels, [call()]), whole, 'the request has their options alone');
+  for (const [calls, end] of [[[call({ status: 'completed' })]], [[call()], 'stop'], [[]]] as const) assert.deepEqual(read(labels, [...calls], end), { ...whole, said: [], ...labels }, 'no call waits');
+  const [unknown, prompt] = ['input needed', 'permission prompt'].map((detail) => ({ tool: 'unknown', target: 'terminal', detail }));
+  const before = call({ args: '{"questions":[{"question":"Before?"}]}', status: 'completed' });
+  for (const wait of [unknown, prompt]) assert.deepEqual(read(wait, [before, call()]), whole, 'nobody says that it is a question');
+  assert.equal(read(unknown, [call({ cut: true })]).notice, 'The rest is on your workstation.');
+  const bash = call({ name: 'Bash' });
+  assert.deepEqual(read(unknown, [call(), bash]), whole);
+  assert.equal(read(prompt, [call(), bash]).title, 'The agent is waiting for your permission', 'the other call can be the one that waits');
+  assert.equal(read(unknown, [bash]).title, 'The agent is waiting for your answer');
+  const { render } = surface();
+  const request = { ...permission('AskUserQuestion', input), card: undefined, ...unknown };
+  const cards = [[bash], [bash, call()]].map((calls, at) =>
+    render(request, { answerable: [], messages: [{ ...turn('turn', calls), version: String(at) }, turn('ask', [request])] }));
+  assert.deepEqual([cards.map(({ args }) => args?.length), cards[0].id === cards[1].id], [[undefined, 2], true], 'the call can be told after its request');
 });
