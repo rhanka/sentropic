@@ -223,6 +223,7 @@
     "tests/chat-history.test.ts",
     "tests/chat-input.test.ts",
     "tests/chat-lifetime.test.ts",
+    "tests/chat-markdown.test.ts",
     "tests/chat-model.test.ts",
     "tests/chat-plain.test.ts",
     "tests/chat-questions.test.ts",

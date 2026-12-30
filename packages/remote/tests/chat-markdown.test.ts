@@ -12,12 +12,38 @@ const hooks = registerHooks({
     return nextResolve(specifier === 'svelte-streamdown' ? lexer : specifier, context);
   },
 });
-const { markdownParts, markdownUrl } = await import('../src/ui/chat/markdown.ts');
+const markdown = await import('../src/ui/chat/markdown.ts');
+const { markdownParts, markdownUrl } = markdown;
 hooks.deregister();
 
 function runsOf(parts: MarkdownPart[]): MarkdownPart['runs'] {
   return parts.flatMap(part => [...part.runs, ...runsOf(part.children)]);
 }
+
+test('links and images require a visible label', () => {
+  const base = 'https://remote.example.org/';
+  const raw = '[](https://example.org) ![](https://example.org/a.png) [**Read**](/read) ![Map](/map.png)';
+  const links = markdownParts(raw)[0].children.filter(part => ['image', 'link'].includes(part.token.type));
+  assert.deepEqual(links.map(part => markdown.markdownHref(part, base)), [
+    undefined, undefined, `${base}read`, `${base}map.png`,
+  ]);
+});
+
+test('retains reading offsets through escaped table pipes', () => {
+  const raw = '| left | right |\r\n| --- | --- |\r\n| A \\| B | after |';
+  const runs = runsOf(markdownParts(raw));
+  assert.deepEqual(runs.slice(2), [
+    { text: 'A ', offset: raw.indexOf('A ') },
+    { text: '|', offset: raw.indexOf('\\|'), sourceLength: 2 },
+    { text: ' B', offset: raw.indexOf(' B') },
+    { text: 'after', offset: raw.indexOf('after') },
+  ]);
+});
+
+test('approximates reading offsets when rendered text has no verbatim source match', () => {
+  const runs = runsOf(markdownParts('example', () => [{ type: 'text', text: 'sample', raw: 'example' }]));
+  assert.deepEqual(runs, [{ text: 'sample', offset: 0 }]);
+});
 
 test('falls back to plain text', () => {
   const raw = '**draft**';

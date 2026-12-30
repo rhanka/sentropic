@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { markdownParts, markdownUrl, type MarkdownPart } from './markdown.ts';
+  import { markdownHref, markdownParts, type MarkdownPart } from './markdown.ts';
 
   let { text }: { text: string } = $props();
   const parts = $derived(markdownParts(text));
@@ -49,7 +49,7 @@
     {:else if type === 'math'}
       <code>{@render content(part, linked)}</code>
     {:else if type === 'image' || type === 'link'}
-      {@const href = !linked && token.href ? markdownUrl(token.href, document.baseURI) : undefined}
+      {@const href = linked ? undefined : markdownHref(part, document.baseURI)}
       {#if href}
         <a {href} target="_blank" rel="noopener noreferrer">{@render content(part, true)}</a>
       {:else}

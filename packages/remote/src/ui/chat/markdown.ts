@@ -1,7 +1,7 @@
 import { decodeHTMLStrict } from 'entities/decode';
 import { lex, type StreamdownToken } from 'svelte-streamdown';
 
-type TextRun = { readonly text: string; readonly offset?: number; readonly sourceLength?: number };
+type TextRun = { readonly text: string; readonly offset: number; readonly sourceLength?: number };
 export type MarkdownPart = {
   readonly token: StreamdownToken;
   readonly children: MarkdownPart[];
@@ -12,20 +12,19 @@ const MAX_MARKDOWN_LENGTH = 16 * 1024;
 const MAX_MARKDOWN_DEPTH = 32;
 const deepMarkup = /(?:^[ \t]{64}|(?:>[ \t]*){33}|[*_~`]{65}|\[{33})/mu;
 
-function textRuns(text: string, offset: number | undefined, decode: boolean): TextRun[] {
+function textRuns(text: string, offset: number, decode: boolean, escapedPipes = false): TextRun[] {
   const runs: TextRun[] = [];
-  const at = (index: number) => offset === undefined ? undefined : offset + index;
   let start = 0;
-  if (decode) {
-    for (const match of text.matchAll(/&(?:#[0-9]+|#[xX][\da-fA-F]+|[a-zA-Z][\da-zA-Z]*);/gu)) {
-      const value = decodeHTMLStrict(match[0]);
+  if (decode || escapedPipes) {
+    for (const match of text.matchAll(/\\\||&(?:#[0-9]+|#[xX][\da-fA-F]+|[a-zA-Z][\da-zA-Z]*);/gu)) {
+      const value = match[0] === '\\|' && escapedPipes ? '|' : decode ? decodeHTMLStrict(match[0]) : match[0];
       if (value === match[0]) continue;
-      if (match.index > start) runs.push({ text: text.slice(start, match.index), offset: at(start) });
-      runs.push({ text: value, offset: at(match.index), sourceLength: match[0].length });
+      if (match.index > start) runs.push({ text: text.slice(start, match.index), offset: offset + start });
+      runs.push({ text: value, offset: offset + match.index, sourceLength: match[0].length });
       start = match.index + match[0].length;
     }
   }
-  if (start < text.length) runs.push({ text: text.slice(start), offset: at(start) });
+  if (start < text.length) runs.push({ text: text.slice(start), offset: offset + start });
   return runs;
 }
 
@@ -49,26 +48,34 @@ export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
     return offset + low;
   }
 
-  function place(tokens: readonly StreamdownToken[], start: number, end: number, depth = 0): MarkdownPart[] {
+  function place(tokens: readonly StreamdownToken[], start: number, end: number, depth = 0, inTable = false): MarkdownPart[] {
     let cursor = start;
-    function find(text: string, from: number, to: number): number {
+    function find(text: string, from: number, to: number, escapedPipes: boolean) {
+      if (escapedPipes && text.includes('|')) {
+        const pieces = text.split('|').map(piece => piece.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'));
+        const pattern = new RegExp(pieces.join(String.raw`\\?\|`), 'gu');
+        pattern.lastIndex = from;
+        const match = pattern.exec(source);
+        if (match && pattern.lastIndex <= to) return { start: match.index, end: pattern.lastIndex };
+        return undefined;
+      }
       const offset = source.indexOf(text, from);
-      return offset >= from && offset + text.length <= to ? offset : -1;
+      return offset >= from && offset + text.length <= to ? { start: offset, end: offset + text.length } : undefined;
     }
-    function part(token: StreamdownToken, nesting: number): MarkdownPart {
+    function part(token: StreamdownToken, nesting: number, escapedPipes: boolean): MarkdownPart {
       if (nesting > MAX_MARKDOWN_DEPTH) throw new RangeError('Markdown depth');
       // Table rows and sections have no raw string. Their cells share the table's cursor.
       let raw = 'raw' in token ? token.raw : '';
-      let at = raw ? find(raw, cursor, end) : -1;
-      if (at < 0 && raw !== raw.trimEnd()) {
+      let location = raw ? find(raw, cursor, end, escapedPipes) : undefined;
+      if (!location && raw !== raw.trimEnd()) {
         raw = raw.trimEnd();
-        at = raw ? find(raw, cursor, end) : -1;
+        if (raw) location = find(raw, cursor, end, escapedPipes);
       }
-      const from = at < 0 ? cursor : at;
-      const to = at < 0 ? end : at + raw.length;
+      const from = location?.start ?? cursor;
+      const to = location?.end ?? end;
       const text = 'text' in token && typeof token.text === 'string' ? token.text : '';
       let body = from;
-      if (at >= 0) {
+      if (location) {
         if (token.type === 'code' && /^ {0,3}(?:`{3,}|~{3,})/u.test(raw)) {
           body += raw.indexOf('\n') + 1;
         } else if (token.type === 'heading') {
@@ -79,14 +86,15 @@ export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
           body += raw.match(/^!?\[/u)?.[0].length ?? 0;
         }
       }
-      const first = text ? find(text, body, to) : -1;
-      if (at >= 0) cursor = to;
+      const first = text ? find(text, body, to, escapedPipes) : undefined;
+      if (location) cursor = to;
       if ('tokens' in token && token.tokens?.length && token.type !== 'image') {
         // Inline children start after their opening Markdown markers and end before a link destination.
-        const children = at >= 0 || first >= 0
-          ? place(token.tokens as StreamdownToken[], first < 0 ? body : first, first < 0 ? to : first + text.length, nesting + 1)
-          : (token.tokens as StreamdownToken[]).map(child => part(child, nesting + 1));
-        if (at < 0 && first >= 0) cursor = first + text.length;
+        const table = escapedPipes || token.type === 'table';
+        const children = location || first
+          ? place(token.tokens as StreamdownToken[], first?.start ?? body, first?.end ?? to, nesting + 1, table)
+          : (token.tokens as StreamdownToken[]).map(child => part(child, nesting + 1, table));
+        if (!location && first) cursor = first.end;
         return { token, children, runs: [] };
       }
 
@@ -95,15 +103,17 @@ export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
       const decode = token.type !== 'code' && token.type !== 'codespan' && token.type !== 'math';
       const runs = text.split(/(?<=\n)/u).flatMap(line => {
         const words = line.replace(/\n$/u, '');
-        const offset = find(words, scan, to);
-        if (offset < 0) return textRuns(line, undefined, decode);
-        scan = offset + line.length;
-        return textRuns(line, rawOffset(offset), decode);
+        const match = find(words, scan, to, escapedPipes);
+        const newline = line.slice(words.length);
+        const offset = match?.start ?? scan;
+        scan = match ? match.end + newline.length : Math.min(to, scan + line.length);
+        const written = match ? source.slice(match.start, match.end) + newline : line;
+        return textRuns(written, rawOffset(offset), decode, escapedPipes && match !== undefined);
       });
-      if (at < 0) cursor = scan;
+      if (!location) cursor = scan;
       return { token, children: [], runs };
     }
-    return tokens.map(token => part(token, depth));
+    return tokens.map(token => part(token, depth, inTable));
   }
 
   try {
@@ -125,5 +135,17 @@ export function markdownUrl(value: string, base: string): string | undefined {
     return url.href;
   } catch {
     return undefined;
+  }
+}
+
+function hasLabel(part: MarkdownPart): boolean {
+  if (part.token.type === 'html' || part.token.type === 'mdx' || part.token.type === 'def') return false;
+  return part.runs.some(run => run.text.trim()) || part.children.some(hasLabel);
+}
+
+export function markdownHref(part: MarkdownPart, base: string): string | undefined {
+  const { token } = part;
+  if ((token.type === 'link' || token.type === 'image') && token.href && hasLabel(part)) {
+    return markdownUrl(token.href, base);
   }
 }
