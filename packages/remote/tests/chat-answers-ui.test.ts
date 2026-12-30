@@ -236,6 +236,7 @@ test('the submitted question stays disabled when the site withdraws its offer', 
     assert.equal(f.posts().length, 1);
   };
   await f.say({ state: 'approval_offers', approvalIds: [] });
+  assert.equal(f.field.placeholder, SENT);
   assertSent();
   await f.back([], [but(cards.question, { approvalId: undefined })]);
   assertSent();
@@ -253,6 +254,7 @@ test('a submitted question expires during a cut and leaves its receipt', async (
   await f.tap('SQLite');
   const answer = examples.answers.find(({ card }: any) => card === 'question');
   await f.tell(told(answer.receipt.page));
+  assert.equal(f.field.placeholder, APPLIED);
   await f.site.cut();
   await f.wait();
   assert.equal(f.text('.st-chatQuestion').length, 1);

@@ -339,10 +339,13 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     render,
     get approval(): MessageKey {
       const blocks = [...drawn.values()].flatMap(({ message }) => message.blocks);
-      const questions = blocks.filter(block => block.type === 'permission' && block.toolName === QUESTION && block.labels.title);
-      if (questions.some(block => block.type === 'permission' && block.choices.length)) return 'chat.question';
-      if (questions.length || blocks.some(block => block.type === 'tool-call' && block.question)) return 'chat.ask.terminal';
-      return 'chat.approval';
+      const questions = blocks.filter((block): block is RequestBlock =>
+        block.type === 'permission' && block.toolName === QUESTION && !!block.labels.title);
+      const submitted = ({ delivery }: RequestBlock) => delivery === 'chat.answer.sent' || delivery === 'chat.answer.applied';
+      const unanswered = questions.filter(block => !submitted(block));
+      if (unanswered.some(block => block.choices.length)) return 'chat.question';
+      if (unanswered.length || blocks.some(block => block.type === 'tool-call' && block.question)) return 'chat.ask.terminal';
+      return questions.find(submitted)?.delivery ?? 'chat.approval';
     },
     /**
      * Draws while the person goes on reading the same line. At the end of the thread the element
