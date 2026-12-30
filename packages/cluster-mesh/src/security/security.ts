@@ -2,6 +2,7 @@ import type {
   ActionLimits, AdmissionResult, Permit, ProtectionUnavailable, PurgeResult, Reason, Refusal,
   SecurityAccount, SecuritySettings, SecurityState, SecurityStore, UsedUp,
 } from './contract.js';
+import { isSecurityKey } from './keys.js';
 import { assertResolvedSecuritySettings } from './settings.js';
 import { activeSuspension } from './suspension.js';
 
@@ -92,10 +93,15 @@ const required = (value: string, name: string): string => {
   return value;
 };
 
+const key = (value: string, name: string): string => {
+  if (!isSecurityKey(value)) throw new TypeError(`security: ${name} must be an opaque key of 1 to 128 characters`);
+  return value;
+};
+
 export const createSecurity = ({ app, settings, store }: SecurityOptions): Security => {
-  required(app, 'app');
+  key(app, 'app');
   assertResolvedSecuritySettings(settings);
-  const of = (account: string) => ({ app, account: required(account, 'account') });
+  const of = (account: string) => ({ app, account: key(account, 'account') });
   const look = (target: SecurityAccount) => store.readSuspension(target, settings.suspension);
   const state = async (account: string): Promise<SecurityState> => {
     const snapshot = await look(of(account)).catch(unavailable);
@@ -111,6 +117,7 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
 
   return Object.freeze<Security>({
     async admit(action, account) {
+      key(action, 'action');
       const limits = Object.hasOwn(settings.limits, action) ? settings.limits[action] : undefined;
       if (!limits) throw new TypeError(`security: no limit is set for the action ${action}`);
       const use = { ...of(account), action };
@@ -125,7 +132,9 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
     state,
     async strike(permit, bad) {
       if (permit.app !== app) throw new TypeError('security: permit belongs to another app');
+      key(permit.action, 'permit.action');
       const { account, id, admittedAt } = permit;
+      if (!Number.isFinite(Date.parse(admittedAt))) throw new TypeError('security: invalid permit.admittedAt');
       const failure = await store.addStrike(of(account), {
         ref: required(bad.ref, 'ref'), reasons: bad.reasons, admissionId: required(id, 'permit.id'), admittedAt,
       }, settings.suspension).catch(unavailable);

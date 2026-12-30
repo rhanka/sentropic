@@ -89,6 +89,10 @@ describe('security settings', () => {
     expect(fieldOf(undefined, rules)).toBe('limits.open.perDay');
   });
 
+  it('rejects an invalid action key in the host rules', () => {
+    expect(() => resolveSecuritySettings(undefined, { 'bad action': actions.open! })).toThrow('limits action names');
+  });
+
   it('accepts a plain object with no prototype and equal limits', () => {
     const open: unknown = Object.assign(Object.create(null), { perMinute: 5, perDay: 5 });
     expect(resolveSecuritySettings({ limits: { open } }, actions).limits.open).toEqual({ perMinute: 5, perDay: 5 });

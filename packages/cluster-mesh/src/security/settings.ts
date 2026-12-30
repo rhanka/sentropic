@@ -1,4 +1,5 @@
 import type { SecuritySettings } from './contract.js';
+import { isSecurityKey } from './keys.js';
 
 /** A whole number that the operator may set, from `min` to `max`. */
 export interface NumberRule {
@@ -78,6 +79,7 @@ export const resolveSecuritySettings = (input: unknown, actions: ActionRules): S
   const suspension = block(root.suspension, 'suspension', ['stepsMinutes', 'rememberHours']);
   const settings = Object.freeze({
     limits: Object.freeze(Object.fromEntries(Object.entries(actions).map(([action, rules]) => {
+      if (!isSecurityKey(action)) throw new SecuritySettingsError('limits', 'action names must be opaque keys of 1 to 128 characters');
       const field = `limits.${action}`;
       const names = ['perDay', ...(rules.perMinute ? ['perMinute'] : []), ...(rules.perHour ? ['perHour'] : [])];
       const given = block(Object.hasOwn(limits, action) ? limits[action] : undefined, field, names);

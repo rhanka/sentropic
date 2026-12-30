@@ -102,8 +102,21 @@ describe('security limits', () => {
     const world = memoryWorld();
     const security = securityOn(world);
     await expect(security.admit('toString', 'alice')).rejects.toThrow('no limit is set for the action toString');
-    await expect(security.admit('open', ' ')).rejects.toThrow('account is required');
+    await expect(security.admit('open', ' ')).rejects.toThrow('account must be an opaque key');
     expect(() => createSecurity({ app: '', store: world.store, settings: resolveSecuritySettings(undefined, {}) }))
-      .toThrow('app is required');
+      .toThrow('app must be an opaque key');
+  });
+
+  it.each(['person@example.com', 'a'.repeat(129), 'alice\n', 'a/b'])('rejects the account identifier %j', async (account) => {
+    const security = securityOn(memoryWorld());
+    await expect(security.admit('open', account)).rejects.toThrow('account must be an opaque key');
+    await expect(security.status(account)).rejects.toThrow('account must be an opaque key');
+  });
+
+  it('accepts a full-length opaque key and validates action names', async () => {
+    const security = securityOn(memoryWorld());
+    const account = 'Az0._:-_'.repeat(16);
+    expect(await security.admit('open', account)).toMatchObject({ ok: true, permit: { account } });
+    await expect(security.admit('bad action', account)).rejects.toThrow('action must be an opaque key');
   });
 });

@@ -44,4 +44,5 @@
   - [x] Ship a checksummed PostgreSQL manifest for hosts.
   - [x] Require validated settings when creating the module.
   - [x] Expose assistant refusal text and administrator audit actors.
+  - [x] Enforce opaque application, action and account keys.
 - [ ] **Lot 2**: CI green, review, publication on npm.
