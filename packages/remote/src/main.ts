@@ -366,6 +366,7 @@ export function buildContentSecurityPolicy(publicOrigin: string): string {
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self'",
+    "img-src 'self' data: blob:",
     `connect-src 'self' wss://${host}`,
     "frame-ancestors 'none'",
   ].join('; ');

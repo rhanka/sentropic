@@ -103,6 +103,7 @@
   - [ ] Exercise route, transport and message limits with synthetic requests.
 - [ ] **B3 — Conversation page**
   - [ ] Add file selection, preparation and session drafts to the composer.
+    - [x] Prepare browser-safe images and retain files in the session draft.
   - [ ] Upload on Send and preserve the draft and identifiers across retries.
   - [ ] Match the conversation echo and render file receipts.
   - [ ] Add browser gate coverage for both widths and themes.
