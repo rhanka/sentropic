@@ -6,6 +6,7 @@ import { ArtifactOperationError, classifyArtifactFailure } from '@sentropic/arti
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
 import { ARTIFACT_COMMENTS_MAX_ROWS, boundArtifactComments, type ArtifactCommentRow } from '../server/comments/comments.ts';
 import { createPagesArtifactRoutes, type PagesArtifactHost } from '../server/v1/artifact-routes.ts';
+import { threadSeen } from '../server/comments/comment-follow.ts';
 import { sameOrigin, site } from './fixtures/v0/server-http.ts';
 import { AI_ATTRIBUTION, PAGE_ATTRIBUTION } from '../core/src/review/origin.ts';
 
@@ -43,8 +44,9 @@ function setup({ write = true, found = true, enabled = true, readOnly = false, r
   } as unknown as PagesArtifactHost;
   const writes: unknown[] = [];
   const comments = { enabled, listArtifactComments: async () => ({ rows, truncated: rows.length > 3, names: new Map([['human-principal', 'Ada']]) }),
-    writeArtifactThread: async (_actor: unknown, _pageId: string, command: { threadId: string }) => {
+    writeArtifactThread: async (_actor: unknown, _pageId: string, command: { threadId: string; reply?: string; seen?: string }) => {
       writes.push(command);
+      if (command.seen === 'stale') return { ok: false as const, code: 'comment_changed' as const };
       return { ok: true as const, state: 'open' as const, changed: true };
     } };
   const route = createPagesArtifactRoutes(host, readOnly, false, null, comments);
@@ -290,6 +292,68 @@ test('the bound keeps a waiting comment older than the limit; waiting alone too 
   assert.equal(partial.partial, true);
   assert.ok(partial.rows.length > 0 && partial.rows.every((r) => r.threadId === second),
     'whole threads only: the newest waiting thread is kept, the other left out gets no number');
+});
+
+test('waiting:true comes whole above the limit; seen is on the last item of each thread', async () => {
+  const thread = randomUUID();
+  const at = Date.now() - 60_000;
+  const rows = [
+    row(1, { threadId: thread, createdAt: at }),
+    row(2, { threadId: thread, createdAt: at + 10_000 }),
+    row(3, { threadId: thread, createdAt: at + 20_000 }),
+  ];
+  const { list } = setup({ rows });
+  const only = (await list({ waiting: true, limit: 2 })).structuredContent;
+  assert.deepEqual(only.items.map((i: { body: string }) => i.body), ['c1', 'c2', 'c3'],
+    'a thread longer than the limit comes whole');
+  assert.equal(only.hasMore, false);
+  assert.deepEqual(only.items.map((i: { seen?: string }) => i.seen),
+    [undefined, undefined, threadSeen(rows, thread, Date.now())], 'seen on the last comment of the thread');
+  const plain = (await list({ limit: 2 })).structuredContent;
+  assert.ok(plain.items.every((i: { seen?: string }) => i.seen === undefined), 'no seen without waiting:true');
+});
+
+test('waiting:true pages by whole threads', async () => {
+  const first = randomUUID(); const second = randomUUID();
+  const at = Date.now() - 60_000;
+  const rows = [
+    row(1, { threadId: first, createdAt: at }),
+    row(2, { threadId: first, createdAt: at + 10_000 }),
+    row(3, { threadId: second, createdAt: at + 20_000 }),
+    row(4, { threadId: second, createdAt: at + 30_000 }),
+  ];
+  const { list } = setup({ rows });
+  const page1 = (await list({ waiting: true, limit: 2 })).structuredContent;
+  assert.deepEqual(page1.items.map((i: { body: string }) => i.body), ['c1', 'c2']);
+  assert.equal(page1.hasMore, true);
+  const page2 = (await list({ waiting: true, limit: 2, since: page1.nextCursor })).structuredContent;
+  assert.deepEqual(page2.items.map((i: { body: string }) => i.body), ['c3', 'c4']);
+  assert.equal(page2.hasMore, false);
+});
+
+test('comment_changed passes through; its sentence is word for word in the reply and close descriptions', async () => {
+  const threadId = randomUUID();
+  const scopes = ['pages:artifacts:read', 'pages:artifacts:write'];
+  const { rpc, writes } = setup({ scopes });
+  const sentence = 'comment_changed: The owner changed this thread, or it was answered. ' +
+    'Call artifacts_comments_list with waiting: true and use the new `seen`.';
+  const call = (name: string, args: object) => rpc('tools/call', { name, arguments: args });
+  assert.deepEqual((await call('artifacts_comments_reply',
+    { artifactId, threadId, body: 'done', idempotencyKey: 'k1', seen: 'stale' })).structuredContent, { code: 'comment_changed' });
+  assert.deepEqual((await call('artifacts_comments_close', { artifactId, threadId, seen: 'stale' })).structuredContent,
+    { code: 'comment_changed' });
+  assert.deepEqual(writes, [
+    { threadId, reply: 'done', idempotencyKey: 'k1', seen: 'stale' },
+    { threadId, state: 'closed', seen: 'stale' },
+  ]);
+  assert.deepEqual((await call('artifacts_comments_reopen', { artifactId, threadId, seen: 'stale' })).structuredContent,
+    { code: 'invalid_request' }, 'reopen takes no seen');
+  const tools = (await rpc('tools/list')).tools;
+  for (const name of ['artifacts_comments_reply', 'artifacts_comments_close']) {
+    assert.ok(tools.find(({ name: n }: { name: string }) => n === name).description.includes(sentence), name);
+  }
+  assert.ok(tools.find(({ name }: { name: string }) => name === 'artifacts_comments_list')
+    .description.includes('seen is on the last item of each waiting thread'));
 });
 
 test('the row bound breaks activity ties by commentId at the cutoff', () => {

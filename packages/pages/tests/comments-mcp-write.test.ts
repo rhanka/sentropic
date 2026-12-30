@@ -58,6 +58,25 @@ test('an agent signed in as the page owner reads all comments, answers, closes a
     assert.equal((await mine('close', { threadId })).structuredContent.changed, true, 'a second round works');
     assert.equal((await mine('reopen', { threadId })).structuredContent.changed, true);
 
+    // seen end to end: the list gives it, and an edit by the owner refuses the old one.
+    const ownerThread = await (await commentsClient(call, owner, artifactId)).create('owner request');
+    const waitingNow = async () => (await mine('list', { waiting: true })).structuredContent.items
+      .filter((item: any) => item.threadId === ownerThread.threadId);
+    const seen0 = (await waitingNow()).at(-1)?.seen;
+    assert.equal(typeof seen0, 'string', 'the waiting list gives seen on its last item');
+    assert.deepEqual(code(await mine('reply', { threadId: ownerThread.threadId, body: 'on it', idempotencyKey: 'seen-1' })),
+      [true, 'comment_changed'], 'no seen while the thread waits');
+    assert.equal((await (await commentsClient(call, owner, artifactId)).edit(ownerThread, 'owner request, edited')).status, 200);
+    assert.deepEqual(code(await mine('reply', { threadId: ownerThread.threadId, body: 'on it', idempotencyKey: 'seen-2', seen: seen0 })),
+      [true, 'comment_changed'], 'an answer after the owner edit is refused, never lost');
+    const seen1 = (await waitingNow()).at(-1)?.seen;
+    assert.notEqual(seen1, seen0);
+    assert.equal((await mine('reply', { threadId: ownerThread.threadId, body: 'on it', idempotencyKey: 'seen-3', seen: seen1 })).isError, false);
+    assert.deepEqual(code(await mine('close', { threadId: ownerThread.threadId, seen: seen1 })),
+      [true, 'comment_changed'], 'nothing waits any more, so the seen is refused');
+    assert.equal((await mine('reply', { threadId: ownerThread.threadId, body: 'a free message', idempotencyKey: 'seen-5' })).isError, false,
+      'a free message without seen is written');
+
     // The owner approves the agent answer on the page: same words, then new words.
     // The approval binds the revision on screen; a retry replays it, a stale one is 409.
     const inPage0 = await commentsClient(call, owner, artifactId);
