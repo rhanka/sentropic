@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SiteActor } from '../server/ports.ts';
-import { runCommentsFollow, type CommentsToolDeps } from '../server/v1/comments-tool.ts';
+import { commentsFollowTool, runCommentsFollow, type CommentsToolDeps } from '../server/v1/comments-tool.ts';
 
 const artifactId = '0f9b6c1e-2d3a-4b5c-8d6e-7f8091a2b3c4';
 // The public key of the contract test vector: canonical base64url, 32 bytes.
@@ -35,4 +35,11 @@ test('follow_limit and the accepted key pass through the tool unchanged', async 
   assert.deepEqual(accepted, { ok: true, body: { artifactId, until, stopped: true } });
   const unplugged = await runCommentsFollow({ artifactId, key }, actor, depsWith(null));
   assert.deepEqual(unplugged, { ok: false, body: { code: 'comments_unavailable' } });
+});
+
+test('the follow description gives the follow_limit sentence and the once command', () => {
+  assert.ok(commentsFollowTool.description.includes(
+    'follow_limit: Ten pages are already listened to. Tell the user: this page works on request.'));
+  assert.ok(commentsFollowTool.description.includes(
+    'cluster-mesh pages follow --site <origin> --page <artifactId> --as <instance> --once'));
 });

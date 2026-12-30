@@ -30,8 +30,8 @@ const row = (n: number, extra: Partial<ArtifactCommentRow> = {}): ArtifactCommen
   principal: 'human-principal', isOwner: true, attribution: PAGE_ATTRIBUTION, revision: `rev${n}`, archived: false, createdAt: Date.UTC(2026, 0, 1) + n * 60_000, editedAt: null, body: `c${n}`, ...extra,
 });
 
-function setup({ write = true, found = true, enabled = true, readOnly = false, rows = [] as ArtifactCommentRow[],
-  scopes = actor.scopes }: { write?: boolean; found?: boolean; enabled?: boolean; readOnly?: boolean; rows?: ArtifactCommentRow[];
+function setup({ write = true, found = true, enabled = true, readOnly = false, rows = [] as ArtifactCommentRow[], partial = false,
+  scopes = actor.scopes }: { write?: boolean; found?: boolean; enabled?: boolean; readOnly?: boolean; rows?: ArtifactCommentRow[]; partial?: boolean;
   scopes?: readonly string[] } = {}) {
   const host = {
     profile, storageScopeId: 'pages-preprod', actor: async () => ({ ...actor, scopes }),
@@ -43,7 +43,7 @@ function setup({ write = true, found = true, enabled = true, readOnly = false, r
     },
   } as unknown as PagesArtifactHost;
   const writes: unknown[] = [];
-  const comments = { enabled, listArtifactComments: async () => ({ rows, truncated: rows.length > 3, names: new Map([['human-principal', 'Ada']]) }),
+  const comments = { enabled, listArtifactComments: async () => ({ rows, truncated: rows.length > 3, partial, names: new Map([['human-principal', 'Ada']]) }),
     writeArtifactThread: async (_actor: unknown, _pageId: string, command: { threadId: string; reply?: string; seen?: string }) => {
       writes.push(command);
       if (command.seen === 'stale') return { ok: false as const, code: 'comment_changed' as const };
@@ -135,6 +135,15 @@ test('the thread tools need the write scope, stop during the read-only cutover a
 test('truncated is reported when the store bound cut the rows', async () => {
   const { list } = setup({ rows: [row(1), row(2), row(3), row(4)] });
   assert.equal((await list({})).structuredContent.truncated, true);
+});
+
+test('partial is reported when what waits exceeds the bound, and is in the output schema', async () => {
+  assert.equal((await setup({ rows: [row(1)], partial: true }).list({})).structuredContent.partial, true);
+  assert.equal((await setup({ rows: [row(1)] }).list({})).structuredContent.partial, false);
+  const tool = (await setup().rpc('tools/list')).tools.find(({ name }: { name: string }) => name === 'artifacts_comments_list');
+  assert.deepEqual(tool.outputSchema.properties.partial.type, 'boolean');
+  assert.ok(tool.outputSchema.required.includes('partial'));
+  assert.match(tool.description, /partial=true means what waits alone exceeds the bound/);
 });
 
 test('limit and cursor bounds are enforced', async () => {
