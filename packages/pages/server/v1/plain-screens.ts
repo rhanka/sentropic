@@ -227,7 +227,7 @@ function rootText(say: Say, contact: string) {
   const url = reportUrl(contact, '<page id>').replace('%40', '@');
   const link = `<a href="${attribute(url)}">${escaped(plainLine(contact))}</a>`;
   return paragraph(say('Chaque page est écrite par son propriétaire.', 'Each page is written by its owner.')) + paragraph(say(
-    `Pour en signaler une, envoyez son lien à ${link}.`, `To report one, send its link to ${link}.`));
+    `Pour en signaler une, envoie son lien à ${link}.`, `To report one, send its link to ${link}.`));
 }
 
 const confirmationScreens = new Set<PlainScreen>(['question', 'block', 'unblock', 'accept', 'refuse', 'lift', 'delete']);

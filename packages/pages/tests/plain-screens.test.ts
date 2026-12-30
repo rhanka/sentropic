@@ -46,3 +46,9 @@ test('plain confirmations put text-only Confirm before Cancel in both languages'
     assert.ok(html.includes(`<button>${confirm}</button></form><a href="/" class="plain-button secondary" autofocus>${cancel}</a>`));
   }
 });
+
+test('the public root page reports a page in tu form', async () => {
+  const html = await plainScreen('fr', 'public_root', { contact: 'abuse@example.com' }).text();
+  assert.ok(html.includes('envoie son lien à'));
+  assert.ok(!html.includes('envoyez'));
+});

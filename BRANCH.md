@@ -153,5 +153,5 @@
   - [x] Shared comment readings, access gate and idle retry.
   - [x] Human confirmation page for an AI-asked page deletion.
   - [x] Person parameter and agent icon screen with opposed Valider/Annuler buttons.
-  - [ ] Independent review of the joined branch (this handoff).
+  - [x] Independent review of the joined branch (this handoff).
   - [ ] CI green, database suite included (`make test-pages`, `test-pages-db`).
