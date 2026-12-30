@@ -65,7 +65,5 @@ export function waitingSummary(rows: readonly ArtifactCommentRow[], now: number)
   return {
     waiting: waiting.length,
     latest: waiting.reduce((max, row) => Math.max(max, activityOf(row)), 0),
-    answeredAt: rows.filter((row) => !row.archived && isAnswer(row))
-      .reduce((max: number | null, row) => max === null ? activityOf(row) : Math.max(max, activityOf(row)), null),
   };
 }

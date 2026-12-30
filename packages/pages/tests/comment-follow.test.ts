@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { waitingComments, waitingSummary, WAITING_WINDOW_MS } from '../server/comments/comment-follow.ts';
+import { seenOf, threadSeen, waitingComments, waitingSummary, WAITING_WINDOW_MS } from '../server/comments/comment-follow.ts';
 import type { ArtifactCommentRow } from '../server/comments/comments.ts';
 import { AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION, PAGE_ATTRIBUTION } from '../core/src/review/origin.ts';
 
@@ -45,11 +45,37 @@ test('a comment of seven days or more does not wait, a younger edit of it does',
   assert.deepEqual(resolution([row(1, { createdAt: now - 8 * 24 * 3_600_000, editedAt: now - 60_000 })]), ['c1']);
 });
 
-test('the summary counts the waiting comments and names the newest answer', () => {
+test('the summary counts the waiting comments by their last change', () => {
   const answer = row(3, { attribution: AI_ATTRIBUTION, createdAt: now - 120_000, editedAt: now - 60_000 });
   const other = row(2, { threadId: randomUUID() });
   assert.deepEqual(waitingSummary([row(1), other, answer], now),
-    { waiting: 1, latest: other.createdAt, answeredAt: now - 60_000 },
-    'the answer covers its own thread only; the newest answer counts by its last change');
-  assert.deepEqual(waitingSummary([], now), { waiting: 0, latest: 0, answeredAt: null });
+    { waiting: 1, latest: other.createdAt }, 'the answer covers its own thread only');
+  assert.deepEqual(waitingSummary([], now), { waiting: 0, latest: 0 });
+});
+
+test('seven days count from the newest waiting comment of the thread', () => {
+  const old = row(1, { createdAt: now - 8 * 24 * 3_600_000 });
+  const fresh = row(2, { createdAt: now - 3_600_000 });
+  assert.deepEqual(resolution([old, fresh]), ['c1', 'c2'],
+    'an eight-day request beside a new one still waits');
+  assert.deepEqual(waitingComments([old], now), [], 'alone, the old thread is past its seven days');
+  const otherThread = row(3, { threadId: randomUUID(), createdAt: now - 8 * 24 * 3_600_000 });
+  assert.deepEqual(resolution([fresh, otherThread]), ['c2'], 'the seven days are per thread, not per page');
+});
+
+test('seen changes with an edit, an addition, a deletion and an answer, not with the reading order', () => {
+  const first = row(1);
+  const second = row(2, { createdAt: now - 1_800_000 });
+  const base = threadSeen([first, second], thread, now);
+  assert.ok(base);
+  assert.equal(threadSeen([second, first], thread, now), base, 'the order of reading does not change seen');
+  const edited = { ...first, revision: 'rev1b', editedAt: now - 300_000 };
+  assert.notEqual(threadSeen([edited, second], thread, now), base, 'an edit changes seen');
+  const added = row(3, { createdAt: now - 600_000 });
+  assert.notEqual(threadSeen([first, second, added], thread, now), base, 'an addition changes seen');
+  assert.notEqual(threadSeen([first], thread, now), base, 'a deletion changes seen');
+  const answer = row(4, { attribution: AI_ATTRIBUTION, createdAt: now - 60_000 });
+  assert.equal(threadSeen([first, second, answer], thread, now), null, 'an answer ends the waiting');
+  assert.equal(seenOf([]), null);
+  assert.equal(threadSeen([first], randomUUID(), now), null, 'seen belongs to its thread');
 });

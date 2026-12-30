@@ -41,7 +41,7 @@ test('the owner sees the follow state and stops it; another reader sees nothing 
   };
   assert.equal((await ask()).status, 200);
   const shown = await context(owner);
-  assert.deepEqual(Object.keys(shown.follow).sort(), ['answeredAt', 'askedAt', 'instance', 'receivedAt', 'state', 'waiting']);
+  assert.deepEqual(Object.keys(shown.follow).sort(), ['askedAt', 'instance', 'receivedAt', 'state', 'waiting']);
   assert.deepEqual([shown.follow.state, shown.follow.instance, shown.follow.waiting],
     ['on', 'claude:pages-demo:0123456789ab', 1]);
   assert.equal(typeof shown.follow.askedAt, 'number');

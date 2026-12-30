@@ -36,12 +36,12 @@ export type FollowAnswer = { ok: true; body: FollowState } |
   { ok: false; code: 'follow_unknown' | 'follow_busy' };
 export interface FollowDisplay {
   state: 'on' | 'stopped'; instance: string | null; askedAt: number | null;
-  waiting: number | null; receivedAt: number | null; answeredAt: number | null;
+  waiting: number | null; receivedAt: number | null;
 }
 
 interface Entry { key: string; instance: string; askedAt: number; principal: string; stored: number;
   waiting: number; latest: number; hasRead: boolean; seenWrites: number; lastGoodAt: number; lastRightCheck: number;
-  answeredAt: number | null; reading: Promise<void> | null; denied: boolean;
+  reading: Promise<void> | null; denied: boolean;
   receivedAt: number | null; receivedFor: number }
 
 export function createFollowService(deps: FollowServiceDeps) {
@@ -61,7 +61,7 @@ export function createFollowService(deps: FollowServiceDeps) {
             deps.readLimitMs ?? READ_LIMIT_MS);
           if (read === null) { entry.denied = true; return; }
           const summary = waitingSummary(read.rows, clock.now());
-          entry.waiting = summary.waiting; entry.latest = summary.latest; entry.answeredAt = summary.answeredAt;
+          entry.waiting = summary.waiting; entry.latest = summary.latest;
           entry.hasRead = true; entry.seenWrites = noted; entry.lastGoodAt = clock.now(); entry.denied = false;
         } catch { /* busy or failed: keep the last values, the counter is not kept */ }
         finally { entry.reading = null; }
@@ -106,7 +106,7 @@ export function createFollowService(deps: FollowServiceDeps) {
       entry = { key: input.key, instance: input.instance, askedAt: now, principal: row.principal, stored: 0,
         waiting: entry?.waiting ?? 0, latest: entry?.latest ?? 0, hasRead: entry?.hasRead ?? false,
         seenWrites: entry?.seenWrites ?? deps.pageWrites.count(input.artifactId),
-        lastGoodAt: entry?.lastGoodAt ?? 0, lastRightCheck: 0, answeredAt: entry?.answeredAt ?? null,
+        lastGoodAt: entry?.lastGoodAt ?? 0, lastRightCheck: 0,
         reading: null, denied: false, receivedAt: null, receivedFor: 0 };
       entries.set(input.artifactId, entry);
     }
@@ -146,11 +146,10 @@ export function createFollowService(deps: FollowServiceDeps) {
     const stopped = await deps.rows.isStopped(artifactId);
     const entry = entries.get(artifactId);
     if (!entry) return stopped ? { state: 'stopped', instance: null, askedAt: null, waiting: null,
-      receivedAt: null, answeredAt: null } : null;
+      receivedAt: null } : null;
     return { state: stopped ? 'stopped' : 'on', instance: entry.instance, askedAt: entry.askedAt,
       waiting: entry.hasRead && deps.pageWrites.count(artifactId) === entry.seenWrites ? entry.waiting : null,
-      receivedAt: entry.latest > 0 && entry.stored >= entry.latest ? entry.receivedAt : null,
-      answeredAt: entry.answeredAt };
+      receivedAt: entry.latest > 0 && entry.stored >= entry.latest ? entry.receivedAt : null };
   }
 
   // The follow tool: only the page owner accepts a key, checked through the

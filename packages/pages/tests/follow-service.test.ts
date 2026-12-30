@@ -140,7 +140,7 @@ test('the receipt shows in the display state; waiting is null after a write; the
   assert.equal(await restarted.stateForDisplay(pageId), null);
   flags.stopped = true;
   assert.deepEqual(await restarted.stateForDisplay(pageId),
-    { state: 'stopped', instance: null, askedAt: null, waiting: null, receivedAt: null, answeredAt: null });
+    { state: 'stopped', instance: null, askedAt: null, waiting: null, receivedAt: null });
 });
 
 test('a new key does not inherit the reading held for the former key', async () => {
