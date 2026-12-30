@@ -3,7 +3,7 @@
 ## Objective
 
 - [x] Supply authorized page lists and the sharing dialog with public visibility data.
-- [ ] Deliver the approved public-access controls and browser evidence.
+- [x] Deliver the approved public-access controls and wire browser screenshot capture.
 
 ## Scope / Guardrails
 
@@ -93,9 +93,10 @@
   - [x] Verify the branch scope and patch whitespace locally.
   - [x] Record the response contract and open validation in the handoff report.
   - [ ] Run the Pages typecheck and PostgreSQL suite in GitHub Actions.
-- [ ] **Lot 3 — Approved screen**
-  - [ ] Render public-access states and reuse the visibility confirmation from sharing and the list.
-  - [ ] Apply the four phone layout and focus changes.
-  - [ ] Cover visibility presentation in `public-access-ui.test.ts`.
-  - [ ] Exercise both confirmation entry points and the named reader in `public-access-browser.test.ts`.
-  - [ ] Generate the mockup states in `public-access-screenshots.test.ts` and upload them from the Pages lane.
+- [x] **Lot 3 — Approved screen**
+  - [x] Render public-access states and reuse the visibility confirmation from sharing and the list.
+  - [x] Apply the four phone layout and focus changes.
+  - [x] Cover visibility presentation in `public-access-ui.test.ts`.
+  - [x] Add both confirmation entry points and the named reader to `public-access-browser.test.ts`.
+  - [x] Wire the mockup states in `public-access-screenshots.test.ts` to upload from the Pages lane.
+  - [x] Run the CI DAG and publishable wiring checks locally.

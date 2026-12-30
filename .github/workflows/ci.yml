@@ -2024,7 +2024,14 @@ jobs:
         run: make test-pages ENV=test-ci-pages
       - name: Test Pages on PostgreSQL (two Docker-only skips)
         if: matrix.suite == 'pages-postgres'
-        run: make -f packages/pages/Makefile test-pages-db ENV=test-ci-pages
+        run: make -f packages/pages/Makefile test-pages-db PAGES_PUBLIC_ACCESS_SCREENSHOTS=1 ENV=test-ci-pages
+      - name: Upload public access browser screenshots
+        if: ${{ !cancelled() && matrix.suite == 'pages-postgres' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: public-access-screenshots
+          path: tmp/pages-db/test-ci-pages-public-access-screenshots/**/*.png
+          if-no-files-found: error
       # Only remote-real needs the pinned Remote image. Keep the full suite available locally.
       - name: Test the joint program
         if: matrix.suite == 'pages-joint'
