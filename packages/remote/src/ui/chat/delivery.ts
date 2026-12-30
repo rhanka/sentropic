@@ -26,8 +26,9 @@ export function deliveryWords(doc: Document, { id, status, reason, notice, unrea
   if (status === 'uncertain' || status === 'unconfirmed') {
     const key = status === 'uncertain' ? 'chat.uncertain' :
       doubt ? unread ? 'chat.unread.unconfirmed' : 'chat.unconfirmed' : 'terminal.send.uncertain';
-    return { id, label: t(doc, key), reason: why, refused: false };
+    return { id, label: t(doc, key), reason: why, notice: control, refused: false };
   }
-  const text = status === 'kept' ? why || control ? '' : t(doc, 'terminal.send.refused') : t(doc, `chat.${status}`);
-  return { id, label: t(doc, 'chat.notSent'), reason: why || text, notice: control, refused: true };
+  const fallback = status === 'kept' ? 'chat.refused' : `chat.${status}` as const;
+  const explanation = why ?? (control ? undefined : t(doc, fallback));
+  return { id, label: t(doc, 'chat.notSent'), reason: explanation, notice: control, refused: true };
 }

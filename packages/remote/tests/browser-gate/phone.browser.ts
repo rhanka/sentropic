@@ -450,6 +450,14 @@ test('should take control once and submit one draft on a double tap', async t =>
   desk.grant();
   await received(page, text).waitFor();
   assert.deepEqual([acquires(desk), desk.typed(), await input.inputValue()], [1, text + '\r', '']);
+  const echo = tape('month-delivered');
+  echo.user(text);
+  echo.words('I will review the month.');
+  echo.done();
+  desk.goOn(echo.events);
+  await page.getByRole('log').getByText('I will review the month.', { exact: true }).waitFor();
+  assert.equal(await attempt.count(), 1);
+  assert.equal(await received(page, text).count(), 1);
 });
 
 test('should require a workstation check after uncertain input and never replay it', async t => {

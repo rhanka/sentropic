@@ -123,8 +123,12 @@
 {/snippet}
 
 {#snippet renderTurn(entry: ChatTimelineItem)}
-  {#if surface}<Turn turn={entry.message} locale={props.locale} {surface}
-    reuse={controls?.readOnly ? undefined : (text, refused) => composer?.reuse(text, refused)} {recovery}/>{/if}
+  {#if surface}
+    {@const deliveryText = entry.message.delivery?.refused
+      ? actions?.deliveries.find(({ id }) => id === entry.message.delivery?.id)?.content : undefined}
+    <Turn turn={entry.message} locale={props.locale} {surface} {deliveryText}
+      reuse={controls?.readOnly ? undefined : (text, refused) => composer?.reuse(text, refused)} {recovery}/>
+  {/if}
 {/snippet}
 
 <div class="column" bind:this={column} bind:clientHeight={height}>

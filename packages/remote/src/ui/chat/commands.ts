@@ -57,6 +57,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   function record(status: DeliveryStatus) {
     delivery = { id: (deliveries.at(-1)?.id ?? 0) + 1, content: draft.text, after: context().lastMessage, status };
     deliveries.push(delivery);
+    follow();
   }
 
   function report(status: DeliveryStatus, reason = '') {
@@ -233,8 +234,6 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     // Control can take a while: what was true at the tap is read again. A text that is typed there was for the lines of then.
     if (content !== draft.text || (sent ? held() : blocked()) || (!direct() && terminal.snapshot().lines !== lines)) { kept(); return; }
     seen = false;
-    // Who writes reads the answer.
-    follow();
     if (direct()) {
       void post(sessionPath(sid) + '/messages', { content, clientCapabilities: { serverToolApproval: true } });
       return;
@@ -262,18 +261,19 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     terminal.withControl(() => {
       if (tap !== mine) changed();
       // Another way has its own rules: the person taps again.
-      else if (way() !== chosen) kept();
+      else if (way() !== chosen) kept('chat.reacquire');
       else leave(lines, content);
     }, kept, afterEpoch, looked);
     changed();
   }
 
   // A gesture whose control did not come. The view tells it once, by this same function.
-  function kept() {
+  function kept(detail?: Delivery['notice']) {
     if (draft.sent?.doubt) { clearTimeout(deadline); tap = undefined; outcome = ''; }
     else if (draft.sent) release('kept');
     else if (outcome !== 'cleared') outcome = 'kept';
     report(doubt() ? 'unconfirmed' : 'kept', draft.sent?.why);
+    if (delivery && detail) delivery.notice ??= detail;
     changed();
   }
   const late = () => { outcome = 'unstopped'; changed(); };
@@ -305,8 +305,9 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     /** A live message of the person: when it is the text of this field, it arrived. */
     said(text: string, key?: string) {
       const place = context().place;
-      const echo = key && place && deliveries.findLast(entry => !entry.inputId && !entry.echo && entry.place === place &&
-        (entry.status === 'pending' || entry.status === 'applied') && entry.content.trim() === text.trim());
+      const echo = key && place && deliveries.find(entry => !entry.inputId && !entry.echo && entry.place === place &&
+        (entry.status === 'pending' || entry.status === 'applied' || (entry === delivery && doubt())) &&
+        entry.content.trim() === text.trim());
       if (echo) echo.echo = key;
       const { sent } = draft;
       if (!sent?.place || sent.place !== context().place || text.trim() !== draft.text.trim()) return;
@@ -320,7 +321,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     },
     retry() {
       if (this.retries) {
-        if (delivery) report('pending'); else record('pending');
+        if (delivery) { report('pending'); follow(); } else record('pending');
         go(undefined, true);
       }
     },
@@ -382,8 +383,9 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       const size = context().plain && !direct() ? new TextEncoder().encode(line()).length : 2;
       // One sign alone reads as a key.
       if (size < 2 || size > LINE_BYTES) {
-        outcome = size < 2 ? 'short' : 'oversize';
-        record(outcome);
+        const invalid = size < 2 ? 'short' : 'oversize';
+        outcome = invalid;
+        record(invalid);
         changed();
         return;
       }

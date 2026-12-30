@@ -10,11 +10,13 @@
   import Arguments from './Arguments.svelte';
   import RequestCard from './RequestCard.svelte';
 
-  let { turn, locale, surface, reuse, recovery }: {
+  let { turn, locale, surface, reuse, recovery, deliveryText }: {
     turn: Turn; locale: Locale; surface: ReturnType<typeof scrollSurface>; reuse?: (text: string, refused: boolean) => void;
     recovery?: Snippet<[number]>;
+    deliveryText?: string;
   } = $props();
   const content = $derived(turn.blocks.map(block => block.type === 'text' ? block.text : '').join(''));
+  const original = $derived(deliveryText ?? content);
   const labels = $derived(words(locale));
   let copied = $state(false);
   let feedback = $state('');
@@ -22,7 +24,7 @@
   onDestroy(() => clearTimeout(timer));
   async function copy() {
     try {
-      await navigator.clipboard.writeText(content);
+      await navigator.clipboard.writeText(original);
       copied = true;
       feedback = labels.copied;
     } catch {
@@ -59,7 +61,7 @@
             <MessageActions compact role="user" isCopied={copied} onCopy={copy}
               labels={(key: string) => key === 'common.copy' ? labels.copy :
                 turn.delivery?.refused ? messages['chat.takeBack'][locale] : labels.edit}
-              onEdit={reuse ? () => reuse?.(content, !!turn.delivery?.refused) : undefined}/>
+              onEdit={reuse ? () => reuse?.(original, !!turn.delivery?.refused) : undefined}/>
           {/key}
           <span role="status" class="st-visually-hidden">{feedback}</span>
         </div>

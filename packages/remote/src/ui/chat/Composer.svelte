@@ -19,6 +19,7 @@
     info?: ReturnType<NonNullable<ConversationProps['metadata']>>;
   };
   let { locale, state, commands, height, refresh, info }: Props = $props();
+  const fieldReasonId = $props.id();
   let input: HTMLTextAreaElement;
   let composing = false;
   const touch = () => input.ownerDocument.defaultView!.matchMedia('(hover: none) and (pointer: coarse)').matches;
@@ -70,7 +71,7 @@
     surfaceRole="group" tabIndex={-1} autoGrow containerHeight={height} onKeyDown={key} renderFloatingLayer={empty}>
     {#snippet renderComposerSurface()}
       <textarea bind:this={input} value={state.draft} rows={1} autocomplete="off" spellcheck={false}
-        placeholder={state.fieldWhy || writing} aria-label={writing} aria-description={state.fieldWhy || undefined}
+        placeholder={state.fieldWhy || writing} aria-label={writing} aria-describedby={state.fieldWhy ? fieldReasonId : undefined}
         title={state.fieldWhy || undefined} readonly={state.readOnly} disabled={state.disabled}
         oncompositionstart={() => composing = true} oncompositionend={() => composing = false}
         oninput={() => {
@@ -78,6 +79,7 @@
           commands.edit(input.value);
           flushSync(refresh);
         }}></textarea>
+      {#if state.fieldWhy}<span class="st-visually-hidden" id={fieldReasonId}>{state.fieldWhy}</span>{/if}
     {/snippet}
     {#snippet renderLeftControls()}
       <div class="settings">

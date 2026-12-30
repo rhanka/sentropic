@@ -194,8 +194,14 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
         const after = names.has(entry.after ?? '') ? entry.after : entry.after === undefined ? undefined : '';
         const list = prior.get(after) ?? [];
         const id = number(local);
-        list.push({ id, role: 'user', variant: 'code', status: 'completed', authorLabel: t(doc, 'chat.you'),
-          blocks: [{ id: number(local + ':text'), type: 'text', text: plain(entry.content) }], delivery });
+        const from = JSON.stringify(delivery);
+        const before = drawn.get(local);
+        const now: { from: string; message: ChatMessage } = before?.from === from ? before : { from, message: {
+          id, role: 'user', variant: 'code', status: 'completed', authorLabel: t(doc, 'chat.you'),
+          blocks: [{ id: number(local + ':text'), type: 'text', text: plain(entry.content) }], delivery,
+        } };
+        kept.set(local, now);
+        list.push(now.message);
         prior.set(after, list);
       }
     }

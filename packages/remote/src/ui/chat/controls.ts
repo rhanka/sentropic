@@ -47,7 +47,7 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
   /** What stands in the empty field in place of its invitation. It is not said again under it. */
   const why = readOnly && !draft && CLOSED.includes(reason) ? label(reason) : '';
   const fieldReason = closed ? 'feed.closed' : held;
-  const fieldWhy = CLOSED.includes(fieldReason) || ['feed.closed', 'cut', 'connecting', 'unavailable', 'working', 'late',
+  const fieldWhy = CLOSED.includes(fieldReason) || ['feed.closed', 'cut', 'connecting', 'unavailable', 'late',
     commands.misread?.key].includes(fieldReason) ? label(fieldReason) : '';
   const stopNotice = ['unstopped', 'stopUnsent', 'stopLate', 'stopBehind'].includes(outcome) ? label(outcome) : '';
   return {
