@@ -47,6 +47,20 @@ onEachStore('security store', (open) => {
 });
 
 onPostgres('security store on two connections', (open) => {
+  it('records simultaneous reports from separate connections as one step', async () => {
+    const world = open();
+    const first = securityOn(world);
+    const second = securityOn({ ...world, store: world.twin });
+    const permits = await Promise.all([permitFor(first), permitFor(second)]);
+    await Promise.all([
+      first.strike(permits[0]!, { ref: 'first', reasons: [] }),
+      second.strike(permits[1]!, { ref: 'second', reasons: [] }),
+    ]);
+    expect((await world.store.strikes(alice)).strikes.map(({ trace }) => trace)).toEqual([false, true]);
+    await world.wait(5 * MINUTE);
+    expect(await second.state('alice')).toEqual({ suspension: undefined, next: { minutes: 15 } });
+  });
+
   it('shares one count and one list of strikes', async () => {
     const { store, twin } = open();
     const limits = { perMinute: 10, perDay: 200 };

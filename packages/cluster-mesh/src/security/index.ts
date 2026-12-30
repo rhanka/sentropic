@@ -15,6 +15,7 @@ export type {
   StoredStrike,
   Strike,
   StrikeRange,
+  StrikeReport,
   SuspensionSettings,
   SuspensionSnapshot,
   UsedUp,

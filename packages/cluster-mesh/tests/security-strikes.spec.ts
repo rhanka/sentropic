@@ -36,6 +36,37 @@ onEachStore('security strikes', (open) => {
     expect((await report(security, 'v2'))!.retryAfterSeconds).toBeGreaterThan(14 * 60);
   });
 
+  it('keeps a delayed result from an earlier admission as a trace after reopening', async () => {
+    const world = open();
+    const security = securityOn(world);
+    const pending = await permitFor(security);
+    await report(security, 'first');
+    await world.wait(5 * MINUTE);
+    expect(await security.strike(pending, bad('second'))).toBeUndefined();
+    expect(await security.state('alice')).toEqual({ suspension: undefined, next: { minutes: 15 } });
+    expect((await world.store.strikes(pending)).strikes).toMatchObject([
+      { ref: 'first', trace: false }, { ref: 'second', admittedAt: pending.admittedAt, trace: true },
+    ]);
+    expect((await report(security, 'second'))?.retryAfterSeconds).toBe(15 * 60);
+  });
+
+  it('can safely retry a report when the read after its write fails', async () => {
+    const world = open();
+    const security = securityOn(world);
+    const permit = await permitFor(security);
+    const interrupted = securityOn({ ...world, store: {
+      ...world.store,
+      async readSuspension() { throw new Error('read interrupted'); },
+    } });
+    await expect(interrupted.strike(permit, bad('first'))).rejects.toThrow('read interrupted');
+    await world.wait(5 * MINUTE);
+    expect(await security.strike(permit, bad('first'))).toBeUndefined();
+    expect((await world.store.strikes(permit)).strikes).toMatchObject([
+      { admissionId: permit.id, trace: false }, { admissionId: permit.id, trace: true },
+    ]);
+    expect(await security.state('alice')).toEqual({ suspension: undefined, next: { minutes: 15 } });
+  });
+
   it('reads the current step after a large expired history and skips old traces', async () => {
     const world = open();
     const account = { app: 'pages', account: 'alice' };
