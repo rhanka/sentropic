@@ -25,24 +25,24 @@
     refresh(): void;
     info?: ReturnType<NonNullable<ConversationProps['metadata']>>;
   };
-  let { locale, state, commands, height, refresh, info }: Props = $props();
+  let { locale, state: controls, commands, height, refresh, info }: Props = $props();
   const fieldReasonId = $props.id();
   let input: HTMLTextAreaElement;
-  let picker: HTMLInputElement;
+  let picker = $state<HTMLInputElement>();
   let preview = $state<{ src: string; alt: string } | null>(null);
   let composing = false;
   const edits = draftInput();
-  const touch = () => input.ownerDocument.defaultView!.matchMedia('(hover: none) and (pointer: coarse)').matches;
-  const label = $derived(messages[state.actionKey][locale]);
+  const touch = () => input?.ownerDocument.defaultView?.matchMedia('(hover: none) and (pointer: coarse)').matches === true;
+  const label = $derived(messages[controls.actionKey][locale]);
   const actionLabels = $derived.by(() => {
-    const sendLabel = state.running ? messages['chat.send'][locale] : label;
+    const sendLabel = controls.running ? messages['chat.send'][locale] : label;
     return () => sendLabel;
   });
   const labels = $derived(words(locale));
   const writing = $derived(labels.write);
   const fileWords = $derived(messages['chat.files.add'][locale]);
-  const offered = $derived(state.fileOffer && !state.readOnly && !state.disabled && !state.fieldWhy && !state.running);
-  const items = $derived(buildAttachmentBandItems(state.draftFiles.map(file => ({
+  const offered = $derived(controls.fileOffer && !controls.readOnly && !controls.disabled && !controls.fieldWhy && !controls.running);
+  const items = $derived(buildAttachmentBandItems(controls.draftFiles.map(file => ({
     ...file, kind: file.type === 'image' ? 'image' : 'file', state: 'ready', mimeType: messages['chat.files.ready'][locale],
   }))));
   function pick(files: readonly File[]) {
@@ -64,9 +64,9 @@
   }
   export function focus() { input.focus(); }
   export async function reuse(text: string, refused = false) {
-    if (state.readOnly || state.disabled) return;
+    if (controls.readOnly || controls.disabled) return;
     // Preserve an unsent draft when bringing a previous turn back into it.
-    const value = state.draft && !(refused && state.draft === text) ? state.draft + '\n' + text : text;
+    const value = controls.draft && !(refused && controls.draft === text) ? controls.draft + '\n' + text : text;
     commands.edit(value);
     refresh();
     await tick();
@@ -74,7 +74,7 @@
     input.setSelectionRange(value.length, value.length);
   }
   function send() {
-    if (composing || state.running || state.blocked || commands.blocked()) return;
+    if (composing || controls.running || controls.blocked || commands.blocked()) return;
     commands.send(input.value);
     if (!touch()) focus();
   }
@@ -88,7 +88,7 @@
     input.rows = 1;
     while (input.rows < 5 && input.scrollHeight > input.clientHeight) input.rows++;
   }
-  $effect(() => { state.draft; state.fieldWhy; height; fit(); });
+  $effect(() => { controls.draft; controls.fieldWhy; height; fit(); });
   $effect(() => {
     const win = input.ownerDocument.defaultView!;
     if (win.CSS?.supports?.('field-sizing', 'content')) return;
@@ -98,42 +98,42 @@
   });
 </script>
 {#snippet empty()}{/snippet}
-<div class="compose" class:shut={state.readOnly || !!state.fieldWhy} ondragover={drag} ondrop={drop}>
-  <ChatComposer mode="ai" value={state.draft} disabled={state.disabled} ariaLabel={writing}
+<div class="compose" class:shut={controls.readOnly || !!controls.fieldWhy} role="presentation" ondragover={drag} ondrop={drop}>
+  <ChatComposer mode="ai" value={controls.draft} disabled={controls.disabled} ariaLabel={writing}
     surfaceRole="group" tabIndex={-1} autoGrow containerHeight={height} onKeyDown={key} renderFloatingLayer={empty}>
     {#snippet renderComposerSurface()}
-      {#if state.fileError}<p class="file-error" role="alert">{messages[`chat.why.${state.fileError}`][locale]}</p>{/if}
-      {#if state.preparingFiles}<p class="file-status" role="status">{messages['chat.files.preparing'][locale]}</p>{/if}
-      <AttachmentBand {items} onRemove={state.readOnly || state.disabled ? undefined : item => commands.removeFile(item.composerAttachmentId)}
+      {#if controls.fileError}<p class="file-error" role="alert">{messages[`chat.why.${controls.fileError}`][locale]}</p>{/if}
+      {#if controls.preparingFiles}<p class="file-status" role="status">{messages['chat.files.preparing'][locale]}</p>{/if}
+      <AttachmentBand {items} onRemove={controls.readOnly || controls.disabled ? undefined : item => commands.removeFile(item.composerAttachmentId)}
         onEnlarge={(item, src) => (preview = { src, alt: item.fileName })}
         removeLabel={messages['chat.files.remove'][locale]} enlargeLabel={messages['chat.files.enlarge'][locale]}/>
-      <textarea bind:this={input} value={state.draft} rows={1} autocomplete="off" spellcheck={false}
-        placeholder={state.fieldWhy || writing} aria-label={writing} aria-describedby={state.fieldWhy ? fieldReasonId : undefined}
-        title={state.fieldWhy || undefined} readonly={state.readOnly} disabled={state.disabled}
+      <textarea bind:this={input} value={controls.draft} rows={1} autocomplete="off" spellcheck={false}
+        placeholder={controls.fieldWhy || writing} aria-label={writing} aria-describedby={controls.fieldWhy ? fieldReasonId : undefined}
+        title={controls.fieldWhy || undefined} readonly={controls.readOnly} disabled={controls.disabled}
         oncompositionstart={() => { composing = true; commands.protectDraft(); }} oncompositionend={() => composing = false}
         onbeforeinput={(event) => edits.before(input, event)} onpaste={paste}
         oninput={(event) => {
           const appended = edits.after(input, event as InputEvent);
-          if (state.readOnly || state.disabled) return;
+          if (controls.readOnly || controls.disabled) return;
           commands.edit(input.value, appended);
           flushSync(refresh);
         }}></textarea>
-      {#if state.fieldWhy}<span class="st-visually-hidden" id={fieldReasonId}>{state.fieldWhy}</span>{/if}
+      {#if controls.fieldWhy}<span class="st-visually-hidden" id={fieldReasonId}>{controls.fieldWhy}</span>{/if}
     {/snippet}
     {#snippet renderLeftControls()}
       <div class="left-controls">
         {#if offered}
           <input type="file" hidden bind:this={picker} accept={fileAccept(offered)} multiple={!touch()}
-            onchange={() => { pick([...(picker.files ?? [])]); picker.value = ''; }}/>
+            onchange={({ currentTarget }) => { pick([...(currentTarget.files ?? [])]); currentTarget.value = ''; }}/>
           <SettingsMenu label={fileWords} display="" groups={[{ entries: [{ id: 'files', label: fileWords }] }]}
-            choose={() => { if (!state.preparingFiles) picker.click(); }}>
+            choose={() => { if (!controls.preparingFiles) picker?.click(); }}>
             {#snippet triggerIcon()}<Plus size={16} aria-hidden="true"/>{/snippet}
             {#snippet itemIcon()}<Paperclip size={16} aria-hidden="true"/>{/snippet}
           </SettingsMenu>
         {/if}
         <div class="settings">
           {#if info?.settings}
-            <ModelSettings {locale} settings={info.settings} locked={state.running || state.disabled || state.readOnly || !!commands.blocked()}/>
+            <ModelSettings {locale} settings={info.settings} locked={controls.running || controls.disabled || controls.readOnly || !!commands.blocked()}/>
           {:else if info?.model}
             <SettingsMenu label={labels.lastModel} model groups={[]} display={info.model}/>
           {/if}
@@ -142,16 +142,18 @@
     {/snippet}
     {#snippet renderRightActions()}
       <ChatComposerActions labels={actionLabels}
-        showStopButton={state.running} stopLabel={label} stopInFlight={state.blocked}
-        onStopAssistant={() => commands.stop()} primaryDisabled={state.running || state.blocked} onPrimaryAction={send}>
+        showStopButton={controls.running} stopLabel={label} stopInFlight={controls.blocked}
+        onStopAssistant={() => commands.stop()} primaryDisabled={controls.running || controls.blocked} onPrimaryAction={send}>
         {#snippet renderStopIcon()}<Square size={16} fill="currentColor"/>{/snippet}
         {#snippet renderSendIcon()}<Send size={16}/>{/snippet}
       </ChatComposerActions>
     {/snippet}
   </ChatComposer>
 </div>
-<ImageLightbox image={preview} onClose={() => preview = null} closeLabel={messages['chat.files.close'][locale]}
-  downloadLabel={messages['chat.files.download'][locale]}/>
+{#if preview}
+  <ImageLightbox image={preview} onClose={() => preview = null} closeLabel={messages['chat.files.close'][locale]}
+    downloadLabel={messages['chat.files.download'][locale]}/>
+{/if}
 <style>
   .compose { min-width: 0; padding: 0 .5rem .5rem; border-top: 1px solid var(--st-semantic-border-subtle); }
   .compose :global(.chat-composer-footer) { padding: 0; border: 0; }

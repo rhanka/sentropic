@@ -209,7 +209,8 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   }
 
   function messageOf(message: Message, active: boolean, agent: string,
-    separate: ReadonlySet<Tool>, covered: ReadonlySet<Tool>, notice?: MessageKey): ChatMessage {
+    separate: ReadonlySet<Tool>, covered: ReadonlySet<Tool>, notice?: MessageKey,
+    local?: Pick<ChatMessage, 'delivery' | 'files'>): ChatMessage {
     const failure = ENDS.get(message.end ?? '');
     const blocks = message.blocks.map((block) => blockOf(message, block, active, agent, separate, covered));
     const [first] = blocks;
@@ -217,7 +218,8 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       ? parseAttachmentEcho(first.text) : undefined;
     if (attached && first?.type === 'text') blocks[0] = { ...first, text: attached.text };
     return {
-      id: number(message.key), role: message.role, variant: 'code', blocks, files: attached?.files,
+      id: number(message.key), role: message.role, variant: 'code', blocks,
+      files: local?.files ?? attached?.files, delivery: local?.delivery,
       status: active ? 'processing' : failure && message.end !== 'cancelled' ? 'failed' : 'completed',
       authorLabel: message.role === 'user' ? t(doc, 'chat.you') : agent || t(doc, 'chat.assistant'),
       ...(notice ? { notice: t(doc, notice) } : {}), ...(failure ? { outcome: t(doc, failure) } : {}),
@@ -304,8 +306,9 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
         JSON.stringify(standalone.map(({ key }) => key)), JSON.stringify(hiddenHeadings.map(({ key }) => key)),
         JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
       const before = drawn.get(message.key);
-      const now = before?.from === from ? before : { from, message: messageOf({ ...message, blocks }, active, agent, separate, covered, notice) };
-      if (now !== before && local) now.message = { ...now.message, delivery: local.delivery, files: local.files ?? now.message.files };
+      const now = before?.from === from ? before : {
+        from, message: messageOf({ ...message, blocks }, active, agent, separate, covered, notice, local),
+      };
       kept.set(message.key, now);
       return [now.message, ...(prior.get(message.key) ?? [])];
     }), ...(prior.get('') ?? [])];

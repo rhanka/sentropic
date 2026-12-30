@@ -112,4 +112,5 @@
     - [x] Match ordered names and recover attachment labels from the transcript.
   - [x] Add browser gate coverage for both widths and themes.
   - [x] Verify attachment-only messages, refusal recovery and same-epoch retry without a browser.
+  - [x] Compile the changed components with the pinned Svelte compiler.
   - [ ] Run the browser gate and capture screenshots at 390 and 1440 pixels in light and dark.

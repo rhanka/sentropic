@@ -2868,9 +2868,10 @@ export class RemoteBroker {
       const result = await transferFile(file, this.#clock, (n, of, dataB64) => {
         if (!allowed() || !linked()) return false;
         started = true;
-        return this.#sendTrunk(link, { t: 'x-sx-file', ch, kind: 'piece', upload, n, of, dataB64,
-          ...(n === 0 ? { name: file.name, size: file.size, sha256: file.sha256, epoch: file.epoch,
-            grantExpiresAtMs: Math.min(grant.expiresAtMs, lease.leaseExpiresAtMs) } : {}) });
+        const piece = { t: 'x-sx-file', ch, kind: 'piece', upload, n, of, dataB64 } as const;
+        return this.#sendTrunk(link, n === 0 ? { ...piece, name: file.name, size: file.size,
+          sha256: file.sha256, epoch: file.epoch,
+          grantExpiresAtMs: Math.min(grant.expiresAtMs, lease.leaseExpiresAtMs) } : piece);
       }, receive => {
         watch.cancelUpload = () => receive();
         watch.onFile = reply => { if (reply.upload === upload) receive(reply); };

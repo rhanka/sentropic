@@ -93,8 +93,10 @@
       {/if}
     {/snippet}
   </ChatMessage>
-  <ImageLightbox image={preview} onClose={() => preview = null} closeLabel={messages['chat.files.close'][locale]}
-    downloadLabel={messages['chat.files.download'][locale]}/>
+  {#if preview}
+    <ImageLightbox image={preview} onClose={() => preview = null} closeLabel={messages['chat.files.close'][locale]}
+      downloadLabel={messages['chat.files.download'][locale]}/>
+  {/if}
 {:else}
   {#each turn.blocks as block (block.id)}
     {#if block.type === 'text'}
