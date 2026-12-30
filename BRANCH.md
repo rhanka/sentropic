@@ -4,7 +4,7 @@
 - [x] Keep in the repository the two dossiers decided on 29 December 2026, with their answers.
 
 ## Scope / Guardrails
-- [x] Documents only: no code, no test, no migration.
+- [x] Two documents, and the CI rule that recognises them as documents: no product code, no migration.
 - [x] Each `dossier.html` is built by the h2a Focus tool from the `dossier.json` next to it.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -16,7 +16,7 @@
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
-- [x] **Conditional Paths**: none.
+- [x] **Conditional Paths**: `scripts/ci/compatibility-classifier*.mjs`, so that a decision dossier counts as documentation.
 
 ## Feedback Loop
 - [x] None.
@@ -34,3 +34,4 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 1 — Ontology 0.0.1**
 - [x] **Lot 2 — UI module of Pages and Remote**
+- [x] **Lot 3 — CI recognises the three files of a decision dossier**
