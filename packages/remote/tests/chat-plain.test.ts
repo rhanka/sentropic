@@ -301,9 +301,10 @@ test('a delayed echo of the first of two identical sends does not settle the sec
 
   await f.site.tell(told('OK', true));
   await f.wait(1000);
-  assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('OK')], ['OK', true, says('chat.unconfirmed')]);
-  assert.equal(f.root.textContent!.split(says('chat.received')).length - 1, 1);
-  assert.ok(button(f.root, says('chat.takeBack')));
+  const recovery = button(f.root, says('chat.takeBack')).closest('article[data-role="user"]');
+  assert.deepEqual([f.field.value, f.field.readOnly, recovery?.querySelector('.delivery-label')?.textContent],
+    ['OK', true, says('chat.unconfirmed')]);
+  assert.equal([...f.root.querySelectorAll('.delivery-label')].filter(node => node.textContent === says('chat.received')).length, 1);
 });
 
 test('a single echo cannot identify which of two uncertain tries reached the workstation', async (t) => {
