@@ -78,5 +78,6 @@
   - [x] Verify file headers, expiry, interrupted uploads and restart cleanup in `session-files-cleanup.spec.ts`.
   - [x] Verify typed lines, retries and control loss in `session-files-input.spec.ts`.
   - [x] Verify conversation options and transcript projection in `session-file-proof.spec.ts`.
-  - [ ] Run `tests/workstation/remote-agent/session-files*.spec.ts` and `tests/workstation/conversation/session-file-proof.spec.ts` against synthetic fixtures.
+  - [x] Verify the production encoder path, idempotent replay and lost control in `session-files-link.spec.ts`.
+  - [x] Pass the five attachment specs and the existing `link.spec.ts`, `terminal-gate.spec.ts` and `masking-wire.spec.ts` regressions.
   - [ ] Record the site handoff, evidence and live checks in the requested report.
