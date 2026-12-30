@@ -270,22 +270,24 @@ retained_exclusions() {
     version="$(make -s version | awk '/^API_VERSION:/ {print $2}')"
   fi
   local image="${registry}/${API_IMAGE_NAME:-sentropic-api}:${version}"
-  local missing=0 path
-  for path in api/package.json e2e/package.json e2e/tests/fixtures apps/llm-gateway apps/auth-idp apps/artifact-content/dist/index.js ui/package.json .security/audit-gate.mjs \
-    host/assets/remote/ui/assets/app.js host/assets/remote/ui/assets/pane.css; do
-    if ! docker run --rm "$image" sh -ec "test -e '/workspace/$path'" >/dev/null 2>&1; then
-      echo "FAIL: retained input '$path' missing from the canonical image" >&2
-      missing=1
-    fi
-  done
-  for path in ui/src e2e/global.setup.ts e2e/tests/00-access-control.spec.ts packages/harness Makefile spec docs tools \
-    packages/chat-ui/package.json packages/chat-core/node_modules/@sentropic/chat-ui/package.json packages/remote/node_modules; do
-    if docker run --rm "$image" sh -ec "test -e '/workspace/$path'" >/dev/null 2>&1; then
-      echo "FAIL: unexpected build input '$path' is retained in the canonical image" >&2
-      missing=1
-    fi
-  done
-  test "$missing" -eq 0 || return 1
+  local -a required=(api/package.json e2e/package.json e2e/tests/fixtures apps/llm-gateway apps/auth-idp
+    apps/artifact-content/dist/index.js ui/package.json .security/audit-gate.mjs
+    host/assets/remote/ui/assets/app.js host/assets/remote/ui/assets/pane.css)
+  local -a excluded=(ui/src e2e/global.setup.ts e2e/tests/00-access-control.spec.ts packages/harness Makefile
+    spec docs tools packages/chat-ui/package.json packages/chat-core/node_modules/@sentropic/chat-ui/package.json
+    packages/remote/node_modules)
+  docker run --rm --entrypoint node "$image" -e '
+    const assert = require("node:assert/strict");
+    const { existsSync } = require("node:fs");
+    const paths = process.argv.slice(1);
+    const divider = paths.indexOf("--exclude");
+    for (const path of paths.slice(0, divider)) {
+      assert.ok(existsSync("/workspace/" + path), "Missing retained input: " + path);
+    }
+    for (const path of paths.slice(divider + 1)) {
+      assert.ok(!existsSync("/workspace/" + path), "Unexpected retained input: " + path);
+    }
+  ' -- "${required[@]}" --exclude "${excluded[@]}"
   echo "PASS: retained filesystem matches the hashed inputs exactly"
 }
 
