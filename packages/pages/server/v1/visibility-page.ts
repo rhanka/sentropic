@@ -63,10 +63,11 @@ const refresh = (to: Visibility): PlainAction => ({ code: 'refresh', href: `?to=
 const view = (href: string): PlainAction => ({ code: 'view', href });
 
 /** For an administrator: blocks or unblocks the account that owns the page. */
-async function accountPage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor) {
+async function accountPage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor, to: 'block' | 'unblock') {
   const { title, blocked } = await pages.lookAtOwner(artifactId, actor);
-  return plainScreen(language, blocked ? 'unblock' : 'block', { title, fallbackTitle: artifactId,
-    actions: [{ code: blocked ? 'unblock' : 'block', post: blocked ? '?to=unblock' : '?to=block' }, cancel] });
+  // Already done: the state, never the opposite question.
+  if (blocked === (to === 'block')) return statePage(language, pages, artifactId, actor, 'private');
+  return plainScreen(language, to, { title, fallbackTitle: artifactId, actions: [{ code: to, post: `?to=${to}` }, cancel] });
 }
 
 async function decisionPage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor, to: Decision, version: string) {
@@ -154,7 +155,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
     return plainScreen(language, 'invalid_request', {}, permitted ? 405 : 400);
   }
   // A decision is a click: its answer, and the link after a failure, are the page of the state.
-  const here = `/p/${artifactId}/visibility?to=${decision || to === 'lift' ? 'private' : to}`;
+  const here = `/p/${artifactId}/visibility?to=${decision || account ? 'private' : to}`;
   const go = (location: string) => new Response(null, { status: 303, headers: { Location: location } });
   if (!actor) {
     const returnTo = method === 'GET' && search.size ? `/p/${artifactId}/visibility?${search}` : here;
@@ -173,7 +174,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
     if (json) return await visibilityJson(pages, artifactId, actor);
     if (to === 'accept' || to === 'refuse') return await decisionPage(language, pages, artifactId, actor, to, version);
     if (to === 'lift') return await liftPage(language, pages, artifactId, actor);
-    return to === 'block' || to === 'unblock' ? await accountPage(language, pages, artifactId, actor)
+    return to === 'block' || to === 'unblock' ? await accountPage(language, pages, artifactId, actor, to)
       : await statePage(language, pages, artifactId, actor, to === 'neutral' ? to : 'private');
   } catch (cause) {
     if (json) {

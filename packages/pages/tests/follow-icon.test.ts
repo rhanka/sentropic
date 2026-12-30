@@ -97,7 +97,7 @@ test('the agent icon and its menu sit on the panel title line at 390 and 1440, i
     await menu.waitFor();
     const status = menu.getByText(view.status, { exact: true });
     await status.waitFor();
-    assert.equal(await panel.locator('.st-tooltip__content').evaluate((el) => getComputedStyle(el).visibility), 'hidden',
+    assert.equal(await panel.locator('.st-tooltip__content', { hasText: view.state }).evaluate((el) => getComputedStyle(el).visibility), 'hidden',
       `${label}: the tooltip closes when the menu opens`);
     assert.ok(await menu.evaluate((el) => el.scrollWidth <= el.clientWidth), `${label}: no word of the menu is cut`);
     if (view.action) {

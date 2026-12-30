@@ -103,7 +103,7 @@ test('the read tools and the publications say what visitors see, and why a versi
     assert.deepEqual(rest, { artifactId: id, ...state.seen, publicUrl: open.publicUrl }, tool);
     assert.match(message, /It asks for a password or a code\. File index\.html, line 42\. Visitors still see the version before\./);
   }
-  const refusedForReader = await seen('list', userKeyFor(site, 'reader'));
+  const refusedForReader = await seen('get', userKeyFor(site, 'reader'));
   assert.ok(refusedForReader);
   assert.equal(refusedForReader.reasons, undefined, 'a named reader is not told the refusal reasons');
   assert.ok(!refusedForReader.message?.includes('index.html') && refusedForReader.message?.includes('Visitors still see the version before.'), refusedForReader.message);

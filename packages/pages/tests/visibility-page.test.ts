@@ -137,11 +137,16 @@ test('an administrator closes the page, then blocks and unblocks the account of 
   await page.getByText('A <b>title</b>', { exact: true }).waitFor();
   await page.getByText('This account can no longer publish.').waitFor();
   await page.getByText('Their public pages will close.').waitFor();
-  for (const [blocked, heading] of [[true, 'Unblock account?'], [false, 'Block account?']] as const) {
-    await page.getByRole('button', { name: 'Confirm', exact: true }).click();
-    await page.getByRole('heading', { name: heading }).waitFor();
-    assert.equal(state.blocked, blocked);
-  }
+  // After each click, the state: a second click on the same place never does the opposite.
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('heading', { name: 'Account blocked' }).waitFor();
+  assert.equal(state.blocked, true);
+  assert.equal(await page.getByRole('button', { name: 'Confirm', exact: true }).count(), 0);
+  await page.getByRole('link', { name: 'Unblock' }).click();
+  await page.getByRole('heading', { name: 'Unblock account?' }).waitFor();
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('heading', { name: 'Private page' }).waitFor();
+  assert.equal(state.blocked, false);
 });
 
 test('an administrator refuses the present version, then accepts it', async (t) => {
@@ -193,8 +198,8 @@ test('an administrator whose email is not verified is not offered the block link
     ({ iss: site, sub: 'admin', email: 'admin@example.test', emailVerified, name: 'Admin', exp: 0, admin: true });
   const show = async (emailVerified: boolean) => (await visibilityPage(pages, id,
     { method: 'GET', search: new URLSearchParams('to=neutral'), actor: actor(emailVerified), readOnly: false, language: 'en' })).text();
-  assert.ok(!(await show(false)).includes('?to=block'), 'no block link for an unverified administrator');
-  assert.ok((await show(true)).includes('?to=block'), 'the block link stays for a verified administrator');
+  assert.ok(!(await show(false)).includes('href="?to=block"'), 'no block link for an unverified administrator');
+  assert.ok((await show(true)).includes('href="?to=block"'), 'the block link stays for a verified administrator');
 });
 
 test('a page closed by a block offers the administrator the unblock confirmation', async (t) => {
