@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { openPagesComments } from '../server/comments/comments.ts';
-import { createPageWrites } from '../server/comments/page-writes.ts';
+import { createPageWrites, monotonicClock } from '../server/comments/page-writes.ts';
 import type { SiteActor } from '../server/ports.ts';
 import { commentsClient } from './fixtures/v0/comments-client.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
@@ -16,6 +16,23 @@ test('counts are per page and start at zero', () => {
   writes.note('page-a');
   writes.note('page-b');
   assert.deepEqual([writes.count('page-a'), writes.count('page-b'), writes.count('page-c')], [2, 1, 0]);
+});
+
+test('a write names its thread until the follow takes the names', () => {
+  const writes = createPageWrites();
+  writes.note('page-a', 'thread-1');
+  writes.note('page-a');
+  writes.note('page-a', 'thread-2');
+  writes.note('page-a', 'thread-1');
+  assert.deepEqual(writes.takeThreads('page-a'), ['thread-1', 'thread-2']);
+  assert.deepEqual(writes.takeThreads('page-a'), [], 'taken once');
+  assert.deepEqual(writes.takeThreads('page-b'), []);
+});
+
+test('the monotonic clock rises past a repeated or set-back millisecond', () => {
+  const values = [100, 100, 50, 101, 101];
+  const next = monotonicClock(() => values.shift()!);
+  assert.deepEqual([next(), next(), next(), next(), next()], [100, 101, 102, 103, 104]);
 });
 
 test('a reading is not counted; a settled write is, also when it fails', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {

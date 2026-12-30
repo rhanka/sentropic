@@ -16,7 +16,8 @@ import { noteFailure, noteWait, retryRead } from './read-retry.ts';
 import { createReadShare } from './read-share.ts';
 import { createReadGate } from './read-gate.ts';
 import { ATTRIBUTION, BODY_CODEC, pageResource, validateD1Creation, type D12Ctx } from './validate-d12.ts';
-import type { PageWrites } from './page-writes.ts';
+import { createKeyMutex } from '@sentropic/artifacts/server/ports';
+import { monotonicClock, type PageWrites } from './page-writes.ts';
 import type { FollowDisplay } from '../v1/follow-service.ts';
 import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION, originOf, sameCommentText } from '../../core/src/review/origin.ts';
 
@@ -271,6 +272,11 @@ export function openPagesComments<Actor>(
       writeArtifactThread: async () => { throw new Error('comments_unavailable'); } };
   }
   const { capabilities, resolver, decisions, authorship } = ports;
+  // Times follow the order of writing: the store clock never repeats nor goes back.
+  const nextMs = monotonicClock(() => clock.now());
+  const storeClock = { now: nextMs };
+  const nextDomainMs = monotonicClock(() => Date.parse(domainClock.now()) || clock.now());
+  const storeDomainClock = { now: () => new Date(nextDomainMs()).toISOString() };
   const secret = cursorSecret(env.COMMENTS_CURSOR_KEY);
   const { driver: pgDriver, close, withAdvisoryLock } = createCommentsPgDriver(env.DATABASE_URL);
   const driver: typeof pgDriver = { transaction: (options, operation) => noteFailure(() => pgDriver.transaction(options, operation)) };
@@ -288,8 +294,8 @@ export function openPagesComments<Actor>(
       // unhealed one.
       if (!readOnly) await applyCommentsMigrations(driver, 30000, assets);
       const storageRoot = await createCommentsPostgresStorage({
-        driver, layout: COMMENTS_LAYOUT, cursorSecret: secret, history: commentsHostHistory(), domainClock,
-        services: { capacity: COMMENTS_CAPACITY, capabilities, resolver, decisions, clock, ...(authorship && { authorship }) },
+        driver, layout: COMMENTS_LAYOUT, cursorSecret: secret, history: commentsHostHistory(), domainClock: storeDomainClock,
+        services: { capacity: COMMENTS_CAPACITY, capabilities, resolver, decisions, clock: storeClock, ...(authorship && { authorship }) },
       });
       const module = createCommentsModule({ storage: storageRoot.adapter(), capacity: COMMENTS_CAPACITY });
       const router = createCanonicalCommentsRouter({ store: module.store, capabilities, resolver, decisions }, { capacity: COMMENTS_CAPACITY });
@@ -300,6 +306,8 @@ export function openPagesComments<Actor>(
   const readAll = createReadBudget();
   const readShare = createReadShare();
   const readGate = createReadGate();
+  // All comment writes of a page pass one after the other, from a browser or an AI.
+  const writeQueue = createKeyMutex();
   function open() {
     return opened ??= initialize().catch((error) => {
       opened = undefined;
@@ -376,13 +384,13 @@ export function openPagesComments<Actor>(
     if (readOnly) throw new Error('pages_read_only');
     const page = await authority?.openTrusted?.(actor, pageId, true);
     if (!page) return null;
-    return page.withContext(async () => {
+    return writeQueue.runSerialized(pageId, async () => page.withContext(async () => {
       const { scope, principal } = page;
       const { withGrant, head, pinReader } = storeOf(page);
       const { threadId } = command;
       const post = async (capability: 'comment' | LifecycleCapability, tail: string, body: object) => {
         const response = await withGrant(capability, (runtime, grant) => runtime.fetch(grant, new Request('http://comments.internal' + tail, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })));
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })), threadId);
         // 403 on an answer whose thread was just read: its identifier belongs to an answer deleted since.
         if (response?.ok || response?.status === 409 || (response?.status === 403 && capability === 'comment')) return response.ok;
         throw Object.assign(new Error('comments write failed'), { status: response?.status ?? 403 });
@@ -425,7 +433,7 @@ export function openPagesComments<Actor>(
         if (code === 'denied' || code === 'not-found' || status === 403 || status === 404) return { ok: false, code: 'not_found' };
         throw error;
       }
-    });
+    }));
   }
 
   /** Display names of the authors. A name the page no longer knows, or that is an address, becomes « Membre 1 », « Membre 2 »… */
@@ -542,7 +550,7 @@ export function openPagesComments<Actor>(
 
   /** Reads and writes of the comments store under the rights of the person of this page context. */
   function storeOf({ scope, resource, principal, pageId }: CommentsPage) {
-    const withGrant = async <T>(capability: 'read' | 'comment' | 'revise' | LifecycleCapability, run: (runtime: OpenedComments, grant: CommentsGrant) => Promise<T>) => {
+    const withGrant = async <T>(capability: 'read' | 'comment' | 'revise' | LifecycleCapability, run: (runtime: OpenedComments, grant: CommentsGrant) => Promise<T>, threadId?: string) => {
       if (!await capabilities.check(principal, capability, [resource])) return null;
       const day = new Date(domainClock.now()).toISOString().slice(0, 10);
       const operations = capability === 'read' ? ['read'] as const : ['read', 'write'] as const;
@@ -555,7 +563,7 @@ export function openPagesComments<Actor>(
       // Counted once the write has settled, whatever its result: counted before
       // the write, a comment could be missed by the follow until its next reading.
       try { return await run(runtime, grant); }
-      finally { if (capability !== 'read') pageWrites?.note(pageId); }
+      finally { if (capability !== 'read') pageWrites?.note(pageId, threadId); }
     };
     const pinReader = {
       async readAnnotationHead(annotationId: string) {
@@ -716,6 +724,7 @@ export function openPagesComments<Actor>(
       }
       let body: Uint8Array<ArrayBuffer> | undefined;
       let dropLength = false;
+      let writeThreadId: string | undefined;
       let capability: 'read' | 'comment' | 'revise' | LifecycleCapability = 'read';
       if (creation || lifecycle || commentWrite) {
         let bytes = await readBytes(req);
@@ -729,6 +738,7 @@ export function openPagesComments<Actor>(
           if (decisionRef !== '' || !validKey(idempotencyKey) ||
               !isDeepStrictEqual(scope, page.scope) || !isDeepStrictEqual(expected, { kind: 'creation', aggregateVersion: 0 })) return invalid();
           await validateD1Creation(creation, content, page, undefined, pinReader);
+          if (typeof content?.threadId === 'string') writeThreadId = content.threadId;
           capability = creation === 'annotation' ? 'revise' : 'comment';
         } else if (commentWrite) {
           const [, commentId, kind] = commentWrite;
@@ -746,6 +756,7 @@ export function openPagesComments<Actor>(
           if (!await capabilities.check(principal, capability, [resource])) return Response.json({ code: 'denied' }, { status: 403 });
           const stored = await storedComment(commentId);
           if (!stored) return commentsMissing();
+          writeThreadId = stored.threadId;
           // Only the author edits. The author or a platform administrator deletes: never the page owner as such.
           // The authorship port repeats the deletion rule inside the write transaction.
           const own = stored.author === principal;
@@ -788,6 +799,7 @@ export function openPagesComments<Actor>(
                   (expected as { kind?: unknown }).kind === 'revision' &&
                   typeof (expected as { revisionHash?: unknown }).revisionHash === 'string' &&
                   ((expected as { revisionHash: string }).revisionHash.length > 0))) return invalid();
+          writeThreadId = threadId;
           capability = action === 'archive' ? (archiveKind === 'personal' ? 'personal-archive' : 'shared-archive') : 'shared-restore';
         }
         body = new Uint8Array(bytes);
@@ -798,7 +810,9 @@ export function openPagesComments<Actor>(
         headers.set(name, Array.isArray(value) ? value.join(', ') : value);
       }
       const request = new Request(origin + tail + query, { method: req.method, headers, body });
-      return await withGrant(capability, (runtime, grant) => runtime.fetch(grant, request)) ?? Response.json({ code: 'denied' }, { status: 403 });
+      const write = () => withGrant(capability, (runtime, grant) => runtime.fetch(grant, request), writeThreadId);
+      const settled = capability === 'read' ? await write() : await writeQueue.runSerialized(page.pageId, write);
+      return settled ?? Response.json({ code: 'denied' }, { status: 403 });
     } catch (error) {
       // R3-M1: this tail calls module.services directly, bypassing the
       // canonical router's HTTP boundary, so it mirrors that boundary's
