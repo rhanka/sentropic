@@ -18,7 +18,7 @@
   - `scripts/ci/base-images-allowlist.json`
   - `scripts/security/hono-node-server-image.sh`
   - `scripts/test-api-image-canonical.sh`
-  - `scripts/test-artifact-content-image.sh`
+  - `scripts/test-artifact-content-image.sh`, `scripts/instance/check-image.mjs`
   - `tools/scw-tem-mock/Dockerfile`
 - **Forbidden Paths (must not change in this branch)**:
   - `.cursor/rules/**`
