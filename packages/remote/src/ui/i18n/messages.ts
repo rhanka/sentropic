@@ -33,6 +33,9 @@ export const messages = {
   'link.reconnect': { en: 'Reconnect', fr: 'Reconnecter' },
 
   // Stop everything
+  'confirmation.confirm': { en: 'Confirm', fr: 'Valider' },
+  'confirmation.cancel': { en: 'Cancel', fr: 'Annuler' },
+
   'stop.remote': { en: 'Disconnect Remote', fr: 'Couper Remote' },
   'stop.allName': { en: 'Disconnect Remote', fr: 'Couper Remote' },
   'stop.confirm': { en: 'Confirm stop all', fr: 'Confirmer l’arrêt' },
@@ -464,6 +467,7 @@ export const messages = {
   'chat.answer.once': { en: 'Yes, this time', fr: 'Oui, cette fois' },
   'chat.answer.no': { en: 'No', fr: 'Non' },
   'chat.answer.none': { en: 'Do not answer', fr: 'Ne pas répondre' },
+  'chat.answer.cancelLabel': { en: 'Cancel, do not answer the question', fr: 'Annuler, ne pas répondre à la question' },
   'chat.answer.more': { en: 'Scroll to read more', fr: 'Fais défiler pour lire la suite' },
   'chat.answer.sent': { en: 'Sent…', fr: 'Envoyé…' },
   'chat.answer.applied': { en: 'Answer delivered to your workstation.', fr: 'Réponse transmise au poste.' },

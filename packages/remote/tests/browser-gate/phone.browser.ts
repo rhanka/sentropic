@@ -1248,9 +1248,12 @@ test('should take control and send one answer for a double tap, and keep its lin
 });
 
 for (const disposition of ['applied', 'refused', 'uncertain'] as const) test('should deny once and show ' + disposition, async t => {
-  const { request, desk, answers, sent, conversation, page } = await answering(t);
+  const { request, desk, answers, sent, conversation, page, yes } = await answering(t);
   answers({ status: 200, disposition });
   const deny = request.getByRole('button', { name: words('fr').deny });
+  assert.deepEqual((await request.locator('.st-chatPermission__actions button').allTextContents()).map(text => text.trim()),
+    [words('fr').allow, words('fr').deny]);
+  assert.ok((await yes.boundingBox())!.x < (await deny.boundingBox())!.x);
   const { x, y } = await middle(deny);
   await page.touchscreen.tap(x, y);
   const status = fr(`chat.answer.${disposition}`);
@@ -1415,10 +1418,17 @@ test('should answer a question by confirming a selected option, as the place tha
   await sqlite.tap();
   assert.ok(await sqlite.isChecked());
   assert.equal(sent.length, 0, 'choosing alone does not submit');
-  await request.getByRole('button', { name: words('fr').answer, exact: true }).tap();
+  await request.getByRole('button', { name: fr('confirmation.confirm'), exact: true }).tap();
   await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-question-sent.png', animations: 'disabled' });
   assert.deepEqual(sent.map(({ approvalId, argsDigest, ...answer }) => answer), [{ decision: 'allow-once', answers: [{ options: [1] }] }]);
+});
+
+test('should decline a question when Cancel is tapped', async (t) => {
+  const { request, sent } = await answering(t, databaseQuestion(), questionTitle);
+  await request.getByRole('button', { name: fr('chat.answer.cancelLabel'), exact: true }).tap();
+  await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.deepEqual(sent.map(({ approvalId, argsDigest, ...answer }) => answer), [{ decision: 'deny' }]);
 });
 
 const option = (label: string, description = '') => ({ label, description });
@@ -1467,7 +1477,9 @@ for (const locale of ['fr', 'en'] as const) for (const width of [390, 1440]) tes
   await request.getByText(labels.several, { exact: true }).waitFor();
   await picture('several');
   const buttons = request.locator('.st-chatQuestion__actions').getByRole('button');
-  assert.deepEqual((await buttons.allTextContents()).map(text => text.trim()), [labels.answer, labels.skip]);
+  assert.deepEqual((await buttons.allTextContents()).map(text => text.trim()),
+    [messages['confirmation.confirm'][locale], messages['confirmation.cancel'][locale]]);
+  assert.equal(await request.getByRole('button', { name: messages['chat.answer.cancelLabel'][locale], exact: true }).count(), 1);
   assert.deepEqual(await request.evaluate(node => {
     const find = (selector: string) => node.querySelector(selector)!;
     const rect = (selector: string) => find(selector).getBoundingClientRect();
@@ -1481,15 +1493,14 @@ for (const locale of ['fr', 'en'] as const) for (const width of [390, 1440]) tes
       size('[data-option-id="0"] .st-chatQuestion__stack > span:first-child'), size('[data-option-id="0"] .st-chatQuestion__meta')];
   }), [8, 8, 12, '15px', '15px', width === 390 ? '14px' : '13px']);
   const layout = await buttons.evaluateAll(nodes => {
-    const actions = nodes[0].parentElement!.getBoundingClientRect();
     const [first, last] = nodes.map(node => node.getBoundingClientRect());
     return { sizes: nodes.map(node => getComputedStyle(node).fontSize),
-      full: nodes.every(node => Math.abs(node.getBoundingClientRect().width - actions.width) < 1),
-      stacked: first.bottom < last.top, centered: Math.abs(first.left + last.right - actions.left - actions.right) < 1 };
+      oneRow: first.top === last.top && first.right < last.left,
+      equal: Math.abs(first.width - last.width) < 1,
+      touch: nodes.every(node => node.getBoundingClientRect().height >= 44),
+      textOnly: nodes.every(node => node.children.length === 0) };
   });
-  assert.deepEqual(layout.sizes, ['13px', '13px']);
-  if (width === 390) assert.ok(layout.full && layout.stacked);
-  else assert.ok(layout.centered && !layout.stacked);
+  assert.deepEqual(layout, { sizes: ['13px', '13px'], oneRow: true, equal: true, touch: true, textOnly: true });
   await next('four', four[3].question, asking(...four));
   await picture('four', 1_600);
   assert.deepEqual(await request.locator('form fieldset:not(:first-child)').evaluateAll(fields => fields.map(field => {
@@ -1501,7 +1512,7 @@ for (const locale of ['fr', 'en'] as const) for (const width of [390, 1440]) tes
   await page.setViewportSize({ width, height: 844 });
   for (const label of ['SQLite', 'Site', 'Unit', 'Today']) await request.getByText(label, { exact: true }).tap();
   const send = async () => {
-    const answer = request.getByRole('button', { name: labels.answer, exact: true });
+    const answer = request.getByRole('button', { name: messages['confirmation.confirm'][locale], exact: true });
     await answer.scrollIntoViewIfNeeded();
     await page.waitForTimeout(READ_MS);
     await answer.tap();

@@ -81,7 +81,7 @@ async function readingIn(locale: 'fr' | 'en', t: TestContext, ...story: any[]) {
       if (option) {
         option.querySelector('input')!.click();
         await f.wait();
-        name = 'Répondre';
+        name = locale === 'fr' ? 'Valider' : 'Confirm';
       }
       fire(name, 'pointerdown');
       fire(name, 'click', 1);
@@ -133,7 +133,7 @@ test('each card of the examples shows every field and its buttons', async (t) =>
     edit: [['replace_all: true', 'Fichier: /work/project/src/a.ts', '- const a = 1;\n+ const a = 2;\n+ const b = 3;\n'], permission],
     write: [['Fichier: /work/project/src/b.ts', 'content: export const b = 1;\n'], permission],
     webFetch: [['url: https://example.com/doc?page=2', 'prompt: Donne la version actuelle'], permission],
-    question: [['Base: Quelle base pour les tests ?'], ['Répondre', 'Ne pas répondre']],
+    question: [['Base: Quelle base pour les tests ?'], ['Valider', 'Annuler']],
     largest: [['Fichier: /work/project/big.txt', 'content: ' + content], permission],
   };
   const { root, tell, buttons, text } = await reading(t);
@@ -149,6 +149,7 @@ test('each card of the examples shows every field and its buttons', async (t) =>
     assert.equal(text('.st-chatRequest__actions[role=group]').length, shown[name] ? 1 : 0, name);
     assert.equal(root.querySelectorAll('.st-chatRequest input:checked').length, 0);
     if (name === 'question') {
+      assert.equal(button(root, 'Annuler').getAttribute('aria-label'), 'Annuler, ne pas répondre à la question');
       assert.deepEqual(text('.st-chatQuestion__row .st-chatQuestion__stack > span:first-child'), ['PostgreSQL', 'SQLite', 'Aucune']);
       assert.deepEqual(text('.st-chatQuestion__row .st-chatQuestion__meta'), ['La même qu’en production', 'Plus rapide, moins fidèle', 'Des objets en mémoire']);
     }
@@ -162,7 +163,7 @@ test('one tap sends one answer, as the examples write it, and it keeps its line 
   for (const { name, card, request, replies, receipt, resolved } of examples.answers) await t.test(name, async (t) => {
     const f = await reading(t, cards[card]);
     const { decision, answers } = request.body;
-    const label = decision === 'allow-once' ? answers ? ['PostgreSQL', 'SQLite', 'Aucune'][answers[0].options[0]] : YES : card === 'question' ? 'Ne pas répondre' : 'Refuser';
+    const label = decision === 'allow-once' ? answers ? ['PostgreSQL', 'SQLite', 'Aucune'][answers[0].options[0]] : YES : card === 'question' ? 'Annuler, ne pas répondre à la question' : 'Refuser';
     f.site.next.writes.push(Response.json(replies[0].body, { status: replies[0].status }));
     await f.tap(label);
     assert.equal(f.posts().length, 0);
@@ -208,16 +209,16 @@ test('several questions leave together, once each of them has an answer of its o
   assert.deepEqual([f.text('.st-chatQuestion legend > span:nth-child(2)'), f.text('.st-chatQuestion fieldset > p')], [['Base ?', 'Suites ?', 'Nom ?'], ['Plusieurs choix possibles.']]);
   await pick('SQLite');
   for (const label of ['Site', 'Unité']) await pick(label);
-  for (const tap of [1, 2]) { await f.tap('Répondre'); assert.deepEqual([f.said(), f.posts()], [lacks('Nom'), []], 'tap ' + tap); }
+  for (const tap of [1, 2]) { await f.tap('Valider'); assert.deepEqual([f.said(), f.posts()], [lacks('Nom'), []], 'tap ' + tap); }
   await write(2, 'Ni rouge,\nni bleu');
   await write(0, 'MariaDB');
   assert.equal(f.root.querySelectorAll('.st-chatQuestion input[type=radio]:checked').length, 0);
   await pick('SQLite');
   assert.equal(f.root.querySelector<HTMLTextAreaElement>('.st-chatQuestion textarea')!.value, 'MariaDB');
-  await f.tap('Répondre');
+  await f.tap('Valider');
   assert.deepEqual([f.said(), f.posts()], [lacks('Base'), []], 'a choice and a text');
   await write(0, ' ');
-  await f.tap('Répondre');
+  await f.tap('Valider');
   assert.deepEqual(f.posts().map(({ body }) => [body.decision, body.answers]),
     [['allow-once', [{ options: [1] }, { options: [0, 2] }, { options: [], words: 'Ni rouge,\nni bleu' }]]]);
   assert.equal(f.said(), SENT);
@@ -231,7 +232,7 @@ test('the submitted question stays disabled when the site withdraws its offer', 
   await f.tap('SQLite');
   const assertSent = () => {
     assert.equal(f.said(), SENT);
-    assert.deepEqual(f.buttons(), ['(Répondre)', '(Ne pas répondre)']);
+    assert.deepEqual(f.buttons(), ['(Valider)', '(Annuler)']);
     assert.doesNotMatch(f.root.querySelector('.st-chatQuestion')!.textContent!, /Réponds sur ton poste\./);
     assert.equal(f.posts().length, 1);
   };
@@ -399,7 +400,7 @@ test('the buttons come back only after retryable site replies', async (t) => {
     f.take();
     const choice = card === 'question' ? 'SQLite' : YES;
     await f.tap(choice);
-    const old = button(f.root, card === 'question' ? 'Répondre' : choice);
+    const old = button(f.root, card === 'question' ? 'Valider' : choice);
     await f.tell(told(receipt.page));
     assert.deepEqual([f.said(), f.buttons()], [REFUSED, []]);
     assert.ok(f.text('.st-chatPermission__desc code, .argument, .st-chatQuestion pre').length);
