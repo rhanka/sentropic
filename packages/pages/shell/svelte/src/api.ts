@@ -1,4 +1,5 @@
 import type { Account, ArtifactSession, PageAccessChange, PageAccessEntry, PageSummary, PagesApiPort, PeopleLookup, SiteLoginPort } from '../../../core/src/ports/pages.ts';
+import type { AccessChoice, VisibilityData } from './public-access.ts';
 
 export type SiteAccount = Account & { admin?: boolean; artifacts?: true; readOnly?: boolean; browserUpload?: boolean };
 export const artifactId = typeof document === 'undefined' ? undefined : document.body.dataset.artifactId;
@@ -85,7 +86,8 @@ const readerCodeMessagesEnglish: Record<string, string> = {
 
 export function pageError(cause: unknown, fallback: string, messages: Record<string, string> = {}, language = 'fr') {
   if (!(cause instanceof RequestError)) return fallback;
-  if (cause.status === 401) return language === 'en' ? 'Your session has expired. Sign in again.' : 'Ta session a expiré. Reconnecte-toi.';
+  if (cause.status === 401) return messages.unauthorized ??
+    (language === 'en' ? 'Your session has expired. Sign in again.' : 'Ta session a expiré. Reconnecte-toi.');
   const readerMessages = language === 'en' ? readerCodeMessagesEnglish : readerCodeMessages;
   return (cause.code && (messages[cause.code] ?? readerMessages[cause.code])) || fallback;
 }
@@ -132,6 +134,16 @@ export const sharing = {
   listAccess: (pageId: string) => json<PageAccessEntry[]>('/api/artifacts_list_access?' + new URLSearchParams({ pageId })),
   setAccess: (pageId: string, change: PageAccessChange) => mutate('/api/artifacts_set_access', { pageId, ...change }),
 };
+
+export async function pageVisibility(pageId: string, to?: AccessChoice, signal?: AbortSignal): Promise<VisibilityData> {
+  const path = `/p/${encodeURIComponent(pageId)}/visibility`;
+  const response = await fetch(to ? `${path}?to=${to}` : path, {
+    credentials: 'same-origin', headers: { Accept: 'application/json' }, signal,
+    ...(to && { method: 'POST' }),
+  });
+  await check(response);
+  return response.json();
+}
 
 export const pages: PagesApiPort = {
   workspaces_list: () => json('/api/workspaces_list'),

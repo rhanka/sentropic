@@ -1,5 +1,6 @@
 <script lang="ts">
   import ReviewCapture from './selection/ReviewCapture.svelte';
+  import DialogActions from './DialogActions.svelte';
   import { onMount, setContext, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { Alert, Button, REVIEW_LABELS_FR, CommentComposer, CommentLayer, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
@@ -258,9 +259,7 @@
     if (request === 'tap' && headerPinned) return;
     if (allowPeek(performance.now())) onHeaderRequest?.(request);
   }
-  // Bound host of the confirmation's safe choice (« Annuler », see the focus
-  // effect below): the design-system Button exposes no element reference.
-  let cancelHost = $state<HTMLSpanElement>();
+  let navigationNotice = $state<HTMLDivElement>();
   // Raw state: the snapshot holds the published frame's Window, which must
   // never be proxied.
   let pendingNavigation = $state.raw<PendingNavigation | null>(null);
@@ -381,7 +380,7 @@
   // bound host, never a document-wide button order.
   $effect(() => {
     if (!pendingNavigation) return;
-    cancelHost?.querySelector<HTMLButtonElement>('button')?.focus();
+    navigationNotice?.querySelector<HTMLButtonElement>('[data-modal-initial-focus]')?.focus();
   });
 
   // A pending confirmation belongs to one binding: replacing the frame,
@@ -1113,12 +1112,9 @@
         {@const request = pendingNavigation.request}
         <!-- Shell-owned confirmation: the destination is named by its artifact
           UUID, and nothing leaves this page until the reader accepts it. -->
-        <div class="reader-navigation"><Notification title={artifactId ? $translate('Ouvrir la page ' + request.artifactId + ' ?', 'Open page ' + request.artifactId + '?') : 'Open page ' + request.artifactId + '?'}>
+        <div class="reader-navigation" bind:this={navigationNotice}><Notification title={artifactId ? $translate('Ouvrir la page ' + request.artifactId + ' ?', 'Open page ' + request.artifactId + '?') : 'Open page ' + request.artifactId + '?'}>
           {#snippet actions()}
-            <Button onclick={confirmNavigation}>{artifactId ? $translate('Ouvrir', 'Open') : 'Open'}</Button>
-            <span class="reader-navigation-cancel" bind:this={cancelHost}>
-              <Button variant="secondary" onclick={cancelNavigation}>{artifactId ? $translate('Annuler', 'Cancel') : 'Cancel'}</Button>
-            </span>
+            <DialogActions onaccept={confirmNavigation} ondismiss={cancelNavigation} />
           {/snippet}
         </Notification></div>
       {/if}

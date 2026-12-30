@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { Check, Copy, Ellipsis, History, Plus, Trash2, Users } from '@lucide/svelte';
+  import { Check, CircleAlert, Clock, Copy, Ellipsis, Globe, History, Lock, Plus, Trash2, Users } from '@lucide/svelte';
   import { IconButton, Menu, MenuPopover, SelectableRow, Tooltip } from '@sentropic/design-system-svelte';
   import { onDestroy, tick } from 'svelte';
   import type { PageSummary } from '../../../core/src/ports/pages.ts';
+  import { publicAccessCopy as copy } from '../../../core/src/public-access-copy.ts';
   import { locale, translate } from './locale.ts';
+  import { accessChoice, accessLabels, accessMarks, type AccessChoice } from './public-access.ts';
 
-  let { entry, primary, phone, canDelete, busy, onprimary, onremove, oncopy }: {
+  let { entry, primary, phone, canDelete, busy, onprimary, onremove, oncopy, onvisibility }: {
     entry: PageSummary;
     primary?: 'versions' | 'new' | 'access';
     phone: boolean;
@@ -14,6 +16,7 @@
     onprimary: (opener: HTMLElement) => void;
     onremove: (opener: HTMLElement) => void;
     oncopy: (message: string) => void;
+    onvisibility?: (choice: AccessChoice, opener: HTMLElement) => void;
   } = $props();
 
   let menuOpen = $state(false);
@@ -28,6 +31,13 @@
     : primary === 'new' ? $translate('Nouvelle version', 'New version') : $translate('Versions', 'Versions'));
   const remove = $derived($translate('Supprimer', 'Delete'));
   const actions = $derived($translate('Actions', 'Actions'));
+  const marks = $derived(accessMarks(entry));
+  const nextAccess = $derived(accessChoice(entry) === 'private' ? 'neutral' : 'private');
+  const accessAction = $derived(onvisibility && entry.visibility && (href || nextAccess === 'private') ? {
+    value: 'visibility', label: nextAccess === 'neutral' ? $translate(...copy.open) : $translate(...copy.close),
+    icon: nextAccess === 'neutral' ? Globe : Lock, disabled: busy,
+  } : undefined);
+  const markIcons = { globe: Globe, clock: Clock, alert: CircleAlert };
 
   function relative(value: string) {
     const date = new Date(value);
@@ -68,6 +78,10 @@
       onremove(trigger);
       return;
     }
+    if (value === 'visibility') {
+      onvisibility?.(nextAccess, trigger);
+      return;
+    }
     if (!href) return;
     try {
       await navigator.clipboard.writeText(new URL(href, location.origin).href);
@@ -86,19 +100,35 @@
   onDestroy(() => clearTimeout(timer));
 </script>
 
+{#snippet indicators()}
+  {#each marks as mark (mark)}
+    {@const Icon = markIcons[mark]}
+    {@const [fr, en] = accessLabels[mark === 'alert' && entry.publicClosed ? 'closed' : mark]}
+    {@const label = $translate(fr, en)}
+    <Tooltip content={label} class="page-access" role="img" aria-label={label} data-alert={mark === 'alert' ? '' : undefined}>
+      <Icon size={16} aria-hidden="true" />
+    </Tooltip>
+  {/each}
+{/snippet}
+
 <li class="page-row" data-page-id={entry.id}>
   {#if href && entry.lastPublishedAt}
     {@const timestamp = entry.lastPublishedAt}
     <SelectableRow {href} class="page-link">
       {entry.title}
       {#snippet caption()}
-        <time datetime={timestamp} title={exact.format(Date.parse(timestamp))}>{relative(timestamp)}</time>
+        <span class="page-meta">
+          <time class="page-when" datetime={timestamp} title={exact.format(Date.parse(timestamp))}>{relative(timestamp)}</time>
+          {@render indicators()}
+        </span>
       {/snippet}
     </SelectableRow>
   {:else}
     <div class="page-link page-unpublished">
       <span class="st-selectableRow__label">{entry.title}</span>
-      <span class="page-caption">{$translate('Pas encore publiée', 'Not published yet')}</span>
+      <span class="page-caption page-meta">
+        <span class="page-when">{$translate('Pas encore publiée', 'Not published yet')}</span>{@render indicators()}
+      </span>
     </div>
   {/if}
   <div class="page-tools">
@@ -131,6 +161,7 @@
       </div>
       <Menu label={actions} tabindex={-1} dense onselect={select} items={[
         { value: 'copy', label: $translate('Copier le lien', 'Copy link'), icon: Copy, disabled: !href },
+        ...(accessAction ? [accessAction] : []),
         ...(phone && canDelete ? [{ value: 'delete', label: remove, icon: Trash2, danger: true, disabled: busy }] : []),
       ]} />
     </MenuPopover>

@@ -39,7 +39,7 @@
       try {
         account = await accountReady;
       } catch {
-        error = 'Impossible de vérifier votre connexion.';
+        error = 'Impossible de vérifier ta connexion.';
       } finally {
         loaded = true;
       }
@@ -103,11 +103,11 @@
   <main class="landing">
     <Card class="landing-card" aria-labelledby="landing-title">
       <h1 id="landing-title">Pages</h1>
-      <p>{$translate('Publiez des pages et des dossiers de décision, partagez-les, et lisez-les sur mobile.', 'Publish pages and decision dossiers, share them, and read them on mobile.')}</p>
+      <p>{$translate('Publie des pages et des dossiers de décision, partage-les, et lis-les sur mobile.', 'Publish pages and decision dossiers, share them, and read them on mobile.')}</p>
       {#if error}<Alert tone="error" title={error} />{/if}
       {#if loaded}
         <Link class="signin-link" href={loginUrl()}>{$translate('Se connecter', 'Sign in')}</Link>
-        <p class="field-hint">{$translate('Connexion avec votre compte Sentropic.', 'Sign in with your Sentropic account.')}</p>
+        <p class="field-hint">{$translate('Connexion avec ton compte Sentropic.', 'Sign in with your Sentropic account.')}</p>
       {/if}
     </Card>
   </main>

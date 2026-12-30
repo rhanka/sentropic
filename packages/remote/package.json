@@ -64,7 +64,7 @@
     "@xterm/xterm": "6.0.0",
     "hono": "4.13.23",
     "pg": "8.23.1",
-    "ws": "8.23.1"
+    "ws": "8.23.4"
   },
   "peerDependencies": {
     "@sentropic/contracts": "^0.3.0"
