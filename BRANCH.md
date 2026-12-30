@@ -1,94 +1,63 @@
-# Fix: Remote chat bar and delivery status
+# Feature: Remote conductor on the repository line
 
 ## Objective
-- [x] Restore the approved chat bar and attach delivery feedback to each message in the thread.
+- [x] Implement S1 of SEAT.md sections 6 and 7 in the Remote pane.
 
 ## Scope / Guardrails
-- [x] Work in `tmp/remote-bar` on `fix/remote-chat-bar` from `fix/remote-chat-look`.
-- [x] Use the existing page state and the GitHub browser gate.
-- [x] Leave the live trial and integration to the conductor.
+- [x] Use `tmp/conductor-line` on `feat/remote-conductor-line` based on PR 1443.
+- [x] Use synthetic fixtures, ES2022, and isolated Node checks locally.
+- [x] Keep GitHub verification pending until integration. No local container, browser, install, full suite, push or delegated agent.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `packages/remote/src/ui/chat/**`
-  - [x] `packages/remote/src/ui/ds/contract.ts`
-  - [x] `packages/remote/src/ui/i18n/messages.ts`
-  - [x] `packages/remote/tests/browser-gate/**`
-  - [x] `packages/remote/**`
-  - [x] `packages/cluster-mesh/tests/integrations/phone-answers.spec.ts`
-  - [x] `scripts/ci/**`
+  - [x] `packages/chat-ui/src/pane/PaneTree.svelte`
+  - [x] `packages/chat-ui/src/pane/props.ts`
+  - [x] `packages/chat-ui/tests/pane-tree.dom.spec.ts`
+  - [x] `packages/remote/src/ui/catalogue/below.ts`
+  - [x] `packages/remote/src/ui/catalogue/pane.ts`
+  - [x] `packages/remote/src/ui/shell/header.css`
+  - [x] `packages/remote/tests/fleet-ui.test.ts`
+  - [x] `packages/remote/tests/browser-gate/pane.browser.ts`
+  - [x] `packages/remote/equivalence.json`
+  - [x] `packages/remote/package.json`
+  - [x] `packages/remote/tests/image-contract.test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
   - [x] `plan/NN-BRANCH_*.md`
+  - [x] `packages/cluster-mesh/**`
 - [x] **Conditional Paths**:
   - [x] `.github/workflows/**`
-  - [x] `packages/pages/Makefile`
 - [x] **Exception process**:
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
-- [x] BR3012b-EX1 allows `.github/workflows/ci.yml` to upload the synthetic composer captures from the existing Remote browser job. Rollback removes only the upload step.
-- [x] BR3012b-EX2 allows `.github/workflows/ci.yml` and `packages/pages/Makefile` to enforce exact skip counts in the two Pages database jobs. Rollback removes the shard overrides and restores the full-suite check.
+- [x] BR3012-S1-EX1 permits `.github/workflows/ci.yml` to upload synthetic pane captures from the existing browser gate. Rollback removes the upload step.
 
 ## AI Flaky tests
-- [x] Browser fixtures use synthetic data and require no AI provider.
+- [x] Use synthetic fixtures with no AI provider.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** (the conductor integrates the lane).
+- [x] Single branch for the S1 page changes and their gates.
 
 ## UAT Management (in orchestration context)
-- [ ] Compare GitHub captures of the integrated bar against the approved reference.
+- [ ] Inspect the GitHub artifact at 390 and 1440 px in light and dark after integration.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline**
-  - [x] Read lane rules, owner wording and the reference. Verify the worktree with harness.
-- [x] **Lot 1 — Delivery feedback**
-  - [x] Record each send attempt independently of the active draft and stop command.
-  - [x] Project local and confirmed messages into the thread with their own status lines.
-  - [x] Track the outcome and recovery with the corresponding text in the thread.
-- [x] **Lot 2 — Composer**
-  - [x] Match the approved row, preserve the newer typography and keep field notices in the field.
-- [x] **Lot 2b — One delivery with the neighbour branches**
-  - [x] Show a Claude question with its options, and answer one to four questions when the workstation offers it.
-  - [x] Say « Réponds sur ton poste. » when it can only be answered there.
-  - [x] Take the split of the Pages database suite (`scripts/ci/**`, same tests, same limit).
-- [ ] **Lot 3 — GitHub browser gate**
-  - [x] Cover pending, confirmed, refused, unknown and consecutive sends with the browser fixtures.
-  - [x] Verify static syntax, Svelte compilation and the workflow upload configuration.
-  - [x] Update delivery and layout assertions in the existing browser gate.
-  - [x] Capture the bar at 390 and 1440 px in light and dark.
-  - [ ] Confirm GitHub results after integration.
-- [x] **Lot 4 — PR 1443 review**
-  - [x] Keep identical sends independent when their echoes arrive late.
-  - [x] Reconcile acknowledged messages after reconnect.
-  - [x] Clear the workstation instruction after recovery.
-  - [x] Keep an in-flight answer disabled until resolution.
-  - [x] Show questions in mixed turns.
-  - [x] Keep matched deliveries within the transcript.
-  - [x] Check the exact skips in each Pages shard.
-- [x] **Lot 5 — PR 1443 second review**
-  - [x] Use keyed terminal echoes in fixtures and assert both scoped PostgreSQL jobs.
-  - [x] Read composer field descriptions, stop notices and per-message delivery labels from their rendered locations.
-  - [x] Assert the field description during history loading and a disconnected workstation.
-  - [x] Select the send and stop actions independently of the model and effort settings.
-  - [x] Keep checked attempts unconfirmed when matching text appears without a receipt.
-  - [x] Place confirmed retries once in the transcript while retaining older unconfirmed attempts.
-  - [x] Suppress duplicate instructions when a question call has a card.
-  - [x] Keep only the receipt when a submitted question expires or a newer turn starts.
-  - [x] Keep live first-message receipts and typed echoes during the initial reading.
-  - [x] Record direct echo matches before their transcript turns can be evicted.
-- [x] **Lot 6 — PR 1443 final review**
-  - [x] Exclude delayed history from typed receipts after the composer opens.
-  - [x] Preserve a replacement draft when a send receives its acknowledgement.
-  - [x] End a refused question at expiry during a cut.
-  - [x] Assert the delayed echo against the attempt with recovery controls.
-  - [x] Assert the scroll on the Send tap before control arrives.
-  - [x] Attach an early Claude terminal echo when its send is confirmed.
-- [x] **Lot 7 — PR 1443 browser gate**
-  - [x] Keep the refused message recoverable from its own action after the pending label changes.
-  - [x] Give Send and Stop native 44 px touch areas and check the corners and the approved artwork.
-  - [x] Center the compact field, assert the fallback row heights and match the approved model caption.
-  - [x] Read the visible conversation status after a general stop.
+- [x] **Lot 0 — Baseline and constraints**
+  - [x] Read the repository rules and SEAT.md and check the worktree and PR base.
+  - [x] Identify the existing Remote and chat-ui checks and select the GitHub browser lane.
+- [ ] **Lot 1 — Repository line**
+  - [ ] Render and activate the lead from the repository line in `PaneTree.svelte`.
+  - [ ] Place the unique conductor, preserve descendants and account for selection, search and folded counts in the Remote catalogue.
+  - [ ] Preserve repository typography, hover and guide alignment in `header.css`.
+- [ ] **Lot 2 — Tests and browser evidence**
+  - [ ] Update `fleet-ui.test.ts` for structure, labels, search, inactive sessions and seat changes.
+  - [ ] Update `pane-tree.dom.spec.ts` for disclosure, keyboard focus, activation and keyed updates.
+  - [ ] Extend `pane.browser.ts` for 44 px targets and the four pane states in both sizes and themes.
+  - [ ] Run the Remote and chat-ui DOM tests and verify the pane screenshot artifact in GitHub Actions.
+- [ ] **Lot 3 — Final validation**
+  - [ ] Verify the scope, equivalence manifest and candidate archive pin.
+  - [ ] Report files, checks, differences from SEAT.md and pending verification.
