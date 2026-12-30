@@ -4,7 +4,7 @@
 - [ ] A signed follow question tells whether a comment of the page owner waits, with no text and no new secret.
 - [ ] Identical simultaneous comment readings of one person in one session are shared; at most three store readings at a time per pod.
 - [ ] A person can judge and approve a page deletion asked by an AI, in French or English; the AI never approves.
-- [ ] Server part only: commits S1 to S5 of the comment-notify design; the screens (S6a, S6b) follow after another merge.
+- [ ] Server and reader: a comment reaches the session by itself, the page shows who listens, and the owner can stop it.
 
 ## Scope / Guardrails
 - [x] Scope limited to the Allowed Paths below, in worktree `tmp/mesh-levels` on branch `feat/pages-comment-follow`, on top of `feat/pages-comment-origin`.
@@ -46,6 +46,8 @@
 - [x] `BR1414-EX1`: `packages/pages/server/router.ts`, `packages/pages/server/app.ts`; reason: the follow address and its wiring (counter, service, comments option) live there; impact: routing and construction only, no other route changes; rollback: revert the wiring lines.
 - [x] `BR1414-EX2`: `packages/pages/docs/mcp.md`; reason: the document of the tools must name `waiting` and the follow tool; impact: text only; rollback: revert.
 - [x] `BR1414-EX3`: `packages/pages/deploy/v1/k8s/base/ingress.yaml`; reason: the follow address is public on the site host like `api/comments`, which the same rule already lists; impact: one `api/follow` alternative in that rule only, overlays replace the host argument unchanged; rollback: remove the alternative.
+- [x] `BR1414-EX4`: `packages/pages/shell/svelte/src/**`; reason: the reader shows who listens and the stop (screens S6); impact: one line under the panel title and one repeated question; rollback: revert the shell commits.
+- [x] `BR1414-EX5`: `apps/joint/src/config.ts`, `apps/instance/uses/pages.ts`; reason: the operator must be able to set `PAGES_FOLLOW_SENDING`; impact: one accepted name in each list; rollback: remove it.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
