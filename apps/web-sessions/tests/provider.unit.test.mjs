@@ -72,3 +72,34 @@ test('press authorization cannot be reused from another frame document or sessio
   });
   assert.deepEqual(JSON.parse(reported), { outcomes: [false, false, false, true], presses: 1 });
 });
+
+test('follow ignores a stale watch and ends when its tab moves without another page event', async () => {
+  const { outputFiles } = await esbuild.build({ stdin: { resolveDir: process.cwd(), contents: `
+    import { createPageChannel } from './src/worker/channel.ts';
+    globalThis.run = async () => {
+      const address = 'https://copilot.cloud.microsoft/chat/synthetic';
+      const target = { tabId: 42, address, documentId: 'one' };
+      const channel = createPageChannel();
+      const port = channel.port({ binding: async () => ({ sessionId: 'one', address, recipe: '{}' }) });
+      chrome.tabs.sendMessage = async () => ({ ok: true });
+      chrome.tabs.get = async () => ({ url: address + '-moved' });
+      const watch = port.follow(target, { id: 'one' }, 'cursor', new AbortController().signal);
+      const next = watch.next();
+      await ready;
+      const accepted = await channel.receive({ type: 'web-sessions:session-event', address, sessionId: 'one',
+        watchId: 'old', event: { type: 'content_delta', data: { delta: 'stale' } } }, target);
+      heartbeat();
+      const event = await next;
+      await watch.next();
+      return JSON.stringify({ accepted, event });
+    };` }, bundle: true, format: 'iife', write: false });
+  const result = await runInNewContext(`let heartbeat;
+    const ready = new Promise(resolve => { globalThis.setInterval = callback => { heartbeat = callback; resolve(); }; });
+    ${outputFiles[0].text}\nglobalThis.run()`, {
+    AbortController, chrome: { tabs: {} }, crypto: { randomUUID: () => 'current' }, clearInterval() {},
+    navigator: { language: 'en-US', locks: { request: (_name, run) => run() } },
+  });
+  assert.deepEqual(JSON.parse(result), {
+    accepted: false, event: { done: false, value: { type: 'refused', data: { reason: 'wrong_session' } } },
+  });
+});

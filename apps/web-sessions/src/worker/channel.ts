@@ -6,14 +6,14 @@ import { sitePattern } from '../sites/addresses.js';
 import type { SessionPagePort } from './provider.js';
 import { enabledSite, samePage, type PageTarget } from './sites.js';
 
-type Binding = Extract<PageCommand, { binding: unknown }>['binding'];
+export type Binding = Extract<PageCommand, { binding: unknown }>['binding'];
 export type PagePortOptions = { binding(record: SessionRecord): Promise<Binding>; start: SessionPagePort['start'] };
 type Active<T> = { target: PageTarget; sessionId: string; handle: T };
 const terminal = (event: SessionEvent) => event.type === 'done' || event.type === 'refused';
 
 export function createPageChannel() {
   const sending = new Map<number, Active<{ inputId: string; press: () => Promise<boolean> }>>();
-  const following = new Map<number, Active<(event: SessionEvent) => void>>();
+  const following = new Map<number, Active<{ watchId: string; enqueue: (event: SessionEvent) => void }>>();
   const accepts = (operation: Active<unknown> | undefined, target: PageTarget, session: unknown) =>
     operation?.sessionId === session && operation !== undefined && samePage(operation.target, target);
   const request = <T>(target: PageTarget, command: PageCommand) =>
@@ -23,15 +23,20 @@ export function createPageChannel() {
     void request(target, { type: 'web-sessions:page', action: 'cancel' }).catch(() => undefined);
   };
 
-  async function locate(record: SessionRecord): Promise<PageTarget | Refusal> {
-    const pattern = sitePattern(record.address);
-    if (!pattern || pattern !== await enabledSite()) return 'site_off';
-    const tabs = (await browser.tabs.query({})).filter(tab => tab.url === record.address && tab.id !== undefined);
-    if (tabs.length !== 1) return tabs.length ? 'ambiguous' : 'not_open';
-    const tabId = tabs[0].id!;
+  async function targetForTab(tabId: number, address: string): Promise<PageTarget> {
+    const pattern = sitePattern(address);
+    if (!pattern || pattern !== await enabledSite()) throw Error('site_off');
     const [frame] = await browser.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: () => location.href, args: [] });
-    if (frame?.result !== record.address || !frame.documentId) return 'wrong_session';
-    return { tabId, address: record.address, documentId: frame.documentId };
+    if (frame?.result !== address || !frame.documentId) throw Error('wrong_session');
+    return { tabId, address, documentId: frame.documentId };
+  }
+
+  async function locate({ address }: Pick<SessionRecord, 'address'>): Promise<PageTarget | Refusal> {
+    const pattern = sitePattern(address);
+    if (!pattern || pattern !== await enabledSite()) return 'site_off';
+    const tabs = (await browser.tabs.query({})).filter(tab => tab.url === address && tab.id !== undefined);
+    if (tabs.length !== 1) return tabs.length ? 'ambiguous' : 'not_open';
+    return targetForTab(tabs[0].id!, address).catch(() => 'wrong_session' as const);
   }
 
   async function ensurePage(target: PageTarget) {
@@ -47,6 +52,12 @@ export function createPageChannel() {
   }
 
   return {
+    targetForTab,
+    locate,
+    async command<T>(target: PageTarget, command: PageCommand) {
+      await ensurePage(target);
+      return request<T>(target, command);
+    },
     revokeOutside(pattern?: string) {
       for (const operation of sending.values()) {
         if (sitePattern(operation.target.address) !== pattern) cancel(operation.target);
@@ -54,7 +65,7 @@ export function createPageChannel() {
       for (const operation of following.values()) {
         if (sitePattern(operation.target.address) === pattern) continue;
         cancel(operation.target);
-        operation.handle({ type: 'refused', data: { reason: 'site_off' } });
+        operation.handle.enqueue({ type: 'refused', data: { reason: 'site_off' } });
       }
     },
     async receive(message: Record<string, unknown>, target: PageTarget): Promise<boolean> {
@@ -67,9 +78,9 @@ export function createPageChannel() {
       if (message.type === 'web-sessions:session-event') {
         const follow = following.get(target.tabId);
         const event = message.event as SessionEvent | undefined;
-        if (!follow || !accepts(follow, target, message.sessionId) || !event
+        if (!follow || !accepts(follow, target, message.sessionId) || message.watchId !== follow.handle.watchId || !event
           || !['content_delta', 'content_replace', 'done', 'refused'].includes(event.type)) return false;
-        follow.handle(event);
+        follow.handle.enqueue(event);
         return true;
       }
       return false;
@@ -124,15 +135,21 @@ export function createPageChannel() {
             else events.push(event);
             wake?.();
           };
-          following.set(tabId, { target, sessionId: record.id, handle: enqueue });
+          const watchId = crypto.randomUUID();
+          following.set(tabId, { target, sessionId: record.id, handle: { watchId, enqueue } });
           try {
             await ensurePage(target);
             const binding = await options.binding(record);
             signal.throwIfAborted();
             signal.addEventListener('abort', abort, { once: true });
-            const reply = await request<{ ok?: boolean; reason?: Refusal }>(target, { type: 'web-sessions:page', action: 'follow', binding, cursor, labels: text.strip });
+            const reply = await request<{ ok?: boolean; reason?: Refusal }>(target,
+              { type: 'web-sessions:page', action: 'follow', binding, cursor, watchId, labels: text.strip });
             if (!reply.ok) { yield { type: 'refused', data: { reason: reply.reason ?? 'site_changed' } }; return; }
-            heartbeat = setInterval(() => { void ping(target).catch(() => enqueue({ type: 'refused', data: { reason: 'wrong_session' } })); }, 2_000);
+            heartbeat = setInterval(() => {
+              void browser.tabs.get(tabId).then(async tab => {
+                if (tab.url !== target.address || !(await ping(target))?.ok) throw Error();
+              }).catch(() => enqueue({ type: 'refused', data: { reason: 'wrong_session' } }));
+            }, 2_000);
             while (!signal.aborted) {
               const next = events.shift();
               if (!next) { await new Promise<void>(resolve => { wake = resolve; }); continue; }

@@ -10,10 +10,10 @@ import { teachPage, type TeachLabels } from './teach.js';
 import { sendInPage } from './typing.js';
 import { watchSession } from './watcher.js';
 
-interface PageBinding { sessionId: string; address: string; recipe: string; firstQuestion?: string }
+interface PageBinding { sessionId: string; address: string; recipe: string; firstQuestion?: string; taught?: boolean }
 export type PageCommand = { type: 'web-sessions:page' } & (
   | { action: 'ping' | 'cancel' }
-  | { action: 'teach'; address: string; requestId: string; labels: TeachLabels }
+  | { action: 'teach'; address: string; requestId: string; expiresAt: number; labels: TeachLabels }
   | ({ binding: PageBinding } & (
     | { action: 'identify' | 'read'; before?: string }
     | { action: 'send'; request: SendRequest }
@@ -52,8 +52,8 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
       return { ok: true };
     }
     if (command.action === 'teach') {
-      const { address, requestId, labels } = command;
-      const bound = () => document.URL === address && !!providerOf(address);
+      const { address, requestId, expiresAt, labels } = command;
+      const bound = () => Date.now() < expiresAt && document.URL === address && providerOf(address) === 'copilot-web';
       if (!bound()) return { reason: 'wrong_session' };
       teachAbort.abort();
       teachAbort = new AbortController();
@@ -63,16 +63,16 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
       return { ok: true };
     }
     if (!('binding' in command)) return;
-    const { sessionId, address, firstQuestion } = command.binding;
+    const { sessionId, address, firstQuestion, taught } = command.binding;
     const recipe = parseRecipe(command.binding.recipe, document);
     const markers = recipe.selectors;
     const firstUser = () => {
-      const user = visibleControls(document, markers.user)[0];
-      return user ? mdOf(user) || undefined : undefined;
+      const first = visibleControls(document, `${markers.user},${markers.assistant}`)[0];
+      return first?.matches(markers.user) && !first.matches(markers.assistant) ? mdOf(first) || undefined : undefined;
     };
     const bound = () => document.URL === address && providerOf(address) === recipe.provider
-      && matchesRecipePath(recipe, new URL(address).pathname)
-      && (firstQuestion === undefined ? recipe.path.includes('<id>') || command.action === 'identify'
+      && (taught || matchesRecipePath(recipe, new URL(address).pathname))
+      && (firstQuestion === undefined ? (!taught && recipe.path.includes('<id>')) || command.action === 'identify'
         : firstUser() === firstQuestion);
     const checkNotice = () => noticeReason(recipe, markers.notice
       ? visibleControls(document, markers.notice).map((notice) => notice.textContent ?? '') : []);
@@ -115,7 +115,7 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
       check: checkNotice, signal: watch.signal, emit: (event) => {
         if (event.type === 'done' || event.type === 'refused') clearStrip?.();
         void runtime.sendMessage({ type: 'web-sessions:session-event', sessionId, address,
-          watchId: command.watchId, event }).catch(() => watch.abort());
+          watchId: command.watchId, event }).then(({ allowed }) => { if (!allowed) watch.abort(); }, () => watch.abort());
       },
     }).refresh;
     return { ok: true };
