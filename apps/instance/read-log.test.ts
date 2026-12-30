@@ -111,3 +111,14 @@ test('a blocked sink keeps a bounded queue with one listener, then reports the e
   assert.equal(typeof ts, 'number');
   assert.deepEqual(loss, { event: 'pages.read.lost', v: 1, source: 'instance', lost: 5 });
 });
+
+test('a sink that fails ends the log and nothing else', async t => {
+  const told = t.mock.method(console, 'error', () => {});
+  let writes = 0;
+  const sink = new Writable({ write(_, __, done) { writes += 1; done(Error('closed')); } });
+  const log = readLog(sink);
+  const { get } = await listen(t, (_, res) => { log.begin(res, start); res.end(); });
+  for (let i = 0; i < 3; i++) assert.equal((await get()).statusCode, 200);
+  assert.equal(writes, 1);
+  assert.deepEqual(told.mock.calls.map(call => call.arguments), [['instance: access log closed']]);
+});

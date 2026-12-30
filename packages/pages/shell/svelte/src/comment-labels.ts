@@ -16,11 +16,11 @@ export type FollowActionKind = 'stop' | 'resume';
 export interface FollowAction { kind: FollowActionKind; label: string }
 export interface FollowView {
   icon: FollowIcon;
-  /** Short status, 30 characters at most. */
+  /** The state alone, three words at most, for the tooltip. */
+  state: string;
+  /** The state with its time and the unread count, for the menu. */
   status: string;
   action?: FollowAction;
-  /** The full words, for the tooltip: a receipt time, or how to reach an agent when none is there. */
-  title?: string;
 }
 
 export const followActionFailed = {
@@ -28,53 +28,36 @@ export const followActionFailed = {
   en: 'Not changed. Try again.',
 };
 
-const followWaiting = (follow: ReaderFollowState, fr: boolean, afterTime: boolean): string => {
-  if (typeof follow.waiting === 'number' && follow.waiting > 0) {
-    return afterTime ? ` \u00b7 ${follow.waiting}`
-      : fr ? ` \u00b7 ${follow.waiting} en attente` : ` \u00b7 ${follow.waiting} waiting`;
-  }
-  if (follow.waiting === 'partial') {
-    return afterTime ? ' \u00b7 \u2026' : fr ? ' \u00b7 \u2026 en attente' : ' \u00b7 \u2026 waiting';
-  }
-  return '';
+const followUnread = ({ waiting }: ReaderFollowState, fr: boolean): string => {
+  if (waiting === 'partial') return fr ? ' \u00b7 \u2026 non lus' : ' \u00b7 \u2026 unread';
+  if (typeof waiting !== 'number' || waiting <= 0) return '';
+  return ` \u00b7 ${waiting} ${fr ? (waiting > 1 ? 'non lus' : 'non lu') : 'unread'}`;
 };
 
 /** The words of the agent icon of the panel title line: one short status, one action. */
-export function followView(follow: ReaderFollowState | null, language: 'fr' | 'en',
-  url = '', now = Date.now()): FollowView | null {
+export function followView(follow: ReaderFollowState | null, language: 'fr' | 'en'): FollowView | null {
   if (!follow) return null;
   const fr = language === 'fr';
   const stop: FollowAction = { kind: 'stop', label: fr ? 'Suspendre' : 'Pause' };
-  const listen = url ? (fr ? `Dis \u00e0 ta session : \u00ab \u00c9coute cette page \u00bb ${url}`
-    : `Tell your session: \u201cListen to this page\u201d ${url}`) : undefined;
-  let view: FollowView;
+  const unread = followUnread(follow, fr);
   if (follow.state === 'on') {
-    view = { icon: 'agent', action: stop,
-      status: (fr ? '\u00c0 l\u2019\u00e9coute' : 'Listening') + followWaiting(follow, fr, false) };
-  } else if (follow.state === 'quiet') {
+    const state = fr ? '\u00c0 l\u2019\u00e9coute' : 'Listening';
+    return { icon: 'agent', action: stop, state, status: state + unread };
+  }
+  if (follow.state === 'quiet') {
+    const state = fr ? 'Absent' : 'Away';
     if (follow.lastSeen !== null) {
       const { time } = commentDate(new Date(follow.lastSeen).toISOString(), language);
-      view = { icon: 'clock', action: stop,
-        status: (fr ? `Absent depuis ${time}` : `Away since ${time}`) + followWaiting(follow, fr, true) };
-    } else {
-      view = { icon: 'clock', action: stop, title: listen,
-        status: (fr ? 'Absent' : 'Away') + followWaiting(follow, fr, false) };
+      return { icon: 'clock', action: stop, state, status: `${state} ${fr ? 'depuis' : 'since'} ${time}${unread}` };
     }
-  } else if (follow.state === 'stopped') {
-    view = { icon: 'pause', action: { kind: 'resume', label: fr ? 'Reprendre' : 'Resume' },
-      status: (fr ? 'Suspendu' : 'Paused') + followWaiting(follow, fr, false) };
-  } else {
-    view = { icon: 'off', title: listen,
-      status: (fr ? 'Aucun agent' : 'No agent') + followWaiting(follow, fr, false) };
+    return { icon: 'clock', action: stop, state, status: state + unread };
   }
-  if (follow.receivedAt !== null) {
-    const { day, time } = commentDate(new Date(follow.receivedAt).toISOString(), language);
-    const sameDay = new Date(follow.receivedAt).toDateString() === new Date(now).toDateString();
-    const receipt = fr ? (sameDay ? `Re\u00e7u \u00e0 ${time}` : `Re\u00e7u le ${day} \u00e0 ${time}`)
-      : (sameDay ? `Received at ${time}` : `Received on ${day} at ${time}`);
-    view.title = view.title ? `${view.title} \u00b7 ${receipt}` : receipt;
+  if (follow.state === 'stopped') {
+    const state = fr ? 'Suspendu' : 'Paused';
+    return { icon: 'pause', action: { kind: 'resume', label: fr ? 'Reprendre' : 'Resume' }, state, status: state + unread };
   }
-  return view;
+  const state = fr ? 'Aucun agent' : 'No agent';
+  return { icon: 'off', state, status: state + unread };
 }
 
 export function commentApprovalLabels(language: 'fr' | 'en', createdAt: string) {
