@@ -60,6 +60,7 @@
   - [x] Preserve the Kubernetes API network check with a direct Node invocation.
   - [ ] Qualify the canonical image and toolbox in GitHub CI.
   - [ ] In preproduction, exercise Pages, Remote, OAuth, content and gateway routes.
-- [ ] **Lot 3 — Scheduler and product recipes**
-  - [ ] Record the scheduler exception and the standalone Pages disposition.
-  - [ ] Verify the Joint image's Remote base.
+- [x] **Lot 3 — Scheduler and product recipes**
+  - [x] Document the Debian systemd exception for the CI-only scheduler.
+  - [x] Confirm the standalone Pages recipe has no tracked build consumer and propose its retirement.
+  - [x] Verify the Joint image's Remote base from the published manifest.

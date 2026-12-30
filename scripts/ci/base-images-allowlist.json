@@ -54,7 +54,7 @@
       "image": "node:24-bookworm-slim",
       "owner": "local-scheduler maintainers",
       "removalPr": "permanent",
-      "reason": "CI-only Debian systemd harness; exempt from Wolfi rebase (REVIEW-opus55 §1.11)."
+      "reason": "CI-only harness for systemd as PID 1 and the UID 1000 user manager over D-Bus. The minimal Node bases do not supply systemd or D-Bus."
     },
     {
       "file": "packages/pages/Dockerfile",
