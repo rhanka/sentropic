@@ -14,7 +14,7 @@ test('the PostgreSQL Pages lane produces the public access browser artifact', ()
   const steps = workflow.jobs['test-api-unit-integration'].steps;
   const run = steps.find((step) => step.run?.includes('test-pages-db'));
   assert.equal(run.if, "matrix.suite == 'pages-postgres'");
-  assert.match(run.run, /PAGES_PUBLIC_ACCESS_SCREENSHOTS=1 ENV=test-ci-pages$/);
+  assert.match(run.run.trimEnd(), /PAGES_PUBLIC_ACCESS_SCREENSHOTS=1 ENV=test-ci-pages$/);
   const upload = steps.find((step) => step.with?.name === 'public-access-screenshots');
   assert.equal(upload.if, "${{ !cancelled() && matrix.suite == 'pages-postgres' }}");
   assert.match(upload.uses, /^actions\/upload-artifact@/);

@@ -75,7 +75,7 @@ test('should enforce exact skip counts for both Pages PostgreSQL shards', () => 
   const steps = jobs['test-api-unit-integration'].steps;
   const main = steps.find(step => step.if === "matrix.suite == 'pages-postgres'").run;
   const frame = steps.find(step => step.if === "matrix.suite == 'pages-postgres-frame'").run;
-  assert.match(main, /PAGES_DB_EXPECTED_SKIPS=2 ENV=test-ci-pages\b/);
+  assert.match(main, /PAGES_DB_EXPECTED_SKIPS=2 PAGES_PUBLIC_ACCESS_SCREENSHOTS=1 ENV=test-ci-pages\b/);
   assert.match(frame, /PAGES_DB_EXPECTED_SKIPS=0 ENV=test-ci-pages-frame\b/);
   const gate = readFileSync('packages/pages/Makefile', 'utf8');
   assert.match(gate, /expected="\$\(PAGES_DB_EXPECTED_SKIPS\)"; skipped="\$\$\(total skipped\)"/);

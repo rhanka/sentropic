@@ -50,6 +50,7 @@
   - `packages/pages/Makefile`
   - `.github/workflows/ci.yml`
   - `scripts/ci/ci-dag.test.mjs`
+  - `scripts/ci/ci-unit-graph.test.mjs`
   - `scripts/ci/publishable-ci-wiring.test.mjs`
   - `packages/remote/tests/repository/ci-workflow.repo-test.ts`
 - **Forbidden Paths (must not change in this branch)**:
@@ -67,6 +68,7 @@
 
 - [x] Owner approved the Design System mockup on December 30.
 - [x] BRPA-EX1 allows the named shell, tests and CI paths for the approved screen and screenshot artifact. The existing Pages PostgreSQL lane runs the browser tests. Roll back the screen and artifact commits independently of the data handoff.
+- [x] Keep screenshot capture and upload on the main PostgreSQL shard and check both shard invocations.
 
 ## AI Flaky tests
 
