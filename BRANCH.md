@@ -16,7 +16,8 @@
   - [x] `packages/remote/src/ui/i18n/messages.ts`
   - [x] `packages/remote/tests/browser-gate/**`
   - [x] `packages/remote/**`
-  - [x] `packages/cluster-mesh/tests/integrations/phone-answers.spec.ts`
+  - [x] `packages/cluster-mesh/**` (version 0.56.1: answer Claude questions from the page)
+  - [x] `package-lock.json`, `api/package-lock.json`
   - [x] `scripts/ci/**`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
