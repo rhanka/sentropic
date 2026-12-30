@@ -2,6 +2,7 @@ import type { SessionEvent, SessionPage, SessionRecord } from '../../../../packa
 import { browser, type RuntimePort } from '../browser.js';
 import { pageInAnswer } from '../viewer/viewer.js';
 import { button, call, element, reasonText } from './client.js';
+import { forwardButton } from './forward.js';
 import { followPort } from './protocol.js';
 import { sendPanel } from './send.js';
 import { text } from './text.js';
@@ -60,6 +61,9 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
       const turns = next.turns.map(turn => {
         const item = element('article');
         item.append(element('strong', turn.role === 'user' ? words.question : words.answer), element('pre', turn.text));
+        if (turn.role === 'assistant' && turn.text) item.append(forwardButton(record!, turn.text, message => {
+          if (current()) status.textContent = message;
+        }));
         const html = turn.role === 'assistant' ? pageInAnswer(turn.text) : undefined;
         if (html) item.append(button(words.viewPage, () => openPage(html)));
         return item;
