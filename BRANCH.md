@@ -32,14 +32,24 @@
   - `packages/pages/core/src/public-access-copy.ts`
   - `packages/pages/server/v1/plain-screens.ts`
   - `packages/pages/shell/svelte/build.mjs`
-  - `packages/pages/shell/svelte/src/{api,main,public-access}.ts`
-  - `packages/pages/shell/svelte/src/{CompactPageRow,GeneralAccess,PersonalPages,PublicAccessDialog,Sharing}.svelte`
-  - `packages/pages/shell/svelte/src/{compact-page-list,style}.css`
-  - `packages/pages/tests/public-access-{ui,browser,screenshots}.test.ts`
+  - `packages/pages/shell/svelte/src/api.ts`
+  - `packages/pages/shell/svelte/src/main.ts`
+  - `packages/pages/shell/svelte/src/public-access.ts`
+  - `packages/pages/shell/svelte/src/CompactPageRow.svelte`
+  - `packages/pages/shell/svelte/src/GeneralAccess.svelte`
+  - `packages/pages/shell/svelte/src/PersonalPages.svelte`
+  - `packages/pages/shell/svelte/src/PublicAccessDialog.svelte`
+  - `packages/pages/shell/svelte/src/Sharing.svelte`
+  - `packages/pages/shell/svelte/src/compact-page-list.css`
+  - `packages/pages/shell/svelte/src/style.css`
+  - `packages/pages/tests/public-access-ui.test.ts`
+  - `packages/pages/tests/public-access-browser.test.ts`
+  - `packages/pages/tests/public-access-screenshots.test.ts`
   - `packages/pages/tests/fixtures/v0/public-access.ts`
   - `packages/pages/Makefile`
   - `.github/workflows/ci.yml`
-  - `scripts/ci/{ci-dag,publishable-ci-wiring}.test.mjs`
+  - `scripts/ci/ci-dag.test.mjs`
+  - `scripts/ci/publishable-ci-wiring.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
