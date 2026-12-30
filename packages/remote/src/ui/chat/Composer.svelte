@@ -125,7 +125,7 @@
     display: flex; align-items: center; gap: .375rem; min-width: 0;
   }
   .settings { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 6rem); align-items: center;
-    gap: .375rem; min-width: 0; padding-left: calc(2rem + .375rem); }
+    gap: .375rem; min-width: 0; }
   .settings:empty { display: none; }
   .compose :global(.ml-auto) { margin-left: auto; flex: none; gap: .5rem; }
   .compose :global(.ml-auto button:focus-visible) { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: 2px; }
