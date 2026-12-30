@@ -158,7 +158,7 @@ test('a pick inside 5,000 scripted wrappers stops early and leaves the next pick
   const visits = await frame.evaluate(()=>Number(Reflect.get(window,'visits')));
   t.diagnostic(`Visited ${visits} wrappers during the move and click`);
   assert.ok(visits < 600);
-  await page.getByText('Sélectionnez une zone plus précise.').waitFor();
+  await page.getByText('Sélectionne une zone plus précise.').waitFor();
   assert.equal(await page.locator('.review-draft').count(),0);
   await frame.getByText('Shallow').click();
   await page.locator('.review-draft textarea').waitFor();

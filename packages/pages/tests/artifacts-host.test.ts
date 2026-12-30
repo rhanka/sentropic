@@ -228,6 +228,12 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
     const { confirmationRef, managementUrl } = (await challenged?.json()).error.details;
     const premature = await rpc('delete', { ...deleteArgs, confirmationRef });
     assert.equal(premature.isError, true);
+    const repeatedChallenge = await browser('delete', deleteArgs);
+    assert.equal(repeatedChallenge?.status, 409);
+    assert.equal((await repeatedChallenge?.json()).error.details.confirmationRef, confirmationRef);
+    const wrongKey = await rpc('delete', { ...deleteArgs, idempotencyKey: 'confirm-deletion-other', confirmationRef });
+    assert.equal(wrongKey.isError, true);
+    assert.equal(wrongKey.structuredContent.error?.code, 'confirmation_invalid');
     const confirm = (method: string) => route(new Request(managementUrl, { method, headers: sameOrigin(site) }), async (take) => take({}, () => {}));
     const asked = await confirm('GET');
     assert.equal(asked?.status, 200);

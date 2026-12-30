@@ -13,6 +13,7 @@
   import { CommentsRequestError, fetchCommentsContext, openReaderComments, retryCommentRead, type ReaderComments, type ReaderRow } from './reader-comments.ts';
   import { createCommentsWait } from './reader-comments-wait.ts';
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
+  import { createReaderFollow, normalizeFollow, normalizeWrites, type ReaderFollow, type ReaderFollowState } from './reader-follow.ts';
   import { publishedFrameUrl } from './reader-location.ts';
   import { destinationPath, readLinkRequest, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
   import { connectReviewFrame, createUnattachedSource } from './review-frame.ts';
@@ -62,6 +63,11 @@
   const layerSource = $derived(anchorSource ?? (reading && gate?.commentsEnabled
     ? createUnattachedSource(gate.releaseId, agentMissing) : null));
   let reviewAccess = $state<{ principal: string; canComment: boolean; canModerate: boolean; lifecycle: boolean }>();
+  // The listener line of the page, for its owner only: the panel shows it,
+  // and a moved writes mark loads the comments again.
+  let followState = $state<ReaderFollowState | null>(null);
+  let followPoll: ReaderFollow | undefined;
+  $effect(() => { const open = panelOpen; followPoll?.setOpen(open); });
   // Unsent texts live here, not in ReviewCapture: a republication unmounts
   // the reading view, and only the Reader outlives it. `writing` counts the
   // sends in flight (a reply, a block, the whole page), so a field created
@@ -150,7 +156,7 @@
   const canModerate = $derived(reviewAccess?.canModerate === true && reviewAccess.lifecycle);
   const currentUser = $derived({
     actorId: reviewAccess?.principal ?? '', kind: 'human' as const,
-    displayLabel: $translate('Vous', 'You'), color: '#64748b',
+    displayLabel: $translate('Tu', 'You'), color: '#64748b',
   });
   // Keep the header badge on the distinct open threads of the listing, but
   // report null (loading) until the first listing settles: the pre-listing
@@ -292,6 +298,7 @@
       disposed = true;
       pendingNavigation = null;
       stopReview?.();
+      followPoll?.stop();
       agentPresence.reset();
       commentsWait.end();
       clearTimeout(renewal);
@@ -428,6 +435,7 @@
   // restored from the page cache) renews at once when a renewal is due or the
   // previous attempt did not complete (pending failure or no nonce yet).
   function wake() {
+    followPoll?.setVisible(document.visibilityState === 'visible');
     if (document.visibilityState === 'hidden' || !artifactId || disposed || refreshing) return;
     if (!gate || gate.consentRequired) return;
     const due = reading && Date.now() - Math.max(lastActive, lastAttempt) >= renewAfter;
@@ -535,6 +543,9 @@
 
   function resetReview(preservePanel = false) {
     stopReview?.();
+    followPoll?.stop();
+    followPoll = undefined;
+    followState = null;
     stopReview = undefined;
     anchorSource = null;
     selectionFailed = false;
@@ -625,7 +636,7 @@
   function commentsLoadError(cause: unknown): string {
     const t = get(translate);
     if (cause instanceof CommentsRequestError && cause.status === 401) {
-      return t('Reconnectez-vous pour voir les commentaires.', 'Sign in to view comments.');
+      return t('Reconnecte-toi pour voir les commentaires.', 'Sign in to view comments.');
     }
     return t('Les commentaires n’ont pas pu être chargés.', 'The comments could not be loaded.');
   }
@@ -637,13 +648,13 @@
     if (kind === 'edit' || kind === 'delete') {
       const { status, code } = cause instanceof CommentsRequestError ? cause : { status: 0, code: '' };
       if (code === 'hidden_characters') return hiddenCharactersMessage[get(locale)];
-      if (code === 'thread_closed') return t('Ce fil est fermé. Rouvrez-le d’abord.', 'This thread is closed. Reopen it first.');
-      if (code === 'not_author') return t('Ce commentaire n’est pas le vôtre.', 'This comment is not yours.');
-      if (status === 401) return t('Reconnectez-vous, puis réessayez.', 'Sign in again, then retry.');
+      if (code === 'thread_closed') return t('Ce fil est fermé. Rouvre-le d’abord.', 'This thread is closed. Reopen it first.');
+      if (code === 'not_author') return t('Ce commentaire n’est pas le tien.', 'This comment is not yours.');
+      if (status === 401) return t('Reconnecte-toi, puis réessaie.', 'Sign in again, then retry.');
       // The server answers alike for a comment already deleted and for a right withdrawn since the page was opened.
-      if (status === 403 || status === 404) return t('Ce commentaire n’existe plus, ou vous n’avez plus le droit de le changer.',
+      if (status === 403 || status === 404) return t('Ce commentaire n’existe plus, ou tu n’as plus le droit de le changer.',
         'This comment no longer exists, or you may no longer change it.');
-      if (status === 409) return t('Ce commentaire a changé entre-temps. Vérifiez-le, puis réessayez.', 'This comment changed in the meantime. Check it, then retry.');
+      if (status === 409) return t('Ce commentaire a changé entre-temps. Vérifie-le, puis réessaie.', 'This comment changed in the meantime. Check it, then retry.');
       if (code !== 'body_too_large' && status !== 413) return kind === 'edit'
         ? t('Le commentaire n’a pas pu être modifié.', 'The comment could not be edited.')
         : t('Le commentaire n’a pas pu être supprimé.', 'The comment could not be deleted.');
@@ -661,14 +672,14 @@
     // of PR #53 MINOR 2). The 413 path stays action-independent: it names the
     // whole 64 Kio request, whatever the action.
     if (cause.status === 401) {
-      if (kind === 'resolve') return t('Reconnectez-vous pour résoudre le fil.', 'Sign in to resolve the thread.');
-      if (kind === 'reopen') return t('Reconnectez-vous pour rouvrir le fil.', 'Sign in to reopen the thread.');
-      return t('Reconnectez-vous pour publier un commentaire.', 'Sign in to post a comment.');
+      if (kind === 'resolve') return t('Reconnecte-toi pour résoudre le fil.', 'Sign in to resolve the thread.');
+      if (kind === 'reopen') return t('Reconnecte-toi pour rouvrir le fil.', 'Sign in to reopen the thread.');
+      return t('Reconnecte-toi pour publier un commentaire.', 'Sign in to post a comment.');
     }
     if (cause.status === 403) {
-      if (kind === 'resolve') return t('Votre accord est nécessaire pour résoudre le fil.', 'Your consent is required to resolve the thread.');
-      if (kind === 'reopen') return t('Votre accord est nécessaire pour rouvrir le fil.', 'Your consent is required to reopen the thread.');
-      return t('Votre accord est nécessaire pour publier un commentaire.', 'Your consent is required to post a comment.');
+      if (kind === 'resolve') return t('Ton accord est nécessaire pour résoudre le fil.', 'Your consent is required to resolve the thread.');
+      if (kind === 'reopen') return t('Ton accord est nécessaire pour rouvrir le fil.', 'Your consent is required to reopen the thread.');
+      return t('Ton accord est nécessaire pour publier un commentaire.', 'Your consent is required to post a comment.');
     }
     if (cause.status === 413) return t('La requête dépasse la limite de 64 Kio.', 'The request exceeds the 64 KiB limit.');
     if (cause.status === 400) {
@@ -758,6 +769,13 @@
   function closeThread(threadId: string) {
     const client = commentsClient;
     return writeComment(() => client ? client.setClosed(threadId, true) : missingClient(), 'resolve');
+  }
+
+  async function setFollowStopped(stopped: boolean) {
+    const client = commentsClient;
+    if (!client || !followState) throw new CommentsRequestError(403);
+    await client.setFollowStopped(stopped);
+    await followPoll?.askNow();
   }
 
   function reopenThread(threadId: string) {
@@ -896,6 +914,30 @@
         if (context.releaseId === access.releaseId) {
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
           commentsClient = openReaderComments(id, access.releaseId, context, retryDrafts);
+          followState = normalizeFollow(context.follow);
+          if (followState || normalizeWrites(context.writes) !== null) {
+            followPoll?.stop();
+            followPoll = createReaderFollow({
+              ask: async () => {
+                const next = await fetchCommentsContext(id, access.releaseId);
+                if (next.releaseId !== access.releaseId) throw new CommentsRequestError(503);
+                const writes = normalizeWrites(next.writes);
+                const follow = normalizeFollow(next.follow);
+                // A follow dropped while the writes mark stands is a failed question, not a state.
+                // With the sending off the server sends neither: the state is null and the icon goes.
+                if (follow === null && writes !== null) throw new CommentsRequestError(503);
+                return { follow, writes };
+              },
+              onFollow: (next) => {
+                if (!awaited()) return;
+                followState = next;
+                if (next === null) followPoll?.stop();
+              },
+              onWrites: () => { if (awaited()) void reloadComments(); },
+            }, { follow: followState, writes: normalizeWrites(context.writes) });
+            followPoll.setOpen(panelOpen);
+            followPoll.setVisible(document.visibilityState === 'visible');
+          }
           commentsSettled = false;
           // The button waits for the end of the listing: a second click would start another one.
           listed = reloadComments();
@@ -1022,7 +1064,7 @@
       if (automatic && autoConsentUsed < autoConsentAttempts && gate?.consentRequired && !account?.readOnly) {
         retry = true;
       } else {
-        error = artifactId ? pageError(cause, 'Impossible d’enregistrer votre accord.') : 'Reader consent could not be saved.';
+        error = artifactId ? pageError(cause, 'Impossible d’enregistrer ton accord.') : 'Reader consent could not be saved.';
         consentFailed = true;
       }
     } finally {
@@ -1114,6 +1156,7 @@
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
           {drafts} {keptDraftVersion} retries={retryDrafts} bind:parked bind:orphans bind:focusKey {writing}
           {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
+          follow={followState} {setFollowStopped}
           {closePanel} {rememberPin} {startLegacyCapture} {pageOnly} onReady={() => { selectionFailed = false; agentPresence.noteHandshake(); }}>
           {#snippet children(source,overlay)}
             {#snippet reviewedFrame()}

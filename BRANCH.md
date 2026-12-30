@@ -1,7 +1,7 @@
-# Feature: Remote chat attachments on the workstation
+# Feature: Remote chat attachments
 
 ## Objective
-- [x] Scope this branch to the workstation attachment contract and the handoff for the site.
+- [x] Deliver the workstation, site and conversation page attachment contract.
 
 ## Scope / Guardrails
 - [x] Work in `tmp/remote-attach` on `feat/remote-attach-workstation` from `52a9e8adea`.
@@ -25,12 +25,22 @@
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/up-native-effects.ts`
   - [x] `packages/cluster-mesh/tests/workstation/conversation/session-file-proof.spec.ts`
   - [x] `packages/cluster-mesh/tests/workstation/remote-agent/session-files-*.ts`
+  - [x] `packages/auth-ui/tests/**` (inherited merge)
+  - [x] `packages/pages/**` (inherited merge)
+  - [x] `apps/instance/uses/pages.ts` (inherited merge)
+  - [x] `apps/joint/src/config.ts` (inherited merge)
+  - [x] `.github/workflows/ci.yml`
+  - [x] `packages/remote/src/broker/**`
+  - [x] `packages/remote/src/chat/**`
+  - [x] `packages/remote/src/server/**`
+  - [x] `packages/remote/src/ui/**`
+  - [x] `packages/remote/tests/**`
+  - [x] `packages/remote/equivalence.json`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
   - [x] `plan/NN-BRANCH_*.md`
-  - [x] `packages/remote/**`
   - [x] `packages/cluster-mesh/package.json`
 - [x] **Conditional Paths**:
   - [x] `.github/workflows/**`
@@ -81,3 +91,14 @@
   - [x] Verify the production encoder path, idempotent replay and lost control in `session-files-link.spec.ts`.
   - [x] Pass the five attachment specs and the existing `link.spec.ts`, `terminal-gate.spec.ts` and `masking-wire.spec.ts` regressions.
   - [x] Record the site handoff, evidence and live checks in `ATTACH-B1.md`.
+- [x] **Integration** — Merge the local Pages comments and composer baseline.
+- [ ] **B2 — Site**
+  - [ ] Carry the options announcement to the conversation feed.
+  - [ ] Stream the upload under the message authorization and control lease.
+  - [ ] Pass ordered attachment identifiers on the existing message path.
+  - [ ] Exercise route, transport and message limits with synthetic requests.
+- [ ] **B3 — Conversation page**
+  - [ ] Add file selection, preparation and session drafts to the composer.
+  - [ ] Upload on Send and preserve the draft and identifiers across retries.
+  - [ ] Match the conversation echo and render file receipts.
+  - [ ] Add browser gate coverage for both widths and themes.

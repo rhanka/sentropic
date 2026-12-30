@@ -40,7 +40,7 @@
   const searching = $derived(!selected && (email || (!query.includes('@') && query.length >= 2 && query.length <= 120)));
   const people = $derived(lookup?.query === query ? lookup.people : undefined);
   const exactEmailRequired = $derived($translate(
-    'Saisissez l’adresse e-mail exacte pour confirmer.', 'Enter the exact email address to confirm.',
+    'Saisis l’adresse e-mail exacte pour confirmer.', 'Enter the exact email address to confirm.',
   ));
   const ambiguousEmail = $derived($translate(
     'Cette adresse e-mail correspond à plusieurs comptes.', 'This email address matches multiple accounts.',
@@ -68,9 +68,9 @@
 
   function lookupMessage(cause: unknown, fallback: string) {
     return pageError(cause, fallback, {
-      invalid_email: $translate('Saisissez une adresse e-mail valide.', 'Enter a valid email address.'),
-      person_not_shareable: $translate('Impossible d’identifier ce compte. Saisissez son adresse e-mail exacte.', 'Could not identify this account. Enter its exact email address.'),
-      rate_limited: $translate('Trop de recherches. Réessayez plus tard.', 'Too many searches. Try again later.'),
+      invalid_email: $translate('Saisis une adresse e-mail valide.', 'Enter a valid email address.'),
+      person_not_shareable: $translate('Impossible d’identifier ce compte. Saisis son adresse e-mail exacte.', 'Could not identify this account. Enter its exact email address.'),
+      rate_limited: $translate('Trop de recherches. Réessaie plus tard.', 'Too many searches. Try again later.'),
     }, $locale);
   }
 
