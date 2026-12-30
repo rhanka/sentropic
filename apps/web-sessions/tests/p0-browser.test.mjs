@@ -43,7 +43,8 @@ test('ships a loadable extension and previews three sanitized snapshots before s
 });
 
 async function capture(context, address) {
-    await context.route('**/*', route => route.request().url().startsWith('https://copilot.cloud.microsoft/')
+    // The extension's own files must stay reachable: only web addresses are answered by the test.
+    await context.route(/^https?:/, route => route.request().url().startsWith('https://copilot.cloud.microsoft/')
       ? route.fulfill({ contentType: 'text/html', body: `<!doctype html><title>SecretTitle</title>
         <main><p class="SecretClass 765431" data-SecretAttr="SecretValue" data-testid="SecretTest"
           title="SecretTitle" aria-label="SecretName">SecretConversation 765432</p>
@@ -54,10 +55,16 @@ async function capture(context, address) {
     const [site] = context.pages();
     await site.goto('https://copilot.cloud.microsoft/chat/765435?secret=SecretQuery');
     const panel = await context.newPage();
+    const problems = [];
+    panel.on('pageerror', error => problems.push(error.message));
+    panel.on('console', message => { if (message.type() === 'error') problems.push(message.text()); });
     await panel.goto(address);
     await panel.evaluate(origin => chrome.storage.local.set({ p0: { origin, expiresAt: Date.now() + 60_000 } }), origin);
     await panel.reload();
-    await panel.getByRole('button', { name: 'Save the page structure' }).click();
+    const start = panel.getByRole('button', { name: 'Save the page structure' });
+    await start.waitFor({ timeout: 5000 }).catch(async () => assert.fail(
+      `panel: ${await panel.locator('main').innerText()} | errors: ${problems.join(' ; ')}`));
+    await start.click();
     await panel.getByRole('button', { name: 'Capture answering' }).waitFor();
     await site.getByRole('main').evaluate(main => main.append(document.createElement('article')));
     await panel.getByRole('button', { name: 'Capture answering' }).click();
