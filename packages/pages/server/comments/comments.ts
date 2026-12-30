@@ -11,6 +11,7 @@ import type { ListingPage, ListingReader } from './assemble.ts';
 import { EXPORT_FORMATS, commentsJson, commentsMarkdown, hasHiddenChars, type ExportFormat } from './export.ts';
 import { CommentsReadError, createReadBudget } from './read-budget.ts';
 import { commentPages } from './read.ts';
+import { stampWaiting } from './comment-follow.ts';
 import { noteFailure, noteWait, retryRead } from './read-retry.ts';
 import { createReadShare } from './read-share.ts';
 import { createReadGate } from './read-gate.ts';
@@ -131,6 +132,8 @@ export interface ArtifactCommentRow {
 }
 export interface ArtifactCommentsRead {
   rows: ArtifactCommentRow[]; truncated: boolean;
+  /** The waiting comments alone exceed the bound: whole threads were left out. */
+  partial?: boolean;
   /** What a person may see of each author: a display name, never an address or an identifier. */
   names?: ReadonlyMap<string, string>;
 }
@@ -141,19 +144,48 @@ export const ARTIFACT_COMMENTS_MAX_CHARS = 4 * 1024 * 1024;
 const retainedChars = (row: ArtifactCommentRow) =>
   row.body.length + (row.reviewAnchor ? JSON.stringify(row.reviewAnchor).length : 0);
 
-/** Sort by activity (editedAt ?? createdAt, then commentId) and keep the NEWEST max rows; the oldest are dropped. */
+/**
+ * Sort by activity (editedAt ?? createdAt, then commentId) and keep the newest
+ * max rows; the oldest are dropped. Rows stamped with a seen are waiting: they
+ * are kept first, however old. When they alone exceed the bound, whole threads
+ * are kept or left out and the answer is partial.
+ */
 export function boundArtifactComments(rows: ArtifactCommentRow[], max = ARTIFACT_COMMENTS_MAX_ROWS,
   maxChars = ARTIFACT_COMMENTS_MAX_CHARS): ArtifactCommentsRead {
-  // Keep the MOST RECENT activity when bounded: a publisher polls for new answers, so the oldest rows go first.
   const activity = (row: ArtifactCommentRow) => row.editedAt ?? row.createdAt;
   rows.sort((a, b) => activity(a) - activity(b) || (a.commentId < b.commentId ? -1 : a.commentId > b.commentId ? 1 : 0));
-  let from = Math.max(0, rows.length - max);
-  let chars = 0;
-  for (let index = rows.length - 1; index >= from; index -= 1) {
-    chars += retainedChars(rows[index]);
-    if (chars > maxChars) from = index + 1;
+  const waiting = rows.filter((row) => row.seen !== undefined);
+  const plain = rows.filter((row) => row.seen === undefined);
+  const waitingChars = waiting.reduce((sum, row) => sum + retainedChars(row), 0);
+  let kept: ArtifactCommentRow[];
+  let partial = false;
+  if (waiting.length > max || waitingChars > maxChars) {
+    partial = true;
+    const threads = new Map<string, ArtifactCommentRow[]>();
+    for (const row of waiting) {
+      const group = threads.get(row.threadId);
+      if (group) group.push(row); else threads.set(row.threadId, [row]);
+    }
+    const ordered = [...threads.values()].sort((a, b) =>
+      Math.max(...b.map(activity)) - Math.max(...a.map(activity)));
+    kept = [];
+    let chars = 0;
+    for (const group of ordered) {
+      const groupChars = group.reduce((sum, row) => sum + retainedChars(row), 0);
+      if (kept.length && (kept.length + group.length > max || chars + groupChars > maxChars)) continue;
+      kept.push(...group); chars += groupChars;
+    }
+  } else {
+    kept = [...waiting];
+    let chars = waitingChars;
+    for (let index = plain.length - 1; index >= 0 && kept.length < max; index -= 1) {
+      const rowChars = retainedChars(plain[index]);
+      if (chars + rowChars > maxChars) break;
+      kept.push(plain[index]); chars += rowChars;
+    }
   }
-  return { rows: rows.slice(from), truncated: from > 0 };
+  kept.sort((a, b) => activity(a) - activity(b) || (a.commentId < b.commentId ? -1 : a.commentId > b.commentId ? 1 : 0));
+  return { rows: kept, truncated: kept.length < rows.length, ...(partial && { partial }) };
 }
 
 /** What an agent signed in as the page owner may do to a thread. */
@@ -415,7 +447,9 @@ export function openPagesComments<Actor>(
   }
 
   // Reads page after page and keeps at most twice the bound in memory, whatever the size of the history.
-  async function readComments(page: CommentsPage, authority: CommentsAuthority<Actor>, signal: AbortSignal): Promise<ArtifactCommentsRead> {
+  // What waits is stamped when a thread ends, before any cut. One thread alone when `onlyThreadId` is given.
+  async function readComments(page: CommentsPage, authority: CommentsAuthority<Actor>, signal: AbortSignal,
+    onlyThreadId?: string): Promise<ArtifactCommentsRead> {
     const { pageId } = page;
     const call = async (tail: string): Promise<Response> => answer({
       req: { method: 'GET', headers: {} } as IncomingMessage, origin: 'http://comments.internal',
@@ -435,13 +469,26 @@ export function openPagesComments<Actor>(
     let rows: ArtifactCommentRow[] = [];
     let chars = 0;
     let truncated = false;
+    let partial = false;
     const trim = () => {
       const bounded = boundArtifactComments(rows);
       rows = bounded.rows;
       chars = rows.reduce((sum, row) => sum + retainedChars(row), 0);
       truncated ||= bounded.truncated;
+      partial ||= bounded.partial === true;
     };
-    for await (const { thread, page: listing } of commentPages(read, page, signal)) {
+    let currentThread: string | null = null;
+    let threadRows: ArtifactCommentRow[] = [];
+    const flushThread = () => {
+      if (!threadRows.length) return;
+      stampWaiting(threadRows, clock.now());
+      rows.push(...threadRows);
+      chars += threadRows.reduce((sum, row) => sum + retainedChars(row), 0);
+      threadRows = [];
+      if (rows.length >= 2 * ARTIFACT_COMMENTS_MAX_ROWS || chars >= 2 * ARTIFACT_COMMENTS_MAX_CHARS) trim();
+    };
+    for await (const { thread, page: listing } of commentPages(read, page, signal, onlyThreadId)) {
+      if (thread.threadId !== currentThread) { flushThread(); currentThread = thread.threadId; }
       for (const [index, record] of listing.records.entries()) {
         if (!record || record.kind !== 'comment-revision') continue;
         const registration = record.provenance?.registration as { principal?: unknown; registeredAt?: unknown } | undefined;
@@ -450,19 +497,18 @@ export function openPagesComments<Actor>(
         const state = listing.states?.[index];
         // The head of an edited comment names who edited it: the listing state names the author of the first text.
         const principal = typeof state?.author === 'string' ? state.author : registration.principal;
-        rows.push({ commentId: record.commentId, threadId: thread.threadId, anchor: thread.sectionKey, threadReleaseId: thread.releaseId,
+        threadRows.push({ commentId: record.commentId, threadId: thread.threadId, anchor: thread.sectionKey, threadReleaseId: thread.releaseId,
           revision: record.hash,
           ...(thread.reviewAnchor ? {reviewAnchor:thread.reviewAnchor} : {}),
           principal, isOwner: principal === ownerId, attribution: record.provenance.attribution,
           createdAt: typeof state?.createdAt === 'number' ? state.createdAt : registration.registeredAt,
           editedAt: typeof state?.editedAt === 'number' ? state.editedAt : null,
           archived: state?.archived === true || thread.closed, body: record.body.text });
-        chars += retainedChars(rows[rows.length-1]);
       }
-      if (rows.length >= 2 * ARTIFACT_COMMENTS_MAX_ROWS || chars >= 2 * ARTIFACT_COMMENTS_MAX_CHARS) trim();
     }
+    flushThread();
     trim();
-    return { rows, truncated };
+    return { rows, truncated, ...(partial && { partial }) };
   }
 
   async function exportComments(origin: string, format: ExportFormat, page: CommentsPage, authority: CommentsAuthority<Actor>, client?: AbortSignal) {

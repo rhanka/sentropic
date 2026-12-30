@@ -276,6 +276,22 @@ test('waiting:true applies before the limit and the cursor', async () => {
   assert.equal(second.hasMore, false);
 });
 
+test('the bound keeps a waiting comment older than the limit; waiting alone too large is partial', () => {
+  const waitingOld = { ...row(1), seen: 'seen-1' };
+  const rows = [waitingOld, ...Array.from({ length: ARTIFACT_COMMENTS_MAX_ROWS }, (_, i) => row(i + 2))];
+  const bounded = boundArtifactComments([...rows].reverse());
+  assert.equal(bounded.rows.length, ARTIFACT_COMMENTS_MAX_ROWS);
+  assert.ok(bounded.rows.some((r) => r.commentId === waitingOld.commentId), 'the waiting oldest row is kept');
+  assert.equal(bounded.partial, undefined);
+  const first = randomUUID(); const second = randomUUID();
+  const many = Array.from({ length: 8000 }, (_, i) =>
+    ({ ...row(i + 1), threadId: i < 4000 ? first : second, seen: i < 4000 ? 'seen-a' : 'seen-b' }));
+  const partial = boundArtifactComments(many);
+  assert.equal(partial.partial, true);
+  assert.ok(partial.rows.length > 0 && partial.rows.every((r) => r.threadId === second),
+    'whole threads only: the newest waiting thread is kept, the other left out gets no number');
+});
+
 test('the row bound breaks activity ties by commentId at the cutoff', () => {
   const at = row(1).createdAt;
   const rows = Array.from({ length: ARTIFACT_COMMENTS_MAX_ROWS + 1 }, (_, i) => ({ ...row(i + 1), createdAt: at, editedAt: null }));
