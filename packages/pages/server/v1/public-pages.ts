@@ -1,5 +1,6 @@
 import { createPostgresManagementUnit } from '@sentropic/artifacts/adapters/postgres-management';
 import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
+import type { PageVisibility } from '../../core/src/ports/pages.ts';
 import { pageIdPattern } from '../../shell/svelte/host.ts';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../request-error.ts';
@@ -11,7 +12,7 @@ import { type Reason, rulesRevision, type Verdict } from './public-rules.ts';
 import { auditAccess, finalizeClient, principalOf, transaction } from './sharing.ts';
 
 /** `private`: the named people. `public`: everyone, with the Sentropic header. `neutral`: everyone, the page alone. */
-export type Visibility = 'private' | 'public' | 'neutral';
+export type Visibility = PageVisibility['visibility'];
 export type OpenVisibility = Exclude<Visibility, 'private'>;
 export type PublicPage = { artifactId: string; releaseId: string; ownerId: string; visibility: OpenVisibility };
 /** What everyone sees of a page that its owner opened. `waiting`: its present version has no verdict yet. */
@@ -68,10 +69,22 @@ const openPages = `FROM pages_app.public_pages v
   WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL
     AND 'bad' IS DISTINCT FROM (${lastDecision('a.id')})`;
 
-type PageCheckRow = {
-  artifact_id: string; visibility: OpenVisibility | null; present: string | null; shown: string | null;
-  verdict: Verdict | null; reasons: Reason[] | null; admin_closed: boolean;
+export type PageCheckRow = {
+  visibility: OpenVisibility | null; present: string | null; shown: string | null;
+  verdict: Verdict | null; reasons?: Reason[] | null; admin_closed: boolean;
 };
+
+// Shared with the lists, where a and c are the page and its current release pointer.
+export const pageCheckColumns = `v.visibility, c.release_id AS present, visible.id AS shown, k.verdict,
+  ('bad' IS NOT DISTINCT FROM (${lastDecision('a.id')})) AS admin_closed`;
+export const pageCheckJoins = `LEFT JOIN pages_app.artifact_principals page_owner ON page_owner.storage_scope_id=a.storage_scope_id
+    AND page_owner.actor_id=a.owner_id AND page_owner.approved AND a.lifecycle_state='active'
+  LEFT JOIN pages_app.public_pages v ON v.artifact_id=a.id AND page_owner.actor_id IS NOT NULL
+  LEFT JOIN pages_app.public_checks k ON k.release_id=c.release_id AND page_owner.actor_id IS NOT NULL
+    AND (k.decided_by IS NOT NULL OR k.rules >= $3)
+  LEFT JOIN pages_app.public_checks s ON s.release_id=v.release_id AND s.verdict='ok'
+  LEFT JOIN artifacts.releases visible ON visible.id=s.release_id AND visible.artifact_id=a.id AND visible.state='ready'`;
+
 function checkedState({ verdict, reasons, admin_closed }: PageCheckRow) {
   if (admin_closed && verdict === 'ok') return { verdict: 'refused' as const, reasons: [administratorReason] };
   return verdict ? { verdict, reasons: reasons ?? [] } : undefined;
@@ -83,6 +96,18 @@ function publicState(row: PageCheckRow): PublicState | undefined {
   const refused = checked?.verdict === 'refused' || checked?.verdict === 'bad';
   return { visibility, publicState: refused ? 'refused' : shown && shown === present ? 'open' : 'waiting',
     publicReleaseId: admin_closed ? null : shown, reasons: refused ? checked?.reasons ?? [] : [] };
+}
+
+export function pageVisibility(visibility: Visibility, state?: PublicState, verdict?: Verdict): PageVisibility {
+  return {
+    visibility,
+    publicState: state?.publicState ?? (verdict === 'bad' || verdict === 'refused' ? 'refused' : 'private'),
+    olderVersionVisible: Boolean(state?.publicReleaseId && state.publicState !== 'open'),
+  };
+}
+
+export function listedVisibility(row: PageCheckRow): PageVisibility {
+  return pageVisibility(row.visibility ?? 'private', publicState(row), checkedState(row)?.verdict);
 }
 
 /** The only place that decides whether everyone can open a page. */
@@ -278,16 +303,12 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
 
   async function readStates(ids: readonly string[], tx = finalizeClient(pool)) {
     if (!ids.length) return [];
-    const { rows } = await tx.query<PageCheckRow>(
-      `SELECT a.id AS artifact_id, v.visibility, c.release_id AS present, r.id AS shown, k.verdict, k.reasons,
-        ('bad' IS NOT DISTINCT FROM (${lastDecision('a.id')})) AS admin_closed FROM artifacts.artifacts a
-      JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
-      LEFT JOIN pages_app.public_pages v ON v.artifact_id=a.id
+    const { rows } = await tx.query<PageCheckRow & { artifact_id: string }>(
+      `SELECT a.id AS artifact_id, ${pageCheckColumns}, k.reasons FROM artifacts.artifacts a
       LEFT JOIN artifacts.artifact_current c ON c.artifact_id=a.id
-      LEFT JOIN pages_app.public_checks k ON k.release_id=c.release_id AND (k.decided_by IS NOT NULL OR k.rules >= $3)
-      LEFT JOIN pages_app.public_checks s ON s.release_id=v.release_id AND s.verdict='ok'
-      LEFT JOIN artifacts.releases r ON r.id=s.release_id AND r.artifact_id=a.id AND r.state='ready'
-      WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL AND a.id = ANY($1::uuid[])`, [ids, storageScopeId, rulesRevision]);
+      ${pageCheckJoins}
+      WHERE a.storage_scope_id=$2 AND page_owner.actor_id IS NOT NULL AND a.terminal_deleted_at IS NULL
+        AND a.id = ANY($1::uuid[])`, [ids, storageScopeId, rulesRevision]);
     return rows;
   }
 
@@ -299,16 +320,6 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
       if (state) result.set(row.artifact_id, state);
     }
     return result;
-  }
-
-  /** The site lists private pages too, including the result of a failed first opening. */
-  async function listStates(ids: readonly string[], actor: SiteActor): Promise<Map<string, WindowState>> {
-    const suspended = ids.length > 0 && await accounts?.status(principalOf(actor));
-    return new Map<string, WindowState>((await readStates(ids)).map((row) => {
-      const verdict = checkedState(row)?.verdict;
-      const state = publicState(row)?.publicState ?? (verdict === 'bad' || verdict === 'refused' ? 'refused' : 'private');
-      return [row.artifact_id, suspended ? 'suspended' : windowState(state)];
-    }));
   }
 
   /** Checks a version of a page already open, and shows it when it is accepted. */
@@ -343,7 +354,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   });
 
   return {
-    publicPage, setVisibility, look, openAmong, listStates, setBlocked, setAccepted, liftSuspension,
+    publicPage, setVisibility, look, openAmong, setBlocked, setAccepted, liftSuspension,
     /** What the owner may be told: the number of open pages, and where to write. */
     settings: { maxOpenPages: checks.protection.maxOpenPages, contact: checks.protection.contact },
     /** For an administrator: the title of the page, and whether the account of its owner is blocked. */

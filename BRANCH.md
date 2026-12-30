@@ -61,7 +61,8 @@
   - [x] Verify the isolated branch using the host harness and read the requirements.
   - [x] Write the one-page public access design.
 - [ ] **Lot 1 — Server data**
-  - [ ] Read visibility with list rows and preserve list membership.
+  - [x] Read visibility with owned and admin list rows and preserve list membership.
+  - [ ] Include public state for named shares in the Artifacts list.
   - [ ] Add owner-only opening eligibility to the existing visibility data.
   - [ ] Cover page states and named sharing in `packages/pages/tests/public-access-data.test.ts`.
   - [ ] Cover suspension in `packages/pages/tests/public-versions.test.ts` and the visibility JSON response in `packages/pages/tests/visibility-page.test.ts`.

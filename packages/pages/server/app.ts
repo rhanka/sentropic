@@ -119,7 +119,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
         siteRoute: createSiteRouter({
           shell, auth, zip, comments, log, admission,
           v1: { artifacts: { ...artifacts, actor: auth.artifactsActor }, reader, sharing, browserUpload: artifacts.browserUpload,
-            moderation: createPagesModeration(host), publicPages, countUpload: artifacts.countUpload,
+            moderation: createPagesModeration(host, Boolean(publicPages)), publicPages, countUpload: artifacts.countUpload,
             publishUploadedFiles: artifacts.publishUploadedFiles, readOnly,
             mcpAuth: createPagesMcpAuth({ siteOrigin: site, oidcIssuer: sessionOptions.issuer, env: options.mcp }).mcp },
           ready: artifacts.ready,

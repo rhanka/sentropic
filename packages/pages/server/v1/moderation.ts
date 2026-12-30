@@ -4,6 +4,8 @@ import type { ArtifactCommitCoordinator, AuthorizeCommit, FinalizeRequest, Final
 import { byLastPublished } from '../../core/src/ports/pages.ts';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../request-error.ts';
+import { listedVisibility, pageCheckColumns, pageCheckJoins, windowState, type PageCheckRow } from './public-pages.ts';
+import { rulesRevision } from './public-rules.ts';
 import { pageDisplayTitle } from './reader.ts';
 import { auditAccess, finalizeClient, principalOf, transaction, type PagesSharingOptions } from './sharing.ts';
 
@@ -12,7 +14,7 @@ export type PagesModerationOptions = PagesSharingOptions & {
   authorizeCommit(actor: SiteActor): AuthorizeCommit;
 };
 
-export function createPagesModeration(options: PagesModerationOptions) {
+export function createPagesModeration(options: PagesModerationOptions, publicPagesEnabled = false) {
   const { pool, storageScopeId, approved, coordinator, policyRevision } = options;
 
   async function admin(actor: SiteActor, tx?: FinalizeTxClient) {
@@ -22,22 +24,30 @@ export function createPagesModeration(options: PagesModerationOptions) {
   }
 
   async function list(ownerId: string | null) {
-    const { rows } = await pool.query<{ id: string; title: string | null; display_title: string | null; created_at: Date; published_at: Date | null }>(
-      // The current release only, through two primary keys: the older versions are never read.
+    const { rows } = await pool.query<PageCheckRow & {
+      id: string; title: string | null; display_title: string | null; created_at: Date; published_at: Date | null;
+    }>(
       `SELECT a.id, a.metadata->>'title' AS title, i.display_title, a.created_at, r.created_at AS published_at
+         ${publicPagesEnabled ? `, ${pageCheckColumns}` : ''}
          FROM artifacts.artifacts a
          LEFT JOIN artifacts.artifact_current c ON c.artifact_id=a.id
          LEFT JOIN artifacts.releases r ON r.id=c.release_id
          LEFT JOIN pages_app.v0_imports i
            ON i.artifact_id=a.id AND i.storage_scope_id=a.storage_scope_id AND a.binding_name='v0/' || a.id::text
+         ${publicPagesEnabled ? pageCheckJoins : ''}
          WHERE a.storage_scope_id=$1 AND a.terminal_deleted_at IS NULL
            AND (($2::text IS NULL AND a.lifecycle_state IN ('active','withdrawn'))
               OR (a.owner_id=$2 AND a.lifecycle_state='active'))`,
-      [storageScopeId, ownerId]);
-    return rows.map(({ id, title, display_title, created_at, published_at }) => ({
-      id, title: pageDisplayTitle(title ?? '', display_title), createdAt: created_at.toISOString(),
-      ...(published_at && { lastPublishedAt: published_at.toISOString() }),
-    })).sort(byLastPublished);
+      publicPagesEnabled ? [storageScopeId, ownerId, rulesRevision] : [storageScopeId, ownerId]);
+    return rows.map((row) => {
+      const { id, title, display_title, created_at, published_at } = row;
+      const access = publicPagesEnabled ? listedVisibility(row) : undefined;
+      return {
+        id, title: pageDisplayTitle(title ?? '', display_title), createdAt: created_at.toISOString(),
+        ...(published_at && { lastPublishedAt: published_at.toISOString() }),
+        ...(access && { ...access, ...(ownerId && { state: windowState(access.publicState) }) }),
+      };
+    }).sort(byLastPublished);
   }
 
   return {

@@ -43,8 +43,13 @@ export type ReaderActivation = {
   nonce: string;
 };
 export type ReaderTicket = { flowId: string; ticketId: string; targetOrigin: string };
+export type PageVisibility = {
+  visibility: 'private' | 'public' | 'neutral';
+  publicState: 'private' | 'open' | 'waiting' | 'refused';
+  olderVersionVisible: boolean;
+};
 /** lastPublishedAt: when the version readers see was published. Absent when the store does not know it. */
-export type PageSummary = { id: string; title: string; createdAt: string; lastPublishedAt?: string };
+export type PageSummary = { id: string; title: string; createdAt: string; lastPublishedAt?: string } & Partial<PageVisibility>;
 /** Newest publication first; a page without a known publication counts from its creation. */
 export const byLastPublished = (a: PageSummary, b: PageSummary) =>
   (Date.parse(b.lastPublishedAt ?? b.createdAt) || 0) - (Date.parse(a.lastPublishedAt ?? a.createdAt) || 0) ||
