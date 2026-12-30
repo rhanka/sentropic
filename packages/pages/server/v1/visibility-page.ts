@@ -98,7 +98,7 @@ async function statePage(language: string | undefined, pages: PublicPages, artif
     const code = refusedVersion(review) ? 'accept' : 'refuse';
     moderation.push({ code, href: decisionTarget(code, review.releaseId) });
   }
-  if (actor.admin && !isOwner) moderation.push({ code: 'block', href: '?to=block' });
+  if (actor.admin && actor.emailVerified && !isOwner) moderation.push({ code: 'block', href: '?to=block' });
 
   const address = state?.publicReleaseId ? pages.publicUrl(artifactId, state.visibility) : undefined;
   const releases = address ? [view(address)] : [];

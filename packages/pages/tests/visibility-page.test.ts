@@ -10,7 +10,9 @@ import { userKeyFor } from '../server/adapters/s3.ts';
 import { send } from '../server/app.ts';
 import { createSiteRouter, errorFor, RequestError } from '../server/router.ts';
 import { deleteConfirmationPath } from '../server/v1/delete-confirmation.ts';
+import type { SiteActor } from '../server/ports.ts';
 import { AccountRefused, CheckRefused, type PublicPages, type PublicState, type Visibility } from '../server/v1/public-pages.ts';
+import { visibilityPage } from '../server/v1/visibility-page.ts';
 import type { AccountState, Refusal } from '../server/v1/public-checks.ts';
 import type { Verdict } from '../server/v1/public-rules.ts';
 import { createShell } from '../shell/svelte/host.ts';
@@ -179,6 +181,20 @@ test('an administrator refuses the present version, then accepts it', async (t) 
   }
   assert.equal((await send(`accept&version=${version}`)).status, 303);
   assert.equal(state.verdict, 'ok');
+});
+
+test('an administrator whose email is not verified is not offered the block link', async () => {
+  const pages = { settings: { contact: 'pages@example.test', maxOpenPages: 10 },
+    publicUrl: (artifactId: string) => `https://${artifactId}.${rawBase}/`,
+    look: async () => ({ title: 'A page', visibility: 'neutral', isOwner: false, blocked: false,
+      state: { visibility: 'neutral', publicState: 'open', publicReleaseId: id, reasons: [] },
+      review: undefined, currentCheck: undefined, account: undefined }) } as unknown as PublicPages;
+  const actor = (emailVerified: boolean): SiteActor =>
+    ({ iss: site, sub: 'admin', email: 'admin@example.test', emailVerified, name: 'Admin', exp: 0, admin: true });
+  const show = async (emailVerified: boolean) => (await visibilityPage(pages, id,
+    { method: 'GET', search: new URLSearchParams('to=neutral'), actor: actor(emailVerified), readOnly: false, language: 'en' })).text();
+  assert.ok(!(await show(false)).includes('?to=block'), 'no block link for an unverified administrator');
+  assert.ok((await show(true)).includes('?to=block'), 'the block link stays for a verified administrator');
 });
 
 test('a page closed by a block offers the administrator the unblock confirmation', async (t) => {
