@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { Locator, Page } from 'playwright';
 import { messages, paneSignLabels } from '../../src/ui/i18n/messages.ts';
+import { words } from '../../src/ui/chat/words.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 import { tape } from '../fixtures/ui/tape.ts';
@@ -405,6 +406,97 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
       assert.equal(await page.locator('.remote-pane').isVisible(), true);
     });
   }
+}
+
+for (const theme of ['light', 'dark'] as const) for (const width of [390, 1440]) {
+  test(`should render a growing Markdown reply at ${width}px in ${theme}`, async t => {
+    const { page, live } = await liveBrowser(t, {}, 'en', theme, width === 390 ? phoneCapture : undefined);
+    const prompt = 'Keep my **literal Markdown** and `code`.';
+    const long = 'terminal_output_column_'.repeat(10);
+    const start = [
+      '# Reconnect checks', '', '- **Cursor restored**', '- Use `resume()`', '',
+      '1. Open the terminal', '2. Confirm the cursor', '',
+      '[Guide](/guide) · [Reference](https://example.org/reference) · ![Terminal trace](https://media.example.org/trace.png)', '',
+      '[Script link](javascript:alert%281%29) · [Data link](data:text/html,example)', '',
+      '<img id="raw-markdown-image" src="https://media.example.org/raw.png">', '',
+      '| Check | Result |', '| --- | --- |', '| Offset | Ret',
+    ].join('\n');
+    const turn = tape('markdown');
+    turn.user(prompt);
+    turn.emit('content_delta', { delta: start });
+    const desk = await workstation(t, live, ['shell-1'], 'state.active',
+      { workspaceId: 'ws-live', name: 'Markdown review' }, turn.events.slice());
+    const requests: string[] = [];
+    await page.route('https://media.example.org/**', route => {
+      requests.push(route.request().url());
+      return route.abort();
+    });
+    await page.getByRole('button', { name: /^Markdown review · / }).click();
+    await desk.next('term.open');
+    const log = page.getByRole('log');
+    const user = log.locator('article[data-role=user]');
+    const reply = log.locator('article[data-role=assistant] [data-message][data-part]');
+    const heading = reply.getByRole('heading', { name: 'Reconnect checks', level: 1 });
+    await heading.waitFor();
+    await reply.getByRole('cell', { name: 'Ret', exact: true }).waitFor();
+    assert.deepEqual(await metrics(heading), ['15px', '21px']);
+    assert.equal(await reply.locator('ul > li').count(), 2);
+    assert.equal(await reply.locator('ol > li').count(), 2);
+    const bold = reply.locator('strong');
+    assert.equal(await bold.textContent(), 'Cursor restored');
+    assert.equal(await reply.locator('li code').textContent(), 'resume()');
+    assert.equal(await bold.locator('[data-source-offset]').getAttribute('data-source-offset'),
+      String(start.indexOf('Cursor restored')));
+    for (const name of ['Guide', 'Reference', 'Terminal trace']) {
+      const link = reply.getByRole('link', { name, exact: true });
+      assert.equal(await link.getAttribute('target'), '_blank');
+      assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+    }
+    assert.equal(await reply.getByRole('link', { name: 'Terminal trace' }).getAttribute('href'), 'https://media.example.org/trace.png');
+    for (const name of ['Script link', 'Data link']) {
+      assert.equal(await reply.getByText(name, { exact: true }).count(), 1);
+      assert.equal(await reply.getByRole('link', { name }).count(), 0);
+    }
+    assert.equal(await reply.locator('img, #raw-markdown-image, [href^="javascript:"], [href^="data:"]').count(), 0);
+    assert.deepEqual(requests, []);
+    assert.equal(await user.getByText(prompt, { exact: true }).count(), 1);
+    assert.equal(await user.locator('strong, code').count(), 0);
+    const tail = `ained |\n| Trace | ${long} |\n\n\`\`\`text\n${long}`;
+    turn.emit('content_delta', { delta: tail });
+    desk.goOn(turn.events.slice(2));
+    await reply.getByRole('cell', { name: 'Retained', exact: true }).waitFor();
+    const code = reply.locator('pre code [data-source-offset]');
+    await code.waitFor();
+    assert.equal(await code.textContent(), long);
+    assert.equal(await code.getAttribute('data-source-offset'), String(start.length + tail.lastIndexOf(long)));
+    if (width === 390) {
+      for (const frame of [reply.getByRole('table').locator('..'), reply.locator('pre')]) {
+        assert.ok(await frame.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).overflowX === 'auto'));
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+      assert.ok(await log.evaluate(node => node.scrollWidth <= node.clientWidth));
+    }
+    await heading.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await page.screenshot({ path: `/shots/remote-markdown-${width}-${theme}.png`, animations: 'disabled' });
+    turn.emit('content_delta', { delta: '\n```\n\nChecks complete.' });
+    turn.done();
+    desk.goOn(turn.events.slice(3));
+    await reply.getByText('Checks complete.', { exact: true }).waitFor();
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
+    await user.getByRole('button', { name: words('en').copy, exact: true }).click();
+    await page.waitForFunction(async expected => await navigator.clipboard.readText() === expected, prompt);
+    if (width === 390 && theme === 'light') {
+      const context = page.context();
+      await context.route('**/guide', route => route.fulfill({ body: 'Guide' }));
+      const opened = context.waitForEvent('page');
+      await reply.getByRole('link', { name: 'Guide', exact: true }).click();
+      const tab = await opened;
+      await tab.waitForURL('**/guide');
+      assert.equal(await tab.evaluate(() => window.opener), null);
+      await tab.close();
+    }
+  });
 }
 
 test('should keep one-sided accents off rounded controls', async t => {
