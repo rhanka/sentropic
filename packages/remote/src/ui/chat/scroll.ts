@@ -1,5 +1,6 @@
 import { tick } from 'svelte';
 import type { ElementEvents, ThreadAnchor, ThreadProperties } from '../ds/contract.ts';
+import { focusLog } from '../ds/drawn.ts';
 import { letterAt, lineOf } from '../ds/reading.ts';
 import type { ThreadSurface } from './thread.ts';
 
@@ -84,14 +85,14 @@ export function scrollSurface(log: HTMLElement, update: (next: ThreadProperties)
       update(next);
       void tick().then(() => {
         if (disposed || reading !== next) return;
-        if (held && doc.activeElement === doc.body) log.focus({ preventScroll: true });
+        if (held && doc.activeElement === doc.body) focusLog(log);
         resized();
       });
     },
     get atBottom() { return follow; },
     scrollToLatest(options) {
       latest();
-      if (options?.focus) log.focus({ preventScroll: true });
+      if (options?.focus) focusLog(log);
     },
     captureAnchor() {
       const y = log.getBoundingClientRect().top;

@@ -1,7 +1,7 @@
 /** Adapt the local share stores to the read-only conversation gate. */
 import { join } from "node:path";
 import { createRegistry, probeRoot, readRoot } from "../../../../conversation/adapters/registry.js";
-import type { Binding, Cli } from "../../../../conversation/adapters/contract.js";
+import type { Adapter, Binding, Cli, Probe, Source } from "../../../../conversation/adapters/contract.js";
 import type { CaptureSource } from "../../../../conversation/handoff.js";
 import { matchesClaude, transcriptProof, type FindClaude } from "./resume-shares.js";
 import type { RemoteNativeSessionSnapshot } from "./catalogue-watch.js";
@@ -65,17 +65,62 @@ export async function isConversationAllowed(input: ExclusionsLocationOptions & S
   return proof !== undefined && await check();
 }
 
+export type CaptureTool = Exclude<Cli, "claude">;
+export const CAPTURE_TOOLS: readonly CaptureTool[] = ["codex", "gemini", "agy", "vibe", "muse", "opencode"];
+export const BUSY = "busy";
+export const UNVERIFIED = "cannot be verified";
+
+const MISSING: Readonly<Record<Exclude<Probe["state"], "bound">, string>> = {
+  absent: "no open file", ambiguous: "several conversations", unsupported: "other version",
+  refused: UNVERIFIED, changed: BUSY, ended: BUSY
+};
+
+function missing(tool: CaptureTool, state: Exclude<Probe["state"], "bound">): string {
+  if (state === "unsupported" && (tool === "gemini" || tool === "opencode")) return "no proof from its launcher";
+  return MISSING[state];
+}
+
+/** A conversation found in its live process, or why there is none. */
+export type CaptureFinding =
+  | { readonly proof: string; readonly unreadable: () => Promise<string | undefined> }
+  | { readonly missing: string };
+
+/** Open the reader and read its first page on this workstation only. Nothing is kept or sent. */
+async function readOnce(adapter: Adapter, binding: Binding): Promise<string | undefined> {
+  const signal = AbortSignal.timeout(3000);
+  let source: Source | undefined;
+  try {
+    source = await adapter.open(binding, signal);
+    const { items } = await source.snapshot();
+    if (!items.length || items.some(item => item.kind !== "gap")) return;
+  } catch { /* The same answer as a page with nothing readable. */ }
+  finally { await source?.close().catch(() => undefined); }
+  return signal.aborted ? BUSY : "too large or in an unknown form";
+}
+
 /** Prove the selected reader against the same root and revision used on watch. */
-export async function captureProof(tool: Exclude<Cli, "claude">, sid: string,
-  owner: RemoteNativeSessionSnapshot, revision: string, sampled?: Binding | null): Promise<string | undefined> {
-  if (!owner.pid || owner.status !== "running") return;
+export async function findCapture(tool: CaptureTool, sid: string,
+  owner: RemoteNativeSessionSnapshot, revision: string, sampled?: Binding | null): Promise<CaptureFinding> {
+  if (!owner.pid || owner.status !== "running") return { missing: UNVERIFIED };
   const identity = captureShareIdentity({ sid, generation: owner.generation, incarnation: owner.incarnation }, revision);
+  let signal: AbortSignal | undefined;
   try {
     const root = await readRoot(sid, identity, owner.pid);
     const adapter = await createRegistry()(tool);
-    if (!root || !adapter) return;
-    const result = await probeRoot(adapter, root, sampled ?? null, AbortSignal.timeout(1500));
-    if (result.state !== "bound") return;
-    return captureBindingProof(result.binding, owner);
-  } catch { return; }
+    if (!root || !adapter) return { missing: UNVERIFIED };
+    signal = AbortSignal.timeout(1500);
+    const result = await probeRoot(adapter, root, sampled ?? null, signal);
+    if (result.state !== "bound") return { missing: missing(tool, result.state) };
+    const { binding } = result;
+    return {
+      proof: captureBindingProof(binding, owner),
+      // The file of a working session can change during one reading.
+      unreadable: async () => await readOnce(adapter, binding) && await readOnce(adapter, binding)
+    };
+  } catch { return { missing: signal?.aborted ? BUSY : UNVERIFIED }; }
+}
+
+export async function captureProof(...input: Parameters<typeof findCapture>): Promise<string | undefined> {
+  const found = await findCapture(...input);
+  return "proof" in found ? found.proof : undefined;
 }

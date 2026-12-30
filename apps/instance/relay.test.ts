@@ -8,6 +8,8 @@ import { createServer, request, type ClientRequest, type RequestListener, type I
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { Writable } from 'node:stream';
+import { readLog } from './read-log.ts';
 import { createRelay, probePath } from './relay.ts';
 import { serveWorker } from './worker.ts';
 
@@ -356,10 +358,73 @@ test('a disconnected reader cancels the worker response after upload completion'
   await closed.promise;
 });
 
+for (const name of ['x-accel-redirect', 'x-object', 'x-object-contract', 'x-object-account', 'x-object-range',
+  'x-object-find', 'x-object-replace', 'x-object-type', 'x-object-cache', 'x-object-disposition', 'x-object-extra'])
+  test('the relay refuses a worker answer carrying ' + name + ' and closes it', async t => {
+    const closed = Promise.withResolvers<void>();
+    let calls = 0;
+    const { get } = await setup(t, (_req, res) => {
+      calls += 1;
+      if (calls > 1) return res.end('ok');
+      res.writeHead(200, { [name]: 'secret-value' });
+      res.write('secret-bytes');
+      res.once('close', () => closed.resolve());
+    });
+    const refused = await get();
+    assert.equal(refused.statusCode, 503);
+    assert.equal(refused.headers[name], undefined);
+    assert.ok(!Object.keys(refused.headers).some(key => key.startsWith('x-object')));
+    let body = '';
+    for await (const part of refused) body += part;
+    assert.equal(body, '');
+    await closed.promise;
+    assert.equal((await get()).statusCode, 200);
+  });
+
 test('invalid budgets and ambiguous connection fields are refused', async t => {
   for (const [connections, bufferKiB] of [[0, 1], [97, 1], [1, 0], [1, 65]]) {
     assert.throws(() => createRelay({ socketPath: '/unused', connections, bufferKiB }));
   }
   const { get } = await setup(t, (_, res) => res.end());
   assert.equal((await get({ headers: { Connection: 'Host' } })).statusCode, 400);
+});
+
+test('a logged response counts its bytes and its version, and no metadata crosses the relay', async t => {
+  const release = randomUUID(), page = randomUUID();
+  const seen: IncomingMessage[] = [];
+  const { host, relay, get } = await setup(t, (req, res) => {
+    seen.push(req);
+    if (req.url === '/lost') return res.writeHead(200, { 'X-Pages-Read-Release': release }).write('begin', () => res.destroy());
+    const status = Number(req.url!.slice(1));
+    const value = req.headers['x-test'] === 'twice' ? [release, release] : req.headers['x-test'] === 'text' ? 'free text' : release;
+    res.writeHead(status, { 'X-PAGES-Read-Release': value, 'Content-Type': 'text/html; charset=utf-8' }).end('twelve bytes');
+  });
+  const lines: Record<string, unknown>[] = [];
+  const log = readLog(new Writable({ write(chunk, _, done) { lines.push(JSON.parse(String(chunk))); done(); } }));
+  host.off('request', relay.handler);
+  host.on('request', (req, res) => {
+    log.begin(res, { method: req.method, page, visitor: null, document: req.headers.range === undefined });
+    void relay.handler(req, res);
+  });
+  async function read(path: string, options: RequestOptions = {}) {
+    const count = lines.length + 1;
+    const res = await get({ path, ...options, headers: { 'x-pages-read-RELEASE': page, ...options.headers } });
+    await res.toArray().catch(() => {});
+    while (lines.length < count) await delay(1);
+    assert.equal(res.headers['x-pages-read-release'], undefined);
+    assert.equal(seen.at(-1)!.headers['x-pages-read-release'], undefined);
+    const { status, bytes, release, complete, reason, document } = lines.at(-1)!;
+    return [status, bytes, release, complete, reason, document];
+  }
+  assert.deepEqual(await read('/200'), [200, 12, release, true, 'ok', true]);
+  assert.deepEqual(await read('/206', { headers: { Range: 'bytes=0-11' } }), [206, 12, release, true, 'ok', false]);
+  assert.deepEqual(await read('/200', { method: 'HEAD' }), [200, 0, release, true, 'ok', false]);
+  assert.deepEqual(await read('/404'), [404, 12, null, true, 'unavailable_page', false]);
+  for (const value of ['twice', 'text'])
+    assert.deepEqual(await read('/200', { headers: { 'X-Test': value } }), [200, 12, null, true, 'ok', true]);
+  assert.deepEqual(await read('/lost'), [200, 5, release, false, 'aborted', false]);
+  const calls = seen.length;
+  assert.deepEqual(await read(probePath), [404, 0, null, true, 'unavailable_page', false]);
+  assert.equal(seen.length, calls, 'a local refusal never reaches the worker');
+  assert.equal(lines.length, 8);
 });

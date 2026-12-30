@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount, type Component, type ComponentProps, type Snippet } from 'svelte';
-  import { Alert, Avatar, Button, Combobox, Modal, Select, Tag, type ComboboxOption } from '@sentropic/design-system-svelte';
+  import { Trash2 } from '@lucide/svelte';
+  import { Alert, Avatar, Button, Combobox, IconButton, Modal, Select, Tag, type ComboboxOption } from '@sentropic/design-system-svelte';
   import { normalizeEmail } from '../../../core/src/email.ts';
   import type { PageAccessChange, PageAccessEntry, SharePerson, ShareRole } from '../../../core/src/ports/pages.ts';
   import { pageError, sharing } from './api.ts';
-  import { translate } from './locale.ts';
+  import { locale, translate } from './locale.ts';
 
   // These props extend the pinned Combobox at build time.
   const DirectoryCombobox = Combobox as Component<ComponentProps<typeof Combobox> & {
@@ -39,7 +40,7 @@
   const searching = $derived(!selected && (email || (!query.includes('@') && query.length >= 2 && query.length <= 120)));
   const people = $derived(lookup?.query === query ? lookup.people : undefined);
   const exactEmailRequired = $derived($translate(
-    'Saisissez l’adresse e-mail exacte pour confirmer.', 'Enter the exact email address to confirm.',
+    'Saisis l’adresse e-mail exacte pour confirmer.', 'Enter the exact email address to confirm.',
   ));
   const ambiguousEmail = $derived($translate(
     'Cette adresse e-mail correspond à plusieurs comptes.', 'This email address matches multiple accounts.',
@@ -67,10 +68,10 @@
 
   function lookupMessage(cause: unknown, fallback: string) {
     return pageError(cause, fallback, {
-      invalid_email: $translate('Saisissez une adresse e-mail valide.', 'Enter a valid email address.'),
-      person_not_shareable: $translate('Impossible d’identifier ce compte. Saisissez son adresse e-mail exacte.', 'Could not identify this account. Enter its exact email address.'),
-      rate_limited: $translate('Trop de recherches. Réessayez plus tard.', 'Too many searches. Try again later.'),
-    });
+      invalid_email: $translate('Saisis une adresse e-mail valide.', 'Enter a valid email address.'),
+      person_not_shareable: $translate('Impossible d’identifier ce compte. Saisis son adresse e-mail exacte.', 'Could not identify this account. Enter its exact email address.'),
+      rate_limited: $translate('Trop de recherches. Réessaie plus tard.', 'Too many searches. Try again later.'),
+    }, $locale);
   }
 
   $effect(() => {
@@ -165,7 +166,7 @@
   <option value="commenter">{$translate('Commentateur', 'Commenter')}</option>
 {/snippet}
 
-<Modal open class="share-dialog" title={moderation ? $translate(`Gérer les accès à « ${title} »`, `Manage access to “${title}”`) :
+<Modal open class={moderation ? "share-dialog pages-modal pages-access" : "share-dialog"} title={moderation ? $translate(`Gérer les accès à « ${title} »`, `Manage access to “${title}”`) :
   $translate(`Partager « ${title} »`, `Share “${title}”`)}
   closeLabel={$translate('Fermer', 'Close')} {onclose}>
   <div class="share-body">
@@ -238,8 +239,13 @@
                 {@render roles()}
               </Select>
             {/if}
-            <Button size="sm" variant="ghost" disabled={busy} onclick={() => change({ revoke: entry.grantId })}
-              aria-label={$translate(`Retirer ${identity}`, `Remove ${identity}`)}><span aria-hidden="true">✕</span></Button>
+            {#if moderation}
+              <IconButton class="pages-access-remove" variant="secondary" disabled={busy} onclick={() => change({ revoke: entry.grantId })}
+                aria-label={$translate(`Retirer ${identity}`, `Remove ${identity}`)}><Trash2 size={16} aria-hidden="true" /></IconButton>
+            {:else}
+              <Button size="sm" variant="ghost" disabled={busy} onclick={() => change({ revoke: entry.grantId })}
+                aria-label={$translate(`Retirer ${identity}`, `Remove ${identity}`)}><span aria-hidden="true">✕</span></Button>
+            {/if}
           </li>
         {/each}
       </ul>

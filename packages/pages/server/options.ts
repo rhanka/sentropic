@@ -1,4 +1,4 @@
-import { databaseUrl, endpoint, limit } from './validation.ts';
+import { databaseUrl, endpoint, limit, parsePagesPublicSettings } from './validation.ts';
 import { validateIssuer } from './adapters/oidc.ts';
 import { parseS3Config } from './adapters/s3.ts';
 import { pagesCommentsConfigured } from './comments/comments.ts';
@@ -24,6 +24,9 @@ export function parsePagesOptions(env: Record<string, string | undefined>) {
       secretKey('PREVIOUS_SESSION_ENCRYPTION_KEY', env.PREVIOUS_SESSION_ENCRYPTION_KEY),
   };
   const artifacts = parseArtifactOptions(env, mode, config);
+  // Absent: every page is private.
+  if (env.PAGES_PUBLIC_BASE !== undefined && !artifacts) throw new Error('PAGES_PUBLIC_BASE');
+  const publicSettings = parsePagesPublicSettings(siteHost, env);
   const legacy = artifacts ? undefined : {
     storage: parseS3Config(env),
     maxPagesPerUser: limit('PAGES_MAX_PAGES_PER_USER', env.PAGES_MAX_PAGES_PER_USER, 50),
@@ -49,7 +52,8 @@ export function parsePagesOptions(env: Record<string, string | undefined>) {
     if (value !== undefined && (value || name !== 'PAGES_MCP_JWKS_URI')) endpoint(name, value, 'mcp');
   }
   return {
-    site, siteHost, mode, artifacts, comments, mcp,
+    site, siteHost, mode, artifacts, ...publicSettings, comments, mcp,
+    followSending: env.PAGES_FOLLOW_SENDING !== 'off',
     sessionRegistry: env.PAGES_SESSION_DATABASE_URL,
     importApproval: artifacts?.importApproval ?? approvedV0Import(env),
     readerKey, sessionOptions,

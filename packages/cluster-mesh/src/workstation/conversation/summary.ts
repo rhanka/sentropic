@@ -235,10 +235,11 @@ export class SummaryPublisher {
     finally { this.#busy.delete(target.sid); }
   }
 
-  private adapter(target: SummaryTarget) {
+  private async adapter(target: SummaryTarget) {
     const claude = createClaudeAdapter((pid, prior) => this.find ? this.find(pid, prior ?? undefined) :
       findClaudeSession(pid, { env: target.env ?? process.env }, prior));
-    return createRegistry(claude)(target.cliHost === undefined && this.find ? 'claude' : target.cliHost ?? null);
+    const adapter = await createRegistry(claude)(target.cliHost === undefined && this.find ? 'claude' : target.cliHost ?? null);
+    return adapter?.polled ?? adapter;
   }
 
   private async nativeSummary(target: SummaryTarget, adapter: Adapter): Promise<Sample | null> {

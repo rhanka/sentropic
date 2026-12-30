@@ -6,6 +6,7 @@
   import { _ } from 'svelte-i18n';
   import { addToast } from '$lib/stores/toast';
   import { apiDelete, apiPost, apiPatch } from '$lib/utils/api';
+  import { isGuest } from '$lib/stores/me';
   import { session } from '$lib/stores/session';
   import { hiddenWorkspaceLock, loadUserWorkspaces, setWorkspaceScope, workspaceScope, type UserWorkspace } from '$lib/stores/workspaceScope';
   import { streamHub } from '$lib/stores/streamHub';
@@ -136,7 +137,7 @@
   <div class="relative">
     <div class="absolute -top-9 right-0">
       <FileMenu
-        showNew={true}
+        showNew={!$isGuest}
         showImport={true}
         showExport={true}
         showPrint={false}
@@ -200,7 +201,7 @@
               </td>
               <td class="px-3 py-2">
                 <div class="flex items-center gap-2">
-                {#if ws.id === workspaceSelectedId && ws.role === 'admin'}
+                {#if ws.id === workspaceSelectedId && ws.role === 'admin' && !$isGuest}
                     <div class="flex-1 min-w-0 w-full" data-ignore-row-click>
                       <EditableInput
                         label=""
@@ -226,7 +227,9 @@
               </td>
               <td class="px-3 py-2">{$_(`roles.${ws.role}`)}</td>
               <td class="px-3 py-2">
-                {#if ws.role === 'admin'}
+                {#if $isGuest}
+                  <!-- The server refuses a guest here, even in a workspace that they administer. -->
+                {:else if ws.role === 'admin'}
                   {#if ws.hiddenAt}
                   <button
                     class="rounded p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
@@ -256,7 +259,9 @@
                 {/if}
               </td>
               <td class="px-3 py-2">
-                {#if ws.role === 'admin'}
+                {#if $isGuest}
+                  <!-- The server refuses a guest here, even in a workspace that they administer. -->
+                {:else if ws.role === 'admin'}
                 <button
                   class="rounded p-1 {ws.hiddenAt ? 'text-rose-600 hover:bg-rose-200 hover:text-rose-700' : 'text-slate-300 cursor-not-allowed'}"
                     title={ws.hiddenAt ? $_('workspaceSettings.actions.deletePermanently') : $_('workspaceSettings.actions.deletePermanentlyDisabled')}

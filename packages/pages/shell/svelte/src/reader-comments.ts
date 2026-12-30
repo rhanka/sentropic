@@ -20,6 +20,7 @@ import type { CommentLayerCreatePayload } from '@sentropic/design-system-svelte'
 import { fetchThreads, type AssembledThread, type ListingPage, type ListingReader } from '../../../server/comments/assemble.ts';
 import { approvalOf, originOf, type CommentApproval, type CommentOrigin } from '../../../core/src/review/origin.ts';
 import { translate } from './locale.ts';
+import type { FollowWrites, ReaderFollowState } from './reader-follow.ts';
 
 type ReaderOriginMetadata = {
   revision?: string;
@@ -43,6 +44,9 @@ export interface CommentsContext {
   // mount); the legacy mount answers 404 there, so the UI must hide
   // Resolve/Reopen for it (PR #53 M3).
   lifecycle: boolean;
+  /** The listener line and the writes mark, for the page owner only. */
+  follow?: ReaderFollowState | null;
+  writes?: FollowWrites;
 }
 
 export class CommentsRequestError extends Error {
@@ -68,7 +72,8 @@ type CommentMeta = {
 
 export interface ReaderComments {
   readonly context: CommentsContext;
-  list(awaited?: () => boolean): Promise<ReaderRow[]>;
+  /** `answered` is called for each successful answer of the attempt under way. */
+  list(awaited?: () => boolean, answered?: () => void): Promise<ReaderRow[]>;
   create(payload: ReaderPost): Promise<ReaderRow | undefined>;
   reply(threadId: string, body: string): Promise<ReaderRow | undefined>;
   /** New text for one's own comment, with the accepted row. The server refuses anybody but the author. */
@@ -77,6 +82,8 @@ export interface ReaderComments {
   remove(commentId: string): Promise<void>;
   setClosed(threadId: string, closed: boolean): Promise<void>;
   approve(commentId: string, revision: string, body: string): Promise<ReaderRow | undefined>;
+  /** Stops or resumes the sending of the waiting comments to a session. */
+  setFollowStopped(stopped: boolean): Promise<void>;
 }
 
 export async function fetchCommentsContext(pageId: string, releaseId: string): Promise<CommentsContext> {
@@ -166,7 +173,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   // to exhaustion, then derive the closed flag and the head hash the next
   // close/reopen must pin its `expected` to. Unknown actions leave the prior
   // state; tombstoned threads read closed.
-  async function readLifecycle(threadId: string): Promise<{ closed: boolean; head: string | null }> {
+  async function readLifecycle(threadId: string, answered: () => void): Promise<{ closed: boolean; head: string | null }> {
     let closed = false;
     let head: string | null = null;
     const seen = new Set<string>();
@@ -175,6 +182,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       const params = new URLSearchParams({ limit: '100' });
       if (cursor) params.set('cursor', cursor);
       const page = await expectOk<ListingPage>(await request(`/threads/${encodeURIComponent(threadId)}/lifecycle?${params}`));
+      answered();
       if (!page || !Array.isArray(page.records)) throw new CommentsRequestError(503);
       for (const record of page.records) {
         if (!record || record.kind !== 'lifecycle-event') continue;
@@ -192,7 +200,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   // Two listings can run at once, and the older one end last: what writes pin comes from the last one asked for.
   let lastList = 0;
 
-  async function list(): Promise<ReaderRow[]> {
+  async function list(answered: () => void = () => {}): Promise<ReaderRow[]> {
     const turn = ++lastList;
     const commentMeta = new Map<string, CommentMeta>();
     // The production listing reader: LST1 by-resource, then LST2 by-thread,
@@ -206,6 +214,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         ? `/threads/by-resource?namespace=${encodeURIComponent(resource.namespace)}&kind=${encodeURIComponent(resource.kind)}&id=${encodeURIComponent(resource.id)}&${params}`
         : `/threads/${encodeURIComponent(entry.threadId)}/comments?${params}`;
       const page = await expectOk<ListingPage>(await request(tail));
+      answered();
       for (const [index, record] of page.records.entries()) {
         if (!record || record.kind !== 'comment-revision') continue;
         const registration = record.provenance?.registration;
@@ -231,7 +240,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     // of 8 concurrent reads the assembler uses (PR #53 B1).
     for (let i = 0; i < assembled.length; i += 8) {
       const states = await Promise.all(assembled.slice(i, i + 8).map(async (thread) => ({
-        threadId: thread.threadId, state: await readLifecycle(thread.threadId),
+        threadId: thread.threadId, state: await readLifecycle(thread.threadId, answered),
       })));
       for (const { threadId, state } of turn === lastList ? states : []) {
         closedThreads.set(threadId, state.closed);
@@ -244,9 +253,21 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     if (principals.length) {
       const query = principals.map((principal) => `principal=${encodeURIComponent(principal)}`).join('&');
       const response = await request(`/labels?${query}`);
-      if (response.ok) labelCache = { ...labelCache, ...(await response.json() as Record<string, string>) };
+      if (response.ok) {
+        labelCache = { ...labelCache, ...(await response.json() as Record<string, string>) };
+        answered();
+      }
     }
     return rowsFor(assembled,commentMeta);
+  }
+
+  function listAgain(awaited = () => true, answered = () => {}): Promise<ReaderRow[]> {
+    let attempt = 0;
+    return retryCommentRead(() => {
+      const mine = ++attempt;
+      // A failed attempt leaves calls behind: their answers say nothing about the next one.
+      return list(() => { if (mine === attempt) answered(); });
+    }, awaited);
   }
 
   function rowsFor(assembled: AssembledThread[], commentMeta: Map<string,CommentMeta>) {
@@ -289,7 +310,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
             resolveHumanActor: (principal) => ({
               actorId: principal,
               kind: 'human',
-              displayLabel: labels[principal] ?? (principal === context.principal ? get(translate)('Vous', 'You') : unknownLabel),
+              displayLabel: labels[principal] ?? (principal === context.principal ? get(translate)('Tu', 'You') : unknownLabel),
               color: '#64748b',
             }),
           }),
@@ -539,6 +560,10 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     return applyRevision(thread, meta, commentId, body, saved);
   }
 
+  async function setFollowStopped(stopped: boolean): Promise<void> {
+    await post('/follow', { stopped });
+  }
+
   async function setClosed(threadId: string, closed: boolean): Promise<void> {
     const action = closed ? 'archive' : 'restore';
     const head = lifecycleHeads.get(threadId);
@@ -563,7 +588,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
 
   return {
     approve,
-    context, list: (awaited = () => true) => retryCommentRead(list, awaited), edit, remove, setClosed,
+    context, list: listAgain, edit, remove, setClosed, setFollowStopped,
     create: (payload) => {
       const draft = payload.draftKey ? createRetryKey(payload.draftKey) : stableCreateDraft(payload);
       return once(draft, () => create(payload, draft));

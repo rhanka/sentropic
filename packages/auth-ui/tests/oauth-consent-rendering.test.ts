@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'esbuild';
 import { compile } from 'svelte/compiler';
+import { designSystemParts } from './design-system-parts';
 
 import { createDefaultOAuthConsentLabels, createFrenchOAuthConsentLabels } from '../src/labels.js';
 
@@ -18,7 +19,7 @@ beforeAll(async () => {
       import Consent from './src/components/OAuthConsent.svelte';
       export default props => render(Consent, { props }).body;`, resolveDir: root },
     bundle: true, write: false, platform: 'node', format: 'esm', conditions: ['svelte', 'node'],
-    plugins: [{ name: 'svelte-server', setup(builder) {
+    plugins: [designSystemParts, { name: 'svelte-server', setup(builder) {
       builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => ({
         contents: compile(await readFile(path, 'utf8'), { filename: path, generate: 'server' }).js.code,
         resolveDir: dirname(path), loader: 'js',

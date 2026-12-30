@@ -5,7 +5,7 @@ import { createShell } from '../shell/svelte/host.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
 import { rawBase, site } from './fixtures/v0/server-http.ts';
 
-test('the Pages card, list and controls render with the same bundled Inter as the header', async (t) => {
+test('the Pages list and controls render with the same bundled Inter as the header', async (t) => {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
   const shell = createShell(site, rawBase, 'v0');
@@ -28,7 +28,7 @@ test('the Pages card, list and controls render with the same bundled Inter as th
         json: { output: { currentReleaseId: 'release', versions: [], nextCursor: null } },
       });
       if (pathname === '/api/pages') return route.fulfill({ json: [
-        { id: 'page', title: 'Décision de publication', createdAt: '2026-12-01' },
+        { id: 'page', title: 'Décision de publication', createdAt: '2026-12-01', lastPublishedAt: '2026-12-02' },
       ] });
       const response = await shell.render(pathname);
       return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()),
@@ -60,8 +60,11 @@ test('the Pages card, list and controls render with the same bundled Inter as th
     signedIn = true;
     fonts.length = 0;
     await page.reload();
-    await checkFonts('#pages-heading', '.field-stack .st-field__label', '.field-stack button[type=submit]', '.page-card h2 a');
-    await page.getByRole('button', { name: 'Versions', exact: true }).click();
+    await checkFonts('#pages-heading', '.pages-publish', '.page-link .st-selectableRow__label', '.page-link time');
+    await page.getByRole('button', { name: 'Publier', exact: true }).click();
+    await checkFonts('.field-stack .st-field__label', '#publish-form .st-fileUploader__trigger', '.pages-modal button[type=submit]');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Versions, Décision de publication', exact: true }).click();
     await checkFonts('[role=dialog] h2', '[role=dialog] button[type=submit]');
     await page.close();
   }

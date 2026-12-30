@@ -1,0 +1,9 @@
+dossier: decision:pages-ui-module
+page: https://pages.sent-tech.ca/p/e3a1eef0-5801-4b4a-b14d-5bae91f540d3
+answeredAt: 2026-12-29T21:51:10-05:00
+decisions:
+  - id: module-ui
+    choice: chez-sentropic # the screens of Pages and Remote live in sentropic, next to the server module
+consequences:
+  - The end-to-end tests of these screens live in sentropic too.
+  - The design system keeps the components and the screen types.

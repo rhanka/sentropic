@@ -78,7 +78,7 @@ export class ConversationStream {
   constructor(readonly identity: string, sid: string, readonly options: StreamOptions) {
     this.#host = options.cliHost === undefined && options.findSession ? 'claude' : options.cliHost ?? null;
     this.#adapter = (options.adapterFor ?? createRegistry(options.findSession && createClaudeAdapter(options.findSession)))(this.#host)
-      .catch(() => null);
+      .then(adapter => adapter?.polled ?? adapter).catch(() => null);
     const canAnswer = () => this.#host === 'claude' && !!options.sendWaitNotices && !!options.answers &&
       options.liveText?.answersEnabled() === true;
     this.#log = new ConversationJournal(sid, canAnswer);

@@ -1,4 +1,5 @@
-import { writable } from 'svelte/store';
+import { derived, writable } from 'svelte/store';
+import { session } from '$lib/stores/session';
 import { apiGet, apiPatch, apiPost, apiDelete, ApiError } from '$lib/utils/api';
 
 export type AccountStatus =
@@ -43,6 +44,19 @@ type MeState = {
 };
 
 export const me = writable<MeState>({ loading: false, data: null, error: null });
+
+/**
+ * True when the server treats the user as a guest and so refuses to create, rename, hide or
+ * delete a workspace. The session gives the role until `/me` is loaded for
+ * this user.
+ */
+export const isGuest = derived(
+  [me, session],
+  ([$me, $session]) => {
+    const current = $me.data?.user?.id === $session.user?.id ? $me.data?.effectiveRole : undefined;
+    return (current ?? $session.user?.role) === 'guest';
+  },
+);
 
 export async function loadMe(): Promise<void> {
   me.set({ loading: true, data: null, error: null });

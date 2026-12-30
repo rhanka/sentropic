@@ -1,0 +1,13 @@
+dossier: decision:ecosystem-ontology-0.0.1
+page: https://pages.sent-tech.ca/p/de4dc6e1-f92a-4e9c-b0c0-132602d9b2b3
+answeredAt: 2026-12-29T21:50:18-05:00
+decisions:
+  - id: ajouts
+    choice: ajouts-oui # the six added entities enter the model
+  - id: maitres
+    choice: maitres-oui # each part of the model stays with its project
+  - id: modele-stable
+    choice: stable # the model may be used to index
+scope:
+  # Said with the answer: this ontology describes our ecosystem. It is not the permanent reference for every repository.
+  - A generic base ontology for the memory of any repository is a separate, configurable template, to be designed.

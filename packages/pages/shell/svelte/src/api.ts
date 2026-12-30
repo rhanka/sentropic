@@ -1,4 +1,4 @@
-import type { Account, ArtifactSession, PageAccessChange, PageAccessEntry, PageSummary, PagesApiPort, SharePerson, SiteLoginPort } from '../../../core/src/ports/pages.ts';
+import type { Account, ArtifactSession, PageAccessChange, PageAccessEntry, PageSummary, PagesApiPort, PeopleLookup, SiteLoginPort } from '../../../core/src/ports/pages.ts';
 
 export type SiteAccount = Account & { admin?: boolean; artifacts?: true; readOnly?: boolean; browserUpload?: boolean };
 export const artifactId = typeof document === 'undefined' ? undefined : document.body.dataset.artifactId;
@@ -73,20 +73,28 @@ export async function logout() {
 // neutral French copy so the reader gets an actionable message.
 const readerCodeMessages: Record<string, string> = {
   page_not_found: 'Cette page est introuvable ou n’est plus partagée.',
-  release_not_visible: 'La page vient d’être publiée, réessayez dans un instant.',
-  release_mismatch: 'Cette version de la page n’est plus à jour. Rechargez la page.',
+  release_not_visible: 'La page vient d’être publiée, réessaie dans un instant.',
+  release_mismatch: 'Cette version de la page n’est plus à jour. Recharge la page.',
 };
 
-export function pageError(cause: unknown, fallback: string, messages: Record<string, string> = {}) {
+const readerCodeMessagesEnglish: Record<string, string> = {
+  page_not_found: 'This page could not be found or is no longer shared.',
+  release_not_visible: 'This page was just published. Try again in a moment.',
+  release_mismatch: 'This version of the page is out of date. Reload the page.',
+};
+
+export function pageError(cause: unknown, fallback: string, messages: Record<string, string> = {}, language = 'fr') {
   if (!(cause instanceof RequestError)) return fallback;
-  if (cause.status === 401) return 'Votre session a expiré. Reconnectez-vous.';
-  return (cause.code && (messages[cause.code] ?? readerCodeMessages[cause.code])) || fallback;
+  if (cause.status === 401) return language === 'en' ? 'Your session has expired. Sign in again.' : 'Ta session a expiré. Reconnecte-toi.';
+  const readerMessages = language === 'en' ? readerCodeMessagesEnglish : readerCodeMessages;
+  return (cause.code && (messages[cause.code] ?? readerMessages[cause.code])) || fallback;
 }
 
 export const sitePages = {
-  async publish(title: string, file: File, idempotencyKey: string, version?: { pageId: string; expectedCurrentReleaseId?: string }) {
+  async publish(title: string, file: File, idempotencyKey: string, version?: { pageId: string; expectedCurrentReleaseId?: string }, language = 'fr') {
     const extension = /\.(html|zip)$/i.exec(file.name)?.[1].toLowerCase();
-    if (!extension) throw new Error('Choisissez un fichier .html ou .zip.');
+    const tr = (fr: string, en: string) => language === 'en' ? en : fr;
+    if (!extension) throw new Error(tr('Choisis un fichier .html ou .zip.', 'Choose a .html or .zip file.'));
     try {
       const query = new URLSearchParams();
       query.set('title', title);
@@ -101,16 +109,16 @@ export const sitePages = {
       await check(response);
       return await response.json() as { artifactId: string; url: string };
     } catch (cause) {
-      throw new Error(pageError(cause, 'Impossible de publier la page.', {
-        limit_exceeded: 'Votre compte a atteint une limite de publication.',
-        page_limit: 'Votre compte a atteint le nombre maximal de pages. Supprimez une page pour en publier une autre.',
-        rate_limited: 'Votre compte a atteint la limite d’envois par heure. Réessayez plus tard.',
-        body_too_large: 'Le fichier dépasse la limite de 64 Mio.',
-        upload_busy: 'Un autre envoi volumineux est en cours. Réessayez dans quelques secondes.',
-        invalid_bundle: 'Fichier invalide. Le ZIP doit contenir un index.html à la racine. Chaque fichier est limité à 32 Mio.',
-        pointer_conflict: 'La version courante a changé. Rouvrez la liste des versions.',
-        conflict: 'La version courante a changé. Rouvrez la liste des versions.',
-      }));
+      throw new Error(pageError(cause, tr('Impossible de publier la page.', 'Could not publish the page.'), {
+        limit_exceeded: tr('Ton compte a atteint une limite de publication.', 'Your account has reached a publishing limit.'),
+        page_limit: tr('Ton compte a atteint le nombre maximal de pages. Supprime une page pour en publier une autre.', 'Your account has reached its page limit. Delete a page to publish another.'),
+        rate_limited: tr('Ton compte a atteint la limite d’envois par heure. Réessaie plus tard.', 'Your account has reached its hourly upload limit. Try again later.'),
+        body_too_large: tr('Le fichier dépasse la limite de 64 Mio.', 'The file exceeds the 64 MB limit.'),
+        upload_busy: tr('Un autre envoi volumineux est en cours. Réessaie dans quelques secondes.', 'Another large upload is in progress. Try again in a few seconds.'),
+        invalid_bundle: tr('Fichier invalide. Le ZIP doit contenir un index.html à la racine. Chaque fichier est limité à 32 Mio.', 'Invalid file. ZIPs need an index.html at the root. Each file is limited to 32 MB.'),
+        pointer_conflict: tr('La version courante a changé. Rouvre la liste des versions.', 'The current version changed. Reopen version history.'),
+        conflict: tr('La version courante a changé. Rouvre la liste des versions.', 'The current version changed. Reopen version history.'),
+      }, language));
     }
   },
   owned: () => json<PageSummary[]>('/api/pages'),
@@ -119,8 +127,8 @@ export const sitePages = {
 };
 
 export const sharing = {
-  lookupPeople: (pageId: string, q: string, signal: AbortSignal) =>
-    json<SharePerson[]>('/api/artifacts_lookup_people?' + new URLSearchParams({ pageId, q }), undefined, signal),
+  lookupPeople: async (pageId: string, q: string, signal: AbortSignal) =>
+    (await json<PeopleLookup>('/api/artifacts_lookup_people?' + new URLSearchParams({ pageId, q }), undefined, signal)).people,
   listAccess: (pageId: string) => json<PageAccessEntry[]>('/api/artifacts_list_access?' + new URLSearchParams({ pageId })),
   setAccess: (pageId: string, change: PageAccessChange) => mutate('/api/artifacts_set_access', { pageId, ...change }),
 };

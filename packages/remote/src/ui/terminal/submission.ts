@@ -36,18 +36,20 @@ export function records(text: string, max: number): Uint8Array[] {
 export function createSubmission(write: (bytes: Uint8Array) => number | undefined, changed: () => void) {
   let sending: {
     readonly waits: Set<number>;
-    done(outcome: Outcome): void;
+    done(outcome: Outcome, reason?: string): void;
     readonly steps: (readonly Uint8Array[])[];
     arrived: boolean;
     failed: boolean;
+    /** Why the workstation refused, in its own code. */
+    reason?: string;
     pause?: ReturnType<typeof setTimeout>;
   } | undefined;
 
   function settle(outcome: Outcome) {
-    const { done, pause } = sending!;
+    const { done, pause, reason } = sending!;
     clearTimeout(pause);
     sending = undefined;
-    done(outcome);
+    done(outcome, reason);
   }
 
   function next() {
@@ -65,13 +67,14 @@ export function createSubmission(write: (bytes: Uint8Array) => number | undefine
 
   return {
     get active() { return sending !== undefined; },
-    start(steps: readonly (readonly Uint8Array[])[], done: (outcome: Outcome) => void) {
+    start(steps: readonly (readonly Uint8Array[])[], done: (outcome: Outcome, reason?: string) => void) {
       sending = { waits: new Set(), done, steps: [...steps], arrived: false, failed: false };
       next();
     },
-    answered(number: number, result: 'applied' | 'refused' | 'uncertain') {
+    answered(number: number, result: 'applied' | 'refused' | 'uncertain', reason?: string) {
       if (!sending?.waits.delete(number)) return;
       if (result !== 'refused') sending.arrived = true;
+      if (result === 'refused') sending.reason ??= reason;
       if (result !== 'applied') sending.failed = true;
       if (sending.waits.size) return;
       if (sending.failed) lose();

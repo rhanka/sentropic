@@ -63,7 +63,9 @@ const hostJournalEntries = (assets?: string): LedgerEntry[] => HOST_JOURNAL_FILE
 }));
 
 async function ensureCommentsHostMigrations(session: PgSession, ledgerSql: string, journal: LedgerEntry[]): Promise<void> {
-  await session.execute({ text: ledgerSql, values: [] });
+  // PostgreSQL refuses CREATE IF NOT EXISTS to a role without CREATE even when nothing is missing: ask first.
+  const { rows } = await session.execute({ text: `SELECT to_regclass('pages_app.schema_migrations') AS ledger`, values: [] });
+  if (!rows[0]?.ledger) await session.execute({ text: ledgerSql, values: [] });
   for (const statement of buildInstallStatements('pages_app', journal)) {
     await session.execute({ text: statement, values: [] });
   }

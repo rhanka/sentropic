@@ -74,6 +74,24 @@ test('endpoints and database URLs are checked before any adapter starts', () => 
   assert.equal(parsed.artifacts?.browserUpload, false);
   assert.equal(parsed.sessionOptions.adminEmails, 'owner@example.test');
   assert.equal(parsed.comments.PAGES_COMMENTS, 'on');
+  assert.equal(parsed.followSending, true, 'the sending is on by default');
+  assert.equal(parsePagesOptions({ ...artifacts, PAGES_FOLLOW_SENDING: 'off' }).followSending, false,
+    'the operator switch turns the whole sending off');
+});
+
+test('a separate public domain requires a reporting address and must match the tier', () => {
+  const separate = { ...artifacts, PAGES_PUBLIC_BASE: 'preprod.pages-sent-tech.ca' };
+  const contact = 'reports+pages@example.test';
+  assert.throws(() => parsePagesOptions(separate), redacted('PAGES_REPORT_CONTACT'));
+  for (const value of ['private-value', 'a..b@example.test', 'a@-example.test', 'a@example.test, b@example.test', 'a\r\nb@example.test']) {
+    invalid(separate, 'PAGES_REPORT_CONTACT', value);
+  }
+  invalid(separate, 'PAGES_PUBLIC_BASE', 'pages-sent-tech.ca');
+  invalid(legacy, 'PAGES_PUBLIC_BASE', 'preprod.pages-sent-tech.ca');
+  const configured = parsePagesOptions({ ...separate, PAGES_REPORT_CONTACT: contact });
+  assert.equal(configured.separateBase, separate.PAGES_PUBLIC_BASE);
+  assert.equal(configured.reportContact, contact);
+  assert.equal(parsePagesOptions({ ...artifacts, PAGES_PUBLIC_BASE: rawBase }).separateBase, undefined);
 });
 
 test('a late construction failure closes comments, session and artifact pools, clients and sweep timer', (t) => {

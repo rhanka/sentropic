@@ -79,9 +79,11 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!.disabled, false);
   callbacks.paste('echo hello\n');
   assert.equal(socket.sent.some((record) => record.t === 'term.in'), false);
-  button(fixture.root, 'Cancel paste').click();
+  const pastePanel = fixture.root.querySelector<HTMLElement>('[role="group"][aria-label="Send clipboard text to the terminal"]')!;
+  assert.deepEqual([...pastePanel.querySelectorAll('button')].map(button => button.textContent), ['Confirm', 'Cancel']);
+  button(pastePanel, 'Cancel').click();
   callbacks.paste('echo hello\n');
-  button(fixture.root, 'Send paste').click();
+  button(pastePanel, 'Confirm').click();
   const input = () => socket.sent.filter((record) => record.t === 'term.in');
   assert.equal(atob(input()[0].dataB64), 'echo hello\n');
   socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'uncertain' });
@@ -101,7 +103,8 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.match(fixture.root.textContent!, /Paste blocked/);
   button(fixture.root, 'Stop session').click();
   assert.deepEqual(stops, []);
-  button(fixture.root, 'Confirm stop').click();
+  const stopPanel = fixture.root.querySelector<HTMLElement>('[role="group"][aria-label="Stop session"]')!;
+  button(stopPanel, 'Confirm').click();
   assert.deepEqual(stops, [{ ...address, nodeId: 'desk' }]);
   button(fixture.root, 'Tab').click();
   button(fixture.root, 'Enter').click();
@@ -570,7 +573,7 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   assert.equal(button(f.root, 'Try again').hidden, true);
 
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
-  assert.equal(text(), 'The workstation did not open this terminal.');
+  assert.equal(text(), 'The workstation did not open this session.');
   assert.equal(button(f.root, 'Try again').hidden, false);
   button(f.root, 'Try again').click();
   assert.deepEqual(channel(1).slice(2), ['term.close']);
@@ -581,13 +584,13 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   f.sockets[1].emit({ t: 'err', ch: 2, code: 'not-available', retryable: true });
   assert.equal(button(f.root, 'Take control').disabled, true);
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
-  assert.equal(text(), 'The workstation did not open this terminal.');
+  assert.equal(text(), 'The workstation did not open this session.');
   button(f.root, 'Try again').click();
   f.sockets[1].emit({ ...opened, ch: 4 });
   assert.equal(button(f.root, 'Take control').disabled, false);
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
   assert.equal(button(f.root, 'Try again').hidden, true);
-  assert.notEqual(text(), 'The workstation did not open this terminal.');
+  assert.notEqual(text(), 'The workstation did not open this session.');
   assert.deepEqual(channel(1, 4), ['term.open', 'credit'], 'one window for each open');
 });
 

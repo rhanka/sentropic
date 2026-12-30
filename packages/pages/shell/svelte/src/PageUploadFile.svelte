@@ -11,15 +11,25 @@
 </script>
 
 <script lang="ts">
+  import { tick } from 'svelte';
   import { FileUploader } from '@sentropic/design-system-svelte';
   import { translate } from './locale.ts';
 
   let { files = $bindable(), busy }: { files: File[]; busy: boolean } = $props();
+  const uploaderId = $props.id();
   const file = $derived(files[0]);
   const error = $derived(uploadFileError(file));
+
+  async function focusFileControl(next: File[]) {
+    await tick();
+    const field = document.getElementById(uploaderId)?.closest('.st-fileUploader-field');
+    field?.querySelector<HTMLElement>(next.length ? '.st-fileUploader__remove' : '.st-fileUploader__trigger')?.focus();
+  }
 </script>
 
 <FileUploader
+  id={uploaderId}
+  onfiles={focusFileControl}
   label={$translate('Fichier HTML ou ZIP', 'HTML or ZIP file')}
   accept=".html,.zip"
   bind:files
@@ -30,6 +40,6 @@
   removeLabel={(name) => $translate(`Retirer ${name}`, `Remove ${name}`)}
   helperText={$translate('64 Mo maximum. Le ZIP doit contenir un index.html à la racine (120 fichiers au plus, 32 Mo par fichier).', '64 MB maximum. ZIPs need an index.html at the root (up to 120 files, 32 MB per file).')}
   errorText={error === 'too_large' ? $translate('Le fichier dépasse la limite de 64 Mo.', 'The file exceeds the 64 MB limit.')
-    : error === 'html_too_large' ? $translate('Un fichier HTML seul est limité à 32 Mo. Au-delà, envoyez un ZIP.', 'A single HTML file is limited to 32 MB. Use a ZIP above that.')
-    : error === 'invalid_type' ? $translate('Choisissez un fichier .html ou .zip.', 'Choose a .html or .zip file.') : undefined}
+    : error === 'html_too_large' ? $translate('Un fichier HTML seul est limité à 32 Mo. Au-delà, envoie un ZIP.', 'A single HTML file is limited to 32 MB. Use a ZIP above that.')
+    : error === 'invalid_type' ? $translate('Choisis un fichier .html ou .zip.', 'Choose a .html or .zip file.') : undefined}
 />

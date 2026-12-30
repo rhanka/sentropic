@@ -3,12 +3,17 @@ import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { TestContext } from 'node:test';
+import { S3Client } from '@aws-sdk/client-s3';
+import { createPostgresArtifactStore } from '@sentropic/artifacts/adapters/postgres';
+import { createS3BlobStore } from '@sentropic/artifacts/adapters/s3';
 import pg from 'pg';
 import type { Page } from 'playwright-core';
 import { createPagesServer } from '../../../server/app.ts';
 import { createCommentsPgDriver } from '../../../server/comments/driver.ts';
 import { applyCommentsMigrations } from '../../../server/comments/migrate.ts';
+import { deployEntries } from '../../../server/v1/migrations/deploy.ts';
 import { buildInstallScript } from '../../../server/v1/migrations/runner.ts';
+import type { PublicPagesOptions } from '../../../server/v1/public-pages.ts';
 import { importEmptyPreprod } from './empty-import.ts';
 import { startFakeIdp } from './oidc.ts';
 import { client, signIn, site } from './server-http.ts';
@@ -19,7 +24,7 @@ import { startStorage } from './storage-http.ts';
  * a fresh PostgreSQL database, storage and OIDC. Chromium reaches it through
  * openPagesBrowser, which maps the site and every artifact origin to it.
  */
-export async function startReaderStack(t: TestContext, database: string) {
+export async function startReaderStack(t: TestContext, database: string, options: Record<string, string> = {}) {
   const databaseUrl = process.env.DATABASE_URL;
   assert.ok(databaseUrl, 'Run test-pages-db');
   const { Pool } = createRequire(new URL('../../../server/comments/package.json', import.meta.url).href)('pg') as typeof pg;
@@ -33,13 +38,29 @@ export async function startReaderStack(t: TestContext, database: string) {
   const dbUrl = new URL('/' + database, databaseUrl).href;
   const db = new Pool({ connectionString: dbUrl });
   t.after(() => db.end());
+  const importEnv = await installFormerMigrations(db, dbUrl);
+  await db.query(buildInstallScript('pages_app', deployEntries));
+  return { db, ...await startPagesStack(t, dbUrl, { ...importEnv, ...options }) };
+}
+
+/** The published versions of a stack, read as the server reads them. */
+export const contentOf = (db: pg.Pool, endpoint: string) => ({ publication: createPostgresArtifactStore(db), blobs: createS3BlobStore({ bucket: 'pages',
+  client: new S3Client({ endpoint, region: 'test', forcePathStyle: true, credentials: { accessKeyId: 'reader', secretAccessKey: 'reader-secret' } }) }) }) as unknown as
+  PublicPagesOptions['content'];
+
+/** The migrations that the live databases got before a release applied any, and an empty import. */
+export async function installFormerMigrations(db: pg.Pool, databaseUrl: string) {
   const entries = ['0001_ledger.sql', '0002_receipts.sql', '0003_comments_layout.sql'].map((filename) =>
     ({ filename, sql: readFileSync(new URL(`../../../server/v1/migrations/${filename}`, import.meta.url), 'utf8') }));
   await db.query(entries[0].sql);
   await db.query(buildInstallScript('pages_app', entries));
-  const { driver, close } = createCommentsPgDriver(dbUrl);
+  const { driver, close } = createCommentsPgDriver(databaseUrl);
   try { await applyCommentsMigrations(driver); } finally { await close(); }
-  const importEnv = await importEmptyPreprod(db);
+  return importEmptyPreprod(db);
+}
+
+/** The real server on a prepared database, with its own storage and OIDC. */
+export async function startPagesStack(t: TestContext, databaseUrl: string, options: Record<string, string>) {
   const idp = await startFakeIdp(t, site);
   const storage = await startStorage(t);
   const env = {
@@ -52,7 +73,7 @@ export async function startReaderStack(t: TestContext, database: string) {
     PAGES_V1_S3_READER_ACCESS_KEY: 'reader', PAGES_V1_S3_READER_SECRET_KEY: 'reader-secret',
     SESSION_ENCRYPTION_KEY: '01'.repeat(32), READER_TICKET_HMAC_KEY: '02'.repeat(32),
     ADMIN_EMAILS: 'admin@example.test', PAGES_ARTIFACTS: 'on', PAGES_COMMENTS: 'on',
-    DATABASE_URL: dbUrl, ...importEnv, COMMENTS_CURSOR_KEY: '03'.repeat(32),
+    DATABASE_URL: databaseUrl, COMMENTS_CURSOR_KEY: '03'.repeat(32), ...options,
   };
   const server = createPagesServer({ env: { ...env } });
   server.listen(0, '127.0.0.1');
@@ -65,7 +86,7 @@ export async function startReaderStack(t: TestContext, database: string) {
   assert.ok(address && typeof address !== 'string');
   const call = client(address.port);
   const sign = (sub: string, name = sub) => signIn(call, (u) => idp.authorize(u, { claims: { sub, name, email: `${sub}@example.test` } }));
-  return { call, db, port: address.port, sign, idp, storage, env };
+  return { call, port: address.port, sign, idp, storage, env };
 }
 
 /** Reader route statuses and console lines, for assertion messages. */

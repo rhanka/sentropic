@@ -2064,6 +2064,8 @@ export class RemoteBroker {
     };
     if (!this.#sendChannel(channel, {
       t: 'term.opened', ch: channel.ch, sid: channel.sid, generation, incarnation: record.incarnation,
+      // The revision that this site has checked: the page tells a renewed share of the same run from the one that its list still shows.
+      ...(channel.identity.shareRevision !== undefined && { shareRevision: channel.identity.shareRevision }),
       status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size: { ...channel.size },
       chatViewRef: mapping.chat.view.chatViewRef,
     })) return;
@@ -2731,9 +2733,8 @@ export class RemoteBroker {
     if (!audit || !this.#stepUpGate || !audit.isHealthy()) return 503;
     if (!ordinal(command.byteCount, 1) || command.byteCount > 8192) return 413;
     if (!browser || !channel || !mapping || !grant || !lease || lease.epoch !== epoch) return 403;
-    // The first step never carries words (spec 7.6). Neither the handle nor anything else leaves.
-    if (payload.t === 'sx.permission' && (!isRemoteDecision(payload.decision) || 'words' in payload ||
-        payload.answers?.some(answer => answer.words !== undefined))) return 409;
+    // Own words answer a question, never a permission (spec 7.6). Neither the handle nor anything else leaves.
+    if (payload.t === 'sx.permission' && (!isRemoteDecision(payload.decision) || 'words' in payload)) return 409;
     // An answer names the epoch of this controller and the earlier of the grant and lease ends:
     // the workstation takes it only from a positive epoch before that time.
     const frame = payload.t === 'sx.permission'
@@ -2882,6 +2883,7 @@ export class RemoteBroker {
       ackThrough: record.ackThrough,
       origin: record.origin,
       dataB64: record.dataB64,
+      ...(record.chat === true ? { chat: true as const } : {}),
     };
 
     if (!this.#auditGate) {

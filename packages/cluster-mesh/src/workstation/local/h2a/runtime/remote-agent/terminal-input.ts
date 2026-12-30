@@ -33,6 +33,7 @@ import {
   type TerminalReplyFilter
 } from "../../../../terminal/index.js";
 import type { TrunkChannelContext, TrunkTerminalConsumer } from "./trunk-client.js";
+import type { TypingGuard } from "./typing-guard.js";
 import {
   TERMINAL_INPUT_MAX_BYTES,
   type ControlState,
@@ -196,6 +197,8 @@ export interface TerminalInputOptions {
    */
   readonly runnerAuthority?: RunnerAuthorityCheck;
   readonly onAudit?: (event: TerminalInputAuditEvent) => void;
+  /** Asked before a person's bytes, ahead of the share, time and authority checks. It can take two seconds. */
+  readonly typingGuard?: TypingGuard;
   /**
    * RA-3b (BRIEF §7.2–§7.4): the per-lease deadline. When present, an
    * `acquire` must carry `leaseExpiresAtMs` and every PTY mutation is
@@ -1193,16 +1196,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     void releaseLease(existing, "released", existing.queue);
   }
 
-  async function processTermIn(
-    chState: AttachedChannelState,
-    lease: ActiveLeaseState,
-    rec: TermIn,
-    boundary: number | null | undefined
-  ): Promise<void> {
+  /** The same control still holds the terminal. Otherwise the record is answered here. */
+  function stillControls(chState: AttachedChannelState, lease: ActiveLeaseState, rec: TermIn): boolean {
     // An ack carries no epoch. Never send one from a timed-out queue into
     // the next controller's input stream.
-    if (lease.closing && leasesBySid.get(chState.sid) !== lease) return;
-    // Re-check step 1 inside serialized queue in case an earlier queued input closed the epoch.
+    if (lease.closing && leasesBySid.get(chState.sid) !== lease) return false;
     if (
       lease.closing ||
       leasesBySid.get(chState.sid) !== lease ||
@@ -1218,8 +1216,19 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
           ? "stale-epoch"
           : "not-controller";
       sendTermInAck(chState, rec.inSeq, "refused", reason);
-      return;
+      return false;
     }
+    return true;
+  }
+
+  async function processTermIn(
+    chState: AttachedChannelState,
+    lease: ActiveLeaseState,
+    rec: TermIn,
+    boundary: number | null | undefined
+  ): Promise<void> {
+    // Re-check step 1 inside serialized queue in case an earlier queued input closed the epoch.
+    if (!stillControls(chState, lease, rec)) return;
 
     const log = lease.log;
 
@@ -1280,6 +1289,18 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     } else if (rec.origin !== "user") {
       log.recordRefusal(rec.epoch, rec.inSeq, "invalid-input");
       sendTermInAck(chState, rec.inSeq, "refused", "invalid-input");
+      return;
+    }
+
+    const typing = rec.origin === "user" && options.typingGuard
+      ? await options.typingGuard(chState, decodedText, rec.chat === true).catch(() => ({ refused: "state-unknown" as const }))
+      : undefined;
+    // The control can be lost during the wait above.
+    if (typing && !stillControls(chState, lease, rec)) return;
+    if (typing?.refused) {
+      log.recordRefusal(rec.epoch, rec.inSeq, typing.refused);
+      sendTermInAck(chState, rec.inSeq, "refused", typing.refused);
+      audit("terminal-input", chState.ch, chState.sid, { result: "refused", reason: typing.refused });
       return;
     }
 
@@ -1372,9 +1393,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
 
     // 10. Call host write, settle and ack. The reserve above is already durable.
     lease.writeInFlight = true;
+    typing?.note("writing");
     try {
-      await lease.port.write(lease.lease, decodedText);
+      if (!typing?.waits) await lease.port.write(lease.lease, decodedText);
       lease.writeInFlight = false;
+      typing?.note("applied");
       if (leasesBySid.get(chState.sid) !== lease) return;
       if (!lease.incarnationEnded) {
         log.settle(rec.epoch, rec.inSeq, "applied");
@@ -1386,6 +1409,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       audit("terminal-input", chState.ch, chState.sid, { result: "applied" });
     } catch (err) {
       lease.writeInFlight = false;
+      if (getHostErrorCode(err) !== null) typing?.note("refused");
       if (leasesBySid.get(chState.sid) !== lease) return;
       if (getHostErrorCode(err) !== null) {
         if (!lease.incarnationEnded) {

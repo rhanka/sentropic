@@ -91,7 +91,7 @@ test('approval preserves drafts and reports success, failure and changed text fo
     await page.route(listingUrl, route => route.fulfill({ status: 500, json: { code: 'internal_error' } }));
     await approve.focus();
     await page.keyboard.press('Enter');
-    await doors.getByText(/Written by an AI, approved by you on/).waitFor();
+    await doors.getByTitle(/Written by an AI, approved by you on/).waitFor();
     await doors.getByRole('button', { name: 'Edit comment' }).and(page.locator(':focus')).waitFor();
     assert.equal(await doors.getByText('edited', { exact: true }).count(), 0);
     assert.equal(await approve.count(), 0);
@@ -117,8 +117,8 @@ test('approval preserves drafts and reports success, failure and changed text fo
     await doors.getByRole('button', { name: 'Edit comment' }).click();
     await doors.getByRole('textbox', { name: 'Edit comment' }).fill('Doors open at half past nine.');
     await doors.getByRole('button', { name: 'Save', exact: true }).click();
-    await page.getByText(/Written by an AI, edited and approved by you on/).waitFor();
-    await page.locator(`[data-comment-id="${arrived}"]`).getByText('Written by an AI, not approved yet').waitFor();
+    await page.getByTitle(/Written by an AI, edited and approved by you on/).waitFor();
+    await page.locator(`[data-comment-id="${arrived}"]`).getByTitle('Written by an AI, not approved yet').waitFor();
     await kept.waitFor();
     await returnToDraft.click();
     await draft.and(page.locator(':focus')).waitFor();
@@ -161,7 +161,7 @@ test('approval preserves drafts and reports success, failure and changed text fo
     }
     await stale.getByRole('alert').getByText('This text changed in the meantime. Read it again, then approve it.').waitFor();
     await stale.getByText('Lunch is at one.', { exact: true }).and(page.locator(':focus')).waitFor();
-    assert.equal(await stale.getByText('Written by an AI, not approved yet').count(), 1);
+    assert.equal(await stale.getByTitle('Written by an AI, not approved yet').count(), 1);
     assert.equal(await pending.count(), 1);
     assert.equal(writes, 1);
     const unattributed = page.locator(`[data-comment-id="${unknown}"]`);

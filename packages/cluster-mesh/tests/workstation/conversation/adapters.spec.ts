@@ -71,6 +71,29 @@ it.each(['codex', 'vibe', 'gemini', 'agy', 'muse', 'opencode'] as const)(
     stream.close();
   });
 
+it('reads its pages with the polled reader, which the registry keeps beside the fresh one', async () => {
+  const { stream, adapter, records } = fixture(true, true, 'muse');
+  const { probe, open } = adapter;
+  const fresh = vi.fn<Adapter['probe']>(async () => ({ state: 'refused' }));
+  const polling = new ConversationStream(root.identity, root.sid, {
+    adapterFor: async () => ({ cli: 'muse', probe: fresh, open, polled: { cli: 'muse', probe, open } }),
+    cliHost: 'muse', inspectRoot: async () => root, installed: () => true, now: () => 1, onWithdrawn: vi.fn(),
+  });
+  stream.close();
+  const watch = { v: 1, t: 'x-sx-watch', s: 1, ch: 3, sid: root.sid, producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131072 } as const;
+  expect(polling.attach({ ...root, root, ch: 3, cliHost: 'muse', allowed: () => true,
+    handoff: async dispatch => dispatch(() => true),
+    send(record) { records.push(record); return Buffer.byteLength(JSON.stringify(record)); } }, watch, false)).toBe(true);
+  await polling.tick();
+  expect(probe).toHaveBeenCalled();
+  expect(fresh).not.toHaveBeenCalled();
+  polling.close();
+  const registry = createRegistry();
+  expect((await registry('muse'))?.polled?.cli).toBe('muse');
+  expect((await registry('codex'))?.polled).toBeUndefined();
+});
+
 it('selects only known hosts and loads each adapter present in the tree', async () => {
   const registry = createRegistry();
   expect(cliHost('../../other')).toBeNull();

@@ -55,7 +55,7 @@ assert.notEqual(origin, issuerOrigin);
 
 const workspaceHeading = (page, shell) => page.getByRole('button', { name: shell.workspace, exact: true });
 const workspaceSessions = (page, shell) => workspaceHeading(page, shell).locator('xpath=ancestor::li[1]').getByRole('list');
-const sessionRow = (page, shell) => workspaceSessions(page, shell).getByRole('button', { name: shell.name, exact: true });
+const sessionRow = (page, shell) => workspaceSessions(page, shell).getByRole('button', { name: new RegExp('^' + shell.name + ' · ') });
 
 const field = '#conversation textarea';
 const sendButton = page => page.getByRole('button', { name: 'Send message', exact: true });
@@ -168,7 +168,7 @@ async function enroll(page) {
     await page.getByText(fingerprint, { exact: true }).waitFor();
     assert.deepEqual(await page.locator('dd').allTextContents(), [name, origin, fingerprint, 'View and control']);
     const opened = page.context().waitForEvent('page', { timeout: 15000 });
-    await page.getByRole('button', { name: 'Approve with passkey' }).click();
+    await page.getByRole('button', { name: 'Confirm' }).click();
     const popup = await opened;
     await popup.getByRole('button', { name: 'Sign in with passkey' }).waitFor({ timeout: 30_000 });
     assert.equal(new URL(popup.url()).origin, issuerOrigin);
@@ -195,7 +195,7 @@ async function signIn(page) {
     assert.equal(await workspaceHeading(page, shell).isVisible(), true, `${shell.workspace} is visible`);
     assert.equal(await sessionRow(page, shell).isVisible(), true, `${shell.name} is listed under ${shell.workspace}`);
   }
-  const sameNamedRows = page.getByRole('button', { name: shells.main.name, exact: true });
+  const sameNamedRows = page.getByRole('button', { name: new RegExp('^' + shells.main.name + ' · ') });
   assert.equal(await sameNamedRows.count(), 2);
   // Unknown tools carry no approved symbol and cannot contribute a label.
   const row = sessionRow(page, shells.main);
@@ -354,7 +354,7 @@ async function cancellation(page) {
   await page.getByRole('button', { name: 'Disconnect Remote', exact: true }).click();
   // Stopping retires the current link. Only its replacement can carry a recovery challenge.
   const replacement = page.waitForEvent('websocket', { timeout: 15_000 }).then(socket => socket.waitForEvent('framereceived'));
-  await page.getByRole('button', { name: 'Confirm stop all', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
   const before = (await gate()).events.filter(({ t }) => t === 'term-in' || t === 'term-ctl');
   await assertStopped(page, before);
   await replacement;

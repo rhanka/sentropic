@@ -80,7 +80,7 @@ async function fixture(t: TestContext, claimsSupported?: string[]) {
   const env = {
     PAGES_ARTIFACTS: 'on', DATABASE_URL: db.href, ...importEnv, PUBLIC_URL: site, PAGES_RAW_BASE: rawBase,
     PAGES_SESSION_DATABASE_URL: db.href,
-    OIDC_ISSUER: idp.issuer, ADMIN_EMAILS: adminEmail, PAGES_LOOKUP_ATTEMPTS_PER_HOUR: '1',
+    OIDC_ISSUER: idp.issuer, ADMIN_EMAILS: adminEmail, PAGES_LOOKUP_ATTEMPTS_PER_HOUR: '2',
     PAGES_V1_S3_ENDPOINT: `http://127.0.0.1:${address.port}`, PAGES_V1_S3_REGION: 'test', PAGES_V1_S3_BUCKET: 'pages',
     PAGES_V1_S3_WRITER_ACCESS_KEY: 'writer', PAGES_V1_S3_READER_ACCESS_KEY: 'reader',
     PAGES_V1_S3_WRITER_SECRET_KEY: 'writer-signing-test-value', PAGES_V1_S3_READER_SECRET_KEY: 'reader-signing-test-value',
@@ -280,8 +280,9 @@ test('invitation redemption, package ACL lifetime, comments authority and audite
       { headers: { Cookie: ownerSession } });
     const found = await lookup();
     assert.equal(found.status, 200, found.body);
-    assert.deepEqual(JSON.parse(found.body), [{ userRef: viewerRef, displayName: 'invitee', emailHint: 'i***@example.test' }]);
-    assert.equal((await lookup()).status, 429);
+    assert.deepEqual(JSON.parse(found.body), { registered: true,
+      people: [{ userRef: viewerRef, displayName: 'invitee', emailHint: 'i***@example.test' }] });
+    assert.equal((await lookup()).status, 429, 'the invitation and the search both count');
     const [redeemed] = await sharing.list(id, f.owner);
     assert.deepEqual([redeemed.grantId, redeemed.pending, redeemed.role], [invitation.grantId, false, 'commenter']);
     assert.equal((await f.post('/reader-consents/grant', viewerSession, { pageId: id, releaseId: original })).status, 204);

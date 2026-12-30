@@ -71,6 +71,17 @@ test('should dispatch source suites without waiting for the production image', (
   assert.ok(!matrix.some(row => ['smoke', 'limit'].includes(row.suite)));
 });
 
+test('should enforce exact skip counts for both Pages PostgreSQL shards', () => {
+  const steps = jobs['test-api-unit-integration'].steps;
+  const main = steps.find(step => step.if === "matrix.suite == 'pages-postgres'").run;
+  const frame = steps.find(step => step.if === "matrix.suite == 'pages-postgres-frame'").run;
+  assert.match(main, /PAGES_DB_EXPECTED_SKIPS=2 ENV=test-ci-pages\b/);
+  assert.match(frame, /PAGES_DB_EXPECTED_SKIPS=0 ENV=test-ci-pages-frame\b/);
+  const gate = readFileSync('packages/pages/Makefile', 'utf8');
+  assert.match(gate, /expected="\$\(PAGES_DB_EXPECTED_SKIPS\)"; skipped="\$\$\(total skipped\)"/);
+  assert.match(gate, /\[ "\$\$skipped" = "\$\$expected" \] \|\| .*exit 1/);
+});
+
 test('should keep both production suites and reject either missing result', () => {
   assert.deepEqual(jobs['test-api-sut'].needs, ['changes', 'build-api-image', 'build-api-tool-image']);
   assert.equal(jobs['test-api-sut'].env.API_TEST_SUT, '1');

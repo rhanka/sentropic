@@ -1,0 +1,69 @@
+// T8: 256 transfers for one account and 500 in all; the next one is refused, and a free place serves again.
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import https from 'node:https';
+import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { ask, REFUSAL, same, through } from './lib.mjs';
+import { FILES } from './pages.mjs';
+
+const path = (letter, mode = 'hold') => `/file/double/${mode}?account=${letter.repeat(64)}`;
+const held = () => new Promise((resolve, reject) => {
+  https.get({ host: 'minio', port: 9000, path: '/control/held', rejectUnauthorized: false }, (res) => res.on('data', (d) => resolve(Number(d)))).on('error', reject);
+});
+/** Opens a transfer that stays open; resolves once two buffers have arrived. */
+const hold = (letter) => new Promise((resolve, reject) => {
+  const req = http.get({ host: 'nginx', port: 8082, path: path(letter), agent: false }, (res) => {
+    let size = 0;
+    res.on('data', (part) => { size += part.length; if (size > 30_000) resolve(req); }).on('error', () => {});
+    res.on('end', () => reject(new Error(`${res.statusCode} after ${size} bytes`)));
+  }).on('error', reject);
+});
+/** Opens a transfer and stops reading after the first bytes, while the store goes on sending. */
+const stall = (letter) => new Promise((resolve, reject) => {
+  const req = http.get({ host: 'nginx', port: 8082, path: path(letter, 'flood'), agent: false }, (res) => {
+    if (res.statusCode !== 200) return reject(new Error(String(res.statusCode)));
+    return res.on('error', () => {}).once('data', () => { res.pause(); resolve(req); });
+  }).on('error', reject);
+});
+const many = (count, open, letter) => Promise.all(Array.from({ length: count }, () => open(letter)));
+async function until(condition, what) {
+  for (let i = 0; i < 50; i++) { if (await condition()) return; await sleep(100); }
+  assert.fail(what);
+}
+async function release(requests) {
+  const before = await held();
+  requests.forEach((req) => req.destroy());
+  await until(async () => await held() === before - requests.length, 'the store still sees the released transfers');
+}
+
+test('T8 one account: 256 transfers are served, the 257th is refused, other accounts are not affected', async () => {
+  const all = await many(256, hold, 'a');
+  assert.equal(await held(), 256);
+  same(await ask(path('a')), REFUSAL);
+  same(await ask(path('a').replace('hold', 'hold.html')), REFUSAL);
+  assert.equal(await held(), 256, 'a refused transfer never reaches the store');
+  const other = await hold('b');
+  await release([all.pop()]);
+  all.push(await hold('a'), other);
+  same(await ask(path('a')), REFUSAL);
+  await release(all);
+});
+
+test('T8 all accounts: 500 transfers are served, the 501st is refused', async () => {
+  const all = [...await many(250, hold, 'c'), ...await many(250, hold, 'd')];
+  assert.equal(await held(), 500);
+  same(await ask(path('e')), REFUSAL);
+  await release([all.pop()]);
+  all.push(await hold('e'));
+  same(await ask(path('e')), REFUSAL);
+  await release(all);
+});
+
+test('T8 500 visitors who stop reading: no transfer is lost in the memory of the pod', async () => {
+  const all = [...await many(250, stall, '1'), ...await many(250, stall, '2')];
+  for (let i = 0; i < 5; i++) { await sleep(1000); assert.equal(await held(), 500); }
+  assert.equal((await ask('/livez', { port: 9092 })).status, 204);
+  await release(all);
+  await through('/file/double/ok', FILES['file.txt']);
+});

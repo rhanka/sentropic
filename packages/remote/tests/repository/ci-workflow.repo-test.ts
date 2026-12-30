@@ -76,11 +76,15 @@ test('Pages runs the joint code checks without the image-dependent Remote suite'
     + 'make -f apps/joint/Makefile typecheck-joint lint-joint ENV=test-ci-joint');
   const commands = tests.steps!.filter(step => step.run?.includes('ENV=test-ci-pages') || step.run?.includes('ENV=test-ci-joint'));
   assert.deepEqual(commands.map(step => step.if), [
-    "matrix.suite == 'pages-joint'", "matrix.suite == 'pages-postgres'", "matrix.suite == 'pages-joint'",
+    "matrix.suite == 'pages-joint'", "matrix.suite == 'pages-postgres'",
+    "matrix.suite == 'pages-postgres-frame'", "matrix.suite == 'pages-joint'",
   ]);
   assert.equal(commands[0].run, 'make test-pages ENV=test-ci-pages');
-  assert.equal(commands[1].run, 'make -f packages/pages/Makefile test-pages-db ENV=test-ci-pages');
-  const joint = commands[2].run!;
+  const db = 'make -f packages/pages/Makefile test-pages-db';
+  assert.equal(commands[1].run?.trim().replace(/ \\\n +/g, ' '),
+    db + " SCOPE='$(filter-out packages/pages/tests/artifact-frame.test.ts,$(wildcard packages/pages/tests/*.test.ts))' PAGES_FOLLOW_SCREENSHOTS=1 PAGES_DB_EXPECTED_SKIPS=2 ENV=test-ci-pages");
+  assert.equal(commands[2].run, db + ' SCOPE=packages/pages/tests/artifact-frame.test.ts PAGES_DB_EXPECTED_SKIPS=0 ENV=test-ci-pages-frame');
+  const joint = commands[3].run!;
   assert.ok(joint.startsWith('make -f apps/joint/Makefile test-joint '));
   assert.ok(joint.includes("SCOPE='$(filter-out apps/joint/tests/remote-real.test.ts,$(wildcard apps/joint/tests/*.test.ts apps/joint/tests/*.spec.ts))'"));
   assert.ok(joint.trimEnd().endsWith(' ENV=test-ci-joint'));
@@ -96,7 +100,7 @@ test('publication, receipts and final verdict require both shared matrices and p
     assert.deepEqual(job.permissions, { contents: 'read' });
     assert.deepEqual(job.strategy, {
       'fail-fast': false, matrix: '${{ fromJSON(needs.changes.outputs.' + output + ') }}',
-      ...(id === 'api-static' ? {} : { 'max-parallel': 27 }),
+      ...(id === 'api-static' ? {} : { 'max-parallel': 28 }),
     });
     assert.match(job['timeout-minutes']!, /pages-?'\)? && 20 \|\| 360/);
     assert.equal(job['continue-on-error'], undefined);

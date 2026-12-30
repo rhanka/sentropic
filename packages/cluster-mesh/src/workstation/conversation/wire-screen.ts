@@ -2,7 +2,7 @@ import { isClaudeFrame } from "../../trunk/claude-change.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { TurnEvent } from "./claude-turns.js";
 import type { Caps, Item } from "./adapters/contract.js";
-import { isSxRecord, sanitizeTrunkLabel, type SxEvent } from '../../trunk/index.js';
+import { isSxRecord, sanitizeTrunkLabel, trunkLabelJcsBytes, trunkLabelUtf8Bytes, type SxEvent } from '../../trunk/index.js';
 import { contentDelta, extractText, isProjection, isTurnDelta, screenedEvent, splitText, wireToolName } from './wire-text.js';
 import { screened } from './masking.js';
 export { screenedEvent } from './wire-text.js';
@@ -62,6 +62,36 @@ export function screenedSummary(record: RecordBody): RecordBody {
   return result;
 }
 
+/** Where a session stands and what its page can do: copied as they are, then checked below. */
+export const placementKeys = ['portfolioId', 'portfolioName', 'portfolioOrder', 'repoId', 'repoOrder', 'role', 'parentSid',
+  'canSend', 'canAnswer', 'canRead'] as const;
+
+const isUlid = (value: unknown) => typeof value === 'string' && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(value);
+const isOrder = (value: unknown) => Number.isInteger(value) && Number(value) >= 0 && Number(value) <= 999;
+/** One line without a control, direction or invisible sign. */
+const isLine = (value: unknown, max: number): value is string => typeof value === 'string' && value.trim() !== '' &&
+  !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value) && trunkLabelUtf8Bytes(value) <= max && trunkLabelJcsBytes(value) <= max;
+
+/** A bad value removes its field, and the three portfolio fields together. It never removes the row. */
+function cleanPlacement(row: RecordBody): void {
+  for (const [key, max] of [['portfolioName', 64], ['role', 40]] as const) {
+    const value = row[key];
+    const safe = isLine(value, max) ? screened(value) : undefined;
+    if (isLine(safe, max)) row[key] = safe;
+    else delete row[key];
+  }
+  if (!isUlid(row.portfolioId) || row.portfolioName === undefined ||
+      (row.portfolioOrder !== undefined && !isOrder(row.portfolioOrder))) {
+    delete row.portfolioId;
+    delete row.portfolioName;
+    delete row.portfolioOrder;
+  }
+  if (!isUlid(row.repoId)) delete row.repoId;
+  if (row.repoId === undefined || !isOrder(row.repoOrder)) delete row.repoOrder;
+  if (typeof row.parentSid !== 'string' || !/^[np]-[0-9a-f]{32}$/.test(row.parentSid) || row.parentSid === row.sid) delete row.parentSid;
+  for (const key of ['canSend', 'canAnswer', 'canRead']) if (typeof row[key] !== 'boolean') delete row[key];
+}
+
 const rows = new WeakSet<object>();
 
 /** Both catalogue planners measure these exact rows before spending credit. */
@@ -71,6 +101,7 @@ export function screenedCatalogueRow(row: RecordBody): RecordBody {
     if (typeof label === 'string') row[key] = sanitizeTrunkLabel(screened(label));
   }
   if (typeof row.cliHost === 'string' && screened(row.cliHost) !== row.cliHost) delete row.cliHost;
+  cleanPlacement(row);
   rows.add(Object.freeze(row));
   return row;
 }

@@ -55,14 +55,38 @@ unknown in this repo. Never print or log credential values.
 
 Recovery procedure: unknown.
 
+## Migrations applied by a release
+
+A release applies the files listed in `server/v1/migrations/deploy.ts` before the server starts. The
+server applies none of them, because its role creates nothing. The files up to `0009` are older than this step.
+
+- The Job `pages-migration` runs after `remote-migration` and before the server is replaced. It has the
+  image, resources, account and network label of that Job, one attempt and five minutes.
+- Both files run with the login of the server (Secret `pages-db`, key `DATABASE_URL`). Today it is
+  `pages_migration`, the owner of the tables. `install.sql` refuses any other role. One transaction applies the files that the ledger
+  does not have, then gives `pages_runtime` its rights on their tables. A second run changes nothing.
+- `check.sql` makes the changes that the server makes, and keeps none.
+- `0011_public_checks.sql` adds the version that visitors see to `public_pages`, and `public_checks`, one line for each version checked.
+  A page opened before it has no version yet: the server checks its present one in the minutes that follow, then shows it.
+- Before the server moves to `pages_runtime`, this Job needs its own Secret with the login of the owner.
+- A failure stops the release, and the former server stays in place. Read the log of the Job, correct the
+  cause, then delete the Job and the ConfigMap `apps-release-restore`.
+- A file only adds, so that the former server also works on the new database. To add one, list it in
+  `deploy.ts`, grant its tables to `pages_runtime` and complete `check.sql`.
+
 ## Runtime grant contract (comments self-heal)
 
-The `DATABASE_URL` role is the role that heals. At every comments open it
-re-executes the ledger bootstrap, journals `pages_app` `0002_receipts.sql` and
-`0003_comments_layout.sql`, then applies the cluster-mesh comment assets and
-becomes the owner of every table and index it creates in `cluster_mesh`.
+On a complete database, a comments open creates nothing: the role
+`pages_runtime`, without `CREATE`, is enough. The rest of this section is about
+a database where something is missing.
 
-The runtime role must hold all of:
+The `DATABASE_URL` role is the role that heals. A comments open executes the
+ledger bootstrap when there is no ledger, journals `pages_app`
+`0002_receipts.sql` and `0003_comments_layout.sql`, then applies the
+cluster-mesh comment assets and becomes the owner of every table and index it
+creates in `cluster_mesh`.
+
+To heal, the runtime role must hold all of:
 
 - `CREATE` on the database (for `CREATE SCHEMA IF NOT EXISTS pages_app` at
   `apps/pages/server/v1/migrations/0001_ledger.sql:2`, and for
@@ -126,9 +150,8 @@ non-comments traffic is unaffected.
 
 Notes for operators:
 
-- `0001_ledger.sql` is an unjournaled bootstrap re-executed at every open, so
-  the ledger deliberately has no `0001` row; a missing `0001` row in a ledger
-  audit is not corruption.
+- `0001_ledger.sql` is an unjournaled bootstrap, so the ledger deliberately has
+  no `0001` row; a missing `0001` row in a ledger audit is not corruption.
 - Read-only instances (`PAGES_ARTIFACTS=readonly` or `off`) never heal: they
   serve from a pre-healed database and answer 503 on an unhealed one. Never
   point a read-only instance at a database that must stay untouched.

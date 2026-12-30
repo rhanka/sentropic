@@ -1,0 +1,21 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: pages-public-content
+  namespace: sentropic-apps-remote-preprod
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'HostRegexp(`^[a-z0-9-]+[.]preprod[.]pages-sent-tech[.]ca$`)'
+      priority: 1000
+      observability:
+        accessLogs: false
+        tracing: false
+        metrics: true
+      services:
+        - name: pages
+          port: 8081
+          passHostHeader: true
+  tls:
+    secretName: pages-public-tls

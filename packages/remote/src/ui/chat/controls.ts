@@ -4,6 +4,7 @@ import type { MessageKey } from '../i18n/messages.ts';
 import { setLabel, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 import type { Commands } from './commands.ts';
+import { draftInput } from './drafts.ts';
 import { surfaceOf } from './surface.ts';
 
 // What keeps a text says the same here and in the terminal.
@@ -14,26 +15,48 @@ const SHARED: Readonly<Record<string, MessageKey>> = {
 /** The field has this many rows at most, where its browser cannot give it the height of its text: the sheet does it elsewhere. */
 const ROWS = 5;
 
+/** These keep a field closed for a while. It says so itself. */
+const CLOSED = ['approval', 'waiting', 'unstated', 'unsendable', 'busy', 'blocked', 'stuck', 'stalled'];
+
 /** Keep the visible button and the command's delivery status in sync, including after a reconnect. */
-export function controlState(doc: Document, commands: Commands, closed: boolean, hasStatus: boolean) {
+export function controlState(doc: Document, commands: Commands, closed: boolean, hasStatus: boolean, approval: MessageKey = 'chat.approval') {
   const label = (value: string) => {
-    const key = SHARED[value] ?? `chat.${value}`;
-    return Object.hasOwn(messages, key) ? t(doc, key as MessageKey) : '';
+    if (value === 'approval') return t(doc, approval);
+    const own = `chat.unread.${value}`;
+    const key = value === 'unconfirmed' && !commands.doubt ? SHARED[value] : value === 'unconfirmed' && !commands.unread ? 'chat.unconfirmed'
+      : (commands.unread || (commands.says && value === 'connecting') || (value === 'kept' && commands.why)) && Object.hasOwn(messages, own) ? own : SHARED[value] ?? `chat.${value}`;
+    return Object.hasOwn(messages, key) ? t(doc, key as MessageKey, { sign: '', word: '', ...commands.misread }) : '';
   };
   const { draft, outcome, reach, running, stopping } = commands;
-  const reason = commands.blocked();
-  const reasonText = hasStatus ? '' : label(reason);
+  const held = commands.blocked();
+  // Without a thread, what was cut is the session itself.
+  const reason = commands.says && hasStatus && held === 'cut' ? 'connecting' : held;
+  // An empty thread says « no messages yet », and not why a text cannot leave.
+  const own = ['unsendable', 'unstated', 'busy', 'blocked', 'stuck', 'stalled', commands.misread?.key].includes(reason);
+  // Without a text, there is none to keep while the conversation comes: a line there would only come and go.
+  const reasonText = (reason === 'connecting' ? !draft : hasStatus && !own) ? '' : label(reason);
   // A receipt for an earlier message must not suggest a pending approval succeeded.
-  const hint = (outcome === 'applied' && reason === 'approval') ||
-    (outcome === 'kept' && (reasonText || (hasStatus && reason === 'waiting'))) ?
+  const hint = commands.why ? label(outcome) + ' ' + label('why.' + commands.why) : (outcome === 'applied' && reason === 'approval') ||
+    ((outcome === 'kept' || (outcome === 'unconfirmed' && !commands.doubt)) && (reasonText || (hasStatus && reason === 'waiting'))) ?
     reasonText : label(outcome) || reasonText;
   const actionKey: MessageKey = stopping ? 'chat.stopping' : running ? 'chat.stop' :
     reach === 'asking' ? 'chat.sending' : 'chat.send';
+  // Nothing can leave, and nothing is written yet: a draft would wait for nothing. While the agent works, it waits for the end.
+  const idle = commands.says && !draft && ['waiting', 'unstated', 'unsendable', 'blocked', 'stuck'].includes(reason);
+  const readOnly = closed || outcome === 'uncertain' || commands.locked || commands.shut || idle;
+  /** How a text that did not leave comes back to the person: in the field, or as a copy when nobody writes there any more. */
+  const back = !draft ? undefined : readOnly && (closed || commands.over) ? 'copy' : commands.held ? 'field' : undefined;
+  /** What stands in the empty field in place of its invitation. It is not said again under it. */
+  const why = readOnly && !draft && CLOSED.includes(reason) ? label(reason) : '';
+  const fieldReason = closed ? 'feed.closed' : held;
+  const fieldWhy = CLOSED.includes(fieldReason) || ['feed.closed', 'cut', 'connecting', 'unavailable', 'late',
+    commands.misread?.key].includes(fieldReason) ? label(fieldReason) : '';
+  const stopNotice = ['unstopped', 'stopUnsent', 'stopLate', 'stopBehind'].includes(outcome) ? label(outcome) : '';
   return {
-    draft, running, actionKey, hint, controlNotice: commands.controlNotice,
-    disabled: closed && !draft, readOnly: closed || outcome === 'uncertain',
-    blocked: closed || reach === 'off' || reach === 'over' ||
-      (running ? stopping : reach === 'asking' || !!reason || !draft.trim()),
+    draft, back, running, actionKey, why, fieldWhy, stopNotice, hint: hint === why ? '' : hint, controlNotice: commands.controlNotice,
+    disabled: closed && !draft, readOnly,
+    blocked: closed || (reach === 'off' && !commands.seen) || reach === 'over' ||
+      (running ? stopping : commands.shut || reach === 'asking' || !!reason || !draft.trim()),
   };
 }
 
@@ -70,25 +93,31 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
   // The keyboard of a phone has one key for a new line: it does not send. A physical one has two.
   const touch = win.matchMedia?.('(hover: none) and (pointer: coarse)');
   let composing = false;
-  input.addEventListener('compositionstart', () => { composing = true; });
+  const edits = draftInput();
+  input.addEventListener('compositionstart', () => { composing = true; commands.protectDraft(); });
   input.addEventListener('compositionend', () => { composing = false; });
   input.addEventListener('keydown', event => {
     if (event.key !== 'Enter' || composing || event.isComposing || event.shiftKey || touch?.matches) return;
     event.preventDefault();
     if (!event.repeat) submit('keyboard');
   });
-  input.addEventListener('input', () => { fit(); emit(composer, 'st-draft-change', { value: input.value }); });
+  input.addEventListener('beforeinput', event => edits.before(input, event as InputEvent));
+  input.addEventListener('input', event => {
+    fit();
+    emit(composer, 'st-draft-change', { value: input.value, appended: edits.after(input, event as InputEvent) });
+  });
   composer.addEventListener('st-draft-change', event => {
     if (input.disabled || input.readOnly) return;
-    commands.edit((event as CustomEvent).detail.value);
+    const { value, appended } = (event as CustomEvent).detail;
+    commands.edit(value, appended);
     render();
   });
   composer.addEventListener('st-submit', event => commands.send((event as CustomEvent).detail.message));
   composer.addEventListener('st-stop', () => commands.stop());
 
-  function render(closed = false, hasStatus = false) {
+  function render(closed = false, hasStatus = false, _live?: boolean, _partial?: boolean, approval?: MessageKey) {
     // A text that can no longer leave can still be copied.
-    const { disabled, readOnly, running, actionKey: said, blocked, hint: status } = controlState(doc, commands, closed, hasStatus);
+    const { disabled, readOnly, running, actionKey: said, blocked, why, hint: status } = controlState(doc, commands, closed, hasStatus, approval);
     input.disabled = disabled;
     const busy = commands.outcome === 'pending';
     input.readOnly = readOnly;
@@ -98,6 +127,7 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
     }
     const who = agent();
     for (const attribute of ['placeholder', 'aria-label']) setLabel(input, who ? 'chat.messageTo' : 'chat.message', attribute, { agent: who });
+    if (why) input.placeholder = why;
     const glyph = running ? 'stop' : 'send';
     if (main.dataset.icon !== glyph) {
       main.dataset.icon = glyph;

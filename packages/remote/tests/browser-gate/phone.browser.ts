@@ -19,12 +19,12 @@ const fr = (key: MessageKey) => messages[key].fr;
 
 /** The session of `events` opened with a tap. `ready` comes before it, once the page is there. */
 async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (page: Page) => Promise<unknown> = async () => {},
-  shareRevision?: string) {
-  const browser = await liveBrowser(t, {}, 'fr-CA', 'light', PHONE);
+  shareRevision?: string, locale: 'fr' | 'en' = 'fr') {
+  const browser = await liveBrowser(t, {}, locale === 'fr' ? 'fr-CA' : 'en-US', 'light', PHONE);
   const { live, page } = browser;
   await ready(page);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name, ...(shareRevision && { shareRevision }) }, events);
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).tap();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + name + ' · ') })).tap();
   const conversation = page.locator('#conversation');
   const thread = conversation.getByRole('log');
   const call = (tool: string) => conversation.locator('.st-collapsible').filter({ has: page.getByRole('button', { name: new RegExp(`^${tool} ·`) }) });
@@ -310,7 +310,7 @@ test('should keep typing in the same field when the conversation becomes known',
     (ready) => ready.route('**/bootstrap*', async (route) => { await hold.answered; await route.continue(); }));
   const field = conversation.getByRole('textbox');
   await field.fill('make ');
-  assert.equal(await conversation.locator('.compose button').isDisabled(), true);
+  assert.equal(await conversation.getByTestId('chat-composer-send-button').isDisabled(), true);
   hold.open();
   await conversation.getByText('All three checks passed.').waitFor();
   await page.keyboard.type('chart');
@@ -365,6 +365,9 @@ const inSight = (part: Locator) => part.evaluate((node) => new Promise<boolean>(
 }));
 const cardOf = (page: Page) => page.locator('#conversation .st-chatRequest');
 const sendOf = (page: Page) => page.getByRole('button', { name: fr('chat.send'), exact: true });
+const sentText = (page: Page, text: string) => page.locator('#conversation [role=log] .st-chatMessage--user')
+  .filter({ has: page.getByText(text, { exact: true }) });
+const received = (page: Page, text: string) => sentText(page, text).getByText(fr('chat.received'), { exact: true });
 const acquires = (desk: Awaited<ReturnType<typeof opened>>['desk']) =>
   desk.all('term.ctl').filter(frame => frame.action === 'acquire').length;
 
@@ -431,8 +434,9 @@ async function drafted(t: TestContext) {
   return { ...session, send, input, text };
 }
 
-test('should take control once and submit one draft on a double tap', async t => {
-  const { desk, page, input, text, send } = await drafted(t);
+for (const reconnect of [false, true]) test('should show one echo of a double tap' + (reconnect ? ' after reconnect' : ''), async t => {
+  const session = await drafted(t);
+  const { desk, page, input, text, send } = session;
   assert.equal(acquires(desk), 0);
   desk.says.control = 'later';
   const { x, y } = await middle(send);
@@ -440,9 +444,43 @@ test('should take control once and submit one draft on a double tap', async t =>
   await page.touchscreen.tap(x, y);
   await desk.next('term.ctl', frame => frame.action === 'acquire');
   assert.deepEqual([acquires(desk), desk.typed(), await input.inputValue()], [1, '', text]);
+  const attempt = sentText(page, text);
+  await attempt.getByText(fr('chat.sending'), { exact: true }).waitFor();
+  assert.equal(await received(page, text).count(), 0);
+  assert.equal(await page.locator('.compose [role=status]').count(), 0);
   desk.grant();
-  await page.getByText(fr('chat.applied')).waitFor();
+  await received(page, text).waitFor();
   assert.deepEqual([acquires(desk), desk.typed(), await input.inputValue()], [1, text + '\r', '']);
+  const echo = tape('month-delivered');
+  echo.user(text);
+  echo.words('I will review the month.');
+  echo.done();
+  if (reconnect) await cut(session, async () => {
+    await page.getByText(fr('chat.feed.offline')).waitFor();
+    desk.goOn(echo.events);
+  }); else desk.goOn(echo.events);
+  await page.getByRole('log').getByText('I will review the month.', { exact: true }).waitFor();
+  assert.equal(await attempt.count(), 1);
+  assert.equal(await received(page, text).count(), 1);
+});
+
+test('should keep a single paste over the sent text when its Return is acknowledged', async t => {
+  const { desk, page, context, input, send, text } = await drafted(t);
+  const acknowledge = desk.holdReturn();
+  await send.tap();
+  await desk.next('term.in', frame => frame.dataB64 === 'DQ==');
+  assert.equal(await received(page, text).count(), 0);
+
+  const replacement = text + ' and the year';
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
+  await page.evaluate(value => navigator.clipboard.writeText(value), replacement);
+  await input.evaluate((field: HTMLTextAreaElement) => { field.focus(); field.select(); });
+  await input.press('Control+V');
+  assert.equal(await input.inputValue(), replacement);
+
+  acknowledge();
+  await received(page, text).waitFor();
+  assert.equal(await input.inputValue(), replacement);
 });
 
 test('should require a workstation check after uncertain input and never replay it', async t => {
@@ -451,6 +489,10 @@ test('should require a workstation check after uncertain input and never replay 
   await send.tap();
   const checked = page.getByRole('button', { name: fr('control.checked') });
   await checked.waitFor();
+  const attempt = sentText(page, text);
+  await attempt.getByText(fr('terminal.send.uncertain'), { exact: true }).waitFor();
+  assert.equal(await received(page, text).count(), 0);
+  assert.equal(await attempt.getByRole('button', { name: fr('control.checked') }).count(), 1);
   assert.equal(await send.isDisabled(), true);
   assert.equal(await input.inputValue(), text);
   const before = desk.typed();
@@ -466,16 +508,25 @@ const heldNotice = (page: Page) => page.locator('#conversation').getByText(
 
 test('should retain the draft on refusal and send only on a fresh tap', async t => {
   const { desk, page, input, send, text } = await drafted(t);
-  desk.says.control = 'refused-held';
+  desk.says.control = 'later';
   await send.tap();
-  await page.getByText(fr('terminal.send.refused')).waitFor();
+  await desk.next('term.ctl', frame => frame.action === 'acquire');
+  const attempt = sentText(page, text);
+  await attempt.getByText(fr('chat.sending'), { exact: true }).waitFor();
+  desk.replyToAcquire('refused-held');
+  const refused = attempt.filter({ has: page.getByText(fr('chat.notSent'), { exact: true }) });
+  await refused.waitFor();
   assert.ok(await inSight(heldNotice(page)));
+  assert.equal(await input.inputValue(), text);
+  await input.fill('');
+  await refused.getByRole('button', { name: fr('chat.takeBack'), exact: true }).tap();
   assert.deepEqual([desk.typed(), await input.inputValue()], ['', text]);
   desk.says.control = 'granted';
   await send.tap();
-  await page.getByText(fr('chat.applied')).waitFor();
+  await received(page, text).waitFor();
   assert.deepEqual([acquires(desk), desk.typed()], [2, text + '\r']);
-  assert.equal(await heldNotice(page).count(), 0);
+  assert.equal(await refused.count(), 1);
+  assert.ok(await refused.getByText(fr('control.refused-held'), { exact: true }).isVisible());
 });
 
 for (const pending of [false, true]) test('should reopen in observation after losing the link ' +
@@ -495,7 +546,7 @@ for (const pending of [false, true]) test('should reopen in observation after lo
   assert.deepEqual([acquires(desk), desk.typed(), await input.inputValue()], [Number(pending), '', text]);
   desk.says.control = 'granted';
   await send.tap();
-  await page.getByText(fr('chat.applied')).waitFor();
+  await received(page, text).waitFor();
   assert.deepEqual([acquires(desk), desk.typed()], [Number(pending) + 1, text + '\r']);
 });
 
@@ -505,7 +556,7 @@ test('should say that a stop never left when control is held elsewhere', async (
   turn.words('I am reading the file.');
   const { page, desk, conversation } = await opened(t, turn.events, short);
   desk.says.control = 'refused-held';
-  await conversation.getByRole('button', { name: fr('chat.stop'), exact: true }).tap({ timeout: 5_000 });
+  await conversation.getByRole('button', { name: fr('chat.stop'), exact: true }).tap({ position: { x: 1, y: 43 }, timeout: 5_000 });
   const said = conversation.getByText(fr('chat.stopUnsent'));
   await said.waitFor({ timeout: 5_000 });
   assert.ok(await inSight(heldNotice(page)));
@@ -517,7 +568,7 @@ for (const reply of ['granted', 'refused-held'] as const) test('should request c
   const session = await drafted(t);
   const { desk, input, page, send, text } = session;
   await send.tap();
-  await page.getByText(fr('chat.applied')).waitFor();
+  await received(page, text).waitFor();
   await input.fill('After reconnect');
   await cut(session, () => page.getByText(fr('chat.feed.offline')).waitFor());
   await send.and(page.locator(':enabled')).waitFor();
@@ -525,14 +576,15 @@ for (const reply of ['granted', 'refused-held'] as const) test('should request c
   desk.says.control = reply;
   await send.tap();
   if (reply === 'refused-held') {
-    await page.getByText(fr('terminal.send.refused')).waitFor();
+    await sentText(page, 'After reconnect').getByText(fr('chat.notSent'), { exact: true }).waitFor();
     assert.ok(await inSight(page.locator('#conversation').getByText(fr('control.refused-kept'), { exact: true })));
     assert.equal(desk.typed(), text + '\r');
     assert.equal(await input.inputValue(), 'After reconnect');
     desk.says.control = 'granted';
     await send.tap();
   }
-  await page.getByText(fr('chat.applied')).waitFor();
+  await received(page, 'After reconnect').waitFor();
+  assert.equal(await received(page, text).count(), 1);
   assert.equal(desk.typed(), text + '\rAfter reconnect\r');
   assert.equal(acquires(desk), reply === 'granted' ? 2 : 3);
 });
@@ -591,7 +643,7 @@ test('should keep the draft when a question appears before control arrives', asy
   desk.goOn(saveMenuTest());
   await cardOf(page).waitFor();
   desk.grant();
-  await page.getByText(fr('chat.approval')).waitFor();
+  await page.getByPlaceholder(fr('chat.approval'), { exact: true }).waitFor();
   assert.deepEqual([desk.typed(), await input.inputValue(), await send.isDisabled()], ['', text, true]);
   assert.equal(await inSight(cardOf(page)), true);
 });
@@ -737,6 +789,36 @@ test('should show that older messages did not come, also after a cut, and load t
   assert.ok(empty < 20, `nothing empty above it: ${empty} px`);
 });
 
+test('should keep keyboard focus during a history update and show the log outline on Tab', async t => {
+  const turn = tape('history-focus');
+  turn.user('Review the menu.');
+  turn.words('The menu keeps its place.');
+  turn.done();
+  const retry = past();
+  let requests = 0;
+  const { page, thread, conversation } = await opened(t, turn.events, ready =>
+    ready.route('**/history*', async route => {
+      if (++requests === 1) await route.fulfill({ status: 503 });
+      else {
+        await retry.answered;
+        await route.fulfill({ json: { events: [], before: null, partial: false } });
+      }
+    }));
+  t.after(retry.open);
+  const older = conversation.getByRole('button', { name: fr('chat.olderFailed'), exact: true });
+  await older.press('Enter');
+  const loading = conversation.getByRole('button', { name: fr('chat.olderLoading'), exact: true });
+  await loading.waitFor();
+  assert.ok(await loading.evaluate(node => document.activeElement === node));
+  retry.open();
+  await loading.waitFor({ state: 'detached' });
+  const focus = () => thread.evaluate(node => [document.activeElement === node, getComputedStyle(node).outlineStyle]);
+  assert.deepEqual(await focus(), [true, 'none']);
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  assert.deepEqual(await focus(), [true, 'solid']);
+});
+
 test('should say which session is not shared any more when the phone goes back to the list', async (t) => {
   const { page, desk, conversation } = await opened(t, menuReview(), short);
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
@@ -760,17 +842,17 @@ async function relay(page: Page, rows: Record<string, object>) {
 }
 
 // Test the actual hit area, including the transparent part outside the artwork.
-async function target(part: Locator, drawnWidth: number, drawnHeight: number, below = false) {
-  const hit = await part.evaluate((node, below) => {
+async function target(part: Locator, width: number, height: number) {
+  const hit = await part.evaluate(node => {
     const r = node.getBoundingClientRect();
     const x = r.x + r.width / 2 - 22;
-    const y = below ? r.top : r.y + r.height / 2 - 22;
+    const y = r.y + r.height / 2 - 22;
     for (const dx of [1, 22, 43]) for (const dy of [1, 22, 43]) {
       if (!node.contains(document.elementFromPoint(x + dx, y + dy))) return [dx, dy, node.className];
     }
     return [r.width, r.height];
-  }, below);
-  assert.deepEqual(hit, [drawnWidth, drawnHeight]);
+  });
+  assert.deepEqual(hit, [width, height]);
 }
 
 test('should fit one session header and composer with separate touch targets at 360 px', async (t) => {
@@ -811,7 +893,7 @@ test('should fit one session header and composer with separate touch targets at 
     const style = getComputedStyle(node);
     return [style.outlineStyle, style.borderWidth, style.boxShadow];
   }), ['none', '0px', 'none']);
-  await target(sendOf(page), 32, 32, true);
+  await target(sendOf(page), 44, 44);
   for (const action of [words('fr').copy, words('fr').edit]) {
     await target(conversation.getByRole('button', { name: action, exact: true }), 26, 24);
   }
@@ -836,14 +918,14 @@ test('should give the field the rows of its text in a browser that gives it none
   }));
   const heights = [];
   for (const text of ['', 'one\ntwo\nthree', 'a line\n'.repeat(9), 'one']) { await field.fill(text); heights.push(await height()); }
-  assert.deepEqual(heights, [40, 80, 120, 40], 'one row, three, five at most, then one');
+  assert.deepEqual(heights, [28, 72, 116, 28], 'one row, three, five at most, then one');
   await page.getByRole('button', { name: fr('pane.navigation') }).tap();
   await field.evaluate((node: HTMLTextAreaElement) => { node.value = 'one\ntwo'; node.dispatchEvent(new Event('input', { bubbles: true })); });
   await page.keyboard.press('Escape');
   await page.locator('aside[slot=side-pane]').waitFor({ state: 'hidden' });
   // ResizeObserver runs after the field becomes measurable again.
   await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('#conversation textarea')?.rows === 2);
-  assert.equal(await height(), 60, 'two lines on returning from the drawer');
+  assert.equal(await height(), 50, 'two lines on returning from the drawer');
 });
 
 /** The list on a phone of 360 px. */
@@ -851,7 +933,7 @@ async function listed(t: TestContext, rows: Record<string, { readonly name: stri
   const { live, page } = await liveBrowser(t, {}, 'fr-CA', 'light', { ...PHONE, viewport: { width: 360, height: 800 } });
   await relay(page, rows);
   const desk = await workstation(t, live, Object.keys(rows).sort(), 'state.active', { workspaceId: 'ws-live' });
-  const row = (sid: string) => page.locator('[data-session-id]').and(page.getByRole('button', { name: rows[sid].name, exact: true }));
+  const row = (sid: string) => page.locator('[data-session-id]').and(page.getByRole('button', { name: new RegExp('^' + rows[sid].name + ' · ') }));
   await desk.next('term.open', frame => frame.sid === 'waiting' && frame.mode === 'observe');
   await page.getByRole('button', { name: fr('pane.navigation') }).tap();
   await row(Object.keys(rows)[0]).waitFor();
@@ -893,11 +975,14 @@ const sessions = {
   finished: { ...session('Corriger le total', 'finished'), operable: false, workStatus: 'done' },
 };
 
-/** What a screen reader says of a row after its name. */
+/** What a screen reader says of a row after its title: its state ends its name, then its description comes. */
 async function described(page: Page) {
   const { nodes } = await (await page.context().newCDPSession(page)).send('Accessibility.getFullAXTree');
-  return (sid: keyof typeof sessions) =>
-    String(nodes.find(({ role, name }) => role?.value === 'button' && name?.value === sessions[sid].name)!.description?.value).replaceAll('\u00a0', ' ');
+  return (sid: keyof typeof sessions) => {
+    const start = sessions[sid].name + ' · ';
+    const { name, description } = nodes.find(({ role, name }) => role?.value === 'button' && String(name?.value).startsWith(start))!;
+    return [String(name!.value).slice(start.length), description?.value].filter(Boolean).join(' ').replaceAll('\u00a0', ' ');
+  };
 }
 const heightOf = async (part: Locator) => { const { y, height } = (await part.boundingBox())!; return { height, end: y + height }; };
 
@@ -940,9 +1025,27 @@ test('should keep one line per session while exposing all details on a phone and
   assert.equal(await row('idle').getAttribute('data-tool'), '0');
 
   const legend = page.locator('.st-chatSessionList__legend');
+  // The drawer becomes a column at 768 px, with new rows. The rows that a person sees, at each frame of each layout.
+  const frames = await page.evaluateHandle(() => {
+    const seen = { drawer: new Set<string>(), column: new Set<string>(), over: false };
+    (function see() {
+      if (seen.over) return;
+      const panes = [...document.querySelectorAll('.remote-pane')].filter((pane) => pane.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+      const rows = [...panes.at(-1)?.querySelectorAll('button[data-session-id]') ?? []].filter((row) => {
+        const { width, height, left, right } = row.getBoundingClientRect();
+        return width > 0 && height > 0 && left < innerWidth && right > 0 && row.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      });
+      seen[panes.at(-1)?.querySelector('dialog, [role="dialog"]') ? 'drawer' : 'column'].add(rows.map((row) => row.getAttribute('data-session-id')).sort().join(' '));
+      requestAnimationFrame(see);
+    })();
+    return seen;
+  });
+  t.after(() => frames.evaluate((seen) => { seen.over = true; }).catch(() => {}));
   for (const width of [360, 768]) {
     await page.setViewportSize({ width, height: 900 });
-    const drawn = await page.locator('button[data-session-id]').evaluateAll((items) => items.map((item) => {
+    if (width === 768) await column.getByRole('dialog').waitFor({ state: 'detached' });
+    // Found and measured in one step: a row that is replaced in between has no size.
+    const drawn = await page.evaluate(() => [...document.querySelectorAll('button[data-session-id]')].map((item) => {
       const edge = item.getBoundingClientRect();
       const parts = [...item.children].filter(node => node.checkVisibility() && getComputedStyle(node).position !== 'absolute').map(node => node.getBoundingClientRect());
       const sign = item.querySelector('.st-chatSessionList__sign')!.getBoundingClientRect();
@@ -952,6 +1055,7 @@ test('should keep one line per session while exposing all details on a phone and
         splitLine: parts.some(box => Math.abs(box.top + box.height / 2 - (edge.top + edge.height / 2)) > 1),
       };
     }));
+    assert.equal(drawn.length, Object.keys(sessions).length);
     t.diagnostic(`${width} px: ${drawn.map(({ name, height }) => `${name.slice(0, 12)} ${Math.round(height)}`).join(', ')}`);
     for (const { name, height, sign, outside, splitLine } of drawn) {
       assert.deepEqual({ outside, splitLine, height, sign }, { outside: false, splitLine: false, height: 44, sign: drawn[0].sign }, name);
@@ -962,7 +1066,11 @@ test('should keep one line per session while exposing all details on a phone and
     assert.equal(await inSight(legend), true, 'what these figures are is said under the last row');
     await page.screenshot({ path: `/shots/phone-status-${width}.png`, animations: 'disabled' });
   }
-  assert.equal(await legend.innerText(), (['sessions.sampled', 'sessions.overlap', 'sessions.seats'] as const).map(fr).join(' '));
+  const seen = await frames.evaluate((seen) => { seen.over = true; return [[...seen.drawer], [...seen.column]]; });
+  const ids = await page.evaluate(() => [...document.querySelectorAll('.remote-pane button[data-session-id]')].map((row) => row.getAttribute('data-session-id')).sort().join(' '));
+  assert.equal(ids.split(' ').length, Object.keys(sessions).length);
+  assert.deepEqual(seen, [[ids], [ids]], 'each layout was seen, and no frame of it without the list');
+  assert.equal(await legend.innerText(), (['sessions.sampled', 'sessions.overlap', 'sessions.seats'] as const).map(fr).join(' ') + '\n' + fr('sessions.sharedOnly'));
 });
 
 test('should move for a session at work alone, tell red without its colour, and open no session that is finished', async (t) => {
@@ -973,7 +1081,7 @@ test('should move for a session at work alone, tell red without its colour, and 
     // The overflow shadow follows the finger. Only automatic motion should stop under reduced motion.
     .filter(animation => animation.timeline === document.timeline)
     .map(({ effect }) => (effect as KeyframeEffect).target!.closest('button')!.getAttribute('aria-label')));
-  assert.deepEqual(await moving(), [sessions.working.name]);
+  assert.deepEqual(await moving(), [sessions.working.name + ' · ' + fr('work.working')]);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.deepEqual(await moving(), [], 'a person who asks for less motion sees the sign at rest');
   await row('finished').tap({ force: true });
@@ -1042,7 +1150,7 @@ const READ_MS = 1_000;
  * one says that it does, each request has a handle, and what the page sends is kept in `sent`.
  */
 async function answering(t: TestContext, ask = command('make chart DAY=a'), title = ASKS, beforeOpen?: (page: Page) => Promise<unknown>,
-  shareRevision?: string) {
+  shareRevision?: string, locale: 'fr' | 'en' = 'fr') {
   const events = saveMenuTest(ask);
   const sent: { readonly approvalId: string; readonly argsDigest: string; readonly decision: string }[] = [];
   const grant = past();
@@ -1089,7 +1197,7 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
       }).observe(document.body, { childList: true, subtree: true });
       addEventListener('pointerdown', ({ timeStamp }) => { document.body.dataset.late = String(timeStamp - came); }, true);
     });
-  }, shareRevision);
+  }, shareRevision, locale);
   const { page, desk, conversation } = session;
   const request = conversation.locator('.st-chatRequest').filter({ hasText: title });
   const yes = request.getByRole('button', { name: words('fr').allow });
@@ -1104,11 +1212,11 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
     /** It was answered on the workstation. */
     end() { desk.goOn([over()]); },
     /** Another request comes at once in its place, and is on screen. */
-    async next(name: string) {
+    async next(name: string, seen = 'make chart DAY=' + name, ask = command(seen)) {
       const before = over();
       last = name;
-      desk.goOn([before, { ...events.at(-1)!, sequence: ++at, data: { ...events.at(-1)!.data, ...command('make chart DAY=' + name), displayId: name, toolCallId: name } } as ChatEvent]);
-      await request.getByText('make chart DAY=' + name, { exact: true }).waitFor({ timeout: 5_000 });
+      desk.goOn([before, { ...events.at(-1)!, sequence: ++at, data: { ...events.at(-1)!.data, ...ask, displayId: name, toolCallId: name } } as ChatEvent]);
+      await request.getByText(seen, { exact: true }).waitFor({ timeout: 5_000 });
     },
     late: () => page.evaluate(() => Number(document.body.dataset.late)),
   };
@@ -1120,7 +1228,7 @@ test('should take control and send one answer for a double tap, and keep its lin
   assert.equal(await inSight(request), true, 'from its title to its last button');
   answers({ status: 200, disposition: 'applied' });
   desk.says.control = 'later';
-  await target(conversation.getByRole('button', { name: fr('chat.stop'), exact: true }), 32, 32, true);
+  await target(conversation.getByRole('button', { name: fr('chat.stop'), exact: true }), 44, 44);
   const { x, y } = await middle(yes);
   await page.touchscreen.tap(x, y);
   await page.touchscreen.tap(x, y);
@@ -1140,9 +1248,12 @@ test('should take control and send one answer for a double tap, and keep its lin
 });
 
 for (const disposition of ['applied', 'refused', 'uncertain'] as const) test('should deny once and show ' + disposition, async t => {
-  const { request, desk, answers, sent, conversation, page } = await answering(t);
+  const { request, desk, answers, sent, conversation, page, yes } = await answering(t);
   answers({ status: 200, disposition });
   const deny = request.getByRole('button', { name: words('fr').deny });
+  assert.deepEqual((await request.locator('.st-chatPermission__actions button').allTextContents()).map(text => text.trim()),
+    [words('fr').allow, words('fr').deny]);
+  assert.ok((await yes.boundingBox())!.x < (await deny.boundingBox())!.x);
   const { x, y } = await middle(deny);
   await page.touchscreen.tap(x, y);
   const status = fr(`chat.answer.${disposition}`);
@@ -1296,18 +1407,195 @@ function databaseQuestion() {
   const target = JSON.stringify({ questions: [{ question: 'Which base do the tests use?', header: 'Base', multiSelect: false, options }] });
   return { toolName: 'AskUserQuestion', target, detail: 'Which base do the tests use?' };
 }
-const questionTitle = fr('chat.ask.question').replace('{agent}', fr('chat.agent'));
+const questionIn = (locale: 'fr' | 'en') => messages['chat.ask.question'][locale].replace('{agent}', messages['chat.agent'][locale]);
+const questionTitle = questionIn('fr');
 
 test('should answer a question by confirming a selected option, as the place that it has in the list', async (t) => {
   const { page, request, sent } = await answering(t, databaseQuestion(), questionTitle);
   await page.screenshot({ path: '/shots/phone-answer-question.png', animations: 'disabled' });
   assert.equal(await inSight(request), true);
-  await request.getByText('SQLite', { exact: true }).tap();
+  const sqlite = request.getByRole('radio', { name: /SQLite/ });
+  await sqlite.tap();
+  assert.ok(await sqlite.isChecked());
   assert.equal(sent.length, 0, 'choosing alone does not submit');
-  await request.getByRole('button', { name: words('fr').answer, exact: true }).tap();
+  await request.getByRole('button', { name: fr('confirmation.confirm'), exact: true }).tap();
   await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-question-sent.png', animations: 'disabled' });
   assert.deepEqual(sent.map(({ approvalId, argsDigest, ...answer }) => answer), [{ decision: 'allow-once', answers: [{ options: [1] }] }]);
+});
+
+test('should decline a question when Cancel is tapped', async (t) => {
+  const { request, sent } = await answering(t, databaseQuestion(), questionTitle);
+  await request.getByRole('button', { name: fr('chat.answer.cancelLabel'), exact: true }).tap();
+  await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.deepEqual(sent.map(({ approvalId, argsDigest, ...answer }) => answer), [{ decision: 'deny' }]);
+});
+
+const option = (label: string, description = '') => ({ label, description });
+/** One call with a question of each kind. */
+const four = [
+  JSON.parse(databaseQuestion().target).questions[0],
+  { question: 'Which tests run on each change?', header: 'Tests', multiSelect: true,
+    options: [option('Unit', 'The menu alone.'), option('Screen', 'The page in a browser.'), option('Site', 'The page with its site.')] },
+  { question: 'What is the new file called?', header: 'Name', multiSelect: false, options: [option('menu-focus'), option('menu-escape')] },
+  { question: 'When does it go out?', header: 'Release', multiSelect: false, options: [option('Today', 'With the change of the menu.'), option('Next week')] },
+];
+const asking = (...questions: typeof four) => ({ toolName: 'AskUserQuestion', target: JSON.stringify({ questions }), detail: questions[0].question });
+/** The card is on the screen from its title to its last line. The page is kept as it is then, in both colours. */
+async function pictured(page: Page, request: Locator, name: string, width: number, height = 844) {
+  await page.setViewportSize({ width, height });
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+  await request.scrollIntoViewIfNeeded();
+  assert.deepEqual([await inSight(request), await page.evaluate(() => document.documentElement.scrollWidth)], [true, width], name);
+  for (const mode of ['light', 'dark']) {
+    await page.evaluate((value) => { document.documentElement.dataset.colorMode = value; }, mode);
+    await page.screenshot({ path: `/shots/remote-question-${name}-${width}-${mode}.png`, animations: 'disabled' });
+  }
+}
+
+for (const locale of ['fr', 'en'] as const) for (const width of [390, 1440]) test(`should show and answer four questions at ${width} in ${locale}`, async (t) => {
+  const { page, conversation, request, sent, next } = await answering(t, asking(four[0]), questionIn(locale), undefined, undefined, locale);
+  const labels = words(locale);
+  const picture = (name: string, height?: number) => pictured(page, request, locale === 'fr' ? name : `${name}-en`, width, height);
+  const checkChoices = (header: string, hintGaps: number[]) => request.evaluate(node => {
+    const find = (selector: string) => node.querySelector(selector)!;
+    const rect = (selector: string) => find(selector).getBoundingClientRect();
+    const title = rect('legend');
+    const hint = node.querySelector('fieldset > p.st-chatQuestion__meta')?.getBoundingClientRect();
+    const first = rect('[data-option-id="0"]');
+    const last = rect('[data-option-id="2"]');
+    const free = rect('[data-field-id="words-0"] > label');
+    const header = find('legend > .st-chatQuestion__meta:first-child');
+    const prompt = rect('legend > span:not(.st-chatQuestion__meta)');
+    const alignment = Array.from(node.querySelectorAll('label[data-option-id]')).map(choice => {
+      const input = choice.querySelector('input')!.getBoundingClientRect();
+      const text = choice.querySelector('.st-chatQuestion__stack > span:first-child')!;
+      return Math.abs(input.top + input.height / 2 - text.getBoundingClientRect().top - parseFloat(getComputedStyle(text).lineHeight) / 2);
+    });
+    return { gaps: hint ? [hint.top - title.bottom, first.top - hint.bottom] : [first.top - title.bottom],
+      freeGap: free.top - last.bottom, header: header.textContent, above: header.getBoundingClientRect().bottom <= prompt.top,
+      centered: alignment.every(offset => offset < 1),
+      sizes: ['legend', '[data-option-id="0"] .st-chatQuestion__stack > span:first-child', '[data-option-id="0"] .st-chatQuestion__meta']
+        .map(selector => getComputedStyle(find(selector)).fontSize) };
+  }).then(layout => assert.deepEqual(layout, { gaps: hintGaps, freeGap: 16, header, above: true, centered: true,
+    sizes: ['15px', '15px', width === 390 ? '14px' : '13px'] }));
+  const composer = conversation.locator('.compose');
+  const field = composer.getByRole('textbox', { name: labels.write });
+  assert.equal(await field.getAttribute('placeholder'), messages['chat.question'][locale]);
+  assert.equal(await composer.getByText(locale === 'fr' ? 'Inconnu' : 'Unknown', { exact: true }).count(), 0);
+  assert.equal(await composer.locator('.setting').count(), 0);
+  assert.deepEqual([await request.getByRole('radio').count(), await request.getByRole('checkbox').count()], [3, 0]);
+  await picture('one');
+  await checkChoices('Base', [12]);
+  const waiting = page.locator('.remote-name').getByRole('img', { name: messages['work.waiting'][locale], exact: true });
+  assert.deepEqual(await waiting.evaluate(mark => {
+    const dot = getComputedStyle(mark, '::before');
+    return [dot.width, dot.height, dot.borderRadius];
+  }), ['8px', '8px', '50%']);
+  const sqlite = request.getByRole('radio', { name: /SQLite/ });
+  const alternative = request.getByRole('textbox', { name: labels.alternative });
+  await sqlite.tap();
+  await alternative.fill('MariaDB');
+  assert.equal(await sqlite.isChecked(), false);
+  await sqlite.tap();
+  assert.equal(await alternative.inputValue(), 'MariaDB');
+  await alternative.fill('');
+  await next('several', four[1].question, asking(four[1]));
+  assert.deepEqual([await request.getByRole('radio').count(), await request.getByRole('checkbox').count()], [0, 3]);
+  await request.getByText(labels.several, { exact: true }).waitFor();
+  await picture('several');
+  const buttons = request.locator('.st-chatQuestion__actions').getByRole('button');
+  assert.deepEqual((await buttons.allTextContents()).map(text => text.trim()),
+    [messages['confirmation.confirm'][locale], messages['confirmation.cancel'][locale]]);
+  assert.equal(await request.getByRole('button', { name: messages['chat.answer.cancelLabel'][locale], exact: true }).count(), 1);
+  await checkChoices('Tests', [8, 8]);
+  const layout = await buttons.evaluateAll(nodes => {
+    const [first, last] = nodes.map(node => node.getBoundingClientRect());
+    const row = nodes[0].parentElement!.getBoundingClientRect();
+    const [before, after] = [first.left - row.left, row.right - last.right];
+    return { sizes: nodes.map(node => getComputedStyle(node).fontSize),
+      oneRow: first.top === last.top && first.right < last.left,
+      centered: Math.abs(before - after) < 1,
+      halves: Math.abs(first.width - last.width) < 1 && before < 1 && after < 1,
+      natural: nodes.every(button => {
+        const text = document.createRange();
+        text.selectNodeContents(button);
+        const style = getComputedStyle(button);
+        const paddingAndBorder = [style.paddingLeft, style.paddingRight, style.borderLeftWidth, style.borderRightWidth]
+          .reduce((total, size) => total + parseFloat(size), 0);
+        const natural = Math.max(parseFloat(style.minWidth), text.getBoundingClientRect().width + paddingAndBorder);
+        return Math.abs(button.getBoundingClientRect().width - natural) < 1;
+      }),
+      touch: nodes.every(node => {
+        const { width, height } = node.getBoundingClientRect();
+        return width >= 44 && height >= 44;
+      }),
+      textOnly: nodes.every(node => node.children.length === 0) };
+  });
+  assert.deepEqual(layout, { sizes: ['13px', '13px'], oneRow: true, centered: true, halves: width === 390,
+    natural: width === 1440, touch: true, textOnly: true });
+  await next('four', four[3].question, asking(...four));
+  await picture('four', 1_600);
+  assert.deepEqual(await request.locator('form fieldset:not(:first-child)').evaluateAll(fields => fields.map(field => {
+    const before = field.previousElementSibling!.getBoundingClientRect();
+    const legend = field.querySelector('legend')!.getBoundingClientRect();
+    const line = getComputedStyle(field, '::before');
+    return [legend.top - before.bottom, line.borderBlockStartWidth, line.borderBlockStartStyle];
+  })), Array.from({ length: 3 }, () => [24, '1px', 'solid']));
+  await page.setViewportSize({ width, height: 844 });
+  for (const label of ['SQLite', 'Site', 'Unit', 'Today']) await request.getByText(label, { exact: true }).tap();
+  const send = async () => {
+    const answer = request.getByRole('button', { name: messages['confirmation.confirm'][locale], exact: true });
+    await answer.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(READ_MS);
+    await answer.tap();
+  };
+  await send();
+  await request.getByText(labels.each.replace('{header}', 'Name'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.deepEqual(sent, [], 'one question has no answer yet');
+  await alternative.nth(2).fill('menu-keyboard');
+  await alternative.first().fill('MariaDB');
+  await sqlite.tap();
+  await send();
+  await request.getByText(labels.each.replace('{header}', 'Base'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.deepEqual(sent, [], 'a selected option and written answer cannot leave together');
+  await alternative.first().fill('');
+  await send();
+  await request.getByText(messages['chat.answer.sent'][locale], { exact: true }).waitFor({ timeout: 5_000 });
+  assert.deepEqual(sent.map(({ approvalId, argsDigest, ...answer }) => answer), [{ decision: 'allow-once',
+    answers: [{ options: [1] }, { options: [0, 2] }, { options: [], words: 'menu-keyboard' }, { options: [0] }] }]);
+});
+
+for (const locale of ['fr', 'en'] as const) test(`should show workstation questions in ${locale} until the tool line returns`, async (t) => {
+  const asked = four.slice(0, 2);
+  const turn = tape('report');
+  turn.user('Add a regression test for Escape.');
+  turn.tool('ask', 'AskUserQuestion', { questions: asked });
+  // The workstation knows that the agent waits, and not for what.
+  turn.emit('status', { ...saveMenuTest().at(-1)!.data, toolName: 'unknown', target: 'terminal', scope: 'terminal', detail: 'permission prompt' });
+  const { page, desk, conversation, call } = await opened(t, turn.events, undefined, undefined, locale);
+  const request = conversation.locator('.st-chatRequest').filter({ hasText: questionIn(locale) });
+  const instruction = messages['chat.ask.terminal'][locale];
+  await request.waitFor({ timeout: 5_000 });
+  assert.deepEqual(await request.locator('.argument code').allTextContents(), asked.flatMap(({ question, options }) =>
+    [question, ...options.map(({ label, description }: ReturnType<typeof option>) => '• ' + label + (description && ' — ' + description))]));
+  assert.deepEqual([await request.getByText(instruction, { exact: true }).count(), await request.getByRole('button').count()], [1, 0]);
+  assert.equal(await conversation.locator('.compose textarea').getAttribute('placeholder'), instruction);
+  assert.equal(await call('AskUserQuestion').count(), 0);
+  for (const width of [390, 1440]) {
+    await pictured(page, request, locale === 'fr' ? 'workstation' : 'workstation-en', width);
+    assert.deepEqual(await request.evaluate(node => {
+      const style = (selector: string) => getComputedStyle(node.querySelector(selector)!);
+      const [first, second] = node.querySelectorAll('.argument');
+      return [style('.argument strong').fontSize, style('.argument .prompt').fontSize, style('.argument .prompt').fontWeight,
+        style('.argument .description').fontSize, second.getBoundingClientRect().top + parseFloat(getComputedStyle(second).paddingTop) +
+        second.clientTop - first.getBoundingClientRect().bottom, getComputedStyle(second).borderBlockStartWidth];
+    }), ['11px', '15px', '600', width === 390 ? '14px' : '13px', 24, '1px']);
+  }
+  turn.emit('status', { state: 'approval_resolved', displayId: 'save', outcome: 'cancelled' });
+  desk.goOn(turn.events.slice(-1));
+  await request.waitFor({ state: 'detached', timeout: 5_000 });
+  await call('AskUserQuestion').getByRole('button', { name: new RegExp(`${messages['chat.tool.running'][locale]}$`) }).waitFor({ timeout: 5_000 });
 });
 
 test('should draw a sign that no one sees apart from the same letters typed in the command', async (t) => {
@@ -1370,7 +1658,8 @@ for (const width of [390, 1440]) test('should update only the last answer model 
   await page.evaluate(() => document.fonts.ready.then(() => {}));
   if (question) await request.getByText('SQLite', { exact: true }).tap();
   const card = await request.elementHandle();
-  const field = conversation.getByRole('textbox');
+  // The card of a question has fields of its own.
+  const field = conversation.getByRole('textbox', { name: words('fr').write });
   await field.fill('My draft');
   await field.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(3, 3));
   const model = conversation.getByRole('group', { name: 'Modèle de la dernière réponse', exact: true });

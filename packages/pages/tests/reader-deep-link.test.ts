@@ -151,7 +151,7 @@ test('renewal-does-not-remount', { timeout: 60_000 }, async (t) => {
 });
 
 for (const [status, body, message] of [
-  [401, { code: 'unauthorized' }, 'Votre session a expiré. Reconnectez-vous.'],
+  [401, { code: 'unauthorized' }, 'Ta session a expiré. Reconnecte-toi.'],
   [403, { code: 'forbidden' }, 'Impossible de renouveler l’accès à la page.'],
   [404, { code: 'page_not_found' }, 'Cette page est introuvable ou n’est plus partagée.'],
 ] as const) {

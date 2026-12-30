@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { CLOSED_MS, LONGEST_MS, QUIET_MS, conversationFeed } from '../src/ui/chat/feed.ts';
+import { reconcileEchoes, retireMissingEchoes } from '../src/ui/chat/delivery.ts';
+import type { Delivery } from '../src/ui/chat/delivery.ts';
 import { turnsOf } from '../src/ui/chat/model.ts';
 import type { Message, Permission } from '../src/ui/chat/model.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
@@ -39,7 +41,11 @@ async function opened(t: TestContext, ...ids: string[]) {
   const site = conversationSite();
   let changes = 0;
   const receipts: unknown[] = [];
-  const feed = conversationFeed({ sid: 's', fetcher: site.fetch, changed: () => { changes++; }, receipt: (data) => { receipts.push(data); } });
+  const said: string[] = [];
+  const direct = new Map<string, string>();
+  let sent = false;
+  const feed = conversationFeed({ sid: 's', fetcher: site.fetch, changed: () => { changes++; }, receipt: (data) => { receipts.push(data); },
+    said: (text) => { said.push(text); }, trackEarlyEcho: () => sent, directEcho: (id, key) => direct.set(id, key) });
   t.after(() => feed.dispose());
   const wait = async (ms: number) => { t.mock.timers.tick(ms); await flow(); };
   /** The answers on screen, « ? » where something is missing before one. */
@@ -51,7 +57,7 @@ async function opened(t: TestContext, ...ids: string[]) {
     await site.tell(turns(...ids));
     await wait(QUIET_MS);
   }
-  return { site, feed, wait, shown, receipts, changes: () => changes };
+  return { site, feed, wait, shown, receipts, said, direct, sent() { sent = true; }, changes: () => changes };
 }
 
 test('the first reading shows at once and whole, before the source stops talking', async (t) => {
@@ -64,6 +70,22 @@ test('the first reading shows at once and whole, before the source stops talking
   assert.deepEqual([feed.state, shown(), feed.older], ['live', 'a b', 'unknown'], 'nobody said whether something came before');
   await site.tell(turn('c'));
   assert.equal(shown(), 'a b c', 'then each event as it comes');
+});
+
+test('only a new question that comes live is told as such: no first reading, no older page and no turn told again', async (t) => {
+  const { site, feed, wait, shown, said } = await opened(t, 'b');
+  site.next.pages = [{ events: pageOf(turn('a')), before: null, partial: false }];
+  await feed.askOlder();
+  assert.deepEqual([shown(), said], ['a b', []]);
+  const { place } = feed;
+  await site.tell(turn('c'));
+  assert.deepEqual([said, feed.place === place], [['Ask c'], true]);
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(turns('c', 'd'));
+  await wait(QUIET_MS);
+  assert.deepEqual([shown(), said, feed.place === place], ['a b c d', ['Ask c'], false]);
 });
 
 test('a source that never stops talking shows after 1 s', async (t) => {
@@ -88,6 +110,74 @@ test('a cut leaves the conversation on screen, and the page goes on from its pla
   assert.deepEqual([feed.state, shown()], ['live', 'a b c']);
   const [, again] = site.asked('bootstrap');
   assert.deepEqual([again.headers.get('x-remote-view'), again.headers.get('last-event-id')], ['v2', 'c' + (turns('a', 'b').length + 1)]);
+});
+
+test('replayed echoes match confirmed sends once and in order after their anchor', () => {
+  const messages = turnsOf(turns('same', 'anchor', 'one', 'two', 'three').map(event => event.data.state === 'user_message' ? {
+    ...event, data: { ...event.data, message: { content: 'OK' } },
+  } : event));
+  const place = {};
+  const deliveries: Delivery[] = (['unconfirmed', 'applied', 'applied', 'unconfirmed'] as const).map((status, id) => ({
+    id, content: 'OK', after: 'assistant:anchor', place, status,
+  }));
+  const resumed = {};
+  reconcileEchoes(deliveries, messages, resumed);
+  reconcileEchoes(deliveries, messages, resumed);
+  assert.deepEqual(deliveries.map(({ echo, status }) => [echo, status]), [
+    [undefined, 'unconfirmed'], ['user:one', 'applied'], ['user:two', 'applied'], [undefined, 'unconfirmed'],
+  ]);
+});
+
+test('a replayed prompt supplies a transcript key without a live echo or receipt', async (t) => {
+  const { site, feed, shown, said, receipts, direct } = await opened(t, 'a');
+  feed.open(undefined);
+  const [event, ...answer] = pageOf(turn('b')).map((row, index) => ({ ...row, sequence: index + 1 }));
+  site.next.bootstrap = { continued: true, events: [{ ...event, data: { ...event.data, inputId: 'uncertain' } }, ...answer] };
+  feed.open('v2');
+  await flow();
+  assert.deepEqual([shown(), said], ['a b', []]);
+  assert.equal(receipts.some(data => (data as { inputId?: string }).inputId === 'uncertain'), false);
+  assert.equal(direct.get('uncertain'), 'user:b');
+});
+
+test('live input reaches its send while the first reading is still buffered', async (t) => {
+  const { site, feed, wait, shown, said, receipts, sent } = await opened(t);
+  await site.say(capabilities);
+  sent();
+  const [event, ...answer] = turn('direct');
+  await site.tell([{ ...event, data: { ...event.data, inputId: 'first-send', truncated: true } }, ...answer, ...turn('typed')]);
+  assert.equal(feed.reading, true);
+  assert.equal(shown(), '');
+  assert.deepEqual(receipts.flatMap(data => (data as { inputId?: string }).inputId ?? []), ['first-send']);
+  assert.deepEqual(said, ['Ask typed']);
+  await wait(QUIET_MS);
+  assert.equal(shown(), 'direct typed');
+});
+
+test('typed echoes start past the announced history even when the wait expires', async (t) => {
+  const { site, feed, wait, shown, said, sent } = await opened(t);
+  const history = turn('old');
+  await site.say({ ...capabilities, liveBoundary: 1 + history.length });
+  await wait(LONGEST_MS);
+  assert.equal(feed.catchingUp, false);
+  sent();
+  await site.tell(history);
+  await wait(QUIET_MS);
+  assert.deepEqual([shown(), said], ['old', []]);
+  await site.tell(turn('new'));
+  assert.deepEqual(said, ['Ask new']);
+});
+
+test('a direct send can retire when its echo and anchor are evicted before drawing', async (t) => {
+  const { site, feed, direct } = await opened(t, 'anchor');
+  const [event, ...answer] = turn('direct');
+  const noise = tape('noise');
+  for (let i = 0; i < 24; i++) noise.emit('content_delta', { delta: 'x'.repeat(50_000) });
+  await site.tell([{ ...event, data: { ...event.data, inputId: 'posted' } }, ...answer, ...noise.events]);
+  assert.equal(feed.messages.some(({ key }) => key === 'user:direct' || key === 'assistant:anchor'), false);
+  const deliveries: Delivery[] = [{ id: 1, content: 'Ask direct', status: 'applied', inputId: 'posted', echo: direct.get('posted'), after: 'assistant:anchor' }];
+  retireMissingEchoes(deliveries, feed.messages);
+  assert.deepEqual(deliveries, []);
 });
 
 test('after a long absence the last turns take their place under the older ones, in one drawing', async (t) => {
@@ -315,13 +405,43 @@ test('turns that do not meet the former ones say that something is missing', asy
   assert.equal(shown(), 'a b ?x y');
 });
 
-test('an empty or silent reading erases nothing', async (t) => {
-  const { site, feed, wait, shown } = await opened(t, 'a');
+test('an empty or silent reading erases nothing, and nobody waits for it', async (t) => {
+  const { site, feed, wait, shown, changes } = await opened(t, 'a');
   feed.open('v2');
   await flow();
   await site.say(capabilities);
-  await wait(5000);
-  assert.deepEqual([feed.state, shown()], ['live', 'a']);
+  assert.deepEqual([feed.coming, feed.older], [true, 'none']);
+  await wait(LONGEST_MS);
+  assert.deepEqual([feed.state, shown(), feed.coming, feed.unseen, feed.catchingUp, feed.older], ['live', 'a', false, false, false, 'unknown']);
+  site.next.pages = [{ events: pageOf(turns('z', 'a')), before: null, partial: false }];
+  await feed.askOlder();
+  assert.equal(shown(), 'z a', 'older turns come, and none twice');
+  const before = changes();
+  await site.tell(turn('a'));
+  assert.deepEqual([shown(), feed.coming, changes()], ['z a', true, before + 1], 'the first turn starts a wait, and that is drawn');
+  await site.tell(turn('b'));
+  await wait(QUIET_MS);
+  assert.deepEqual([shown(), feed.coming, feed.unseen], ['z a b', false, false]);
+});
+
+test('a quiet resume keeps the last turn on screen when a full replay was cut before it', async (t) => {
+  const { site, feed, wait, shown } = await opened(t, 'a', 'b', 'c');
+  assert.equal(shown(), 'a b c');
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(turns('a', 'b'));
+  await wait(LONGEST_MS - 100);
+  await site.cut();
+  await wait(100);
+  assert.deepEqual([feed.state, shown(), feed.coming], ['offline', 'a b c', false]);
+  await wait(150);
+  assert.equal(feed.state, 'live', 'stream readiness resumes the reading');
+  assert.equal(site.asked('bootstrap').length, 2, 'the page resumes from its replay cursor');
+  await site.signal('ping', { data: {} });
+  await wait(LONGEST_MS);
+  await site.signal('ping', { data: {} });
+  assert.equal(shown(), 'a b c');
 });
 
 test('the same turns told again do not move the thread', async (t) => {

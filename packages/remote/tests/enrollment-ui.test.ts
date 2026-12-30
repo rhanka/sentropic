@@ -56,7 +56,9 @@ for (const decision of ['approve', 'deny', 'expired', 'missing proof']) {
     const focused = window.document.activeElement as unknown as HTMLElement;
     assert.equal(focused.textContent, 'ABCD-EFGH-IJKL-MNOP');
     same(focused.closest('form, button, a'), null, 'Enter does nothing there');
-    assert.ok(focused.compareDocumentPosition(button(root, 'Approve with passkey')) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+    const decisionForm = root.querySelector<HTMLElement>('.remote-enrollment form.st-filterBar')!;
+    assert.deepEqual([...decisionForm.querySelectorAll('button')].map(button => button.textContent), ['Confirm', 'Cancel']);
+    assert.ok(focused.compareDocumentPosition(button(decisionForm, 'Confirm')) & window.Node.DOCUMENT_POSITION_FOLLOWING);
     assert.deepEqual(calls.filter((url) => !url.endsWith('/view')), []);
     assert.equal(root.querySelector('img[src=x], [style], style, script, [onclick], [onsubmit]') === null, true);
     speak(root, 'fr');
@@ -64,7 +66,7 @@ for (const decision of ['approve', 'deny', 'expired', 'missing proof']) {
     assert.match(root.textContent!, /Empreinte de la clé/u);
     assert.match(root.textContent!, /Voir et contrôler/u);
     assert.match(root.textContent!, /voir et contrôler les sessions que tu choisis de partager/u);
-    const submitter = button(root, decision === 'deny' ? 'Refuser avec ta passkey' : 'Approuver avec ta passkey');
+    const submitter = button(decisionForm, decision === 'deny' ? 'Annuler' : 'Valider');
     const form = submitter.form!;
     form.addEventListener('submit', e => e.preventDefault());
     form.dispatchEvent(new window.SubmitEvent('submit', { submitter, cancelable: true }));

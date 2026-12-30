@@ -313,7 +313,8 @@ function mountRemoteShell(
   chrome.append(review);
   let returnToAccount: (() => void) | undefined;
   let reviewing = false;
-  const killConfirm = confirmation(review, 'stop.confirm', 'stop.cancel', () => { stops.place(); }, undefined, {
+  const killConfirm = confirmation(review, 'stop.remote', () => { stops.place(); }, undefined, {
+    danger: true,
     onToggle(open) {
       reviewing = open;
       workspace.inert = open;
@@ -324,7 +325,6 @@ function mountRemoteShell(
       }
     },
   });
-  review.querySelector('button')!.classList.replace('st-button--secondary', 'st-button--danger');
   review.addEventListener('keydown', event => {
     if (!reviewing || event.key !== 'Escape') return;
     event.preventDefault();

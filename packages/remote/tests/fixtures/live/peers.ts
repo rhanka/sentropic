@@ -59,6 +59,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   let replyToAcquire = (_state: 'granted' | 'refused-held') => {};
   /** What it answers to who asks for control, and to a key. `later`: once `grant` is called. */
   const says: { control: 'granted' | 'refused-held' | 'later'; key: 'applied' | 'uncertain' } = { control: 'granted', key: 'applied' };
+  let holdReturn = false;
+  let acknowledgeReturn: (() => void) | undefined;
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
   let told = [...events ?? []];
   const teller = () => storyteller(told, (record) => send({ ...record }));
@@ -119,7 +121,10 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     } else if (frame.t === 'term.in') {
       const taken = takes(frame.dataB64);
       if (taken) typed += Buffer.from(String(frame.dataB64), 'base64').toString();
-      send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, ...(taken ? { result: says.key } : { result: 'refused', reason: 'channel-not-ready' }) });
+      const acknowledge = () => send({ t: 'term.in.ack', ch, inSeq: frame.inSeq,
+        ...(taken ? { result: says.key } : { result: 'refused', reason: 'channel-not-ready' }) });
+      if (holdReturn && frame.dataB64 === 'DQ==') acknowledgeReturn = acknowledge;
+      else acknowledge();
     } else if (frame.t === 'term.in.sync') send({ t: 'term.in.synced', ch, sid, epoch: frame.epoch, syncedThroughInSeq: frame.lastAckedInSeq, evicted: false });
     else if (frame.t === 'x-sx-watch') { watch = frame; tell(); }
   };
@@ -130,6 +135,15 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   return Object.assign(received, {
     first,
     closed,
+    holdReturn() {
+      holdReturn = true;
+      return () => {
+        assert.ok(acknowledgeReturn);
+        acknowledgeReturn();
+        acknowledgeReturn = undefined;
+        holdReturn = false;
+      };
+    },
     acknowledge: (killId: unknown) => send({ t: 'bye', ch: 0, reason: 'killed', killId }),
     list,
     summary(sid: string, model?: string) {

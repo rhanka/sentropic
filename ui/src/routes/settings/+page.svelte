@@ -106,7 +106,6 @@
     token: string;
   }
 
-  let isResetting = false;
   let chromeExtensionDownloadMetadata: ChromeExtensionDownloadMetadata | null = null;
   let chromeExtensionDownloadError = '';
   let isLoadingChromeExtensionDownload = false;
@@ -235,10 +234,8 @@
   $: isAdminView =
     $me.data?.user?.role === 'admin_app' || $me.data?.user?.role === 'admin_org';
 
-  const isAdminApp = () => {
-    const s = get(session);
-    return s.user?.role === 'admin_app';
-  };
+  // The server accepts the queue purge and the account administration from `admin_app` only.
+  $: isAdminAppView = $me.data?.user?.role === 'admin_app';
 
   const updateThemePreference = (value: string) => {
     const next: ThemePreference =
@@ -1026,7 +1023,7 @@
               const result = await apiPost('/queue/purge', { status });
               addToast({
                 type: 'success',
-                message: result.message
+                message: get(_)('settings.queue.purged', { values: { count: result.purgedCount } })
               });
               
               await loadQueueStats();
@@ -1040,58 +1037,6 @@
 	              isPurgingQueue = false;
 	            }
 	          };
-
-	          const purgeAllQueue = async () => {
-	            if (!confirm(get(_)('settings.queue.confirmPurgeAll'))) {
-	              return;
-	            }
-
-            isPurgingQueue = true;
-            try {
-              const result = await apiPost('/queue/purge', { status: 'all' });
-              addToast({
-                type: 'success',
-                message: result.message
-              });
-              
-              await loadQueueStats();
-	            } catch (error) {
-	              console.error('Failed to purge queue:', error);
-	              addToast({
-	                type: 'error',
-	                message: get(_)('settings.queue.errors.purge')
-	              });
-	            } finally {
-	              isPurgingQueue = false;
-	            }
-	          };
-
-	  const resetAllData = async () => {
-	    if (!confirm(get(_)('settings.admin.confirmResetAll'))) {
-	      return;
-	    }
-
-    isResetting = true;
-    try {
-      await apiPost('/admin/reset');
-
-	      addToast({
-	        type: 'success',
-	        message: get(_)('settings.admin.toast.resetDone')
-	      });
-
-	      // Redirect to home
-	      goto('/');
-	    } catch (error) {
-	      console.error('Failed to reset data:', error);
-	      addToast({
-	        type: 'error',
-	        message: get(_)('settings.admin.errors.reset')
-	      });
-	    } finally {
-	      isResetting = false;
-	    }
-	  };
 </script>
 
 <section class="space-y-6">
@@ -1868,6 +1813,7 @@
 	      >
 	        {$_('settings.queue.refresh')}
 	      </button>
+	      {#if isAdminAppView}
 	      <button 
 	        on:click={() => purgeQueue('pending')}
 	        disabled={isPurgingQueue || queueStats.pending === 0}
@@ -1883,35 +1829,20 @@
 	        {isPurgingQueue ? $_('settings.queue.purging') : $_('settings.queue.purgeProcessing', { values: { count: queueStats.processing } })}
 	      </button>
 	      <button 
-	        on:click={purgeAllQueue}
+	        on:click={() => purgeQueue('all')}
 	        disabled={isPurgingQueue || queueStats.total === 0}
 	        class="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
 	      >
 	        {isPurgingQueue ? $_('settings.queue.purging') : $_('settings.queue.purgeAll', { values: { count: queueStats.total } })}
 	      </button>
+	      {/if}
     </div>
   </div>
 
-  {#if isAdminApp()}
+  {#if isAdminAppView}
     <!-- Interface admin (utilisateurs) - intégrée dans Paramètres -->
     <AdminUsersPanel embeddedTitle={$_('adminUsers.embeddedTitle.approvals')} />
   {/if}
-
-  <!-- Section Administration -->
-  <div class="rounded border border-red-200 bg-red-50 p-6">
-    <h2 class="text-lg font-semibold text-red-800 mb-4">{$_('settings.dangerZone')}</h2>
-	    <p class="text-red-700 mb-4">
-	      {$_('settings.admin.resetDescription')}
-	    </p>
-    
-    <button 
-      class="rounded bg-red-600 px-4 py-2 text-white hover:bg-red-700 disabled:opacity-50"
-      on:click={resetAllData}
-      disabled={isResetting}
-	    >
-	      {isResetting ? $_('settings.admin.resetting') : $_('settings.admin.reset')}
-	    </button>
-  </div>
 
   <!-- Section Informations système -->
   <div class="rounded border border-blue-200 bg-blue-50 p-6">

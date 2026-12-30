@@ -1739,7 +1739,7 @@ test('mobile UI through HTTP and the controlled broker answers a command once, a
   const quiet = async () => { await new Promise(resolve => setTimeout(resolve, QUIET_MS + 20)); await paint(); };
   const [socket] = f.sockets;
   socket.ready();
-  socket.emit(snapshotPart(1, 'desk', 's', [{ ...work, sid }]));
+  socket.emit(snapshotPart(1, 'desk', 's', [{ ...work, sid, cliHost: 'claude' }]));
   socket.emit(snapshotEnd(2, 'desk', 's'));
   openConversation(f.root, work.name!).click();
   socket.emit({ ...opened, sid, chatViewRef: ref });

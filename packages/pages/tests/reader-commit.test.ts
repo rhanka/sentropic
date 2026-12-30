@@ -5,7 +5,7 @@ import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_ATTRIBUTION, PAGE_ATTRIBUTION } fr
 
 test('a confirmed comment is usable without rereading the page and a retry uses the same writes', async t=>{
   const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
-  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:(key:string)=>key==='locale'?'fr':null}});
   t.after(()=>{
     if(storage) Object.defineProperty(globalThis,'localStorage',storage);
     else Reflect.deleteProperty(globalThis,'localStorage');
@@ -230,7 +230,7 @@ test('an AI edit receipt shows the approval even when the following listing fail
 
 test('a first comment by an unlabelled reader is shown at once under the reader name', async t=>{
   const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
-  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:(key:string)=>key==='locale'?'fr':null}});
   t.after(()=>{
     if(storage) Object.defineProperty(globalThis,'localStorage',storage);
     else Reflect.deleteProperty(globalThis,'localStorage');
@@ -259,17 +259,17 @@ test('a first comment by an unlabelled reader is shown at once under the reader 
     reviewAnchor:{kind:'block' as const,context:{version:'edition',theme:'light' as const,width:390,height:844,zoom:1},
       container:{path:'#target',points:[]},elements:[]}};
   // The receipt is valid and this reader has no cached label: the row is
-  // shown at once under the reader name (Vous), with no listing, so the
+  // shown at once under the reader name (Tu), with no listing, so the
   // comment stays visible even when the listing keeps failing.
   const first = await client.create(draft);
   assert.equal(first?.body,'First');
-  assert.equal(first?.authorship.author.displayLabel,'Vous');
+  assert.equal(first?.authorship.author.displayLabel,'Tu');
   assert.equal(writes.length,3, 'the comment was still committed exactly once');
 });
 
 test('an edit returns the accepted text and pins the next edit to the new hash', async t=>{
   const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
-  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:(key:string)=>key==='locale'?'fr':null}});
   t.after(()=>{
     if(storage) Object.defineProperty(globalThis,'localStorage',storage);
     else Reflect.deleteProperty(globalThis,'localStorage');
@@ -307,7 +307,7 @@ test('an edit returns the accepted text and pins the next edit to the new hash',
   assert.ok(created);
   const edited = await client.edit(created.id,'Edited text');
   assert.equal(edited?.body,'Edited text');
-  assert.equal(edited?.authorship.author.displayLabel,'Vous');
+  assert.equal(edited?.authorship.author.displayLabel,'Tu');
   assert.equal(JSON.parse(writes[3]).expected.revisionHash,'revision');
   const again = await client.edit(created.id,'Edited again');
   assert.equal(again?.body,'Edited again');
