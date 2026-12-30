@@ -65,6 +65,10 @@ export const REMOTE_RUNNER_SIGNAL_LOCK_WAIT_MS = 1_000 as const;
 /** How long a signalled worker is given to disappear before the clean-up. */
 const REMOTE_RUNNER_DEATH_WAIT_MS = 1_000;
 const REMOTE_RUNNER_POLL_MS = 25;
+const UNANSWERED_STOP_REASONS = new Set([
+  "no-runner", "runner-gone", "socket-error", "timeout", "closed-without-answer",
+  "malformed-response", "response-too-large"
+]);
 
 export interface StopDetachedRunnerOptions extends RemoteRunnerRecordOptions {
   /** Disable already handled the switch, including any failure to save the address. */
@@ -212,7 +216,7 @@ export async function stopDetachedRunner(
     }
     withdraw();
   }
-  const outcome = await stopWorker(options, worker);
+  const outcome = await stopWorker(options, worker, before?.runnerId);
   // The detached worker's stderr does not reach the person who typed down.
   const { response } = outcome;
   if (response?.ok === false && response.op === "stop" && response.reason === "handler-failed") {
@@ -246,7 +250,7 @@ export async function stopDetachedRunner(
 }
 
 async function stopWorker(
-  options: StopDetachedRunnerOptions, worker: LockIdent | null | undefined
+  options: StopDetachedRunnerOptions, worker: LockIdent | null | undefined, originalRunnerId: string | undefined
 ): Promise<StopDetachedRunnerResult> {
   // The listener can already be bound while the address book is absent or stale.
   const response = await sendRemoteRunnerControl(
@@ -257,15 +261,19 @@ async function stopWorker(
     return { stopped: true, via: "socket", response };
   }
 
-  // Only fallback signals need a verified process. Never infer a pid from a socket.
-  const record = readRemoteRunnerRecord(options);
-  // The worker can remove both records and reset the socket on its way
-  // out. Neither event proves exit. Check the original process itself.
-  if (!record && worker && !response.ok && await endedWithin(worker, REMOTE_RUNNER_DEATH_WAIT_MS)) {
-    return { stopped: true, via: "socket", response };
+  async function confirmOriginalExit(): Promise<StopDetachedRunnerResult> {
+    if (worker && !response.ok && UNANSWERED_STOP_REASONS.has(response.reason) &&
+        await endedWithin(worker, REMOTE_RUNNER_DEATH_WAIT_MS)) {
+      return { stopped: true, via: "socket", response };
+    }
+    return { stopped: false, via: "none", response };
   }
+
+  // Only fallback signals need a verified process. A new address may name a replacement.
+  const record = readRemoteRunnerRecord(options);
+  if (!record || (originalRunnerId !== undefined && record.runnerId !== originalRunnerId)) return confirmOriginalExit();
   const target = resolveDetachedRunnerIdentity(options, record);
-  if (!record || !target) return { stopped: false, via: "none", response };
+  if (!target) return confirmOriginalExit();
   // A record can name THIS process: a caller that hosts a runner itself, or an
   // `up` whose hand-off never spawned a separate worker, publishes its own pid.
   // Signalling it is the caller killing itself, so the refusal is NAMED here
@@ -293,7 +301,7 @@ async function stopWorker(
     if (!current || current.token !== target.token || current.start !== target.start || current.boot !== target.boot) return false;
     return killRunnerWorkerProcessGroup(pid, fallbackSignal);
   });
-  if (signalled === false) return { stopped: false, via: "none", response };
+  if (signalled === false) return confirmOriginalExit();
   if (!await endedWithin(target, REMOTE_RUNNER_DEATH_WAIT_MS)) {
     return { stopped: false, via: "signal", response };
   }

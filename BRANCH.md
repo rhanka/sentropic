@@ -49,3 +49,4 @@
   - [x] Verify that both stores report the same expired quota windows.
   - [x] Limit the token offset to JWT masking and update the release notes.
   - [x] Verify the focused tests on PostgreSQL, type-check the entry and load it from a local archive.
+- [x] **Lot 4**: confirm the original Remote worker's exit after a lost stop reply and test the exit orders and signal refusals.

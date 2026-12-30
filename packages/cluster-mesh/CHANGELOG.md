@@ -8,6 +8,7 @@
 - `state(account)` gives the current suspension and the duration or administrator requirement for the next counting strike.
 - `matchSecretRule` is exported by `./security`, and reads a text of several MiB once for each rule.
 - Shared secret masking handles long token runs and preserves text immediately before a masked JWT.
+- Remote `down` and `kill` confirm the original worker's exit when its stop reply is lost, without signalling a replacement worker.
 - The `comments` and `feedbacks` modules accept cluster-mesh 0.57.
 
 ## 0.56.0
