@@ -28,8 +28,9 @@ test('the owner sees the follow state and stops it; another reader sees nothing 
     return JSON.parse(response.body).result;
   };
   assert.equal((await agent('follow', { key })).structuredContent.stopped, false);
-  // No question yet: no line to show, and the context above read no comment to invent one.
-  assert.equal((await context(owner)).follow, null);
+  // No question yet: nobody listens, and no reading invents a number.
+  assert.equal((await context(owner)).follow.state, 'nobody');
+  assert.equal((await context(owner)).follow.waiting, 'unknown');
   assert.equal((await context(guestCookie)).follow, null);
   const ask = async (stored = '0') => {
     const time = String(Date.now());
@@ -41,13 +42,13 @@ test('the owner sees the follow state and stops it; another reader sees nothing 
   };
   assert.equal((await ask()).status, 200);
   const shown = await context(owner);
-  assert.deepEqual(Object.keys(shown.follow).sort(), ['askedAt', 'instance', 'receivedAt', 'state', 'waiting']);
+  assert.deepEqual(Object.keys(shown.follow).sort(), ['askedAt', 'instance', 'receivedAt', 'refreshedAt', 'state', 'waiting']);
   assert.deepEqual([shown.follow.state, shown.follow.instance, shown.follow.waiting],
     ['on', 'claude:pages-demo:0123456789ab', 1]);
   assert.equal(typeof shown.follow.askedAt, 'number');
   // A write since the reading: the number is left out.
   assert.equal((await (await commentsClient(call, owner, artifactId)).thread(question.threadId, 'archive')).status, 200);
-  assert.equal((await context(owner)).follow.waiting, null);
+  assert.equal((await context(owner)).follow.waiting, 'unknown');
   // Another reader cannot stop; another site cannot either.
   const guestPost = await call(`/api/comments/${artifactId}/follow`, { method: 'POST',
     headers: { ...sameOrigin(site), Cookie: guestCookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ stopped: true }) });

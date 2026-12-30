@@ -59,12 +59,3 @@ export function stampWaiting(rows: ArtifactCommentRow[], now: number): ArtifactC
   return rows;
 }
 
-/** The numbers the follow question answers, from one reading of the comments. */
-export function waitingSummary(rows: readonly ArtifactCommentRow[], now: number) {
-  const waiting = waitingComments(rows, now);
-  return {
-    waiting: waiting.length,
-    latest: waiting.reduce((max, row) => Math.max(max, activityOf(row)), 0),
-  };
-}
-

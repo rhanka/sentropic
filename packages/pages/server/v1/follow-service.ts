@@ -35,8 +35,8 @@ export interface FollowState { state: 'on' | 'stopped'; waiting: number; latest:
 export type FollowAnswer = { ok: true; body: FollowState } |
   { ok: false; code: 'follow_unknown' | 'follow_busy' };
 export interface FollowDisplay {
-  state: 'on' | 'stopped'; instance: string | null; askedAt: number | null;
-  waiting: number | null; receivedAt: number | null;
+  state: 'on' | 'quiet' | 'stopped' | 'nobody'; instance: string | null; askedAt: number | null;
+  waiting: number | 'partial' | 'unknown'; receivedAt: number | null; refreshedAt: number;
 }
 
 interface WaitingEntry { commentId: string; threadId: string; number: number }
@@ -53,6 +53,7 @@ export function createFollowService(deps: FollowServiceDeps) {
   const entries = new Map<string, Entry>();
   const numbersByPage = new Map<string, PageNumbers>();
   let foreignFinds = 0;
+
 
   async function refresh(entry: Entry, artifactId: string): Promise<void> {
     const fresh = entry.hasRead && deps.pageWrites.count(artifactId) === entry.seenWrites &&
@@ -172,15 +173,26 @@ export function createFollowService(deps: FollowServiceDeps) {
       latest: entry.hasRead ? entry.waitingList.reduce((max, w) => Math.max(max, w.number), 0) : 0, stored: entry.stored } };
   }
 
+  function waitingForDisplay(entry: Entry | undefined, artifactId: string): FollowDisplay['waiting'] {
+    if (!entry || !entry.hasRead || deps.pageWrites.count(artifactId) !== entry.seenWrites) return 'unknown';
+    return entry.partial ? 'partial' : entry.waitingList.length;
+  }
+
   async function stateForDisplay(artifactId: string): Promise<FollowDisplay | null> {
-    const { stopped } = await deps.rows.pageState(artifactId);
+    const pageState: FollowPageState = sendingOff ? { stopped: true, accepted: true }
+      : await deps.rows.pageState(artifactId);
+    const now = clock.now();
     const entry = entries.get(artifactId);
-    if (!entry) return stopped ? { state: 'stopped', instance: null, askedAt: null, waiting: null,
-      receivedAt: null } : null;
-    return { state: stopped ? 'stopped' : 'on', instance: entry.instance, askedAt: entry.askedAt,
-      waiting: entry.hasRead && deps.pageWrites.count(artifactId) === entry.seenWrites ? entry.waitingList.length : null,
-      receivedAt: entry.waitingList.length && entry.waitingList.every((w) => entry.receipts.has(w.commentId))
-        ? Math.max(...entry.waitingList.map((w) => entry.receipts.get(w.commentId)!)) : null };
+    const head = { instance: entry?.instance ?? null, askedAt: entry?.askedAt ?? null, refreshedAt: now };
+    if (pageState.stopped) return { ...head, state: 'stopped', waiting: waitingForDisplay(entry, artifactId), receivedAt: null };
+    if (!entry) return pageState.accepted
+      ? { ...head, state: 'quiet', waiting: 'unknown', receivedAt: null }
+      : { ...head, state: 'nobody', waiting: 'unknown', receivedAt: null };
+    const receivedAt = entry.waitingList.length &&
+      entry.waitingList.every((w) => entry.receipts.has(w.commentId))
+      ? Math.max(...entry.waitingList.map((w) => entry.receipts.get(w.commentId)!)) : null;
+    return { ...head, state: now - entry.askedAt <= settings.quietAfterMs ? 'on' : 'quiet',
+      waiting: waitingForDisplay(entry, artifactId), receivedAt };
   }
 
   // The follow tool: only the page owner accepts a key, checked through the
@@ -191,8 +203,9 @@ export function createFollowService(deps: FollowServiceDeps) {
     if (!await deps.openAsPrincipal(principal, input.artifactId)) return { ok: false, code: 'not_found' } as const;
     const accepted = await deps.rows.accept({ artifactId: input.artifactId, key: input.key, principal });
     if (!accepted.ok) return accepted;
-    return { ok: true, until: accepted.until.toISOString(),
-      stopped: sendingOff || (await deps.rows.pageState(input.artifactId)).stopped };
+    const pageState: FollowPageState = sendingOff ? { stopped: true, accepted: true }
+      : await deps.rows.pageState(input.artifactId);
+    return { ok: true, until: accepted.until.toISOString(), stopped: pageState.stopped };
   }
 
   return { answer, accept, stateForDisplay,

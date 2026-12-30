@@ -123,7 +123,7 @@ test('a slow reading does not hold the question: the last values go first', asyn
   assert.equal(calls, 2);
 });
 
-test('the receipt shows in the display state; waiting is null after a write; the stop survives a restart', async () => {
+test('the receipt shows in the display state; waiting is unknown after a write; the stop survives a restart', async () => {
   now = 1_800_000_000_000;
   const row = waitingRow();
   const flags = { stopped: false };
@@ -136,13 +136,14 @@ test('the receipt shows in the display state; waiting is null after a write; the
   assert.deepEqual([shown?.state, shown?.instance, shown?.askedAt, shown?.waiting, shown?.receivedAt],
     ['on', 'claude:demo:0123456789ab', now, 1, now]);
   writes.note(pageId);
-  assert.equal((await service.stateForDisplay(pageId))?.waiting, null,
-    'written since the reading: the number is left out');
+  assert.equal((await service.stateForDisplay(pageId))?.waiting, 'unknown',
+    'written since the reading: the number is unknown');
   const restarted = setup(async () => ({ rows: [], truncated: false }), flags).service;
-  assert.equal(await restarted.stateForDisplay(pageId), null);
+  assert.deepEqual(await restarted.stateForDisplay(pageId),
+    { state: 'nobody', instance: null, askedAt: null, waiting: 'unknown', receivedAt: null, refreshedAt: now });
   flags.stopped = true;
   assert.deepEqual(await restarted.stateForDisplay(pageId),
-    { state: 'stopped', instance: null, askedAt: null, waiting: null, receivedAt: null });
+    { state: 'stopped', instance: null, askedAt: null, waiting: 'unknown', receivedAt: null, refreshedAt: now });
 });
 
 test('a new key does not inherit the reading held for the former key', async () => {
