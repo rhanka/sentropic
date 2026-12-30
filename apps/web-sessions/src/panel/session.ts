@@ -79,6 +79,7 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
       stream.textContent = '';
       stream.hidden = true;
       status.textContent = words.following;
+      let completion: Extract<SessionEvent, { type: 'done' }> | undefined;
       port.onMessage.addListener(message => {
         if (connection !== port) return;
         const event = message as SessionEvent;
@@ -88,17 +89,20 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
         }
         if (event.type === 'refused') { disconnect(); report(event.data.reason); }
         if (event.type === 'done') {
-          disconnect();
+          completion = event;
           status.textContent = event.data.metadata?.state === 'complete' ? words.finished : words.doubtful;
-          void call<SessionPage | undefined>({ action: 'cached', id }).then(saved => {
-            if (saved && current() && !connection) { render(saved); stream.hidden = true; }
-          }).catch(() => undefined);
         }
       });
       port.onDisconnect.addListener(() => {
         if (connection !== port) return;
         connection = undefined;
-        status.textContent = words.doubtful;
+        if (!completion) { status.textContent = words.doubtful; return; }
+        const metadata = completion.data.metadata;
+        void call<SessionPage | undefined>({ action: 'cached', id }).then(saved => {
+          if (saved?.cursor !== cursor || !current() || connection) return;
+          if (saved.turns.some(turn => turn.key === metadata?.turnKey && turn.state === metadata.state
+            && turn.text === stream.textContent)) { render(saved); stream.hidden = true; }
+        }).catch(() => undefined);
       });
       port.postMessage({ id, cursor });
     }

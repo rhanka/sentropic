@@ -90,6 +90,7 @@ test('work rule waits for one owner approval and uses only the verified destinat
     const list = async () => records;
     const deliveries = [];
     let answer;
+    let saved;
     const send = async (target, request) => {
       deliveries.push([target.id, request.origin, await drive.maySend(target, request), request.text.includes('safe message')]);
       return { inputId: request.inputId, disposition: 'applied' };
@@ -97,8 +98,10 @@ test('work rule waits for one owner approval and uses only the verified destinat
     const mesh = { async *follow() {
       yield { type: 'content_delta', data: { delta: answer.text } };
       yield { type: 'done', data: { metadata: { state: 'complete', turnKey: 'answer' } } };
+      await new Promise(resolve => setTimeout(resolve, 0));
+      saved = { cursor: 'question', turns: [answer] };
     } };
-    const drive = fixture.createDrive({ list, get: async () => ({ page: { cursor: 'question', turns: [answer] } }),
+    const drive = fixture.createDrive({ list, get: async () => ({ page: saved }),
       unconfirmed: async () => undefined }, mesh, send);
     const rule = await drive.add({ from: 'a', to: 'b', kinds: ['question'], mode: 'send', returnAnswer: false });
     answer = { key: 'answer', role: 'assistant', state: 'complete', text: `[[h2a:v1:question ref=${rule.ref}]] safe message [[/h2a]]` };

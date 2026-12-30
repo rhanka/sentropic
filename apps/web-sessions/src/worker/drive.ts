@@ -82,15 +82,17 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
 
   async function* follow(id: string, cursor: string, signal: AbortSignal) {
     let observed = '';
+    let finishedTurn: string | undefined;
     for await (const event of mesh.follow(id, cursor, signal)) {
       if (event.type === 'content_delta') observed += event.data.delta;
       if (event.type === 'content_replace') observed = event.data.text;
       if (event.type === 'done' && event.data.metadata?.state === 'complete' && typeof event.data.metadata.turnKey === 'string') {
-        void complete(id, cursor, event.data.metadata.turnKey, observed).catch(() => {});
+        finishedTurn = event.data.metadata.turnKey;
       }
       if (event.type === 'refused' && event.data.reason === 'site_changed') void pauseSite(id).catch(() => {});
       yield event;
     }
+    if (finishedTurn) void complete(id, cursor, finishedTurn, observed).catch(() => {});
   }
 
   return {
