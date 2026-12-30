@@ -110,4 +110,5 @@
     - [x] Take control before uploading and retain the ordered receipts for same-epoch retries.
   - [x] Match the conversation echo and render file receipts.
     - [x] Match ordered names and recover attachment labels from the transcript.
-  - [ ] Add browser gate coverage for both widths and themes.
+  - [x] Add browser gate coverage for both widths and themes.
+  - [ ] Run the browser gate and capture screenshots at 390 and 1440 pixels in light and dark.

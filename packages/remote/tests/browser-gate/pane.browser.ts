@@ -29,6 +29,87 @@ async function standalonePane(page: Page) {
   await page.addStyleTag({ url: cssPath });
   return modulePath;
 }
+
+for (const device of ['phone', 'desktop'] as const) {
+  for (const theme of ['light', 'dark'] as const) {
+    test(`should show attachment offers, ready files and refusals on ${device} in ${theme}`, async t => {
+      const lang = 'fr';
+      const { page, row, desk } = await paneFixture(t, lang, theme, device);
+      await row.click();
+      const conversation = page.locator('#conversation');
+      const composer = conversation.locator('.compose');
+      const add = composer.getByRole('button', { name: messages['chat.files.add'][lang] });
+      const send = composer.getByRole('button', { name: messages['chat.send'][lang] });
+      const input = composer.getByRole('textbox');
+      const thread = conversation.getByRole('log');
+      const shot = (state: string) => page.screenshot({
+        path: `/shots/remote-composer-${device === 'phone' ? 390 : 1440}-${theme}-file-${state}.png`,
+        animations: 'disabled',
+      });
+      await input.waitFor();
+      assert.equal(await add.count(), 0);
+      desk.files(true);
+      await add.waitFor();
+      const size = device === 'phone' ? 44 : 32;
+      const plus = (await add.boundingBox())!;
+      assert.deepEqual([plus.width, plus.height], [size, size]);
+      assert.ok(plus.x < (await composer.locator('.setting').first().boundingBox())!.x);
+      await add.press('ArrowDown');
+      const option = page.getByRole('option', { name: messages['chat.files.add'][lang] });
+      await option.waitFor();
+      await shot('offered');
+      const chooser = page.waitForEvent('filechooser');
+      await option.press('Enter');
+      await (await chooser).setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Local notes') });
+      await composer.getByText('notes.txt', { exact: true }).waitFor();
+      assert.equal(desk.all('x-sx-file').length, 0);
+      await shot('ready');
+      await composer.getByRole('button', { name: messages['chat.files.remove'][lang] }).click();
+      await composer.getByText('notes.txt', { exact: true }).waitFor({ state: 'detached' });
+      await input.evaluate(el => {
+        const data = new DataTransfer();
+        data.items.add(new File(['Local notes'], 'notes.txt', { type: 'text/plain' }));
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      });
+      await composer.getByText('notes.txt', { exact: true }).waitFor();
+      await composer.getByRole('button', { name: messages['chat.files.remove'][lang] }).click();
+      await composer.evaluate(el => {
+        const data = new DataTransfer();
+        for (const name of ['notes.txt', 'one.txt', 'two.txt', 'three.txt', 'extra.txt']) {
+          data.items.add(new File(['Local notes'], name, { type: 'text/plain' }));
+        }
+        el.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+      });
+      await composer.getByText(messages['chat.why.file-many'][lang], { exact: true }).waitFor();
+      const remove = composer.getByRole('button', { name: messages['chat.files.remove'][lang] });
+      assert.equal(await remove.count(), 4);
+      assert.ok(await composer.evaluate(el => el.scrollWidth <= el.clientWidth));
+      for (let i = 0; i < 3; i++) await remove.last().click();
+      desk.refuseUpload('file-type');
+      await send.click();
+      await thread.getByText(messages['chat.why.file-type'][lang], { exact: true }).waitFor();
+      await composer.getByText('notes.txt', { exact: true }).waitFor();
+      assert.equal(desk.all('term.in').length, 0);
+      assert.equal(await input.inputValue(), '');
+      await shot('refused');
+      desk.refuseUpload();
+      await send.click();
+      const typed = await desk.next('term.in', frame => frame.dataB64 === 'IA==');
+      assert.deepEqual(typed.files, ['A'.repeat(22)]);
+      const returned = await desk.next('term.in', frame => frame.dataB64 === 'DQ==');
+      assert.equal(returned.files, undefined);
+      const echo = tape('uploaded');
+      echo.user('(attached: notes.txt )');
+      echo.done();
+      desk.goOn(echo.events);
+      await thread.getByText(messages['chat.received'][lang], { exact: true }).waitFor();
+      await composer.getByText('notes.txt', { exact: true }).waitFor({ state: 'detached' });
+      desk.files(false);
+      await add.waitFor({ state: 'detached' });
+      assert.ok(await conversation.evaluate(el => el.scrollWidth <= el.clientWidth));
+    });
+  }
+}
 const shares = ['menu', 'terminal', 'tokens', 'checks', 'trace', 'dialog', 'keyboard', 'files'];
 const names = {
   en: ['Menu review', 'Terminal missing after reconnect', 'Clean up spacing tokens', 'Run the browser suite', 'Read the reconnect trace', 'Check dialog focus', 'Review keyboard navigation', 'Split the save tests'],
