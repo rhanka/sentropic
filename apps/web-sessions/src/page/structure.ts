@@ -5,7 +5,9 @@ export function pageStructure(origin: string, publicOrigins: string[]) {
     'submit generating generation response responding streaming writing answer a the this your prompt message microphone create pause producing ' +
     'envoyer envoi arrêter interrompre annuler réessayer modifier copier répondre nouveau discussion joindre rechercher ' +
     'fermer paramètres partager soumettre réponse génération générer diffusion rédaction cours en de du des la le les un une votre ma ' +
-    'assistant user composer input editor markdown button active container content disabled hidden messages primary selected toolbar data aria').split(' '));
+    'assistant user composer input editor markdown button active container content disabled hidden messages primary selected toolbar data aria ok ai id ui on off').split(' '));
+  const fold = (value: string) => value.normalize('NFKD').replace(/\p{M}/gu, '');
+  const plainWords = new Set(Array.from(words, fold));
   const names = 'html head body main article section aside nav header footer div span p ol ul li h1 h2 h3 form label textarea input button a iframe pre code table thead tbody tr td th details summary svg';
   const roles = 'main banner dialog complementary navigation form log status article list listitem textbox button link menu menuitem combobox progressbar alert region';
   const attributes = 'id class name href src role type value title placeholder contenteditable disabled hidden aria-label aria-labelledby aria-describedby aria-live aria-busy aria-hidden aria-expanded aria-pressed aria-controls data-testid data-test data-cy'.split(' ');
@@ -15,8 +17,10 @@ export function pageStructure(origin: string, publicOrigins: string[]) {
   const identifierWords = (value: string) => value
     .replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1 $2');
   const remember = (value: string) => {
-    for (const source of [value, identifierWords(value)]) {
+    for (const source of [fold(value), identifierWords(fold(value))]) {
       for (const match of source.toLowerCase().matchAll(/\p{L}{4,}/gu)) privateWords.add(match[0]);
+      // Two or three letters: only capitalised words can be names; the others are ordinary words.
+      for (const match of source.matchAll(/(?<!\p{L})\p{Lu}\p{L}{1,2}(?!\p{L})/gu)) privateWords.add(match[0].toLowerCase());
     }
   };
   remember(document.title);
@@ -36,8 +40,8 @@ export function pageStructure(origin: string, publicOrigins: string[]) {
     }
   }
   const identifier = (name: string) => /^[a-z\d_-]{1,60}$/i.test(name)
-    && !Array.from(identifierWords(name).toLowerCase().matchAll(/[a-z]{4,}/g))
-      .some(([word]) => privateWords.has(word) && !words.has(word))
+    && !Array.from(identifierWords(name).toLowerCase().matchAll(/[a-z]{2,}/g))
+      .some(([word]) => privateWords.has(word) && !plainWords.has(word))
     ? name.replace(/\d/g, '#') : name.length;
   const closedValues: Record<string, readonly string[]> = {
     contenteditable: ['', 'true', 'false', 'plaintext-only'],
@@ -46,6 +50,8 @@ export function pageStructure(origin: string, publicOrigins: string[]) {
     'data-message-author-role': ['user', 'assistant', 'system', 'developer', 'tool'],
   };
   const inputTypes = 'button checkbox color date datetime-local email file hidden image month number password radio range reset search submit tel text time url week'.split(' ');
+  // Only the order of size is useful: 0, 1, 2, 4, 8, 16…
+  const size = (length: number) => length ? 2 ** Math.ceil(Math.log2(length)) : 0;
   const elements = [];
   for (let i = 0; i < Math.min(nodes.length, 4500); i++) {
     const element = nodes[i];
@@ -79,7 +85,7 @@ export function pageStructure(origin: string, publicOrigins: string[]) {
       attributes: known, unknownAttributes: attrs.length - known.length,
       classes: classNames, testId: testId === null ? undefined : identifier(testId), frame, label,
       values: Object.keys(values).length ? values : undefined,
-      textLength: Array.from(element.childNodes).reduce((sum, node) => sum + (node.nodeType === 3 ? node.nodeValue?.length ?? 0 : 0), 0),
+      textLength: size(Array.from(element.childNodes).reduce((sum, node) => sum + (node.nodeType === 3 ? node.nodeValue?.length ?? 0 : 0), 0)),
     });
     indexes.set(element, i);
   }

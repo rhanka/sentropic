@@ -26,6 +26,7 @@ test('structure preserves useful identifiers while redacting words found in page
     element('iframe', { src: 'https://private.example/PrivateFrame' }),
     element('iframe', { src: `${origin}/PrivateFrame` }), element('private-tag', { role: 'PrivateRole' }),
     element('div', { 'data-testid': 'send-button-42', contenteditable: 'plaintext-only' }),
+    element('p', {}, 'Bonjour, Ada et Andrée, un essai', ['ada-card', 'item-andree', 'cardAda', 'un-card', 'essai-row', 'card-et']),
     element('style', {}, '.fai-ChatInput__editor .VendorClass { color: red }')];
   const module = { exports: {} };
   runInNewContext(code, { module, URL, location: new URL(`${origin}/chat/456789?title=PrivateTitle`),
@@ -38,7 +39,7 @@ test('structure preserves useful identifiers while redacting words found in page
   assert.equal(page.elements[1].classes[0], 'send-button');
   assert.equal(page.elements[1].values.type, 'submit');
   assert.equal(page.elements[2].parent, 0);
-  assert.equal(page.elements[2].textLength, 'Alice 456789'.length);
+  assert.equal(page.elements[2].textLength, 16);
   assert.deepEqual([...page.elements[2].classes.slice(0, 4)], ['fai-ChatInput__editor', 'ds-markdown', 'item######', 'VendorClass']);
   assert.equal(page.elements[2].classes[4], 'siteLinkword'.length);
   assert.equal(page.elements[2].testId, 'chat-Alice'.length);
@@ -50,6 +51,7 @@ test('structure preserves useful identifiers while redacting words found in page
   assert.equal(page.elements[2].values['data-message-author-role'], 'assistant');
   assert.equal(page.elements[7].testId, 'send-button-##');
   assert.equal(page.elements[7].values.contenteditable, 'plaintext-only');
+  assert.deepEqual([...page.elements[8].classes], ['ada-card'.length, 'item-andree'.length, 'cardAda'.length, 'un-card', 'essai-row'.length, 'card-et']);
   assert.equal(page.elements[4].frame, 'other');
   assert.equal(page.elements[5].frame, origin);
   assert.equal(module.exports.pageStructure('https://example.com', [origin]), null);
