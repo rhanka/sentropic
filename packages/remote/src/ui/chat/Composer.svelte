@@ -111,7 +111,7 @@
   textarea {
     box-sizing: border-box; field-sizing: content; resize: none; width: 100%; display: block;
     font: var(--remote-chat-input) var(--st-font-sans); color: inherit; background: transparent; border: 0;
-    padding: .375rem 0 0; min-height: 1.75rem; max-height: min(9rem, calc(var(--remote-viewport-height, 100dvh) * .3));
+    padding: .1875rem 0; min-height: 1.75rem; max-height: min(9rem, calc(var(--remote-viewport-height, 100dvh) * .3));
   }
   .shut, .shut :global(.chat-composer-surface) { background: var(--st-semantic-surface-subtle); }
   textarea:read-only { cursor: default; }

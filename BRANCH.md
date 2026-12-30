@@ -90,3 +90,4 @@
 - [ ] **Lot 7 — PR 1443 browser gate**
   - [x] Keep the refused message recoverable from its own action after the pending label changes.
   - [x] Give Send and Stop native 44 px touch areas and check the corners and the approved artwork.
+  - [x] Center the compact field, assert the fallback row heights and match the approved model caption.

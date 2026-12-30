@@ -899,14 +899,14 @@ test('should give the field the rows of its text in a browser that gives it none
   }));
   const heights = [];
   for (const text of ['', 'one\ntwo\nthree', 'a line\n'.repeat(9), 'one']) { await field.fill(text); heights.push(await height()); }
-  assert.deepEqual(heights, [42, 86, 130, 42], 'one row, three, five at most, then one');
+  assert.deepEqual(heights, [28, 72, 116, 28], 'one row, three, five at most, then one');
   await page.getByRole('button', { name: fr('pane.navigation') }).tap();
   await field.evaluate((node: HTMLTextAreaElement) => { node.value = 'one\ntwo'; node.dispatchEvent(new Event('input', { bubbles: true })); });
   await page.keyboard.press('Escape');
   await page.locator('aside[slot=side-pane]').waitFor({ state: 'hidden' });
   // ResizeObserver runs after the field becomes measurable again.
   await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('#conversation textarea')?.rows === 2);
-  assert.equal(await height(), 64, 'two lines on returning from the drawer');
+  assert.equal(await height(), 50, 'two lines on returning from the drawer');
 });
 
 /** The list on a phone of 360 px. */

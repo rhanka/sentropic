@@ -77,7 +77,7 @@
     font: var(--remote-chat-button) var(--st-font-sans); color: var(--st-semantic-text-primary);
   }
   button { background: transparent; border: 0; cursor: pointer; }
-  button, .setting { height: 2rem; }
+  button, .setting { --remote-chat-button: var(--remote-chat-detail); height: 2rem; }
   button :global(svg:last-child) { margin-inline-start: auto; }
   span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   button :global(svg), .setting :global(svg) { flex: none; }
