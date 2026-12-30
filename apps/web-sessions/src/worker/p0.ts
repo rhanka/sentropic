@@ -1,11 +1,14 @@
 import { browser } from '../browser.js';
-import { sitePattern } from '../sites/addresses.js';
+import { copilotPattern, sitePattern } from '../sites/addresses.js';
+
+declare const __WEB_SESSIONS_P1__: boolean;
+const supported = __WEB_SESSIONS_P1__ ? copilotPattern : sitePattern;
 
 function refreshStructureScript() {
   void navigator.locks.request('p0-sites', async () => {
     const id = 'web-sessions-structure';
     const { p0 } = await browser.storage.local.get('p0');
-    const pattern = p0 && p0.expiresAt > Date.now() && sitePattern(p0.origin.slice(0, -1)) === p0.origin
+    const pattern = p0 && p0.expiresAt > Date.now() && supported(p0.origin.slice(0, -1)) === p0.origin
       && await browser.permissions.contains({ origins: [p0.origin] }) ? p0.origin : undefined;
     const [previous] = await browser.scripting.getRegisteredContentScripts({ ids: [id] });
     if (previous?.matches[0] === pattern) return;
