@@ -1424,11 +1424,13 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     }
 
     if (attachment || returning) {
+      const available = attachment ? attachment.reserve() : returning?.valid();
       const live = chState.shareRevision && options.withLiveChatAllowed?.(
         chState.sid, chState.shareRevision, () => {}, chState.cliHost);
       const reason = !live || !live.allowed ? "excluded" :
-        (attachment && !attachment.reserve()) || (returning && !returning.valid()) ? "file-gone" : undefined;
+        !available ? "file-gone" : authorityExpired() || leaseExpired(lease) ? "lease-expired" : undefined;
       if (reason) {
+        if (available) attachment?.rollback();
         log.settle(rec.epoch, rec.inSeq, "refused", reason);
         sendTermInAck(chState, rec.inSeq, "refused", reason);
         return;

@@ -53,6 +53,17 @@ function officeExtension(bytes: Buffer): string | undefined {
   }
 }
 
+function markupDocument(text: string): boolean {
+  let start = text.trimStart();
+  while (start.startsWith('<!--') || start.startsWith('<?xml')) {
+    const endMarker = start.startsWith('<!--') ? '-->' : '?>';
+    const end = start.indexOf(endMarker, 4);
+    if (end === -1) return true;
+    start = start.slice(end + endMarker.length).trimStart();
+  }
+  return /^<(?:!doctype\s+html|html\b|svg\b|script\b|iframe\b)/i.test(start);
+}
+
 export function identifyAttachment(bytes: Buffer, name: string): { type: SessionFileType; extension: string } | undefined {
   const leaf = name.split(/[\/\\]/).at(-1) ?? '';
   const claimed = extname(leaf).slice(1).toLowerCase();
@@ -70,8 +81,7 @@ export function identifyAttachment(bytes: Buffer, name: string): { type: Session
   } else if (textExtensions.has(claimed)) {
     try {
       const content = utf8.decode(bytes);
-      if (!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(content) &&
-          !/<(?:!doctype\s+html|html\b|svg\b|script\b|iframe\b)/i.test(content)) {
+      if (!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(content) && !markupDocument(content)) {
         format = { type: 'text', extension: claimed };
       }
     } catch { /* Malformed UTF-8. */ }

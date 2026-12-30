@@ -245,6 +245,7 @@ export interface TrunkChannelContext {
   /** Like `sendControl`, but answers the encoded bytes of the record. Zero: not sent. */
   sendMeasured(record: Record<string, unknown>, current: Current): number;
   authorized(): Promise<boolean>;
+  fileControlAllowed?(): boolean;
   close(): void;
 }
 
@@ -2707,6 +2708,8 @@ export class TrunkClient {
       sendMeasured: (record, current) =>
         active() && this.#sendRecord(conn, { ...record, ch }, { conversation: () => active() && current() }) ? conn.lastBodyBytes : 0,
       authorized: async () => active() && await this.#mayReadConversation(conn) && active(),
+      fileControlAllowed: () => active() && !this.#pairing?.stepUpRequired && !conn.catalogueInvalid &&
+        !conn.queryWait && this.#mayServeAutomatically(conn),
       close: () => { if (active()) this.closeChannel(ch); }
     };
 

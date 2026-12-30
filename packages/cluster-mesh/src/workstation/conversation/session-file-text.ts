@@ -1,8 +1,5 @@
 import { join, resolve } from 'node:path';
-import {
-  SESSION_FILE_MAX_COUNT, SESSION_FILE_TEXT_BYTES, SESSION_FILE_TYPES, sessionFileId, sessionFileName,
-  type SessionFileRefusal, type SessionFileType,
-} from '../../trunk/session-files.js';
+import { SESSION_FILE_TEXT_BYTES, SESSION_FILE_TYPES, type SessionFileRefusal, type SessionFileType } from '../../trunk/session-files.js';
 import { TRUNK_TERM_IN_MAX_RAW_BYTES } from '../../trunk/wire.js';
 import type { Cli } from './adapters/contract.js';
 
@@ -37,20 +34,14 @@ export function attachmentLine(text: string, paths: readonly string[], tool: Cli
   return Buffer.byteLength(line) < TRUNK_TERM_IN_MAX_RAW_BYTES - 3 ? { line } : { reason: 'file-text' };
 }
 
-/** Strip only a complete attachment suffix under this workstation's runtime directory. */
+/** Keep attachment names in user turns even if the tool edits their surrounding text. */
 export function visibleAttachmentText(text: string, runtime = process.env.XDG_RUNTIME_DIR): string {
   const root = sessionAttachmentRoot(runtime);
-  const at = text.lastIndexOf(prefix);
-  if (!root || at < 0 || (at !== 0 && text[at - 1] !== ' ') || !text.endsWith(' )')) return text;
-  const names = text.slice(at + prefix.length, -2).split(' ');
-  if (names.length > SESSION_FILE_MAX_COUNT) return text;
-  for (let i = 0; i < names.length; i++) {
-    const path = names[i]!.replace(/^@/, '');
-    if (!path.startsWith(root + '/')) return text;
-    const [share, id, name, ...rest] = path.slice(root.length + 1).split('/');
-    if (rest.length || !share || !/^[a-f0-9]{16}$/.test(share) || !sessionFileId(id) || !sessionFileName(name)) return text;
-    names[i] = name;
-  }
-  const prompt = text.slice(0, at).replace(/\x1b\[(?:200|201)~/g, '');
-  return prompt + prefix + names.join(' ') + ' )';
+  if (!root || !text.includes(root + '/')) return text;
+  const reference = new RegExp(
+    `@?${root.replaceAll('.', '\\.')}/[a-f0-9]{16}/[A-Za-z0-9_-]{22}/([a-z0-9_-][a-z0-9._-]{0,63})(?![a-z0-9._/-])`,
+    'g',
+  );
+  const safe = text.replace(reference, '$1');
+  return safe === text ? text : safe.replace(/\x1b\[(?:200|201)~/g, '');
 }

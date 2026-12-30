@@ -27,7 +27,7 @@ import type {
   TerminalInputModule,
   TerminalLeaseReleaseReport
 } from "./terminal-input.js";
-import type { ConversationFiles, ConversationModule } from "../../../../conversation/index.js";
+import type { ConversationChannel, ConversationFiles, ConversationModule } from "../../../../conversation/index.js";
 import { sessionAttachmentTypes } from "../../../../conversation/session-file-text.js";
 import { SESSION_FILE_MAX_BYTES, SESSION_FILE_MAX_COUNT, type SessionFileReply } from "../../../../../trunk/session-files.js";
 import type { SessionFilesOption } from "../../../../../trunk/session-options.js";
@@ -514,7 +514,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           send({ kind: "refused", upload, reason: "file-type" });
           return;
         }
-        if (!controlAllowed) {
+        if (!controlAllowed || ctx.fileControlAllowed?.() === false) {
+          if (queue.upload === upload) queue.cancelled++;
           fileStore.drop(queue.key, upload);
           send({ kind: "refused", upload, reason: "not-controller" });
           return;
@@ -534,15 +535,18 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           const first = record.n === 0 && "size" in record ? record : fileStore.grant(queue.key, upload);
           if (!first) { send({ kind: "refused", upload, reason: "file-cut" }); return; }
           const { epoch, grantExpiresAtMs } = first;
+          let liveControl = true;
           const authorized = await input.withChatLease(ch, {
             sid, epoch, grantExpiresAtMs, operation: "sx.input", fileTool: cliHost,
           }, () => {
             if (!active()) return;
+            liveControl = ctx.fileControlAllowed?.() !== false;
+            if (!liveControl) return;
             for (const reply of fileStore.piece(queue.key, { sid, shareRevision, generation, incarnation, epoch }, record, types)) {
               send(reply);
             }
           });
-          if (!authorized && active()) {
+          if ((!authorized || !liveControl) && active()) {
             queue.cancelled++;
             fileStore.drop(queue.key, upload);
             const allowed = catalogue.withShareAllowed(sid, () => {}, { shareRevision }).allowed;
@@ -1475,7 +1479,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (disposed || !conversation || !catalogue.conversationHandoff || !chState?.openedSent || chState.closed || !shareRevision ||
           !chState.generation || !chState.incarnation || (chState.cliHost === "claude" && !isSafePosInt(chState.pid))) return;
       const { generation, incarnation } = chState;
-      conversation.watch({
+      const channel: ConversationChannel = {
         ch,
         sid: chState.sid,
         pid: chState.pid ?? 0,
@@ -1521,7 +1525,10 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         handoff: catalogue.conversationHandoff(chState.sid, shareRevision, generation, incarnation,
           async () => !chState.closed && await chState.ctx.authorized() && !chState.closed, chState.cliHost),
         send: (event, current) => (chState.closed ? 0 : chState.ctx.sendMeasured(event, current))
-      }, record, changeAllowed, conversationFiles(chState, shareRevision, generation, incarnation));
+      };
+      if (record.t === "x-sx-options" || record.t === "x-sx-file") {
+        conversation.watch(channel, record, changeAllowed, conversationFiles(chState, shareRevision, generation, incarnation));
+      } else conversation.watch(channel, record, changeAllowed);
     },
 
     onClose(ch: number, reason: "peer-close" | "link"): void {
@@ -1544,6 +1551,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     },
 
     async stopConversations() {
+      for (const channel of channels.values()) if (channel.files) fileStore?.drop(channel.files.key);
       fileStore?.clean();
       await conversation?.dispose();
     },

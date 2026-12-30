@@ -233,7 +233,11 @@ export function createRemoteUpNativeEffects(
         liveShares: () => {
           const shares = readShareAllowlist(options);
           return shares.ok ? new Map(shares.file.entries.map(entry => [entry.sid, entry.shareRevision])) : null;
-        }
+        },
+        shareAt: (sid, generation, incarnation) => {
+          const share = grantOf(sid);
+          if (share?.hostGeneration === generation && share.incarnation === incarnation) return share.shareRevision;
+        },
       });
     } catch { /* Invalid or unavailable private runtime directory. */ }
   }

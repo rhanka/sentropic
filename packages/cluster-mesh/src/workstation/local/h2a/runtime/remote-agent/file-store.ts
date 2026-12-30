@@ -38,6 +38,7 @@ export type AttachedMessage = {
 };
 type Options = {
   liveShares(): ReadonlyMap<string, string> | null;
+  shareAt?(sid: string, generation: string, incarnation: string): string | undefined;
   now?: () => number;
   hasSpace?: () => boolean;
 };
@@ -89,6 +90,10 @@ export class SessionFileStore {
       (generation === undefined || generation === binding.generation) &&
       (incarnation === undefined || incarnation === binding.incarnation);
     const shares = new Set<string>();
+    if (generation !== undefined && incarnation !== undefined) {
+      const revision = this.options.shareAt?.(sid, generation, incarnation);
+      if (revision && revision !== keep) shares.add(attachmentShare(revision));
+    }
     for (const [channel, item] of this.#pending) {
       if (matches(item)) { shares.add(item.share); this.drop(channel); }
     }

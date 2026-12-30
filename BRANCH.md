@@ -70,6 +70,7 @@
   - [x] Define the tool policy, terminal line and public transcript text.
   - [x] Integrate attachment references and retries into the native input and acknowledgement path.
   - [x] Route attachment extensions through the open conversation and its outbound record filter.
+  - [x] Recheck attachment availability at dispatch and clean ended shares across agent restarts.
 - [ ] **Lot 3 — Focused verification and handoff**
   - [x] Add fixtures for upload ordering, digest, private storage, quotas and attachment identity.
   - [ ] Run `tests/workstation/remote-agent/session-files*.spec.ts` and `tests/workstation/conversation/session-file-proof.spec.ts` against synthetic fixtures.

@@ -7,7 +7,7 @@ import { sessionFileId, sessionFileName } from '../../../../../trunk/session-fil
 import { sessionAttachmentRoot } from '../../../../conversation/session-file-text.js';
 import { attachmentInstructions } from './file-types.js';
 
-export const attachmentShareId = /^[a-f0-9]{16}$/;
+const attachmentShareId = /^[a-f0-9]{16}$/;
 const part = '.upload';
 const dirFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const uid = process.getuid?.();
