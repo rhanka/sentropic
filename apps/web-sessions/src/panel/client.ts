@@ -2,9 +2,12 @@ import { browser } from '../browser.js';
 import { panelMessage, type PanelAction, type PanelReply } from './protocol.js';
 import { text } from './text.js';
 
+export class ActionRefused extends Error {}
+
 export async function call<T = void>(action: PanelAction): Promise<T> {
   const reply = await browser.runtime.sendMessage<PanelReply<T> | undefined>({ ...action, type: panelMessage });
-  if (!reply?.ok) throw Error(reply?.reason ?? 'site_changed');
+  if (!reply) throw Error('site_changed');
+  if (!reply.ok) throw new ActionRefused(reply.reason);
   return reply.value;
 }
 

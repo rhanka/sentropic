@@ -2,6 +2,7 @@ import type { SessionEvent, SessionPage, SessionRecord } from '../../../../packa
 import { browser, type RuntimePort } from '../browser.js';
 import { button, call, element, reasonText } from './client.js';
 import { followPort } from './protocol.js';
+import { sendPanel } from './send.js';
 import { text } from './text.js';
 
 export function sessionPanel(root: HTMLElement, bar: HTMLElement) {
@@ -33,8 +34,8 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement) {
   const stopAll = button(words.stopAll, () => { void stopSession(true); });
   stop.disabled = true;
   bar.className = 'stop-bar';
-  bar.append(stop, stopAll);
-  root.append(status, detail);
+  bar.append(stop, stopAll, status);
+  root.append(detail);
 
   return (record?: SessionRecord) => {
     disconnect();
@@ -109,7 +110,7 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement) {
       finally { loading = false; }
     }
     view.append(button(words.read, () => { void read('read'); }), button(words.resume, () => { void read('resume', true); }),
-      button(words.follow, () => { if (!loading) void read('read', true); }), history, stream);
+      button(words.follow, () => { if (!loading) void read('read', true); }), sendPanel(id, follow), history, stream);
     detail.append(view);
     void call<SessionPage | undefined>({ action: 'cached', id }).then(saved => { if (saved && !page) render(saved); }, report);
   };
