@@ -489,11 +489,17 @@ const heldNotice = (page: Page) => page.locator('#conversation').getByText(
 
 test('should retain the draft on refusal and send only on a fresh tap', async t => {
   const { desk, page, input, send, text } = await drafted(t);
-  desk.says.control = 'refused-held';
+  desk.says.control = 'later';
   await send.tap();
-  const refused = sentText(page, text).filter({ has: page.getByText(fr('chat.notSent'), { exact: true }) });
+  await desk.next('term.ctl', frame => frame.action === 'acquire');
+  const attempt = sentText(page, text);
+  await attempt.getByText(fr('chat.sending'), { exact: true }).waitFor();
+  desk.replyToAcquire('refused-held');
+  const refused = attempt.filter({ has: page.getByText(fr('chat.notSent'), { exact: true }) });
   await refused.waitFor();
   assert.ok(await inSight(heldNotice(page)));
+  assert.equal(await input.inputValue(), text);
+  await input.fill('');
   await refused.getByRole('button', { name: fr('chat.takeBack'), exact: true }).tap();
   assert.deepEqual([desk.typed(), await input.inputValue()], ['', text]);
   desk.says.control = 'granted';

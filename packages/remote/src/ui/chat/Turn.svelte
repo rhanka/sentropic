@@ -18,6 +18,7 @@
   const content = $derived(turn.blocks.map(block => block.type === 'text' ? block.text : '').join(''));
   const original = $derived(deliveryText ?? content);
   const labels = $derived(words(locale));
+  const editLabel = $derived(turn.delivery?.refused ? messages['chat.takeBack'][locale] : labels.edit);
   let copied = $state(false);
   let feedback = $state('');
   let timer: ReturnType<typeof setTimeout>;
@@ -57,10 +58,9 @@
               {#if turn.delivery.notice}<span>{turn.delivery.notice}</span>{/if}
             </span>
           {/if}
-          {#key locale}
+          {#key editLabel}
             <MessageActions compact role="user" isCopied={copied} onCopy={copy}
-              labels={(key: string) => key === 'common.copy' ? labels.copy :
-                turn.delivery?.refused ? messages['chat.takeBack'][locale] : labels.edit}
+              labels={(key: string) => key === 'common.copy' ? labels.copy : editLabel}
               onEdit={reuse ? () => reuse?.(original, !!turn.delivery?.refused) : undefined}/>
           {/key}
           <span role="status" class="st-visually-hidden">{feedback}</span>

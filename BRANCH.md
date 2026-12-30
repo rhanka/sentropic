@@ -87,3 +87,5 @@
   - [x] Assert the delayed echo against the attempt with recovery controls.
   - [x] Assert the scroll on the Send tap before control arrives.
   - [x] Attach an early Claude terminal echo when its send is confirmed.
+- [ ] **Lot 7 — PR 1443 browser gate**
+  - [x] Keep the refused message recoverable from its own action after the pending label changes.
