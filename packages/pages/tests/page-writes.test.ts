@@ -29,6 +29,16 @@ test('a write names its thread until the follow takes the names', () => {
   assert.deepEqual(writes.takeThreads('page-b'), []);
 });
 
+test('the mark moves with each write and with a restart, and is stable between writes', () => {
+  const writes = createPageWrites();
+  const before = writes.mark('page-a');
+  assert.equal(writes.mark('page-a'), before);
+  writes.note('page-a');
+  assert.notEqual(writes.mark('page-a'), before);
+  assert.notEqual(createPageWrites().mark('page-a'), writes.mark('page-a'),
+    'a restarted process marks differently even at the same count');
+});
+
 test('the monotonic clock rises past a repeated or set-back millisecond', () => {
   const values = [100, 100, 50, 101, 101];
   const next = monotonicClock(() => values.shift()!);

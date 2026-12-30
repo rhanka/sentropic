@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 // One counter per page: how many writes of its comments have settled. The
 // follow compares the counter with the one it noted before its last reading,
 // so one increment means "read again" and no increment means "keep the last
@@ -8,9 +10,12 @@ export interface PageWrites {
   note(pageId: string, threadId?: string): void;
   count(pageId: string): number;
   takeThreads(pageId: string): string[];
+  /** The mark of a page: it changes with each write and each restart of this process. */
+  mark(pageId: string): string;
 }
 
 export function createPageWrites(): PageWrites {
+  const boot = randomUUID();
   const counts = new Map<string, number>();
   const named = new Map<string, Set<string>>();
   return {
@@ -27,6 +32,7 @@ export function createPageWrites(): PageWrites {
       named.delete(pageId);
       return threads ? [...threads] : [];
     },
+    mark(pageId) { return `${boot}:${counts.get(pageId) ?? 0}`; },
   };
 }
 

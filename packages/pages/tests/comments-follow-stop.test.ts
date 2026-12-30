@@ -46,6 +46,17 @@ test('the owner sees the follow state and stops it; another reader sees nothing 
   assert.deepEqual([shown.follow.state, shown.follow.instance, shown.follow.waiting],
     ['on', 'claude:pages-demo:0123456789ab', 1]);
   assert.equal(typeof shown.follow.askedAt, 'number');
+  // The writes mark: it moves with each write, and another reader never sees it.
+  const writesBefore = shown.writes;
+  assert.equal(typeof writesBefore, 'string');
+  assert.equal((await context(guestCookie)).writes, undefined, 'absent for another reader');
+  const ownerClient = await commentsClient(call, owner, artifactId);
+  assert.equal((await ownerClient.edit(question, 'please change this more')).status, 200);
+  const writesAfterEdit = (await context(owner)).writes;
+  assert.notEqual(writesAfterEdit, writesBefore, 'an edit in another tab moves the mark');
+  const reply = await ownerClient.reply(question, 'an answer');
+  assert.equal((await ownerClient.remove({ commentId: reply.commentId })).status, 200);
+  assert.notEqual((await context(owner)).writes, writesAfterEdit, 'a deletion moves the mark again');
   // A write since the reading: the number is left out.
   assert.equal((await (await commentsClient(call, owner, artifactId)).thread(question.threadId, 'archive')).status, 200);
   assert.equal((await context(owner)).follow.waiting, 'unknown');

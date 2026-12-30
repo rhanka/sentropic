@@ -642,6 +642,7 @@ export function openPagesComments<Actor>(
       Response.json({ scope, resource, principal, canComment: canComment && !readOnly,
         ...(artifactAuthority && { canModerate: page.canModerate === true && !readOnly }),
         ...(artifactAuthority && { follow: isOwner && follow ? await follow.stateForDisplay(page.pageId).catch(() => null) : null }),
+        ...(isOwner && pageWrites ? { writes: pageWrites.mark(page.pageId) } : {}),
         releaseId, bodyCodec: BODY_CODEC, attribution: ATTRIBUTION, lifecycle: artifactAuthority });
     if (artifactAuthority && req.method === 'POST' && tail === '/follow') {
       if (query) return invalid();
