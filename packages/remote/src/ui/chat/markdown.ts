@@ -1,5 +1,6 @@
 import { decodeHTMLStrict } from 'entities/decode';
-import { lex, type StreamdownToken } from 'svelte-streamdown';
+import type { StreamdownToken } from 'svelte-streamdown';
+import { boundedMarkdown, literalMarkdown, MAX_MARKDOWN_DEPTH } from './markdown-budget.ts';
 
 type TextRun = { readonly text: string; readonly offset: number; readonly sourceLength?: number };
 export type MarkdownPart = {
@@ -7,20 +8,6 @@ export type MarkdownPart = {
   readonly children: MarkdownPart[];
   readonly runs: TextRun[];
 };
-
-const MAX_MARKDOWN_LENGTH = 16 * 1024;
-const MAX_MARKDOWN_DEPTH = 32;
-const deepContainer = /^[ \t]*(?:(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))[ \t]*){33}/mu;
-
-function exceedsMarkdownDepth(text: string): boolean {
-  if (deepContainer.test(text) || /(?:^[ \t]{64}|[*_~`]{65})/mu.test(text)) return true;
-  let brackets = 0;
-  for (const match of text.matchAll(/[\[\]]/gu)) {
-    brackets = match[0] === '[' ? brackets + 1 : Math.max(0, brackets - 1);
-    if (brackets > MAX_MARKDOWN_DEPTH) return true;
-  }
-  return false;
-}
 
 function referenceLinks(text: string, destinations: ReadonlyMap<string, string>): StreamdownToken[] {
   const tokens: StreamdownToken[] = [];
@@ -55,12 +42,10 @@ function textRuns(text: string, offset: number, decode: boolean, escapedPipes = 
 }
 
 // Marked normalizes newlines before producing tokens. Keep offsets in the wire text.
-export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
-  const plain = (): MarkdownPart[] => [{
-    token: { type: 'text', raw, text: raw }, children: [], runs: [{ text: raw, offset: 0 }],
-  }];
-  if (raw.length > MAX_MARKDOWN_LENGTH || exceedsMarkdownDepth(raw)) return plain();
-
+export function markdownParts(raw: string, tokenize = boundedMarkdown): MarkdownPart[] {
+  const plain = (text: string, offset: number): MarkdownPart => ({
+    token: literalMarkdown(text), children: [], runs: [{ text, offset }],
+  });
   const source = raw.replace(/\r\n?/gu, '\n');
   const carriageReturns = [...raw.matchAll(/\r\n/gu)].map((match, index) => match.index - index);
   const destinations = new Map<string, string>();
@@ -101,6 +86,10 @@ export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
       const from = location?.start ?? cursor;
       const to = location?.end ?? end;
       const text = 'text' in token && typeof token.text === 'string' ? token.text : '';
+      if (token.type === 'text' && token.escaped) {
+        if (location) cursor = to;
+        return plain(location ? rawText(from, to) : text, rawOffset(from));
+      }
       let body = from;
       if (location) {
         if (token.type === 'code' && /^ {0,3}(?:`{3,}|~{3,})/u.test(raw)) {
@@ -144,9 +133,22 @@ export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
       if (!location) cursor = scan;
       return { token, children: [], runs };
     }
-    return tokens.map(token => part(token, depth, inTable));
+    return tokens.map(token => {
+      if (depth > 0) return part(token, depth, inTable);
+      const start = cursor;
+      try {
+        return part(token, depth, inTable);
+      } catch {
+        const text = 'raw' in token ? token.raw : '';
+        const location = find(text, start, end, false);
+        cursor = location?.end ?? start;
+        const from = location?.start ?? start;
+        return plain(location ? rawText(from, cursor) : text, rawOffset(from));
+      }
+    });
   }
 
+  const rawText = (from: number, to: number) => raw.slice(rawOffset(from), rawOffset(to));
   try {
     const tokens = tokenize(source);
     for (const token of tokens) {
@@ -154,7 +156,7 @@ export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
     }
     return place(tokens, 0, source.length);
   } catch {
-    return plain();
+    return [plain(raw, 0)];
   }
 }
 

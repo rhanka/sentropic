@@ -80,6 +80,7 @@
 ## Plan / Todo (lot-based)
 - [x] Verify Remote Markdown display and reading anchors for integration into `feat/pages-comment-follow-merge`.
 - [x] Coalesce streaming Markdown updates and render the final text immediately.
+- [x] Bound Markdown work per section and preserve neighboring formatting when a block falls back to plain text.
 - [x] **Lot 1 — What waits (S1)**
   - [x] `waitingComments`: owner page comments, unanswered, unclosed, under 7 days; `waiting` filter of the list tool.
 - [x] **Lot 2 — The question (S2a)**

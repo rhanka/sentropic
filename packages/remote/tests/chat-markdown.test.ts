@@ -115,16 +115,38 @@ test('decodes a link destination before applying the HTTP(S) policy', () => {
   assert.equal(markdownUrl('notes%20today', base), `${base}notes%20today`);
 });
 
-test('falls back to plain text', () => {
-  const long = 'A paragraph about the trip. '.repeat(1_000);
-  const outline = Array.from({ length: 40 }, (_, index) => '  '.repeat(index) + '- chapter').join('\n');
-  const nested = Array.from({ length: 35 }, () => '- ').join('') + 'Chapter';
-  for (const raw of [long, outline, nested]) {
-    let calls = 0;
-    const parts = markdownParts(raw, () => { calls++; return []; });
-    assert.equal(calls, 0);
-    assert.deepEqual(parts.map(part => part.runs), [[{ text: raw, offset: 0 }]]);
+test('keeps long prose, tables and fenced code formatted', () => {
+  const prose = '**Trip**: ' + 'A paragraph about the trip. '.repeat(8_000);
+  for (const size of [17_000, 60_000, 200_000]) {
+    const [part] = markdownParts(prose.slice(0, size));
+    assert.equal(part.token.type, 'paragraph');
+    assert.equal(part.children[0].token.type, 'strong');
   }
+  const table = '| Place | Note |\n| --- | --- |\n' + '| Rome | **Sunny** |\n'.repeat(1_000);
+  assert.equal(runsOf(markdownParts(table)).filter(run => run.text === 'Sunny').length, 1_000);
+  assert.equal(markdownParts(table)[0].token.type, 'table');
+
+  const code = ' '.repeat(80) + '*'.repeat(90) + '\n' + '[value]'.repeat(50) + '\n';
+  const raw = '# Example\n\n```text\n' + code.repeat(1_000) + '```\n\n**After**';
+  const parts = markdownParts(raw);
+  assert.deepEqual(parts.map(part => part.token.type), ['heading', 'code', 'paragraph']);
+  assert.equal(runsOf([parts[1]])[0].offset, raw.indexOf(code));
+});
+
+test('falls back to plain text when a section exceeds its formatting budget', () => {
+  const raw = Array.from({ length: 450 }, (_, index) => `[Place ${index}](/places/${index})`).join(' ');
+  assert.deepEqual(runsOf(markdownParts(raw)), [{ text: raw, offset: 0 }]);
+});
+
+test('keeps neighboring blocks formatted when a block falls back to plain text', () => {
+  const outline = Array.from({ length: 40 }, (_, index) => '  '.repeat(index) + '- Chapter').join('\r\n');
+  const raw = '# [Before][guide]\r\n\r\n' + outline + '\r\n\r\n**After**\r\n\r\n[guide]: /guide';
+  const parts = markdownParts(raw);
+  assert.deepEqual(parts.map(part => part.token.type), ['heading', 'text', 'paragraph', 'def']);
+  assert.equal(parts[0].children[0].token.type, 'link');
+  assert.equal(parts[2].children[0].token.type, 'strong');
+  assert.deepEqual(runsOf([parts[1]]), [{ text: outline, offset: raw.indexOf(outline) }]);
+  assert.equal(runsOf([parts[2]])[0].offset, raw.indexOf('After'));
 });
 
 test('keeps growing replies formatted and flushes the final reply immediately', (context) => {
