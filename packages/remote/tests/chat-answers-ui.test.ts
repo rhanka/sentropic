@@ -109,6 +109,20 @@ async function readingIn(locale: 'fr' | 'en', t: TestContext, ...story: any[]) {
   };
 }
 
+for (const [locale, question, terminal, request] of [
+  ['fr', 'Réponds à la question.', 'Réponds sur ton poste.', 'Réponds à la demande.'],
+  ['en', 'Answer the question.', 'Answer on your workstation.', 'Answer the request.'],
+] as const) test(`the composer names the open request in ${locale}`, async t => {
+  const f = await readingIn(locale, t, cards.bash);
+  assert.equal(f.field.placeholder, request);
+  await f.tell(...turnOf(cards.question));
+  assert.equal(f.field.placeholder, question);
+  await f.say({ state: 'approval_offers', approvalIds: [] });
+  assert.equal(f.field.placeholder, terminal);
+  const explanation = f.root.ownerDocument.getElementById(f.field.getAttribute('aria-describedby')!);
+  assert.equal(explanation?.textContent, terminal);
+});
+
 test('each card of the examples shows every field and its buttons', async (t) => {
   const permission = [YES, 'Refuser'];
   const { content } = JSON.parse(cards.largest.record.payload.data.metadata.target);

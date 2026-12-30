@@ -18,8 +18,9 @@ const ROWS = 5;
 const CLOSED = ['approval', 'waiting', 'unstated', 'unsendable', 'busy', 'blocked', 'stuck', 'stalled'];
 
 /** Keep the visible button and the command's delivery status in sync, including after a reconnect. */
-export function controlState(doc: Document, commands: Commands, closed: boolean, hasStatus: boolean) {
+export function controlState(doc: Document, commands: Commands, closed: boolean, hasStatus: boolean, approval: MessageKey = 'chat.approval') {
   const label = (value: string) => {
+    if (value === 'approval') return t(doc, approval);
     const own = `chat.unread.${value}`;
     const key = value === 'unconfirmed' && !commands.doubt ? SHARED[value] : value === 'unconfirmed' && !commands.unread ? 'chat.unconfirmed'
       : (commands.unread || (commands.says && value === 'connecting') || (value === 'kept' && commands.why)) && Object.hasOwn(messages, own) ? own : SHARED[value] ?? `chat.${value}`;
@@ -107,9 +108,9 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
   composer.addEventListener('st-submit', event => commands.send((event as CustomEvent).detail.message));
   composer.addEventListener('st-stop', () => commands.stop());
 
-  function render(closed = false, hasStatus = false) {
+  function render(closed = false, hasStatus = false, _live?: boolean, _partial?: boolean, approval?: MessageKey) {
     // A text that can no longer leave can still be copied.
-    const { disabled, readOnly, running, actionKey: said, blocked, why, hint: status } = controlState(doc, commands, closed, hasStatus);
+    const { disabled, readOnly, running, actionKey: said, blocked, why, hint: status } = controlState(doc, commands, closed, hasStatus, approval);
     input.disabled = disabled;
     const busy = commands.outcome === 'pending';
     input.readOnly = readOnly;

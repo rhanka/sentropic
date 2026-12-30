@@ -325,6 +325,13 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   }
   return {
     render,
+    get approval(): MessageKey {
+      const blocks = [...drawn.values()].flatMap(({ message }) => message.blocks);
+      const questions = blocks.filter(block => block.type === 'permission' && block.toolName === QUESTION && block.labels.title);
+      if (questions.some(block => block.type === 'permission' && block.choices.length)) return 'chat.question';
+      if (questions.length || blocks.some(block => block.type === 'tool-call' && block.question)) return 'chat.ask.terminal';
+      return 'chat.approval';
+    },
     /**
      * Draws while the person goes on reading the same line. At the end of the thread the element
      * follows by itself.

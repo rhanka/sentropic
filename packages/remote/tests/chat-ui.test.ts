@@ -207,7 +207,7 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   f.input.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Enter' }));
   assert.equal(f.posts.length, 0);
   assert.ok(button(f.root, 'Stop the answer').querySelector('svg'));
-  assert.match(f.root.textContent!, /A permission is pending/);
+  assert.equal(f.input.placeholder, 'Answer the request.');
   // A matching display outcome is not a phone delivery receipt.
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow' });
   await f.paint();

@@ -92,3 +92,5 @@
   - [x] Give Send and Stop native 44 px touch areas and check the corners and the approved artwork.
   - [x] Center the compact field, assert the fallback row heights and match the approved model caption.
   - [x] Read the visible conversation status after a general stop.
+- [ ] **Lot 8 — PR 1443 question card review**
+  - [x] Give the composer distinct instructions for questions and requests in French and English.

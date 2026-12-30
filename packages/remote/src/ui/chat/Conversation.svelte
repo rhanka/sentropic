@@ -72,7 +72,7 @@
         actions = commands;
         return {
           focus: () => composer?.focus(),
-          render(closed, hasStatus, live, incomplete) {
+          render(closed, hasStatus, live, incomplete, approval) {
             const metadata = props.metadata?.();
             const state = props.terminal.snapshot();
             info = live && !state.refused ? metadata : { ...metadata, model: undefined };
@@ -82,7 +82,7 @@
             recoveryId = commands.delivery?.id;
             unavailable = state.refused || commands.blocked() === 'unavailable';
             partial = incomplete && !unavailable;
-            refresh = () => { controls = controlState(parent.ownerDocument, commands, closed, hasStatus); };
+            refresh = () => { controls = controlState(parent.ownerDocument, commands, closed, hasStatus, approval); };
             if (closed) flushSync(refresh);
             else refresh();
           },
