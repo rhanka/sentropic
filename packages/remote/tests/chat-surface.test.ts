@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Given } from '../src/ui/chat/answers.ts';
+import { retireMissingEchoes, type Delivery } from '../src/ui/chat/delivery.ts';
 import type { Permission, Tool } from '../src/ui/chat/model.ts';
 import { threadView, type Reading, type RequestBlock } from '../src/ui/chat/thread.ts';
 import type { ThreadProperties } from '../src/ui/ds/contract.ts';
@@ -58,6 +59,29 @@ test('the projected card refuses stale gestures, unavailable handles and lifetim
   assert.equal(offline.choices.length, 0);
   choose(next, 'deny');
   assert.deepEqual(answers, ['allow-once']);
+});
+
+test('a matched delivery leaves with its evicted turn, while an unresolved send stays', () => {
+  const { render, blocks } = surface();
+  const offer = permission();
+  const deliveries: Delivery[] = [
+    { id: 1, content: 'Typed send', status: 'applied', echo: 'user:first', after: 'assistant:old' },
+    { id: 2, content: 'Direct send', status: 'applied', inputId: 'input', after: 'assistant:old' },
+    { id: 3, content: 'Still uncertain', status: 'unconfirmed', after: 'assistant:old' },
+  ];
+  const read = deliveries.slice(0, 2).map(({ content, inputId }, index) => ({
+    key: index ? 'user:second' : 'user:first', role: 'user' as const, version: '1', inputId,
+    blocks: [{ type: 'text' as const, key: 'text', text: content, cut: false }],
+  }));
+  const openTurn = { key: 'live', role: 'assistant' as const, blocks: [offer], version: '1' };
+  const words = () => blocks().flatMap(block => block.type === 'text' ? [block.text] : []);
+  retireMissingEchoes(deliveries, read);
+  render(offer, { deliveries, messages: [...read, openTurn] });
+  assert.deepEqual(words(), ['Typed send', 'Direct send', 'Still uncertain']);
+  render(offer, { deliveries, messages: [openTurn] });
+  assert.deepEqual(words(), ['Still uncertain']);
+  retireMissingEchoes(deliveries, [openTurn]);
+  assert.deepEqual(deliveries.map(({ id }) => id), [3]);
 });
 
 test('a pending answer blocks repeat taps and carries no final receipt until applied', () => {

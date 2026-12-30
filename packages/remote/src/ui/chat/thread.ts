@@ -234,12 +234,12 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const inputKeys = new Map(messages.filter(message => message.inputId).map(message => [message.inputId, message.key]));
     for (const entry of next.deliveries ?? []) {
       const delivery = deliveryWords(doc, entry);
-      const key = entry.inputId ? inputKeys.get(entry.inputId) : entry.status === 'applied' ? entry.echo : undefined;
+      const key = (entry.inputId ? inputKeys.get(entry.inputId) : undefined) ?? (entry.status === 'applied' ? entry.echo : undefined);
       const local = 'delivery:' + entry.id;
       if (key && names.has(key)) {
         numbers.set(key, number(local));
         byKey.set(key, delivery);
-      } else {
+      } else if (!entry.echo || entry.status !== 'applied') {
         const after = names.has(entry.after ?? '') ? entry.after : entry.after === undefined ? undefined : '';
         const list = prior.get(after) ?? [];
         const id = number(local);

@@ -52,10 +52,11 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   let fencedEpoch: number | undefined;
   let outcome = '';
   const deliveries = draft.deliveries ??= [];
+  let lastId = deliveries.at(-1)?.id ?? 0;
   let delivery = draft.sent?.doubt ? deliveries.findLast(entry => entry.status === 'unconfirmed' && entry.content === draft.text) : undefined;
 
   function record(status: DeliveryStatus) {
-    delivery = { id: (deliveries.at(-1)?.id ?? 0) + 1, content: draft.text, after: context().lastMessage, status };
+    delivery = { id: ++lastId, content: draft.text, after: context().lastMessage, status };
     deliveries.push(delivery);
     follow();
   }

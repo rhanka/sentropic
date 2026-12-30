@@ -49,6 +49,18 @@ export function reconcileEchoes(deliveries: readonly Delivery[], messages: reado
   }
 }
 
+/** Remember confirmed matches only while their turns remain in the transcript window. */
+export function retireMissingEchoes(deliveries: Delivery[], messages: readonly Message[]) {
+  const keys = new Set(messages.map(({ key }) => key));
+  const byInput = new Map(messages.flatMap(({ key, inputId }) => inputId ? [[inputId, key] as const] : []));
+  for (let index = deliveries.length - 1; index >= 0; index--) {
+    const entry = deliveries[index];
+    if (entry.status !== 'applied') continue;
+    if (entry.inputId) entry.echo = byInput.get(entry.inputId) ?? entry.echo;
+    if (entry.echo && !keys.has(entry.echo)) deliveries.splice(index, 1);
+  }
+}
+
 export function deliveryWords(doc: Document, { id, status, reason, notice, unread, doubt, checked }: Delivery) {
   if (status === 'pending' || status === 'applied') {
     return { id, label: t(doc, status === 'pending' ? 'chat.sending' : 'chat.received'), refused: false };

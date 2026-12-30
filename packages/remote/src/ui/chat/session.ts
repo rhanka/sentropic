@@ -4,7 +4,7 @@ import { sessionAnswers } from './answers.ts';
 import { commands } from './commands.ts';
 import type { Abilities } from './contract.ts';
 import { controls } from './controls.ts';
-import { reconcileEchoes } from './delivery.ts';
+import { reconcileEchoes, retireMissingEchoes } from './delivery.ts';
 import type { Draft } from './drafts.ts';
 import { conversationFeed } from './feed.ts';
 import type { Message, Permission } from './model.ts';
@@ -156,7 +156,10 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     // Keep the transcript through a cut. Only a live feed can confirm a pending request.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     const deliveries = surfaceOf(parent) ? actions.deliveries : [];
-    if (state === 'live') reconcileEchoes(deliveries, messages, feed.place);
+    if (state === 'live' && !feed.reading) {
+      reconcileEchoes(deliveries, messages, feed.place);
+      retireMissingEchoes(deliveries, messages);
+    }
     say(state, !messages.length && !deliveries.length);
     const now = Date.now();
     const pending = waitingIn(turn);
