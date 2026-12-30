@@ -80,11 +80,12 @@ test('through the routes: a reader comment keeps the number, a reopening by the 
   assert.equal((await askLatest(first.latest)).latest, first.latest, 'a reader comment in the thread keeps the number');
   const closedByOwner = await ownerClient.thread(question.threadId, 'archive');
   assert.equal(closedByOwner.status, 200, closedByOwner.body);
-  assert.equal((await ownerClient.thread(question.threadId, 'restore', JSON.parse(closedByOwner.body).hash)).status, 200);
+  const reopenedByOwner = await ownerClient.thread(question.threadId, 'restore', JSON.parse(closedByOwner.body).hash);
+  assert.equal(reopenedByOwner.status, 200, reopenedByOwner.body);
   const reopened = await askLatest(first.latest);
   assert.ok(reopened.latest > first.latest, 'a reopening by the owner renumbers the waiting comment');
   assert.equal(reopened.waiting, 1);
-  const closedAgain = await ownerClient.thread(question.threadId, 'archive');
+  const closedAgain = await ownerClient.thread(question.threadId, 'archive', JSON.parse(reopenedByOwner.body).hash);
   assert.equal(closedAgain.status, 200, closedAgain.body);
   assert.equal((await guestClient.thread(question.threadId, 'restore', JSON.parse(closedAgain.body).hash)).status, 200);
   assert.equal((await askLatest(reopened.latest)).latest, reopened.latest, 'a reopening by a reader does not renumber');
@@ -127,7 +128,10 @@ test('through the routes: a reopening by the owner AI changes the number, a reop
     const afterAi = await askLatest(first.latest);
     assert.ok(afterAi.latest > first.latest, 'a reopening by the owner AI renumbers the waiting comment');
     assert.equal(afterAi.waiting, 1);
-    const closedAgain = await ownerClient.thread(question.threadId, 'archive');
+    const chain = await ownerClient.get(`/threads/${question.threadId}/lifecycle`);
+    assert.equal(chain.status, 200, chain.body);
+    assert.equal(JSON.parse(chain.body).records.at(-1).action, 'restore');
+    const closedAgain = await ownerClient.thread(question.threadId, 'archive', JSON.parse(chain.body).records.at(-1).hash);
     assert.equal(closedAgain.status, 200, closedAgain.body);
     assert.equal((await guestClient.thread(question.threadId, 'restore', JSON.parse(closedAgain.body).hash)).status, 200);
     assert.equal((await askLatest(afterAi.latest)).latest, afterAi.latest, 'a reopening by a reader does not renumber');
