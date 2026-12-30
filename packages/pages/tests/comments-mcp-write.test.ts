@@ -146,10 +146,10 @@ test('an agent signed in as the page owner reads all comments, answers, closes a
     for (let calls = 1; ; calls += 1) {
       const { items: page, nextCursor, hasMore } = (await mine('list', { limit: 3, ...(since && { since }) })).structuredContent;
       for (const item of page) seen.add(item.commentId);
-      if (!hasMore) { assert.equal(calls, 3); break; }
+      if (!hasMore) { assert.equal(calls, 4); break; }
       since = nextCursor;
     }
-    assert.equal(seen.size, 7);
+    assert.equal(seen.size, 10, 'seven here, three in the thread of the owner');
     // Both CRLF and lone CR become LF without changing the approved words.
     assert.deepEqual(code(await mine('reply', { threadId, body: 'bad\u202Etext', idempotencyKey: 'hidden-1' })), [true, 'hidden_characters']);
     const crlf = await mine('reply', { threadId, body: 'line 1\r\nline 2\rline 3', idempotencyKey: 'crlf-1' });
