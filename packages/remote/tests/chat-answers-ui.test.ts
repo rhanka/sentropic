@@ -243,6 +243,21 @@ test('a submitted question expires during a cut and leaves its receipt', async (
   assert.deepEqual([f.text('.st-chatQuestion'), f.said(), f.posts().length], [[], APPLIED, 1]);
 });
 
+test('a refused question loses its workstation instruction at expiry during a cut', async (t) => {
+  const expiresAt = cards.bash.page.data.data.expiresAt - 3_600_000 + 10_000;
+  const f = await reading(t, but(cards.question, { expiresAt }));
+  f.take();
+  f.site.next.writes.push(Response.json({ reason: 'already-claimed' }, { status: 409 }));
+  await f.tap('SQLite');
+  await f.site.cut();
+  await f.wait();
+  assert.ok(f.said().includes(REFUSED));
+  assert.match(f.root.textContent!, /Réponds sur ton poste\./);
+  await f.advance(expiresAt - Date.now());
+  assert.deepEqual([f.text('.st-chatQuestion'), f.posts().length], [[], 1]);
+  assert.doesNotMatch(f.root.textContent!, /Réponds sur ton poste\./);
+});
+
 test('a question that the workstation does not name is read whole from its call, with one line that says where to answer', async (t) => {
   for (const detail of ['input needed', 'permission prompt']) await t.test(detail, async (t) => {
     const f = await reading(t, but(cards.subAgent, { detail }));

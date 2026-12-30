@@ -166,7 +166,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     say(state, !messages.length && !deliveries.length);
     const now = Date.now();
     const pending = waitingIn(turn);
-    const shown = pending.filter(block => requests.includes(block) || given.of(block)?.refused);
+    const shown = pending.filter(block => requests.includes(block) || (block.expiresAt > now && given.of(block)?.refused));
     log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older,
       requests: shown, answerable, given: given.of, deliveries }));
     // The composer reads the catalogue's pending count through waiting().

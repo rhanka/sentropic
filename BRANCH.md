@@ -83,3 +83,4 @@
 - [ ] **Lot 6 — PR 1443 final review**
   - [x] Exclude delayed history from typed receipts after the composer opens.
   - [x] Preserve a replacement draft when a send receives its acknowledgement.
+  - [x] End a refused question at expiry during a cut.
