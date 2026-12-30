@@ -44,6 +44,29 @@ test('the provider never presses twice and refuses a tab that moves before the p
   assert.equal(clicks, 1);
 });
 
+test('follow reports done before storage is attempted and keeps it when re-reading fails', async () => {
+  const { outputFiles } = await esbuild.build({ entryPoints: ['src/worker/provider.ts'], bundle: true, write: false, format: 'esm' });
+  const { createBrowserProvider } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`);
+  const address = 'https://copilot.cloud.microsoft/chat/synthetic';
+  const record = { id: 'one', provider: 'copilot-web', address };
+  const done = { type: 'done', data: { metadata: { state: 'complete', turnKey: 'answer' } } };
+  let reads = 0;
+  const provider = createBrowserProvider({
+    descriptor: { id: record.provider, origins: [new URL(address).origin] },
+    store: { get: async () => ({ record }), savePage: async () => assert.fail('No page was read') },
+    port: {
+      locate: async () => ({ tabId: 7, address, documentId: 'test' }),
+      async *follow() { yield done; },
+      async read() { reads++; throw Error('The page moved'); },
+    },
+  });
+  const follow = provider.follow(record.id, 'question', new AbortController().signal);
+  assert.deepEqual(await follow.next(), { value: done, done: false });
+  assert.equal(reads, 0);
+  assert.equal((await follow.return()).done, true);
+  assert.equal(reads, 1);
+});
+
 test('press authorization cannot be reused from another frame document or session', async () => {
   const { outputFiles } = await esbuild.build({ stdin: { resolveDir: process.cwd(), contents: `
     import { createPageChannel } from './src/worker/channel.ts';

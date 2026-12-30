@@ -36,13 +36,16 @@ export function createBrowserProvider({ descriptor, store, port, maxChars = 30_0
     const target = await port.locate(record);
     return typeof target !== 'string' && target.address !== record.address ? 'wrong_session' : target;
   }
-  async function readBound(record: SessionRecord, before?: string, completion?: Record<string, unknown>) {
+  async function readBound(record: SessionRecord, before?: string,
+    completion?: { target: PageTarget; metadata?: Record<string, unknown> }) {
     const target = checked<PageTarget>(await locate(record));
+    if (completion && !samePage(target, completion.target)) throw new Error('wrong_session');
     const page = await port.read(target, record, before);
     if (!samePage(target, checked<PageTarget>(await locate(record)))) throw new Error('wrong_session');
-    const state = completion?.state === 'complete' ? 'complete' as const : 'doubtful' as const;
-    if (before === undefined) await store.savePage(record.id, completion ? {
-      ...page, turns: page.turns.map(turn => turn.role === 'assistant' && turn.key === completion.turnKey ? { ...turn, state } : turn),
+    const metadata = completion?.metadata;
+    const state = metadata?.state === 'complete' ? 'complete' as const : 'doubtful' as const;
+    if (before === undefined) await store.savePage(record.id, metadata ? {
+      ...page, turns: page.turns.map(turn => turn.role === 'assistant' && turn.key === metadata.turnKey ? { ...turn, state } : turn),
     } : page);
     return page;
   }
@@ -131,13 +134,18 @@ export function createBrowserProvider({ descriptor, store, port, maxChars = 30_0
         const target = await locate(record);
         if (typeof target === 'string') { yield refused(target); return; }
         for await (const event of port.follow(target, record, cursor, combined)) {
+          if (combined.aborted) { yield refused('stopped'); return; }
+          if (event.type === 'done') {
+            try { yield event; }
+            finally { await readBound(record, undefined, { target, metadata: event.data.metadata }).catch(() => {}); }
+            return;
+          }
           const current = await locate(record);
           if (combined.aborted) { yield refused('stopped'); return; }
           if (typeof current === 'string') { yield refused(current); return; }
           if (!samePage(target, current)) { yield refused('wrong_session'); return; }
-          if (event.type === 'done') await readBound(record, undefined, event.data.metadata);
           yield event;
-          if (event.type === 'done' || event.type === 'refused') return;
+          if (event.type === 'refused') return;
         }
       } catch { yield refused('site_changed'); }
       finally { operation.abort(); follows.delete(id); }
