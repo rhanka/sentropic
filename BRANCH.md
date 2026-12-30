@@ -41,12 +41,12 @@
   - [x] Verify clean worktree and check branch with the host harness.
   - [x] Read scope rules and approved mockup.
 - [ ] **Lot 1 — Compact page list**
-  - [ ] Render linked title and publication date, with an unpublished state.
+  - [x] Render linked title and publication date, with an unpublished state.
   - [ ] Add responsive row actions, copy feedback, deletion confirmation, and admin tabs.
   - [x] Localize publishing and managed-access errors and dates in French and English.
   - [ ] Move the existing publishing form into a dialog and keep all upload paths.
 - [ ] **Lot 2 — Final validation**
-  - [ ] Update `tests/page-list.test.ts`, `tests/artifact-frame.test.ts`, and `tests/shell-font.test.ts`.
+  - [ ] Update `tests/page-list.test.ts`, `tests/artifact-frame.test.ts`, `tests/artifact-routes.test.ts`, and `tests/shell-font.test.ts`.
   - [ ] Run svelte-check, Pages tests and the shell build in sequence.
   - [ ] Exercise the built shell in Chromium at 360, 390 and 1440 px in both languages and themes.
   - [ ] Compare captures with the frozen mockup and record results in the lane report.
