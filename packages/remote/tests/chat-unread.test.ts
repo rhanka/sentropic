@@ -51,12 +51,12 @@ test('a text that the workstation refuses stays in the field', async (t) => {
   }
 });
 
-test('a cut keeps the text, and says that the session is being reached again', async (t) => {
+test('a cut keeps the text and describes the cut on the field', async (t) => {
   const f = await session(t, { canSend: true, summary: { activity: 'idle' } });
   f.write('Bonjour');
   f.socket.emit({ ...address, t: 'err', code: 'node-offline', retryable: true, resuming: true });
   await f.wait();
-  assert.deepEqual([f.field.value, f.main().disabled, f.fieldReason()], ['Bonjour', true, says('chat.unread.connecting')]);
+  assert.deepEqual([f.field.value, f.main().disabled, f.fieldReason()], ['Bonjour', true, says('chat.cut')]);
 });
 
 test('a conversation that cannot be read says its state and what to do, and offers nothing else', async (t) => {

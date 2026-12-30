@@ -72,6 +72,7 @@
 - [x] **Lot 5 — PR 1443 second review**
   - [x] Use keyed terminal echoes in fixtures and assert both scoped PostgreSQL jobs.
   - [x] Read composer field descriptions, stop notices and per-message delivery labels from their rendered locations.
+  - [x] Assert the field description during history loading and a disconnected workstation.
   - [x] Select the send and stop actions independently of the model and effort settings.
   - [x] Keep checked attempts unconfirmed when matching text appears without a receipt.
   - [x] Place confirmed retries once in the transcript while retaining older unconfirmed attempts.

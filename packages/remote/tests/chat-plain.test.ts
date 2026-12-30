@@ -122,7 +122,7 @@ test('the former turns show in one drawing, once they are all there: until then 
     await f.site.tell(turns[1].slice(0, 1));
     await f.wait(1);
     assert.match(f.root.textContent!, /Question un.*Question deux/s);
-    assert.deepEqual([f.main().disabled, f.notice()], [true, ''], 'no stop notice that would go with the end of the history');
+    assert.deepEqual([f.main().disabled, f.fieldReason(), f.notice()], [true, says('chat.unread.connecting'), '']);
     f.write('La suite');
     assert.deepEqual([f.main().disabled, f.fieldReason()], [true, says('chat.unread.connecting')]);
   });
