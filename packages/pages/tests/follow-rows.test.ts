@@ -21,6 +21,10 @@ test('a new key replaces the former for the page, a key with _ included', { skip
   assert.equal(await rows.find(artifactId, key()), null, 'the former key is gone');
   assert.equal((await rows.find(artifactId, keyWithUnderscore))?.principal, 'owner-principal');
   assert.equal(await rows.find(randomUUID(), keyWithUnderscore), null, 'another page does not accept the key');
+  assert.equal((await rows.accept({ artifactId, key: key('c'), principal: 'other-principal' })).ok, true);
+  assert.equal((await rows.find(artifactId, keyWithUnderscore))?.principal, 'owner-principal',
+    'a new key of another person replaces only their own former key');
+  assert.equal((await rows.find(artifactId, key('c')))?.principal, 'other-principal');
 });
 
 test('the eleventh page is refused; expired and revoked rows do not count', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
@@ -60,16 +64,22 @@ test('the stop survives a new follow and only an explicit resume removes it', { 
   const rows = createFollowRows(db, 'pages-preprod');
   const artifactId = randomUUID();
   await rows.accept({ artifactId, key: key(), principal: 'owner-principal' });
-  assert.deepEqual(await rows.pageState(artifactId), { stopped: false, accepted: true }, 'an accepted session');
-  assert.deepEqual(await rows.pageState(randomUUID()), { stopped: false, accepted: false }, 'none for another page');
+  assert.deepEqual(await rows.pageState(artifactId, 'owner-principal'), { stopped: false, accepted: true }, 'an accepted session');
+  assert.deepEqual(await rows.pageState(randomUUID(), 'owner-principal'), { stopped: false, accepted: false }, 'none for another page');
   await rows.setStopped(artifactId, 'owner-principal', true);
-  assert.deepEqual(await rows.pageState(artifactId), { stopped: true, accepted: true });
+  assert.deepEqual(await rows.pageState(artifactId, 'owner-principal'), { stopped: true, accepted: true });
   await rows.setStopped(artifactId, 'owner-principal', true);
-  assert.equal((await rows.pageState(artifactId)).stopped, true, 'stopping twice is one row');
+  assert.equal((await rows.pageState(artifactId, 'owner-principal')).stopped, true, 'stopping twice is one row');
   await rows.accept({ artifactId, key: key('b'), principal: 'owner-principal' });
-  assert.equal((await rows.pageState(artifactId)).stopped, true, 'a later acceptance stays stopped');
+  assert.equal((await rows.pageState(artifactId, 'owner-principal')).stopped, true, 'a later acceptance stays stopped');
   await rows.setStopped(artifactId, 'owner-principal', false);
-  assert.deepEqual(await rows.pageState(artifactId), { stopped: false, accepted: true });
+  assert.deepEqual(await rows.pageState(artifactId, 'owner-principal'), { stopped: false, accepted: true });
+  assert.deepEqual(await rows.pageState(artifactId, 'other-principal'), { stopped: false, accepted: false },
+    'another person has neither stop nor accepted session here');
+  await rows.setStopped(artifactId, 'other-principal', true);
+  assert.deepEqual(await rows.pageState(artifactId, 'other-principal'), { stopped: true, accepted: false });
+  assert.deepEqual(await rows.pageState(artifactId, 'owner-principal'), { stopped: false, accepted: true },
+    'the stop of one person does not stop the other');
   const { rows: stored } = await db.query<{ session_id: string }>(
     "SELECT session_id FROM pages_app.reader_sessions WHERE session_id LIKE 'follow:%'");
   assert.ok(stored.length > 0);
