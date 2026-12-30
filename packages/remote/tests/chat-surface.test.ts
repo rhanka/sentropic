@@ -38,7 +38,7 @@ function surface() {
   function choose({ id }: RequestBlock, value: string) {
     events.dispatchEvent(new CustomEvent('st-permission-choice', { detail: { toolCallId: id, value } }));
   }
-  return { answers, render, choose };
+  return { answers, render, choose, blocks: () => state.messages.flatMap(({ blocks }) => blocks) };
 }
 
 test('the projected card refuses stale gestures, unavailable handles and lifetime grants', () => {
@@ -132,4 +132,19 @@ test('a question that is not answered here is read whole, from its request or el
   const cards = [[bash], [bash, call()]].map((calls, at) =>
     render(request, { answerable: [], messages: [{ ...turn('turn', calls), version: String(at) }, turn('ask', [request])] }));
   assert.deepEqual([cards.map(({ args }) => args?.length), cards[0].id === cards[1].id], [[undefined, 2], true], 'the call can be told after its request');
+
+  const mixed = surface();
+  const unclear = { ...request, ...prompt };
+  const another = call({ key: 'tool:another', args: JSON.stringify({ questions: [{ question: 'Which week?' }] }) });
+  const questions = () => mixed.blocks().flatMap(block => block.type === 'tool-call' && block.question ? [block.question] : []);
+  const messages = [turn('turn', [bash, call(), another]), turn('ask', [unclear])];
+  const generic = mixed.render(unclear, { answerable: [], messages: [turn('turn', [bash, call()]), messages[1]] });
+  assert.deepEqual([generic.labels.title, generic.choices, questions().length], ['The agent is waiting for your permission', [], 1]);
+  mixed.render(unclear, { answerable: [], messages: [{ ...messages[0], version: '2' }, messages[1]] });
+  assert.equal(questions().length, 2);
+  assert.match(JSON.stringify(questions()[0].args), /Where\?.*Zulu/);
+  assert.match(JSON.stringify(questions()[1].args), /Which week\?/);
+  assert.deepEqual(questions().map(({ instruction }) => instruction), Array(2).fill('Answer on your workstation.'));
+  mixed.render(unclear, { requests: [], answerable: [], messages });
+  assert.deepEqual(questions(), []);
 });

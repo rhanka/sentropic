@@ -84,6 +84,9 @@
         {#if block.result}<strong>{block.labels.result}</strong><pre>{block.result}</pre>{/if}
         {#if block.truncated}<small>{block.labels.truncated}</small>{/if}
       </Collapsible>
+      {#if block.question}
+        <div class="told"><Arguments args={block.question.args}/><p>{block.question.instruction}</p></div>
+      {/if}
     {:else}
       <div data-message={turn.id} data-part={block.id}>
         <RequestCard {block} {locale} intent={surface.intent}/>
@@ -104,4 +107,5 @@
   @media (any-pointer: coarse) { .message-actions { gap: 12px; } }
   p, small { display: block; margin: 0; font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .25rem 0; }
+  .told :global(code) { font: inherit; }
 </style>

@@ -104,6 +104,8 @@ function tool(doc: Document, toggle: Toggle): Part<'tool-call'> {
   };
   const [asked, output] = [request(doc), code(doc)];
   const [args, result] = [section(asked.node), section(output)];
+  const question = request(doc);
+  const instruction = make(doc, 'p', 'st-chatToolCall__notice');
   let shown: BlockOf<'tool-call'>;
   line.type = 'button';
   line.addEventListener('click', () => toggle({ toolCallId: shown.toolCallId, expanded: !shown.expanded }, line));
@@ -133,7 +135,12 @@ function tool(doc: Document, toggle: Toggle): Part<'tool-call'> {
       cut.textContent = truncated ? labels.truncated : '';
       const sections = [...(block.args.length ? [args.root] : []), ...(block.result ? [result.root] : [])];
       place(body, sections);
-      place(node, [line, ...(expanded && sections.length ? [body] : []), ...(truncated ? [cut] : [])]);
+      if (block.question) {
+        question.update(block.question.args, labels.args);
+        instruction.textContent = block.question.instruction;
+      }
+      place(node, [line, ...(expanded && sections.length ? [body] : []), ...(truncated ? [cut] : []),
+        ...(block.question ? [question.node, instruction] : [])]);
     },
   };
 }

@@ -64,6 +64,6 @@
   - [x] Reconcile acknowledged messages after reconnect.
   - [x] Clear the workstation instruction after recovery.
   - [x] Keep an in-flight answer disabled until resolution.
-  - [ ] Show questions in mixed turns.
+  - [x] Show questions in mixed turns.
   - [ ] Keep matched deliveries within the transcript.
   - [ ] Check the exact skips in each Pages shard.
