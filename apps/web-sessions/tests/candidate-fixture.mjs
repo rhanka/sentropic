@@ -79,10 +79,16 @@ export async function teachControls(panel, site, cdp, config) {
   await visible(panel, 'Sélectionnez les commandes dans l’onglet de la conversation.');
   await site.bringToFront();
   await site.evaluate(() => window.synthetic.showStop(true));
-  async function overlayButton(index) {
+  async function findOverlay() {
     const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
-    const html = root.children.find(node => node.nodeName === 'HTML');
-    const shadow = html.children.flatMap(node => node.shadowRoots ?? []).find(node => node.shadowRootType === 'closed');
+    const all = node => [node, ...(node.children ?? []).flatMap(all)];
+    return all(root).flatMap(node => node.shadowRoots ?? []).find(node => node.shadowRootType === 'closed');
+  }
+  async function overlayButton(index) {
+    // The panel announces the lesson before the page has drawn it.
+    const limit = Date.now() + shortWait;
+    let shadow = await findOverlay();
+    while (!shadow && Date.now() < limit) { await site.waitForTimeout(50); shadow = await findOverlay(); }
     assert.ok(shadow, 'Teaching overlay is present');
     const { nodeIds } = await cdp.send('DOM.querySelectorAll', { nodeId: shadow.nodeId, selector: 'button' });
     const { model } = await cdp.send('DOM.getBoxModel', { nodeId: nodeIds[index] });
