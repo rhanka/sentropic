@@ -1,37 +1,43 @@
-# Feature: Decision dossiers of the ontology and of the UI module
+# Fix: Remote conversation focus and typography
 
 ## Objective
-- [x] Keep in the repository the two dossiers decided on 29 December 2026, with their answers.
+- [x] Keep the conversation readable through updates and match the measured desktop and phone text sizes.
 
 ## Scope / Guardrails
-- [x] Two documents, and the CI rule that recognises them as documents: no product code, no migration.
-- [x] Each `dossier.html` is built by the h2a Focus tool from the `dossier.json` next to it.
+- [x] Use the existing Remote browser gate and design-system font.
+- [x] Reserve browser execution and captures for GitHub Actions.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `spec/decision/ecosystem-ontology-0.0.1/**`
-  - [x] `spec/decision/pages-ui-module/**`
+  - [x] `packages/remote/src/ui/chat/**`
+  - [x] `packages/remote/src/ui/ds/chat-thread.ts`
+  - [x] `packages/remote/src/ui/ds/drawn.ts`
+  - [x] `packages/remote/src/ui/shell/header.css`
+  - [x] `packages/remote/tests/browser-gate/phone.browser.ts`
+  - [x] `packages/remote/tests/browser-gate/pane.browser.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
-- [x] **Conditional Paths**: `scripts/ci/compatibility-classifier*.mjs`, so that a decision dossier counts as documentation.
+  - [x] `plan/NN-BRANCH_*.md`
+- [x] **Conditional Paths**:
+  - [x] `.github/workflows/**`
 
 ## Feedback Loop
-- [x] None.
+- [ ] GitHub Actions is pending the conductor's push.
 
 ## AI Flaky tests
-- [x] Not applicable: no AI test.
+- [x] No AI provider is used by the browser fixtures.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick**
-- [x] Rationale: two documents.
-
-## UAT Management (in orchestration context)
-- [x] The owner read both pages and answered.
+- [x] **Mono-branch + cherry-pick** (one worktree and one integrated browser gate).
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Ontology 0.0.1**
-- [x] **Lot 2 — UI module of Pages and Remote**
-- [x] **Lot 3 — CI recognises the three files of a decision dossier**
+- [x] **Lot 1 — Conversation focus**
+  - [x] Preserve history control focus through loading and suppress the outline during programmatic focus transfers.
+  - [x] Cover loading, focus restoration and keyboard entry in `packages/remote/tests/browser-gate/phone.browser.ts`.
+- [ ] **Lot 2 — Responsive typography**
+  - [ ] Apply the desktop and phone font metrics and preserve touch target dimensions.
+  - [ ] Cover computed styles and narrow layouts in `packages/remote/tests/browser-gate/pane.browser.ts`.
+  - [ ] Run the Remote browser gate and compare captures on GitHub.

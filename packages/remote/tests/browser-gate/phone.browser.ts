@@ -737,6 +737,36 @@ test('should show that older messages did not come, also after a cut, and load t
   assert.ok(empty < 20, `nothing empty above it: ${empty} px`);
 });
 
+test('should keep keyboard focus during a history update and show the log outline on Tab', async t => {
+  const turn = tape('history-focus');
+  turn.user('Review the menu.');
+  turn.words('The menu keeps its place.');
+  turn.done();
+  const retry = past();
+  let requests = 0;
+  const { page, thread, conversation } = await opened(t, turn.events, ready =>
+    ready.route('**/history*', async route => {
+      if (++requests === 1) await route.fulfill({ status: 503 });
+      else {
+        await retry.answered;
+        await route.fulfill({ json: { events: [], before: null, partial: false } });
+      }
+    }));
+  t.after(retry.open);
+  const older = conversation.getByRole('button', { name: fr('chat.olderFailed'), exact: true });
+  await older.press('Enter');
+  const loading = conversation.getByRole('button', { name: fr('chat.olderLoading'), exact: true });
+  await loading.waitFor();
+  assert.ok(await loading.evaluate(node => document.activeElement === node));
+  retry.open();
+  await loading.waitFor({ state: 'detached' });
+  const focus = () => thread.evaluate(node => [document.activeElement === node, getComputedStyle(node).outlineStyle]);
+  assert.deepEqual(await focus(), [true, 'none']);
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  assert.deepEqual(await focus(), [true, 'solid']);
+});
+
 test('should say which session is not shared any more when the phone goes back to the list', async (t) => {
   const { page, desk, conversation } = await opened(t, menuReview(), short);
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });

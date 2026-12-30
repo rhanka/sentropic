@@ -4,6 +4,7 @@
   import ChatTimeline from '@sentropic/chat-ui/components/ChatTimeline.svelte';
   import type { ChatTimelineItem } from '@sentropic/chat-ui/components/ChatTimeline.svelte';
   import type { ChatMessage, ThreadProperties } from '../ds/contract.ts';
+  import { focusLog } from '../ds/drawn.ts';
   import { messages } from '../i18n/messages.ts';
   import type { Commands } from './commands.ts';
   import type { ConversationProps } from './contract.ts';
@@ -60,7 +61,7 @@
   onMount(() => {
     const log = column.querySelector<HTMLElement>('[role="log"]')!;
     const current = surface = scrollSurface(log, next => thread = next, (visible, changed) => {
-      if (!visible && jumpButton && document.activeElement === jumpButton) log.focus({ preventScroll: true });
+      if (!visible && jumpButton && log.ownerDocument.activeElement === jumpButton) focusLog(log);
       jump = visible;
       news = changed;
     });
@@ -108,7 +109,7 @@
   <div class="timeline">
     <ChatThread autoScroll={false} label={messages['pane.conversation'][props.locale]} tabindex={0}>
       {#if thread?.hasOlder}
-        <button type="button" class="older" disabled={thread.loadingOlder} onclick={() => surface?.older(true)}>
+        <button type="button" class="older" aria-disabled={thread.loadingOlder || undefined} onclick={() => surface?.older(true)}>
           {thread.loadingOlder ? thread.labels.loadingOlder : thread.labels.older}
         </button>
       {/if}

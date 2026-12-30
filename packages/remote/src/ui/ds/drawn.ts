@@ -5,6 +5,17 @@ import type { ChatText } from './contract.ts';
 
 export type Win = Window & typeof globalThis;
 
+/** Keep the log in keyboard reach when the page moves focus to it. */
+export function focusLog(log: HTMLElement): void {
+  const doc = log.ownerDocument;
+  if (doc.activeElement === log) return;
+  log.setAttribute('data-programmatic-focus', '');
+  log.focus({ preventScroll: true });
+  const clear = () => log.removeAttribute('data-programmatic-focus');
+  if (doc.activeElement === log) log.addEventListener('blur', clear, { once: true });
+  else clear();
+}
+
 /** A node with its class and its text. Never markup: the texts of a session come from outside. */
 export function make<Tag extends keyof HTMLElementTagNameMap>(doc: Document, tag: Tag, className = '', text = ''): HTMLElementTagNameMap[Tag] {
   const node = doc.createElement(tag);
