@@ -45,7 +45,7 @@ interface TestPool {
 
 const poolOf = (max: number): TestPool => {
   const { Pool } = createRequire(import.meta.url)('pg') as { Pool: new (options: object) => TestPool };
-  return new Pool({ connectionString: process.env.CM_PG_URL, max, connectionTimeoutMillis: 2000, statement_timeout: 3000 });
+  return new Pool({ connectionString: process.env.CM_PG_URL, max, connectionTimeoutMillis: 2000, statement_timeout: 2000 });
 };
 const storeOf = (pool: TestPool, schema: string): SecurityStore =>
   createPostgresSecurityStore({ schema, executor: { execute: ({ text, values }) => pool.query(text, values) } });

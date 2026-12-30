@@ -5,7 +5,7 @@ export type Reason = { code: string; [detail: string]: string | number };
 
 /** What the caller is told. `retryAt` is a UTC time in whole seconds, null when only an administrator can reopen. */
 export type Refusal = {
-  code: 'rate_limited' | 'suspended' | 'administrator_required';
+  code: 'rate_limited' | 'suspended' | 'administrator_required' | 'protection_unavailable';
   reasons: Reason[];
   retryAt: string | null;
   retryAfterSeconds: number | null;
@@ -16,10 +16,14 @@ export type Refusal = {
 /** What the next counting strike would trigger. */
 export type NextSuspension = { readonly minutes: number } | { readonly administrator: true };
 
-export interface SecurityState {
-  readonly suspension: Refusal | undefined;
-  readonly next: NextSuspension;
-}
+export type ProtectionUnavailable = Refusal & {
+  readonly code: 'protection_unavailable';
+  readonly retryAfterSeconds: 5;
+};
+
+export type SecurityState =
+  | { readonly suspension: Refusal | undefined; readonly next: NextSuspension }
+  | { readonly suspension: ProtectionUnavailable; readonly next: undefined };
 
 export interface ActionLimits {
   readonly perMinute: number;

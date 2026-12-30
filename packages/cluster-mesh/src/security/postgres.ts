@@ -4,9 +4,16 @@ type Value = string | number;
 type Row = Readonly<Record<string, unknown>>;
 const stepArray = (minutes: readonly number[]): string => `{${minutes.join(',')}}`;
 
-/** The slice of the host PostgreSQL session the store needs. Each call commits by itself, in READ COMMITTED (the default of PostgreSQL). */
+/**
+ * Each call commits by itself in READ COMMITTED. Configure the session's statement_timeout at
+ * 2000 ms or less and use the signal to stop queued or in-flight work when the caller's deadline expires.
+ */
 export interface SecurityPgExecutor {
-  execute(statement: { readonly text: string; readonly values: readonly Value[] }): Promise<{ readonly rows: readonly Row[] }>;
+  execute(statement: {
+    readonly text: string;
+    readonly values: readonly Value[];
+    readonly signal: AbortSignal;
+  }): Promise<{ readonly rows: readonly Row[] }>;
 }
 
 export interface SecurityPostgresOptions {
@@ -32,8 +39,22 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
   const strikes = `"${schema}".security_strikes`;
   const lock = `"${schema}".security_lock`;
   const clock = `"${schema}".security_now()`;
-  const run = async (text: string, values: readonly Value[]): Promise<readonly Row[]> =>
-    (await executor.execute({ text, values })).rows;
+  const run = async (text: string, values: readonly Value[]): Promise<readonly Row[]> => {
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error('security: database deadline exceeded');
+        reject(error);
+        abort.abort(error);
+      }, 2000);
+    });
+    try {
+      return (await Promise.race([executor.execute({ text, values, signal: abort.signal }), deadline])).rows;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   return Object.freeze<SecurityStore>({
     async count({ app, account, action }, { perMinute, perDay }, { stepsMinutes, rememberHours }) {

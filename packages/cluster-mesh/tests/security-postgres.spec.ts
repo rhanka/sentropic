@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createPostgresSecurityStore, type SecurityPgExecutor } from '../src/security/postgres.js';
+import { securityOn } from './fixtures/security-stores.js';
 
 const alice = { app: 'pages', account: 'alice' };
 const suspension = { stepsMinutes: [5], rememberHours: 24 };
@@ -64,6 +65,39 @@ describe('security PostgreSQL store', () => {
     const { store } = recording(() => { throw new Error('no answer'); });
     await expect(store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 }, suspension)).rejects.toThrow('no answer');
     await expect(store.strikes(alice)).rejects.toThrow('no answer');
+  });
+
+  it('returns a retryable refusal after two seconds of executor silence', async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const store = createPostgresSecurityStore({ schema: 'order', executor: {
+        execute(statement) {
+          signal = statement.signal;
+          return new Promise(() => {});
+        },
+      } });
+      const reply = securityOn({ store, wait: async () => {} }).admit('open', 'alice');
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.aborted).toBe(true);
+      expect(await reply).toEqual({
+        ok: false, refusal: { code: 'protection_unavailable', reasons: [], retryAt: null, retryAfterSeconds: 5 },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports read and administrator failures with a retryable refusal', async () => {
+    const { store } = recording(() => { throw new Error('offline'); });
+    const security = securityOn({ store, wait: async () => {} });
+    const refusal = { code: 'protection_unavailable', retryAfterSeconds: 5 };
+    expect(await security.status('alice')).toMatchObject(refusal);
+    expect(await security.state('alice')).toMatchObject({ suspension: refusal, next: undefined });
+    await expect(security.lift('alice', 'admin')).rejects.toMatchObject({ name: 'SecurityUnavailableError', refusal });
+    await expect(security.cancel('alice', 'ref', 'admin')).rejects.toMatchObject({ name: 'SecurityUnavailableError', refusal });
   });
 
   it('refuses a schema that is not a plain name', () => {

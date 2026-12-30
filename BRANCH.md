@@ -35,4 +35,5 @@
   - [x] Record reports against their admission permits.
   - [x] Verify delayed, retried and concurrent reports.
   - [x] Reopen immediately when cancelling a closing report.
+  - [x] Bound database waits and return a retryable refusal.
 - [ ] **Lot 2**: CI green, review, publication on npm.

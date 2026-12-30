@@ -10,7 +10,7 @@ it('publishes the security entry with its types and its table file', () => {
   expect(manifest.exports['./security']).toEqual({ types: './dist/security/index.d.ts', import: './dist/security/index.js' });
   expect(manifest.files).toContain('assets/storage');
   expect(Object.keys(security).sort()).toEqual([
-    'SecuritySettingsError', 'createMemorySecurityStore', 'createPostgresSecurityStore', 'createSecurity',
+    'SecuritySettingsError', 'SecurityUnavailableError', 'createMemorySecurityStore', 'createPostgresSecurityStore', 'createSecurity',
     'matchSecretRule', 'resolveSecuritySettings', 'suspensionOf',
   ]);
 });

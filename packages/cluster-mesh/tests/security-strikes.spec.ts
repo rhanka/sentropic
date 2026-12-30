@@ -58,7 +58,7 @@ onEachStore('security strikes', (open) => {
       ...world.store,
       async readSuspension() { throw new Error('read interrupted'); },
     } });
-    await expect(interrupted.strike(permit, bad('first'))).rejects.toThrow('read interrupted');
+    expect(await interrupted.strike(permit, bad('first'))).toMatchObject({ code: 'protection_unavailable', retryAfterSeconds: 5 });
     await world.wait(5 * MINUTE);
     expect(await security.strike(permit, bad('first'))).toBeUndefined();
     expect((await world.store.strikes(permit)).strikes).toMatchObject([

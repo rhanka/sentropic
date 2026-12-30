@@ -1,4 +1,7 @@
-import type { ActionLimits, AdmissionResult, Permit, Reason, Refusal, SecuritySettings, SecurityState, SecurityStore, UsedUp } from './contract.js';
+import type {
+  ActionLimits, AdmissionResult, Permit, ProtectionUnavailable, Reason, Refusal,
+  SecurityAccount, SecuritySettings, SecurityState, SecurityStore, UsedUp,
+} from './contract.js';
 import { activeSuspension } from './suspension.js';
 
 const MINUTE = 60_000;
@@ -11,7 +14,27 @@ export interface SecurityOptions {
   readonly store: SecurityStore;
 }
 
-/** An account is always the key of a person, given by the application. When the store does not answer, each function throws. */
+const unavailable = (): ProtectionUnavailable => ({ code: 'protection_unavailable', reasons: [], retryAt: null, retryAfterSeconds: 5 });
+
+/** A maintenance or administrator operation could not reach the store. */
+export class SecurityUnavailableError extends Error {
+  readonly refusal = unavailable();
+
+  constructor(cause: unknown) {
+    super('security: protection unavailable', { cause });
+    this.name = 'SecurityUnavailableError';
+  }
+}
+
+const mutate = async (operation: () => Promise<void>): Promise<void> => {
+  try {
+    await operation();
+  } catch (cause) {
+    throw new SecurityUnavailableError(cause);
+  }
+};
+
+/** An account is always the key of a person, given by the application. */
 export interface Security {
   /** Counts one use of an action, or refuses and counts nothing. */
   admit(action: string, account: string): Promise<AdmissionResult>;
@@ -64,9 +87,11 @@ const required = (value: string, name: string): string => {
 export const createSecurity = ({ app, settings, store }: SecurityOptions): Security => {
   required(app, 'app');
   const of = (account: string) => ({ app, account: required(account, 'account') });
-  const look = (account: string) => store.readSuspension(of(account), settings.suspension);
+  const look = (target: SecurityAccount) => store.readSuspension(target, settings.suspension);
   const state = async (account: string): Promise<SecurityState> => {
-    const { now, last } = await look(account);
+    const snapshot = await look(of(account)).catch(unavailable);
+    if ('code' in snapshot) return { suspension: snapshot, next: undefined };
+    const { now, last } = snapshot;
     const minutes = settings.suspension.stepsMinutes[last?.step ?? 0];
     const next = minutes === undefined ? { administrator: true as const } : { minutes };
     const suspension = activeSuspension(last, now);
@@ -80,7 +105,8 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
       const limits = Object.hasOwn(settings.limits, action) ? settings.limits[action] : undefined;
       if (!limits) throw new TypeError(`security: no limit is set for the action ${action}`);
       const use = { ...of(account), action };
-      const result = await store.count(use, limits, settings.suspension);
+      const result = await store.count(use, limits, settings.suspension).catch(unavailable);
+      if ('code' in result) return { ok: false, refusal: result };
       if (result.admitted) return { ok: true, permit: { ...use, id: crypto.randomUUID(), admittedAt: result.now } };
       if ('used' in result) return { ok: false, refusal: rateLimited(action, limits, result.used) };
       const { now, until, reasons } = result.suspension;
@@ -91,18 +117,26 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
     async strike(permit, bad) {
       if (permit.app !== app) throw new TypeError('security: permit belongs to another app');
       const { account, id, admittedAt } = permit;
-      await store.addStrike(of(account), {
+      const failure = await store.addStrike(of(account), {
         ref: required(bad.ref, 'ref'), reasons: bad.reasons, admissionId: required(id, 'permit.id'), admittedAt,
-      }, settings.suspension);
-      return status(account);
+      }, settings.suspension).catch(unavailable);
+      return failure ?? status(account);
     },
-    cancel: async (account, ref, by) => store.cancel(of(account), required(ref, 'ref'), required(by, 'by'), settings.suspension),
-    async lift(account, by) {
+    async cancel(account, ref, by) {
+      const target = of(account);
+      required(ref, 'ref');
       required(by, 'by');
-      const { now, last } = await look(account);
-      if (last && Date.parse(now) < last.end) {
-        await store.lift(of(account), { from: last.strike, through: last.through }, by);
-      }
+      await mutate(() => store.cancel(target, ref, by, settings.suspension));
+    },
+    async lift(account, by) {
+      const target = of(account);
+      required(by, 'by');
+      await mutate(async () => {
+        const { now, last } = await look(target);
+        if (last && Date.parse(now) < last.end) {
+          await store.lift(target, { from: last.strike, through: last.through }, by);
+        }
+      });
     },
   });
 };
