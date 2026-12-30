@@ -87,7 +87,7 @@ test('the agent icon and its menu sit on the panel title line at 390 and 1440, i
     await panel.getByRole('button', { name: view.status }).waitFor();
     assert.ok((await agent.getAttribute('aria-label') ?? '').includes(view.status), label);
     const [titleBox, iconBox, closeBox] = await Promise.all([
-      box(panel.locator('header h2')), box(agent), box(panel.getByRole('button', { name: 'Fermer', exact: true }))]);
+      box(panel.locator('header h2')), box(agent), box(panel.locator('header').getByRole('button', { name: /^Fermer/ }))]);
     assert.ok(iconBox.y + iconBox.height > titleBox.y && iconBox.y < titleBox.y + titleBox.height,
       `${label}: the icon is on the title line`);
     assert.ok(iconBox.x + iconBox.width <= closeBox.x, `${label}: the icon stands before the close button`);
