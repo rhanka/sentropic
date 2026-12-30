@@ -6,7 +6,7 @@
   import { messages } from '../i18n/messages.ts';
   import type { Locale } from '../i18n/text.ts';
   import { guardAnswers } from './gesture.ts';
-  import { chosenIn, questionFields, readable as text, receiptOf, selections } from './questions.ts';
+  import { chosenIn, questionFields, readable as text, receiptOf, selections, unanswered } from './questions.ts';
   import type { Intent } from './scroll.ts';
   import type { RequestBlock } from './thread.ts';
   import { words } from './words.ts';
@@ -18,7 +18,9 @@
   const applied = $derived(block.delivery === 'chat.answer.applied');
   const pending = $derived(block.delivery === 'chat.answer.sent' || block.delivery === 'control.requesting');
   const status = $derived(block.status);
-  const error = $derived(!applied && !pending ? status : undefined);
+  // What the last tap lacked. The form stays locked until it is told something else than at that tap.
+  let lacking = $state<string>();
+  const error = $derived(!applied && !pending ? lacking ?? status : undefined);
   const args = $derived(block.args ?? []);
   const question = $derived(block.toolName === 'AskUserQuestion');
   const first = $derived(args[0]);
@@ -69,9 +71,9 @@
     });
   }
 
-  // Only the qualified single-choice form can be sent through the current session.
-  const limits = { selections: 1, characters: 0 };
   const groups = $derived(block.questions ?? []);
+  // All the answers leave in one record of 8,192 bytes. A character takes four of them at most.
+  const limits = $derived({ selections: 16, characters: Math.floor(1_600 / (groups.length || 1)) });
   function value(arg?: ChatArgument) {
     if (!arg) return '';
     return 'text' in arg ? text(arg.text) : arg.lines.map(line => text(line.text)).join('\n');
@@ -84,8 +86,11 @@
   }
   function reply({ kind, answers = [] }: ChatQuestionIntent) {
     if (kind === 'decline') return answer('deny');
-    const chosen = selections(groups, answers, limits);
+    // Blanks alone are no text.
+    const given = answers.filter(entry => entry.type !== 'text' || entry.text.trim());
+    const chosen = selections(groups, given, limits);
     if (chosen) answer(JSON.stringify(chosen));
+    else lacking = labels.each.replace('{header}', () => text(unanswered(groups, given)[0]?.header));
   }
 </script>
 
@@ -93,13 +98,13 @@
   <p role="status">{status}</p>
 {:else}
   {#key block.id + ':' + offered}
-    <div use:guardAnswers={block.disabled} use:inspect>
+    <div use:guardAnswers={block.disabled} use:inspect onsubmitcapture={() => lacking = undefined}>
       {#if question}
         <ChatQuestion compact {locale} title={block.labels.title} questionId={block.id} offerRevision={block.id}
           unavailableReason={offered ? undefined : elsewhere} disabled={block.disabled}
-          labels={{ answerOnDevice: offered ? elsewhere : '', ...(pending ? { pending: block.status } : {}) }}
+          labels={{ answerOnDevice: offered ? elsewhere : '', optional: '', ...(pending ? { pending: block.status } : {}) }}
           {pending} {error} expiresAt={block.expiresAt}
-          fields={offered ? questionFields(groups, limits, labels.alternative) : undefined}
+          fields={offered ? questionFields(groups, limits, labels.alternative, labels.several) : undefined}
           actions={offered ? [{ actionId: 'submit', kind: 'submit', label: labels.answer, variant: 'primary' },
             { actionId: 'deny', kind: 'decline', label: labels.skip }] : undefined}
           answers={applied && block.chosen ? block.chosen === 'deny'

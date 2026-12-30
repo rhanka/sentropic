@@ -105,10 +105,10 @@ const ANSWERED = new Map<string, readonly [needs: Shape, more: Shape]>([
   ['Write', [{ file_path: some, content: words }, {}]],
   ['WebFetch', [{ url: some, prompt: some }, { offset: natural }]],
 ]);
-const QUESTION: Shape = { question: some, header: some, multiSelect: (value) => value === false, options: Array.isArray };
+const QUESTION: Shape = { question: some, header: some, options: Array.isArray };
 const OPTION: Shape = { label: some, description: words };
-/** An answer names the place of an option, from 0 to 63. */
-const PLACES = 64;
+/** One call asks four questions at most. An answer names the place of an option, from 0 to 63. */
+const [QUESTIONS, PLACES] = [4, 64];
 
 /** A request on a card with buttons: the whole of it as it is read, and the questions that wait for an answer. */
 export interface Asked { readonly args: readonly ChatArgument[]; readonly questions?: readonly Question[] }
@@ -135,13 +135,16 @@ const told = (call: unknown, spell: Spell): ChatArgument[] => listOf(isObject(ca
     '• ' + label + (words(description) && description ? ' — ' + description : ''))].flatMap((text) => linesOf(String(text))), spell),
 }));
 
-/** One question with one choice. Its options keep their order: an answer names the place of one of them, and Claude reads its label. */
+/** One question. Its options keep their order: an answer names their places, and Claude reads their labels. Claude takes a text in their place too. */
 function questionOf(asked: unknown, spell: Spell): Question | undefined {
-  if (!holds(asked, QUESTION)) return undefined;
-  const { question, header, options } = asked as { question: string; header: string; options: { label: string; description: string }[] };
+  if (!holds(asked, QUESTION, { multiSelect: flag })) return undefined;
+  const { question, header, multiSelect = false, options } = asked as
+    { question: string; header: string; multiSelect?: boolean; options: { label: string; description: string }[] };
   if (!options.length || options.length > PLACES || !options.every((option) => holds(option, OPTION))) return undefined;
-  if (new Set(options.map(({ label }) => label.trim())).size < options.length) return undefined;
-  return { header: spell(header), question: spell(question), multiSelect: false, freeText: false,
+  const labels = options.map(({ label }) => label.trim());
+  // Several labels reach Claude as one text, with commas between them.
+  if (new Set(labels).size < labels.length || (multiSelect && labels.some((label) => label.includes(',')))) return undefined;
+  return { header: spell(header), question: spell(question), multiSelect, freeText: true,
     options: options.map(({ label, description }, at) => ({ value: String(at), label: spell(label), description: spell(description) })) };
 }
 
@@ -154,9 +157,11 @@ export function askedOf(tool: string, json: string, file: string, unseen: (code:
   try { args = JSON.parse(json); } catch { return undefined; }
   const spell = (text: string) => exact(text, unseen);
   if (tool === 'AskUserQuestion') {
-    if (!holds(args, { questions: (list) => Array.isArray(list) && list.length === 1 })) return undefined;
-    const question = questionOf((args.questions as unknown[])[0], spell);
-    return question && { args: told(args, spell), questions: [question] };
+    if (!holds(args, { questions: (list) => Array.isArray(list) && list.length > 0 && list.length <= QUESTIONS })) return undefined;
+    const questions = (args.questions as unknown[]).map((question) => questionOf(question, spell));
+    // Claude finds each answer by the text of its question.
+    const texts = new Set(listOf(args.questions).map(({ question }) => String(question).trim()));
+    return texts.size === questions.length && questions.every((question) => question !== undefined) ? { args: told(args, spell), questions } : undefined;
   }
   const [needs, more] = ANSWERED.get(tool) ?? [];
   if (!needs || !holds(args, needs, more)) return undefined;

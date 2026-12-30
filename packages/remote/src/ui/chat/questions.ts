@@ -1,8 +1,6 @@
 import type { ChatQuestionAnswer, ChatQuestionField } from '@sentropic/pane-design-system-svelte';
 import type { ChatChoice, ChatText } from '../ds/contract.ts';
 
-// Multiple groups, multi-select and free text await Sentropic's reviewed decoder.
-// RequestCard currently supplies one single-choice group with no free text.
 export type Question = {
   header: ChatText;
   question: ChatText;
@@ -20,13 +18,13 @@ export function readable(value?: ChatText) {
   return value.map(piece => piece.name ? '⟦' + piece.name + '⟧' : literal(piece.text)).join('');
 }
 
-export function questionFields(groups: readonly Question[], limits: Limits, alternative: string): ChatQuestionField[] {
+export function questionFields(groups: readonly Question[], limits: Limits, alternative: string, several?: string): ChatQuestionField[] {
   return groups.flatMap(({ header, question, options, multiSelect, freeText }, index) => {
     // With a text alternative a checkbox can be unchecked again, unlike a radio.
     const checkboxes = multiSelect || freeText;
     const fields: ChatQuestionField[] = [{
       fieldId: 'choice-' + index, type: checkboxes ? 'multiple-choice' : 'single-choice',
-      header: readable(header), prompt: readable(question), required: !freeText,
+      header: readable(header), prompt: readable(question), required: !freeText, description: multiSelect ? several : undefined,
       ...(checkboxes ? { maxSelected: multiSelect ? limits.selections : 1 } : {}),
       options: options.map((option, at) => ({
         optionId: String(at), label: readable(option.label), description: readable(option.description),
@@ -62,6 +60,10 @@ export function selections(groups: readonly Question[], entries: readonly ChatQu
   }
   return result;
 }
+
+/** The questions that lack an answer of their own: nothing is chosen nor written, or both are. */
+export const unanswered = (groups: readonly Question[], entries: readonly ChatQuestionAnswer[]) => groups.filter((_, at) =>
+  entries.filter(({ fieldId }) => fieldId === 'choice-' + at || fieldId === 'words-' + at).length !== 1);
 
 /** The answers that a card sends, one for each question. Whatever the card does not offer is no answer. */
 export function chosenIn(groups: readonly Question[], value: string): Selection[] | undefined {
