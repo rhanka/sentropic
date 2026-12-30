@@ -24,6 +24,8 @@
   - `packages/remote/src/ui/i18n/messages.ts`
   - `packages/remote/tests/**`
   - `packages/remote/package.json`
+  - `packages/remote/equivalence.json`
+  - `packages/remote/README.md`
   - `package-lock.json`
   - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
 - **Forbidden Paths (must not change in this branch)**:
