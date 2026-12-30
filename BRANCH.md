@@ -94,7 +94,7 @@
   - [x] Pass the five attachment specs and the existing `link.spec.ts`, `terminal-gate.spec.ts` and `masking-wire.spec.ts` regressions.
   - [x] Record the site handoff, evidence and live checks in `ATTACH-B1.md`.
 - [x] **Integration** — Merge the local Pages comments and composer baseline.
-- [ ] **B2 — Site**
+- [x] **B2 — Site**
   - [x] Carry the options announcement to the conversation feed.
   - [x] Stream the upload under the message authorization and control lease.
     - [x] Implement bounded piece streaming and cancellation.
@@ -111,4 +111,5 @@
   - [x] Match the conversation echo and render file receipts.
     - [x] Match ordered names and recover attachment labels from the transcript.
   - [x] Add browser gate coverage for both widths and themes.
+  - [x] Verify attachment-only messages, refusal recovery and same-epoch retry without a browser.
   - [ ] Run the browser gate and capture screenshots at 390 and 1440 pixels in light and dark.

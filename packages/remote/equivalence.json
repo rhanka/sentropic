@@ -216,6 +216,7 @@
     "tests/catalogue-placement.test.ts",
     "tests/chat-answers-ui.test.ts",
     "tests/chat-answers.test.ts",
+    "tests/chat-files-ui.test.ts",
     "tests/chat-audit.test.ts",
     "tests/chat-commands.test.ts",
     "tests/chat-composer.test.ts",
