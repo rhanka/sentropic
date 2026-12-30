@@ -20,6 +20,7 @@ import type { CommentLayerCreatePayload } from '@sentropic/design-system-svelte'
 import { fetchThreads, type AssembledThread, type ListingPage, type ListingReader } from '../../../server/comments/assemble.ts';
 import { approvalOf, originOf, type CommentApproval, type CommentOrigin } from '../../../core/src/review/origin.ts';
 import { translate } from './locale.ts';
+import type { FollowWrites, ReaderFollowState } from './reader-follow.ts';
 
 type ReaderOriginMetadata = {
   revision?: string;
@@ -43,6 +44,9 @@ export interface CommentsContext {
   // mount); the legacy mount answers 404 there, so the UI must hide
   // Resolve/Reopen for it (PR #53 M3).
   lifecycle: boolean;
+  /** The listener line and the writes mark, for the page owner only. */
+  follow?: ReaderFollowState | null;
+  writes?: FollowWrites;
 }
 
 export class CommentsRequestError extends Error {
@@ -78,6 +82,8 @@ export interface ReaderComments {
   remove(commentId: string): Promise<void>;
   setClosed(threadId: string, closed: boolean): Promise<void>;
   approve(commentId: string, revision: string, body: string): Promise<ReaderRow | undefined>;
+  /** Stops or resumes the sending of the waiting comments to a session. */
+  setFollowStopped(stopped: boolean): Promise<void>;
 }
 
 export async function fetchCommentsContext(pageId: string, releaseId: string): Promise<CommentsContext> {
@@ -554,6 +560,10 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     return applyRevision(thread, meta, commentId, body, saved);
   }
 
+  async function setFollowStopped(stopped: boolean): Promise<void> {
+    await post('/follow', { stopped });
+  }
+
   async function setClosed(threadId: string, closed: boolean): Promise<void> {
     const action = closed ? 'archive' : 'restore';
     const head = lifecycleHeads.get(threadId);
@@ -578,7 +588,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
 
   return {
     approve,
-    context, list: listAgain, edit, remove, setClosed,
+    context, list: listAgain, edit, remove, setClosed, setFollowStopped,
     create: (payload) => {
       const draft = payload.draftKey ? createRetryKey(payload.draftKey) : stableCreateDraft(payload);
       return once(draft, () => create(payload, draft));

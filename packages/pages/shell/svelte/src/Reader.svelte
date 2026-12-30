@@ -13,6 +13,7 @@
   import { CommentsRequestError, fetchCommentsContext, openReaderComments, retryCommentRead, type ReaderComments, type ReaderRow } from './reader-comments.ts';
   import { createCommentsWait } from './reader-comments-wait.ts';
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
+  import { createReaderFollow, normalizeFollow, normalizeWrites, type ReaderFollow, type ReaderFollowState } from './reader-follow.ts';
   import { publishedFrameUrl } from './reader-location.ts';
   import { destinationPath, readLinkRequest, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
   import { connectReviewFrame, createUnattachedSource } from './review-frame.ts';
@@ -62,6 +63,11 @@
   const layerSource = $derived(anchorSource ?? (reading && gate?.commentsEnabled
     ? createUnattachedSource(gate.releaseId, agentMissing) : null));
   let reviewAccess = $state<{ principal: string; canComment: boolean; canModerate: boolean; lifecycle: boolean }>();
+  // The listener line of the page, for its owner only: the panel shows it,
+  // and a moved writes mark loads the comments again.
+  let followState = $state<ReaderFollowState | null>(null);
+  let followPoll: ReaderFollow | undefined;
+  $effect(() => { followPoll?.setOpen(panelOpen); });
   // Unsent texts live here, not in ReviewCapture: a republication unmounts
   // the reading view, and only the Reader outlives it. `writing` counts the
   // sends in flight (a reply, a block, the whole page), so a field created
@@ -292,6 +298,7 @@
       disposed = true;
       pendingNavigation = null;
       stopReview?.();
+      followPoll?.stop();
       agentPresence.reset();
       commentsWait.end();
       clearTimeout(renewal);
@@ -428,6 +435,7 @@
   // restored from the page cache) renews at once when a renewal is due or the
   // previous attempt did not complete (pending failure or no nonce yet).
   function wake() {
+    followPoll?.setVisible(document.visibilityState === 'visible');
     if (document.visibilityState === 'hidden' || !artifactId || disposed || refreshing) return;
     if (!gate || gate.consentRequired) return;
     const due = reading && Date.now() - Math.max(lastActive, lastAttempt) >= renewAfter;
@@ -535,6 +543,9 @@
 
   function resetReview(preservePanel = false) {
     stopReview?.();
+    followPoll?.stop();
+    followPoll = undefined;
+    followState = null;
     stopReview = undefined;
     anchorSource = null;
     selectionFailed = false;
@@ -760,6 +771,13 @@
     return writeComment(() => client ? client.setClosed(threadId, true) : missingClient(), 'resolve');
   }
 
+  async function setFollowStopped(stopped: boolean) {
+    const client = commentsClient;
+    if (!client || !followState) throw new CommentsRequestError(403);
+    await client.setFollowStopped(stopped);
+    await followPoll?.askNow();
+  }
+
   function reopenThread(threadId: string) {
     const client = commentsClient;
     return writeComment(() => client ? client.setClosed(threadId, false) : missingClient(), 'reopen');
@@ -896,6 +914,21 @@
         if (context.releaseId === access.releaseId) {
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
           commentsClient = openReaderComments(id, access.releaseId, context, retryDrafts);
+          followState = normalizeFollow(context.follow);
+          if (followState) {
+            followPoll?.stop();
+            followPoll = createReaderFollow({
+              ask: async () => {
+                const next = await fetchCommentsContext(id, access.releaseId);
+                if (next.releaseId !== access.releaseId) throw new CommentsRequestError(503);
+                return { follow: normalizeFollow(next.follow), writes: normalizeWrites(next.writes) };
+              },
+              onFollow: (next) => { if (awaited()) followState = next; },
+              onWrites: () => { if (awaited()) void reloadComments(); },
+            }, { follow: followState, writes: normalizeWrites(context.writes) });
+            followPoll.setOpen(panelOpen);
+            followPoll.setVisible(document.visibilityState === 'visible');
+          }
           commentsSettled = false;
           // The button waits for the end of the listing: a second click would start another one.
           listed = reloadComments();
@@ -1114,6 +1147,7 @@
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
           {drafts} {keptDraftVersion} retries={retryDrafts} bind:parked bind:orphans bind:focusKey {writing}
           {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
+          follow={followState} {setFollowStopped}
           {closePanel} {rememberPin} {startLegacyCapture} {pageOnly} onReady={() => { selectionFailed = false; agentPresence.noteHandshake(); }}>
           {#snippet children(source,overlay)}
             {#snippet reviewedFrame()}
