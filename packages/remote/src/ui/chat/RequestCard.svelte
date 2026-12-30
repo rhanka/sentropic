@@ -84,6 +84,16 @@
     if (!value || block.disabled || !offered || !block.expiresAt || block.expiresAt <= Date.now()) return;
     intent('st-permission-choice', { toolCallId: block.toolCallId, value });
   }
+  function writeAlternative(event: Event) {
+    const field = event.target as HTMLTextAreaElement;
+    if (field.tagName !== 'TEXTAREA' || !field.value.trim()) return;
+    const alternative = field.closest('[data-field-id^="words-"]');
+    const radio = alternative?.previousElementSibling?.querySelector<HTMLInputElement>('input[type=radio]:checked');
+    if (!radio || radio.disabled) return;
+    // Send the change through ChatQuestion so the visible choice and its answer agree.
+    radio.checked = false;
+    radio.dispatchEvent(new radio.ownerDocument.defaultView!.Event('change', { bubbles: true }));
+  }
   function reply({ kind, answers = [] }: ChatQuestionIntent) {
     if (kind === 'decline') return answer('deny');
     // Blanks alone are no text.
@@ -102,6 +112,7 @@
       {#if question}
         <ChatQuestion compact {locale} title={block.labels.title} questionId={block.id} offerRevision={block.id}
           unavailableReason={offered ? undefined : elsewhere} disabled={block.disabled}
+          oninput={writeAlternative}
           labels={{ answerOnDevice: offered && !pending && !applied ? elsewhere : '', optional: '', ...(pending ? { pending: block.status } : {}) }}
           {pending} {error} expiresAt={block.expiresAt}
           fields={offered ? questionFields(groups, limits, labels.alternative, labels.several) : undefined}

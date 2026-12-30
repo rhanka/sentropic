@@ -94,3 +94,4 @@
   - [x] Read the visible conversation status after a general stop.
 - [ ] **Lot 8 — PR 1443 question card review**
   - [x] Give the composer distinct instructions for questions and requests in French and English.
+  - [x] Reserve checkboxes for multiple choices and keep an existing written answer visible when a choice is made.

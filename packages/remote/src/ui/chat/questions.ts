@@ -20,12 +20,10 @@ export function readable(value?: ChatText) {
 
 export function questionFields(groups: readonly Question[], limits: Limits, alternative: string, several?: string): ChatQuestionField[] {
   return groups.flatMap(({ header, question, options, multiSelect, freeText }, index) => {
-    // With a text alternative a checkbox can be unchecked again, unlike a radio.
-    const checkboxes = multiSelect || freeText;
     const fields: ChatQuestionField[] = [{
-      fieldId: 'choice-' + index, type: checkboxes ? 'multiple-choice' : 'single-choice',
+      fieldId: 'choice-' + index, type: multiSelect ? 'multiple-choice' : 'single-choice',
       header: readable(header), prompt: readable(question), required: !freeText, description: multiSelect ? several : undefined,
-      ...(checkboxes ? { maxSelected: multiSelect ? limits.selections : 1 } : {}),
+      ...(multiSelect ? { maxSelected: limits.selections } : {}),
       options: options.map((option, at) => ({
         optionId: String(at), label: readable(option.label), description: readable(option.description),
       })),

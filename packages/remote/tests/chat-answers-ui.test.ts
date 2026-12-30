@@ -211,6 +211,9 @@ test('several questions leave together, once each of them has an answer of its o
   for (const tap of [1, 2]) { await f.tap('Répondre'); assert.deepEqual([f.said(), f.posts()], [lacks('Nom'), []], 'tap ' + tap); }
   await write(2, 'Ni rouge,\nni bleu');
   await write(0, 'MariaDB');
+  assert.equal(f.root.querySelectorAll('.st-chatQuestion input[type=radio]:checked').length, 0);
+  await pick('SQLite');
+  assert.equal(f.root.querySelector<HTMLTextAreaElement>('.st-chatQuestion textarea')!.value, 'MariaDB');
   await f.tap('Répondre');
   assert.deepEqual([f.said(), f.posts()], [lacks('Base'), []], 'a choice and a text');
   await write(0, ' ');
