@@ -3,6 +3,7 @@ import { browser, type MessageSender } from '../browser.js';
 import type { TeachLabels } from '../page/teach.js';
 import { followPort, panelMessage, type FollowRequest, type PanelAction } from '../panel/protocol.js';
 import type { createSessionStore } from '../store/db.js';
+import type { createDrive } from './drive.js';
 import type { webSessions } from './sessions.js';
 import { installRecipe, type createTeaching } from './recipes.js';
 
@@ -12,7 +13,8 @@ export function authorizedPanel(sender: MessageSender | undefined, id: string) {
 }
 
 export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof webSessions>,
-  store: ReturnType<typeof createSessionStore>, teaching: ReturnType<typeof createTeaching>, labels: () => TeachLabels) {
+  store: ReturnType<typeof createSessionStore>, teaching: ReturnType<typeof createTeaching>,
+  drive: ReturnType<typeof createDrive>, labels: () => TeachLabels) {
   const sending = new Map<string, AbortController>();
   async function send(request: Extract<PanelAction, { action: 'send' | 'send-comments' }>) {
     const { id, inputId, text } = request;
@@ -23,7 +25,9 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
       if (await store.unconfirmed(id)) throw Error('unconfirmed');
       const origin = request.action === 'send' ? { by: 'owner' } as const
         : { by: 'comments', pageId: request.pageId } as const;
-      return await provider.send(id, { inputId, text, origin }, controller.signal);
+      const delivery = await provider.send(id, { inputId, text, origin }, controller.signal);
+      if (delivery.disposition === 'applied') void drive.ownerSent().catch(() => {});
+      return delivery;
     } finally { sending.delete(id); }
   }
   async function run(request: PanelAction) {
@@ -41,6 +45,12 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
       case 'send-comments':
         if (!/^[0-9a-f]{64}$/.test(request.pageId)) throw Error('wrong_session');
         return send(request);
+      case 'rules-list': return { state: await drive.snapshot(), sessions: await provider.list() };
+      case 'rule-add': return drive.add(request.draft);
+      case 'rule-mode': return drive.mode(request.id, request.mode);
+      case 'rule-remove': return drive.remove(request.id);
+      case 'rule-approve': return drive.approve(request.id);
+      case 'rules-resume': return drive.resume();
       case 'unconfirmed': return sending.has(request.id) ? undefined : store.unconfirmed(request.id);
       case 'resolve-send':
         if (sending.has(request.id)) throw Error('busy');
@@ -50,8 +60,9 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
         return provider.stop(request.id);
       case 'stop-all': {
         for (const controller of sending.values()) controller.abort();
+        const paused = drive.pause().then(() => true, () => false);
         const results = await Promise.all((await provider.list()).map(({ id }) => provider.stop(id)));
-        return results.includes('uncertain') ? 'uncertain' : results.includes('stopped') ? 'stopped' : 'nothing_running';
+        return !await paused || results.includes('uncertain') ? 'uncertain' : results.includes('stopped') ? 'stopped' : 'nothing_running';
       }
       default: throw Error('unsupported');
     }
@@ -71,7 +82,7 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
     port.onDisconnect.addListener(() => controller.abort());
     let started = false;
     async function follow({ id, cursor }: FollowRequest) {
-      for await (const event of provider.follow(id, cursor, controller.signal)) {
+      for await (const event of drive.follow(id, cursor, controller.signal)) {
         if (controller.signal.aborted) return;
         port.postMessage(event);
       }

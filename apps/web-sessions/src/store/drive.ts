@@ -6,7 +6,7 @@ import { retentionMs } from './db.js';
 type Phase = 'queued' | 'ask' | 'waiting' | 'sending' | 'sent' | 'uncertain' | 'refused';
 export type DriveProposal = {
   id: string; ruleId: string; text: string; observedAt: number; phase: Phase;
-  chargedAt?: number; replyTo?: string;
+  chargedAt?: number; replyTo?: string; hop?: 1 | 2 | 3;
 };
 export type DriveState = { rules: DriveRule[]; proposals: DriveProposal[]; automatic: number; paused: boolean; pausedSites: string[] };
 const initial = (): DriveState => ({ rules: [], proposals: [], automatic: 0, paused: false, pausedSites: [] });
@@ -67,6 +67,7 @@ export function createDriveStore(now = Date.now) {
         }
         proposal.phase = 'sending';
         proposal.chargedAt = time;
+        proposal.hop = decision;
         state.automatic = approved ? 0 : decision;
         return { proposal, rule, hop: decision };
       });

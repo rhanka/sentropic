@@ -1,4 +1,5 @@
 import './p0.js';
+import type { SendRequest, SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
 import { createSessionMesh } from '../../../../packages/llm-mesh/src/sessions/mesh.js';
 import { browser } from '../browser.js';
 import { text } from '../panel/text.js';
@@ -7,6 +8,7 @@ import { sessionSites, siteByHost, siteNames } from '../sites/addresses.js';
 import { createSessionStore } from '../store/db.js';
 import { createPageComments } from '../store/comments.js';
 import { createPageChannel, type PagePortOptions } from './channel.js';
+import { createDrive } from './drive.js';
 import { webSessions } from './sessions.js';
 import { attachPanel } from './panel.js';
 import { createBrowserProvider } from './provider.js';
@@ -22,11 +24,14 @@ const sync = () => {
   void synchronizeSite().catch(() => { /* Missing grants leave the page disabled. */ });
 };
 const purge = () => {
-  void Promise.all([store.purge(), createPageComments().purge()]).catch(() => { /* The next alarm retries. */ });
+  void Promise.all([store.purge(), createPageComments().purge(), drive.purge()]).catch(() => { /* The next alarm retries. */ });
 };
 
+function maySend(record: SessionRecord, request: SendRequest): Promise<boolean> {
+  return drive.maySend(record, request);
+}
 export function createWorkerProvider(descriptor: Parameters<typeof createBrowserProvider>[0]['descriptor'], options: PagePortOptions) {
-  return createBrowserProvider({ descriptor, store, port: channel.port(options),
+  return createBrowserProvider({ descriptor, store, port: channel.port(options), maySend,
     maxChars: descriptor.id === 'chatgpt-web' ? 200_000 : 30_000 });
 }
 
@@ -36,7 +41,12 @@ const providers = sessionSites.map(id => createWorkerProvider({ id, label: siteN
   caps: { read: true, send: true, follow: true, stop: true, resume: true, attach: 'owner', model: 'displayed' },
 }, sessions.options));
 const mesh = createSessionMesh({ providers, rules: () => [] });
-attachPanel(mesh, sessions, store, teaching, () => text.p1.teachingLabels);
+const drive = createDrive(store, mesh, async (target, request) => {
+  const provider = providers.find(candidate => candidate.descriptor.id === target.provider);
+  if (!provider) return { inputId: request.inputId, disposition: 'refused', reason: 'not_open' };
+  return provider.send(target.id, request, new AbortController().signal);
+});
+attachPanel(mesh, sessions, store, teaching, drive, () => text.p1.teachingLabels);
 
 browser.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== browser.runtime.id || sender.frameId !== 0 || typeof message !== 'object' || !message

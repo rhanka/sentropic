@@ -20,9 +20,10 @@ function checked<T>(value: T | Refusal): T {
   if (typeof value === 'string') throw new Error(value);
   return value;
 }
-export function createBrowserProvider({ descriptor, store, port, maxChars = 30_000 }: {
+export function createBrowserProvider({ descriptor, store, port, maxChars = 30_000,
+  maySend = async (_record, request) => request.origin.by !== 'rule' }: {
   descriptor: SessionProvider['descriptor']; store: Pick<ReturnType<typeof createSessionStore>, 'get' | 'list' | 'add' | 'savePage' | 'sendStates'>;
-  port: SessionPagePort; maxChars?: number;
+  port: SessionPagePort; maxChars?: number; maySend?: (record: SessionRecord, request: SendRequest) => Promise<boolean>;
 }): SessionProvider {
   const sends = new Map<string, AbortController>();
   const follows = new Map<string, AbortController>();
@@ -92,6 +93,7 @@ export function createBrowserProvider({ descriptor, store, port, maxChars = 30_0
         if (!request.text.trim() || request.text.length > maxChars) return refused('too_long');
         const record = await recordFor(id);
         if (!record) return refused('not_open');
+        if (!await maySend(record, request)) return refused('rule');
         const target = await locate(record);
         if (typeof target === 'string') return refused(target);
         prepared = await journal.prepare(inputId);
@@ -99,9 +101,10 @@ export function createBrowserProvider({ descriptor, store, port, maxChars = 30_0
         const observed = await port.send(target, record, request, combined, async () => {
           if (askedToPress) return false;
           askedToPress = true;
+          const allowed = await maySend(record, request);
           const current = await locate(record);
           guardFailure = combined.aborted ? 'stopped' : typeof current === 'string' ? current
-            : !samePage(current, target) ? 'wrong_session' : undefined;
+            : !samePage(current, target) ? 'wrong_session' : !allowed ? 'rule' : undefined;
           if (guardFailure) return false;
           pressing = await journal.beginPress(inputId);
           return pressing;

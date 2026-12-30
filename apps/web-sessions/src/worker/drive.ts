@@ -20,7 +20,8 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
     const state = await store.read();
     const rule = state.rules.find(row => row.id === origin.ruleId && row.to === target.id && row.from === origin.from);
     if (!rule || !(Date.parse(rule.until) > Date.now()) || stopped || state.paused
-      || !state.proposals.some(row => row.id === request.inputId && row.ruleId === rule.id && row.phase === 'sending')) return false;
+      || !state.proposals.some(row => row.id === request.inputId && row.ruleId === rule.id
+        && row.phase === 'sending' && row.hop === origin.hop)) return false;
     const source = (await sessions.list()).find(row => row.id === rule.from);
     if (!source || [source.provider, target.provider].some(site => state.pausedSites.includes(site))) return false;
     const grants = await enabledSites();
