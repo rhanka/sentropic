@@ -54,6 +54,7 @@
 - [x] `BR1414-EX7`: `packages/remote/tests/repository/ci-workflow.repo-test.ts`; reason: the pipeline contract test compares the whole `test-pages-db` command, which now carries `PAGES_FOLLOW_SCREENSHOTS=1` (EX6); impact: one expected command string only; rollback: remove the variable from the workflow and this line together.
 - [x] `BR1414-EX8`: `packages/remote/src/ui/chat/**`, `packages/remote/tests/browser-gate/**`; reason: the Design System points on the Remote question card ship in the same image; impact: spacing, alignment and button width only; rollback: revert the merge of `fix/remote-bar-look`.
 - [x] `BR1414-EX9`: `.github/workflows/ci.yml`; reason: `ci-capacity-receipts` waited for a runner in a cancelled run and held the next one; impact: no receipt for a cancelled run; rollback: remove the `!cancelled()` condition.
+- [x] `BR1414-EX10`: `apps/instance/deploy/OPERATOR.md`; reason: the operator must know the exact value and the rollback of `PAGES_FOLLOW_SENDING`; impact: text only; rollback: revert.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
