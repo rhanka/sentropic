@@ -156,7 +156,7 @@
   const canModerate = $derived(reviewAccess?.canModerate === true && reviewAccess.lifecycle);
   const currentUser = $derived({
     actorId: reviewAccess?.principal ?? '', kind: 'human' as const,
-    displayLabel: $translate('Vous', 'You'), color: '#64748b',
+    displayLabel: $translate('Tu', 'You'), color: '#64748b',
   });
   // Keep the header badge on the distinct open threads of the listing, but
   // report null (loading) until the first listing settles: the pre-listing
@@ -636,7 +636,7 @@
   function commentsLoadError(cause: unknown): string {
     const t = get(translate);
     if (cause instanceof CommentsRequestError && cause.status === 401) {
-      return t('Reconnectez-vous pour voir les commentaires.', 'Sign in to view comments.');
+      return t('Reconnecte-toi pour voir les commentaires.', 'Sign in to view comments.');
     }
     return t('Les commentaires n’ont pas pu être chargés.', 'The comments could not be loaded.');
   }
@@ -648,13 +648,13 @@
     if (kind === 'edit' || kind === 'delete') {
       const { status, code } = cause instanceof CommentsRequestError ? cause : { status: 0, code: '' };
       if (code === 'hidden_characters') return hiddenCharactersMessage[get(locale)];
-      if (code === 'thread_closed') return t('Ce fil est fermé. Rouvrez-le d’abord.', 'This thread is closed. Reopen it first.');
-      if (code === 'not_author') return t('Ce commentaire n’est pas le vôtre.', 'This comment is not yours.');
-      if (status === 401) return t('Reconnectez-vous, puis réessayez.', 'Sign in again, then retry.');
+      if (code === 'thread_closed') return t('Ce fil est fermé. Rouvre-le d’abord.', 'This thread is closed. Reopen it first.');
+      if (code === 'not_author') return t('Ce commentaire n’est pas le tien.', 'This comment is not yours.');
+      if (status === 401) return t('Reconnecte-toi, puis réessaie.', 'Sign in again, then retry.');
       // The server answers alike for a comment already deleted and for a right withdrawn since the page was opened.
-      if (status === 403 || status === 404) return t('Ce commentaire n’existe plus, ou vous n’avez plus le droit de le changer.',
+      if (status === 403 || status === 404) return t('Ce commentaire n’existe plus, ou tu n’as plus le droit de le changer.',
         'This comment no longer exists, or you may no longer change it.');
-      if (status === 409) return t('Ce commentaire a changé entre-temps. Vérifiez-le, puis réessayez.', 'This comment changed in the meantime. Check it, then retry.');
+      if (status === 409) return t('Ce commentaire a changé entre-temps. Vérifie-le, puis réessaie.', 'This comment changed in the meantime. Check it, then retry.');
       if (code !== 'body_too_large' && status !== 413) return kind === 'edit'
         ? t('Le commentaire n’a pas pu être modifié.', 'The comment could not be edited.')
         : t('Le commentaire n’a pas pu être supprimé.', 'The comment could not be deleted.');
@@ -672,14 +672,14 @@
     // of PR #53 MINOR 2). The 413 path stays action-independent: it names the
     // whole 64 Kio request, whatever the action.
     if (cause.status === 401) {
-      if (kind === 'resolve') return t('Reconnectez-vous pour résoudre le fil.', 'Sign in to resolve the thread.');
-      if (kind === 'reopen') return t('Reconnectez-vous pour rouvrir le fil.', 'Sign in to reopen the thread.');
-      return t('Reconnectez-vous pour publier un commentaire.', 'Sign in to post a comment.');
+      if (kind === 'resolve') return t('Reconnecte-toi pour résoudre le fil.', 'Sign in to resolve the thread.');
+      if (kind === 'reopen') return t('Reconnecte-toi pour rouvrir le fil.', 'Sign in to reopen the thread.');
+      return t('Reconnecte-toi pour publier un commentaire.', 'Sign in to post a comment.');
     }
     if (cause.status === 403) {
-      if (kind === 'resolve') return t('Votre accord est nécessaire pour résoudre le fil.', 'Your consent is required to resolve the thread.');
-      if (kind === 'reopen') return t('Votre accord est nécessaire pour rouvrir le fil.', 'Your consent is required to reopen the thread.');
-      return t('Votre accord est nécessaire pour publier un commentaire.', 'Your consent is required to post a comment.');
+      if (kind === 'resolve') return t('Ton accord est nécessaire pour résoudre le fil.', 'Your consent is required to resolve the thread.');
+      if (kind === 'reopen') return t('Ton accord est nécessaire pour rouvrir le fil.', 'Your consent is required to reopen the thread.');
+      return t('Ton accord est nécessaire pour publier un commentaire.', 'Your consent is required to post a comment.');
     }
     if (cause.status === 413) return t('La requête dépasse la limite de 64 Kio.', 'The request exceeds the 64 KiB limit.');
     if (cause.status === 400) {
@@ -1064,7 +1064,7 @@
       if (automatic && autoConsentUsed < autoConsentAttempts && gate?.consentRequired && !account?.readOnly) {
         retry = true;
       } else {
-        error = artifactId ? pageError(cause, 'Impossible d’enregistrer votre accord.') : 'Reader consent could not be saved.';
+        error = artifactId ? pageError(cause, 'Impossible d’enregistrer ton accord.') : 'Reader consent could not be saved.';
         consentFailed = true;
       }
     } finally {

@@ -310,7 +310,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
             resolveHumanActor: (principal) => ({
               actorId: principal,
               kind: 'human',
-              displayLabel: labels[principal] ?? (principal === context.principal ? get(translate)('Vous', 'You') : unknownLabel),
+              displayLabel: labels[principal] ?? (principal === context.principal ? get(translate)('Tu', 'You') : unknownLabel),
               color: '#64748b',
             }),
           }),

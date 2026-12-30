@@ -115,7 +115,7 @@
   <div class="review-entry">
     <CommentComposer {author} layout="reply" trapFocus={false} {autofocus} {initialBody} {onDraftChange}
       labels={$locale === 'fr' ? REVIEW_LABELS_FR : undefined}
-      anchorError={valid ? null : $translate('Réduisez la sélection.','Reduce the selection.')}
+      anchorError={valid ? null : $translate('Réduis la sélection.','Reduce the selection.')}
       submitLabel={$translate('Publier','Post')} onCancel={back} onSubmit={send}/>
     <span>{$translate('Ctrl + Entrée','Ctrl + Enter')}</span>
     <IconButton aria-label={cancel} title={cancel} disabled={busy} onclick={close}><X size={16}/></IconButton>

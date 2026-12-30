@@ -264,7 +264,7 @@ for (const width of [390,1440]) for (const locale of ['fr','en']) {
     assert.equal(await choice.count(),0);
     const pick = (name:string) => touch ? frame.getByText(name).tap() : frame.getByText(name).click();
     await pick('Invalid metadata');
-    await tools.getByText(fr ? 'Sélectionnez une zone plus précise.' : 'Select a smaller area.').waitFor();
+    await tools.getByText(fr ? 'Sélectionne une zone plus précise.' : 'Select a smaller area.').waitFor();
     await choice.waitFor();
     assert.equal(await page.getByRole('textbox').count(),0);
     if (touch) await choice.tap();
@@ -947,7 +947,7 @@ test('a replaced MutationObserver does not stop block picks', async t => {
   const box = await frame.locator('iframe').boundingBox();
   assert.ok(box);
   await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
-  await tools.getByText('Sélectionnez une zone plus précise.').waitFor();
+  await tools.getByText('Sélectionne une zone plus précise.').waitFor();
   assert.equal(await frame.locator('iframe').evaluate(el=>el.style.pointerEvents),'none',
     'the rewritten frame was re-routed by the genuine observer');
 });
@@ -971,7 +971,7 @@ test('a style rewrite on a routed frame keeps text taps routed', async t => {
   const box = await frame.locator('iframe').boundingBox();
   assert.ok(box);
   await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
-  await tools.getByText('Sélectionnez une zone plus précise.').waitFor();
+  await tools.getByText('Sélectionne une zone plus précise.').waitFor();
   await frame.evaluate(()=>{
     const clone = document.querySelector('iframe')!.cloneNode() as HTMLIFrameElement;
     document.body.appendChild(clone);
@@ -1020,7 +1020,7 @@ test('a frame in an open shadow root is routed when the tool arms', async t => {
   const shell = await page.locator('iframe.published-page').boundingBox();
   assert.ok(shell);
   await page.mouse.click(shell.x+point.x,shell.y+point.y);
-  await tools.getByText('Sélectionnez une zone plus précise.').waitFor();
+  await tools.getByText('Sélectionne une zone plus précise.').waitFor();
   await page.locator('.st-review-panel header').getByRole('button',{name:/^Fermer/}).click();
   for (let i=0;i<40;i++) {
     if (await frame.evaluate(()=>document.getElementById('host')!.shadowRoot!.querySelector('iframe')!.style.pointerEvents ?? 'x') === '') break;
@@ -1068,7 +1068,7 @@ test('an invisible frame added later does not block a text tap behind it', async
   assert.ok(paragraph);
   await page.mouse.click(paragraph.x+30,paragraph.y+10);
   await page.locator('.review-draft').waitFor();
-  assert.equal(await tools.getByText('Sélectionnez une zone plus précise.').count(),0);
+  assert.equal(await tools.getByText('Sélectionne une zone plus précise.').count(),0);
   await page.locator('.review-draft').getByRole('button',{name:'Fermer',exact:true}).click();
   await page.locator('.st-review-panel header').getByRole('button',{name:/^Fermer/}).click();
   for (let i=0;i<40;i++) {

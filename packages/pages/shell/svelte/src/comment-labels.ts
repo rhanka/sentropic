@@ -112,9 +112,14 @@ export function commentOriginLabel(
   const fr = language === 'fr';
   if (origin === 'page') return;
   if (origin !== 'ai' && origin !== 'ai_approved') return { text: fr ? 'Origine inconnue' : 'Unknown origin' };
-  const agent = author ? (fr ? `Agent de ${author}` : `${author}\u2019s agent`) : (fr ? 'Agent' : 'Agent');
+  // The fallback name of the asking person is a pronoun, never a name to prefix.
+  const selfAuthor = author === 'Tu' || author === 'Vous' || author === 'You';
+  const agent = !author ? 'Agent' : selfAuthor ? (fr ? 'Ton agent' : 'Your agent')
+    : (fr ? `Agent de ${author}` : `${author}\u2019s agent`);
   if (origin === 'ai') {
-    return { text: agent, title: fr ? 'Écrit par une IA, pas encore validé' : 'Written by an AI, not approved yet' };
+    // Short and visible, for touch screens that never see the title.
+    return { text: `${agent} \u00b7 ${fr ? 'non validé' : 'not approved'}`,
+      title: fr ? 'Écrit par une IA, pas encore validé' : 'Written by an AI, not approved yet' };
   }
   if (!approval) return { text: agent };
   const fragments = commentDate(approval.at, language);
