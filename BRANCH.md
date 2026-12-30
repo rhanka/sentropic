@@ -69,7 +69,7 @@
   - [x] Show questions in mixed turns.
   - [x] Keep matched deliveries within the transcript.
   - [x] Check the exact skips in each Pages shard.
-- [ ] **Lot 5 — PR 1443 second review**
+- [x] **Lot 5 — PR 1443 second review**
   - [x] Use keyed terminal echoes in fixtures and assert both scoped PostgreSQL jobs.
   - [x] Read composer field descriptions, stop notices and per-message delivery labels from their rendered locations.
   - [x] Select the send and stop actions independently of the model and effort settings.
@@ -78,3 +78,4 @@
   - [x] Suppress duplicate instructions when a question call has a card.
   - [x] Keep only the receipt when a submitted question expires or a newer turn starts.
   - [x] Keep live first-message receipts and typed echoes during the initial reading.
+  - [x] Record direct echo matches before their transcript turns can be evicted.

@@ -33,6 +33,8 @@ interface Options {
   said?(text: string, key: string): void;
   /** A typed send left while the first reading was still buffered. */
   trackEarlyEcho?(): boolean;
+  /** Where an identified input entered the transcript, even when read again. */
+  directEcho?(inputId: string, key: string): void;
 }
 
 /**
@@ -40,7 +42,7 @@ interface Options {
  * or a long absence the site tells the last turns again, and they take the place of the former ones at
  * once, under the older turns that are already read.
  */
-export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEarlyEcho }: Options) {
+export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEarlyEcho, directEcho }: Options) {
   let state: FeedState = 'connecting';
   let view: string | undefined;
   // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
@@ -177,6 +179,9 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEa
       begun = true;
       if (owed) owe(owed - 1);
     }
+    if (state === 'user_message' && typeof event.data.inputId === 'string') {
+      directEcho?.(event.data.inputId, 'user:' + event.streamId);
+    }
     if (event.type === 'status' && (state !== 'user_message' || liveUserMessage)) receipt(event.data);
     if (incoming) settle(); else changed();
     return true;
@@ -234,10 +239,10 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEa
     },
     apply(event: ChatEvent, live: boolean) {
       const key = 'user:' + event.streamId;
-      const fresh = live && !owed && event.type === 'status' && event.data.state === 'user_message' && event.data.truncated !== true &&
+      const fresh = live && !owed && event.type === 'status' && event.data.state === 'user_message' &&
         !messages().some(message => message.key === key) && !incoming?.messages.some(message => message.key === key);
       const identified = typeof event.data.inputId === 'string';
-      if (apply(event, fresh && identified) && fresh && !identified && (!incoming || trackEarlyEcho?.())) {
+      if (apply(event, fresh && identified) && fresh && !identified && event.data.truncated !== true && (!incoming || trackEarlyEcho?.())) {
         said?.(String((event.data.message as Fields).content), key);
       }
     },
