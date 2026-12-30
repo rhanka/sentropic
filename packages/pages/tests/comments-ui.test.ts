@@ -14,6 +14,8 @@ import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
 import { startStorage } from './fixtures/v0/storage-http.ts';
 import { client, publishAndRead, readPublishedPage, signIn, site } from './fixtures/v0/server-http.ts';
+import { followLine, followListenText, followSessionName } from '../shell/svelte/src/comment-labels.ts';
+import type { ReaderFollowState } from '../shell/svelte/src/reader-follow.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
 const agentTag = '<script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>';
@@ -416,3 +418,62 @@ test('reader composer on a block without data-anchor-id shows a human label, not
     await composer.getByText('Paragraph · Plain block', { exact: true }).waitFor({ timeout: 15_000 });
     assert.equal(await composer.getByText(/nth-of-type/).count(), 0);
   });
+
+const at = (day: number, hour: number, minute: number) => new Date(2026, 11, day, hour, minute).getTime();
+const followNow = at(29, 12, 0);
+const followOf = (state: ReaderFollowState['state'], extra: Partial<ReaderFollowState> = {}): ReaderFollowState => ({
+  state, session: 'claude:desk:0123456789ab', lastSeen: at(29, 9, 12), waiting: 'unknown',
+  receivedAt: null, refreshedAt: null, ...extra,
+});
+
+test('the follow line names each listener state in both languages', () => {
+  const onLine = followOf('on', { waiting: 2, receivedAt: at(29, 9, 24) });
+  assert.equal(followLine(onLine, 'fr', followNow)?.text,
+    'desk écoute cette page · 2 commentaires sans réponse · reçu à 09:24');
+  assert.equal(followLine(onLine, 'en', followNow)?.text,
+    'desk is listening to this page · 2 unanswered comments · received at 9:24 AM');
+  assert.equal(followLine(onLine, 'en', followNow)?.title, 'claude:desk:0123456789ab');
+  assert.deepEqual(followLine(onLine, 'fr', followNow)?.actions.map(action => action.kind), ['stop']);
+  assert.equal(followLine(followOf('quiet'), 'fr', followNow)?.text, 'desk n’écoute plus depuis 09:12');
+  assert.equal(followLine(followOf('quiet'), 'en', followNow)?.text, 'desk stopped listening at 9:12 AM');
+  assert.match(followLine(followOf('quiet', { lastSeen: at(28, 9, 12) }), 'fr', followNow)?.text ?? '', /depuis le 28 .* à 09:12/);
+  assert.match(followLine(followOf('quiet', { lastSeen: at(28, 9, 12) }), 'en', followNow)?.text ?? '', /stopped listening on .*28 .* at 9:12 AM/);
+  assert.equal(followLine(followOf('quiet', { lastSeen: null }), 'fr', followNow)?.text,
+    'desk : aucun contact depuis le redémarrage');
+  assert.equal(followLine(followOf('quiet', { session: null, lastSeen: null }), 'en', followNow)?.text,
+    'No contact since the site restarted');
+  assert.deepEqual(followLine(followOf('quiet'), 'fr', followNow)?.actions.map(action => action.kind), ['listen', 'stop']);
+  assert.equal(followLine(followOf('nobody', { session: null, lastSeen: null }), 'fr', followNow)?.text,
+    'Aucune session n’écoute cette page');
+  assert.equal(followLine(followOf('nobody', { session: null, lastSeen: null }), 'en', followNow)?.text,
+    'No session is listening to this page');
+  assert.equal(followLine(followOf('nobody', { session: null, lastSeen: null }), 'fr', followNow)?.actions[0].label,
+    'Dire à une session');
+});
+
+test('the follow line stops and resumes sending, with its help text', () => {
+  const stopped = followOf('stopped', { waiting: 1 });
+  assert.equal(followLine(stopped, 'fr', followNow)?.text, 'Envoi arrêté · 1 commentaire sans réponse');
+  assert.equal(followLine(stopped, 'en', followNow)?.text, 'Sending stopped · 1 unanswered comment');
+  assert.deepEqual(followLine(stopped, 'fr', followNow)?.actions, [{ kind: 'resume', label: 'Reprendre l’envoi',
+    title: 'Les commentaires en attente seront envoyés.' }]);
+  assert.deepEqual(followLine(stopped, 'en', followNow)?.actions, [{ kind: 'resume', label: 'Resume sending',
+    title: 'Comments that are waiting will be sent.' }]);
+  assert.equal(followLine(followOf('on'), 'fr', followNow)?.actions[0].label, 'Arrêter l’envoi');
+  assert.equal(followLine(followOf('on'), 'en', followNow)?.actions[0].label, 'Stop sending');
+});
+
+test('the follow line leaves the number out when it is not known, and shows nothing to another reader', () => {
+  assert.equal(followLine(followOf('on', { waiting: 'unknown' }), 'fr', followNow)?.text, 'desk écoute cette page');
+  assert.equal(followLine(followOf('on', { waiting: 0 }), 'en', followNow)?.text, 'desk is listening to this page');
+  assert.equal(followLine(followOf('on', { waiting: 'partial' }), 'fr', followNow)?.text,
+    'desk écoute cette page · des commentaires sans réponse');
+  assert.equal(followLine(followOf('on', { waiting: 'partial' }), 'en', followNow)?.text,
+    'desk is listening to this page · some comments are still unanswered');
+  assert.equal(followLine(null, 'fr', followNow), null, 'no follow for another reader, no line');
+  assert.equal(followLine(null, 'en', followNow), null);
+  assert.equal(followSessionName('claude:desk:0123456789ab'), 'desk');
+  assert.equal(followSessionName('desk'), 'desk');
+  assert.equal(followListenText('fr', 'https://example.test/p/1'), 'Dites à votre session : « Écoute cette page » https://example.test/p/1');
+  assert.equal(followListenText('en', 'https://example.test/p/1'), 'Tell your session: “Listen to this page” https://example.test/p/1');
+});
