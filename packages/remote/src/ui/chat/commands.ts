@@ -53,7 +53,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   let outcome = '';
   const deliveries = draft.deliveries ??= [];
   let lastId = deliveries.at(-1)?.id ?? 0;
-  let delivery = draft.sent?.doubt ? deliveries.findLast(entry => entry.status === 'unconfirmed' && entry.content === draft.text) : undefined;
+  let delivery = draft.sent?.doubt ? deliveries.filter(entry => entry.status === 'unconfirmed' && entry.content === draft.text).at(-1) : undefined;
 
   function record(status: DeliveryStatus) {
     delivery = { id: ++lastId, content: draft.text, after: context().lastMessage, status };
