@@ -117,6 +117,7 @@
     "src/ui/catalogue/status.ts",
     "src/ui/catalogue/view.ts",
     "src/ui/chat/Arguments.svelte",
+    "src/ui/chat/AssistantMarkdown.svelte",
     "src/ui/chat/Composer.svelte",
     "src/ui/chat/Conversation.svelte",
     "src/ui/chat/ModelMark.svelte",
