@@ -331,6 +331,23 @@ test('waiting:true pages by whole threads', async () => {
   assert.equal(page2.hasMore, false);
 });
 
+test('waiting:true page two does not skip a thread inside the first page span', async () => {
+  const threadA = randomUUID(); const threadB = randomUUID();
+  const at = Date.now() - 60_000;
+  const rows = [
+    row(1, { threadId: threadA, createdAt: at }),
+    row(2, { threadId: threadB, createdAt: at + 10_000 }),
+    row(3, { threadId: threadA, createdAt: at + 20_000 }),
+  ];
+  const { list } = setup({ rows });
+  const page1 = (await list({ waiting: true, limit: 1 })).structuredContent;
+  assert.deepEqual(page1.items.map((i: { body: string }) => i.body), ['c2']);
+  assert.equal(page1.hasMore, true);
+  const page2 = (await list({ waiting: true, limit: 1, since: page1.nextCursor })).structuredContent;
+  assert.deepEqual(page2.items.map((i: { body: string }) => i.body), ['c1', 'c3'], 'the whole first thread comes on page two');
+  assert.equal(page2.hasMore, false);
+});
+
 test('comment_changed passes through; its sentence is word for word in the reply and close descriptions', async () => {
   const threadId = randomUUID();
   const scopes = ['pages:artifacts:read', 'pages:artifacts:write'];

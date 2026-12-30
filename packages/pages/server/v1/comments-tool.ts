@@ -285,7 +285,13 @@ export async function runCommentsList(rawArgs: unknown, actor: SiteActor,
       const group = groups.get(row.threadId);
       if (group) group.push(row); else groups.set(row.threadId, [row]);
     }
-    const freshThreads = [...groups.values()].filter((group) => group.some(after));
+    // Threads are taken in the order of their last comment: the cursor is that
+    // comment, so a thread straddling it would otherwise be skipped on page two.
+    const byLast = [...groups.values()].sort((a, b) => {
+      const x = a.at(-1)!, y = b.at(-1)!;
+      return activity(x) - activity(y) || (x.commentId < y.commentId ? -1 : x.commentId > y.commentId ? 1 : 0);
+    });
+    const freshThreads = byLast.filter((group) => group.some(after));
     const chosen: ArtifactCommentRow[] = [];
     for (const group of freshThreads) {
       chosen.push(...group);
