@@ -218,11 +218,12 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
       if (!blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];
       const notice = message.gap ? 'chat.gap' : undefined;
-      const before = blocks.some(({ type }) => type === 'permission') ? messages[index - 1]?.version : '';
-      const from = [message.version, before, notice, active, agent, localeOf(doc), next.revision,
+      // A request can read its questions in the turn before.
+      const earlier = blocks.some(({ type }) => type === 'permission') ? messages[index - 1]?.version : '';
+      const from = [message.version, earlier, notice, active, agent, localeOf(doc), next.revision,
         JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
-      const last = drawn.get(message.key);
-      const now = last?.from === from ? last : { from, message: messageOf({ ...message, blocks }, active, agent, notice) };
+      const before = drawn.get(message.key);
+      const now = before?.from === from ? before : { from, message: messageOf({ ...message, blocks }, active, agent, notice) };
       kept.set(message.key, now);
       return [now.message];
     });
