@@ -310,7 +310,7 @@ hash_pipeline_sensitive() {
 
 toolchain_pinned() {
   ! grep -q 'tar@latest' api/Dockerfile || { echo "FAIL: unpinned tar@latest in api/Dockerfile" >&2; return 1; }
-  grep -q 'tar@[0-9][0-9.]*' api/Dockerfile || { echo "FAIL: no pinned tar version in api/Dockerfile" >&2; return 1; }
+  ! grep -E '^(FROM|ARG [A-Z_]*FROM=).*(:|/)' api/Dockerfile | grep -v '@sha256:[0-9a-f]\{64\}' || { echo "FAIL: a base image of api/Dockerfile has no digest" >&2; return 1; }
   echo "PASS: floating toolchain inputs are pinned"
 }
 

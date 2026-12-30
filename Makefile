@@ -1325,7 +1325,7 @@ include scripts/ci/ci-static.mk
 
 .PHONY: test-instance test-instance-render test-instance-image
 test-instance test-instance-render: ci-test-env $(if $(CI),,build-api-tool-image)
-	@docker run --rm --pull=never --user node -w /workspace \
+	@docker run --rm --pull=never --user 1000:1000 -e HOME=/tmp -w /workspace \
 		-v "$(CURDIR)/apps/instance:/source:ro" --tmpfs /workspace/apps/instance:mode=1777 \
 		-v "$(CURDIR)/packages/pages:/workspace/packages/pages:ro" \
 		-v "$(CURDIR)/packages/remote:/workspace/packages/remote:ro" \
