@@ -1512,7 +1512,8 @@ for (const width of [390, 1440]) test('should update only the last answer model 
   await page.evaluate(() => document.fonts.ready.then(() => {}));
   if (question) await request.getByText('SQLite', { exact: true }).tap();
   const card = await request.elementHandle();
-  const field = conversation.getByRole('textbox');
+  // The card of a question has fields of its own.
+  const field = conversation.getByRole('textbox', { name: words('fr').write });
   await field.fill('My draft');
   await field.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(3, 3));
   const model = conversation.getByRole('group', { name: 'Modèle de la dernière réponse', exact: true });
