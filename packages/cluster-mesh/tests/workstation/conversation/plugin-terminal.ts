@@ -26,7 +26,8 @@ export async function terminalHost(card = 'bash', why = '', earlier = {}, claude
   Object.assign(h.engine, {
     state: { get: async () => ({ value: { directories } }) },
     settings: { read: async () => ({ enabled: why !== 'off' }) },
-    process: { hookEnv: async () => ({ CLAUDE_PID: String(claude?.pid ?? 41234), CLAUDE_PROJECT_DIR: root }),
+    process: { spawn: h.engine.process.spawn,
+      hookEnv: async () => ({ CLAUDE_PID: String(claude?.pid ?? 41234), CLAUDE_PROJECT_DIR: root }),
       run: (argv: string[], options: object) => argv[0] === '/usr/bin/env' ? probe(argv) : run(argv, options) },
   });
   const { tool, input } = examples.cards[card].ask.asks[0];

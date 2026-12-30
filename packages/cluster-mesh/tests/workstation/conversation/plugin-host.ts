@@ -114,6 +114,10 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   let beforeList = () => {};
   let beforePiece: (index: number) => Promise<void> | void = () => {};
   let afterYield: (index: number) => Promise<void> | void = () => {};
+  // Claude goes on without a permission hook that spent ten seconds of its own
+  // time. An open call to the host is not its own time, except for the clock.
+  const held = new Set<{ spent: number; stop: AbortController }>();
+  let open = 0;
   const call = (name: string) => {
     if (!passed) early.push(name);
     if (calls.push(name) === failAt || faults.delete(name)) throw new Error(name);
@@ -122,11 +126,27 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
     if (!reject) call(name);
     return (async () => {
       if (reject) call(name);
+      const counted = name !== 'now';
+      if (counted) open++;
       try { return await fn(...args); } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new Error(`$.fs.${name} failed: ENOENT`);
         throw error;
-      }
+      } finally { if (counted) open--; }
     })();
+  };
+  type Ended = { done: true; value?: { code: number } };
+  const children: { argv: readonly string[]; until: number; alive: boolean; exit: (code?: number) => void }[] = [];
+  /** A silent child. Its last argument is its life in seconds. */
+  const spawn = ({ argv }: { argv: readonly string[] }) => {
+    call('spawn');
+    let settle!: (ended: Ended) => void;
+    const ended = new Promise<Ended>(resolve => { settle = resolve; });
+    const child = { argv, until: now + Number(argv.at(-1)) * 1000, alive: true, exit(code?: number) {
+      child.alive = false;
+      settle({ done: true, value: code === undefined ? undefined : { code } });
+    } };
+    children.push(child);
+    return { next: api('child', () => ended), return: async () => { child.exit(); return ended; } };
   };
   let percentage: number | undefined;
   const transcript = root.endsWith('/.config')
@@ -138,7 +158,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
     return { exitCode: 0, stderr: '', stdout: ['777', dev, ino, birthtimeNs].join(':') + '\n' };
   });
   const engine = {
-    process: { hookEnv: api('env', () => ({ CLAUDE_PID: '4242' })), run: probe },
+    process: { hookEnv: api('env', () => ({ CLAUDE_PID: '4242' })), run: probe, spawn },
     session: {
       id: api('id', () => SESSION), info: api('info', () => ({ promptId: 'prompt-1' })),
       usage: api('usage', (options: { breakdown: string }) => {
@@ -241,9 +261,17 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   }
   const state = (status = 'waiting', waitingFor = 'permission prompt') =>
     fire('session.state', { status, waitingFor: status === 'waiting' ? waitingFor : undefined });
-  const permission = (fields = {}, answer?: Promise<unknown>, signal?: AbortSignal) => fire('classic.PermissionRequest', {
-    session_id: SESSION, transcript_path: transcript, prompt_id: 'prompt-1', tool_name: 'Bash', tool_input: { command: 'ls' }, ...fields,
-  }, answer, signal);
+  const permission = (fields = {}, answer: Promise<unknown> = Promise.resolve({}), signal?: AbortSignal) => {
+    const hook = { spent: 0, stop: new AbortController() };
+    const fired = fire('classic.PermissionRequest', {
+      session_id: SESSION, transcript_path: transcript, prompt_id: 'prompt-1', tool_name: 'Bash', tool_input: { command: 'ls' }, ...fields,
+    }, answer, AbortSignal.any([hook.stop.signal, ...(signal ? [signal] : [])]));
+    held.add(hook);
+    open++;
+    void answer.catch(() => {}).then(() => { open--; });
+    void Promise.resolve(reply).catch(() => {}).then(() => { held.delete(hook); });
+    return fired;
+  };
   let submitted = false;
   function submit(fields = {}) {
     submitted = true;
@@ -301,11 +329,13 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
     return output;
   }
   async function advance(ms: number) {
+    if (!open) for (const hook of held) if ((hook.spent += ms) > 10_000) hook.stop.abort();
     now += ms;
     while (timers.length && timers[0]!.at <= now) timers.shift()!.run();
+    for (const child of children) if (child.until <= now) child.exit(0);
     await setImmediate();
   }
-  return { fire, dir, file, ask, detach, withdraw, read, calls, early, events, requests, run, advance, timers, faults,
+  return { fire, dir, file, ask, detach, withdraw, read, calls, early, events, requests, run, advance, timers, children, faults,
     setUsage: (value?: number) => { percentage = value; },
     permission, submit, state, engine, reply: () => reply, now: () => now,
     setClock(fn: () => number) { arrival = fn; engine.clock.now = async () => fn(); },
