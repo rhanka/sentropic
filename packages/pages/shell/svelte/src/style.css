@@ -1,5 +1,6 @@
 @import '@sentropic/design-system-themes/css/entropic.css';
 @import './selection/review.css';
+@import './compact-page-list.css';
 
 * { box-sizing: border-box; }
 :root[data-st-theme] {
@@ -26,18 +27,17 @@ h1 { font-size: 1.875rem; }
 h2 { font-size: 1.25rem; }
 p { margin: 0; }
 
-.workspace-header, .page-actions {
+.page-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--st-spacing-2) var(--st-spacing-3);
 }
 
-.workspace-header { justify-content: space-between; }
 .app-surface .st-button, .signin-link.st-link, .page-actions .st-link { min-height: 2.75rem; }
 .page-actions .st-link { display: inline-flex; align-items: center; }
 
-.workspace, .legacy-upload {
+.legacy-upload {
   display: grid;
   align-items: start;
   gap: var(--st-spacing-4);
@@ -45,17 +45,15 @@ p { margin: 0; }
   padding: var(--st-spacing-4);
 }
 
-.workspace { max-width: 72rem; }
 .legacy-upload { max-width: 42rem; }
 
-.panel.st-card, .page-card.st-card, .workspace-pages {
+.panel.st-card {
   display: grid;
   gap: var(--st-spacing-4);
   min-width: 0;
   line-height: 1.5;
+  justify-items: start;
 }
-
-.panel.st-card, .page-card.st-card { justify-items: start; }
 
 .field-stack {
   display: grid;
@@ -88,19 +86,12 @@ p { margin: 0; }
   outline-offset: 2px;
 }
 
-.page-list, .access-list {
+.access-list {
   list-style: none;
   margin: 0;
   padding: 0;
   width: 100%;
 }
-
-.page-list {
-  display: grid;
-  gap: var(--st-spacing-3);
-}
-
-.page-list .st-link { font-weight: 600; }
 
 .reader-surface {
   display: grid;
@@ -266,8 +257,5 @@ main.reader .reader-error a {
 }
 
 @media (min-width: 55rem) {
-  .workspace { gap: var(--st-spacing-6); padding-block: var(--st-spacing-6); }
-  .workspace { grid-template-columns: minmax(18rem, 2fr) minmax(0, 3fr); }
-  .workspace-header { grid-column: 1 / -1; }
   .panel.st-card { padding: var(--st-spacing-6); }
 }
