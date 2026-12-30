@@ -850,7 +850,10 @@ export function openPagesComments<Actor>(
             if (fresh.closed && !(!edit && page.canModerate))
               return Response.json({ code: 'thread_closed' }, { status: 409 });
             if (edit) {
-              await validateD1Creation('comment', envelope.content, page, undefined, pinReader);
+              // The pass above already rewrote an AI attribution as human-approved, which the
+              // validation refuses: validate the words as sent, under the site-session attribution.
+              await validateD1Creation('comment',
+                { ...envelope.content, provenance: { attribution: ATTRIBUTION } }, page, undefined, pinReader);
               if (originOf(fresh.attribution) === 'ai') {
                 const basis = await approvalBasis(commentId, envelope.expected.revisionHash);
                 if (!basis) return Response.json({ code: 'denied' }, { status: 403 });
