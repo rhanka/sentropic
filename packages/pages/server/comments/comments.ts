@@ -125,6 +125,8 @@ export interface ArtifactCommentRow {
   /** Hash of the latest revision, when the reader saw it; approval binds this revision. */
   revision?: string;
   principal: string; isOwner: boolean; attribution: unknown; createdAt: number; editedAt: number | null;
+  /** The seen of its thread, set only on a waiting comment of a reading. */
+  seen?: string;
   archived: boolean; body: string;
 }
 export interface ArtifactCommentsRead {
