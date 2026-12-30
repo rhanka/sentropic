@@ -53,6 +53,23 @@ it('projects both transcripts to the same attachment proof before screening', ()
   expect(visibleAttachmentText('\x1b[200~a\nb\x1b[201~ (attached: @' + photo + ' )')).toBe('a\nb (attached: photo.jpg )');
 });
 
+it('projects a sent file and a typed attachment suffix to identical replay records', () => {
+  vi.stubEnv('XDG_RUNTIME_DIR', runtime);
+  onTestFinished(() => vi.unstubAllEnvs());
+  const sent = 'read this (attached: @' + photo + ' )';
+  const typed = 'read this (attached: photo.jpg )';
+  const replay = (text: string) => {
+    const source = user('attach-turn', text);
+    return new ClaudeTurns(SESSION).read({ text: source, bytes: source.length, start: 0, oversized: false });
+  };
+  expect(replay(sent)).toEqual(replay(typed));
+  const caps = { history: true, follow: true, pieces: false, waits: false, context: false, reply: false, typed: true };
+  const project = (text: string) => new AdapterProjection(Date.now, Buffer.alloc(32)).project([
+    { key: 'message', turn: 'turn', kind: 'user', text },
+  ], caps, false);
+  expect(project(sent.replace('@', ''))).toEqual(project(typed));
+});
+
 it('answers on an accepted watch and withdraws the offer when storage becomes unavailable', async () => {
   const module = createConversationModule({ env: {}, findSession: async () => null, intervalMs: 60_000 });
   onTestFinished(() => module.dispose());

@@ -118,3 +118,4 @@
 - [x] **Attachment review**
   - [x] Scope the upload deadline to outstanding pieces and preserve a settled receipt.
   - [x] Return a retryable refusal for unexpected storage errors.
+  - [x] Verify that replay carries the same text for a real file send and a matching typed suffix, preserving reload labels.
