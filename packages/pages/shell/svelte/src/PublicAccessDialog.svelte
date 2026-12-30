@@ -88,7 +88,7 @@
   }
 </script>
 
-<Confirmation open class="public-access-dialog" title={heading} aria-describedby={detailsId}
+<Confirmation open class="public-access-dialog" role="alertdialog" title={heading} aria-describedby={detailsId}
   dismissible={!busy} onclose={() => { if (!busy) onclose(); }}>
   {#snippet headingIcon()}<Icon size={20} aria-hidden="true" />{/snippet}
   <div class="public-access-details" id={detailsId} aria-busy={busy}>

@@ -99,14 +99,14 @@ test('the approved public-access views render at 390 and 1440 pixels in each the
       }
       await capture('partager-privee');
       await choice(compost).selectOption({ label: 'Tout le monde' });
-      const opening = page.getByRole('dialog', { name: 'Rendre publique ?' });
+      const opening = page.getByRole('alertdialog', { name: 'Rendre publique ?' });
       await opening.getByRole('button', { name: 'Rendre publique' }).waitFor();
       await capture('confirmation');
       await opening.getByRole('button', { name: 'Rendre publique' }).click();
       await compost.getByRole('img', { name: 'Publique' }).waitFor();
       await capture('partager-publique');
       await choice(compost).selectOption({ label: 'Privée' });
-      const closing = page.getByRole('dialog', { name: 'Rendre privée ?' });
+      const closing = page.getByRole('alertdialog', { name: 'Rendre privée ?' });
       await closing.getByRole('button', { name: 'Rendre privée' }).waitFor();
       await capture('confirmation-privee');
       await closing.getByRole('button', { name: 'Rendre privée' }).click();
@@ -118,20 +118,20 @@ test('the approved public-access views render at 390 and 1440 pixels in each the
       await refused.getByText('Refusée', { exact: true }).waitFor();
       await capture('refusee');
       await refused.getByRole('button', { name: 'Voir', exact: true }).click();
-      await page.getByRole('dialog', { name: 'Page refusée' }).getByText('Champ de mot de passe').waitFor();
+      await page.getByRole('alertdialog', { name: 'Page refusée' }).getByText('Champ de mot de passe').waitFor();
       await capture('refusee-ecran');
       await (await share(titles.previous)).getByRole('img', { name: 'Publique' }).waitFor();
       await capture('refusee-version-visible');
 
       restriction = 'suspended';
       await choice(await share(titles.shed)).selectOption({ label: 'Tout le monde' });
-      const suspended = page.getByRole('dialog', { name: 'Publication suspendue' });
+      const suspended = page.getByRole('alertdialog', { name: 'Publication suspendue' });
       await suspended.getByText('Données sensibles envoyées ailleurs').waitFor();
       await capture('compte-suspendu');
       await suspended.getByRole('button', { name: 'Fermer' }).click();
       restriction = 'limit_exceeded';
       await choice(page).selectOption({ label: 'Tout le monde' });
-      await page.getByRole('dialog', { name: 'Limite atteinte' }).getByText('Vous avez atteint la limite de 10 pages publiques.').waitFor();
+      await page.getByRole('alertdialog', { name: 'Limite atteinte' }).getByText('Vous avez atteint la limite de 10 pages publiques.').waitFor();
       await capture('limite');
     }
   }

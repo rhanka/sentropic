@@ -21,8 +21,8 @@ test('the owner can open and close a page from sharing and the list, and the nam
   const share = await openShare(page, id, 'en');
   const select = share.getByRole('combobox', { name: 'General access' });
   const hint = share.getByText('Only the people listed can open this link.');
-  const opening = page.getByRole('dialog', { name: 'Make public?' });
-  const closing = page.getByRole('dialog', { name: 'Make private?' });
+  const opening = page.getByRole('alertdialog', { name: 'Make public?' });
+  const closing = page.getByRole('alertdialog', { name: 'Make private?' });
   assert.equal(await select.inputValue(), 'private');
   await hint.waitFor();
   await select.selectOption({ label: 'Everyone' });
