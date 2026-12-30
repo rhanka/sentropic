@@ -29,6 +29,10 @@ test('the owner can open and close a page from sharing and the list, and the nam
   const cancel = opening.getByRole('button', { name: 'Cancel' });
   await cancel.waitFor();
   assert.equal(await cancel.evaluate((el) => el === document.activeElement), true);
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await opening.getByRole('button', { name: 'Make public' }).evaluate((el) => el === document.activeElement), true);
+  await page.keyboard.press('Tab');
+  assert.equal(await cancel.evaluate((el) => el === document.activeElement), true);
   await page.keyboard.press('Escape');
   await select.waitFor();
   assert.equal(await select.evaluate((el) => el === document.activeElement), true);

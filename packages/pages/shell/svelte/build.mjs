@@ -86,6 +86,8 @@ import { tick, untrack }`],
           const adaptations = [
             ['if (!open) return;\n\tif (event.key === "Escape")',
               'if (!open || event.defaultPrevented || dialog?.inert) return;\n\tif (event.key === "Escape")'],
+            ['Array.from(dialog.querySelectorAll(focusableSelector))',
+              'Array.from(dialog.querySelectorAll(focusableSelector)).filter((element) => element.getClientRects().length)'],
             ['children, footer, onclose,', 'children, footer, headingIcon, onclose,'],
             ['<header class="st-modal__header">', '<header class="st-modal__header">{@render headingIcon?.()}'],
             ['tick().then(() => closeButton?.focus());',

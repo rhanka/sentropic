@@ -5,7 +5,7 @@
   import { openingNotes, publicAccessCopy as copy, publicReasonLabels, publicRetryNote } from '../../../core/src/public-access-copy.ts';
   import { pageError, pageVisibility, requestCode } from './api.ts';
   import { locale, translate } from './locale.ts';
-  import { accessScreen, ownerAccess, type AccessChoice, type AccessRequest, type VisibilityData } from './public-access.ts';
+  import { accessChoice, accessScreen, ownerAccess, type AccessChoice, type AccessRequest, type VisibilityData } from './public-access.ts';
 
   const Confirmation = Modal as Component<ComponentProps<typeof Modal> & { headingIcon: Snippet }>;
   let { pageId, title, request, onupdate, onclose }: {
@@ -76,6 +76,7 @@
       if (refreshed && ownerAccess(refreshed)) {
         access = refreshed;
         onupdate(refreshed);
+        if ((opening || closing) && accessChoice(refreshed) === to) { onclose(); return; }
         if (to === 'neutral' && refreshed.openEligibility === 'suspended') { screen = 'suspended'; return; }
         if (to === 'neutral' && refreshed.openEligibility === 'limit_exceeded' && refreshed.visibility === 'private') { screen = 'limit'; return; }
         if (requestCode(cause) === 'check_refused') { screen = 'refused'; return; }
@@ -88,7 +89,7 @@
 </script>
 
 <Confirmation open class="public-access-dialog" title={heading} aria-describedby={detailsId}
-  dismissible={!busy} zIndex={91} onclose={() => { if (!busy) onclose(); }}>
+  dismissible={!busy} onclose={() => { if (!busy) onclose(); }}>
   {#snippet headingIcon()}<Icon size={20} aria-hidden="true" />{/snippet}
   <div class="public-access-details" id={detailsId} aria-busy={busy}>
     {#if opening || closing || refused}<strong>{title}</strong>{/if}
