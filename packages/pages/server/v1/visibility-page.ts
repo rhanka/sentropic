@@ -29,6 +29,7 @@ async function visibilityJson(pages: PublicPages, artifactId: string, actor: Sit
   const pageReasons = blocked ? [] : state?.reasons ?? (refused ? currentCheck?.reasons : undefined) ?? [];
   return Response.json({
     ...access, state: ownerAccount?.suspension ? 'suspended' : windowState(access.publicState),
+    ...(access.publicState === 'refused' && pageReasons.some(({ code }) => code === 'administrator') && { publicClosed: true }),
     publicReleaseId, checkedReleaseId, isOwner, blocked,
     publicUrl: pages.publicUrl(artifactId, visibility === 'private' || blocked ? 'neutral' : visibility),
     reasons: ownerAccount?.suspension ? refusalReasons(ownerAccount.suspension) : pageReasons,

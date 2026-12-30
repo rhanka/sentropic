@@ -27,7 +27,7 @@
   const refused = $derived(screen === 'refused');
   const suspended = $derived(screen === 'suspended');
   const reason = $derived(suspended ? access?.reasons[0] : (access?.pageReasons ?? access?.reasons)?.[0]);
-  const closed = $derived(refused && reason?.code === 'administrator');
+  const closed = $derived(refused && (access?.publicClosed || reason?.code === 'administrator'));
   const canRetry = $derived(refused && !closed && access?.visibility !== 'public');
   const heading = $derived(opening ? $translate(...copy.openTitle) : closing ? $translate('Rendre privée ?', 'Make private?')
     : suspended ? $translate(...copy.suspended) : closed ? $translate('Page fermée', 'Page closed') : refused ? $translate(...copy.refused)

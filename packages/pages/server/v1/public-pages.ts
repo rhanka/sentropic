@@ -108,7 +108,8 @@ export function pageVisibility(visibility: Visibility, state?: PublicState, verd
 }
 
 export function listedVisibility(row: PageCheckRow, includePrivateRefusal = true): PageVisibility {
-  return pageVisibility(row.visibility ?? 'private', publicState(row), includePrivateRefusal ? checkedState(row)?.verdict : undefined);
+  const access = pageVisibility(row.visibility ?? 'private', publicState(row), includePrivateRefusal ? checkedState(row)?.verdict : undefined);
+  return row.admin_closed && access.publicState === 'refused' ? { ...access, publicClosed: true } : access;
 }
 
 /** The only place that decides whether everyone can open a page. */

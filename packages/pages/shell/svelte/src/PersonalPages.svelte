@@ -79,9 +79,9 @@
     visibilityRequest = { entry, choice };
   }
 
-  function updateVisibility({ visibility, publicState, olderVersionVisible }: VisibilityData) {
+  function updateVisibility({ visibility, publicState, olderVersionVisible, publicClosed }: VisibilityData) {
     const id = visibilityRequest?.entry.id;
-    entries = entries?.map((entry) => entry.id === id ? { ...entry, visibility, publicState, olderVersionVisible } : entry);
+    entries = entries?.map((entry) => entry.id === id ? { ...entry, visibility, publicState, olderVersionVisible, publicClosed } : entry);
   }
 
   function closeVisibility() {

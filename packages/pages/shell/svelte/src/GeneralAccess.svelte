@@ -14,7 +14,6 @@
   const mark = $derived(accessMarks(access)[0]);
   const waiting = $derived(access.publicState === 'waiting');
   const refused = $derived(access.publicState === 'refused');
-  const closed = $derived(refused && (access.pageReasons ?? access.reasons).some(({ code }) => code === 'administrator'));
   const label = $derived($translate(...accessLabels.general));
 </script>
 
@@ -40,7 +39,7 @@
     <div class="access-state">
       {#if waiting}<span class="share-detail" role="status">{$translate(...accessLabels.clock)}</span>
       {:else}
-        <Tag tone="error">{closed ? $translate('Fermée', 'Closed') : $translate(...accessLabels.alert)}</Tag>
+        <Tag tone="error">{$translate(...accessLabels[access.publicClosed ? 'closed' : 'alert'])}</Tag>
         <Button size="sm" variant="secondary" onclick={(event) => onrequest('details', event.currentTarget)}>
           <Eye size={16} aria-hidden="true" />{$translate('Voir', 'View')}
         </Button>

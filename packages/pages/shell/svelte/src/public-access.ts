@@ -21,6 +21,7 @@ export const accessLabels = {
   globe: ['Publique', 'Public'],
   clock: ['Vérification en cours', 'Check in progress'],
   alert: ['Refusée', 'Refused'],
+  closed: ['Fermée', 'Closed'],
 } as const;
 
 type AccessMark = 'globe' | 'clock' | 'alert';
@@ -46,6 +47,6 @@ export function accessScreen(request: AccessRequest, page: VisibilityData) {
   if (request === 'private') return 'closing';
   if (page.openEligibility === 'limit_exceeded') return 'limit';
   if (page.openEligibility === 'suspended') return 'suspended';
-  if ((page.pageReasons ?? page.reasons).some(({ code }) => code === 'administrator')) return 'refused';
+  if (page.publicClosed) return 'refused';
   return 'opening';
 }

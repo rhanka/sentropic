@@ -47,6 +47,7 @@ export type PageVisibility = {
   visibility: 'private' | 'public' | 'neutral';
   publicState: 'private' | 'open' | 'waiting' | 'refused';
   olderVersionVisible: boolean;
+  publicClosed?: true;
 };
 /** lastPublishedAt: when the version readers see was published. Absent when the store does not know it. */
 export type PageSummary = { id: string; title: string; createdAt: string; lastPublishedAt?: string } & Partial<PageVisibility>;

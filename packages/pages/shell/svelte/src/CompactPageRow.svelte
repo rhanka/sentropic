@@ -103,7 +103,7 @@
 {#snippet indicators()}
   {#each marks as mark (mark)}
     {@const Icon = markIcons[mark]}
-    {@const label = $translate(...accessLabels[mark])}
+    {@const label = $translate(...accessLabels[mark === 'alert' && entry.publicClosed ? 'closed' : mark])}
     <Tooltip content={label} class="page-access" role="img" aria-label={label} data-alert={mark === 'alert' ? '' : undefined}>
       <Icon size={16} aria-hidden="true" />
     </Tooltip>
