@@ -21,7 +21,8 @@ export function pageStructure(origin: string, publicOrigins: string[]) {
   };
   remember(document.title);
   for (const element of Array.from(nodes)) {
-    for (const node of Array.from(element.childNodes)) {
+    // Style sheets and scripts repeat the names of the interface. They are not text of the page.
+    if (!['script', 'style', 'template'].includes(element.localName)) for (const node of Array.from(element.childNodes)) {
       if (node.nodeType === 3 && node.nodeValue) remember(node.nodeValue);
     }
     for (const attr of ['href', 'title', 'aria-label', 'alt', 'placeholder']) {

@@ -25,7 +25,8 @@ test('structure preserves useful identifiers while redacting words found in page
     element('a', { href: 'https://private.example/Linkword', title: 'Hintword' }),
     element('iframe', { src: 'https://private.example/PrivateFrame' }),
     element('iframe', { src: `${origin}/PrivateFrame` }), element('private-tag', { role: 'PrivateRole' }),
-    element('div', { 'data-testid': 'send-button-42', contenteditable: 'plaintext-only' })];
+    element('div', { 'data-testid': 'send-button-42', contenteditable: 'plaintext-only' }),
+    element('style', {}, '.fai-ChatInput__editor .VendorClass { color: red }')];
   const module = { exports: {} };
   runInNewContext(code, { module, URL, location: new URL(`${origin}/chat/456789?title=PrivateTitle`),
     document: { title: 'Titleword', getElementsByTagName: () => nodes } });
