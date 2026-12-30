@@ -1,7 +1,10 @@
 import './p0.js';
 import { browser } from '../browser.js';
+import { text } from '../panel/text.js';
 import { createSessionStore } from '../store/db.js';
 import { createPageChannel, type PagePortOptions } from './channel.js';
+import { copilot, copilotSessions } from './copilot.js';
+import { attachPanel } from './panel.js';
 import { createBrowserProvider } from './provider.js';
 import { createTeaching } from './recipes.js';
 import { authorizedPage, enabledSite, synchronizeSite } from './sites.js';
@@ -19,6 +22,9 @@ const purge = () => { void store.purge().catch(() => { /* The next alarm retries
 export function createWorkerProvider(descriptor: Parameters<typeof createBrowserProvider>[0]['descriptor'], options: PagePortOptions) {
   return createBrowserProvider({ descriptor, store, port: channel.port(options) });
 }
+
+const sessions = copilotSessions(channel, store);
+attachPanel(createWorkerProvider(copilot, sessions.options), sessions, store, teaching, () => text.p1.teachingLabels);
 
 browser.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== browser.runtime.id || sender.frameId !== 0 || typeof message !== 'object' || !message

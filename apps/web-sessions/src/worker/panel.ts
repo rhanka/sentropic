@@ -1,0 +1,68 @@
+import type { SessionProvider } from '../../../../packages/llm-mesh/src/sessions/contract.js';
+import { browser, type MessageSender } from '../browser.js';
+import type { TeachLabels } from '../page/teach.js';
+import { followPort, panelMessage, type FollowRequest, type PanelAction } from '../panel/protocol.js';
+import type { createSessionStore } from '../store/db.js';
+import type { copilotSessions } from './copilot.js';
+import { installCopilotRecipe, type createTeaching } from './recipes.js';
+
+export function authorizedPanel(sender: MessageSender | undefined, id: string) {
+  return sender?.id === id && sender.url === `chrome-extension://${id}/panel.html`
+    && (sender.frameId === undefined || sender.frameId === 0);
+}
+
+export function attachPanel(provider: SessionProvider, sessions: ReturnType<typeof copilotSessions>,
+  store: ReturnType<typeof createSessionStore>, teaching: ReturnType<typeof createTeaching>, labels: () => TeachLabels) {
+  async function run(request: PanelAction) {
+    switch (request.action) {
+      case 'ping': return;
+      case 'list': return provider.list();
+      case 'teach': return teaching.start(await sessions.target(request.tabId), labels());
+      case 'identify': return sessions.identify(await sessions.target(request.tabId));
+      case 'add': return sessions.add(request.approval, request.fields);
+      case 'recipe': return installCopilotRecipe(request.pattern, request.source);
+      case 'cached': return (await store.get(request.id))?.page;
+      case 'read': return provider.read(request.id);
+      case 'resume': return provider.resume(request.id, new AbortController().signal);
+      case 'send': return provider.send(request.id, {
+        inputId: request.inputId, text: request.text, origin: { by: 'owner' },
+      }, new AbortController().signal);
+      case 'stop': return provider.stop(request.id);
+      case 'stop-all': {
+        const results = await Promise.all((await provider.list()).map(({ id }) => provider.stop(id)));
+        return results.includes('uncertain') ? 'uncertain' : results.includes('stopped') ? 'stopped' : 'nothing_running';
+      }
+      default: throw Error('unsupported');
+    }
+  }
+
+  browser.runtime.onMessage.addListener((message, sender, respond) => {
+    if (!authorizedPanel(sender, browser.runtime.id) || typeof message !== 'object' || !message
+      || !('type' in message) || message.type !== panelMessage || !('action' in message)) return;
+    void run(message as PanelAction).then(value => respond({ ok: true, value }),
+      error => respond({ ok: false, reason: error instanceof Error ? error.message : 'site_changed' }));
+    return true;
+  });
+
+  browser.runtime.onConnect.addListener(port => {
+    if (port.name !== followPort || !authorizedPanel(port.sender, browser.runtime.id)) return;
+    const controller = new AbortController();
+    port.onDisconnect.addListener(() => controller.abort());
+    let started = false;
+    async function follow({ id, cursor }: FollowRequest) {
+      for await (const event of provider.follow(id, cursor, controller.signal)) {
+        if (controller.signal.aborted) return;
+        port.postMessage(event);
+      }
+    }
+    port.onMessage.addListener(message => {
+      if (started || typeof message !== 'object' || !message || !('id' in message) || typeof message.id !== 'string'
+        || !('cursor' in message) || typeof message.cursor !== 'string') return;
+      started = true;
+      void follow({ id: message.id, cursor: message.cursor }).catch(() => {}).finally(() => {
+        if (!controller.signal.aborted) port.disconnect();
+        controller.abort();
+      });
+    });
+  });
+}

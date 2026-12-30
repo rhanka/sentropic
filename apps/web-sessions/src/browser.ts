@@ -2,6 +2,12 @@ export const siteLeaseMs = 30 * 24 * 60 * 60 * 1000;
 export type SiteGrant = { origin: string; expiresAt: number };
 export type Tab = { id?: number; url?: string; active?: boolean };
 export type MessageSender = { id?: string; tab?: Tab; url?: string; origin?: string; frameId?: number; documentId?: string };
+export type RuntimePort = {
+  name: string; sender?: MessageSender;
+  postMessage(value: unknown): void; disconnect(): void;
+  onMessage: { addListener(listener: (message: unknown) => void): void };
+  onDisconnect: { addListener(listener: () => void): void };
+};
 export type SavedRecipe = { source: string; taught: boolean };
 type LocalData = { p0: SiteGrant; recipes: Record<string, SavedRecipe> };
 type Teaching = { tabId: number; address: string; documentId: string; id: string; expiresAt: number };
@@ -11,6 +17,9 @@ type ContentScript = { id: string; js: string[]; matches: string[]; allFrames: f
 export const browser = (globalThis as unknown as { chrome: {
   runtime: {
     id: string; getManifest(): { version: string };
+    sendMessage<T>(message: object): Promise<T>;
+    connect(options: { name: string }): RuntimePort;
+    onConnect: { addListener(listener: (port: RuntimePort) => void): void };
     onInstalled: { addListener(listener: () => void): void };
     onStartup: { addListener(listener: () => void): void };
     onMessage: { addListener(listener: (message: unknown, sender: MessageSender, reply: (value: unknown) => void) => true | undefined): void };

@@ -21,9 +21,7 @@ async function saveRecipe(pattern: string, saved: SavedRecipe) {
   });
 }
 
-export async function installCopilotRecipe(source: string) {
-  const pattern = await enabledSite();
-  if (!pattern) throw Error('site_off');
+export async function installCopilotRecipe(pattern: string, source: string) {
   await saveRecipe(pattern, { source, taught: false });
 }
 
