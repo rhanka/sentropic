@@ -37,3 +37,32 @@ test('rule-limits-hold: same target, expiry, daily and automatic limits gate the
   });
   assert.deepEqual(Array.from(result), [3, 'limit', 'ask', 1, 'expired', true, true, true]);
 });
+
+test('rule reservations are durable and an interrupted reservation cannot send again', async () => {
+  const result = await onPage('', ['store/drive'], async () => {
+    const store = fixture.createDriveStore(() => 1);
+    const empty = (await store.read()).rules.length;
+    await store.change(state => state.rules.push({ id: 'r', mode: 'send', maxPerDay: 50, until: new Date(20).toISOString() }));
+    const enqueue = id => store.enqueue({ id, ruleId: 'r', text: 'message', phase: 'queued', observedAt: 1 });
+    const hops = [];
+    for (const id of ['1', '2', '3', '4']) {
+      await enqueue(id);
+      const reservation = await store.reserve(id, false, []);
+      hops.push(reservation?.hop ?? 'ask');
+      if (reservation) await store.settle(id, 'sent');
+    }
+    const approved = (await store.reserve('4', true, [])).hop;
+    const recovered = fixture.createDriveStore(() => 2);
+    const state = await recovered.read();
+    return [empty, ...hops, approved, state.proposals.at(-1).phase, state.proposals.at(-1).text,
+      !!await recovered.reserve('4', true, []), await enqueue('4')];
+  }, () => {
+    let value;
+    window.chrome = { storage: { local: {
+      get: async () => value ? JSON.parse(value) : {},
+      set: async items => { value = JSON.stringify(items); },
+    } } };
+    Object.defineProperty(navigator, 'locks', { value: { request: (_name, run) => run() } });
+  });
+  assert.deepEqual(Array.from(result), [0, 1, 2, 3, 'ask', 1, 'uncertain', '', false, false]);
+});

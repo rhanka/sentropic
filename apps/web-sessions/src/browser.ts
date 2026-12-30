@@ -1,3 +1,6 @@
+import type { StoredComment } from './store/comments.js';
+import type { DriveState } from './store/drive.js';
+
 export const siteLeaseMs = 30 * 24 * 60 * 60 * 1000;
 export type SiteGrant = { origin: string; expiresAt: number };
 export type Tab = { id?: number; url?: string; active?: boolean };
@@ -9,7 +12,9 @@ export type RuntimePort = {
   onDisconnect: { addListener(listener: () => void): void };
 };
 export type SavedRecipe = { source: string; taught: boolean };
-type LocalData = { p0: SiteGrant; grants: Record<string, number>; recipes: Record<string, SavedRecipe>; comments: StoredComment[] };
+type LocalData = {
+  p0: SiteGrant; grants: Record<string, number>; recipes: Record<string, SavedRecipe>; comments: StoredComment[]; drive: DriveState;
+};
 type Teaching = { tabId: number; address: string; documentId: string; id: string; expiresAt: number };
 type Origins = { origins: string[] };
 type ContentScript = { id: string; js: string[]; matches: string[]; allFrames: false; persistAcrossSessions: false };
@@ -64,5 +69,4 @@ export const browser = (globalThis as unknown as { chrome: {
     onAlarm: { addListener(listener: (alarm: { name: string }) => void): void };
   };
 } }).chrome;
-import type { StoredComment } from './store/comments.js';
 
