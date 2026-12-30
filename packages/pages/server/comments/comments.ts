@@ -189,6 +189,27 @@ export function boundArtifactComments(rows: ArtifactCommentRow[], max = ARTIFACT
   return { rows: kept, truncated: kept.length < rows.length, ...(partial && { partial }) };
 }
 
+/**
+ * Keeps one thread within the read bounds while it is read. The oldest rows
+ * that are neither a comment of the page owner nor an AI answer go first:
+ * what waits is decided from those two kinds alone.
+ */
+export function boundThreadRows(rows: ArtifactCommentRow[], max = ARTIFACT_COMMENTS_MAX_ROWS,
+  maxChars = ARTIFACT_COMMENTS_MAX_CHARS): { rows: ArtifactCommentRow[]; truncated: boolean } {
+  let count = rows.length;
+  let chars = rows.reduce((sum, row) => sum + retainedChars(row), 0);
+  if (count <= max && chars <= maxChars) return { rows: [...rows], truncated: false };
+  const kept: ArtifactCommentRow[] = [];
+  let truncated = false;
+  for (const row of rows) {
+    const origin = originOf(row.attribution);
+    if ((count > max || chars > maxChars) && !row.isOwner && origin !== 'ai' && origin !== 'ai_approved') {
+      count -= 1; chars -= retainedChars(row); truncated = true;
+    } else kept.push(row);
+  }
+  return { rows: kept, truncated };
+}
+
 /** What an agent signed in as the page owner may do to a thread. `seen` is the exact revision of what waits. */
 export type ArtifactThreadCommand = { threadId: string } &
   ({ reply: string; idempotencyKey: string; seen?: string } | { state: 'open' | 'closed'; seen?: string });
@@ -467,7 +488,8 @@ export function openPagesComments<Actor>(
     return names;
   }
 
-  // Reads page after page and keeps at most twice the bound in memory, whatever the size of the history.
+  // Reads page after page and keeps at most twice the bound in memory, whatever the size of the history;
+  // one thread is bounded while it is read too (boundThreadRows).
   // What waits is stamped when a thread ends, before any cut. One thread alone when `onlyThreadId` is given.
   async function readComments(page: CommentsPage, authority: CommentsAuthority<Actor>, signal: AbortSignal,
     onlyThreadId?: string): Promise<ArtifactCommentsRead> {
@@ -526,6 +548,9 @@ export function openPagesComments<Actor>(
           editedAt: typeof state?.editedAt === 'number' ? state.editedAt : null,
           archived: state?.archived === true || thread.closed, body: record.body.text });
       }
+      const boundedThread = boundThreadRows(threadRows);
+      threadRows = boundedThread.rows;
+      truncated ||= boundedThread.truncated;
     }
     flushThread();
     trim();

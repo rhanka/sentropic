@@ -4,9 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { ArtifactOperationError, classifyArtifactFailure } from '@sentropic/artifacts/server/outcome-contract';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
-import { ARTIFACT_COMMENTS_MAX_ROWS, boundArtifactComments, type ArtifactCommentRow } from '../server/comments/comments.ts';
+import { ARTIFACT_COMMENTS_MAX_ROWS, boundArtifactComments, boundThreadRows, type ArtifactCommentRow } from '../server/comments/comments.ts';
 import { createPagesArtifactRoutes, type PagesArtifactHost } from '../server/v1/artifact-routes.ts';
-import { threadSeen } from '../server/comments/comment-follow.ts';
+import { threadSeen, waitingComments } from '../server/comments/comment-follow.ts';
 import { sameOrigin, site } from './fixtures/v0/server-http.ts';
 import { AI_ATTRIBUTION, PAGE_ATTRIBUTION } from '../core/src/review/origin.ts';
 
@@ -236,6 +236,26 @@ test('the row bound keeps the newest activity and drops the oldest, truncated=tr
   assert.equal(ids.has(row(total).commentId), true, 'the newest created row is kept');
   assert.equal(bounded.rows.at(-1)!.commentId, row(2).commentId);
   assert.equal(boundArtifactComments(Array.from({ length: ARTIFACT_COMMENTS_MAX_ROWS }, (_, i) => row(i + 1))).truncated, false);
+});
+
+test('a long thread keeps its rows within the bound and its waiting owner comment', () => {
+  const threadId = randomUUID();
+  const at = Date.now() - 60_000;
+  const ownerRow = row(1, { threadId, createdAt: at });
+  const rows = [ownerRow, ...Array.from({ length: 2 * ARTIFACT_COMMENTS_MAX_ROWS }, (_, i) =>
+    row(i + 2, { threadId, principal: 'reader-principal', isOwner: false, createdAt: at + (i + 1) * 1000 }))];
+  const bounded = boundThreadRows(rows);
+  assert.equal(bounded.truncated, true);
+  assert.ok(bounded.rows.length <= ARTIFACT_COMMENTS_MAX_ROWS, `kept ${bounded.rows.length} rows`);
+  assert.ok(bounded.rows.some((r) => r.commentId === ownerRow.commentId), 'the owner comment at the start is kept');
+  assert.deepEqual(waitingComments(bounded.rows, Date.now()).map((r) => r.commentId), [ownerRow.commentId],
+    'the owner comment still waits');
+  const byChars = boundThreadRows(
+    [ownerRow, ...rows.slice(1, 12).map((r) => ({ ...r, body: 'x'.repeat(10) }))],
+    ARTIFACT_COMMENTS_MAX_ROWS, 25);
+  assert.equal(byChars.truncated, true);
+  assert.ok(byChars.rows.some((r) => r.commentId === ownerRow.commentId), 'the owner comment is kept under the character bound too');
+  assert.ok(byChars.rows.reduce((sum, r) => sum + r.body.length, 0) <= 25, 'the kept text stays within the character bound');
 });
 
 test('waiting:true returns only the owner comments that still wait, before the cursor', async () => {
