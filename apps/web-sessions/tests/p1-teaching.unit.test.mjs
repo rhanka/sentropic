@@ -49,7 +49,7 @@ test('teaching accepts only the pending document and the five validated markers'
 
 test('adding an addressless chat rechecks the approved question and refuses a credential URL', async () => {
   const { outputFiles } = await esbuild.build({ stdin: { resolveDir: process.cwd(), contents: `
-    import { copilotSessions } from './src/worker/copilot.ts';
+    import { webSessions } from './src/worker/sessions.ts';
     import { authorizedPanel } from './src/worker/panel.ts';
     globalThis.run = async () => {
       const target = { tabId: 5, address: 'https://copilot.cloud.microsoft/', documentId: 'original' };
@@ -63,7 +63,7 @@ test('adding an addressless chat rechecks the approved question and refuses a cr
       let question = 'Approved question';
       const channel = { targetForTab: async () => target, locate: async () => target,
         command: async () => ({ firstQuestion: question }) };
-      const sessions = copilotSessions(channel, { list: async () => [], add: async (record, firstQuestion) => {
+      const sessions = webSessions(channel, { list: async () => [], add: async (record, firstQuestion) => {
         stored.push({ address: record.address, firstQuestion });
       } });
       const approval = await sessions.identify(target);

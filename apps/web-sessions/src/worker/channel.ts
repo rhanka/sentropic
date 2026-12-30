@@ -2,7 +2,7 @@ import type { Delivery, Refusal, SessionEvent, SessionPage, SessionRecord } from
 import { browser } from '../browser.js';
 import type { PageCommand } from '../page/main.js';
 import { text } from '../panel/text.js';
-import { sitePattern } from '../sites/addresses.js';
+import { providerFor, sitePattern } from '../sites/addresses.js';
 import { enabledSite } from '../sites/grants.js';
 import type { SessionPagePort } from './provider.js';
 import { samePage, type PageTarget } from './sites.js';
@@ -35,8 +35,17 @@ export function createPageChannel() {
   async function locate({ address }: Pick<SessionRecord, 'address'>): Promise<PageTarget | Refusal> {
     const pattern = sitePattern(address);
     if (!pattern || !await enabledSite(pattern)) return 'site_off';
-    const tabs = (await browser.tabs.query({})).filter(tab => tab.url === address && tab.id !== undefined);
+    const parsed = new URL(address);
+    const provider = providerFor(address);
+    const tabs = (await browser.tabs.query({})).filter(tab => {
+      if (tab.id === undefined || !tab.url) return false;
+      if (tab.url === address) return true;
+      if (provider !== 'chatgpt-web' && provider !== 'gemini-web') return false;
+      const other = new URL(tab.url);
+      return other.origin === parsed.origin && other.pathname === parsed.pathname;
+    });
     if (tabs.length !== 1) return tabs.length ? 'ambiguous' : 'not_open';
+    if (tabs[0].url !== address) return 'wrong_session';
     return targetForTab(tabs[0].id!, address).catch(() => 'wrong_session' as const);
   }
 
@@ -74,7 +83,9 @@ export function createPageChannel() {
       if (message.address !== target.address) return false;
       if (message.type === 'web-sessions:pressing') {
         const send = sending.get(target.tabId);
-        return !!send && accepts(send, target, message.sessionId) && send.handle.inputId === message.inputId && await send.handle.press();
+        if (!send || !accepts(send, target, message.sessionId) || send.handle.inputId !== message.inputId) return false;
+        const current = await locate(target);
+        return typeof current !== 'string' && samePage(current, target) && await send.handle.press();
       }
       if (message.type === 'web-sessions:session-event') {
         const follow = following.get(target.tabId);
@@ -118,6 +129,10 @@ export function createPageChannel() {
           try {
             await ensurePage(target);
             const binding = await options.binding(record);
+            const current = await locate(record);
+            if (typeof current === 'string' || !samePage(target, current)) {
+              return { inputId: input.inputId, disposition: 'refused', reason: typeof current === 'string' ? current : 'wrong_session' };
+            }
             signal.throwIfAborted();
             signal.addEventListener('abort', abort, { once: true });
             const reply = await request<Delivery | { reason: Refusal }>(target, {

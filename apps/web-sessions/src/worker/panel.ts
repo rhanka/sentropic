@@ -1,9 +1,9 @@
-import type { SessionProvider } from '../../../../packages/llm-mesh/src/sessions/contract.js';
+import type { SessionMesh } from '../../../../packages/llm-mesh/src/sessions/contract.js';
 import { browser, type MessageSender } from '../browser.js';
 import type { TeachLabels } from '../page/teach.js';
 import { followPort, panelMessage, type FollowRequest, type PanelAction } from '../panel/protocol.js';
 import type { createSessionStore } from '../store/db.js';
-import type { copilotSessions } from './copilot.js';
+import type { webSessions } from './sessions.js';
 import { installCopilotRecipe, type createTeaching } from './recipes.js';
 
 export function authorizedPanel(sender: MessageSender | undefined, id: string) {
@@ -11,7 +11,7 @@ export function authorizedPanel(sender: MessageSender | undefined, id: string) {
     && (sender.frameId === undefined || sender.frameId === 0);
 }
 
-export function attachPanel(provider: SessionProvider, sessions: ReturnType<typeof copilotSessions>,
+export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof webSessions>,
   store: ReturnType<typeof createSessionStore>, teaching: ReturnType<typeof createTeaching>, labels: () => TeachLabels) {
   const sending = new Map<string, AbortController>();
   async function send(request: Extract<PanelAction, { action: 'send' }>) {

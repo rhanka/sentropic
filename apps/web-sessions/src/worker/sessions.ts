@@ -1,23 +1,19 @@
-import type { SessionProvider, SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
+import type { SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
 import { browser } from '../browser.js';
-import { copilotHosts, copilotPattern } from '../sites/addresses.js';
+import { providerFor, sessionPattern } from '../sites/addresses.js';
 import { enabledSite } from '../sites/grants.js';
-import { parseRecipe } from '../sites/recipe.js';
+import { presetRecipe } from '../sites/presets.js';
+import { matchesRecipePath, parseRecipe } from '../sites/recipe.js';
 import type { createSessionStore } from '../store/db.js';
 import type { createPageChannel } from './channel.js';
 import { readCopilotRecipe } from './recipes.js';
 import { samePage, type PageTarget } from './sites.js';
 
-export const copilot: SessionProvider['descriptor'] = {
-  id: 'copilot-web', label: 'Copilot', origins: copilotHosts.map(host => `https://${host}`),
-  caps: { read: true, send: true, follow: true, stop: true, resume: true, attach: 'owner', model: 'displayed' },
-};
-
 export type ConversationApproval = PageTarget & { firstQuestion?: string; addressless: boolean };
 export type SessionName = Pick<SessionRecord, 'name' | 'account' | 'accountKind'>;
 
 function conversationPattern(address: string) {
-  const pattern = copilotPattern(address);
+  const pattern = sessionPattern(address);
   if (!pattern) return;
   const { searchParams, hash } = new URL(address);
   const credentials = /^(?:access[-_]?token|id[-_]?token|refresh[-_]?token|token|code|client[-_]?secret|password|assertion|api[-_]?key|sig|signature)$/i;
@@ -25,11 +21,17 @@ function conversationPattern(address: string) {
   if (![...searchParams.keys(), ...fragment.keys()].some(key => credentials.test(key))) return pattern;
 }
 
-export function copilotSessions(channel: ReturnType<typeof createPageChannel>, store: ReturnType<typeof createSessionStore>) {
+export function webSessions(channel: ReturnType<typeof createPageChannel>, store: ReturnType<typeof createSessionStore>) {
   async function recipeBinding(address: string, sessionId: string) {
     const pattern = conversationPattern(address);
     if (!pattern || !await enabledSite(pattern)) throw Error('site_off');
+    const provider = providerFor(address)!;
+    const { pathname } = new URL(address);
+    const preset = presetRecipe(provider, pathname);
+    if (preset) return { address, sessionId, recipe: JSON.stringify(preset), taught: false };
+    if (provider !== 'copilot-web') throw Error('wrong_session');
     const { source, taught } = await readCopilotRecipe(pattern);
+    if (!taught && !matchesRecipePath(parseRecipe(source), pathname)) throw Error('wrong_session');
     return { address, sessionId, recipe: source, taught };
   }
   async function identify(target: PageTarget): Promise<ConversationApproval> {
@@ -63,12 +65,13 @@ export function copilotSessions(channel: ReturnType<typeof createPageChannel>, s
         const current = await channel.targetForTab(target.tabId, target.address);
         if (!samePage(target, current) || fresh.addressless !== approval.addressless
           || fresh.firstQuestion !== approval.firstQuestion) throw Error('wrong_session');
+        const provider = providerFor(target.address)!;
         for (const saved of await store.list()) {
-          if (saved.address !== target.address || saved.provider !== copilot.id) continue;
+          if (saved.address !== target.address || saved.provider !== provider) continue;
           const row = await store.get(saved.id);
           if (row && row.firstQuestion === fresh.firstQuestion) return row.record;
         }
-        const record: SessionRecord = { id: crypto.randomUUID(), provider: copilot.id, address: target.address,
+        const record: SessionRecord = { id: crypto.randomUUID(), provider, address: target.address,
           title: name, name, account, accountKind: fields.accountKind, presence: 'bound', activity: 'unknown',
           partial: true, addedAt: new Date().toISOString() };
         await store.add(record, fresh.firstQuestion);

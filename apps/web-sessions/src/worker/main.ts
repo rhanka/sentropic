@@ -1,10 +1,12 @@
 import './p0.js';
+import { createSessionMesh } from '../../../../packages/llm-mesh/src/sessions/mesh.js';
 import { browser } from '../browser.js';
 import { text } from '../panel/text.js';
 import { enabledSites, expireGrants, grantAlarm } from '../sites/grants.js';
+import { sessionSites, siteByHost, siteNames } from '../sites/addresses.js';
 import { createSessionStore } from '../store/db.js';
 import { createPageChannel, type PagePortOptions } from './channel.js';
-import { copilot, copilotSessions } from './copilot.js';
+import { webSessions } from './sessions.js';
 import { attachPanel } from './panel.js';
 import { createBrowserProvider } from './provider.js';
 import { createTeaching } from './recipes.js';
@@ -21,11 +23,17 @@ const sync = () => {
 const purge = () => { void store.purge().catch(() => { /* The next alarm retries. */ }); };
 
 export function createWorkerProvider(descriptor: Parameters<typeof createBrowserProvider>[0]['descriptor'], options: PagePortOptions) {
-  return createBrowserProvider({ descriptor, store, port: channel.port(options) });
+  return createBrowserProvider({ descriptor, store, port: channel.port(options),
+    maxChars: descriptor.id === 'chatgpt-web' ? 200_000 : 30_000 });
 }
 
-const sessions = copilotSessions(channel, store);
-attachPanel(createWorkerProvider(copilot, sessions.options), sessions, store, teaching, () => text.p1.teachingLabels);
+const sessions = webSessions(channel, store);
+const providers = sessionSites.map(id => createWorkerProvider({ id, label: siteNames[id],
+  origins: Object.entries(siteByHost).filter(([, site]) => site === id).map(([host]) => `https://${host}`),
+  caps: { read: true, send: true, follow: true, stop: true, resume: true, attach: 'owner', model: 'displayed' },
+}, sessions.options));
+const mesh = createSessionMesh({ providers, rules: () => [] });
+attachPanel(mesh, sessions, store, teaching, () => text.p1.teachingLabels);
 
 browser.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== browser.runtime.id || sender.frameId !== 0 || typeof message !== 'object' || !message

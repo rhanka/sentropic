@@ -1,5 +1,5 @@
 import type { SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
-import type { ConversationApproval } from '../worker/copilot.js';
+import type { ConversationApproval } from '../worker/sessions.js';
 import { activeTabId, button, call, element, label, reasonText } from './client.js';
 import { text } from './text.js';
 

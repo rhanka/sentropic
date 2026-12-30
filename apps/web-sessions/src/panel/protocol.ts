@@ -1,4 +1,4 @@
-import type { ConversationApproval, SessionName } from '../worker/copilot.js';
+import type { ConversationApproval, SessionName } from '../worker/sessions.js';
 
 export const panelMessage = 'web-sessions:panel';
 export const followPort = 'web-sessions:follow';
