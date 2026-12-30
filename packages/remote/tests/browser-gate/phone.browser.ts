@@ -310,7 +310,7 @@ test('should keep typing in the same field when the conversation becomes known',
     (ready) => ready.route('**/bootstrap*', async (route) => { await hold.answered; await route.continue(); }));
   const field = conversation.getByRole('textbox');
   await field.fill('make ');
-  assert.equal(await conversation.locator('.compose button').isDisabled(), true);
+  assert.equal(await conversation.getByTestId('chat-composer-send-button').isDisabled(), true);
   hold.open();
   await conversation.getByText('All three checks passed.').waitFor();
   await page.keyboard.type('chart');

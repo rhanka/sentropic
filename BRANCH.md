@@ -72,3 +72,4 @@
 - [ ] **Lot 5 — PR 1443 second review**
   - [x] Use keyed terminal echoes in fixtures and assert both scoped PostgreSQL jobs.
   - [x] Read composer field descriptions, stop notices and per-message delivery labels from their rendered locations.
+  - [x] Select the send and stop actions independently of the model and effort settings.
