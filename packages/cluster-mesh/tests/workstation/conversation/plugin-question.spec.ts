@@ -143,6 +143,7 @@ it.each(['is not on the screen', 'is answered in the terminal', 'is followed by 
     ask();
     const result = h.reply();
     if (why !== 'is not on the screen') h.state();
+    await h.advance(0);
     await h.advance(999);
     expect(await state(result)).toBe('open');
     if (why === 'is answered in the terminal') h.state('busy');
