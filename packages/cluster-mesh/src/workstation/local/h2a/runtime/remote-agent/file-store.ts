@@ -252,6 +252,6 @@ export class SessionFileStore {
       closeSync(pending.fd);
       this.#times.set(binding.sid, [...(this.#times.get(binding.sid) ?? []), now]);
       return [got, { kind: 'kept', upload, file: pending.id, name }];
-    } catch { return refuse('file-full'); }
+    } catch { return refuse('file-cut'); }
   }
 }

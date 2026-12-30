@@ -117,3 +117,4 @@
   - [ ] Run the browser gate and capture screenshots at 390 and 1440 pixels in light and dark.
 - [x] **Attachment review**
   - [x] Scope the upload deadline to outstanding pieces and preserve a settled receipt.
+  - [x] Return a retryable refusal for unexpected storage errors.

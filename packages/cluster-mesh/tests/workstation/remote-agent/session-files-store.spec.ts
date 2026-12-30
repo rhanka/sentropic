@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { SESSION_FILE_MAX_BYTES, SESSION_FILE_PIECE_BYTES, isSessionFileRequest } from '../../../src/trunk/session-files.js';
 import { attachmentShare } from '../../../src/workstation/local/h2a/runtime/remote-agent/file-store.js';
 import { binding, envelope, filesFixture, kept, pdf, pieces } from './session-files-fixture.js';
@@ -53,6 +53,16 @@ it('limits each file, total reservations and low free space', () => {
   }
   const low = filesFixture(() => false);
   expect(low.receive(first)).toMatchObject({ reason: 'file-full' });
+});
+
+it('refuses an unexpected storage failure as a cut and lets the same upload be retried', () => {
+  const { directory, receive, upload } = filesFixture();
+  const bytes = Buffer.alloc(SESSION_FILE_PIECE_BYTES + 1, 97);
+  const [first, last] = pieces(bytes, 'notes.txt');
+  expect(receive(first!)).toMatchObject({ kind: 'got', next: 1 });
+  vi.spyOn(directory, 'keep').mockImplementationOnce(() => { throw new Error('storage unavailable'); });
+  expect(receive(last!)).toMatchObject({ kind: 'refused', reason: 'file-cut' });
+  expect(upload(bytes, 'notes.txt')).toMatchObject({ kind: 'kept', name: 'notes.txt' });
 });
 
 it('allows thirty kept files per session in an hour', () => {
