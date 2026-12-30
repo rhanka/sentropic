@@ -82,11 +82,12 @@ test('one tap takes control and writes in the terminal, where this session is an
   thread.scrollTop = 120;
   write('Now the month');
   main().focus();
+  assert.equal(thread.scrollTop, 120);
   main().click();
+  assert.equal(thread.scrollTop, 800);
   await Promise.resolve();
   assert.equal(nameOf(main()), says('chat.sending'));
   assert.equal(socket.sent.filter((record) => record.t === 'term.ctl').length, 1);
-  assert.equal(thread.scrollTop, 120);
   grant();
   assert.deepEqual([typed(), field.value, thread.scrollTop], [['Now the month'], 'Now the month', 800], 'who writes reads the answer');
   await applied(1);

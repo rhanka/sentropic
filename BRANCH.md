@@ -85,3 +85,4 @@
   - [x] Preserve a replacement draft when a send receives its acknowledgement.
   - [x] End a refused question at expiry during a cut.
   - [x] Assert the delayed echo against the attempt with recovery controls.
+  - [x] Assert the scroll on the Send tap before control arrives.
