@@ -193,7 +193,7 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   await f.paint();
   const card = f.card()!;
   assert.match(card.textContent!, /README/);
-  assert.match(card.textContent!, /Answer in the session, on your workstation\./);
+  assert.match(card.textContent!, /Answer on your workstation\./);
   assert.doesNotMatch(card.outerHTML, /argsDigest|alias|a{64}/);
   assert.equal(card.querySelectorAll('button, input').length, 0);
   assert.doesNotMatch(f.root.textContent!, /Open the workstation view|terminal/i);

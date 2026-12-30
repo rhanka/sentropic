@@ -458,7 +458,7 @@ export const messages = {
   'chat.ask.unknown': { en: 'The details are on your workstation.', fr: 'Le détail est sur ton poste.' },
   // Under a text that ends with « … »: the workstation sends no more of it.
   'chat.ask.cut': { en: 'The rest is on your workstation.', fr: 'La suite est sur ton poste.' },
-  'chat.ask.terminal': { en: 'Answer in the session, on your workstation.', fr: 'Réponds dans la session, sur ton poste.' },
+  'chat.ask.terminal': { en: 'Answer on your workstation.', fr: 'Réponds sur ton poste.' },
   // Answered here, with one tap
   'chat.unseen': { en: 'unseen character {code}', fr: 'caractère invisible {code}' },
   'chat.answer.once': { en: 'Yes, this time', fr: 'Oui, cette fois' },

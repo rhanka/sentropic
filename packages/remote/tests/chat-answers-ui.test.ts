@@ -382,7 +382,7 @@ test('a session that takes no answer from here shows its request without a butto
   f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, canAnswer: false }] });
   await f.wait();
   assert.deepEqual(f.buttons(), []);
-  assert.equal(f.root.querySelector('#conversation')!.textContent!.split('Réponds dans la session, sur ton poste.').length, 2);
+  assert.equal(f.root.querySelector('#conversation')!.textContent!.split('Réponds sur ton poste.').length, 2);
   assert.equal(f.field.readOnly, true);
   assert.equal(f.root.querySelector<HTMLButtonElement>('.chat-composer-stop-button')!.disabled, false);
 });
@@ -409,7 +409,7 @@ test('a card has its buttons only while the workstation says that it takes an an
   await t.test('no handle: the card that is answered in the terminal', async (t) => {
     const f = await reading(t, but(cards.bash, { approvalId: undefined }));
     assert.deepEqual(f.buttons(), []);
-    assert.match(f.root.textContent!, /Réponds dans la session, sur ton poste\./);
+    assert.match(f.root.textContent!, /Réponds sur ton poste\./);
     assert.doesNotMatch(f.root.textContent!, /Voir les autres choix|Afficher le poste/);
     bare = drawn(f);
   });
