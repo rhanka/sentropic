@@ -41,4 +41,5 @@
   - [x] Purge idle quota rows when called by the host.
   - [x] Add PostgreSQL retention for reports and their suspension history.
   - [x] Purge expired reports while preserving remembered steps.
+  - [x] Ship a checksummed PostgreSQL manifest for hosts.
 - [ ] **Lot 2**: CI green, review, publication on npm.

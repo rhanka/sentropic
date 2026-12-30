@@ -1,7 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 
-const sql = readFileSync(new URL('../assets/storage/postgres/security/001-security.sql', import.meta.url), 'utf8');
+const storage = new URL('../assets/storage/postgres/', import.meta.url);
+const sql = readFileSync(new URL('security/001-security.sql', storage), 'utf8');
+
+it('lists the independently installable security schema with its exact checksum', () => {
+  const manifest = JSON.parse(readFileSync(new URL('security/manifest.json', storage), 'utf8'));
+  expect(manifest).toEqual({ version: 1, assets: [{
+    id: 'cluster-mesh-pg/security/001-security@1', file: 'security/001-security.sql',
+    order: 1, dialect: 'postgresql', mode: 'transactional', fromVersion: 0, toVersion: 1,
+    requires: [], schemaRole: 'security', checksum: createHash('sha256').update(sql).digest('hex'),
+  }] });
+});
 
 it('ships the two tables of the security module, for the schema that the host gives', () => {
   const tables = Object.fromEntries([...sql.matchAll(/^CREATE TABLE (\S+) \(\n(.*?)^\);/gms)].map(([, name, body]) =>
@@ -17,3 +27,4 @@ it('ships the two tables of the security module, for the schema that the host gi
   });
   expect(sql).toContain('PRIMARY KEY (app, account, action)');
 });
+import { createHash } from 'node:crypto';

@@ -33,7 +33,10 @@ const strikeOf = (row: Row): StoredStrike => ({
   liftedAt: timeOrNull(row.lifted_at), cancelledAt: timeOrNull(row.cancelled_at),
 });
 
-/** PostgreSQL store. Install 001-security.sql before use. Every time is that of the PostgreSQL server. */
+/**
+ * Before use, hosts install the SQL listed in assets/storage/postgres/security/manifest.json.
+ * Verify its checksum, then replace __SECURITY_SCHEMA__ with the host schema.
+ */
 export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgresOptions): SecurityStore => {
   if (!/^[a-z_][a-z0-9_]{0,62}$/.test(schema)) throw new Error('security: invalid schema');
   const strikes = `"${schema}".security_strikes`;

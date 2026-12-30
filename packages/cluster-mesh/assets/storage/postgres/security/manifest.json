@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "cluster-mesh-pg/security/001-security@1",
+      "file": "security/001-security.sql",
+      "order": 1,
+      "dialect": "postgresql",
+      "mode": "transactional",
+      "fromVersion": 0,
+      "toVersion": 1,
+      "requires": [],
+      "schemaRole": "security",
+      "checksum": "073351c8a5657a2ab6a9ac1ef093759ad332ad1d96e3781ba83052c1050f9ab4"
+    }
+  ]
+}
