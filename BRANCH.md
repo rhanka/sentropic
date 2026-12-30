@@ -31,7 +31,7 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
 - [ ] **P1**: Copilot alone on the whole path.
   - [ ] A3
   - [x] A4
-  - [ ] A5
+  - [x] A5
   - [ ] A6
   - [ ] A7
   - [ ] A8
