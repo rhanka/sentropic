@@ -13,7 +13,7 @@ manifest.optional_host_permissions = Object.keys(siteByHost).map(host => `https:
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 await build({
-  entryPoints: { panel: 'src/panel/p0.ts', worker: 'src/worker/main.ts' },
+  entryPoints: { panel: 'src/panel/p0.ts', worker: 'src/worker/p0.ts' },
   outdir: output, bundle: true, format: 'esm', platform: 'browser', target: 'chrome116',
 });
 await cp('src/panel/panel.html', `${output}/panel.html`);
