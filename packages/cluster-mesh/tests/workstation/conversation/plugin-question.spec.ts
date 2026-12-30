@@ -65,6 +65,36 @@ it.each([false, true])('neither writes nor makes an id while nobody reads the qu
   } finally { uuid.mockRestore(); }
 });
 
+it('holds a question past the ten seconds of a hook, for a page that opens much later', async () => {
+  const { h, result, look, choose } = await question();
+  await h.advance(600_000);
+  h.ask(true);
+  const { id } = (await look()).asks[0];
+  for (let i = 0; i < 12; i++) {
+    await h.advance(5000);
+    h.ask(true); // The open page renews its lease.
+  }
+  expect((await look()).asks[0].id).toBe(id);
+  const decision = choose(id, 1);
+  await h.advance(100);
+  expect(await result).toEqual(decision);
+  expect(h.children.map(child => child.alive)).toEqual([false]);
+});
+
+it('starts another silent child when one ends, and leaves the question when none can run', async () => {
+  const { h, result } = await question();
+  await h.advance(3_600_000);
+  expect(h.children.map(child => child.alive)).toEqual([false, true]);
+  expect(h.children[1]!.argv).toEqual(['/usr/bin/env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin', 'sleep', '3600']);
+  h.children[1]!.exit(1);
+  await h.advance(0);
+  await h.advance(10_000);
+  expect(await state(result)).toBe('open');
+  await h.advance(1);
+  expect(await result).toEqual({});
+  expect(h.children).toHaveLength(2);
+});
+
 it('keeps the id of an agreement and never lends it to the next one', async () => {
   const { h, result, look, choose } = await question();
   h.ask(true);
@@ -119,14 +149,16 @@ it.each(['is not on the screen', 'is answered in the terminal', 'is followed by 
     if (why === 'is followed by another request') ask();
     await h.advance(1);
     expect(await result).toEqual({});
+    expect(h.children.map(child => child.alive)).toEqual([false]);
     h.ask(true);
     await h.advance(1000);
     expect(existsSync(h.file('ask'))).toBe(false);
   });
 
 it.each(['agent', 'mcp', 'print'])('never holds the question of another conversation (%s)', async why => {
-  const { result } = await question(why);
+  const { h, result } = await question(why);
   expect(await result).toEqual({});
+  expect(h.children).toEqual([]);
 });
 
 it('shows the question without an id once answers are stopped, and leaves it to the terminal', async () => {

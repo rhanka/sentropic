@@ -319,6 +319,7 @@ it.each([false, true])('releases a terminal request without a notice reader (tex
   h.state();
   await h.advance(0);
   expect(await h.reply()).toEqual({});
+  expect(h.children).toEqual([]);
   expect(existsSync(h.file('ask'))).toBe(false);
   h.ask(true);
   await h.advance(1000);

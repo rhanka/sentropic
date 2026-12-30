@@ -393,6 +393,20 @@ function decisionFor(ask, file, id, digest) {
   if ('answers' in file) return { behavior: 'allow', updatedInput: { ...ask.input, answers } }
 }
 
+// Claude goes on without a hook that spent ten seconds of its own time. Waiting
+// for a call to the host is not its own time, except for the clock. A silent
+// child keeps one such call open for as long as the question, and ends with it.
+async function hold($, done) {
+  let child, over = false
+  void done.then(() => { over = true; return child?.return() }).catch(() => {})
+  while (!over) {
+    child = $.process.spawn({ argv: ['/usr/bin/env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin', 'sleep', '3600'] })
+    let step
+    do step = await child.next(); while (!step.done)
+    if (step.value?.code !== 0) return
+  }
+}
+
 // One closure per dispatch, even for identical consecutive inputs.
 function response($, entry, workspace, prior, signal) {
   let finish, timer, offered, watching, stopped = false
@@ -409,6 +423,7 @@ function response($, entry, workspace, prior, signal) {
   else signal?.addEventListener('abort', abort, { once: true })
   const ready = Promise.resolve(prior).then(r => r && !Object.keys(r).length).catch(() => false)
   const result = ready.then(ok => ok ? done : prior)
+  if (entry.open) void ready.then(ok => ok && hold($, done)).catch(() => {})
   // Nobody reads. The id stays with its agreement, and the watch stops until then.
   function rest() {
     watching = undefined
