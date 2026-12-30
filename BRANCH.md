@@ -108,3 +108,4 @@
   - [x] Use the submitted answer's delivery status while its question remains visible.
 - [ ] **Lot 10 — PR 1443 button review**
   - [x] Put Confirm and Cancel in one equal-width row on question cards and retain the tool permission choices.
+  - [x] Use action titles and simple buttons for Remote disconnect, session stop, terminal paste and workstation enrollment.

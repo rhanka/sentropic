@@ -168,7 +168,7 @@ async function enroll(page) {
     await page.getByText(fingerprint, { exact: true }).waitFor();
     assert.deepEqual(await page.locator('dd').allTextContents(), [name, origin, fingerprint, 'View and control']);
     const opened = page.context().waitForEvent('page', { timeout: 15000 });
-    await page.getByRole('button', { name: 'Approve with passkey' }).click();
+    await page.getByRole('button', { name: 'Confirm' }).click();
     const popup = await opened;
     await popup.getByRole('button', { name: 'Sign in with passkey' }).waitFor({ timeout: 30_000 });
     assert.equal(new URL(popup.url()).origin, issuerOrigin);
@@ -354,7 +354,7 @@ async function cancellation(page) {
   await page.getByRole('button', { name: 'Disconnect Remote', exact: true }).click();
   // Stopping retires the current link. Only its replacement can carry a recovery challenge.
   const replacement = page.waitForEvent('websocket', { timeout: 15_000 }).then(socket => socket.waitForEvent('framereceived'));
-  await page.getByRole('button', { name: 'Confirm stop all', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
   const before = (await gate()).events.filter(({ t }) => t === 'term-in' || t === 'term-ctl');
   await assertStopped(page, before);
   await replacement;
