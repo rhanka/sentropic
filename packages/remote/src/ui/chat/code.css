@@ -442,6 +442,7 @@ st-chat-thread > .st-chatThread {
 }
 #conversation .st-chatQuestion__actions { justify-content: center; }
 #conversation .st-chatQuestion__actions button { font: var(--remote-chat-button) var(--st-font-sans); }
+#conversation .st-chatQuestion__actions button.st-button--primary { font-weight: 600; }
 @media (max-width: 47.999rem) {
   #conversation .st-chatQuestion__actions { display: grid; grid-template-columns: minmax(0, 1fr); }
 }

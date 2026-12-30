@@ -92,10 +92,11 @@
   - [x] Give Send and Stop native 44 px touch areas and check the corners and the approved artwork.
   - [x] Center the compact field, assert the fallback row heights and match the approved model caption.
   - [x] Read the visible conversation status after a general stop.
-- [ ] **Lot 8 — PR 1443 question card review**
+- [x] **Lot 8 — PR 1443 question card review**
   - [x] Give the composer distinct instructions for questions and requests in French and English.
   - [x] Reserve checkboxes for multiple choices and keep an existing written answer visible when a choice is made.
   - [x] Restore the tool line when the workstation question card leaves the thread.
   - [x] Omit model and effort labels when their current values are unknown.
   - [x] Match message typography and spacing in answerable questions, and stack the actions on phones.
   - [x] Give workstation question labels, prompts and descriptions their own typography and divide successive questions.
+  - [x] Update the 390 and 1440 px browser checks and capture cases in French and English.
