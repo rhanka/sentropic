@@ -4,6 +4,7 @@ import { sessionAnswers } from './answers.ts';
 import { commands } from './commands.ts';
 import type { Abilities } from './contract.ts';
 import { controls } from './controls.ts';
+import { reconcileEchoes } from './delivery.ts';
 import type { Draft } from './drafts.ts';
 import { conversationFeed } from './feed.ts';
 import type { Message, Permission } from './model.ts';
@@ -54,7 +55,10 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
 
   // Many events of one moment make one drawing.
   const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
-  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, said: (text, key) => actions.said(text, key) });
+  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, said: (text, key) => {
+    reconcileEchoes(actions.deliveries, feed.messages, feed.place);
+    actions.said(text, key);
+  } });
   /** The workstation refuses this conversation of Claude. The other tools say it for a moment, and take a text all the same. */
   const refusedHere = () => can().read === false && can().claude !== false;
   /** The same now, with nothing more on its way. A cut proves nothing. */
@@ -152,6 +156,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     // Keep the transcript through a cut. Only a live feed can confirm a pending request.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     const deliveries = surfaceOf(parent) ? actions.deliveries : [];
+    if (state === 'live') reconcileEchoes(deliveries, messages, feed.place);
     say(state, !messages.length && !deliveries.length);
     const now = Date.now();
     const pending = waitingIn(turn);

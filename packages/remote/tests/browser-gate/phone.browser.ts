@@ -434,8 +434,9 @@ async function drafted(t: TestContext) {
   return { ...session, send, input, text };
 }
 
-test('should take control once and submit one draft on a double tap', async t => {
-  const { desk, page, input, text, send } = await drafted(t);
+for (const reconnect of [false, true]) test('should show one echo of a double tap' + (reconnect ? ' after reconnect' : ''), async t => {
+  const session = await drafted(t);
+  const { desk, page, input, text, send } = session;
   assert.equal(acquires(desk), 0);
   desk.says.control = 'later';
   const { x, y } = await middle(send);
@@ -454,7 +455,10 @@ test('should take control once and submit one draft on a double tap', async t =>
   echo.user(text);
   echo.words('I will review the month.');
   echo.done();
-  desk.goOn(echo.events);
+  if (reconnect) await cut(session, async () => {
+    await page.getByText(fr('chat.feed.offline')).waitFor();
+    desk.goOn(echo.events);
+  }); else desk.goOn(echo.events);
   await page.getByRole('log').getByText('I will review the month.', { exact: true }).waitFor();
   assert.equal(await attempt.count(), 1);
   assert.equal(await received(page, text).count(), 1);

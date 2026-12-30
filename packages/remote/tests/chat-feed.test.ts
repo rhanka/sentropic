@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { CLOSED_MS, LONGEST_MS, QUIET_MS, conversationFeed } from '../src/ui/chat/feed.ts';
+import { reconcileEchoes } from '../src/ui/chat/delivery.ts';
+import type { Delivery } from '../src/ui/chat/delivery.ts';
 import { turnsOf } from '../src/ui/chat/model.ts';
 import type { Message, Permission } from '../src/ui/chat/model.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
@@ -105,6 +107,33 @@ test('a cut leaves the conversation on screen, and the page goes on from its pla
   assert.deepEqual([feed.state, shown()], ['live', 'a b c']);
   const [, again] = site.asked('bootstrap');
   assert.deepEqual([again.headers.get('x-remote-view'), again.headers.get('last-event-id')], ['v2', 'c' + (turns('a', 'b').length + 1)]);
+});
+
+test('replayed echoes match confirmed sends once and in order after their anchor', () => {
+  const messages = turnsOf(turns('same', 'anchor', 'one', 'two', 'three').map(event => event.data.state === 'user_message' ? {
+    ...event, data: { ...event.data, message: { content: 'OK' } },
+  } : event));
+  const place = {};
+  const deliveries: Delivery[] = (['applied', 'applied', 'unconfirmed'] as const).map((status, id) => ({
+    id, content: 'OK', after: 'assistant:anchor', place, status,
+  }));
+  const resumed = {};
+  reconcileEchoes(deliveries, messages, resumed);
+  reconcileEchoes(deliveries, messages, resumed);
+  assert.deepEqual(deliveries.map(({ echo, status }) => [echo, status]), [
+    ['user:one', 'applied'], ['user:two', 'applied'], [undefined, 'unconfirmed'],
+  ]);
+});
+
+test('a replayed prompt is neither a live echo nor a receipt for uncertain input', async (t) => {
+  const { site, feed, shown, said, receipts } = await opened(t, 'a');
+  feed.open(undefined);
+  const [event, ...answer] = pageOf(turn('b')).map((row, index) => ({ ...row, sequence: index + 1 }));
+  site.next.bootstrap = { continued: true, events: [{ ...event, data: { ...event.data, inputId: 'uncertain' } }, ...answer] };
+  feed.open('v2');
+  await flow();
+  assert.deepEqual([shown(), said], ['a b', []]);
+  assert.equal(receipts.some(data => (data as { inputId?: string }).inputId === 'uncertain'), false);
 });
 
 test('after a long absence the last turns take their place under the older ones, in one drawing', async (t) => {

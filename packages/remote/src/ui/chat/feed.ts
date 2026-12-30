@@ -149,7 +149,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     owedLimit ??= setTimeout(giveUp, OWED_MS);
   }
 
-  function apply(event: ChatEvent) {
+  function apply(event: ChatEvent, liveUserMessage = false) {
     const { state, approvalId } = event.type === 'status' ? event.data : {};
     if (state === 'approval_offers') {
       const { approvalIds: ids } = event.data;
@@ -175,7 +175,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
       begun = true;
       if (owed) owe(owed - 1);
     }
-    if (event.type === 'status') receipt(event.data);
+    if (event.type === 'status' && (state !== 'user_message' || liveUserMessage)) receipt(event.data);
     if (incoming) settle(); else changed();
     return true;
   }
@@ -211,6 +211,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     state(value: FeedState) {
       clearTimeout(closing);
       if (value === 'closed') closing = setTimeout(() => { erase(); state = 'closed'; changed(); }, CLOSED_MS);
+      if (value === 'offline') place = {};
       state = value === 'closed' ? 'offline' : value;
       empty ||= value === 'unavailable' && !messages().length;
       changed();
@@ -229,10 +230,12 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
       for (const event of events) apply(event);
       if (incoming) settle();
     },
-    apply(event: ChatEvent) {
-      const fresh = event.type === 'status' && event.data.state === 'user_message' && event.data.truncated !== true && !incoming && !owed &&
+    apply(event: ChatEvent, live: boolean) {
+      const fresh = live && event.type === 'status' && event.data.state === 'user_message' && event.data.truncated !== true && !incoming && !owed &&
         !messages().some(({ key }) => key === 'user:' + event.streamId);
-      if (apply(event) && fresh) said?.(String((event.data.message as Fields).content), 'user:' + event.streamId);
+      if (apply(event, fresh) && fresh && typeof event.data.inputId !== 'string') {
+        said?.(String((event.data.message as Fields).content), 'user:' + event.streamId);
+      }
     },
     receipt,
   };

@@ -16,7 +16,7 @@ export interface Consumer {
   state(value: FeedState): void;
   /** The answer of the site to a page that opens the conversation, or that lost its place in it. */
   start(from: Start): void;
-  apply(event: ChatEvent): void;
+  apply(event: ChatEvent, live: boolean): void;
   receipt?(data: Fields): void;
 }
 
@@ -133,7 +133,7 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
             return;
           }
           if (!event || !id || !cursorPattern.test(id)) throw new Resync();
-          give(() => consumer.apply({ ...row, type: event }));
+          give(() => consumer.apply({ ...row, type: event }, since !== Infinity));
           cursor = id;
           if (unsupported && event === 'status' && row.data?.state === 'capabilities' &&
               row.data.structuredDeltas === 'installed-qualified') {
