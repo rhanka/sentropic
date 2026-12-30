@@ -50,6 +50,7 @@
 - [x] `BR1414-EX3`: `packages/pages/deploy/v1/k8s/base/ingress.yaml`; reason: the follow address is public on the site host like `api/comments`, which the same rule already lists; impact: one `api/follow` alternative in that rule only, overlays replace the host argument unchanged; rollback: remove the alternative.
 - [x] `BR1414-EX4`: `packages/pages/shell/svelte/src/**`; reason: the reader shows who listens and the stop (screens S6); impact: one line under the panel title and one repeated question; rollback: revert the shell commits.
 - [x] `BR1414-EX5`: `apps/joint/src/config.ts`, `apps/instance/uses/pages.ts`; reason: the operator must be able to set `PAGES_FOLLOW_SENDING`; impact: one accepted name in each list; rollback: remove it.
+- [x] `BR1414-EX6`: `packages/pages/Makefile`, `.github/workflows/ci.yml`; reason: the `comment-follow-screenshots` artifact of the database gate, as for public access; impact: opt-in `PAGES_FOLLOW_SCREENSHOTS=1` only; rollback: remove the two blocks and the upload step.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
@@ -114,9 +115,9 @@
   - [x] Covered by `tests/page-list.test.ts`; shell exercised at 360, 390 and 1440 px in both languages and themes.
 - [ ] **Lot 1 finish — Person parameter and icon screen (DESIGN-3 section 4)**
   - [x] Server: a person parameter for waiting/stamping, per-person follow rows and stop, tool words for that person.
-  - [ ] Screen: one agent icon and its menu on the panel title line; short status words; per-comment waiting word.
-  - [ ] Tests: two people on one page, browser test of the icon/menu with 390/1440 light/dark screenshots as CI artifact.
-  - [ ] Switch `PAGES_FOLLOW_SENDING` off proves the page unchanged.
+  - [x] Screen: one agent icon and its menu on the panel title line; short status words in tu form; opposed Valider/Annuler buttons.
+  - [x] Tests: two people on one page, browser test of the icon/menu with 390/1440 light/dark screenshots as CI artifact.
+  - [x] Switch `PAGES_FOLLOW_SENDING` off proves the page unchanged (no display state, no icon).
 - [ ] **Lot N — Final validation**
   - [ ] Independent review of the branch.
   - [ ] CI green, database suite included (`make test-pages`, `test-pages-db`).
