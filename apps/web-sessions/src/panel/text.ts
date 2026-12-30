@@ -9,8 +9,8 @@ const messages = {
     wait: 'Capture once the answer is complete.', preview: 'Page structure preview',
     reviewed: 'I reviewed the preview', save: 'Save JSON',
     p1: {
-      activate: 'Enable Copilot', structure: 'Save structure', captureAnswer: 'Capture answer', captureEnd: 'Capture end',
-      unsupported: 'Only Copilot is ready.', teach: 'Show controls', teaching: 'Select the controls in the Copilot tab.',
+      activate: 'Enable Copilot', structure: 'Save structure', captureAnswer: 'Capture answer', captureEnd: 'Capture end', saveJson: 'Save JSON',
+      unsupported: 'Only Copilot is ready.', teach: 'Show controls', teaching: 'Select the controls in the Copilot tab.', controlsReady: 'Copilot controls ready.',
       recipe: 'Recipe file', apply: 'Apply recipe', fingerprint: 'Compare this fingerprint with the one you received.',
       sessions: 'Conversations', add: 'Add chat', empty: 'No conversations added.', bind: 'First question',
       bindHelp: 'Confirm that this is the first question of the conversation you want to add.',
@@ -47,8 +47,8 @@ const messages = {
     wait: 'Faites la dernière capture une fois la réponse terminée.', preview: 'Aperçu de la structure de la page',
     reviewed: 'J’ai lu l’aperçu', save: 'Enregistrer le JSON',
     p1: {
-      activate: 'Activer Copilot', structure: 'Enregistrer structure', captureAnswer: 'Capturer réponse', captureEnd: 'Capturer fin',
-      unsupported: 'Seul Copilot est prêt.', teach: 'Montrer commandes', teaching: 'Sélectionnez les commandes dans l’onglet Copilot.',
+      activate: 'Activer Copilot', structure: 'Structure', captureAnswer: 'Capturer réponse', captureEnd: 'Capturer fin', saveJson: 'Enregistrer JSON',
+      unsupported: 'Seul Copilot est prêt.', teach: 'Montrer commandes', teaching: 'Sélectionnez les commandes dans l’onglet Copilot.', controlsReady: 'Les commandes Copilot sont prêtes.',
       recipe: 'Fichier recette', apply: 'Appliquer recette', fingerprint: 'Comparez cette empreinte à celle que vous avez reçue.',
       sessions: 'Conversations', add: 'Ajouter conversation', empty: 'Aucune conversation ajoutée.', bind: 'Première question',
       bindHelp: 'Confirmez que c’est la première question de la conversation à ajouter.',
