@@ -160,6 +160,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
   const commands = new VolatileCommands();
   return {
     submitChat: createCommands(clock, commands, broker, deliveries(clock, commands)),
+    uploadChatFile: broker.uploadChatFile.bind(broker),
     chatReceipts: (view: ChatView) => commands.receipts(view, clock.now()),
     isAccepting: () => broker.isAccepting(),
     resolveChatView: broker.resolveChatView.bind(broker),

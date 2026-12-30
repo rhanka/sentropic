@@ -22,6 +22,7 @@ import type {
 import type { ControlStateStore } from '../server/control-state-store.ts';
 import { CATALOGUE_RECORD_MAX_BYTES, recordLength } from '../server/jcs-wire.ts';
 import { ChatWatch } from './chat-watch.ts';
+import { transferFile, uploadRefusal, type FileUpload, type UploadResult } from './chat-upload.ts';
 import type { ChatSink, ChatCheckpoint } from './chat-watch.ts';
 import { BrowserCatalogue } from './catalogue.ts';
 import type { PaneSummary } from './pane-summary.ts';
@@ -1932,7 +1933,10 @@ export class RemoteBroker {
       mapping.chat?.watch?.receiveOptions(record);
       return;
     }
-    if (record.t === 'x-sx-file') return;
+    if (record.t === 'x-sx-file') {
+      mapping.chat?.watch?.onFile?.(record);
+      return;
+    }
     // Leave the original binding live for exits and withdrawals. Ignore all
     // further stream frames, including gaps, without advancing either cursor.
     if (channel.waitingForObserve && (record.t === 'term.out' || record.t === 'term.gap' || record.t === 'term.opened')) {
@@ -2817,6 +2821,78 @@ export class RemoteBroker {
     return pending;
   }
 
+  readonly #uploads = new Set<string>();
+
+  async uploadChatFile(session: BrowserSession, view: ChatView, file: FileUpload & {
+    epoch: number; revision: number; key: string;
+  }): Promise<UploadResult> {
+    const browser = this.#browsers.get(view.connectionId);
+    const channel = browser?.channels.get(view.ch);
+    const mapping = channel?.mapping;
+    const watch = mapping?.chat?.watch;
+    const lease = channel?.lease;
+    const grant = browser?.controlGrant;
+    const audit = this.#auditGate;
+    const fence = this.#authorizationFence;
+    const options = watch?.options;
+    if (!audit?.isHealthy() || !this.#stepUpGate) return uploadRefusal('file-cut');
+    if (!browser || !channel || !mapping || !grant || !lease || lease.epoch !== file.epoch) {
+      return uploadRefusal('not-controller');
+    }
+    if (!watch || !options?.files || options.revision !== file.revision) return uploadRefusal('file-type');
+    const allowed = () => !file.signal.aborted && !watch.closed && watch.options === options &&
+      this.resolveChatView(session, view.chatViewRef, view.sid) === view &&
+      channel.mapping === mapping && !channel.sync && !channel.parked &&
+      channel.lease === lease && lease.graceAt === undefined && lease.idleAt > this.#clock.now() &&
+      browser.controlGrant === grant && this.#authorizationFence === fence &&
+      audit.isHealthy() && this.#mutateDecision(browser, channel, 1).ok;
+    const linked = () => !mapping.link.quiet && mapping.link.node.link === mapping.link;
+    if (!allowed()) return uploadRefusal('not-controller');
+    if (!linked()) return uploadRefusal('file-cut');
+    const target = JSON.stringify([view.tenantId, view.meshId, view.nodeId, view.enrolmentRef, view.sid]);
+    if (this.#uploads.has(target)) return { status: 409, reason: 'file-cut' };
+    this.#uploads.add(target);
+    const upload = createHash('sha256').update(JSON.stringify([session.siteSessionId, file.epoch, file.key])).digest('hex');
+    const { ch, link } = mapping;
+    const meta = { opId: audit.newOpId(), nodeId: view.nodeId, sid: view.sid, connectionId: browser.id,
+      epoch: file.epoch, byteCount: file.size };
+    let intended = false;
+    let started = false;
+    let kept = false;
+    try {
+      if (this.#canMutate && !await this.#canMutate()) return uploadRefusal('file-cut');
+      if (!allowed()) return uploadRefusal('not-controller');
+      intended = true;
+      if (!await audit.commitIntent('sx-file-intent', meta) || !linked()) return uploadRefusal('file-cut');
+      if (!allowed()) return uploadRefusal('not-controller');
+      const result = await transferFile(file, this.#clock, (n, of, dataB64) => {
+        if (!allowed() || !linked()) return false;
+        started = true;
+        return this.#sendTrunk(link, { t: 'x-sx-file', ch, kind: 'piece', upload, n, of, dataB64,
+          ...(n === 0 ? { name: file.name, size: file.size, sha256: file.sha256, epoch: file.epoch,
+            grantExpiresAtMs: Math.min(grant.expiresAtMs, lease.leaseExpiresAtMs) } : {}) });
+      }, receive => {
+        watch.cancelUpload = () => receive();
+        watch.onFile = reply => { if (reply.upload === upload) receive(reply); };
+      });
+      kept = 'file' in result;
+      if (file.signal.aborted || !linked()) return uploadRefusal('file-cut');
+      return allowed() ? result : uploadRefusal('not-controller');
+    } catch {
+      return uploadRefusal('file-cut');
+    } finally {
+      watch.cancelUpload = watch.onFile = undefined;
+      try {
+        if (started && !kept && channel.mapping === mapping && linked()) {
+          this.#sendTrunk(link, { t: 'x-sx-file', ch, kind: 'drop', upload });
+        }
+      } finally {
+        this.#uploads.delete(target);
+        if (intended) audit.recordOutcome('sx-file-outcome', { ...meta, outcome: kept ? 'applied' : 'refused' });
+      }
+    }
+  }
+
   #input(browser: Browser, channel: Channel | undefined, record: Input): void {
     const lease = channel?.lease;
     const mapping = channel?.mapping;
@@ -3495,6 +3571,7 @@ export class RemoteBroker {
     const lease = channel.lease;
     if (!lease) return;
     channel.lease = undefined;
+    channel.mapping?.chat?.watch?.cancelUpload?.();
     // One dedicated timer per lease, independent of the 1 s sweep (§4.3.2).
     lease.cancelExpiry?.();
     lease.cancelExpiry = undefined;

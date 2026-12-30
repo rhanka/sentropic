@@ -1,5 +1,5 @@
 import { isSxRecord, isSxWatch, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
-import type { SessionOptionsState, SxEvent, SxWatch } from '#cluster-mesh/trunk';
+import type { SessionFileResponse, SessionOptionsState, SxEvent, SxWatch } from '#cluster-mesh/trunk';
 import { CreditLedger, windowBytes, windowRecords } from './flow.ts';
 import type { BrokerClock } from './protocol.ts';
 
@@ -35,6 +35,7 @@ export class ChatWatch {
   #pending = 0;
   options?: SessionOptionsState;
   cancelUpload?: () => void;
+  onFile?: (reply: SessionFileResponse) => void;
 
   constructor(ch: number, sid: string, sink: ChatSink, live: () => boolean,
               send: (grant: Grant) => boolean, checkpoint?: ChatCheckpoint) {
