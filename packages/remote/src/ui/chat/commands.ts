@@ -227,12 +227,12 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   }
   function reconcile(data: Fields) {
     if (typeof data.inputId !== 'string') return;
-    const value = data.state === 'user_message' ? 'applied' : data.disposition;
-    if (value !== 'applied' && value !== 'refused' && value !== 'uncertain') return;
-    if (current?.key === data.inputId) finish(value);
-    else if (value !== 'uncertain') {
+    const disposition = data.state === 'user_message' ? 'applied' : data.disposition;
+    if (disposition !== 'applied' && disposition !== 'refused' && disposition !== 'uncertain') return;
+    if (current?.key === data.inputId) finish(disposition);
+    else if (disposition !== 'uncertain') {
       const earlier = deliveries.find(entry => entry.inputId === data.inputId && entry.status === 'uncertain');
-      if (earlier) { earlier.status = value; changed(); }
+      if (earlier) { earlier.status = disposition; changed(); }
     }
   }
 

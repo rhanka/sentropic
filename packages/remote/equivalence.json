@@ -125,6 +125,7 @@
     "src/ui/chat/SettingsMenu.svelte",
     "src/ui/chat/Turn.svelte",
     "src/ui/chat/answers.ts",
+    "src/ui/chat/delivery.ts",
     "src/ui/chat/code.css",
     "src/ui/chat/commands.ts",
     "src/ui/chat/contract.ts",
