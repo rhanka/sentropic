@@ -102,3 +102,21 @@ test('panel binds an approved question, recovers an uncertain draft and follows 
   assert.deepEqual(JSON.parse(JSON.stringify(result.follow)), { id: 'saved', cursor: 'new-question' });
   assert.ok(result.streamed && result.stopped);
 });
+
+test('confirmation is text only, with Valider on the left and focus on Annuler in French', async () => {
+  for (const [locale, validate, cancel] of [['fr-FR', 'Valider', 'Annuler'], ['en-US', 'Confirm', 'Cancel']]) {
+    const result = await onPage(`<main lang="${locale}"></main>`, ['panel/confirm', 'panel/text'], () => {
+      fixture.confirmAction('Synthetic confirmation', () => {});
+      const buttons = [...document.querySelectorAll('dialog button')];
+      return JSON.stringify({
+        buttons: buttons.map(button => [button.textContent, button.children.length]),
+        focused: document.activeElement.textContent,
+        teaching: fixture.text.p1.teachingLabels.confirm,
+      });
+    }, () => {
+      Object.defineProperty(navigator, 'language', { value: document.querySelector('main').lang });
+      HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
+    });
+    assert.deepEqual(JSON.parse(result), { buttons: [[validate, 0], [cancel, 0]], focused: cancel, teaching: validate });
+  }
+});

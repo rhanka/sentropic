@@ -51,3 +51,4 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
   - [x] B10
   - [x] B11
 - [ ] **Final gates**: `validate-web-sessions`, `validate-llm-mesh`, review by another model family, owner's trial.
+  - [x] Apply the P1 follow-up corrections with synthetic regressions.
