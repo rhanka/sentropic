@@ -1183,11 +1183,11 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
     /** It was answered on the workstation. */
     end() { desk.goOn([over()]); },
     /** Another request comes at once in its place, and is on screen. */
-    async next(name: string) {
+    async next(name: string, seen = 'make chart DAY=' + name, ask = command(seen)) {
       const before = over();
       last = name;
-      desk.goOn([before, { ...events.at(-1)!, sequence: ++at, data: { ...events.at(-1)!.data, ...command('make chart DAY=' + name), displayId: name, toolCallId: name } } as ChatEvent]);
-      await request.getByText('make chart DAY=' + name, { exact: true }).waitFor({ timeout: 5_000 });
+      desk.goOn([before, { ...events.at(-1)!, sequence: ++at, data: { ...events.at(-1)!.data, ...ask, displayId: name, toolCallId: name } } as ChatEvent]);
+      await request.getByText(seen, { exact: true }).waitFor({ timeout: 5_000 });
     },
     late: () => page.evaluate(() => Number(document.body.dataset.late)),
   };
@@ -1389,6 +1389,69 @@ test('should answer a question by confirming a selected option, as the place tha
   assert.deepEqual(sent.map(({ approvalId, argsDigest, ...answer }) => answer), [{ decision: 'allow-once', answers: [{ options: [1] }] }]);
 });
 
+const option = (label: string, description = '') => ({ label, description });
+/** One call with a question of each kind. */
+const four = [
+  JSON.parse(databaseQuestion().target).questions[0],
+  { question: 'Which tests run on each change?', header: 'Tests', multiSelect: true,
+    options: [option('Unit', 'The menu alone.'), option('Screen', 'The page in a browser.'), option('Site', 'The page with its site.')] },
+  { question: 'What is the new file called?', header: 'Name', multiSelect: false, options: [option('menu-focus'), option('menu-escape')] },
+  { question: 'When does it go out?', header: 'Release', multiSelect: false, options: [option('Today', 'With the change of the menu.'), option('Next week')] },
+];
+const asking = (...questions: typeof four) => ({ toolName: 'AskUserQuestion', target: JSON.stringify({ questions }), detail: questions[0].question });
+/** The card is on the screen from its title to its last line. The page is kept as it is then, in both colours. */
+async function pictured(page: Page, request: Locator, name: string, width: number, height = 844) {
+  await page.setViewportSize({ width, height });
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+  await request.scrollIntoViewIfNeeded();
+  assert.deepEqual([await inSight(request), await page.evaluate(() => document.documentElement.scrollWidth)], [true, width], name);
+  for (const mode of ['light', 'dark']) {
+    await page.evaluate((value) => { document.documentElement.dataset.colorMode = value; }, mode);
+    await page.screenshot({ path: `/shots/remote-question-${name}-${width}-${mode}.png`, animations: 'disabled' });
+  }
+}
+
+for (const width of [390, 1440]) test('should show each question of a call whole, and send four answers together, at ' + width, async (t) => {
+  const { page, request, sent, next } = await answering(t, asking(four[0]), questionTitle);
+  await pictured(page, request, 'one', width);
+  await next('several', four[1].question, asking(four[1]));
+  await pictured(page, request, 'several', width);
+  await next('four', four[3].question, asking(...four));
+  await pictured(page, request, 'four', width, 1_600);
+  await page.setViewportSize({ width, height: 844 });
+  for (const label of ['SQLite', 'Site', 'Unit', 'Today']) await request.getByText(label, { exact: true }).tap();
+  const send = async () => {
+    const answer = request.getByRole('button', { name: words('fr').answer, exact: true });
+    await answer.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(READ_MS);
+    await answer.tap();
+  };
+  await send();
+  await request.getByText(words('fr').each.replace('{header}', 'Name'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.deepEqual(sent, [], 'one question has no answer yet');
+  await request.getByRole('textbox', { name: words('fr').alternative }).nth(2).fill('menu-keyboard');
+  await send();
+  await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.deepEqual(sent.map(({ approvalId, argsDigest, ...answer }) => answer), [{ decision: 'allow-once',
+    answers: [{ options: [1] }, { options: [0, 2] }, { options: [], words: 'menu-keyboard' }, { options: [0] }] }]);
+});
+
+test('should show whole, with one line and no button, the questions that are answered on the workstation', async (t) => {
+  const asked = four.slice(0, 2);
+  const turn = tape('report');
+  turn.user('Add a regression test for Escape.');
+  turn.tool('ask', 'AskUserQuestion', { questions: asked });
+  // The workstation knows that the agent waits, and not for what.
+  turn.emit('status', { ...saveMenuTest().at(-1)!.data, toolName: 'unknown', target: 'terminal', scope: 'terminal', detail: 'permission prompt' });
+  const { page, conversation } = await opened(t, turn.events);
+  const request = conversation.locator('.st-chatRequest').filter({ hasText: questionTitle });
+  await request.waitFor({ timeout: 5_000 });
+  assert.deepEqual(await request.locator('.argument code').allTextContents(), asked.flatMap(({ question, options }) =>
+    [question, ...options.map(({ label, description }: ReturnType<typeof option>) => '• ' + label + (description && ' — ' + description))]));
+  assert.deepEqual([await request.getByText(fr('chat.ask.terminal'), { exact: true }).count(), await request.getByRole('button').count()], [1, 0]);
+  for (const width of [390, 1440]) await pictured(page, request, 'workstation', width);
+});
+
 test('should draw a sign that no one sees apart from the same letters typed in the command', async (t) => {
   const { page, request } = await answering(t, command('rm -r "week 50\u00a0" # not "week 50\\u00a0"\r\nls\u3164-a \u202e# olleh'));
   const code = request.locator('.st-chatPermission__desc code');
@@ -1476,7 +1539,7 @@ for (const width of [390, 1440]) test('should update only the last answer model 
     await update('claude-sonnet-4-5');
     assert.deepEqual(await send.boundingBox(), place);
     assert.ok(await request.evaluate((el, before) => el === before, card));
-    if (question) assert.equal(await request.getByRole('radio', { name: /SQLite/ }).isChecked(), true);
+    if (question) assert.equal(await request.getByRole('checkbox', { name: /SQLite/ }).isChecked(), true);
     else assert.ok(await yes.isEnabled());
     assert.deepEqual(await field.evaluate((el: HTMLTextAreaElement) =>
       [el === document.activeElement, el.value, el.selectionStart, el.selectionEnd]), [true, 'My draft', 3, 3]);
