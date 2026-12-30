@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { questionFields, selections, type Question } from '../src/ui/chat/questions.ts';
+import { chosenIn, questionFields, receiptOf, selections, type Question } from '../src/ui/chat/questions.ts';
 
 const limits = { selections: 16, characters: 10 };
 const single: Question = {
@@ -31,4 +31,25 @@ test('no partial, mixed, repeated, out-of-bounds or oversized answer leaves the 
   }
   assert.equal(selections([single, several], [first, second], { ...limits, selections: 1 }), undefined);
   assert.equal(selections([single, single], [first, words], limits), undefined);
+});
+
+test('a card sends one answer for each of its questions, and nothing that it does not offer', () => {
+  const read = (value: unknown, groups = [single, several]) => chosenIn(groups, typeof value === 'string' ? value : JSON.stringify(value));
+  const good = [{ options: [1] }, { options: [2, 0] }];
+  assert.deepEqual(read(good), good);
+  const written = [{ options: [0] }, { options: [], words: 'my reply' }];
+  assert.deepEqual(read(written), written);
+  const [one, two] = good;
+  for (const value of ['', 'deny', '1', 'null', '{}', '"ab"', [], [one], [one, two, two], [one, null], [one, {}], [one, { options: [] }], [one, { options: [3] }],
+    [one, { options: [-1] }], [one, { options: [0.5] }], [one, { options: ['1'] }], [one, { options: [1, 1] }], [{ options: [0, 1] }, two],
+    [{ options: [], words: 'x' }, two], [one, { options: [0], words: 'x' }], [one, { options: [], words: ' ' }], [one, { options: [], words: 5 }]]) {
+    assert.equal(read(value), undefined, JSON.stringify(value));
+  }
+});
+
+test('the receipt puts each answer under its question', () => {
+  assert.deepEqual(receiptOf([{ options: [1] }, { options: [], words: 'my reply' }, { options: [0, 2] }]), [
+    { fieldId: 'choice-0', type: 'selection', optionIds: ['1'] }, { fieldId: 'choice-1', type: 'text', text: 'my reply' },
+    { fieldId: 'choice-2', type: 'selection', optionIds: ['0', '2'] },
+  ]);
 });

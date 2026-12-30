@@ -202,17 +202,10 @@ function answerForm(doc: Document, choose: (value: string) => void) {
       // Buttons that come back are new under the finger.
       if (shown?.disabled && !block.disabled) for (const part of since.keys()) since.set(part, win.performance.now());
       shown = block;
-      const { args = [], options = [], choices, labels, toolName } = block;
+      const { args = [], choices, labels, toolName } = block;
       frame.setAttribute('aria-label', toolName);
       asked.update(args, toolName);
-      const list = options.flatMap((choice) => {
-        const under = make(doc, 'p');
-        spell(under, choice.description ?? '');
-        const label = choices.length ? button(choice, frame, 'secondary') : make(doc, 'p');
-        if (!choices.length) spell(label, choice.label);
-        return [label, ...(choice.description ? [under] : [])];
-      });
-      place(frame, [asked.node, ...list, end]);
+      place(frame, [asked.node, end]);
       write(below, labels.more ?? '');
       const row = choices.map((choice, at) => button(choice, actions, at < choices.length - 1 ? 'primary' : 'secondary'));
       place(actions, [...row.slice(0, -1), more, ...row.slice(-1)]);
@@ -239,7 +232,7 @@ function permission(doc: Document, say: Say): Part<'permission'> {
       shown = block;
       const { labels, choices } = block;
       const here = choices.length > 0;
-      const readable = here || !!block.args?.length || !!block.options?.length;
+      const readable = here || !!block.args?.length;
       if (readable) form ??= answerForm(doc, (value) => say('st-permission-choice', { toolCallId: shown.toolCallId, value }));
       else { form?.close(); form = undefined; }
       form?.update(block);

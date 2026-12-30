@@ -11,6 +11,8 @@ import { spotIn } from './line.ts';
 import type { Spot } from './line.ts';
 import { plain } from './model.ts';
 import type { Block, Message, Permission, Tool } from './model.ts';
+import { chosenIn } from './questions.ts';
+import type { Question } from './questions.ts';
 import { askedOf, requestOf } from './request.ts';
 
 export interface Reading {
@@ -33,7 +35,12 @@ export interface Reading {
 export type RequestBlock = Extract<ChatBlock, { type: 'permission' }> & {
   readonly delivery?: MessageKey;
   readonly expiresAt?: number;
+  /** What the agent asks, one after the other. All the answers leave together. */
+  readonly questions?: readonly Question[];
 };
+/** One of the buttons of the card, or an answer to each of its questions. */
+const offers = ({ choices, questions }: RequestBlock, value: string) =>
+  choices.some((choice) => choice.value === value) || (questions !== undefined && chosenIn(questions, value) !== undefined);
 
 // How a turn ended, when that needs a word.
 const ENDS = new Map<string, MessageKey>([
@@ -94,7 +101,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   listen(thread, 'st-thread-older', ({ byHand }) => older(byHand));
   listen(thread, 'st-permission-choice', ({ toolCallId, value }) => {
     const card = [...drawn.values()].flatMap(({ message }) => message.blocks).find(({ id }) => id === toolCallId);
-    if (card?.type !== 'permission' || card.disabled || ![...card.options ?? [], ...card.choices].some((choice) => choice.value === value)) return;
+    if (card?.type !== 'permission' || card.disabled || !offers(card, value)) return;
     const offer = cards.get(toolCallId);
     if (!offer) return;
     const { request, revision } = offer;
@@ -149,7 +156,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const asked = raw ? askedOf(block.tool, raw, t(doc, 'chat.file'), (code) => t(doc, 'chat.unseen', { code })) : undefined;
     if (asked && !refused && answerable) {
       cards.set(id, { request: block, revision: revisionOf(block) });
-      const choices = asked.options ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
+      const choices = asked.questions ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
         : [{ value: 'allow-once', label: t(doc, 'chat.answer.once') }, { value: 'deny', label: t(doc, 'chat.answer.no') }];
       return { ...shown, ...asked, choices, disabled: !open, ...(open ? {} : { chosen }),
         labels: { title, more: t(doc, 'chat.answer.more'), fallbackAction: lost ? t(doc, 'chat.ask.terminal') : '' } };

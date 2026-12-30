@@ -87,8 +87,11 @@ test('a request that is answered on the page is shown whole: what this page does
   assert.deepEqual(names('Edit', { ...edit, replace_all: true }), ['replace_all', 'File', 'change']);
   assert.deepEqual(names('Bash', { command: 'ls', description: '', timeout: 5, run_in_background: true }), ['run_in_background', 'command', 'description', 'timeout']);
   assert.deepEqual(names('WebFetch', { offset: 0, prompt: 'b', url: 'a' }), ['url', 'prompt', 'offset']);
-  assert.deepEqual(asked('AskUserQuestion', { questions: [question] }), { args: [{ name: 'Base', text: 'Which one?' }],
-    options: [{ value: '0', label: 'A', description: 'First' }, { value: '1', label: 'B', description: '' }] });
+  assert.deepEqual(asked('AskUserQuestion', { questions: [question] }), {
+    args: [{ name: 'Base', lines: [{ text: 'Which one?' }, { text: '• A — First' }, { text: '• B' }] }],
+    questions: [{ header: 'Base', question: 'Which one?', multiSelect: false, freeText: false,
+      options: [{ value: '0', label: 'A', description: 'First' }, { value: '1', label: 'B', description: '' }] }],
+  });
   const [option] = question.options;
   for (const [tool, args] of [
     ['Bash', '{"command":"ls"'], ['Bash', '{"command":"ls",}'], ['Bash', ''], ['Bash', 'null'], ['Bash', '["ls"]'], ['Bash', '[]'], ['Bash', '{"command":"ls","__proto__":1}'],
@@ -123,7 +126,7 @@ test('a field in another form than its own leaves a request without a button: "f
 });
 
 test('a question has a button for each option that an answer can name, and none when two of them look alike', () => {
-  const shown = (options: object[]) => asked('AskUserQuestion', { questions: [{ ...question, options }] })?.options?.map(({ value }) => value);
+  const shown = (options: object[]) => asked('AskUserQuestion', { questions: [{ ...question, options }] })?.questions?.[0].options.map(({ value }) => value);
   const many = (count: number) => Array.from({ length: count }, (_, at) => ({ label: 'Option ' + at, description: '' }));
   assert.deepEqual([shown(many(64))!.at(-1), shown(many(65))], ['63', undefined], 'an answer names a place from 0 to 63');
   assert.equal(shown([{ label: 'A', description: 'x' }, { label: 'A', description: 'x' }]), undefined);
@@ -140,7 +143,9 @@ test('a sign that no one sees never looks like the same letters typed in the req
     { lines: [{ text: 'a', change: 'removed' }, { text: [{ text: 'a' }, back], change: 'added' }, { text: '' }] }, 'a change that no eye would see');
   assert.deepEqual(change('\u00a0', '\\u00a0'), { lines: [{ text: [space], change: 'removed' }, { text: '\\u00a0', change: 'added' }] }, 'one put in the place of the other');
   assert.deepEqual(asked('AskUserQuestion', { questions: [{ ...question, header: 'Base\u00a0', question: '\u00a0?', options: [{ label: 'A', description: '\r' }, { label: 'B\u00a0', description: '' }] }] }),
-    { args: [{ name: [{ text: 'Base' }, space], text: [space, { text: '?' }] }], options: [{ value: '0', label: 'A', description: [back] }, { value: '1', label: [{ text: 'B' }, space], description: '' }] });
+    { args: [{ name: [{ text: 'Base' }, space], lines: [{ text: [space, { text: '?' }] }, { text: [{ text: '• A — ' }, back] }, { text: [{ text: '• B' }, space] }] }],
+      questions: [{ header: [{ text: 'Base' }, space], question: [space, { text: '?' }], multiSelect: false, freeText: false,
+        options: [{ value: '0', label: 'A', description: [back] }, { value: '1', label: [{ text: 'B' }, space], description: '' }] }] });
   // Fillers that are blank, joints, marks of direction, variants, labels, private signs, half a letter.
   for (const sign of ['\u115f', '\u1160', '\u3164', '\uffa0', '\u2800', '\u200b', '\u00ad', '\u202e', '\u2066', '\ufe0f', '\u2028', '\u3000', '\x1b', '\x7f', '\ue000', '\u{e0061}', '\ud800']) {
     const name = 'U+' + sign.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
