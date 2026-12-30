@@ -1,4 +1,20 @@
 import { browser } from '../browser.js';
+import { sitePattern } from '../sites/addresses.js';
+
+function refreshStructureScript() {
+  void navigator.locks.request('p0-sites', async () => {
+    const id = 'web-sessions-structure';
+    const { p0 } = await browser.storage.local.get('p0');
+    const pattern = p0 && p0.expiresAt > Date.now() && sitePattern(p0.origin.slice(0, -1)) === p0.origin
+      && await browser.permissions.contains({ origins: [p0.origin] }) ? p0.origin : undefined;
+    const [previous] = await browser.scripting.getRegisteredContentScripts({ ids: [id] });
+    if (previous?.matches[0] === pattern) return;
+    if (previous) await browser.scripting.unregisterContentScripts({ ids: [id] });
+    if (pattern) await browser.scripting.registerContentScripts([{
+      id, matches: [pattern], js: ['structure.js'], allFrames: false, persistAcrossSessions: false,
+    }]);
+  }).catch(() => { /* The explicit capture may still inject into the granted document. */ });
+}
 
 browser.runtime.onInstalled.addListener(() => {
   void browser.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
@@ -15,4 +31,7 @@ function checkExpiry() {
 }
 
 browser.runtime.onStartup.addListener(checkExpiry);
+browser.runtime.onStartup.addListener(refreshStructureScript);
+browser.storage.onChanged.addListener((changes, area) => { if (area === 'local' && 'p0' in changes) refreshStructureScript(); });
+browser.permissions.onRemoved.addListener(refreshStructureScript);
 browser.alarms.onAlarm.addListener(({ name }) => { if (name === 'p0-expiry') checkExpiry(); });

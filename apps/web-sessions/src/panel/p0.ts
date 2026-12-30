@@ -1,6 +1,6 @@
 import { browser, siteLeaseMs } from '../browser.js';
-import { pageStructure } from '../page/structure.js';
-import { siteByHost, sitePattern } from '../sites/addresses.js';
+import type { pageStructure } from '../page/structure.js';
+import { sitePattern } from '../sites/addresses.js';
 import { text } from './text.js';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -11,7 +11,6 @@ const preview = get<HTMLTextAreaElement>('preview');
 const confirmed = get<HTMLInputElement>('confirmed');
 const status = get('status');
 const help = get('help');
-const origins = Object.keys(siteByHost).map(host => `https://${host}`);
 const stages = ['waiting', 'answering', 'finished'] as const;
 let origin: string | undefined;
 let candidate: string | undefined;
@@ -25,7 +24,9 @@ async function refresh() {
   const active = (await browser.tabs.query({ currentWindow: true })).find(tab => tab.active);
   candidate = sitePattern(active?.url);
   status.textContent = origin ? text.on : text.off;
-  get('address').textContent = (origin ?? candidate)?.slice(0, -2) ?? '';
+  const selected = (origin ?? candidate)?.slice(0, -2);
+  const unknown = active?.url?.startsWith('https://') ? new URL(active.url).origin : '';
+  get('address').textContent = selected ?? unknown;
   help.textContent = origin || candidate ? '' : text.open;
   toggle.hidden = !origin && !candidate;
   toggle.textContent = origin ? text.disable : text.enable;
@@ -40,6 +41,18 @@ function resetCapture() {
   confirmed.checked = false;
   save.disabled = true;
   get('review').hidden = true;
+}
+
+async function captureDocument(id: number, expected: string) {
+  const [frame] = await browser.scripting.executeScript({ target: { tabId: id, frameIds: [0] }, func: () => location.origin, args: [] });
+  const documentId = frame?.documentId;
+  if (!documentId || frame.result !== expected) return null;
+  const read = () => browser.tabs.sendMessage<ReturnType<typeof pageStructure>>(id,
+    { type: 'web-sessions:structure', origin: expected }, { documentId });
+  try { return await read(); } catch {
+    await browser.scripting.executeScript({ target: { tabId: id, documentIds: [documentId] }, files: ['structure.js'] });
+    return read();
+  }
 }
 
 toggle.onclick = async () => {
@@ -81,10 +94,9 @@ capture.onclick = async () => {
       started = performance.now();
     }
     if (tabId === undefined || !await browser.permissions.contains({ origins: [origin] })) throw Error();
-    const [injection] = await browser.scripting.executeScript({ target: { tabId, frameIds: [0] },
-      func: pageStructure, args: [origin.slice(0, -2), origins] });
-    if (!injection?.result) throw Error();
-    snapshots.push({ stage, elapsedMs: Math.round(performance.now() - started), page: injection.result });
+    const page = await captureDocument(tabId, origin.slice(0, -2));
+    if (!page) throw Error();
+    snapshots.push({ stage, elapsedMs: Math.round(performance.now() - started), page });
     capture.textContent = stage === 'waiting' ? text.answering : stage === 'answering' ? text.finished : text.start;
     help.textContent = stage === 'waiting' ? text.prompt : stage === 'answering' ? text.wait : '';
     if (stage === 'finished') {

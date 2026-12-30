@@ -5,7 +5,8 @@ const require = createRequire(import.meta.url);
 const { build, transform } = require(process.env.ESBUILD_MODULE || 'esbuild');
 const { code } = await transform(await readFile('src/sites/addresses.ts', 'utf8'), { loader: 'ts', format: 'esm' });
 const { siteByHost } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
-const output = 'artifacts/sessions-ia';
+const artifacts = 'artifacts';
+const output = `${artifacts}/sessions-ia`;
 const manifest = JSON.parse(await readFile('manifest.json', 'utf8'));
 manifest.version = JSON.parse(await readFile('package.json', 'utf8')).version;
 manifest.optional_host_permissions = Object.keys(siteByHost).map(host => `https://${host}/*`);
@@ -16,11 +17,13 @@ await build({
   entryPoints: { panel: 'src/panel/p0.ts', worker: 'src/worker/p0.ts' },
   outdir: output, bundle: true, format: 'esm', platform: 'browser', target: 'chrome116',
 });
+await build({ entryPoints: { structure: 'src/page/structure-entry.ts' },
+  outdir: output, bundle: true, format: 'iife', platform: 'browser', target: 'chrome116' });
 await cp('src/panel/panel.html', `${output}/panel.html`);
 await cp('src/panel/panel.css', `${output}/panel.css`);
-await cp('INSTALL-P0.fr.md', 'artifacts/INSTALL-P0.fr.md');
+await cp('INSTALL-P0.fr.md', `${artifacts}/INSTALL-P0.fr.md`);
 await writeFile(`${output}/manifest.json`, `${JSON.stringify(manifest, null, 2)}\n`);
-await writeFile('artifacts/PERMISSIONS.txt', [
+await writeFile(`${artifacts}/PERMISSIONS.txt`, [
   'Permissions:', ...manifest.permissions, '', 'Optional sites:', ...manifest.optional_host_permissions,
   '', 'outside addresses: none', '',
 ].join('\n'));

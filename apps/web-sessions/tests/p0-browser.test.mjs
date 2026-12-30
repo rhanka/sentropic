@@ -58,8 +58,10 @@ async function capture(context, address) {
     await panel.evaluate(origin => chrome.storage.local.set({ p0: { origin, expiresAt: Date.now() + 60_000 } }), origin);
     await panel.reload();
     await panel.getByRole('button', { name: 'Save the page structure' }).click();
+    await panel.getByRole('button', { name: 'Capture answering' }).waitFor();
     await site.getByRole('main').evaluate(main => main.append(document.createElement('article')));
     await panel.getByRole('button', { name: 'Capture answering' }).click();
+    await panel.getByRole('button', { name: 'Capture finished' }).waitFor();
     await site.getByRole('main').evaluate(main => main.append(document.createElement('footer')));
     await panel.getByRole('button', { name: 'Capture finished' }).click();
     const preview = await panel.getByRole('textbox', { name: 'Page structure preview' }).inputValue();
@@ -68,6 +70,8 @@ async function capture(context, address) {
     assert.match(preview, /"path": "\/chat\/<id>"/);
     const result = JSON.parse(preview);
     assert.deepEqual(result.snapshots.map(snapshot => snapshot.stage), ['waiting', 'answering', 'finished']);
+    assert.ok(!result.snapshots[0].page.elements.some(element => element.tag === 'article'));
+    assert.ok(!result.snapshots[1].page.elements.some(element => element.tag === 'footer'));
     assert.ok(result.snapshots[1].page.elements.some(element => element.tag === 'article'));
     assert.ok(result.snapshots[2].page.elements.some(element => element.tag === 'footer'));
     const save = panel.getByRole('button', { name: 'Save JSON' });
