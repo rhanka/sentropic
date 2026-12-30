@@ -2,6 +2,7 @@ import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSy
 import { dirname, join } from 'node:path';
 import { readRemoteConfig } from '../../../packages/remote/src/config/startup.ts';
 import { parsePagesPublicSettings } from '../../../packages/pages/server/validation.ts';
+import { parseReadPolicy } from '../../../packages/cluster-mesh/src/security/read-policy.ts';
 import { decode, parseConfig } from '../config.ts';
 import { remoteSettings } from '../uses/remote.ts';
 import { filesPart, readNginxFiles } from './files.mjs';
@@ -36,6 +37,7 @@ function flags(args) {
 const fields = ['REMOTE_OWNER_USER_ID', 'REMOTE_AUTH_ALLOWED_USER_IDS', 'REMOTE_PINNED_NODE_ID',
   'REMOTE_V1_EXPIRES_AT', 'REMOTE_UTC_ERROR_BOUND_MS'];
 const reportField = 'PAGES_REPORT_CONTACT';
+const policyField = 'PAGES_PUBLIC_READS_JSON';
 const placeholder = /(?:^|[._@-])(?:staged|gate|example|placeholder|dummy|change[-_]?me|replace[-_]?me|todo|tbd|from-the-receipt)(?:$|[._@-])|^0[-0]*$/i;
 
 function activation({ values, tier, rehearsal }) {
@@ -72,6 +74,10 @@ function bundle(options) {
     REMOTE_OIDC_ISSUER: issuer, REMOTE_OIDC_CLIENT_ID: 'remote', ...controlValues,
   });
   site.options.OIDC_ISSUER = issuer;
+  try {
+    const policyFile = new URL('./public-reads/pages-public-content.v1.json', import.meta.url);
+    site.options[policyField] = JSON.stringify(parseReadPolicy(decode(readFileSync(policyFile, 'utf8'))));
+  } catch { throw new Invalid(policyField); }
   if (site.options.PAGES_PUBLIC_BASE && site.options.PAGES_PUBLIC_BASE !== site.hosts[0]) {
     site.options[reportField] = contact;
     try { parsePagesPublicSettings(site.hosts[0], site.options); }

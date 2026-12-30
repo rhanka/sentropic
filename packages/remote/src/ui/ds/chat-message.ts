@@ -45,10 +45,15 @@ function argument(doc: Document) {
       if ('text' in arg) spell(words, arg.text);
       else {
         frame.setAttribute('aria-label', aloud(arg.name ?? title));
-        lines = arg.lines.map(({ text, change }, at) => {
+        lines = arg.lines.map(({ text, change, description }, at) => {
           const tag = change === 'removed' ? 'del' : change === 'added' ? 'ins' : 'span';
           const line = lines[at]?.localName === tag ? lines[at] : make(doc, tag, 'st-chatCode__line');
           spell(line, text);
+          if (description) {
+            const detail = make(doc, 'span');
+            spell(detail, description);
+            line.append(detail);
+          }
           return line;
         });
         place(frame, lines);
@@ -104,6 +109,8 @@ function tool(doc: Document, toggle: Toggle): Part<'tool-call'> {
   };
   const [asked, output] = [request(doc), code(doc)];
   const [args, result] = [section(asked.node), section(output)];
+  const question = request(doc);
+  const instruction = make(doc, 'p', 'st-chatToolCall__notice');
   let shown: BlockOf<'tool-call'>;
   line.type = 'button';
   line.addEventListener('click', () => toggle({ toolCallId: shown.toolCallId, expanded: !shown.expanded }, line));
@@ -133,7 +140,12 @@ function tool(doc: Document, toggle: Toggle): Part<'tool-call'> {
       cut.textContent = truncated ? labels.truncated : '';
       const sections = [...(block.args.length ? [args.root] : []), ...(block.result ? [result.root] : [])];
       place(body, sections);
-      place(node, [line, ...(expanded && sections.length ? [body] : []), ...(truncated ? [cut] : [])]);
+      if (block.question) {
+        question.update(block.question.args, labels.args);
+        instruction.textContent = block.question.instruction;
+      }
+      place(node, [line, ...(expanded && sections.length ? [body] : []), ...(truncated ? [cut] : []),
+        ...(block.question ? [question.node, instruction] : [])]);
     },
   };
 }
@@ -202,17 +214,10 @@ function answerForm(doc: Document, choose: (value: string) => void) {
       // Buttons that come back are new under the finger.
       if (shown?.disabled && !block.disabled) for (const part of since.keys()) since.set(part, win.performance.now());
       shown = block;
-      const { args = [], options = [], choices, labels, toolName } = block;
+      const { args = [], choices, labels, toolName } = block;
       frame.setAttribute('aria-label', toolName);
       asked.update(args, toolName);
-      const list = options.flatMap((choice) => {
-        const under = make(doc, 'p');
-        spell(under, choice.description ?? '');
-        const label = choices.length ? button(choice, frame, 'secondary') : make(doc, 'p');
-        if (!choices.length) spell(label, choice.label);
-        return [label, ...(choice.description ? [under] : [])];
-      });
-      place(frame, [asked.node, ...list, end]);
+      place(frame, [asked.node, end]);
       write(below, labels.more ?? '');
       const row = choices.map((choice, at) => button(choice, actions, at < choices.length - 1 ? 'primary' : 'secondary'));
       place(actions, [...row.slice(0, -1), more, ...row.slice(-1)]);
@@ -239,7 +244,7 @@ function permission(doc: Document, say: Say): Part<'permission'> {
       shown = block;
       const { labels, choices } = block;
       const here = choices.length > 0;
-      const readable = here || !!block.args?.length || !!block.options?.length;
+      const readable = here || !!block.args?.length;
       if (readable) form ??= answerForm(doc, (value) => say('st-permission-choice', { toolCallId: shown.toolCallId, value }));
       else { form?.close(); form = undefined; }
       form?.update(block);

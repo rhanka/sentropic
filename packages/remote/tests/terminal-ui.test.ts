@@ -79,9 +79,11 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!.disabled, false);
   callbacks.paste('echo hello\n');
   assert.equal(socket.sent.some((record) => record.t === 'term.in'), false);
-  button(fixture.root, 'Cancel paste').click();
+  const pastePanel = fixture.root.querySelector<HTMLElement>('[role="group"][aria-label="Send clipboard text to the terminal"]')!;
+  assert.deepEqual([...pastePanel.querySelectorAll('button')].map(button => button.textContent), ['Confirm', 'Cancel']);
+  button(pastePanel, 'Cancel').click();
   callbacks.paste('echo hello\n');
-  button(fixture.root, 'Send paste').click();
+  button(pastePanel, 'Confirm').click();
   const input = () => socket.sent.filter((record) => record.t === 'term.in');
   assert.equal(atob(input()[0].dataB64), 'echo hello\n');
   socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'uncertain' });
@@ -101,7 +103,8 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.match(fixture.root.textContent!, /Paste blocked/);
   button(fixture.root, 'Stop session').click();
   assert.deepEqual(stops, []);
-  button(fixture.root, 'Confirm stop').click();
+  const stopPanel = fixture.root.querySelector<HTMLElement>('[role="group"][aria-label="Stop session"]')!;
+  button(stopPanel, 'Confirm').click();
   assert.deepEqual(stops, [{ ...address, nodeId: 'desk' }]);
   button(fixture.root, 'Tab').click();
   button(fixture.root, 'Enter').click();

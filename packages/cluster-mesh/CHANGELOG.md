@@ -11,6 +11,14 @@
 - Remote `down` and `kill` confirm the original worker's exit when its stop reply is lost, without signalling a replacement worker.
 - The `comments` and `feedbacks` modules accept cluster-mesh 0.57.
 
+## 0.56.1
+
+- A question that Claude asks before anyone opens the conversation can now be answered from the phone. It stays answerable for as long as it is open in the terminal, past the ten seconds that Claude gives to a hook.
+- The `claude-live-text` module does this alone and works with a reader of 0.55.12 or 0.56.0. Update the plugin that carries it, then run `/reload-plugins` in each session that is already open.
+- When the agreement changes while the question is open, the question is offered again under a new request ID, and an answer to the former one is not taken.
+- After `/clear` or `/resume`, questions can still be answered once the new conversation is shared. The other requests stay in the terminal.
+- The sharing agreement says that a phone answers questions with an option or in the person's own words.
+
 ## 0.56.0
 
 - New entry `./domains`: people show what an app publishes on their own domain name. The app gives the DNS lines to add; one label in the DNS is the address and the proof, and decides which account holds the name.

@@ -38,7 +38,7 @@ export function stopSite(t: TestContext) {
     /** The two taps of a person. */
     async stop() {
       button(root, 'Stop all').click();
-      button(root, 'Confirm stop all').click();
+      button(root, 'Confirm').click();
       await settled();
     },
     /** Another screen lifts the stop with a passkey. */

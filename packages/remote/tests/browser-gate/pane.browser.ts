@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import type { Page } from 'playwright';
+import type { Locator, Page } from 'playwright';
 import { messages, paneSignLabels } from '../../src/ui/i18n/messages.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
@@ -12,6 +12,10 @@ import { engineeringPane, signPane } from './pane-fixture.ts';
 const screen = { ...PHONE, viewport: { width: 360, height: 640 } };
 const phoneCapture = { ...PHONE, viewport: { width: 390, height: 844 } };
 const storage = 'sentropic.remote.pane.split';
+const metrics = (element: Locator) => element.evaluate(node => {
+  const { fontSize, lineHeight } = getComputedStyle(node);
+  return [fontSize, lineHeight];
+});
 // The standalone bundle and its scoped styles are compiled together, separately from the site.
 async function standalonePane(page: Page) {
   const modulePath = '/assets/portfolio-pane-fixture.js';
@@ -32,10 +36,10 @@ const names = {
 };
 const projects = ['sent-tech-design-system', 'sentropic', 'sent-tech-design-system', 'h2a', 'h2a', 'stp-games', 'stp-games', 'sentropic'];
 
-async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | 'dark', capture?: 'phone' | 'desktop', waiting = false) {
+async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | 'dark', capture?: 'phone' | 'desktop', waiting = false, scrolling = false) {
   const { page, live } = await liveBrowser(t, {}, lang, theme, capture === 'desktop' ? undefined : capture === 'phone' ? phoneCapture : screen);
   const turn = tape('resume');
-  if (capture) {
+  if (capture && !scrolling) {
     turn.user(lang === 'fr' ? 'Après une reprise, le fil revient mais le terminal reste vide. Tu peux regarder ?' : 'After reconnecting, the thread comes back but the terminal stays empty. Can you check?');
     turn.words(lang === 'fr' ? 'La reprise garde le curseur du terminal. J’ai ajouté un test qui coupe le broker et vérifie que la sortie reprend au bon endroit.' : 'Reconnect keeps the terminal cursor. I added a test that replaces the broker and verifies that output resumes at the right offset.');
   } else {
@@ -55,6 +59,7 @@ async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | '
     name: names[lang][index], workspaceName: capture ? projects[index] : 'sentropic',
     workspaceId: capture ? 'fixture-' + projects[index] : 'ws-live',
     ...(waiting && index >= 4 ? { workStatus: 'waiting' } : {}),
+    ...(capture && index === 1 ? { summary: { model: 'gpt-6.2-sol' } } : {}),
   }])));
   await page.reload();
   const desk = await workstation(t, live, [...shares].sort(), 'state.active', { workspaceId: 'ws-live' }, turn.events);
@@ -73,8 +78,8 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     assert.equal(await split.getAttribute('aria-valuenow'), '30');
     assert.equal((await split.boundingBox())!.height, 44);
     const tree = pane.locator('[data-zone=tree]');
-    assert.equal(await tree.locator('.st-chatSessionList__title').first().evaluate(node => getComputedStyle(node).fontSize), '13px');
-    assert.equal(await tree.locator('.st-chatSessionList__meta').first().evaluate(node => getComputedStyle(node).fontSize), '11px');
+    assert.equal(await tree.locator('.st-chatSessionList__title').first().evaluate(node => getComputedStyle(node).fontSize), '14px');
+    assert.equal(await tree.locator('.st-chatSessionList__meta').first().evaluate(node => getComputedStyle(node).fontSize), '14px');
     assert.equal(await tree.getByText("agent", { exact: true }).filter({ visible: true }).count(), 0);
     const last = tree.locator('[data-row]').last();
     const box = (await tree.boundingBox())!;
@@ -223,9 +228,9 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
   const thread = page.locator('#conversation').getByRole('log');
   const draft = page.locator('#conversation textarea');
   await thread.getByText('Escape restores focus to the menu button.').waitFor({ timeout: 5000 });
-  assert.deepEqual(await thread.locator('.st-chatMessage__text').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]), ['12px']);
-  assert.equal(await draft.evaluate(node => getComputedStyle(node).fontSize), '12px');
-  assert.equal(await page.locator('.remote-name > strong').evaluate(node => getComputedStyle(node).fontSize), '15.5px');
+  assert.deepEqual(await thread.locator('.st-chatMessage__text').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]), ['15px']);
+  assert.equal(await draft.evaluate(node => getComputedStyle(node).fontSize), '16px');
+  assert.equal(await page.locator('.remote-name > strong').evaluate(node => getComputedStyle(node).fontSize), '14px');
   assert.equal(await page.locator('.remote-tabs').count(), 0);
   await draft.fill('Still writing', { timeout: 5000 });
   await thread.evaluate(el => { el.scrollTop = 100; });
@@ -268,19 +273,43 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
   assert.equal(await activity.locator('.remote-request').count(), 4);
 });
 
-test('should keep the title and centered composer at their production sizes without view tabs', async t => {
-  const { page, row } = await paneFixture(t, 'fr', 'light', 'desktop');
+test('should keep the desktop composer centered and allow keyboard scrolling without a programmatic outline', async t => {
+  const { page, row, desk } = await paneFixture(t, 'fr', 'light', 'desktop', false, true);
   await row.press('Enter');
-  const composer = page.locator('#conversation textarea');
+  const conversation = page.locator('#conversation');
+  const composer = conversation.locator('textarea');
   await composer.waitFor();
   assert.equal(await page.locator('.remote-tabs').count(), 0);
-  assert.equal(await page.locator('.remote-name > strong').evaluate(node => getComputedStyle(node).fontSize), '15.5px');
-  assert.equal(await composer.evaluate(node => getComputedStyle(node).fontSize), '12px');
   const center = await composer.evaluate(node => {
     const style = getComputedStyle(node);
     return parseFloat(style.paddingBlockStart) + parseFloat(style.lineHeight) / 2 - node.clientHeight / 2;
   });
   assert.ok(Math.abs(center) <= 1, `First line is ${center}px from the middle of the field`);
+  const log = conversation.getByRole('log');
+  const focus = () => log.evaluate(node => [document.activeElement === node, getComputedStyle(node).outlineStyle]);
+  assert.deepEqual(await focus(), [true, 'none']);
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  assert.deepEqual(await focus(), [true, 'solid']);
+  await log.getByText('Escape restores focus to the menu button.').waitFor();
+  await page.keyboard.press('PageUp');
+  const latest = conversation.getByRole('button', { name: messages['chat.latest'].fr, exact: true });
+  await latest.waitFor();
+  assert.deepEqual(await metrics(latest), ['15px', '21px']);
+  await latest.press('Enter');
+  assert.deepEqual(await focus(), [true, 'none']);
+  const next = tape('menu-follow-up');
+  next.user('Check the menu again.');
+  next.words('The keyboard focus stays in place.');
+  next.done();
+  desk.goOn(next.events);
+  await log.getByText('The keyboard focus stays in place.').waitFor();
+  assert.deepEqual(await focus(), [true, 'none']);
+  // Losing window focus can fire blur while the log is still the active element.
+  await log.dispatchEvent('blur');
+  assert.deepEqual(await focus(), [true, 'none']);
+  await page.keyboard.press('ArrowDown');
+  assert.deepEqual(await focus(), [true, 'solid']);
 });
 
 for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] as const) {
@@ -288,7 +317,17 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
     test(`should open a conversation from the ${device} list in ${lang}, ${theme}`, async t => {
       const { page, desk } = await paneFixture(t, lang, theme, device);
       const tree = page.locator('[data-zone=tree]');
+      const phone = device === 'phone';
       assert.equal(await tree.getByText('sent-tech-design-system', { exact: true }).count(), 1);
+      assert.deepEqual(await metrics(tree.locator('.st-chatSessionList__title').first()), ['14px', '21px']);
+      assert.deepEqual(await metrics(tree.locator('.st-chatSessionList__meta').first()), phone ? ['14px', '20px'] : ['13px', '17px']);
+      if (phone) {
+        assert.ok(await tree.evaluate(node => node.scrollWidth <= node.clientWidth));
+        assert.ok(await tree.locator('button:visible').evaluateAll(buttons => buttons.every(button => {
+          const { width, height } = button.getBoundingClientRect();
+          return width >= 44 && height >= 44;
+        })));
+      }
       const capture = async (state: string) => {
         await page.mouse.move(0, 0);
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -298,9 +337,61 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
       const open = page.getByRole('button', { name: new RegExp('^' + names[lang][1] + ' · ') });
       await open.click({ timeout: 2000 });
       assert.equal((await desk.next('term.open')).sid, shares[1]);
-      await page.locator('#conversation').getByText(lang === 'fr' ? /La reprise garde le curseur/ : /Reconnect keeps the terminal cursor/).waitFor({ timeout: 5000 });
+      const conversation = page.locator('#conversation');
+      await conversation.getByText(lang === 'fr' ? /La reprise garde le curseur/ : /Reconnect keeps the terminal cursor/).waitFor({ timeout: 5000 });
+      assert.deepEqual(await conversation.locator('.st-chatMessage__text').evaluateAll(nodes => nodes.map(node => {
+        const { fontSize, lineHeight, fontWeight } = getComputedStyle(node);
+        return [fontSize, lineHeight, fontWeight];
+      })), [['15px', '21px', '400'], ['15px', '21px', '400']]);
+      assert.deepEqual(await metrics(page.locator('.remote-name > strong')), ['14px', '21px']);
+      assert.deepEqual(await metrics(conversation.locator('textarea')), phone ? ['16px', '22px'] : ['15px', '21px']);
+      const composer = conversation.locator('.compose');
+      const input = composer.getByRole('textbox');
+      const send = composer.getByRole('button', { name: messages['chat.send'][lang], exact: true });
+      assert.equal(await composer.getByRole('button').count(), 1);
+      assert.equal(await composer.getByRole('status').count(), 0);
+      assert.equal(await composer.getByText('GPT-6.2 sol', { exact: true }).count(), 1);
+      assert.equal(await composer.getByText(lang === 'fr' ? 'Inconnu' : 'Unknown', { exact: true }).count(), 0);
+      assert.equal(await composer.locator('.setting').count(), 1);
+      assert.deepEqual(await metrics(composer.locator('.setting').first()), ['11px', '17px']);
+      const bounds = (await send.boundingBox())!;
+      const bar = (await composer.boundingBox())!;
+      const below = bar.y + bar.height - bounds.y - bounds.height;
+      if (phone) {
+        assert.deepEqual([bounds.width, bounds.height, below], [44, 44, 0]);
+        assert.deepEqual(await send.evaluate(button => {
+          const { width, height, bottom } = getComputedStyle(button, '::before');
+          const rect = button.getBoundingClientRect();
+          return [width, height, bottom, document.elementFromPoint(rect.left + 1, rect.bottom - 1) === button];
+        }), ['32px', '32px', '8px', true]);
+      } else assert.deepEqual([bounds.width, bounds.height, below], [32, 32, 8]);
+      assert.deepEqual(await metrics(conversation.locator('.chat-message-action-button').first()), ['13px', '19px']);
+      if (phone) {
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+        assert.ok(await conversation.getByRole('log').evaluate(node => node.scrollWidth <= node.clientWidth));
+      }
       if (device === 'desktop') assert.equal(await page.locator('.xterm').count(), 0);
       await capture('conversation');
+      if (lang === 'fr') {
+        const shot = (state: string) => page.screenshot({
+          path: `/shots/remote-composer-${phone ? 390 : 1440}-${theme}-${state}.png`, animations: 'disabled',
+        });
+        await input.fill('Vérifie le retour du focus.');
+        await send.and(page.locator(':enabled')).waitFor();
+        await shot('draft');
+        const running = tape('menu-in-progress');
+        running.user('Vérifie la navigation au clavier.');
+        running.words('Je vérifie le retour du focus.');
+        desk.goOn(running.events);
+        const stop = composer.getByRole('button', { name: messages['chat.stop'].fr, exact: true });
+        await stop.waitFor();
+        const [left, right] = [(await stop.boundingBox())!, (await send.boundingBox())!];
+        const gap = right.x - left.x - left.width;
+        assert.deepEqual([left.width, left.height, left.y, gap], phone ? [44, 44, right.y, 0] : [32, 32, right.y, 8]);
+        assert.equal(await send.isDisabled(), true);
+        assert.equal(await input.inputValue(), 'Vérifie le retour du focus.');
+        await shot('running');
+      }
       if (device === 'phone') {
         await page.getByRole('button', { name: messages['pane.navigation'][lang], exact: true }).click();
         await open.waitFor({ timeout: 2000 });

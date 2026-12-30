@@ -63,6 +63,36 @@ test('visitors ask the database in turn, and every request reads the present sta
   assert.equal(asked, 41, 'nothing is kept between two requests');
 });
 
+test('a visitor question carries its own deadline when one is set, and a late answer opens nothing', async () => {
+  const [id, releaseId] = [randomUUID(), randomUUID()];
+  const row = { artifactId: id, releaseId, ownerId: 'owner', visibility: 'neutral' };
+  for (const lookupTimeoutMs of [undefined, 2000]) {
+    const asked: unknown[][] = [];
+    let late = false;
+    const query = async (...args: unknown[]) => {
+      if (args.length === 1 && typeof args[0] === 'string') return { rows: [] }; // The question of the start.
+      asked.push(args);
+      if (late) throw new Error('Query read timeout');
+      return { rows: [row] };
+    };
+    const pages = createPublicPages({ ...settings, lookupTimeoutMs, pool: { query } as never, log: assert.fail });
+    assert.deepEqual(await pages.publicPage(id), row);
+    const [first, values] = asked[0];
+    if (lookupTimeoutMs === undefined) {
+      assert.equal(typeof first, 'string');
+      assert.deepEqual(values, [id, 'pages-preprod']);
+    } else {
+      const { text, ...rest } = first as { text: string };
+      assert.match(text, /pages_app\.public_pages/);
+      assert.deepEqual([rest, asked[0].length], [{ values: [id, 'pages-preprod'], query_timeout: 2000 }, 1]);
+    }
+    late = true;
+    assert.equal(await pages.publicPage(id), undefined);
+    late = false;
+    assert.deepEqual(await pages.publicPage(id), row, 'the turn is free again');
+  }
+});
+
 async function fixture(t: TestContext, database: string) {
   const { call, sign, db, idp, storage } = await startReaderStack(t, database);
   const cookie = await sign('owner');

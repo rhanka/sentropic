@@ -103,15 +103,15 @@ test('model and effort menus require a session action and never send draft input
   assert.deepEqual([input.value, posts.length, socket.sent.length], ['keep this draft', 0, before]);
 });
 
-test('unknown read-only settings show no picker', async t => {
+test('the composer leaves both settings blank when the current values are unknown', async t => {
   const { root } = await fixture(t, 202, { models: [] });
-  assert.match(root.querySelector('.compose')!.textContent!, /Unknown/);
-  assert.equal(root.querySelector('.compose [aria-haspopup=listbox]'), null);
+  assert.equal(root.querySelector('.compose .settings')!.textContent!.trim(), '');
+  assert.equal(root.querySelector('.compose .settings [role=group], .compose [aria-haspopup=listbox]'), null);
 });
 
 test('mobile chat keeps literal drafts through acquisition and only clears on the native receipt', async t => {
   const { root, posts, edit, input, socket, surfaces, window, emit, paint } = await fixture(t);
-  assert.equal(root.querySelector('.compose [aria-haspopup=listbox], .compose .setting'), null);
+  assert.equal(root.querySelector('.compose [aria-haspopup=listbox]'), null);
   const message = '  café 👋  ';
   const send = button(root, 'Send message');
   assert.ok(send.disabled);
@@ -193,7 +193,7 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   await f.paint();
   const card = f.card()!;
   assert.match(card.textContent!, /README/);
-  assert.match(card.textContent!, /Answer in the session, on your workstation\./);
+  assert.match(card.textContent!, /Answer on your workstation\./);
   assert.doesNotMatch(card.outerHTML, /argsDigest|alias|a{64}/);
   assert.equal(card.querySelectorAll('button, input').length, 0);
   assert.doesNotMatch(f.root.textContent!, /Open the workstation view|terminal/i);
@@ -207,7 +207,7 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   f.input.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Enter' }));
   assert.equal(f.posts.length, 0);
   assert.ok(button(f.root, 'Stop the answer').querySelector('svg'));
-  assert.match(f.root.textContent!, /A permission is pending/);
+  assert.equal(f.input.placeholder, 'Answer the request.');
   // A matching display outcome is not a phone delivery receipt.
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow' });
   await f.paint();
@@ -308,6 +308,22 @@ test('a lost response freezes the draft without reissuing the action', async t =
   assert.deepEqual([f.input.readOnly, f.input.value, button(f.root, 'Send message').disabled], [false, 'pending', false]);
   assert.doesNotMatch(f.root.textContent!, /Delivery unknown/);
   assert.equal(f.posts.length, 1, 'the text waits for the person');
+});
+
+test('checking the workstation leaves neutral history until this attempt has a receipt', async t => {
+  const f = await fixture(t, 502);
+  f.grant();
+  f.edit('check this send');
+  button(f.root, 'Send message').click();
+  await f.paint();
+  button(f.root, 'I checked on my workstation, resume').click();
+  await f.paint();
+  const label = () => f.root.querySelector('.delivery-label')?.textContent?.trim();
+  assert.equal(label(), 'Unconfirmed');
+  f.edit('next draft');
+  f.emit({ state: 'delivery', disposition: 'applied', inputId: f.posts[0].headers.get('idempotency-key') });
+  await f.paint();
+  assert.deepEqual([label(), f.input.value, f.posts.length], ['Received', 'next draft', 1]);
 });
 
 test('pane and session intents preserve the selection and Escape never answers a request', async t => {

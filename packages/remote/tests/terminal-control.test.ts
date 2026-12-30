@@ -617,13 +617,20 @@ test('a key refused for any other reason still ends the control', (t) => {
 test('the stop of a session stays within reach during a repair, also between its two taps', async (t) => {
   const stopped: string[] = [];
   const { receive, root, view, surfaces: [surface] } = terminal(t, { stopIfIncarnation: async ({ sid }) => { stopped.push(sid); return 'stopped'; } });
-  const [stop, confirm, paste] = (['terminal.stop', 'terminal.stopConfirm', 'terminal.pasteSend'] as const).map((key) => button(root, says(key)));
+  const stop = button(root, says('terminal.stop'));
+  const [stopPanel, pastePanel] = (['terminal.stop', 'terminal.pasteTitle'] as const)
+    .map(key => root.querySelector<HTMLElement>(`[role="group"][aria-label="${says(key)}"]`)!);
+  const confirm = button(stopPanel, says('confirmation.confirm'));
+  const paste = button(pastePanel, says('confirmation.confirm'));
   const asks = (choice: HTMLElement) => !choice.closest('[hidden]');
   surface.callbacks.paste('b');
   assert.equal(asks(paste), true);
   receive(...repair(8));
   assert.deepEqual([asks(paste), stop.disabled], [false, false]);
   stop.click();
+  assert.deepEqual([...stopPanel.querySelectorAll('button')].map(button => button.textContent), ['Confirm', 'Cancel']);
+  assert.ok(confirm.classList.contains('st-button--danger'));
+  assert.ok(root.ownerDocument.activeElement === button(stopPanel, 'Cancel'));
   const [lost, back] = repair(12);
   receive(lost);
   assert.equal(asks(confirm), true);

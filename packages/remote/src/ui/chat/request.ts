@@ -1,5 +1,6 @@
-import type { ChatArgument, ChatChoice, ChatLine, ChatText } from '../ds/contract.ts';
+import type { ChatArgument, ChatLine, ChatText } from '../ds/contract.ts';
 import { plain, UNSEEN, written } from './model.ts';
+import type { Question } from './questions.ts';
 import type { Fields } from './reader.ts';
 
 const FILES = ['file_path', 'notebook_path'];
@@ -104,13 +105,13 @@ const ANSWERED = new Map<string, readonly [needs: Shape, more: Shape]>([
   ['Write', [{ file_path: some, content: words }, {}]],
   ['WebFetch', [{ url: some, prompt: some }, { offset: natural }]],
 ]);
-const QUESTION: Shape = { question: some, header: some, multiSelect: (value) => value === false, options: Array.isArray };
+const QUESTION: Shape = { question: some, header: some, options: Array.isArray };
 const OPTION: Shape = { label: some, description: words };
-/** An answer names the place of an option, from 0 to 63. */
-const PLACES = 64;
+/** One call asks four questions at most. An answer names the place of an option, from 0 to 63. */
+const [QUESTIONS, PLACES] = [4, 64];
 
-/** A request on a card with buttons: the whole of it, and the options of a question. */
-export interface Asked { readonly args: readonly ChatArgument[]; readonly options?: readonly ChatChoice[] }
+/** A request on a card with buttons: the whole of it as it is read, and the questions that wait for an answer. */
+export interface Asked { readonly args: readonly ChatArgument[]; readonly questions?: readonly Question[] }
 
 /** All that is needed is there, and nothing that this page does not know, nor in another form: "false" is not false. */
 const holds = (value: unknown, needs: Shape, more: Shape = {}): value is Fields => isObject(value) && Object.keys(needs).every((name) => Object.hasOwn(value, name)) &&
@@ -126,26 +127,50 @@ function exact(text: string, unseen: (code: string) => string): ChatText {
   return pieces.length > 1 ? pieces.filter((piece) => piece.text) : text;
 }
 
-/** One question with one choice. Its options keep their order: an answer names the place of one of them, and Claude reads its label. */
-function questionOf(asked: unknown, spell: Spell): Asked | undefined {
-  if (!holds(asked, QUESTION)) return undefined;
-  const { question, header, options } = asked as { question: string; header: string; options: { label: string; description: string }[] };
+const listOf = (value: unknown) => Array.isArray(value) ? value.filter(isObject) : [];
+function optionLines(label: unknown, description: unknown, spell: Spell): ChatLine[] {
+  const lines = spelled(linesOf('• ' + label), spell);
+  if (!words(description) || !description) return lines;
+  const [first, ...rest] = (' — ' + description).split('\n');
+  const last = lines.pop()!;
+  return [...lines, { ...last, description: spell(first) }, ...rest.map(text => ({ text: '', description: spell(text) }))];
+}
+/** The questions of a call as a person reads them: each one, then its options, one below the other. */
+const told = (call: unknown, spell: Spell): ChatArgument[] => listOf(isObject(call) && call.questions).filter(({ question }) => some(question)).map(({ header, question, options }) => ({
+  ...(some(header) ? { name: spell(String(header)) } : {}),
+  lines: [...spelled(linesOf(String(question)), spell).map(line => ({ ...line, prompt: true })),
+    ...listOf(options).filter(({ label }) => some(label)).flatMap(({ label, description }) => optionLines(label, description, spell))],
+}));
+/** The questions of a request that is not answered here, or of its call. Whatever can be read of them is read, also when the end is missing. */
+export const questionsTold = (json: string, unseen: (code: string) => string) => told(read(json), (text) => exact(text, unseen));
+
+/** One question. Its options keep their order: an answer names their places, and Claude reads their labels. Claude takes a text in their place too. */
+function questionOf(asked: unknown, spell: Spell): Question | undefined {
+  if (!holds(asked, QUESTION, { multiSelect: flag })) return undefined;
+  const { question, header, multiSelect = false, options } = asked as
+    { question: string; header: string; multiSelect?: boolean; options: { label: string; description: string }[] };
   if (!options.length || options.length > PLACES || !options.every((option) => holds(option, OPTION))) return undefined;
-  if (new Set(options.map(({ label }) => label.trim())).size < options.length) return undefined;
-  return { args: [argument(question, spell(header), spell)],
+  const labels = options.map(({ label }) => label.trim());
+  // Several labels reach Claude as one text, with commas between them.
+  if (new Set(labels).size < labels.length || (multiSelect && labels.some((label) => label.includes(',')))) return undefined;
+  return { header: spell(header), question: spell(question), multiSelect, freeText: true,
     options: options.map(({ label, description }, at) => ({ value: String(at), label: spell(label), description: spell(description) })) };
 }
 
 /**
  * A request that is answered here, read as it is: nothing is mended, and nothing is left out. One that holds anything
- * else than what this page shows is answered in the terminal. `file` names the file, and `unseen` a sign that no one sees.
+ * else than what this page shows is answered on the workstation. `file` names the file, and `unseen` a sign that no one sees.
  */
 export function askedOf(tool: string, json: string, file: string, unseen: (code: string) => string): Asked | undefined {
   let args: unknown;
   try { args = JSON.parse(json); } catch { return undefined; }
   const spell = (text: string) => exact(text, unseen);
   if (tool === 'AskUserQuestion') {
-    return holds(args, { questions: (list) => Array.isArray(list) && list.length === 1 }) ? questionOf((args.questions as unknown[])[0], spell) : undefined;
+    if (!holds(args, { questions: (list) => Array.isArray(list) && list.length > 0 && list.length <= QUESTIONS })) return undefined;
+    const questions = (args.questions as unknown[]).map((question) => questionOf(question, spell));
+    // Claude finds each answer by the text of its question.
+    const texts = new Set(listOf(args.questions).map(({ question }) => String(question).trim()));
+    return texts.size === questions.length && questions.every((question) => question !== undefined) ? { args: told(args, spell), questions } : undefined;
   }
   const [needs, more] = ANSWERED.get(tool) ?? [];
   if (!needs || !holds(args, needs, more)) return undefined;

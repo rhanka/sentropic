@@ -30,7 +30,11 @@ interface Options {
   /** Each status and each receipt, once. */
   receipt(data: Fields): void;
   /** A new message of the person has just come, live: no older page and no reading that is told again. */
-  said?(text: string): void;
+  said?(text: string, key: string): void;
+  /** A typed send left while the first reading was still buffered. */
+  trackEarlyEcho?(): boolean;
+  /** Where an identified input entered the transcript, even when read again. */
+  directEcho?(inputId: string, key: string): void;
 }
 
 /**
@@ -38,7 +42,7 @@ interface Options {
  * or a long absence the site tells the last turns again, and they take the place of the former ones at
  * once, under the older turns that are already read.
  */
-export function conversationFeed({ sid, fetcher, changed, receipt, said }: Options) {
+export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEarlyEcho, directEcho }: Options) {
   let state: FeedState = 'connecting';
   let view: string | undefined;
   // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
@@ -59,7 +63,9 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
   let incoming: Projection | undefined;
   let quiet: ReturnType<typeof setTimeout> | undefined;
   let limit: ReturnType<typeof setTimeout> | undefined;
-  // How many events, written before the workstation began to tell, are still to come. Each of these turns opens and ends again on its way.
+  // The announced history still to come, even after the composer stops waiting for it.
+  let historyRemaining = 0;
+  // How many of those events still hold the composer closed.
   let owed = 0;
   let begun = false;
   let overdue: ReturnType<typeof setTimeout> | undefined;
@@ -149,7 +155,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     owedLimit ??= setTimeout(giveUp, OWED_MS);
   }
 
-  function apply(event: ChatEvent) {
+  function apply(event: ChatEvent, liveUserMessage = false) {
     const { state, approvalId } = event.type === 'status' ? event.data : {};
     if (state === 'approval_offers') {
       const { approvalIds: ids } = event.data;
@@ -167,16 +173,22 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     if (!(incoming ?? live).apply(event)) { if (state) changed(); return; }
     // The first word of a new reading gives their number. A later one comes behind them.
     if (state === 'capabilities') {
-      owe(begun ? 0 : Math.max(0, Number(event.data.liveBoundary ?? 1) - 1));
+      if (!begun) historyRemaining = Math.max(0, Number(event.data.liveBoundary ?? 1) - 1);
+      owe(begun ? 0 : historyRemaining);
       begun = true;
       // The time to wait counts from this word.
       if (owed) { clearTimeout(limit); limit = undefined; }
     } else if (!event.streamId.startsWith('view:')) {
       begun = true;
-      if (owed) owe(owed - 1);
+      if (historyRemaining) historyRemaining--;
+      if (owed) owe(historyRemaining);
     }
-    if (event.type === 'status') receipt(event.data);
+    if (state === 'user_message' && typeof event.data.inputId === 'string') {
+      directEcho?.(event.data.inputId, 'user:' + event.streamId);
+    }
+    if (event.type === 'status' && (state !== 'user_message' || liveUserMessage)) receipt(event.data);
     if (incoming) settle(); else changed();
+    return true;
   }
 
   function forgetWord() {
@@ -190,6 +202,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     clearTimeout(closing);
     clearTimers();
     owe(0);
+    historyRemaining = 0;
     begun = false;
     forgetPages();
     forgetWord();
@@ -210,6 +223,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     state(value: FeedState) {
       clearTimeout(closing);
       if (value === 'closed') closing = setTimeout(() => { erase(); state = 'closed'; changed(); }, CLOSED_MS);
+      if (value === 'offline') place = {};
       state = value === 'closed' ? 'offline' : value;
       empty ||= value === 'unavailable' && !messages().length;
       changed();
@@ -222,17 +236,22 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
         if (live.continues(events)) { clearTimers(); incoming = undefined; } else {
           incoming = projection(truncated && events.length > 0);
           owe(0);
+          historyRemaining = 0;
           begun = false;
         }
       }
       for (const event of events) apply(event);
       if (incoming) settle();
     },
-    apply(event: ChatEvent) {
-      const fresh = event.type === 'status' && event.data.state === 'user_message' && event.data.truncated !== true && !incoming &&
-        !messages().some(({ key }) => key === 'user:' + event.streamId);
-      apply(event);
-      if (fresh) said?.(String((event.data.message as Fields).content));
+    apply(event: ChatEvent, live: boolean) {
+      const key = 'user:' + event.streamId;
+      const fresh = live && !owed && event.type === 'status' && event.data.state === 'user_message' &&
+        !messages().some(message => message.key === key) && !incoming?.messages.some(message => message.key === key);
+      const pastHistory = historyRemaining === 0;
+      const identified = typeof event.data.inputId === 'string';
+      if (apply(event, fresh && identified) && fresh && pastHistory && !identified && event.data.truncated !== true && (!incoming || trackEarlyEcho?.())) {
+        said?.(String((event.data.message as Fields).content), key);
+      }
     },
     receipt,
   };

@@ -154,14 +154,39 @@ for (const decision of ['allow-once', 'deny']) {
   });
 }
 
-test('an answer refuses edits, words, several choices, hidden detail, a wrong digest or session, stale handles and unknown choices', async () => {
+test('an answer carries one to four questions, each with places of its options or own words', async () => {
+  for (const given of [
+    [{ options: [2, 0] }],
+    [{ options: [], words: 'Port 8080,\n\tplease' }],
+    [{ options: [1] }, { options: [0, 3] }, { options: [], words: 'Later' }, { options: [63] }],
+  ]) {
+    const { feed, status, post, writes } = setup();
+    status('approval_required', request, 'turn');
+    const { approvalId } = feed.pending(0)[0];
+    const body = { ...choice, decision: 'allow-once', approvalId, answers: given };
+    assert.equal((await post(body, {}, answers)).status, 202);
+    assert.deepEqual(writes, [{ ch: 13, t: 'sx.permission', decision: 'allow', argsDigest: request.argsDigest,
+      requestId: request.requestId, answers: given }]);
+    // Another answer under the same key is another one: nothing more leaves.
+    const other = await post({ ...body, answers: [{ options: [3] }] }, {}, answers);
+    assert.deepEqual([other.status, await other.json()], [409, { reason: 'conflict' }]);
+    assert.equal(writes.length, 1);
+  }
+});
+
+test('an answer refuses edits, outer words, malformed answers, hidden detail, a wrong digest or session, stale handles and unknown choices', async () => {
   const faults: Record<string, [number, object?]> = {
     edit: [400, { args: {} }], words: [400, { decision: 'allow-once', words: 'oui' }],
-    'two options': [400, { decision: 'allow-once', answers: [{ options: [0, 1] }] }],
-    'two questions': [400, { decision: 'allow-once', answers: [{ options: [0] }, { options: [1] }] }],
-    'option past 63': [400, { decision: 'allow-once', answers: [{ options: [64] }] }],
+    ...Object.fromEntries(Object.entries({
+      'no question': [], 'five questions': Array(5).fill({ options: [0] }), 'not a list': { options: [0] }, 'no answer': [null],
+      'no option': [{ options: [] }], 'no list of options': [{ words: 'x' }], 'an option twice': [{ options: [1, 1] }],
+      'option past 63': [{ options: [64] }], 'half an option': [{ options: [0.5] }], 'too many options': [{ options: Array.from({ length: 17 }, (_, i) => i) }],
+      'one good and one bad': [{ options: [0] }, { options: ['1'] }], 'words and an option': [{ options: [0], words: 'x' }],
+      'blank words': [{ options: [], words: ' \t\n' }], 'words that are none': [{ options: [], words: 7 }],
+      'a control character': [{ options: [], words: 'x\u001b' }], 'half a sign': [{ options: [], words: 'x\ud800' }],
+      'injected key': [{ options: [0], label: 'x' }],
+    }).map(([name, answers]) => [name, [400, { decision: 'allow-once', answers }] as [number, object]])),
     'option with a no': [400, { answers: [{ options: [0] }] }], 'permanent rule': [400, { decision: 'allow-always' }],
-    'injected key': [400, { decision: 'allow-once', answers: [{ options: [0], words: 'x' }] }],
     'no handle': [400, { approvalId: undefined }], 'short handle': [400, { approvalId: 'short' }],
     choice: [400, { decision: 'allow' }], digest: [409, { argsDigest: 'b'.repeat(64) }], missing: [409],
     session: [403], expired: [409], resolved: [409], lost: [409], replacement: [409], unsupported: [503],

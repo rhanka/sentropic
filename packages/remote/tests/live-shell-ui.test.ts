@@ -409,7 +409,7 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   button(fixture.root, messages['account.menu'].en).click();
   button(fixture.root, 'Disconnect Remote').click();
   assert.equal(calls.some((call) => call.url === '/api/v1/kill'), false);
-  button(fixture.root, 'Confirm stop all').click();
+  button(fixture.root, 'Confirm').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.ok(calls.some((call) => call.method === 'POST' && call.url === '/api/v1/kill' && call.credentials === 'same-origin'));
   assert.match(fixture.root.querySelector('.remote-latch-banner')!.textContent!, /^You stopped everything/);
@@ -655,13 +655,13 @@ test('should disarm Stop all confirmation on reconnect so stale arming cannot tr
   fixture.sockets[0].ready();
   button(fixture.root, messages['account.menu'].en).click();
   button(fixture.root, 'Disconnect Remote').click();
-  const confirmPanel = fixture.root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
+  const confirmPanel = fixture.root.querySelector<HTMLElement>('[role="group"][aria-label="Disconnect Remote"]')!;
   assert.equal(confirmPanel.hidden, false);
 
   fixture.sockets[0].handlers.close();
   assert.equal(confirmPanel.hidden, true);
   assert.equal(button(fixture.root, 'Disconnect Remote').disabled, false);
-  button(fixture.root, 'Confirm stop all').click();
+  button(fixture.root, 'Confirm').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(calls.some((call) => call.url === '/api/v1/kill'), false);
 });
