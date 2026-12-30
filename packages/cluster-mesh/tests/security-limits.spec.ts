@@ -51,6 +51,29 @@ onEachStore('security limits', (open) => {
     expect(refusal?.limit).toEqual({ action: 'open', uses: 2, per: 'minute' });
     expect(refusal!.retryAfterSeconds).toBeGreaterThan(50);
   });
+
+  it('allows a burst up to the hourly quota and starts a new window after an hour', async () => {
+    const world = open();
+    const security = securityOn(world);
+    expect(await times(10, () => security.admit('lookup', 'alice'))).toBe(3);
+    await world.wait(MINUTE);
+    expect(await security.admit('lookup', 'alice')).toMatchObject({
+      ok: false, refusal: { retryAfterSeconds: 59 * 60, limit: { action: 'lookup', uses: 3, per: 'hour' } },
+    });
+    await world.wait(59 * MINUTE);
+    expect(await times(4, () => security.admit('lookup', 'alice'))).toBe(3);
+  });
+
+  it('reports the hourly limit when it ends after the full daily limit', async () => {
+    const world = open();
+    const security = securityOn(world, { limits: { lookup: { perHour: 2, perDay: 3 } } });
+    await security.admit('lookup', 'alice');
+    await world.wait(24 * HOUR - 20 * MINUTE);
+    expect(await times(2, () => security.admit('lookup', 'alice'))).toBe(2);
+    expect(await security.admit('lookup', 'alice')).toMatchObject({
+      ok: false, refusal: { retryAfterSeconds: 3600, limit: { action: 'lookup', uses: 2, per: 'hour' } },
+    });
+  });
 });
 
 describe('security limits', () => {

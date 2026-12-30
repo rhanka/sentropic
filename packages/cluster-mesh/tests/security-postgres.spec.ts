@@ -34,9 +34,13 @@ describe('security PostgreSQL store', () => {
     const counted = recording(() => [{ admitted: true, now_at: time }]);
     expect(await counted.store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 }, suspension)).toEqual({ admitted: true, now: time });
     expect(counted.statements).toHaveLength(1);
-    const refused = recording(() => [{ admitted: false, now_at: time, minute_start: time, minute_used: 5, day_start: time, day_used: '9' }]);
+    const refused = recording(() => [{
+      admitted: false, now_at: time, minute_start: time, minute_used: 5, hour_start: time, hour_used: '6', day_start: time, day_used: '9',
+    }]);
     expect(await refused.store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 }, suspension))
-      .toEqual({ admitted: false, used: { now: time, minuteStart: time, minuteUsed: 5, dayStart: time, dayUsed: 9 } });
+      .toEqual({ admitted: false, used: {
+        now: time, minuteStart: time, minuteUsed: 5, hourStart: time, hourUsed: 6, dayStart: time, dayUsed: 9,
+      } });
     expect(refused.statements).toHaveLength(1);
   });
 

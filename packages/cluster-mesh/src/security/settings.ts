@@ -8,7 +8,9 @@ export interface NumberRule {
 }
 
 /** The actions that the application limits, each with its own numbers. */
-export type ActionRules = Readonly<Record<string, { readonly perMinute: NumberRule; readonly perDay: NumberRule }>>;
+export type ActionRules = Readonly<Record<string, {
+  readonly perMinute?: NumberRule; readonly perHour?: NumberRule; readonly perDay: NumberRule;
+}>>;
 
 /** `field` is the path of the wrong setting, such as `limits.publish.perMinute`; empty for the settings as a whole. */
 export class SecuritySettingsError extends Error {
@@ -41,7 +43,7 @@ const block = (value: unknown, field: string, names: readonly string[]): Readonl
 
 const whole = (value: unknown, field: string, rule: NumberRule): number => {
   const number = value === undefined ? rule.default : value;
-  if (typeof number !== 'number' || !Number.isInteger(number) || number < rule.min || number > rule.max) {
+  if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < rule.min || number > rule.max) {
     throw new SecuritySettingsError(field, `must be a whole number from ${rule.min} to ${rule.max}`);
   }
   return number;
@@ -66,11 +68,19 @@ export const resolveSecuritySettings = (input: unknown, actions: ActionRules): S
   return Object.freeze({
     limits: Object.freeze(Object.fromEntries(Object.entries(actions).map(([action, rules]) => {
       const field = `limits.${action}`;
-      const given = block(Object.hasOwn(limits, action) ? limits[action] : undefined, field, ['perMinute', 'perDay']);
-      const perMinute = whole(given.perMinute, `${field}.perMinute`, rules.perMinute);
+      const names = ['perDay', ...(rules.perMinute ? ['perMinute'] : []), ...(rules.perHour ? ['perHour'] : [])];
+      const given = block(Object.hasOwn(limits, action) ? limits[action] : undefined, field, names);
+      const perMinute = rules.perMinute && whole(given.perMinute, `${field}.perMinute`, rules.perMinute);
+      const perHour = rules.perHour && whole(given.perHour, `${field}.perHour`, rules.perHour);
       const perDay = whole(given.perDay, `${field}.perDay`, rules.perDay);
-      if (perMinute > perDay) throw new SecuritySettingsError(`${field}.perMinute`, 'must not exceed perDay');
-      return [action, Object.freeze({ perMinute, perDay })];
+      if (perMinute !== undefined && perMinute > perDay) throw new SecuritySettingsError(`${field}.perMinute`, 'must not exceed perDay');
+      if (perHour !== undefined && perHour > perDay) throw new SecuritySettingsError(`${field}.perHour`, 'must not exceed perDay');
+      if (perMinute !== undefined && perHour !== undefined && perMinute > perHour) {
+        throw new SecuritySettingsError(`${field}.perMinute`, 'must not exceed perHour');
+      }
+      return [action, Object.freeze({
+        ...(perMinute === undefined ? {} : { perMinute }), ...(perHour === undefined ? {} : { perHour }), perDay,
+      })];
     }))),
     suspension: Object.freeze({
       stepsMinutes: steps(suspension.stepsMinutes, 'suspension.stepsMinutes'),

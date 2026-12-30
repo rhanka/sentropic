@@ -10,7 +10,7 @@ export type Refusal = {
   retryAt: string | null;
   retryAfterSeconds: number | null;
   /** For `rate_limited`: the limit that was reached. */
-  limit?: { action: string; uses: number; per: 'minute' | 'day' };
+  limit?: { action: string; uses: number; per: 'minute' | 'hour' | 'day' };
 };
 
 /** What the next counting strike would trigger. */
@@ -26,7 +26,8 @@ export type SecurityState =
   | { readonly suspension: ProtectionUnavailable; readonly next: undefined };
 
 export interface ActionLimits {
-  readonly perMinute: number;
+  readonly perMinute?: number;
+  readonly perHour?: number;
   readonly perDay: number;
 }
 
@@ -90,11 +91,13 @@ export interface Permit extends SecurityAccount {
 
 export type AdmissionResult = { readonly ok: true; readonly permit: Permit } | { readonly ok: false; readonly refusal: Refusal };
 
-/** The present minute and day of an action that has no use left. A day is 24 hours from its first use. */
+/** The present quota windows of an action that has no use left. Each starts at its first use. */
 export interface UsedUp {
   readonly now: string;
   readonly minuteStart: string;
   readonly minuteUsed: number;
+  readonly hourStart: string;
+  readonly hourUsed: number;
   readonly dayStart: string;
   readonly dayUsed: number;
 }

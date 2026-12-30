@@ -2,7 +2,8 @@ import type { SecurityAccount, SecurityStore, StoredStrike } from './contract.js
 import { activeSuspension, lastSuspensionStep } from './suspension.js';
 
 const MINUTE = 60_000;
-const DAY = 24 * 60 * MINUTE;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 const compareStrikes = (left: StoredStrike, right: StoredStrike): number => {
   const timeOrder = Date.parse(left.at) - Date.parse(right.at);
   if (timeOrder !== 0 || left.id === right.id) return timeOrder;
@@ -15,7 +16,9 @@ export interface MemorySecurityStoreOptions {
 
 /** In-memory store, with the same rules as the PostgreSQL one. */
 export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecurityStoreOptions = {}): SecurityStore => {
-  const counts = new Map<string, { minuteStart: number; minuteUsed: number; dayStart: number; dayUsed: number }>();
+  const counts = new Map<string, {
+    minuteStart: number; minuteUsed: number; hourStart: number; hourUsed: number; dayStart: number; dayUsed: number;
+  }>();
   const strikes = new Map<string, StoredStrike[]>();
   let nextId = 0n;
   const iso = (time: number): string => new Date(time).toISOString();
@@ -26,21 +29,24 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
   };
 
   return Object.freeze<SecurityStore>({
-    async count({ app, account, action }, { perMinute, perDay }, settings) {
+    async count({ app, account, action }, { perMinute = Infinity, perHour = Infinity, perDay }, settings) {
       const time = now().getTime();
       const nowAt = iso(time);
       const history = strikes.get(keyOf({ app, account })) ?? [];
       const active = activeSuspension(lastSuspensionStep(history, settings, nowAt), nowAt);
       if (active) return { admitted: false, suspension: { now: nowAt, until: active.until, reasons: structuredClone(active.strike.reasons) } };
       const key = JSON.stringify([app, account, action]);
-      const count = { ...(counts.get(key) ?? { minuteStart: time, minuteUsed: 0, dayStart: time, dayUsed: 0 }) };
+      const count = { ...(counts.get(key) ?? {
+        minuteStart: time, minuteUsed: 0, hourStart: time, hourUsed: 0, dayStart: time, dayUsed: 0,
+      }) };
       if (time >= count.minuteStart + MINUTE) Object.assign(count, { minuteStart: time, minuteUsed: 0 });
+      if (time >= count.hourStart + HOUR) Object.assign(count, { hourStart: time, hourUsed: 0 });
       if (time >= count.dayStart + DAY) Object.assign(count, { dayStart: time, dayUsed: 0 });
-      if (count.minuteUsed >= perMinute || count.dayUsed >= perDay) {
-        const used = { ...count, now: nowAt, minuteStart: iso(count.minuteStart), dayStart: iso(count.dayStart) };
+      if (count.minuteUsed >= perMinute || count.hourUsed >= perHour || count.dayUsed >= perDay) {
+        const used = { ...count, now: nowAt, minuteStart: iso(count.minuteStart), hourStart: iso(count.hourStart), dayStart: iso(count.dayStart) };
         return { admitted: false, used };
       }
-      counts.set(key, { ...count, minuteUsed: count.minuteUsed + 1, dayUsed: count.dayUsed + 1 });
+      counts.set(key, { ...count, minuteUsed: count.minuteUsed + 1, hourUsed: count.hourUsed + 1, dayUsed: count.dayUsed + 1 });
       return { admitted: true, now: nowAt };
     },
     async addStrike(of, { ref, reasons, admissionId, admittedAt }, settings) {

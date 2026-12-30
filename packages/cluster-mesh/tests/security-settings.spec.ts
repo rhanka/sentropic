@@ -31,6 +31,14 @@ describe('security settings', () => {
     expect(settings.suspension).toEqual({ stepsMinutes: [1, 10080], rememberHours: 24 });
   });
 
+  it('resolves an hourly quota with no minute quota and enforces its ceiling', () => {
+    const lookup = { lookup: { perHour: { default: 30, min: 1, max: 60 }, perDay: { default: 100, min: 1, max: 600 } } };
+    expect(resolveSecuritySettings(undefined, lookup).limits.lookup).toEqual({ perHour: 30, perDay: 100 });
+    expect(fieldOf({ limits: { lookup: { perHour: 61 } } }, lookup)).toBe('limits.lookup.perHour');
+    expect(fieldOf({ limits: { lookup: { perHour: 31, perDay: 30 } } }, lookup)).toBe('limits.lookup.perHour');
+    expect(fieldOf({ limits: { lookup: { perMinute: 1 } } }, lookup)).toBe('limits.lookup.perMinute');
+  });
+
   it.each([
     [null, ''],
     [[], ''],

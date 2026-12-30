@@ -16,6 +16,7 @@ const rule = (value: number) => ({ default: value, min: 1, max: 5000 });
 const ACTIONS: ActionRules = {
   publish: { perMinute: rule(10), perDay: rule(200) },
   open: { perMinute: rule(5), perDay: rule(20) },
+  lookup: { perHour: rule(3), perDay: rule(8) },
 };
 
 export interface SecurityWorld {

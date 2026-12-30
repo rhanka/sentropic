@@ -1,6 +1,6 @@
 import type { SecurityStore, StoredStrike } from './contract.js';
 
-type Value = string | number;
+type Value = string | number | null;
 type Row = Readonly<Record<string, unknown>>;
 const stepArray = (minutes: readonly number[]): string => `{${minutes.join(',')}}`;
 
@@ -57,9 +57,9 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
   };
 
   return Object.freeze<SecurityStore>({
-    async count({ app, account, action }, { perMinute, perDay }, { stepsMinutes, rememberHours }) {
-      const [row] = await run(`SELECT * FROM "${schema}".security_count($1, $2, $3, $4, $5, $6::integer[], $7)`,
-        [app, account, action, perMinute, perDay, stepArray(stepsMinutes), rememberHours]);
+    async count({ app, account, action }, { perMinute, perHour, perDay }, { stepsMinutes, rememberHours }) {
+      const [row] = await run(`SELECT * FROM "${schema}".security_count($1, $2, $3, $4, $5, $6, $7::integer[], $8)`,
+        [app, account, action, perMinute ?? null, perHour ?? null, perDay, stepArray(stepsMinutes), rememberHours]);
       const now = time(row!.now_at);
       if (row!.admitted === true) return { admitted: true, now };
       if (row!.reasons != null) {
@@ -67,6 +67,7 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
       }
       const used = {
         now, minuteStart: time(row!.minute_start), minuteUsed: Number(row!.minute_used),
+        hourStart: time(row!.hour_start), hourUsed: Number(row!.hour_used),
         dayStart: time(row!.day_start), dayUsed: Number(row!.day_used),
       };
       return { admitted: false, used };

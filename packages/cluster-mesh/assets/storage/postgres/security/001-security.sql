@@ -108,8 +108,8 @@ $$;
 
 -- The account lock covers both the suspension lookup and the quota decision.
 CREATE FUNCTION "__SECURITY_SCHEMA__".security_count(
-  app_name text, account_key text, action_name text, per_minute bigint, per_day bigint,
-  steps integer[], remember_hours integer, per_hour bigint DEFAULT NULL
+  app_name text, account_key text, action_name text, per_minute bigint, per_hour bigint, per_day bigint,
+  steps integer[], remember_hours integer
 ) RETURNS TABLE (
   now_at timestamptz, admitted boolean, ends_at timestamptz, reasons jsonb,
   minute_start timestamptz, minute_used bigint, hour_start timestamptz, hour_used bigint, day_start timestamptz, day_used bigint
