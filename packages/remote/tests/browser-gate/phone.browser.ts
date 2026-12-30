@@ -270,12 +270,12 @@ test('should keep the lines of a long answer that the phone does not get again, 
   await page.screenshot({ path: '/shots/phone-reader-end.png' });
 });
 
-test('should keep the line under the eyes of who reads after a missing part, when a newer reading brings this part', async (t) => {
+test('should keep the Markdown line in view when a newer reading fills a gap', async (t) => {
   const line = (day: number) => `Day ${day}: what changed, and its total.`;
   /** These days as one answer of the workstation, under the name that it gives to it. */
   const days = (name: string, from: number, to: number) => {
     const turn = tape(name);
-    for (let day = from; day <= to; day++) turn.emit('content_delta', { delta: `- ${line(day)}\n` });
+    for (let day = from; day <= to; day++) turn.emit('content_delta', { delta: `- **${line(day)}**\n` });
     return turn.events;
   };
   const session = await opened(t, days('first', 1, 60));

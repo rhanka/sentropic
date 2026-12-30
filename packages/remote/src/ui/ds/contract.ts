@@ -147,8 +147,9 @@ export interface ThreadAnchor {
   readonly messageId: string;
   readonly blockId?: string;
   readonly offset: number;
-  /** In a long text: its first visible character, and from the top of the thread to the top of its line. Without `line`, the text begins there. */
+  /** UTF-16 offset of the first visible character in the raw block text. */
   readonly character?: number;
+  /** Distance from the top of the thread to the top of that character's line. */
   readonly line?: number;
 }
 export interface ThreadProperties {
