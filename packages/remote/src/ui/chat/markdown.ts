@@ -1,6 +1,6 @@
 import { decodeHTMLStrict } from 'entities/decode';
 import type { StreamdownToken } from 'svelte-streamdown';
-import { boundedMarkdown, literalMarkdown, MAX_MARKDOWN_DEPTH } from './markdown-budget.ts';
+import { boundedMarkdown, literalMarkdown, MAX_MARKDOWN_DEPTH, type MarkdownLabel } from './markdown-budget.ts';
 
 type TextRun = { readonly text: string; readonly offset: number; readonly sourceLength?: number };
 export type MarkdownPart = {
@@ -9,7 +9,8 @@ export type MarkdownPart = {
   readonly runs: TextRun[];
 };
 
-function referenceLinks(text: string, destinations: ReadonlyMap<string, string>): StreamdownToken[] {
+function referenceLinks(text: string, destinations: ReadonlyMap<string, string>,
+  label: MarkdownLabel): StreamdownToken[] {
   const tokens: StreamdownToken[] = [];
   const literal = (value: string): StreamdownToken => ({ type: 'text', raw: value, text: value });
   let start = 0;
@@ -18,7 +19,7 @@ function referenceLinks(text: string, destinations: ReadonlyMap<string, string>)
     const href = destinations.get(name);
     if (!href) continue;
     if (match.index > start) tokens.push(literal(text.slice(start, match.index)));
-    tokens.push({ type: 'link', raw: match[0], text: match[1], href, title: null, tokens: [] });
+    tokens.push({ type: 'link', raw: match[0], text: match[1], href, title: null, tokens: label(match[1]) });
     start = match.index + match[0].length;
   }
   if (start && start < text.length) tokens.push(literal(text.slice(start)));
@@ -28,7 +29,7 @@ function referenceLinks(text: string, destinations: ReadonlyMap<string, string>)
 function textRuns(text: string, offset: number, decode: boolean, escapedPipes = false): TextRun[] {
   const runs: TextRun[] = [];
   let start = 0;
-  if (decode || escapedPipes) {
+  if ((decode && text.includes('&')) || (escapedPipes && text.includes('\\|'))) {
     for (const match of text.matchAll(/\\\||&(?:#[0-9]+|#[xX][\da-fA-F]+|[a-zA-Z][\da-zA-Z]*);/gu)) {
       const value = match[0] === '\\|' && escapedPipes ? '|' : decode ? decodeHTMLStrict(match[0]) : match[0];
       if (value === match[0]) continue;
@@ -42,13 +43,14 @@ function textRuns(text: string, offset: number, decode: boolean, escapedPipes = 
 }
 
 // Marked normalizes newlines before producing tokens. Keep offsets in the wire text.
-export function markdownParts(raw: string, tokenize = boundedMarkdown): MarkdownPart[] {
+export function markdownParts(raw: string, tokenize?: (source: string) => StreamdownToken[]): MarkdownPart[] {
   const plain = (text: string, offset: number): MarkdownPart => ({
     token: literalMarkdown(text), children: [], runs: [{ text, offset }],
   });
   const source = raw.replace(/\r\n?/gu, '\n');
   const carriageReturns = [...raw.matchAll(/\r\n/gu)].map((match, index) => match.index - index);
   const destinations = new Map<string, string>();
+  let label: MarkdownLabel = () => [];
   function rawOffset(offset: number): number {
     let low = 0;
     let high = carriageReturns.length;
@@ -102,14 +104,14 @@ export function markdownParts(raw: string, tokenize = boundedMarkdown): Markdown
           body += raw.match(/^!?\[/u)?.[0].length ?? 0;
         }
       }
-      const first = text ? find(text, body, to, escapedPipes) : undefined;
       if (location) cursor = to;
       if (token.type === 'inline-citations' && destinations.size) {
-        const links = referenceLinks(text, destinations);
+        const links = referenceLinks(text, destinations, label);
         if (links.length) return { token, children: place(links, body, to, nesting + 1, escapedPipes), runs: [] };
       }
       if ('tokens' in token && token.tokens?.length && token.type !== 'image') {
         // Inline children start after their opening Markdown markers and end before a link destination.
+        const first = text ? find(text, body, to, escapedPipes) : undefined;
         const table = escapedPipes || token.type === 'table';
         const children = location || first
           ? place(token.tokens as StreamdownToken[], first?.start ?? body, first?.end ?? to, nesting + 1, table)
@@ -121,15 +123,17 @@ export function markdownParts(raw: string, tokenize = boundedMarkdown): Markdown
       // Dedented code and quoted lines may no longer be contiguous in the source.
       let scan = body;
       const decode = token.type !== 'code' && token.type !== 'codespan' && token.type !== 'math';
-      const runs = text.split(/(?<=\n)/u).flatMap(line => {
-        const words = line.replace(/\n$/u, '');
+      const lines = text.includes('\n') ? text.split(/(?<=\n)/u) : [text];
+      const runs: TextRun[] = [];
+      for (const line of lines) {
+        const words = line.endsWith('\n') ? line.slice(0, -1) : line;
         const match = find(words, scan, to, escapedPipes);
         const newline = line.slice(words.length);
         const offset = match?.start ?? scan;
         scan = match ? match.end + newline.length : Math.min(to, scan + line.length);
         const written = match ? source.slice(match.start, match.end) + newline : line;
-        return textRuns(written, rawOffset(offset), decode, escapedPipes && match !== undefined);
-      });
+        for (const run of textRuns(written, rawOffset(offset), decode, escapedPipes && match !== undefined)) runs.push(run);
+      }
       if (!location) cursor = scan;
       return { token, children: [], runs };
     }
@@ -150,7 +154,9 @@ export function markdownParts(raw: string, tokenize = boundedMarkdown): Markdown
 
   const rawText = (from: number, to: number) => raw.slice(rawOffset(from), rawOffset(to));
   try {
-    const tokens = tokenize(source);
+    const parsed = tokenize ? { tokens: tokenize(source), label } : boundedMarkdown(source);
+    const { tokens } = parsed;
+    label = parsed.label;
     for (const token of tokens) {
       if (token.type === 'def' && !destinations.has(token.tag)) destinations.set(token.tag, token.href);
     }

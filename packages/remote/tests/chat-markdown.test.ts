@@ -32,8 +32,8 @@ test('links and images require a visible label', () => {
 });
 
 test('links defined shortcut references and leaves undefined references readable', () => {
-  const raw = '[Read Me] [missing] [guide], [manual][guide] and [guide][]\n\n'
-    + '[read me]: /read?x=1&amp;y=2\n[guide]: /guide\n';
+  const raw = '[Read Me] [missing] [guide], [manual][guide] and [guide][] [**bold**]\n\n'
+    + '[read me]: /read?x=1&amp;y=2\n[guide]: /guide\n[**bold**]: /bold\n';
   const parts = markdownParts(raw);
   const base = 'https://remote.example.org/';
   const linksOf = (items: MarkdownPart[]): MarkdownPart[] => items.flatMap(part => (
@@ -41,10 +41,12 @@ test('links defined shortcut references and leaves undefined references readable
   ));
   const links = linksOf(parts);
   assert.deepEqual(links.map(part => markdown.markdownHref(part, base)), [
-    `${base}read?x=1&y=2`, `${base}guide`, `${base}guide`, `${base}guide`,
+    `${base}read?x=1&y=2`, `${base}guide`, `${base}guide`, `${base}guide`, `${base}bold`,
   ]);
-  assert.equal(runsOf([parts[0]]).map(run => run.text).join(''), 'Read Me [missing] guide, manual and guide');
+  assert.equal(runsOf([parts[0]]).map(run => run.text).join(''), 'Read Me [missing] guide, manual and guide bold');
   assert.equal(runsOf([links[0]])[0].offset, 1);
+  assert.equal(links[4].children[0].token.type, 'strong');
+  assert.equal(runsOf([links[4]])[0].offset, raw.indexOf('bold'));
 });
 
 test('retains reading offsets through escaped table pipes', () => {
@@ -151,11 +153,11 @@ test('keeps neighboring blocks formatted when a block falls back to plain text',
 
 test('keeps growing replies formatted and flushes the final reply immediately', (context) => {
   context.mock.timers.enable({ apis: ['setTimeout'] });
-  const initial = '**Trip**: ' + 'A paragraph about the trip. '.repeat(500);
+  const initial = '**Trip**: ' + 'A paragraph about the trip. '.repeat(2_300);
   const updates: MarkdownPart[][] = [];
   const stream = markdownStream(parts => updates.push(parts));
-  stream.update(initial.slice(0, 4_000), true);
-  stream.update(initial.slice(0, 8_000), true);
+  stream.update(initial.slice(0, 17_000), true);
+  stream.update(initial.slice(0, 60_000), true);
   stream.update(initial, true);
   assert.equal(updates.length, 1);
   assert.equal(updates[0][0].children[0].token.type, 'strong');

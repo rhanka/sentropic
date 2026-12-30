@@ -25,7 +25,7 @@
   {/if}
 {/snippet}
 
-{#snippet renderParts(items: MarkdownPart[], linked: boolean)}
+{#snippet renderParts(items: MarkdownPart[], linked: boolean, topLevel = false)}
   {#each items as part}
     {@const token = part.token}
     {@const type = token.type}
@@ -65,6 +65,8 @@
       <hr />
     {:else if type === 'br'}
       <br />
+    {:else if topLevel && type === 'text' && token.escaped}
+      <p>{@render content(part, linked)}</p>
     {:else if tags[type]}
       <svelte:element this={tags[type]}>{@render content(part, linked)}</svelte:element>
     {:else if type !== 'html' && type !== 'mdx' && type !== 'def'}
@@ -74,7 +76,7 @@
 {/snippet}
 
 <div class="markdown st-chatMessage__text" data-markdown>
-  {@render renderParts(parts, false)}
+  {@render renderParts(parts, false, true)}
 </div>
 
 <style>
