@@ -14,6 +14,15 @@
   - [x] `packages/cluster-mesh/src/security/read-policy.ts`
   - [x] `packages/cluster-mesh/tests/security-public-reads.spec.ts`
   - [x] `apps/instance/host.ts`
+  - [x] `apps/instance/read-log.ts`
+  - [x] `apps/instance/read-log.test.ts`
+  - [x] `apps/instance/relay.ts`
+  - [x] `apps/instance/relay.test.ts`
+  - [x] `packages/pages/server/app.ts`
+  - [x] `packages/pages/server/router.ts`
+  - [x] `packages/pages/server/v1/public-pages.ts`
+  - [x] `packages/pages/tests/pages-domain-router.test.ts`
+  - [x] `packages/pages/tests/public-pages.test.ts`
   - [x] `apps/instance/public-reads.ts`
   - [x] `apps/instance/public-reads.test.ts`
   - [x] `apps/instance/uses/pages.ts`
