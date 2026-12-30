@@ -402,6 +402,8 @@ describe('pure route quote', () => {
         'anthropic/claude-opus-5-5=128000',
         'anthropic/claude-sonnet-5-5=128000',
         'anthropic/claude-haiku-5-5=128000',
+        'anthropic/claude-opus-5-6=128000',
+        'anthropic/claude-sonnet-5-6=128000',
         'mistral/zai-glm-5-3=131072',
       ]);
     const capped = quoteRoute(quoteInput('gemini-3.8-flash'));
