@@ -11,7 +11,9 @@ import { teachPage, type TeachLabels } from './teach.js';
 import { matchesChatGPTText, sendInPage } from './typing.js';
 import { watchSession } from './watcher.js';
 
-interface PageBinding { sessionId: string; address: string; recipe: string; firstQuestion?: string; taught?: boolean }
+interface PageBinding {
+  sessionId: string; address: string; recipe: string; firstQuestion?: string; firstQuestionKey?: string; taught?: boolean;
+}
 export type PageCommand = { type: 'web-sessions:page' } & (
   | { action: 'ping' }
   | { action: 'cancel'; operation?: 'send' | 'follow' }
@@ -42,6 +44,7 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
   let teachAbort = new AbortController();
   let refresh: (() => void) | undefined;
   let strip: { kind: 'send' | 'follow'; clear: () => void } | undefined;
+  const questionKeys = new WeakMap<Element, { native: string; key: string }>();
 
   function clearStrip(kind?: 'send' | 'follow') {
     if (!kind || strip?.kind === kind) strip?.clear();
@@ -85,30 +88,44 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
       return { ok: true };
     }
     if (!('binding' in command)) return;
-    const { sessionId, address, firstQuestion, taught } = command.binding;
+    const { sessionId, address, firstQuestion, firstQuestionKey, taught } = command.binding;
     const recipe = parseRecipe(command.binding.recipe, document);
     const markers = recipe.selectors;
     const chatgpt = recipe.provider === 'chatgpt-web';
     const addressless = !recipe.path.includes('<id>');
     const firstUser = () => {
       const first = visibleControls(document, `${markers.user},${markers.assistant}`)[0];
-      return first?.matches(markers.user) && !first.matches(markers.assistant) ? mdOf(first) || undefined : undefined;
+      if (!first?.matches(markers.user) || first.matches(markers.assistant)) return;
+      const native = first.getAttribute('data-message-id') || first.id;
+      let identity = questionKeys.get(first);
+      if (!identity || identity.native !== native) {
+        identity = { native, key: crypto.randomUUID() };
+        questionKeys.set(first, identity);
+      }
+      return { firstQuestion: mdOf(first), firstQuestionKey: identity.key };
     };
-    const bound = () => document.URL === address && providerOf(address) === recipe.provider
-      && ((taught && addressless && recipe.provider === 'copilot-web') || matchesRecipePath(recipe, new URL(address).pathname))
-      && (firstQuestion === undefined ? !addressless || command.action === 'identify'
-        : firstUser() === firstQuestion);
+    const bindingIssue = () => {
+      if (document.URL !== address || providerOf(address) !== recipe.provider
+        || (!(taught && addressless && recipe.provider === 'copilot-web')
+          && !matchesRecipePath(recipe, new URL(address).pathname))) return 'wrong_session';
+      if (!addressless || command.action === 'identify') return;
+      const current = firstUser();
+      if (!current || current.firstQuestion !== firstQuestion) return 'wrong_session';
+      if (current.firstQuestionKey !== firstQuestionKey) return 'first_question_bound';
+    };
+    const bound = () => bindingIssue() === undefined;
     const checkNotice = () => noticeReason(recipe, markers.notice
       ? visibleControls(document, markers.notice).map((notice) => notice.textContent ?? '') : [],
     chatgpt || recipe.provider === 'gemini-web');
-    if (!bound()) return { reason: 'wrong_session' };
+    const issue = bindingIssue();
+    if (issue) return { reason: issue };
     if (command.action === 'stop') {
       cancel('send');
       return stopInPage(document, markers.stop, bound);
     }
     const notice = checkNotice();
     if (notice) return { reason: notice };
-    if (command.action === 'identify') return { firstQuestion: firstUser() };
+    if (command.action === 'identify') return addressless ? firstUser() ?? {} : {};
 
     if (command.action === 'read') {
       const page = readPage(document, markers, command.before);
@@ -127,7 +144,7 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
         void stopInPage(document, markers.stop, bound).catch(() => {});
       });
       const delivery = await sendInPage({ document, composer: markers.composer, send: markers.send, request, signal, compare,
-        check: () => !bound() ? 'wrong_session' : checkNotice() ?? (visibleControls(document, markers.stop).length ? 'busy' : undefined),
+        check: () => bindingIssue() ?? checkNotice() ?? (visibleControls(document, markers.stop).length ? 'busy' : undefined),
         pressing: async () => (await runtime.sendMessage({ type: 'web-sessions:pressing', sessionId, address,
           inputId: request.inputId })).allowed === true,
         seen: () => {

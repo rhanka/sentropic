@@ -13,17 +13,63 @@ test('a taught session identifies the first question and rejects an addressless 
       const recipe = JSON.stringify({ v: 1, provider: 'copilot-web', path: '/', revision: 1,
         selectors: { composer: 'textarea', send: 'button.send', stop: 'button.stop', user: '.question', assistant: '.answer' },
         labels: {}, quietMs: 45_000, maxChars: 30_000 });
-      const call = (action, firstQuestion) => new Promise(resolve => receive({ type: 'web-sessions:page', action,
-        binding: { sessionId: 'test', address: document.URL, recipe, taught: true, firstQuestion } }, { id: 'ours' }, resolve));
+      const call = (action, identity) => new Promise(resolve => receive({ type: 'web-sessions:page', action,
+        binding: { sessionId: 'test', address: document.URL, recipe, taught: true, ...identity } }, { id: 'ours' }, resolve));
       const identified = await call('identify');
       const withoutApproval = await call('read');
-      const withApproval = await call('read', identified.firstQuestion);
+      const withApproval = await call('read', identified);
       document.querySelector('.question').textContent = 'Different question';
-      const moved = await call('read', identified.firstQuestion);
-      return { identified, withoutApproval, turns: withApproval.turns?.length, moved };
+      const moved = await call('read', identified);
+      return { firstQuestion: identified.firstQuestion, withoutApproval, turns: withApproval.turns?.length, moved };
     });
   assert.deepEqual(JSON.parse(JSON.stringify(result)), {
-    identified: { firstQuestion: 'First question' }, withoutApproval: { reason: 'wrong_session' }, turns: 2,
+    firstQuestion: 'First question', withoutApproval: { reason: 'wrong_session' }, turns: 2,
     moved: { reason: 'wrong_session' },
+  });
+});
+
+test('an addressless twin is refused on both Add and Send', async () => {
+  const result = await onPage('<p class="question">Shared opener</p><textarea></textarea><button>Send</button>',
+    ['page/main', 'worker/sessions'], async () => {
+      const address = 'https://copilot.cloud.microsoft/';
+      const pattern = address + '*';
+      const target = { address, documentId: 'same-document', tabId: 7 };
+      Object.defineProperty(document, 'URL', { value: address });
+      for (const element of document.body.children) element.getClientRects = () => [{}];
+      const source = JSON.stringify({ v: 1, provider: 'copilot-web', path: '/', revision: 1,
+        selectors: { composer: 'textarea', send: 'button', stop: '.stop', user: '.question', assistant: '.answer' },
+        labels: {}, quietMs: 45_000, maxChars: 30_000 });
+      chrome.storage.local.get = async key => key === 'recipes' ? { recipes: { [pattern]: { source, taught: true } } }
+        : { grants: { [pattern]: Date.now() + 60_000 } };
+      let receive;
+      let presses = 0;
+      await fixture.installSessionPage(document, {
+        id: 'ours', sendMessage: async ({ type }) => ({ allowed: !type.endsWith(':pressing') || ++presses === 0 }),
+        onMessage: { addListener: listener => { receive = listener; } },
+      }, () => 'copilot-web');
+      const channel = { locate: async () => target, targetForTab: async () => target,
+        command: (_target, command) => new Promise(resolve => receive(command, { id: 'ours' }, resolve)) };
+      const rows = new Map();
+      const sessions = fixture.webSessions(channel, {
+        get: async id => rows.get(id), list: async () => [...rows.values()].map(row => row.record),
+        add: async (record, firstQuestion, firstQuestionKey) => rows.set(record.id, { record, firstQuestion, firstQuestionKey }),
+      });
+      const fields = { name: 'Original', account: 'Test', accountKind: 'personal' };
+      const record = await sessions.add(await sessions.identify(target), fields);
+      const old = document.querySelector('.question');
+      const twin = old.cloneNode(true);
+      twin.getClientRects = () => [{}];
+      old.replaceWith(twin);
+      const duplicate = await sessions.add(await sessions.identify(target), fields).then(() => 'added', error => error.message);
+      const delivery = await channel.command(target, { type: 'web-sessions:page', action: 'send',
+        binding: await sessions.options.binding(record), request: { inputId: 'send', text: 'Only for the original' } });
+      return { duplicate, delivery, presses, draft: document.querySelector('textarea').value, records: rows.size };
+    }, () => {
+      window.chrome = { storage: { local: {}, onChanged: { addListener() {} } },
+        permissions: { contains: async () => true } };
+      Object.defineProperty(navigator, 'locks', { value: { request: (_name, run) => run() } });
+    });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), {
+    duplicate: 'first_question_bound', delivery: { reason: 'first_question_bound' }, presses: 0, draft: '', records: 1,
   });
 });

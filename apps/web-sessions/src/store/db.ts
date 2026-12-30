@@ -2,7 +2,9 @@ import type { SendRequest, SessionPage, SessionRecord } from '../../../../packag
 import type { SendState, SendStateStore } from '../../../../packages/llm-mesh/src/sessions/send-state.js';
 
 export const retentionMs = 30 * 24 * 60 * 60 * 1000;
-type StoredSession = { id: string; record: SessionRecord; page?: SessionPage; firstQuestion?: string; expiresAt: number };
+type StoredSession = {
+  id: string; record: SessionRecord; page?: SessionPage; firstQuestion?: string; firstQuestionKey?: string; expiresAt: number;
+};
 type StoredSend = { sessionId: string; inputId: string; state: SendState; request?: SendRequest; expiresAt: number };
 
 function result<T>(request: IDBRequest<T>): Promise<T> {
@@ -54,8 +56,8 @@ export function createSessionStore(now = Date.now) {
   }
 
   return {
-    add: (record: SessionRecord, firstQuestion?: string) => transact('readwrite', async sessions => {
-      await result(sessions.add({ id: record.id, record, firstQuestion, expiresAt: expiry() } satisfies StoredSession));
+    add: (record: SessionRecord, firstQuestion?: string, firstQuestionKey?: string) => transact('readwrite', async sessions => {
+      await result(sessions.add({ id: record.id, record, firstQuestion, firstQuestionKey, expiresAt: expiry() } satisfies StoredSession));
     }),
     get: (id: string) => transact('readwrite', async sessions => {
       const row: StoredSession | undefined = await result(sessions.get(id));

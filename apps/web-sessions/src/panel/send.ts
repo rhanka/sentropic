@@ -50,7 +50,7 @@ export function sendPanel(id: string, onSent: (turnKey: string) => void, maxChar
         status.textContent = words.sent;
         if (delivery.turnKey) onSent(delivery.turnKey);
       } else if (delivery.disposition === 'refused') {
-        status.textContent = `${words.sendFailed} ${reasonText(delivery.reason)}`;
+        report(delivery.reason);
       } else hold(inputId, message);
     } catch (error) {
       if (error instanceof ActionRefused) {

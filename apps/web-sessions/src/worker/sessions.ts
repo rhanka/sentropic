@@ -9,7 +9,7 @@ import type { createPageChannel } from './channel.js';
 import { readRecipe } from './recipes.js';
 import { samePage, type PageTarget } from './sites.js';
 
-export type ConversationApproval = PageTarget & { firstQuestion?: string; addressless: boolean };
+export type ConversationApproval = PageTarget & { firstQuestion?: string; firstQuestionKey?: string; addressless: boolean };
 export type SessionName = Pick<SessionRecord, 'name' | 'account' | 'accountKind'>;
 
 function conversationPattern(address: string) {
@@ -43,11 +43,11 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
   async function identify(target: PageTarget): Promise<ConversationApproval> {
     const binding = await recipeBinding(target.address, '');
     const addressless = !parseRecipe(binding.recipe).path.includes('<id>');
-    const reply = await channel.command<{ firstQuestion?: string; reason?: string }>(
+    const reply = await channel.command<{ firstQuestion?: string; firstQuestionKey?: string; reason?: string }>(
       target, { type: 'web-sessions:page', action: 'identify', binding });
     if (reply.reason) throw Error(reply.reason);
-    if (addressless && !reply.firstQuestion) throw Error('first_question');
-    return { ...target, addressless, firstQuestion: addressless ? reply.firstQuestion : undefined };
+    if (addressless && (!reply.firstQuestion || !reply.firstQuestionKey)) throw Error('first_question');
+    return { ...target, addressless, firstQuestion: reply.firstQuestion, firstQuestionKey: reply.firstQuestionKey };
   }
 
   return {
@@ -70,17 +70,20 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
         const fresh = await identify(target);
         const current = await channel.targetForTab(target.tabId, target.address);
         if (!samePage(target, current) || fresh.addressless !== approval.addressless
-          || fresh.firstQuestion !== approval.firstQuestion) throw Error('wrong_session');
+          || fresh.firstQuestion !== approval.firstQuestion || fresh.firstQuestionKey !== approval.firstQuestionKey) throw Error('wrong_session');
         const provider = providerFor(target.address)!;
         for (const saved of await store.list()) {
           if (saved.address !== target.address || saved.provider !== provider) continue;
           const row = await store.get(saved.id);
-          if (row && row.firstQuestion === fresh.firstQuestion) return row.record;
+          if (row && row.firstQuestion === fresh.firstQuestion) {
+            if (fresh.addressless && row.firstQuestionKey !== fresh.firstQuestionKey) throw Error('first_question_bound');
+            return row.record;
+          }
         }
         const record: SessionRecord = { id: crypto.randomUUID(), provider, address: target.address,
           title: name, name, account, accountKind: fields.accountKind, presence: 'bound', activity: 'unknown',
           partial: true, addedAt: new Date().toISOString() };
-        await store.add(record, fresh.firstQuestion);
+        await store.add(record, fresh.firstQuestion, fresh.firstQuestionKey);
         return record;
       });
     },
@@ -88,7 +91,8 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
       async binding(record: SessionRecord) {
         const row = await store.get(record.id);
         if (!row) throw Error('not_open');
-        return { ...await recipeBinding(record.address, record.id), firstQuestion: row.firstQuestion };
+        return { ...await recipeBinding(record.address, record.id),
+          firstQuestion: row.firstQuestion, firstQuestionKey: row.firstQuestionKey };
       },
       async start(): Promise<SessionRecord> { throw Error('unsupported'); },
     },

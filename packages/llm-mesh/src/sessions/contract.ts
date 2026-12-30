@@ -6,7 +6,7 @@ export type SessionProviderId =
 export type Presence = 'bound' | 'absent' | 'ambiguous' | 'refused' | 'ended' | 'changed' | 'unsupported';
 export type Activity = 'busy' | 'idle' | 'waiting' | 'unknown';
 export type Refusal = 'site_off' | 'not_open' | 'signin' | 'limit' | 'site_changed' | 'ambiguous'
-  | 'wrong_session' | 'busy' | 'draft_present' | 'too_long' | 'rule' | 'blocked' | 'stopped';
+  | 'wrong_session' | 'first_question_bound' | 'busy' | 'draft_present' | 'too_long' | 'rule' | 'blocked' | 'stopped';
 
 export interface SessionProviderDescriptor {
   id: SessionProviderId;
