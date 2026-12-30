@@ -75,7 +75,7 @@
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Read repository rules, the attachment contract and the branch template. Verify the branch with harness.
 - [ ] **Lot 1 — Wire and storage**
-  - [ ] Define and validate file and options records in `src/trunk/session-files.ts` and `src/trunk/session-options.ts`.
+  - [x] Define and validate file and options records in `src/trunk/session-files.ts` and `src/trunk/session-options.ts`.
   - [ ] Stream pieces into private directories, identify formats and apply limits and retention.
 - [ ] **Lot 2 — Workstation conversation**
   - [ ] Gate uploads and options on the conversation and its control lease.
