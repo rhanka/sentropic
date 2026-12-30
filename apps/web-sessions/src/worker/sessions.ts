@@ -38,7 +38,7 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
     }
     const preset = presetRecipe(provider, pathname);
     if (preset) return { address, sessionId, recipe: JSON.stringify(preset), taught: false };
-    throw Error('site_changed');
+    throw Error(saved ? 'site_changed' : 'show_plugin');
   }
   async function identify(target: PageTarget): Promise<ConversationApproval> {
     const binding = await recipeBinding(target.address, '');

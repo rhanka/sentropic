@@ -99,7 +99,8 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
       && (firstQuestion === undefined ? !addressless || command.action === 'identify'
         : firstUser() === firstQuestion);
     const checkNotice = () => noticeReason(recipe, markers.notice
-      ? visibleControls(document, markers.notice).map((notice) => notice.textContent ?? '') : []);
+      ? visibleControls(document, markers.notice).map((notice) => notice.textContent ?? '') : [],
+    chatgpt || recipe.provider === 'gemini-web');
     if (!bound()) return { reason: 'wrong_session' };
     if (command.action === 'stop') {
       cancel('send');

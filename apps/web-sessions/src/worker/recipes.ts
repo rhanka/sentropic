@@ -58,10 +58,11 @@ export function createTeaching(channel: ReturnType<typeof createPageChannel>) {
         const path = provider && teachingPath(provider, pathname);
         if (!provider || !path) return false;
         const preset = presetRecipe(provider, pathname);
-        const source = JSON.stringify({ v: 1, provider, revision: 1, path, selectors: message.selectors,
-          labels: {}, quietMs: preset?.quietMs ?? 45_000, maxChars: preset?.maxChars ?? 30_000 });
-        const { selectors } = parseRecipe(source);
+        const draft = { v: 1, provider, revision: 1, path, selectors: message.selectors,
+          labels: preset?.labels ?? {}, quietMs: preset?.quietMs ?? 45_000, maxChars: preset?.maxChars ?? 30_000 };
+        const { selectors } = parseRecipe(JSON.stringify(draft));
         if (Object.keys(selectors).length !== 5 || new Set(Object.values(selectors)).size !== 5) return false;
+        const source = JSON.stringify({ ...draft, selectors: { ...preset?.selectors, ...selectors } });
         const pattern = sessionPattern(target.address);
         if (!pattern) return false;
         await saveRecipe(pattern, { source, taught: true });

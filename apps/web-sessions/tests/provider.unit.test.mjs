@@ -53,6 +53,9 @@ test('press authorization cannot be reused from another frame document or sessio
       const channel = createPageChannel();
       let presses = 0;
       const outcomes = [];
+      let duplicate = false;
+      chrome.tabs.query = async () => [{ id: 42, url: address }, ...(duplicate ? [{ id: 43, url: address }] : [])];
+      chrome.scripting.executeScript = async () => [{ result: address, documentId: 'one' }];
       chrome.tabs.sendMessage = async (_tab, command, { documentId }) => {
         if (documentId !== 'one') throw Error('Crossed browser document');
         if (command.action === 'ping') return { ok: true };
@@ -60,17 +63,22 @@ test('press authorization cannot be reused from another frame document or sessio
         outcomes.push(await channel.receive(message, { ...target, documentId: 'another' }));
         outcomes.push(await channel.receive({ ...message, sessionId: 'another' }, target));
         outcomes.push(await channel.receive({ ...message, inputId: 'another' }, target));
+        duplicate = true;
+        outcomes.push(await channel.receive(message, target));
+        duplicate = false;
         outcomes.push(await channel.receive(message, target));
         return { inputId: 'input', disposition: 'applied' };
       };
       const port = channel.port({ binding: async () => ({ sessionId: 'one', address, recipe: '{}' }) });
-      await port.send(target, { id: 'one' }, { inputId: 'input' }, new AbortController().signal, async () => ++presses === 1);
+      await port.send(target, { id: 'one', address }, { inputId: 'input' }, new AbortController().signal, async () => ++presses === 1);
       return JSON.stringify({ outcomes, presses });
     };` }, bundle: true, format: 'iife', write: false });
   const reported = await runInNewContext(`${outputFiles[0].text}\nglobalThis.run()`, {
-    AbortController, chrome: { tabs: {} }, navigator: { language: 'en-US', locks: { request: (_name, run) => run() } },
+    AbortController, URL, chrome: { tabs: {}, scripting: {}, permissions: { contains: async () => true },
+      storage: { local: { get: async () => ({ grants: { 'https://copilot.cloud.microsoft/*': Date.now() + 60_000 } }) } } },
+    navigator: { language: 'en-US', locks: { request: (_name, run) => run() } },
   });
-  assert.deepEqual(JSON.parse(reported), { outcomes: [false, false, false, true], presses: 1 });
+  assert.deepEqual(JSON.parse(reported), { outcomes: [false, false, false, false, true], presses: 1 });
 });
 
 test('follow ignores a stale watch and ends when its tab moves without another page event', async () => {

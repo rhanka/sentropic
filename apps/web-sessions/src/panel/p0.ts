@@ -115,6 +115,7 @@ capture.onclick = async () => {
       started = performance.now();
     }
     if (tabId === undefined || !await browser.permissions.contains({ origins: [granted] })) throw Error();
+    if (__WEB_SESSIONS_P1__ && supported((await browser.tabs.get(tabId)).url) !== granted) throw Error();
     const page = await captureDocument(tabId, granted.slice(0, -2));
     if (!page || origin !== granted) throw Error();
     snapshots.push({ stage, elapsedMs: Math.round(performance.now() - started), page });
@@ -151,3 +152,6 @@ const refreshCandidate = () => {
 };
 browser.tabs.onActivated.addListener(refreshCandidate);
 browser.tabs.onUpdated.addListener(refreshCandidate);
+if (__WEB_SESSIONS_P1__) browser.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && ('grants' in changes || 'p0' in changes)) refreshCandidate();
+});

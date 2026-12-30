@@ -1,6 +1,6 @@
 import { browser } from '../browser.js';
 import { providerFor, sessionPattern, sessionSites, siteNames } from '../sites/addresses.js';
-import { enabledSites } from '../sites/grants.js';
+import { enabledSites, setSiteGrant } from '../sites/grants.js';
 import { inspectRecipe } from '../sites/recipe.js';
 import { activeTabId, button, call, element, label, reasonText } from './client.js';
 import { text } from './text.js';
@@ -37,7 +37,8 @@ export function showSites(root: HTMLElement) {
     const activeTab = (await browser.tabs.query({ currentWindow: true })).find(tab => tab.active);
     const next = sessionPattern(activeTab?.url);
     const { teaching } = await browser.storage.session.get('teaching');
-    pattern = next && (await enabledSites()).includes(next) ? next : undefined;
+    const enabled = await enabledSites();
+    pattern = next && enabled.includes(next) ? next : undefined;
     if (pending?.pattern !== pattern) clearRecipe();
     controls.hidden = !pattern;
     const active = !!pattern && pattern === sessionPattern(teaching?.address) && !!teaching && teaching.expiresAt > Date.now();
@@ -45,7 +46,13 @@ export function showSites(root: HTMLElement) {
     list.replaceChildren(...sessionSites.map(site => {
       const needsTeaching = ['copilot-web', 'claude-web', 'vibe-web'].includes(site)
         && !Object.keys(recipes ?? {}).some(origin => providerFor(origin) === site);
-      return element('li', needsTeaching ? `${siteNames[site]} · ${words.showHint}` : siteNames[site]);
+      const item = element('li', needsTeaching ? `${siteNames[site]} · ${words.showHint}` : siteNames[site]);
+      for (const origin of enabled.filter(origin => origin !== pattern && providerFor(origin) === site)) {
+        const control = button(text.disable, () => { void setSiteGrant(origin, false).then(refresh).catch(report); });
+        control.setAttribute('aria-label', `${text.disable} ${new URL(origin).hostname}`);
+        item.append(control);
+      }
+      return item;
     }));
     status.textContent = active ? words.teaching : '';
   }

@@ -96,8 +96,9 @@ export async function inspectRecipe(source: string, document?: Document) {
   return { recipe, fingerprint };
 }
 
-export function noticeReason(recipe: Recipe, visibleNotices: readonly string[]): RecipeNotice | undefined {
+export function noticeReason(recipe: Recipe, visibleNotices: readonly string[], exactSignin = false): RecipeNotice | undefined {
   const fold = (text: string) => text.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
   const notices = visibleNotices.map(fold);
-  return NOTICES.find((kind) => recipe.labels[kind]?.some((label) => notices.some((notice) => notice.includes(fold(label)))));
+  return NOTICES.find(kind => recipe.labels[kind]?.some(label =>
+    notices.some(notice => kind === 'signin' && exactSignin ? notice === fold(label) : notice.includes(fold(label)))));
 }

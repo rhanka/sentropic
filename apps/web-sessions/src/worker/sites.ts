@@ -1,5 +1,5 @@
 import { browser, type MessageSender } from '../browser.js';
-import { sitePattern } from '../sites/addresses.js';
+import { sessionPattern } from '../sites/addresses.js';
 import { enabledSites } from '../sites/grants.js';
 
 const script = 'web-sessions-page';
@@ -10,7 +10,7 @@ export const samePage = (a: PageTarget, b: PageTarget) => a.tabId === b.tabId &&
 export function authorizedPage(sender: MessageSender, extensionId: string, site?: string | readonly string[]): PageTarget | undefined {
   const { id, frameId, origin, url, tab, documentId } = sender;
   if (id !== extensionId || frameId !== 0 || tab?.id === undefined || !documentId || !url || !site) return;
-  const pattern = sitePattern(url);
+  const pattern = sessionPattern(url);
   if (!pattern || tab.url !== url || `${origin}/*` !== pattern || !(typeof site === 'string' ? site === pattern : site.includes(pattern))) return;
   return { tabId: tab.id, address: url, documentId };
 }

@@ -22,6 +22,7 @@ export function providerFor(address?: string) {
 
 export function sessionPattern(address?: string) {
   const provider = providerFor(address);
+  if (address && provider === 'vibe-web' && /^\/code(?:\/|$)/.test(new URL(address).pathname)) return;
   if (provider && sessionSites.includes(provider)) return sitePattern(address);
 }
 
