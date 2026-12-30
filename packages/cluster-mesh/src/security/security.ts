@@ -49,6 +49,13 @@ const rateLimited = (action: string, { perMinute, perDay }: ActionLimits, used: 
   };
 };
 
+const suspended = (now: string, until: string | null, why: readonly Reason[]): Refusal => {
+  const reasons = [...why];
+  return until === null
+    ? { code: 'administrator_required', reasons, retryAt: null, retryAfterSeconds: null }
+    : { code: 'suspended', reasons, ...wait(Date.parse(until), now) };
+};
+
 const required = (value: string, name: string): string => {
   if (typeof value !== 'string' || !value.trim()) throw new TypeError(`security: ${name} is required`);
   return value;
@@ -64,11 +71,7 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
     const next = minutes === undefined ? { administrator: true as const } : { minutes };
     const suspension = activeSuspension(last, now);
     if (!suspension) return { suspension: undefined, next };
-    const reasons = [...suspension.strike.reasons];
-    const refusal: Refusal = suspension.until === null
-      ? { code: 'administrator_required', reasons, retryAt: null, retryAfterSeconds: null }
-      : { code: 'suspended', reasons, ...wait(Date.parse(suspension.until), now) };
-    return { suspension: refusal, next };
+    return { suspension: suspended(now, suspension.until, suspension.strike.reasons), next };
   };
   const status = async (account: string): Promise<Refusal | undefined> => (await state(account)).suspension;
 
@@ -76,8 +79,11 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
     async admit(action, account) {
       const limits = Object.hasOwn(settings.limits, action) ? settings.limits[action] : undefined;
       if (!limits) throw new TypeError(`security: no limit is set for the action ${action}`);
-      const used = await store.count({ ...of(account), action }, limits);
-      return used ? rateLimited(action, limits, used) : undefined;
+      const result = await store.count({ ...of(account), action }, limits, settings.suspension);
+      if (result.admitted) return undefined;
+      if ('used' in result) return rateLimited(action, limits, result.used);
+      const { now, until, reasons } = result.suspension;
+      return suspended(now, until, reasons);
     },
     status,
     state,

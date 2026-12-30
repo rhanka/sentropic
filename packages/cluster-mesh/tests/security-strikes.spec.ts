@@ -6,7 +6,7 @@ const bad = (ref: string) => ({ ref, reasons: [{ code: 'collects', path: 'index.
 onEachStore('security strikes', (open) => {
   it('closes the account, says until when and why, and opens by itself', async () => {
     const world = open();
-    const security = securityOn(world);
+    const security = securityOn(world, { limits: { publish: { perMinute: 1, perDay: 1 } } });
     expect(await security.status('alice')).toBeUndefined();
     const refusal = await security.strike('alice', bad('v1'));
     expect(refusal).toMatchObject({ code: 'suspended', reasons: bad('v1').reasons });
@@ -15,8 +15,9 @@ onEachStore('security strikes', (open) => {
     expect(refusal!.retryAfterSeconds).toBeLessThanOrEqual(301);
     expect(await security.status('bob')).toBeUndefined();
     expect(await securityOn(world, undefined, 'other').status('alice')).toBeUndefined();
-    expect(await security.admit('publish', 'alice')).toBeUndefined();
+    expect(await security.admit('publish', 'alice')).toMatchObject({ code: 'suspended', reasons: bad('v1').reasons });
     await world.wait(5 * MINUTE);
+    expect(await security.admit('publish', 'alice')).toBeUndefined();
     expect(await security.status('alice')).toBeUndefined();
   });
 

@@ -80,10 +80,15 @@ export interface UsedUp {
   readonly dayUsed: number;
 }
 
+export type CountResult =
+  | { readonly now: string; readonly admitted: true }
+  | { readonly admitted: false; readonly used: UsedUp }
+  | { readonly admitted: false; readonly suspension: { readonly now: string; readonly until: string | null; readonly reasons: readonly Reason[] } };
+
 /** The store gives the time: one clock for all copies of the application. */
 export interface SecurityStore {
-  /** Counts one use, or counts nothing and answers the present counts. Calls made together never pass a limit. */
-  count(use: SecurityAccount & { readonly action: string }, limits: ActionLimits): Promise<UsedUp | null>;
+  /** Checks the suspension and counts one use atomically, or refuses without counting. */
+  count(use: SecurityAccount & { readonly action: string }, limits: ActionLimits, settings: SuspensionSettings): Promise<CountResult>;
   /** Writes a strike at the present time. */
   addStrike(of: SecurityAccount, bad: { readonly ref: string; readonly reasons: readonly Reason[] }): Promise<void>;
   /** Every strike of the account, oldest first, with the present time. */

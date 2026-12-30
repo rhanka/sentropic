@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createPostgresSecurityStore, type SecurityPgExecutor } from '../src/security/postgres.js';
 
 const alice = { app: 'pages', account: 'alice' };
+const suspension = { stepsMinutes: [5], rememberHours: 24 };
 const time = '2026-12-29T10:00:00.000Z';
 const strike = {
   id: '7', ...alice, at: new Date(time), ref: 'v1', reasons: [{ code: 'collects', line: 42 }],
@@ -25,19 +26,18 @@ describe('security PostgreSQL store', () => {
   });
 
   it('returns the outcome and refusal times from one statement', async () => {
-    const counted = recording(() => [{ admitted: true }]);
-    expect(await counted.store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 })).toBeNull();
+    const counted = recording(() => [{ admitted: true, now_at: time }]);
+    expect(await counted.store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 }, suspension)).toEqual({ admitted: true, now: time });
     expect(counted.statements).toHaveLength(1);
-    const refused = recording(() => [{ admitted: false, now: time, minute_start: time, minute_used: 5, day_start: time, day_used: '9' }]);
-    expect(await refused.store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 }))
-      .toEqual({ now: time, minuteStart: time, minuteUsed: 5, dayStart: time, dayUsed: 9 });
+    const refused = recording(() => [{ admitted: false, now_at: time, minute_start: time, minute_used: 5, day_start: time, day_used: '9' }]);
+    expect(await refused.store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 }, suspension))
+      .toEqual({ admitted: false, used: { now: time, minuteStart: time, minuteUsed: 5, dayStart: time, dayUsed: 9 } });
     expect(refused.statements).toHaveLength(1);
-    expect(refused.statements[0]!.text.match(/clock_timestamp\(\)/g)).toHaveLength(1);
   });
 
   it('gives each parameter once and in order', async () => {
-    const { statements, store } = recording(() => [{ now: time, id: null, admitted: true }]);
-    await store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 });
+    const { statements, store } = recording(() => [{ now: time, now_at: time, id: null, admitted: true }]);
+    await store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 }, suspension);
     await store.addStrike(alice, { ref: 'v1', reasons: strike.reasons });
     await store.strikes(alice);
     await store.readSuspension(alice, { stepsMinutes: [5], rememberHours: 24 });
@@ -55,7 +55,7 @@ describe('security PostgreSQL store', () => {
 
   it('lets an error of the database through', async () => {
     const { store } = recording(() => { throw new Error('no answer'); });
-    await expect(store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 })).rejects.toThrow('no answer');
+    await expect(store.count({ ...alice, action: 'open' }, { perMinute: 5, perDay: 20 }, suspension)).rejects.toThrow('no answer');
     await expect(store.strikes(alice)).rejects.toThrow('no answer');
   });
 

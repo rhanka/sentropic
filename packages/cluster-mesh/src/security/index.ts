@@ -2,6 +2,7 @@ import '../modules/topology-guard.js';
 
 export type {
   ActionLimits,
+  CountResult,
   NextSuspension,
   Reason,
   Refusal,

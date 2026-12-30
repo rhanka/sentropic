@@ -26,17 +26,22 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
   };
 
   return Object.freeze<SecurityStore>({
-    async count({ app, account, action }, { perMinute, perDay }) {
+    async count({ app, account, action }, { perMinute, perDay }, settings) {
       const time = now().getTime();
+      const nowAt = iso(time);
+      const history = strikes.get(keyOf({ app, account })) ?? [];
+      const active = activeSuspension(lastSuspensionStep(history, settings, nowAt), nowAt);
+      if (active) return { admitted: false, suspension: { now: nowAt, until: active.until, reasons: structuredClone(active.strike.reasons) } };
       const key = JSON.stringify([app, account, action]);
       const count = { ...(counts.get(key) ?? { minuteStart: time, minuteUsed: 0, dayStart: time, dayUsed: 0 }) };
       if (time >= count.minuteStart + MINUTE) Object.assign(count, { minuteStart: time, minuteUsed: 0 });
       if (time >= count.dayStart + DAY) Object.assign(count, { dayStart: time, dayUsed: 0 });
       if (count.minuteUsed >= perMinute || count.dayUsed >= perDay) {
-        return { ...count, now: iso(time), minuteStart: iso(count.minuteStart), dayStart: iso(count.dayStart) };
+        const used = { ...count, now: nowAt, minuteStart: iso(count.minuteStart), dayStart: iso(count.dayStart) };
+        return { admitted: false, used };
       }
       counts.set(key, { ...count, minuteUsed: count.minuteUsed + 1, dayUsed: count.dayUsed + 1 });
-      return null;
+      return { admitted: true, now: nowAt };
     },
     async addStrike(of, { ref, reasons }) {
       const strike: StoredStrike = {
