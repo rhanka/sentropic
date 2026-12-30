@@ -30,7 +30,14 @@ function outcome(status: number): ReadReason {
 /** Writes whole lines. A blocked sink keeps a bounded number of them; the others are counted, then reported. */
 function lineWriter(sink: NodeJS.WritableStream, wall: () => number) {
   const waiting: string[] = [];
-  let blocked = false, lost = 0;
+  let blocked = false, closed = false, lost = 0;
+  // A sink that fails ends the log, never the host that serves the other modules.
+  sink.on('error', () => {
+    if (closed) return;
+    closed = true;
+    waiting.length = 0;
+    console.error('instance: access log closed');
+  });
   function write(line: string) {
     if (sink.write(line)) return;
     blocked = true;
@@ -38,13 +45,14 @@ function lineWriter(sink: NodeJS.WritableStream, wall: () => number) {
   }
   function drain() {
     blocked = false;
-    while (waiting.length && !blocked) write(waiting.shift()!);
-    if (blocked || !lost) return;
+    while (waiting.length && !blocked && !closed) write(waiting.shift()!);
+    if (blocked || closed || !lost) return;
     const line = JSON.stringify({ event: 'pages.read.lost', v: 1, source: 'instance', ts: wall() / 1000, lost });
     lost = 0;
     write(line + '\n');
   }
   return (line: string) => {
+    if (closed) return;
     if (!blocked) write(line);
     else if (waiting.length < maxWaiting) waiting.push(line);
     else lost += 1;
