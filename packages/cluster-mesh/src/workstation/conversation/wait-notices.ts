@@ -23,6 +23,7 @@ type Wait = {
   fallbackAt?: number;
   since?: number;
   signature?: string;
+  requestId?: string;
   ambiguous: boolean;
   separate: boolean;
   shown?: boolean;
@@ -31,7 +32,7 @@ type Open = { turnId: string; displayId: string; own: boolean; shown: boolean; r
 type Offer = { content: Details; until: number; exact?: Details };
 
 const signature = (request: NonNullable<ReturnType<typeof details>>) =>
-  [request.prompt, request.content.toolName, request.content.argsDigest, request.id].join(':');
+  [request.prompt, request.content.toolName, request.content.argsDigest].join(':');
 
 export function waiting(session: ClaudeSession): boolean {
   return session.status === 'waiting' && (session.waitingFor === 'permission prompt' || session.waitingFor === 'input needed') &&
@@ -101,8 +102,18 @@ export class WaitNotices {
       if ((!request && file.asks.length > 0) || file.since !== wait.since) wait.ambiguous = true;
       if (request) {
         const { content } = request;
-        wait.signature ??= signature(request);
-        if (signature(request) !== wait.signature) wait.ambiguous = true;
+        const key = signature(request);
+        const id = request.id || undefined;
+        if (wait.signature === undefined) {
+          wait.signature = key;
+          wait.requestId = id;
+        } else if (key !== wait.signature) {
+          wait.ambiguous = true;
+        } else if (id !== wait.requestId) {
+          // A failed question listener can withdraw its ID for this wait only once.
+          if (wait.requestId && !id && content.toolName === 'AskUserQuestion') wait.requestId = undefined;
+          else wait.ambiguous = true;
+        }
         // The transcript can still be one user message behind the session.
         if (!wait.ambiguous && (!prompt || request.prompt === prompt)) {
           const exact = SEND_ANSWERS && file.pid === session.pid && this.canAnswer() ? request.exact : undefined;
@@ -121,7 +132,9 @@ export class WaitNotices {
   #description() { return JSON.stringify(this.#offer?.exact ?? this.#offer?.content); }
 
   current(id: string, now: number) {
-    return this.#open?.requestId === id && now < (this.#open.expiresAt ?? 0) && !this.#wait?.ambiguous;
+    const wait = this.#wait;
+    return !!wait && !wait.ambiguous && wait.requestId === id &&
+      this.#open?.requestId === id && now < (this.#open.expiresAt ?? 0);
   }
 
   match(session: ClaudeSession, file: LiveAsk, answer: SxPermission, now: number): QuestionShape[] | null {

@@ -209,7 +209,7 @@ function types({ root, surfaces, sent }: ReturnType<typeof opening>) {
   button(root, '1').click();
   callbacks.key('y');
   callbacks.paste('yes');
-  button(root, en('terminal.pasteSend')).click();
+  button(root.querySelector<HTMLElement>(`[role="group"][aria-label="${en('terminal.pasteTitle')}"]`)!, en('confirmation.confirm')).click();
   field.value = 'Yes';
   send.click();
   return sent.slice(from).flatMap((record) => record.t === 'term.in' ? [Buffer.from(record.dataB64, 'base64').toString()] : []);
@@ -422,7 +422,7 @@ test('a stop goes through while an opening goes on, from the conversation and fr
   applied(2);
   assert.deepEqual([types(page), typed(), left], [[], [' \x1b', '\x7f'], ['sent']]);
   button(root, en('terminal.stop')).click();
-  button(root, en('terminal.stopConfirm')).click();
+  button(root.querySelector<HTMLElement>(`[role="group"][aria-label="${en('terminal.stop')}"]`)!, en('confirmation.confirm')).click();
   assert.deepEqual([stopped, status()], [[address.sid], en('terminal.opening')]);
 });
 

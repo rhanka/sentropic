@@ -90,7 +90,7 @@ test('should ask again after the time that the site asks for, and at once on a t
   button(root, 'Stop all').click();
   await settled();
   assert.equal(log.length, 3);
-  assert.equal(root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!.hidden, true, 'nothing is asked twice');
+  assert.equal(root.querySelector<HTMLElement>('[role="group"][aria-label="Disconnect Remote"]')!.hidden, true, 'nothing is asked twice');
   // The network goes and comes back.
   site.die();
   await site.advance(1_000);

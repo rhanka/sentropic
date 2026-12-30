@@ -59,6 +59,8 @@ export type PublicPagesOptions = PublicChecksOptions & Partial<Pick<PagesArtifac
   site: string;
   /** The host name under which public pages live. */
   base: string;
+  /** The deadline of each question of a visitor to the database. Absent: that of the pool. */
+  lookupTimeoutMs?: number;
 };
 
 /** The pages open now, for the storage scope $2: active, with an accepted version and an owner who is not blocked. */
@@ -113,7 +115,8 @@ export function listedVisibility(row: PageCheckRow, includePrivateRefusal = true
 }
 
 /** The only place that decides whether everyone can open a page. */
-export function createPublicPages({ pool, storageScopeId, content, protection, publications, site, base, log = console.error }: PublicPagesOptions) {
+export function createPublicPages({ pool, storageScopeId, content, protection, publications, site, base, lookupTimeoutMs,
+  log = console.error }: PublicPagesOptions) {
   const checks = createPublicChecks({ pool, storageScopeId, content, protection, log });
   const { accounts } = checks.protection;
   // A step of the release creates the table (migrations/deploy.ts). Without it every page stays private, every
@@ -125,15 +128,19 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   // of the pool itself, is an error of the database: not public.
   const takeTurn = createDownloadPlaces({ max: 3, perAccount: 3, waitMs: 2000 });
 
+  const lookup = `SELECT v.artifact_id AS "artifactId", r.id AS "releaseId",
+    a.owner_id AS "ownerId", v.visibility ${openPages} AND v.artifact_id=$1`;
+
   /** What everyone may open now. Asked again at each request; undefined: not public. */
   async function publicPage(artifactId: string): Promise<PublicPage | undefined> {
     if (!pageIdPattern.test(artifactId)) return;
     const turn = await takeTurn(artifactId);
     if (!turn) return;
     try {
-      const { rows } = await pool.query<PublicPage>(`SELECT v.artifact_id AS "artifactId", r.id AS "releaseId",
-          a.owner_id AS "ownerId", v.visibility ${openPages} AND v.artifact_id=$1`,
-      [artifactId, storageScopeId]);
+      const values = [artifactId, storageScopeId];
+      // pg reads query_timeout but its types leave it out of a literal: hence the constant.
+      const timed = { text: lookup, values, query_timeout: lookupTimeoutMs };
+      const { rows } = await (lookupTimeoutMs === undefined ? pool.query<PublicPage>(lookup, values) : pool.query<PublicPage>(timed));
       return rows[0];
     } catch {
       return;

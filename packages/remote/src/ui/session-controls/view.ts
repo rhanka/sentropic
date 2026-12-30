@@ -26,31 +26,33 @@ export function action(parent: HTMLElement, label: MessageKey | { readonly text:
 }
 
 export interface ConfirmationOptions {
+  readonly danger?: boolean;
   /** Called when the panel opens or closes. */
   readonly onToggle?: (open: boolean) => void;
 }
 
 export function confirmation(
   parent: HTMLElement,
-  confirm: MessageKey,
-  cancel: MessageKey,
+  title: MessageKey,
   run: () => void,
   onCancel?: () => void,
   options: ConfirmationOptions = {},
 ) {
   const panel = parent.ownerDocument.createElement('div');
-  panel.className = 'st-card st-chatComposer__body';
+  panel.className = 'st-card remote-confirmation';
   panel.hidden = true;
   panel.setAttribute('role', 'group');
-  setLabel(panel, confirm);
+  setLabel(panel, title);
+  const heading = parent.ownerDocument.createElement('h2');
+  setText(heading, title);
   const prompt = parent.ownerDocument.createElement('p');
-  panel.append(prompt);
-  action(panel, confirm, () => {
+  panel.append(heading, prompt);
+  action(panel, 'confirmation.confirm', () => {
     if (panel.hidden) return;
     run();
     hide();
-  });
-  const dismiss = action(panel, cancel, () => { hide(); onCancel?.(); });
+  }, options.danger ? 'danger' : 'primary');
+  const dismiss = action(panel, 'confirmation.cancel', () => { hide(); onCancel?.(); });
   parent.append(panel);
   function hide() {
     if (panel.hidden) return;

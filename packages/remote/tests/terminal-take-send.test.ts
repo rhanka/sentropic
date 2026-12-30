@@ -209,7 +209,7 @@ for (const [name, lose] of [...losses, ['the person goes to a request', ({ view 
       const terminal = doubted(t);
       const { view, control, chat, draft, texts } = terminal;
       if (seen) {
-        chat.said('Hello');
+        chat.said('Hello', 'user:first');
         assert.equal(draft.text, '');
         chat.edit('Next');
         chat.send('Next');
@@ -228,7 +228,7 @@ test('a second try leaves with the control that it asked for, and not when the t
     t.mock.timers.reset();
     const { control, chat, draft, texts } = doubted(t);
     chat.retry();
-    if (shown) chat.said('Hello');
+    if (shown) chat.said('Hello', 'user:first');
     control({ state: 'granted', epoch: 2 });
     assert.deepEqual([texts().slice(2), draft.text, chat.outcome], shown ? [[], '', ''] : [['Hello'], 'Hello', 'pending']);
   }

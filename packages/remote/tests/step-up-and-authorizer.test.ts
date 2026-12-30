@@ -1703,7 +1703,7 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   await paint();
   const card = f.root.querySelector('.st-chatPermission')!;
   assert.equal(card.querySelector('button'), null);
-  assert.match(card.textContent!, /Answer in the session, on your workstation\./);
+  assert.match(card.textContent!, /Answer on your workstation\./);
   card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
     bubbles: true, detail: { approvalId: 'any', toolCallId: 'c', value: 'allow' },
   }));

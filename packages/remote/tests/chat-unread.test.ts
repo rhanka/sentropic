@@ -13,8 +13,8 @@ const says = (key: keyof typeof messages) => messages[key].fr;
 const session = (t: TestContext, row: Partial<SessionRow>) =>
   conversation(t, { says: { ...capabilities, structuredDeltas: 'unavailable' }, locale: 'fr', row });
 /** A closed field says why in its own place, and nothing is said again under it. */
-const saysWhy = ({ field, hint }: Awaited<ReturnType<typeof conversation>>, key: keyof typeof messages) =>
-  assert.deepEqual([field.readOnly, field.value, field.placeholder, field.getAttribute('aria-description'), hint()], [true, '', says(key), says(key), '']);
+const saysWhy = ({ field, fieldReason, notice }: Awaited<ReturnType<typeof conversation>>, key: keyof typeof messages) =>
+  assert.deepEqual([field.readOnly, field.value, field.placeholder, fieldReason(), notice()], [true, '', says(key), says(key), '']);
 
 test('a session whose conversation cannot be read takes a text when it waits for one, and says that it left', async (t) => {
   const f = await session(t, { canSend: true, summary: { activity: 'idle' } });
@@ -27,7 +27,7 @@ test('a session whose conversation cannot be read takes a text when it waits for
   assert.deepEqual(f.typed(), ['Bonjour']);
   await f.applied(1);
   await f.applied(2);
-  assert.deepEqual([f.typed(), f.field.value, f.hint()], [['Bonjour', '\r'], '', says('chat.unread.applied')]);
+  assert.deepEqual([f.typed(), f.field.value, f.delivery('Bonjour')], [['Bonjour', '\r'], '', says('chat.received')]);
 });
 
 test('a text that the workstation refuses stays in the field', async (t) => {
@@ -40,7 +40,7 @@ test('a text that the workstation refuses stays in the field', async (t) => {
       await f.wait();
       f.socket.emit({ ...address, t: 'term.in.ack', inSeq: 1, result: 'refused', reason });
       await f.wait();
-      assert.deepEqual([f.typed(), f.field.value, f.hint()], [['Bonjour'], 'Bonjour', [says('chat.unread.kept'), ...reason ? [says('chat.why.question-open')] : []].join(' ')]);
+      assert.deepEqual([f.typed(), f.field.value, f.delivery('Bonjour')], [['Bonjour'], 'Bonjour', [says('chat.notSent'), says(reason ? 'chat.why.question-open' : 'chat.refused')].join(' ')]);
       const released = f.socket.sent.filter((record) => record.t === 'term.ctl' && record.action === 'release').length;
       assert.equal(released, gives, 'a question that opened takes no control away');
       if (gives) return;
@@ -51,12 +51,12 @@ test('a text that the workstation refuses stays in the field', async (t) => {
   }
 });
 
-test('a cut keeps the text, and says that the session is being reached again', async (t) => {
+test('a cut keeps the text and describes the cut on the field', async (t) => {
   const f = await session(t, { canSend: true, summary: { activity: 'idle' } });
   f.write('Bonjour');
   f.socket.emit({ ...address, t: 'err', code: 'node-offline', retryable: true, resuming: true });
   await f.wait();
-  assert.deepEqual([f.field.value, f.main().disabled, f.hint()], ['Bonjour', true, says('chat.unread.connecting')]);
+  assert.deepEqual([f.field.value, f.main().disabled, f.fieldReason()], ['Bonjour', true, says('chat.cut')]);
 });
 
 test('a conversation that cannot be read says its state and what to do, and offers nothing else', async (t) => {
@@ -119,7 +119,7 @@ test('the list tells of a question before the workstation closes the field', asy
   f.write('Oui');
   f.list(3, 'waiting');
   await f.wait();
-  assert.deepEqual([f.field.value, f.main().disabled, f.hint()], ['Oui', true, says('chat.waiting')]);
+  assert.deepEqual([f.field.value, f.main().disabled, f.fieldReason()], ['Oui', true, says('chat.waiting')]);
 });
 
 /** Claude, whose workstation says at each list whether its conversation can be read. */
@@ -237,14 +237,14 @@ test('without the word of the workstation there is no field, and a readable conv
       const f = await conversation(t, { says: capabilities, locale: 'fr', row: { cliHost: 'claude', canSend: false, canRead: true, workStatus: 'unknown', summary: { activity } } });
       assert.equal(f.field.readOnly, false);
       f.write('/clear\nsuite');
-      assert.deepEqual([f.main().disabled, f.hint()], [false, ''], activity);
+      assert.deepEqual([f.main().disabled, f.fieldReason()], [false, ''], activity);
       t.mock.timers.reset();
     }
   });
   for (const cliHost of ['claude', undefined]) await t.test(`Claude, whose conversation comes, when the list says that it cannot be read, tool ${cliHost}`, async (t) => {
     const f = await conversation(t, { says: capabilities, locale: 'fr', row: { cliHost, canSend: false, canRead: false, workStatus: 'unknown', summary: { activity: 'idle' } } });
     f.write('Bonjour');
-    assert.deepEqual([f.field.readOnly, f.main().disabled, f.hint()], [false, false, '']);
+    assert.deepEqual([f.field.readOnly, f.main().disabled, f.fieldReason()], [false, false, '']);
     await f.site.cut();
     await f.wait();
     assert.equal(f.root.textContent!.includes('Conversation non lisible ici'), false, 'nor in a cut, even with nothing said yet');
@@ -255,7 +255,7 @@ test('without the word of the workstation there is no field, and a readable conv
       await t.test(activity, async (t) => {
         const f = await conversation(t, { locale: 'fr', row: { canSend: false, workStatus: 'unknown', summary: { activity: 'working' } } });
         const invitation = f.field.placeholder;
-        assert.deepEqual([f.field.readOnly, f.field.getAttribute('aria-description')], [false, null], 'a draft can wait for the end of the work');
+        assert.equal(f.field.readOnly, false, 'a draft can wait for the end of the work');
         if (activity !== 'working') {
           await f.activity(3, activity);
           saysWhy(f, reason);
@@ -264,7 +264,7 @@ test('without the word of the workstation there is no field, and a readable conv
         }
         f.write('Bonjour');
         await f.activity(activity === 'working' ? 3 : 5, activity);
-        assert.deepEqual([f.field.readOnly, f.main().disabled, f.hint()], [false, true, says(reason)]);
+        assert.deepEqual([f.field.readOnly, f.main().disabled, f.fieldReason()], [false, true, says(reason)]);
       });
     }
   });

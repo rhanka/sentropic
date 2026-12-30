@@ -7,6 +7,7 @@ import * as transcript from '../../../src/workstation/conversation/transcript-fi
 import { answer, sample, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { ask, waiting } from './poll.js';
 import { host, piece } from './plugin-host.js';
+import { examples, terminalHost } from './plugin-terminal.js';
 import { until } from './reader.js';
 
 const required = 'approval_required';
@@ -244,6 +245,59 @@ it('carries the plugin files through the real reader and the journal while the t
   await poll();
   expect(existsSync(path('ask'))).toBe(false);
   expect(kinds().at(-1)).toBe(resolved);
+});
+
+it.each(['before', 'after'])('shows the question without a transcript call if the child fails %s the offer', async failure => {
+  const { claude, poll, status, at, now, kinds, last, path } = await waiting();
+  vi.useFakeTimers({ toFake: ['Date'], now: at + 1000 });
+  onTestFinished(() => vi.useRealTimers());
+  const { h, ask: dispatch } = await terminalHost('question', 'off', {}, claude);
+  now.mockReturnValue(h.now());
+  status({ statusUpdatedAt: h.now(), waitingFor: 'input needed' });
+  if (failure === 'before') h.faults.add('spawn');
+  dispatch();
+  const result = h.reply();
+  h.state();
+  let offer;
+  if (failure === 'after') {
+    await until(() => existsSync(path('ask')));
+    offer = h.read('ask');
+    await poll();
+    expect(kinds()).toEqual([required]);
+    expect(last().requestId).toBe(offer.asks[0].id);
+    expect(last().requestId).toBeTruthy();
+    h.children[0]!.exit(1);
+  }
+  await h.advance(0);
+  expect(await result).toEqual({});
+  await poll();
+  expect(kinds()).toEqual(offer ? [required, resolved, required] : [required]);
+  const { tool, input: { questions: [question] } } = examples.cards.question.ask.asks[0];
+  expect(last()).toMatchObject({ toolName: tool, detail: question.question,
+    target: question.options.map(({ label }: { label: string }) => label).join(', ') });
+  expect(last()).not.toHaveProperty('requestId');
+  if (offer) {
+    writeFileSync(path('ask'), JSON.stringify(offer));
+    await poll();
+    expect(last()).toMatchObject({ toolName: 'unknown' });
+    expect(last()).not.toHaveProperty('requestId');
+  }
+});
+
+it.each(['wait start', 'prompt', 'arguments', 'command'])('keeps a missing ID ambiguous when it also changes the %s', async change => {
+  const { at, now, poll, put, last } = await waiting();
+  const card = change === 'command' ? 'bash' : 'question';
+  const { id, ...notice } = examples.cards[card].ask.asks[0];
+  put({}, { ...notice, id });
+  await poll();
+  expect(last().requestId).toBe(id);
+  if (change === 'prompt') notice.prompt = 'other-prompt';
+  if (change === 'arguments') notice.input = examples.cards.twoQuestions.ask.asks[0].input;
+  now.mockReturnValue(at + 1);
+  put({ at: at + 1, since: change === 'wait start' ? at + 1 : at }, notice);
+  await poll();
+  expect(last().toolName).toBe('unknown');
+  expect(last()).not.toHaveProperty('requestId');
 });
 
 it('does not adopt a previous wait’s late file when the first reading had no content', async () => {

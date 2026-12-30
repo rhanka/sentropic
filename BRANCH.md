@@ -39,6 +39,7 @@
   - `packages/pages/shell/svelte/src/GeneralAccess.svelte`
   - `packages/pages/shell/svelte/src/PersonalPages.svelte`
   - `packages/pages/shell/svelte/src/PublicAccessDialog.svelte`
+  - `packages/pages/shell/svelte/src/DialogActions.svelte`
   - `packages/pages/shell/svelte/src/Sharing.svelte`
   - `packages/pages/shell/svelte/src/compact-page-list.css`
   - `packages/pages/shell/svelte/src/style.css`
@@ -50,6 +51,7 @@
   - `.github/workflows/ci.yml`
   - `scripts/ci/ci-dag.test.mjs`
   - `scripts/ci/publishable-ci-wiring.test.mjs`
+  - `packages/remote/tests/repository/ci-workflow.repo-test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`

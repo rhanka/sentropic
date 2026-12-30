@@ -58,7 +58,16 @@ the PTY input queue, the connection's step-up grant and the durable audit gate.
 | Path | JSON body | Workstation record |
 | --- | --- | --- |
 | `/sessions/:sessionId/messages` | Literal `content`, optional `clientCapabilities.serverToolApproval` boolean | `sx.input` with the key as `inputId` |
-| `/sessions/:sessionId/answers` | The card's `approvalId` handle and `argsDigest`, a `decision` of `allow-once` or `deny`, and for one single-choice question an optional `answers` of one option index | `sx.permission` with `allow` (one use) or `deny`, the private request ID, the controller epoch and the end of the grant |
+| `/sessions/:sessionId/answers` | The card's `approvalId` handle and `argsDigest`, a `decision` of `allow-once` or `deny`, and with `allow-once` on a card of questions the `answers`, one for each question in the order of the card | `sx.permission` with `allow` (one use) or `deny`, the private request ID, the controller epoch and the end of the grant |
+
+A card of questions holds one to four of them. One entry of `answers` is
+`{ "options": [0, 2] }`, the zero-based places of the chosen options: one for a
+single choice, up to 16 different ones for several. Or it is
+`{ "options": [], "words": "…" }`, the person's own words. They cannot be blank
+and hold no control character except tabs and line feeds. The site checks this
+form. The workstation compares each answer with the question that it holds.
+Questions that cannot be answered here are shown whole, with their options and one
+line: "Answer on your workstation."
 
 The older `/messages/:messageId/approvals/:approvalId` address answers
 `400 invalid-request` after the origin, session and view checks, and sends
@@ -81,7 +90,7 @@ request. A handle the site never saw used stays the same. The site replaces
 handles it refused with a non-retryable result before dispatch. If the page
 loses its POST, its card stays uncertain and directs the reader to the terminal.
 Cards show the expiry the site enforces, the earlier of the first and the latest told.
-The audit of an answer records no size, decision or option. An answer
+The audit of an answer records no size, decision, option or word. An answer
 leaves only on a link that answers its pings, with room left for
 the receipt and fewer unread records than free slots; otherwise the site
 answers `503 unavailable` and keeps the request. The site's startup guard also

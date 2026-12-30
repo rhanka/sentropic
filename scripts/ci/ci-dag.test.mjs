@@ -187,7 +187,7 @@ test('should keep every selected scan, matrix member and UI child in the final v
   const expected = workflowExpected(workflow, context);
   const good = expected.filter(row => row.selected).map(row => ({ job: row.job, conclusion: 'success' }));
   assert.equal(evaluateExpected({ expected, executed: good }).ok, true);
-  for (const [id, count] of [['test-api-unit-integration', 27], ['api-static', 4], ['validate-cluster-mesh', 10]]) {
+  for (const [id, count] of [['test-api-unit-integration', 28], ['api-static', 4], ['validate-cluster-mesh', 10]]) {
     assert.equal(good.filter(row => row.job.startsWith(id + ' (')).length, count);
     for (const join of ['ci-gate', 'ci-capacity-receipts']) assert.ok(workflow.jobs[join].needs.includes(id));
   }
@@ -238,8 +238,8 @@ test('source dispatch matches affected files and rejects incomplete publication 
   const { sourceMatrices, sourceOutputs, sourceName, sourceProblems, publicationProblems } = await import('./source-matrices.mjs');
   const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
   const { reconcileRun } = await import('./ci-expected-results.mjs');
-  for (const [file, count] of [['api/src/index.ts', 22], ['packages/remote/package.json', 31],
-    ['packages/pages/server/router.ts', 25], ['apps/joint/src/main.ts', 31], ['README.md', 0]]) {
+  for (const [file, count] of [['api/src/index.ts', 22], ['packages/remote/package.json', 32],
+    ['packages/pages/server/router.ts', 26], ['apps/joint/src/main.ts', 32], ['README.md', 0]]) {
     const changes = await lanesForFiles(process.cwd(), [file]);
     const selected = workflowExpected(workflow, { ...context, changes })
       .filter(row => row.selected && /^(api-static|test-api-unit-integration) \(/.test(row.job));
