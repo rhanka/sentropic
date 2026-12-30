@@ -120,8 +120,7 @@ for (const site of ['copilot-web', 'claude-web', 'vibe-web']) {
       const path = fixture.teachingPath(provider, location.pathname);
       const recipe = JSON.stringify({ v: 1, provider, revision: 1, path, quietMs: 45_000, maxChars: 30_000,
         selectors: { composer: 'textarea', send: '.send', stop: '.stop', user: '.question', assistant: '.answer' }, labels: {} });
-      const binding = { sessionId: 'synthetic', address: document.URL, recipe, taught: true,
-        firstQuestion: provider === 'copilot-web' ? 'First question' : undefined };
+      const binding = { sessionId: 'synthetic', address: document.URL, recipe, taught: true };
       const order = [];
       main.querySelector('button').onclick = () => {
         order.push('click');
@@ -141,6 +140,7 @@ for (const site of ['copilot-web', 'claude-web', 'vibe-web']) {
       await fixture.installSessionPage(document, runtime, () => provider);
       const call = (action, request) => new Promise(resolve => receive({ type: 'web-sessions:page', action, binding, request },
         { id: 'ours' }, resolve));
+      Object.assign(binding, await call('identify'));
       const read = await call('read');
       const delivery = await call('send', { inputId: 'one', text: 'Second question' });
       const stopped = await call('stop');

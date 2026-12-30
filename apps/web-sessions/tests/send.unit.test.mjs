@@ -83,3 +83,33 @@ test('Stop presses the visible native control in the bound conversation', async 
   });
   assert.deepEqual(JSON.parse(result), { crossed: 'uncertain', result: 'stopped', clicks: 1 });
 });
+
+test('the page confirms a single send when it renders spaces and line breaks differently', async () => {
+  const result = await onPage('<textarea></textarea><button>Send</button>', ['page/main'], async () => {
+    const text = 'A  question\n\nwith a space\u00a0here';
+    let sent;
+    let clicks = 0;
+    let receive;
+    document.querySelector('button').onclick = () => {
+      clicks++;
+      sent = document.querySelector('textarea').value;
+      document.body.insertAdjacentHTML('beforeend', '<p class="user">A question<br>with a space here</p>');
+    };
+    const timer = window.setTimeout;
+    window.setTimeout = (callback, ms) => timer(callback, Math.min(ms, 10));
+    await fixture.installSessionPage(document, {
+      id: 'ours', sendMessage: async () => ({ allowed: true }),
+      onMessage: { addListener: listener => { receive = listener; } },
+    }, () => 'claude-web');
+    const recipe = JSON.stringify({ v: 1, provider: 'claude-web', path: '/chat/<id>', revision: 1,
+      selectors: { composer: 'textarea', send: 'button', stop: '.stop', user: '.user', assistant: '.answer' },
+      labels: {}, quietMs: 45_000, maxChars: 30_000 });
+    const delivery = await new Promise(resolve => receive({ type: 'web-sessions:page', action: 'send',
+      binding: { sessionId: 'one', address: document.URL, recipe }, request: { inputId: 'once', text } }, { id: 'ours' }, resolve));
+    return { clicks, exactTextTyped: sent === text, disposition: delivery.disposition, cursor: delivery.turnKey };
+  });
+  assert.equal(result.clicks, 1);
+  assert.equal(result.exactTextTyped, true);
+  assert.equal(result.disposition, 'applied');
+  assert.ok(result.cursor);
+});

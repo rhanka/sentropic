@@ -37,6 +37,8 @@ function allowedProvider(address: string) {
   return siteByHost[new URL(address).hostname as keyof typeof siteByHost];
 }
 
+const normalizeTrace = (text: string) => text.replace(/\s+/g, ' ').trim();
+
 export async function installSessionPage(document: Document, runtime: PageRuntime, providerOf = allowedProvider) {
   if (!(await runtime.sendMessage({ type: 'web-sessions:page-ready' })).allowed) return false;
   let sendAbort = new AbortController();
@@ -135,8 +137,9 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
       const { request } = command;
       if (request.text.length > recipe.maxChars) return { inputId: request.inputId, disposition: 'refused', reason: 'too_long' };
       const compare = chatgpt ? matchesChatGPTText : undefined;
+      const expected = normalizeTrace(request.text);
       const questions = () => readTurns(document, markers).filter((turn) => turn.role === 'user'
-        && (compare ? compare(turn.text, request.text) : turn.text === request.text));
+        && (normalizeTrace(turn.text) === expected || compare?.(turn.text, request.text)));
       const existing = questions().length;
       const signal = sendAbort.signal;
       const clear = command.labels && showStrip('send', command.labels, () => {
