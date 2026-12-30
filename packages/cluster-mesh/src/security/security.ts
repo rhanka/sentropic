@@ -41,13 +41,13 @@ const mutate = async <T>(operation: () => Promise<T>): Promise<T> => {
 export interface Security {
   /** Counts one use of an action, or refuses and counts nothing. */
   admit(action: string, account: string): Promise<AdmissionResult>;
-  /** The suspension in force, or undefined. Counts nothing. */
+  /** The suspension in force or a refusal when protection is unavailable. Counts nothing. */
   status(account: string): Promise<Refusal | undefined>;
   /** The suspension in force and what the next counting strike would trigger. Counts nothing. */
   state(account: string): Promise<SecurityState>;
   /** Writes a report for a permit retained by the host and answers the suspension in force. */
   strike(permit: Permit, bad: { readonly ref: string; readonly reasons: readonly Reason[] }): Promise<Refusal | undefined>;
-  /** A false alarm: the strikes given for `ref` count no more. An open account stays open. */
+  /** Cancels the reports for this ref and reopens the account if this ref caused the closure. */
   cancel(account: string, ref: string, by: string): Promise<void>;
   /** Opens the account at once. The step stays remembered. Changes nothing when the account is open. */
   lift(account: string, by: string): Promise<void>;

@@ -1,13 +1,13 @@
 # Feature: Limits and suspension in cluster-mesh 0.57.0
 
 ## Objective
-- [ ] Let any module of the instance limit the uses of an account and suspend it for growing times after bad results, with settings chosen by the operator.
+- [x] Let any module of the instance limit the uses of an account and suspend it for growing times after bad results, with settings chosen by the operator.
 
 ## Scope / Guardrails
 - [x] Scope limited to `packages/cluster-mesh` and the CI scope of the new tests.
 - [x] Two new tables, created by the host in a release step. No table is created at start.
 - [x] No application uses this entry yet: Pages does in a later branch.
-- [x] Make-only workflow, no direct Docker commands, `ENV=test-security` as the last argument.
+- [x] Make targets for commits and scope checks, with `ENV=test-861-gaps` last for the host harness.
 - [x] Development in the isolated worktree `tmp/conductor-perf` on branch `feat/cluster-mesh-security`.
 - [x] All new text in English.
 
@@ -26,7 +26,8 @@
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 1**: settings, suspension, limits, strikes, tables, tests on both stores.
-- [ ] **Lot 3**: complete the 0.57.0 module follow-up checks.
+- [ ] **Lot 2**: CI green, review, publication on npm.
+- [x] **Lot 3**: complete the 0.57.0 module follow-up checks.
   - [x] Add the PostgreSQL quota decision.
   - [x] Apply the suspension gate to admission.
   - [x] Use one store clock for admission and reporting.
@@ -47,4 +48,4 @@
   - [x] Enforce opaque application, action and account keys.
   - [x] Verify that both stores report the same expired quota windows.
   - [x] Limit the token offset to JWT masking and update the release notes.
-- [ ] **Lot 2**: CI green, review, publication on npm.
+  - [x] Verify the focused tests on PostgreSQL, type-check the entry and load it from a local archive.

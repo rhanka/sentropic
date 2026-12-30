@@ -3,7 +3,7 @@ import type { SuspensionStep } from './suspension.js';
 /** Why something was refused: a code, with details such as a path and a line. Never the content itself. */
 export type Reason = { code: string; [detail: string]: string | number };
 
-/** What the caller is told. `retryAt` is a UTC time in whole seconds, null when only an administrator can reopen. */
+/** The decision and its retry guidance. An absolute `retryAt` is expressed in UTC in whole seconds. */
 export type Refusal = {
   code: 'rate_limited' | 'suspended' | 'administrator_required' | 'protection_unavailable';
   reasons: Reason[];
@@ -18,6 +18,7 @@ export type NextSuspension = { readonly minutes: number } | { readonly administr
 
 export type ProtectionUnavailable = Refusal & {
   readonly code: 'protection_unavailable';
+  readonly retryAt: null;
   readonly retryAfterSeconds: 5;
 };
 
@@ -88,7 +89,7 @@ export interface SecurityAccount {
   readonly account: string;
 }
 
-/** A successful admission. The host may persist it with the action for later reporting. */
+/** A successful admission. The host may keep this trusted value with the action for later reporting. */
 export interface Permit extends SecurityAccount {
   readonly action: string;
   readonly id: string;
@@ -124,11 +125,11 @@ export interface SecurityStore {
   count(use: SecurityAccount & { readonly action: string }, limits: ActionLimits, settings: SuspensionSettings): Promise<CountResult>;
   /** Writes a strike at the present time. */
   addStrike(of: SecurityAccount, bad: StrikeReport, settings: SuspensionSettings): Promise<void>;
-  /** Every strike of the account, oldest first, with the present time. */
+  /** The retained reports of the account, oldest first, with the present time. */
   strikes(of: SecurityAccount): Promise<{ readonly now: string; readonly strikes: readonly StoredStrike[] }>;
   /** The latest step still in force or remembered, and the last strike identity visible in that read. */
   readSuspension(of: SecurityAccount, settings: SuspensionSettings): Promise<SuspensionSnapshot>;
-  /** Cancels the strikes for this ref and lifts any suspension that would close an open account. */
+  /** Cancels the reports for this ref and reopens the account if this ref caused the closure. */
   cancel(of: SecurityAccount, ref: string, by: string, settings: SuspensionSettings): Promise<void>;
   /** Lifts from the strike that closed the account, through the last identity seen in the snapshot. */
   lift(of: SecurityAccount, range: StrikeRange, by: string): Promise<void>;
