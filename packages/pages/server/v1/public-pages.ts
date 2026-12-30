@@ -18,7 +18,8 @@ export type PublicPage = { artifactId: string; releaseId: string; ownerId: strin
 /** What everyone sees of a page that its owner opened. `waiting`: its present version has no verdict yet. */
 export type PublicState = { visibility: OpenVisibility; publicState: 'open' | 'waiting' | 'refused';
   /** The version that visitors see now. */ publicReleaseId: string | null;
-  /** Why the present version is refused. */ reasons: readonly Reason[] };
+  /** Why the present version is refused. */ reasons: readonly Reason[];
+  /** The owner, when the state was read with it. */ ownerId?: string };
 export type WindowState = 'private' | 'checking' | 'open' | 'refused' | 'suspended';
 export type OpenEligibility = 'allowed' | 'limit_exceeded' | 'suspended';
 export const windowState = (check: PublicState['publicState'] | 'private'): WindowState => check === 'waiting' ? 'checking' : check;
@@ -73,6 +74,7 @@ const openPages = `FROM pages_app.public_pages v
     AND 'bad' IS DISTINCT FROM (${lastDecision('a.id')})`;
 
 export type PageCheckRow = {
+  owner_id?: string;
   visibility: OpenVisibility | null; present: string | null; shown: string | null;
   verdict: Verdict | null; reasons?: Reason[] | null; admin_closed: boolean;
 };
@@ -93,12 +95,13 @@ function checkedState({ verdict, reasons, admin_closed }: PageCheckRow) {
   return verdict ? { verdict, reasons: reasons ?? [] } : undefined;
 }
 function publicState(row: PageCheckRow): PublicState | undefined {
-  const { visibility, present, shown, admin_closed } = row;
+  const { visibility, present, shown, admin_closed, owner_id } = row;
   if (!visibility) return;
   const checked = checkedState(row);
   const refused = checked?.verdict === 'refused' || checked?.verdict === 'bad';
   return { visibility, publicState: refused ? 'refused' : shown && shown === present ? 'open' : 'waiting',
-    publicReleaseId: admin_closed ? null : shown, reasons: refused ? checked?.reasons ?? [] : [] };
+    publicReleaseId: admin_closed ? null : shown, reasons: refused ? checked?.reasons ?? [] : [],
+    ...(owner_id ? { ownerId: owner_id } : {}) };
 }
 
 export function pageVisibility(visibility: Visibility, state?: PublicState, verdict?: Verdict): PageVisibility {
@@ -321,7 +324,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   async function readStates(ids: readonly string[], tx = finalizeClient(pool)) {
     if (!ids.length) return [];
     const { rows } = await tx.query<PageCheckRow & { artifact_id: string }>(
-      `SELECT a.id AS artifact_id, ${pageCheckColumns}, k.reasons FROM artifacts.artifacts a
+      `SELECT a.id AS artifact_id, a.owner_id AS owner_id, ${pageCheckColumns}, k.reasons FROM artifacts.artifacts a
       LEFT JOIN artifacts.artifact_current c ON c.artifact_id=a.id
       ${pageCheckJoins}
       WHERE a.storage_scope_id=$2 AND page_owner.actor_id IS NOT NULL AND a.terminal_deleted_at IS NULL

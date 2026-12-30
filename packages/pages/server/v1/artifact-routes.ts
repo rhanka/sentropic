@@ -272,7 +272,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         if (refused) return refused;
         const input = need ? await read(({ params }) => (params as Record<string, unknown>).arguments) : args.arguments;
         const answered = await host.invoke(name, input ?? {}, actor);
-        const visible = publicPages ? await withVisibility(name, answered, publicPages) : answered;
+        const visible = publicPages ? await withVisibility(name, answered, publicPages, userKeyFor(actor.iss, actor.sub)) : answered;
         const result = follow ? await withListening(name, visible, follow, actor, new URL(request.url).origin) : visible;
         const projected = projectArtifactHttpOutcome(result, true).body;
         return reply({ isError: !result.ok, structuredContent: projected,

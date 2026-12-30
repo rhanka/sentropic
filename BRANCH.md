@@ -30,6 +30,7 @@
   - `packages/pages/server/v1/moderation.ts`
   - `packages/pages/server/v1/public-pages.ts`
   - `packages/pages/server/v1/visibility-page.ts`
+  - `packages/pages/server/v1/visibility-tool.ts`
   - `packages/pages/tests/public-access-data.test.ts`
   - `packages/pages/tests/public-versions.test.ts`
   - `packages/pages/tests/visibility-page.test.ts`
