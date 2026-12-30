@@ -4237,7 +4237,7 @@ jobs:
   # completed result through needs. Rollback preserves expected-result checks.
   ci-capacity-receipts:
     runs-on: ubuntu-latest
-    if: always() && inputs.decision_fixtures_only != true
+    if: always() && !cancelled() && inputs.decision_fixtures_only != true
     permissions:
       contents: read
       actions: read
