@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { chromium, type Page } from 'playwright-core';
+import { createShell } from '../shell/svelte/host.ts';
+import { browserOptions } from './fixtures/static-page/browser.ts';
 import { userKeyFor } from '../server/adapters/s3.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
-import { publishAndRead, site, testHtml } from './fixtures/v0/server-http.ts';
+import { publishAndRead, rawBase, site, testHtml } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
 type Row = { id: string; title: string; createdAt: string; lastPublishedAt?: string };
@@ -79,6 +82,288 @@ test('the page list carries the date of the last published version, newest first
     const cards = page.locator('.page-list > li');
     await cards.first().waitFor({ timeout: 30_000 });
     assert.equal(await cards.count(), 71);
-    assert.match(await cards.first().innerText(), /Dernière version publiée le .* · page créée le 1 oct\. 2026/s);
-    assert.match(await cards.last().innerText(), /Page 69\s+Page créée le 1 nov\. 2026/);
+    assert.equal(await cards.first().locator('a time').getAttribute('datetime'), rows[0].lastPublishedAt);
+    assert.match(await cards.first().locator('a time').getAttribute('title') ?? '', /\d{4}.*\d{2}:\d{2}/);
+    assert.equal(await cards.last().getByRole('link').count(), 0);
+    assert.match(await cards.last().innerText(), /Page 69\s+Pas encore publiée/);
   });
+
+const published = { id: 'potager', title: 'Plan du potager', createdAt: '2025-01-02T12:30:00Z', lastPublishedAt: '2026-06-12T12:00:00Z' };
+const draft = { id: 'draft', title: 'Private draft', createdAt: '2025-01-01T12:30:00Z' };
+
+type AccountOptions = { artifacts?: true; approved?: boolean; admin?: boolean; readOnly?: boolean; browserUpload?: boolean };
+
+async function watchAnnouncements(page: Page) {
+  const status = page.getByRole('status');
+  await status.evaluate(region => {
+    const messages: string[] = [];
+    new MutationObserver(() => {
+      if (region.textContent) messages.push(region.textContent);
+      region.dataset.messages = JSON.stringify(messages);
+    }).observe(region, { childList: true, characterData: true, subtree: true });
+  });
+  return async () => JSON.parse(await status.getAttribute('data-messages') ?? '[]');
+}
+
+async function compactList(t: TestContext, account: AccountOptions, width: number, locale = 'en') {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width, height: 844 }, locale, timezoneId: 'UTC' });
+  await page.clock.setFixedTime(new Date('2026-06-12T12:30:00Z'));
+  page.setDefaultTimeout(3000);
+  const shell = createShell(site, rawBase, 'v0');
+  let rows: Row[] = [published, draft];
+  const requests: string[] = [];
+  let rejectUpload = true;
+  let rejectDelete = false;
+  const fresh = { id: 'fresh', title: 'Fresh page', createdAt: published.lastPublishedAt, lastPublishedAt: published.lastPublishedAt };
+  await page.route('**/*', async route => {
+    const { pathname } = new URL(route.request().url());
+    requests.push(pathname);
+    switch (pathname) {
+      case '/auth/me': return route.fulfill({ json: { displayName: 'Camille', admin: false, approved: true, artifacts: true, ...account } });
+      case '/api/pages':
+      case '/api/artifacts_list':
+      case '/admin/pages': return route.fulfill({ json: rows });
+      case '/api/artifacts_list_versions':
+        return route.fulfill({ json: { output: { currentReleaseId: 'current', versions: [], nextCursor: null } } });
+      case '/api/artifacts_list_access': return route.fulfill({ json: [] });
+      case '/upload/publish':
+        if (rejectUpload) return route.fulfill({ status: 422, json: { code: 'invalid_bundle' } });
+        if (!new URL(route.request().url()).searchParams.has('pageId')) rows = [...rows, fresh];
+        return route.fulfill({ json: { artifactId: fresh.id, url: site + '/p/' + fresh.id } });
+      case '/api/artifacts_delete':
+      case '/admin/pages/delete': {
+        if (rejectDelete) return route.fulfill({ status: 503 });
+        rows = rows.filter(({ id }) => id !== route.request().postDataJSON().artifactId);
+        return route.fulfill({ status: 204 });
+      }
+      case '/p/potager': return route.fulfill({ body: '<h1>Fictional page</h1>', contentType: 'text/html' });
+    }
+    const response = await shell.render(pathname);
+    return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: Object.fromEntries(response.headers) }) : route.abort();
+  });
+  await page.goto(site);
+  const row = page.getByRole('listitem').first();
+  await row.waitFor();
+  return { page, row, requests, allowUpload: () => { rejectUpload = false; }, rejectDelete: (value: boolean) => { rejectDelete = value; } };
+}
+
+test('the compact list opens from the date line and leaves unpublished titles unlinked', async t => {
+  const { page, row } = await compactList(t, {}, 360, 'fr');
+  assert.equal(await page.getByRole('tab').count(), 0);
+  assert.equal(await page.getByRole('heading', { name: 'Mes pages' }).count(), 1);
+  const link = row.getByRole('link');
+  assert.match(await link.innerText(), /^Plan du potager\s+Aujourd[’']hui/);
+  const date = link.locator('time');
+  assert.equal(await date.getAttribute('datetime'), published.lastPublishedAt);
+  assert.match(await date.getAttribute('title') ?? '', /\d{4}.*\d{2}:\d{2}/);
+  const unlinked = page.getByRole('listitem').last();
+  assert.match(await unlinked.innerText(), /Private draft\s+Pas encore publiée/);
+  assert.equal(await unlinked.getByRole('link').count(), 0);
+  await date.click();
+  await page.waitForURL('**/p/potager');
+});
+
+test('the responsive actions preserve clipboard position, confirm deletion and return focus', async t => {
+  const { page, row, requests, rejectDelete } = await compactList(t, {}, 390);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async (href: string) => { document.body.dataset.copied = href; },
+    } });
+  });
+  const actions = row.getByRole('button', { name: 'Actions, Plan du potager' });
+  assert.deepEqual(await row.getByRole('button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))),
+    ['Versions, Plan du potager', 'Actions, Plan du potager']);
+  assert.deepEqual(await row.locator('.page-tools > .st-tooltip:visible').evaluateAll(nodes => nodes.map(node => {
+    const rect = node.getBoundingClientRect();
+    return [rect.width, rect.height, node.querySelector('button')!.getBoundingClientRect().width];
+  })), [[44, 54, 36], [44, 54, 36]]);
+  const before = await row.boundingBox();
+  await actions.click();
+  const menu = page.getByRole('menu', { name: 'Actions' });
+  assert.match(await page.locator('.page-summary').innerText(), /Plan du potager\s+Created on Jan 2, 2025/);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await menu.getByRole('menuitem', { name: 'Delete' }).evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await actions.evaluate(node => node === document.activeElement), true);
+
+  await actions.click();
+  await menu.getByRole('menuitem', { name: 'Copy link' }).click();
+  await page.getByRole('status').filter({ hasText: /Link copied/ }).waitFor();
+  assert.equal(await page.locator('body').getAttribute('data-copied'), site + '/p/potager');
+  assert.deepEqual(await row.boundingBox(), before);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async () => { throw new Error('No clipboard access'); },
+    } });
+  });
+  await actions.click();
+  await menu.getByRole('menuitem', { name: 'Copy link' }).click();
+  await page.getByRole('status').filter({ hasText: /Could not copy the link/ }).waitFor();
+
+  const confirmation = page.getByRole('alertdialog', { name: 'Delete this page?' });
+  await actions.click();
+  await menu.getByRole('menuitem', { name: 'Delete' }).click();
+  await confirmation.getByRole('button', { name: 'Cancel' }).waitFor();
+  assert.equal(await confirmation.getByRole('button', { name: 'Cancel' }).evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await actions.evaluate(node => node === document.activeElement), true);
+  assert.ok(!requests.includes('/api/artifacts_delete'));
+  await page.setViewportSize({ width: 600, height: 844 });
+  await actions.click();
+  assert.equal(await menu.getByRole('menuitem', { name: 'Delete' }).count(), 0);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1440, height: 844 });
+  const deleteButton = row.getByRole('button', { name: 'Delete, Plan du potager' });
+  await deleteButton.click();
+  rejectDelete(true);
+  const confirm = confirmation.getByRole('button', { name: 'Delete' });
+  await confirm.press('Enter');
+  await confirmation.getByText('Could not delete the page.').waitFor();
+  assert.equal(await confirm.evaluate(node => node === document.activeElement), true);
+  assert.ok(requests.includes('/api/artifacts_delete'));
+  rejectDelete(false);
+  await page.keyboard.press('Enter');
+  await confirmation.waitFor({ state: 'hidden' });
+  assert.deepEqual(await page.locator('.page-row').evaluateAll(rows => rows.map(row => row.getAttribute('data-page-id'))), [draft.id]);
+  assert.equal(await page.getByRole('button', { name: 'Actions, Private draft' }).evaluate(node => node === document.activeElement), true);
+});
+
+test('publishing keeps errors and limits in the dialog and puts the new page first', async t => {
+  const { page, row, allowUpload } = await compactList(t, { browserUpload: true }, 390);
+  const publish = page.getByRole('button', { name: 'Publish', exact: true });
+  await publish.click();
+  const dialog = page.getByRole('dialog', { name: 'Publish a page' });
+  const title = dialog.getByRole('textbox', { name: 'Title' });
+  assert.equal(await title.getAttribute('maxlength'), '160');
+  assert.equal(await dialog.getByRole('button', { name: 'Upload individual files' }).count(), 1);
+  await title.fill('Fresh page');
+  const files = dialog.locator('input[type=file]');
+  await files.setInputFiles({ name: 'invalid.txt', mimeType: 'text/plain', buffer: Buffer.from('wrong file') });
+  await dialog.getByText('Choose a .html or .zip file.').waitFor();
+  assert.equal(await dialog.getByRole('button', { name: 'Publish', exact: true }).isDisabled(), true);
+  await files.setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Fresh page</h1>') });
+  const submit = dialog.getByRole('button', { name: 'Publish', exact: true });
+  await submit.press('Enter');
+  await dialog.getByText(/Invalid file. ZIPs need an index.html/).waitFor();
+  assert.equal(await submit.evaluate(node => node === document.activeElement), true);
+  assert.equal(await title.inputValue(), 'Fresh page');
+  allowUpload();
+  await page.keyboard.press('Enter');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await row.getByRole('link').getAttribute('href'), '/p/fresh');
+  assert.equal(await page.getByRole('link', { name: 'Open page' }).getAttribute('href'), site + '/p/fresh');
+  assert.equal(await publish.evaluate(node => node === document.activeElement), true);
+});
+
+test('switching upload methods clears the failed single-file attempt', async t => {
+  const { page } = await compactList(t, { browserUpload: true }, 1440);
+  await page.getByRole('button', { name: 'Publish', exact: true }).press('Enter');
+  const form = page.getByRole('dialog', { name: 'Publish a page' });
+  const separate = form.getByRole('button', { name: 'Upload individual files' });
+  await form.getByRole('textbox', { name: 'Title' }).fill('Fresh page');
+  await form.locator('input[type=file]').setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Fresh page</h1>') });
+  await form.getByRole('button', { name: 'Publish', exact: true }).press('Enter');
+  const error = form.getByText(/Invalid file. ZIPs need an index.html/);
+  await error.waitFor();
+  await separate.press('Enter');
+  await form.getByRole('button', { name: 'Prepare upload' }).waitFor();
+  await page.keyboard.press('Escape');
+  await separate.waitFor();
+  assert.equal(await error.count(), 0);
+});
+
+for (const [width, tryPublish] of [[390, false], [1440, true]] as const) {
+  test(`version refresh at ${width}px ${tryPublish ? 'blocks Publish while loading' : 'restores focus after the opener disappears'}`, async t => {
+    const { page, row, allowUpload } = await compactList(t, { artifacts: undefined }, width);
+    allowUpload();
+    let resume = () => {};
+    const refresh = new Promise<void>(resolve => { resume = resolve; });
+    await page.route('**/api/artifacts_list', async route => {
+      await refresh;
+      await route.fulfill({ json: [draft] });
+    });
+    await row.getByRole('button', { name: 'New version, Plan du potager' }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Publish a new version' });
+    await dialog.locator('input[type=file]').setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Updated</h1>') });
+    await Promise.all([
+      page.waitForRequest('**/api/artifacts_list'),
+      dialog.getByRole('button', { name: 'Publish version' }).press('Enter'),
+    ]);
+    const publish = page.getByRole('button', { name: 'Publish', exact: true });
+    try {
+      await dialog.waitFor({ state: 'hidden' });
+      if (tryPublish) {
+        await publish.press('Enter');
+        assert.equal(await page.getByRole('dialog', { name: 'Publish a page' }).count(), 0);
+      } else await row.getByRole('link').focus();
+    } finally {
+      resume();
+    }
+    await page.getByRole('button', { name: 'New version, Plan du potager' }).waitFor({ state: 'detached' });
+    assert.equal(await publish.evaluate(node => node.isConnected && node === document.activeElement), true);
+  });
+}
+
+test('the live region announces repeated deletions and version publications', async t => {
+  const { page, allowUpload } = await compactList(t, { artifacts: undefined }, 1440);
+  allowUpload();
+  const messages = await watchAnnouncements(page);
+  for (const title of ['Plan du potager', 'Private draft']) {
+    await page.getByRole('button', { name: 'New version, ' + title }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Publish a new version' });
+    await dialog.locator('input[type=file]').setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Updated</h1>') });
+    await dialog.getByRole('button', { name: 'Publish version' }).press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  for (const title of ['Plan du potager', 'Private draft']) {
+    await page.getByRole('button', { name: 'Delete, ' + title }).press('Enter');
+    const dialog = page.getByRole('alertdialog', { name: 'Delete this page?' });
+    await dialog.getByRole('button', { name: 'Delete' }).press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  assert.deepEqual(await messages(), ['New version published.', 'New version published.', 'Page deleted', 'Page deleted']);
+});
+
+test('permissions control the heading, publish form and first icon', async t => {
+  const cases: [AccountOptions, string, string][] = [
+    [{ artifacts: undefined }, 'New version', ''],
+    [{ readOnly: true }, 'Versions', 'Pages is read-only.'],
+    [{ artifacts: undefined, readOnly: true }, '', 'Pages is read-only.'],
+    [{ approved: false }, '', 'Verify your email address to publish a page.'],
+    [{ admin: true }, 'Versions', ''],
+  ];
+  for (const [account, action, notice] of cases) {
+    const { page, row, requests } = await compactList(t, account, 1440);
+    const first = await row.getByRole('button').first().getAttribute('aria-label');
+    assert.equal(first, (action || (account.readOnly ? 'Actions' : 'Delete')) + ', Plan du potager');
+    if (notice) {
+      assert.equal(await page.getByRole('button', { name: 'Publish' }).count(), 0);
+      await page.getByText(notice).waitFor();
+    }
+    assert.equal(await row.getByRole('button', { name: 'Delete, Plan du potager' }).count(), account.readOnly ? 0 : 1);
+    assert.equal(await page.getByRole('tab').count(), account.admin ? 2 : 0);
+    if ('artifacts' in account && !account.artifacts && !account.readOnly) {
+      const publish = page.getByRole('button', { name: 'Publish', exact: true });
+      await publish.click();
+      const dialog = page.getByRole('dialog', { name: 'Publish a page' });
+      assert.equal(await dialog.getByRole('textbox', { name: 'Title' }).getAttribute('maxlength'), '200');
+      assert.equal(await dialog.getByRole('button', { name: 'Upload individual files' }).count(), 0);
+      await page.keyboard.press('Escape');
+      assert.equal(await publish.evaluate(node => node === document.activeElement), true);
+    }
+    if (account.admin) {
+      await page.getByRole('tab', { name: 'My pages' }).focus();
+      await page.keyboard.press('ArrowRight');
+      await row.getByRole('button', { name: 'Manage access, Plan du potager' }).waitFor();
+      assert.equal(await row.getByRole('button', { name: 'Versions, Plan du potager' }).count(), 0);
+      await row.getByRole('button', { name: 'Delete, Plan du potager' }).click();
+      const dialog = page.getByRole('alertdialog', { name: 'Delete this page?' });
+      await dialog.getByRole('button', { name: 'Delete' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.ok(requests.includes('/admin/pages/delete'));
+    }
+    await page.close();
+  }
+});

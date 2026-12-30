@@ -1826,7 +1826,7 @@ test('the publish dialog returns focus to the page actions trigger', { timeout: 
 // Home listing probe: the site shell at `/` for an approved account. The
 // route fallback renders the shell without a page id on purpose: passing the
 // reader id sets data-mode=artifact and mounts the reader instead of the
-// home listing, so no page card ever appears.
+// home listing, so no page row ever appears.
 async function openPagesHomeProbe(t: TestContext, options: {
   artifacts?: boolean;
   admin?: boolean;
@@ -1839,7 +1839,7 @@ async function openPagesHomeProbe(t: TestContext, options: {
   if (options.viewport) await page.setViewportSize(options.viewport);
   page.setDefaultTimeout(8000);
   const shell = createShell(site, rawBase, 'v0');
-  const entry = { id: 'b0000000-0000-4000-8000-000000000003', title: 'Page de la liste', createdAt: '2026-01-01' };
+  const entry = { id: 'b0000000-0000-4000-8000-000000000003', title: 'Page de la liste', createdAt: '2026-01-01', lastPublishedAt: '2026-01-02' };
   await page.route('**/*', async (route) => {
     const request = route.request();
     const { pathname } = new URL(request.url());
@@ -1865,7 +1865,7 @@ async function openPagesHomeProbe(t: TestContext, options: {
 test('the home Versions dialog returns focus to its card button', { timeout: 120_000 }, async (t) => {
   const { page, card } = await openPagesHomeProbe(t, { artifacts: true });
   const dialog = page.getByRole('dialog', { name: 'Versions de la page' });
-  const button = card.getByRole('button', { name: 'Versions', exact: true });
+  const button = card.getByRole('button', { name: 'Versions, Page de la liste', exact: true });
   const close = async (escape: boolean) => {
     await button.click();
     await dialog.waitFor({ timeout: 15_000 });
@@ -1887,7 +1887,7 @@ test('the home Versions dialog returns focus to its card button', { timeout: 120
 test('the home publish dialog returns focus to its card button', { timeout: 120_000 }, async (t) => {
   const { page, card } = await openPagesHomeProbe(t, {});
   const dialog = page.getByRole('dialog', { name: 'Publier une nouvelle version' });
-  const button = card.getByRole('button', { name: 'Publier une nouvelle version', exact: true });
+  const button = card.getByRole('button', { name: 'Nouvelle version, Page de la liste', exact: true });
   const close = async (escape: boolean) => {
     await button.click();
     await dialog.waitFor({ timeout: 15_000 });
@@ -1908,8 +1908,8 @@ test('the home publish dialog returns focus to its card button', { timeout: 120_
 test('the home manage-access dialog returns focus to its card button', { timeout: 120_000 }, async (t) => {
   const { page, card } = await openPagesHomeProbe(t, { artifacts: true, admin: true });
   const dialog = page.getByRole('dialog', { name: 'Gérer les accès à « Page de la liste »' });
-  const button = card.getByRole('button', { name: 'Gérer les accès', exact: true });
-  await page.getByRole('button', { name: 'Toutes les pages', exact: true }).click();
+  const button = card.getByRole('button', { name: 'Gérer les accès, Page de la liste', exact: true });
+  await page.getByRole('tab', { name: 'Toutes les pages', exact: true }).click();
   await button.waitFor({ timeout: 15_000 });
   const close = async (escape: boolean) => {
     await button.click();
@@ -1931,15 +1931,17 @@ test('the home manage-access dialog returns focus to its card button', { timeout
 test('the home upload-files dialog returns focus to its opener', { timeout: 120_000 }, async (t) => {
   const { page } = await openPagesHomeProbe(t, { artifacts: true, browserUpload: true });
   const dialog = page.getByRole('dialog', { name: 'Publier une page' });
+  const publish = page.getByRole('button', { name: 'Publier', exact: true });
   const button = page.getByRole('button', { name: 'Envoyer des fichiers séparés', exact: true });
   const close = async (escape: boolean) => {
+    await publish.click();
     await button.click();
     await dialog.waitFor({ timeout: 15_000 });
     if (escape) await page.keyboard.press('Escape');
     else await dialog.getByRole('button', { name: 'Fermer', exact: true }).click();
-    await dialog.waitFor({ state: 'hidden', timeout: 15_000 });
-    assert.equal(await button.evaluate((element) => element === document.activeElement), true,
-      `focus did not return to the upload-files button (${escape ? 'Escape' : 'close button'})`);
+    await page.locator('.publish-separate:focus').waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
   };
   await page.setViewportSize({ width: 414, height: 640 });
   await close(true);
