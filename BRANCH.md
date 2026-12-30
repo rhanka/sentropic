@@ -10,6 +10,30 @@
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
+  - [x] `packages/cluster-mesh/src/security/public-reads.ts`
+  - [x] `packages/cluster-mesh/src/security/read-policy.ts`
+  - [x] `packages/cluster-mesh/tests/security-public-reads.spec.ts`
+  - [x] `apps/instance/host.ts`
+  - [x] `apps/instance/read-log.ts`
+  - [x] `apps/instance/read-log.test.ts`
+  - [x] `apps/instance/relay.ts`
+  - [x] `apps/instance/relay.test.ts`
+  - [x] `packages/pages/server/app.ts`
+  - [x] `packages/pages/server/router.ts`
+  - [x] `packages/pages/server/v1/public-pages.ts`
+  - [x] `packages/pages/tests/pages-domain-router.test.ts`
+  - [x] `packages/pages/tests/public-pages.test.ts`
+  - [x] `apps/instance/public-reads.ts`
+  - [x] `apps/instance/public-reads.test.ts`
+  - [x] `apps/instance/uses/pages.ts`
+  - [x] `apps/instance/deploy/render.mjs`
+  - [x] `apps/instance/deploy/render.test.mjs`
+  - [x] `apps/instance/deploy/public-reads/pages-public-content.v1.json`
+  - [x] `apps/instance/deploy/public-reads/pages-public-content.preprod.yaml`
+  - [x] `apps/instance/deploy/public-reads/pages-public-content.prod.yaml`
+  - [x] `apps/instance/deploy/files/preprod/installation.conf`
+  - [x] `apps/instance/deploy/files/prod/installation.conf`
+  - [x] `apps/instance/deploy/OPERATOR.md`
   - [x] `BRANCH.md`
   - [x] `packages/remote/src/ui/chat/**`
   - [x] `packages/remote/src/ui/ds/contract.ts`
@@ -33,6 +57,7 @@
 ## Feedback Loop
 - [x] BR3012b-EX1 allows `.github/workflows/ci.yml` to upload the synthetic composer captures from the existing Remote browser job. Rollback removes only the upload step.
 - [x] BR3012b-EX2 allows `.github/workflows/ci.yml` and `packages/pages/Makefile` to enforce exact skip counts in the two Pages database jobs. Rollback removes the shard overrides and restores the full-suite check.
+- [x] BR-SEC-EX2 covers the listed paths for the public content gate, two-tier policy and private-file log format. Roll back the image, policy and route together.
 
 ## AI Flaky tests
 - [x] Browser fixtures use synthetic data and require no AI provider.
@@ -81,6 +106,11 @@
   - [x] Keep only the receipt when a submitted question expires or a newer turn starts.
   - [x] Keep live first-message receipts and typed echoes during the initial reading.
   - [x] Record direct echo matches before their transcript turns can be evicted.
+- [ ] **Lot 7 — Public reads regulated by cluster-mesh**
+  - [x] Bound public Pages reads per page and for the site before the relay.
+  - [x] Write one access line per public read, and per private file at nginx.
+  - [x] Render the same policy in both tiers.
+  - [ ] Confirm GitHub results and the preproduction check.
 - [x] **Lot 6 — PR 1443 final review**
   - [x] Exclude delayed history from typed receipts after the composer opens.
   - [x] Preserve a replacement draft when a send receives its acknowledgement.
