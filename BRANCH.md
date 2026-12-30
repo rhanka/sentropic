@@ -76,5 +76,6 @@
 - [ ] **Lot 3 — Focused verification and handoff**
   - [x] Verify ordering, digests, private storage, quotas and attachment identity in `session-files-store.spec.ts`.
   - [x] Verify file headers, expiry, interrupted uploads and restart cleanup in `session-files-cleanup.spec.ts`.
+  - [x] Verify typed lines, retries and control loss in `session-files-input.spec.ts`.
   - [ ] Run `tests/workstation/remote-agent/session-files*.spec.ts` and `tests/workstation/conversation/session-file-proof.spec.ts` against synthetic fixtures.
   - [ ] Record the site handoff, evidence and live checks in the requested report.
