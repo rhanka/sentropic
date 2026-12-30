@@ -1,11 +1,12 @@
 import type { SessionProvider, SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
 import { browser } from '../browser.js';
 import { copilotHosts, copilotPattern } from '../sites/addresses.js';
+import { enabledSite } from '../sites/grants.js';
 import { parseRecipe } from '../sites/recipe.js';
 import type { createSessionStore } from '../store/db.js';
 import type { createPageChannel } from './channel.js';
 import { readCopilotRecipe } from './recipes.js';
-import { enabledSite, samePage, type PageTarget } from './sites.js';
+import { samePage, type PageTarget } from './sites.js';
 
 export const copilot: SessionProvider['descriptor'] = {
   id: 'copilot-web', label: 'Copilot', origins: copilotHosts.map(host => `https://${host}`),
@@ -27,7 +28,7 @@ function conversationPattern(address: string) {
 export function copilotSessions(channel: ReturnType<typeof createPageChannel>, store: ReturnType<typeof createSessionStore>) {
   async function recipeBinding(address: string, sessionId: string) {
     const pattern = conversationPattern(address);
-    if (!pattern || pattern !== await enabledSite()) throw Error('site_off');
+    if (!pattern || !await enabledSite(pattern)) throw Error('site_off');
     const { source, taught } = await readCopilotRecipe(pattern);
     return { address, sessionId, recipe: source, taught };
   }

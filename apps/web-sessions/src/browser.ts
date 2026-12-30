@@ -9,7 +9,7 @@ export type RuntimePort = {
   onDisconnect: { addListener(listener: () => void): void };
 };
 export type SavedRecipe = { source: string; taught: boolean };
-type LocalData = { p0: SiteGrant; recipes: Record<string, SavedRecipe> };
+type LocalData = { p0: SiteGrant; grants: Record<string, number>; recipes: Record<string, SavedRecipe> };
 type Teaching = { tabId: number; address: string; documentId: string; id: string; expiresAt: number };
 type Origins = { origins: string[] };
 type ContentScript = { id: string; js: string[]; matches: string[]; allFrames: false; persistAcrossSessions: false };

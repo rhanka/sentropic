@@ -1,9 +1,10 @@
 import { browser, type SavedRecipe } from '../browser.js';
 import type { TeachLabels } from '../page/teach.js';
 import { sitePattern } from '../sites/addresses.js';
+import { enabledSite } from '../sites/grants.js';
 import { parseRecipe } from '../sites/recipe.js';
 import type { createPageChannel } from './channel.js';
-import { enabledSite, samePage, type PageTarget } from './sites.js';
+import { samePage, type PageTarget } from './sites.js';
 
 export async function readCopilotRecipe(pattern: string): Promise<SavedRecipe> {
   const { recipes } = await browser.storage.local.get('recipes');
@@ -15,7 +16,7 @@ export async function readCopilotRecipe(pattern: string): Promise<SavedRecipe> {
 async function saveRecipe(pattern: string, saved: SavedRecipe) {
   if (parseRecipe(saved.source).provider !== 'copilot-web') throw Error('invalid_recipe');
   await navigator.locks.request('p0-sites', async () => {
-    if (pattern !== await enabledSite()) throw Error('site_off');
+    if (!await enabledSite(pattern)) throw Error('site_off');
     const { recipes } = await browser.storage.local.get('recipes');
     await browser.storage.local.set({ recipes: { ...recipes, [pattern]: saved } });
   });

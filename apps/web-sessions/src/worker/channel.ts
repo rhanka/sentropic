@@ -3,8 +3,9 @@ import { browser } from '../browser.js';
 import type { PageCommand } from '../page/main.js';
 import { text } from '../panel/text.js';
 import { sitePattern } from '../sites/addresses.js';
+import { enabledSite } from '../sites/grants.js';
 import type { SessionPagePort } from './provider.js';
-import { enabledSite, samePage, type PageTarget } from './sites.js';
+import { samePage, type PageTarget } from './sites.js';
 
 export type Binding = Extract<PageCommand, { binding: unknown }>['binding'];
 export type PagePortOptions = { binding(record: SessionRecord): Promise<Binding>; start: SessionPagePort['start'] };
@@ -25,7 +26,7 @@ export function createPageChannel() {
 
   async function targetForTab(tabId: number, address: string): Promise<PageTarget> {
     const pattern = sitePattern(address);
-    if (!pattern || pattern !== await enabledSite()) throw Error('site_off');
+    if (!pattern || !await enabledSite(pattern)) throw Error('site_off');
     const [frame] = await browser.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: () => location.href, args: [] });
     if (frame?.result !== address || !frame.documentId) throw Error('wrong_session');
     return { tabId, address, documentId: frame.documentId };
@@ -33,7 +34,7 @@ export function createPageChannel() {
 
   async function locate({ address }: Pick<SessionRecord, 'address'>): Promise<PageTarget | Refusal> {
     const pattern = sitePattern(address);
-    if (!pattern || pattern !== await enabledSite()) return 'site_off';
+    if (!pattern || !await enabledSite(pattern)) return 'site_off';
     const tabs = (await browser.tabs.query({})).filter(tab => tab.url === address && tab.id !== undefined);
     if (tabs.length !== 1) return tabs.length ? 'ambiguous' : 'not_open';
     return targetForTab(tabs[0].id!, address).catch(() => 'wrong_session' as const);
@@ -58,12 +59,12 @@ export function createPageChannel() {
       await ensurePage(target);
       return request<T>(target, command);
     },
-    revokeOutside(pattern?: string) {
+    revokeOutside(patterns: readonly string[] = []) {
       for (const operation of sending.values()) {
-        if (sitePattern(operation.target.address) !== pattern) cancel(operation.target);
+        if (!patterns.includes(sitePattern(operation.target.address) ?? '')) cancel(operation.target);
       }
       for (const operation of following.values()) {
-        if (sitePattern(operation.target.address) === pattern) continue;
+        if (patterns.includes(sitePattern(operation.target.address) ?? '')) continue;
         cancel(operation.target);
         operation.handle.enqueue({ type: 'refused', data: { reason: 'site_off' } });
       }
