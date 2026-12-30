@@ -217,9 +217,84 @@ main.reader .reader-error a {
 }
 .share-footer [role="status"] { flex-basis: 100%; }
 
-@media (max-width: 25rem) {
-  .share-form { gap: var(--st-spacing-1); }
-  .share-form > .st-button { padding-inline: var(--st-spacing-2); }
+.share-dialog.st-modal { max-height: calc(100dvh - 2rem); }
+.access-list > .access-general {
+  grid-template-areas: "icon label select select";
+  row-gap: 0;
+}
+.access-list > .access-general[data-state] { grid-template-areas: "icon label select select" "icon state select select"; }
+.access-icon {
+  grid-area: icon;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  color: var(--st-semantic-text-secondary);
+  background: color-mix(in srgb, var(--st-semantic-text-secondary) 12%, transparent);
+}
+.access-icon[data-alert] {
+  color: var(--st-semantic-feedback-error);
+  background: color-mix(in srgb, var(--st-semantic-feedback-error) 12%, transparent);
+}
+.access-label { grid-area: label; }
+.access-list > .access-general > .access-choice { grid-area: select; justify-self: stretch; }
+.access-state { grid-area: state; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; margin-block-start: .125rem; }
+.access-state .st-tag--error {
+  color: color-mix(in oklab, var(--st-semantic-feedback-error) 78%, var(--st-semantic-text-primary));
+  background: color-mix(in oklab, var(--st-semantic-feedback-error) 12%, var(--st-component-overlay-surface));
+}
+.share-dialog .access-state .st-button { position: relative; min-height: 2rem; }
+.access-state .st-button::after { content: ""; position: absolute; inset: -.375rem; }
+.share-footer > .st-button { margin-inline-start: auto; }
+
+@media (width >= 600px) {
+  .access-list:has(> .access-general) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: var(--st-spacing-2); }
+  .access-list:has(> .access-general) > li { grid-column: 1 / -1; grid-template-columns: subgrid; }
+  .access-list:not([data-alone]) > .access-general { grid-template-areas: "icon label select ."; }
+  .access-list:not([data-alone]) > .access-general[data-state] { grid-template-areas: "icon label select ." "icon state select ."; }
+}
+@media (width < 600px) {
+  .share-form { grid-template-columns: minmax(0, 1fr) auto; }
+  .share-form .share-search { position: relative; grid-column: 1 / -1; }
+  .access-list > li:has(> .st-field) { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .access-list > li > .st-field { grid-area: 2 / 2; justify-self: start; }
+  .access-list > li:has(> .st-field) > .st-button { grid-area: 1 / 3; }
+  .access-list > .access-general { grid-template-areas: "icon label select"; }
+  .access-list > .access-general[data-state] { grid-template-areas: "icon label select" ". state state"; }
+  .access-choice .st-select { padding-inline-end: .75rem; }
+  .access-state:has(.st-button) { margin-block-start: .5rem; }
+  .share-footer > .st-button { flex: 1 1 100%; }
+}
+
+:root[data-pointer] .st-select:focus-visible {
+  border-color: var(--st-component-control-border, var(--st-semantic-border-subtle));
+  outline: none;
+  box-shadow: var(--st-component-control-anatomy-field-underline, none);
+}
+
+.st-modal.public-access-dialog { width: min(100%, 26rem); text-align: center; }
+.public-access-dialog .st-modal__close { display: none; }
+.public-access-dialog .st-modal__header { flex-direction: column; align-items: center; gap: .5rem; }
+.public-access-details { display: grid; gap: .5rem; color: var(--st-semantic-text-secondary); }
+.public-access-details :is(p, strong) { text-wrap: balance; }
+.public-access-details strong { color: var(--st-semantic-text-primary); font-weight: 600; }
+.public-access-value {
+  min-width: 0;
+  padding: .625rem .75rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  background: var(--st-semantic-surface-subtle);
+  color: var(--st-semantic-text-primary);
+  border: 1px solid var(--st-semantic-border-subtle);
+  border-radius: var(--st-radius-sm);
+  font: .875rem/1.5 ui-monospace, monospace;
+}
+.public-access-dialog .st-modal__footer { display: grid; grid-template-columns: 1fr 1fr; }
+.public-access-dialog .st-modal__footer .st-button { padding-inline: .375rem; white-space: nowrap; }
+.public-access-dialog .st-modal__footer:has(> :only-child) { grid-template-columns: minmax(auto, 50%); justify-content: center; }
+@media (width < 768px) {
+  .public-access-dialog .st-modal__footer:has(> :only-child) { grid-template-columns: 1fr; }
 }
 
 .landing {
