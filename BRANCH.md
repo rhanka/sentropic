@@ -1,21 +1,21 @@
-# Fix: Remote conversation focus and typography
+# Fix: Remote chat bar and delivery status
 
 ## Objective
-- [x] Keep the conversation readable through updates and match the measured desktop and phone text sizes.
+- [x] Restore the approved chat bar and attach delivery feedback to each message in the thread.
 
 ## Scope / Guardrails
-- [x] Use the existing Remote browser gate and design-system font.
-- [x] Reserve browser execution and captures for GitHub Actions.
+- [x] Work in `tmp/remote-bar` on `fix/remote-chat-bar` from `fix/remote-chat-look`.
+- [x] Use the existing page state and the GitHub browser gate.
+- [x] Leave the live trial and integration to the conductor.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
   - [x] `packages/remote/src/ui/chat/**`
-  - [x] `packages/remote/src/ui/ds/chat-thread.ts`
-  - [x] `packages/remote/src/ui/ds/drawn.ts`
-  - [x] `packages/remote/src/ui/shell/header.css`
-  - [x] `packages/remote/tests/browser-gate/phone.browser.ts`
-  - [x] `packages/remote/tests/browser-gate/pane.browser.ts`
+  - [x] `packages/remote/src/ui/ds/contract.ts`
+  - [x] `packages/remote/src/ui/i18n/messages.ts`
+  - [x] `packages/remote/tests/browser-gate/**`
+  - [x] `packages/remote/tests/chat-ui.test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -23,21 +23,29 @@
   - [x] `plan/NN-BRANCH_*.md`
 - [x] **Conditional Paths**:
   - [x] `.github/workflows/**`
+- [x] **Exception process**:
+  - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
-- [ ] GitHub Actions is pending the conductor's push.
+- [x] BRBAR-EX1 allows `.github/workflows/ci.yml` to upload the synthetic composer captures from the existing Remote browser job. Rollback removes only the upload step.
 
 ## AI Flaky tests
-- [x] No AI provider is used by the browser fixtures.
+- [x] Browser fixtures use synthetic data and require no AI provider.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** (one worktree and one integrated browser gate).
+- [x] **Mono-branch + cherry-pick** (the conductor integrates the lane).
+
+## UAT Management (in orchestration context)
+- [ ] Compare GitHub captures of the integrated bar against the approved reference.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Conversation focus**
-  - [x] Preserve history control focus through loading and suppress the outline during programmatic focus transfers.
-  - [x] Cover loading, focus restoration and keyboard entry in `packages/remote/tests/browser-gate/phone.browser.ts`.
-- [ ] **Lot 2 — Responsive typography**
-  - [x] Apply the desktop and phone font metrics while retaining touch target minimums.
-  - [x] Cover computed styles, keyboard scrolling and narrow layouts in `packages/remote/tests/browser-gate/pane.browser.ts`.
-  - [ ] Run the Remote browser gate and compare captures on GitHub.
+- [x] **Lot 0 — Baseline**
+  - [x] Read lane rules, owner wording and the reference. Verify the worktree with harness.
+- [ ] **Lot 1 — Delivery feedback**
+  - [ ] Track the outcome and recovery with the corresponding text in the thread.
+- [ ] **Lot 2 — Composer**
+  - [ ] Match the approved row, preserve the newer typography and keep field notices in the field.
+- [ ] **Lot 3 — GitHub browser gate**
+  - [ ] Update delivery and layout assertions in the existing browser gate.
+  - [ ] Capture the bar at 390 and 1440 px in light and dark.
+  - [ ] Confirm GitHub results after integration.
