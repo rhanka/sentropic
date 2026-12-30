@@ -1,30 +1,38 @@
-# Feature: Compact Pages list
+# Feature: Claude questions in the remote page
 
 ## Objective
-- [x] Ship the compact Pages list approved on 29 December, with direct opening, row actions, and dialog-based publishing.
+- [ ] A question that Claude asks appears in the remote page and is answered from it, whether it was asked before or after the page was opened.
 
 ## Scope / Guardrails
-- [x] Worktree `tmp/worktrees/pages-any`, branch `feat/pages-compact-list` from `origin/main`.
-- [x] Local delivery with no push or merge.
-- [x] Dedicated `ENV=test-pages-compact` and `ENV=e2e-pages-compact`, with serialized checks in the design system lane.
-- [x] Pages is a private package using the installed design system 0.75.1.
+- [x] Worktree `tmp/claude-questions`, branch `feat/remote-claude-questions` from `origin/main`.
+- [x] Claude and its AskUserQuestion tool only. The other permissions keep what they have.
+- [x] No change in the reader of the workstation, so that a running agent keeps working with the new module.
+- [x] No local suite, container, browser or install in this branch. The tests run on GitHub.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/pages/shell/**`
-  - `packages/pages/tests/**`
+  - `packages/cluster-mesh/assets/claude-live-text/**`
+  - `packages/cluster-mesh/tests/**`
+  - `packages/cluster-mesh/README.md`
+  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/package.json`
+  - `packages/remote/src/chat/**`
+  - `packages/remote/src/broker/broker.ts`
+  - `packages/remote/src/ui/chat/**`
+  - `packages/remote/src/ui/i18n/messages.ts`
+  - `packages/remote/tests/**`
+  - `packages/remote/package.json`
+  - `package-lock.json`
+  - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `.github/workflows/**`
   - `api/**`
-  - `packages/pages/server/**`
-  - `packages/cluster-mesh/**`
-  - `scripts/ci/**`
+  - `packages/cluster-mesh/src/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - None.
+  - `.github/workflows/**`
 - **Exception process**:
   - Declare a BRxx-EXn exception in the feedback loop with reason, impact and rollback before changing scope.
 
@@ -38,18 +46,23 @@
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline and constraints**
-  - [x] Verify clean worktree and check branch with the host harness.
-  - [x] Read scope rules and approved mockup.
-- [x] **Lot 1 — Compact page list**
-  - [x] Render linked title and publication date, with an unpublished state.
-  - [x] Style the compact rows, action targets, confirmation, and narrow-screen text.
-  - [x] Add responsive row actions, copy feedback, deletion confirmation, and admin tabs.
-  - [x] Localize publishing and managed-access errors and dates in French and English.
-  - [x] Move the existing publishing form into a dialog and keep all upload paths.
-- [x] **Lot 2 — Final validation**
-  - [x] Update the existing integration fixtures and verify linked and unpublished rows.
-  - [x] Cover clipboard feedback, deletion, publishing, and permissions in `tests/page-list.test.ts`.
-  - [x] Run svelte-check, Pages tests and the shell build in sequence.
-  - [x] Exercise the built shell in Chromium at 360, 390 and 1440 px in both languages and themes.
-  - [x] Compare captures with the frozen mockup and record results in the lane report.
-  - [x] Resolve the review findings and verify keyboard focus at 390 and 1440 px and the separate-files upload journey on PostgreSQL.
+  - [x] Read the rules, the ticket, the answer contract and the trial notes.
+  - [x] Write the cut before the code.
+- [ ] **Lot 1 — Claude module**
+  - [ ] Offer an open question to a reader that comes later, with one id for each agreement.
+  - [ ] Keep the question open longer than the ten seconds that Claude gives to a hook.
+  - [ ] Cover both in `plugin-question.spec.ts` and in `plugin-barriers.spec.ts`.
+- [ ] **Lot 2 — Page server**
+  - [ ] Accept one to four answers, with several options or own words.
+  - [ ] Cover each accepted and refused form, and keep their content out of the audit.
+- [ ] **Lot 3 — Page**
+  - [ ] Read one to four questions, with single and multiple choice and own words, and send them together.
+  - [ ] Show the questions whole, with one line, when they are answered in the terminal.
+  - [ ] Cover the reader of the request, the card, the answer sent and the phone gate at 390 and 1440 px.
+- [ ] **Lot 4 — Documents and versions**
+  - [ ] Amend section 7.6 of the spec, the README and the changelog.
+  - [ ] Prepare the next version of cluster-mesh.
+- [ ] **Lot 5 — Final validation**
+  - [ ] Tests and type checks on GitHub.
+  - [ ] Pictures of the built page beside the approved mockup, sent to the design system before preproduction.
+  - [ ] Owner acceptance: question first, page after, at 1440 and 390 px.
