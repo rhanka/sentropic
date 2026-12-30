@@ -23,7 +23,7 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
 - [x] `BR-WS-EX1`: new file `.github/workflows/web-sessions.yml`; reason: the plugin needs its own checks in a real Chromium; impact: one job, only for its paths; rollback: delete the file.
 
 ## Plan / Todo (lot-based)
-- [ ] **P0**: contract types, installable small plugin, "Save the page structure", archive.
+- [x] **P0**: contract types, installable small plugin, "Save the page structure", archive.
   - [x] A1
   - [x] A2
   - [x] B1

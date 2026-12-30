@@ -28,7 +28,7 @@ test('ships a loadable extension and previews three sanitized snapshots before s
       const [panel] = context.pages();
       await panel.goto(address);
       await panel.getByText('No site turned on').waitFor();
-      await panel.getByText('0.1.0', { exact: true }).waitFor();
+      await panel.getByText('0.1.1', { exact: true }).waitFor();
     });
     const extension = join(temp, 'granted');
     await cp(packaged, extension, { recursive: true });
@@ -66,6 +66,7 @@ async function capture(context, address) {
     await panel.getByRole('button', { name: 'Capture finished' }).click();
     const preview = await panel.getByRole('textbox', { name: 'Page structure preview' }).inputValue();
     assert.doesNotMatch(preview, /secret|76543[1-5]/i);
+    assert.match(preview, /"######"/);
     assert.match(preview, /"label": "Send"/);
     assert.match(preview, /"path": "\/chat\/<id>"/);
     const result = JSON.parse(preview);

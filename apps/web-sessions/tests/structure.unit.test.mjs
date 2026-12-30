@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 const require = createRequire(import.meta.url);
 const { transform } = require(process.env.ESBUILD_MODULE || 'esbuild');
 
-test('structure keeps approved UI markers and drops private values and unknown names', async () => {
+test('structure preserves useful identifiers while redacting words found in page content', async () => {
   const { code } = await transform(await readFile('src/page/structure.ts', 'utf8'), { loader: 'ts', format: 'cjs' });
   const origin = 'https://copilot.cloud.microsoft';
   const element = (localName, attrs = {}, text = '', classList = [], parentElement = null) => ({
@@ -16,22 +16,38 @@ test('structure keeps approved UI markers and drops private values and unknown n
     childNodes: text ? [{ nodeType: 3, nodeValue: text }] : [],
   });
   const body = element('main');
-  const nodes = [body, element('button', {}, 'Send', [], body),
-    element('button', { 'aria-label': 'Send PrivateName' }, 'PrivateText 456789', ['button', 'PrivateClass'], body),
-    element('a', { href: 'https://private.example', 'data-private': 'PrivateValue', title: 'PrivateTitle' }),
+  const nodes = [body, element('button', { type: 'submit' }, 'Arrêter la génération', ['send-button'], body),
+    element('button', { 'aria-label': 'Send PrivateName', 'data-testid': 'chat-Alice', 'data-alice': '',
+      'aria-live': 'polite', 'aria-busy': 'PrivateName', 'data-variant2': 'PrivateValue',
+      'data-message-author-role': 'assistant', legacy: 'PrivateValue' },
+    'Alice 456789', ['fai-ChatInput__editor', 'ds-markdown', 'item456789', 'VendorClass', 'siteLinkword',
+      'brand-titleword', 'brand-Hintword', 'brand-PrivateName', 'unsafe.class', 'a'.repeat(61)], body),
+    element('a', { href: 'https://private.example/Linkword', title: 'Hintword' }),
     element('iframe', { src: 'https://private.example/PrivateFrame' }),
-    element('iframe', { src: `${origin}/PrivateFrame` }), element('private-tag', { role: 'PrivateRole' })];
+    element('iframe', { src: `${origin}/PrivateFrame` }), element('private-tag', { role: 'PrivateRole' }),
+    element('div', { 'data-testid': 'send-button-42', contenteditable: 'plaintext-only' })];
   const module = { exports: {} };
   runInNewContext(code, { module, URL, location: new URL(`${origin}/chat/456789?title=PrivateTitle`),
-    document: { getElementsByTagName: () => nodes } });
+    document: { title: 'Titleword', getElementsByTagName: () => nodes } });
   const page = module.exports.pageStructure(origin, [origin]);
   const serialized = JSON.stringify(page);
-  assert.doesNotMatch(serialized, /private|456789/i);
+  assert.doesNotMatch(serialized, /PrivateName|PrivateValue|Alice|Linkword|Titleword|Hintword|456789|unsafe\.class|a{61}/i);
   assert.equal(page.path, '/chat/<id>');
-  assert.equal(page.elements[1].label, 'Send');
+  assert.equal(page.elements[1].label, 'Arrêter la génération');
+  assert.equal(page.elements[1].classes[0], 'send-button');
+  assert.equal(page.elements[1].values.type, 'submit');
   assert.equal(page.elements[2].parent, 0);
-  assert.equal(page.elements[2].textLength, 'PrivateText 456789'.length);
-  assert.equal(page.elements[3].unknownAttributes, 1);
+  assert.equal(page.elements[2].textLength, 'Alice 456789'.length);
+  assert.deepEqual([...page.elements[2].classes.slice(0, 4)], ['fai-ChatInput__editor', 'ds-markdown', 'item######', 'VendorClass']);
+  assert.equal(page.elements[2].classes[4], 'siteLinkword'.length);
+  assert.equal(page.elements[2].testId, 'chat-Alice'.length);
+  assert.equal(page.elements[2].unknownAttributes, 2);
+  assert.ok(page.elements[2].attributes.includes('data-variant#'));
+  assert.equal(page.elements[2].values['aria-live'], 'polite');
+  assert.equal(page.elements[2].values['aria-busy'], undefined);
+  assert.equal(page.elements[2].values['data-message-author-role'], 'assistant');
+  assert.equal(page.elements[7].testId, 'send-button-##');
+  assert.equal(page.elements[7].values.contenteditable, 'plaintext-only');
   assert.equal(page.elements[4].frame, 'other');
   assert.equal(page.elements[5].frame, origin);
   assert.equal(module.exports.pageStructure('https://example.com', [origin]), null);
