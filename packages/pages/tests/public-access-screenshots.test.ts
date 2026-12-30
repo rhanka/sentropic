@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Page } from 'playwright-core';
@@ -85,10 +85,13 @@ test('the approved public-access views render at 390 and 1440 pixels in each the
 
       const compost = await share(titles.compost);
       await compost.getByText('Hugo Petit', { exact: true }).waitFor();
+      const removeButton = compost.getByRole('button', { name: 'Retirer Hugo Petit' });
+      const remove = await removeButton.boundingBox();
+      assert.ok(remove && remove.width >= 44 && remove.height >= 44);
+      assert.equal(await removeButton.locator('svg').getAttribute('width'), '16');
       if (phone) {
         const search = await compost.getByRole('combobox', { name: 'Nom ou e-mail' }).boundingBox();
         const grant = await compost.getByRole('combobox', { name: 'Rôle à attribuer' }).boundingBox();
-        const remove = await compost.getByRole('button', { name: 'Retirer Hugo Petit' }).boundingBox();
         const role = await compost.getByRole('combobox', { name: 'Rôle de Hugo Petit' }).boundingBox();
         const label = await compost.getByText('Accès général', { exact: true }).boundingBox();
         const select = await choice(compost).boundingBox();
@@ -100,16 +103,23 @@ test('the approved public-access views render at 390 and 1440 pixels in each the
       await capture('partager-privee');
       await choice(compost).selectOption({ label: 'Tout le monde' });
       const opening = page.getByRole('alertdialog', { name: 'Rendre publique ?' });
-      await opening.getByRole('button', { name: 'Rendre publique' }).waitFor();
+      await opening.getByRole('button', { name: 'Valider', exact: true }).waitFor();
+      assert.deepEqual((await opening.getByRole('button').allTextContents()).map((text) => text.trim()), ['Valider', 'Annuler']);
+      const address = await opening.getByText((await fixture.read(id(titles.compost))).publicUrl, { exact: true }).evaluate((node) => {
+        const style = getComputedStyle(node);
+        return { wrap: style.overflowWrap, align: style.textAlign, scrollable: node.scrollWidth > node.clientWidth };
+      });
+      assert.deepEqual(address, { wrap: 'anywhere', align: 'center', scrollable: false });
       await capture('confirmation');
-      await opening.getByRole('button', { name: 'Rendre publique' }).click();
+      await opening.getByRole('button', { name: 'Valider', exact: true }).click();
       await compost.getByRole('img', { name: 'Publique' }).waitFor();
       await capture('partager-publique');
       await choice(compost).selectOption({ label: 'Privée' });
       const closing = page.getByRole('alertdialog', { name: 'Rendre privée ?' });
-      await closing.getByRole('button', { name: 'Rendre privée' }).waitFor();
+      await closing.getByRole('button', { name: 'Valider', exact: true }).waitFor();
+      assert.deepEqual((await closing.getByRole('button').allTextContents()).map((text) => text.trim()), ['Valider', 'Annuler']);
       await capture('confirmation-privee');
-      await closing.getByRole('button', { name: 'Rendre privée' }).click();
+      await closing.getByRole('button', { name: 'Valider', exact: true }).click();
       await compost.getByText('Seules les personnes listées peuvent ouvrir ce lien.').waitFor();
 
       await (await share(titles.waiting)).getByText('Vérification en cours', { exact: true }).waitFor();
@@ -118,7 +128,9 @@ test('the approved public-access views render at 390 and 1440 pixels in each the
       await refused.getByText('Refusée', { exact: true }).waitFor();
       await capture('refusee');
       await refused.getByRole('button', { name: 'Voir', exact: true }).click();
-      await page.getByRole('alertdialog', { name: 'Page refusée' }).getByText('Champ de mot de passe').waitFor();
+      const refusal = page.getByRole('alertdialog', { name: 'Page refusée' });
+      await refusal.getByText('Champ de mot de passe').waitFor();
+      assert.deepEqual((await refusal.getByRole('button').allTextContents()).map((text) => text.trim()), ['Réessayer', 'Fermer']);
       await capture('refusee-ecran');
       await (await share(titles.previous)).getByRole('img', { name: 'Publique' }).waitFor();
       await capture('refusee-version-visible');
@@ -127,12 +139,22 @@ test('the approved public-access views render at 390 and 1440 pixels in each the
       await choice(await share(titles.shed)).selectOption({ label: 'Tout le monde' });
       const suspended = page.getByRole('alertdialog', { name: 'Publication suspendue' });
       await suspended.getByText('Données sensibles envoyées ailleurs').waitFor();
+      await suspended.getByText('Réessaie dans 15 min.', { exact: true }).waitFor();
+      assert.deepEqual((await suspended.getByRole('button').allTextContents()).map((text) => text.trim()), ['Fermer']);
       await capture('compte-suspendu');
       await suspended.getByRole('button', { name: 'Fermer' }).click();
       restriction = 'limit_exceeded';
       await choice(page).selectOption({ label: 'Tout le monde' });
-      await page.getByRole('alertdialog', { name: 'Limite atteinte' }).getByText('Vous avez atteint la limite de 10 pages publiques.').waitFor();
+      await page.getByRole('alertdialog', { name: 'Limite atteinte' }).getByText('Tu as atteint la limite de 10 pages publiques.', { exact: true }).waitFor();
       await capture('limite');
+    }
+  }
+  if (output) {
+    for (const theme of ['light', 'dark']) {
+      const files: string[] = await readdir(join(output, theme));
+      for (const width of [390, 1440]) {
+        assert.equal(files.filter((file) => file.endsWith(`-${width}.png`)).length, 12, `${theme} at ${width}px`);
+      }
     }
   }
 });

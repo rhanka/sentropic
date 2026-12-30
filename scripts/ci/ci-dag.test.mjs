@@ -16,9 +16,11 @@ test('the PostgreSQL Pages lane produces the public access browser artifact', ()
   assert.equal(run.if, "matrix.suite == 'pages-postgres'");
   assert.match(run.run.trimEnd(), /PAGES_PUBLIC_ACCESS_SCREENSHOTS=1 ENV=test-ci-pages$/);
   const upload = steps.find((step) => step.with?.name === 'public-access-screenshots');
+  assert.ok(steps.indexOf(run) < steps.indexOf(upload));
   assert.equal(upload.if, "${{ !cancelled() && matrix.suite == 'pages-postgres' }}");
   assert.match(upload.uses, /^actions\/upload-artifact@/);
   assert.equal(upload.with.path, 'tmp/pages-db/test-ci-pages-public-access-screenshots/**/*.png');
+  assert.equal(upload.with.overwrite, true);
   assert.equal(upload.with['if-no-files-found'], 'error');
 });
 
