@@ -175,10 +175,13 @@ async function refusal(artifactId: string, deps: Pick<CommentsToolDeps, 'get'>):
 export async function runCommentsWrite(name: CommentsWriteToolName, rawArgs: unknown, actor: SiteActor,
   deps: CommentsToolDeps): Promise<CommentsToolOutcome> {
   const replying = name === 'artifacts_comments_reply';
-  const args = argumentsOf(rawArgs, replying ? ['artifactId', 'threadId', 'body', 'idempotencyKey'] : ['artifactId', 'threadId']);
+  const closing = name === 'artifacts_comments_close';
+  const args = argumentsOf(rawArgs, replying ? ['artifactId', 'threadId', 'body', 'idempotencyKey', 'seen']
+    : closing ? ['artifactId', 'threadId', 'seen'] : ['artifactId', 'threadId']);
   if (!args) return invalid();
-  const { artifactId, threadId, body, idempotencyKey } = args;
+  const { artifactId, threadId, body, idempotencyKey, seen } = args;
   if (!isUuid(artifactId) || !isUuid(threadId)) return invalid();
+  if (seen !== undefined && (typeof seen !== 'string' || !seen || seen.length > 256)) return invalid();
   if (replying && (typeof body !== 'string' || !body.trim() || Buffer.byteLength(body) > COMMENT_MAX_BYTES ||
       typeof idempotencyKey !== 'string' || !idempotencyKey || idempotencyKey.length > 256)) return invalid();
   if (replying && typeof body === 'string' && hasHiddenChars(body)) return { ok: false as const, body: { code: 'hidden_characters' } };
@@ -187,8 +190,8 @@ export async function runCommentsWrite(name: CommentsWriteToolName, rawArgs: unk
   if (refused) return refused;
   try {
     const result = await deps.comments.writeArtifactThread(actor, artifactId, replying
-      ? { threadId, reply: body as string, idempotencyKey: idempotencyKey as string }
-      : { threadId, state: name === 'artifacts_comments_close' ? 'closed' : 'open' });
+      ? { threadId, reply: body as string, idempotencyKey: idempotencyKey as string, ...(seen !== undefined && { seen: seen as string }) }
+      : { threadId, state: closing ? 'closed' : 'open', ...(closing && seen !== undefined && { seen: seen as string }) });
     if (!result || (!result.ok && result.code === 'not_found')) return notFound();
     if (!result.ok) return { ok: false, body: { code: result.code } };
     return { ok: true, body: { threadId, threadState: result.state, changed: result.changed,

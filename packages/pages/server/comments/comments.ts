@@ -11,7 +11,7 @@ import type { ListingPage, ListingReader } from './assemble.ts';
 import { EXPORT_FORMATS, commentsJson, commentsMarkdown, hasHiddenChars, type ExportFormat } from './export.ts';
 import { CommentsReadError, createReadBudget } from './read-budget.ts';
 import { commentPages } from './read.ts';
-import { stampWaiting } from './comment-follow.ts';
+import { stampWaiting, threadSeen } from './comment-follow.ts';
 import { noteFailure, noteWait, retryRead } from './read-retry.ts';
 import { createReadShare } from './read-share.ts';
 import { createReadGate } from './read-gate.ts';
@@ -189,11 +189,11 @@ export function boundArtifactComments(rows: ArtifactCommentRow[], max = ARTIFACT
   return { rows: kept, truncated: kept.length < rows.length, ...(partial && { partial }) };
 }
 
-/** What an agent signed in as the page owner may do to a thread. */
+/** What an agent signed in as the page owner may do to a thread. `seen` is the exact revision of what waits. */
 export type ArtifactThreadCommand = { threadId: string } &
-  ({ reply: string; idempotencyKey: string } | { state: 'open' | 'closed' });
+  ({ reply: string; idempotencyKey: string; seen?: string } | { state: 'open' | 'closed'; seen?: string });
 export type ArtifactThreadResult = { ok: true; commentId?: string; state: 'open' | 'closed'; changed: boolean } |
-  { ok: false; code: 'not_found' | 'thread_closed' | 'conflict' };
+  { ok: false; code: 'not_found' | 'thread_closed' | 'conflict' | 'comment_changed' };
 
 // The stored comment says an agent wrote it: the account is the owner's, the words are not.
 export const AGENT_ATTRIBUTION = AI_ATTRIBUTION;
@@ -404,8 +404,19 @@ export function openPagesComments<Actor>(
         const event = await head({ kind: 'lifecycle-events', objectKind: 'thread', objectId: threadId });
         const last = event && 'action' in event ? event : null;
         const state = last?.action === 'archive' ? 'closed' : 'open';
+        // The seen of what waits in this thread alone, read inside the queue.
+        const checkSeen = async (seen?: string): Promise<ArtifactThreadResult | null> => {
+          const read = await readComments(page, authority!, AbortSignal.timeout(45_000), threadId);
+          const current = threadSeen(read.rows, threadId, clock.now());
+          return (current === null ? seen !== undefined : seen !== current)
+            ? { ok: false, code: 'comment_changed' } : null;
+        };
         if ('state' in command) {
           if (command.state === state) return { ok: true, state, changed: false };
+          if (command.state === 'closed') {
+            const refused = await checkSeen(command.seen);
+            if (refused) return refused;
+          }
           const action = command.state === 'closed' ? 'archive' : 'restore';
           const done = await post(action === 'archive' ? 'shared-archive' : 'shared-restore', `/threads/${threadId}/lifecycle`, {
             scope, objectKind: 'thread', objectId: threadId, action, archiveKind: action === 'archive' ? 'shared' : null, reason: null, decisionRef: '',
@@ -423,6 +434,8 @@ export function openPagesComments<Actor>(
         if (stored && 'body' in stored) return stored.body.text === command.reply
           ? { ok: true, commentId, state, changed: false } : { ok: false, code: 'conflict' };
         if (state === 'closed') return { ok: false, code: 'thread_closed' };
+        const refused = await checkSeen(command.seen);
+        if (refused) return refused;
         const done = await post('comment', '/', { scope, decisionRef: '', expected: { kind: 'creation', aggregateVersion: 0 }, idempotencyKey: `mcp-reply:${key}`,
           content: { threadId, commentId, parentCommentId: null, structureRevision: { id: threadId, hash: thread.hash },
             annotationPin: { annotationId: thread.annotationId, revisionHash: annotation.hash },

@@ -46,7 +46,7 @@ test('the owner sees the follow state and stops it; another reader sees nothing 
     ['on', 'claude:pages-demo:0123456789ab', 1]);
   assert.equal(typeof shown.follow.askedAt, 'number');
   // A write since the reading: the number is left out.
-  assert.equal((await agent('close', { threadId: question.threadId })).structuredContent.changed, true);
+  assert.equal((await (await commentsClient(call, owner, artifactId)).thread(question.threadId, 'archive')).status, 200);
   assert.equal((await context(owner)).follow.waiting, null);
   // Another reader cannot stop; another site cannot either.
   const guestPost = await call(`/api/comments/${artifactId}/follow`, { method: 'POST',

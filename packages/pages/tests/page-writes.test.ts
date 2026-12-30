@@ -76,4 +76,30 @@ test('a reading is not counted; a settled write is, also when it fails', { skip:
   assert.equal(writes.count(artifactId), 2, 'counted also when the write fails');
   await comments.listArtifactComments(actor, artifactId).catch(() => null);
   assert.equal(writes.count(artifactId), 2, 'a publisher reading is not counted either');
+  // seen: without the exact revision of what waits, an answer or a closing is refused.
+  const ownerQuestion = await (await commentsClient(call, owner, artifactId)).create('owner request');
+  const waitingRead = await comments.listArtifactCommentsAsPrincipal(ctx.principal, artifactId);
+  const waitingRow = waitingRead?.rows.find((r) => r.threadId === ownerQuestion.threadId);
+  assert.ok(waitingRow?.seen, 'the reading stamps the seen of a waiting thread');
+  const seen = waitingRow!.seen!;
+  const changed = { ok: false, code: 'comment_changed' } as const;
+  assert.deepEqual(await comments.writeArtifactThread(actor, artifactId,
+    { threadId: ownerQuestion.threadId, reply: 'on it', idempotencyKey: 'seen-1' }), changed, 'no seen while a thread waits');
+  assert.deepEqual(await comments.writeArtifactThread(actor, artifactId,
+    { threadId: ownerQuestion.threadId, reply: 'on it', idempotencyKey: 'seen-2', seen: 'stale' }), changed, 'an old seen');
+  assert.deepEqual(await comments.writeArtifactThread(actor, artifactId,
+    { threadId: ownerQuestion.threadId, state: 'closed' }), changed, 'a closing without seen');
+  assert.equal((await comments.writeArtifactThread(actor, artifactId,
+    { threadId: ownerQuestion.threadId, reply: 'on it', idempotencyKey: 'seen-3', seen }))?.ok, true, 'the present seen');
+  assert.deepEqual(await comments.writeArtifactThread(actor, artifactId,
+    { threadId: ownerQuestion.threadId, reply: 'again', idempotencyKey: 'seen-4', seen }), changed,
+    'nothing waits any more, so the old seen is refused');
+  assert.equal((await comments.writeArtifactThread(actor, artifactId,
+    { threadId: ownerQuestion.threadId, reply: 'again', idempotencyKey: 'seen-5' }))?.ok, true, 'a free message without seen');
+  const replay = await comments.writeArtifactThread(actor, artifactId,
+    { threadId: ownerQuestion.threadId, reply: 'on it', idempotencyKey: 'seen-3', seen });
+  assert.deepEqual([replay?.ok, replay?.ok && replay.changed], [true, false], 'a known key replays before the seen check');
+  assert.equal((await comments.writeArtifactThread(actor, artifactId,
+    { threadId: ownerQuestion.threadId, state: 'closed', seen: 'stale' }))?.ok, false,
+    'a closing with a seen while nothing waits is refused');
 });
