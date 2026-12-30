@@ -5,6 +5,7 @@ export interface TurnMarkers { user: string; assistant: string; final?: string }
 
 export function readTurns(document: Document, markers: TurnMarkers): SessionTurn[] {
   let question = 'unbound';
+  let position = 0;
   let reply = 0;
   return Array.from(document.querySelectorAll(`${markers.user},${markers.assistant}`))
     .filter(isVisible).map((element) => {
@@ -14,7 +15,8 @@ export function readTurns(document: Document, markers: TurnMarkers): SessionTurn
       const text = mdOf(element);
       const native = element.getAttribute('data-message-id') || element.id;
       if (user) {
-        question = native ? `user:id:${native}` : `user:text:${text}`;
+        position++;
+        question = native ? `user:id:${native}` : `user:text:${position}:${text}`;
         reply = 0;
         return { key: question, role: 'user', text, state: 'complete' };
       }

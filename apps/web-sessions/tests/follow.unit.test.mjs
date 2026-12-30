@@ -49,3 +49,26 @@ test('watcher follows the question cursor, reports replacement, and waits after 
     { type: 'done', data: { metadata: { state: 'complete', turnKey: page.turns[3].key } } },
   ]);
 });
+
+test('identical questions each have a cursor that follows their own answer', async () => {
+  const answers = await onPage('<p class="user">Repeat</p><p class="assistant">First answer</p>',
+    ['page/reader', 'page/watcher'], () => {
+      const markers = { user: '.user', assistant: '.assistant' };
+      function follow() {
+        const { cursor } = fixture.readPage(document, markers);
+        const events = [];
+        const watch = fixture.watchSession({ document, markers, cursor, quietMs: 100, bound: () => true,
+          signal: new AbortController().signal, emit: event => events.push(event) });
+        watch.close();
+        return { cursor, events };
+      }
+      const first = follow();
+      document.body.insertAdjacentHTML('beforeend', '<p class="user">Repeat</p><p class="assistant">Second answer</p>');
+      return [first, follow()];
+    });
+  assert.notEqual(answers[0].cursor, answers[1].cursor);
+  assert.deepEqual(JSON.parse(JSON.stringify(answers.map(answer => answer.events))), [
+    [{ type: 'content_delta', data: { delta: 'First answer' } }],
+    [{ type: 'content_delta', data: { delta: 'Second answer' } }],
+  ]);
+});
