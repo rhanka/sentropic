@@ -108,9 +108,6 @@ test('the context shapes are read without keeping a wrong form', () => {
     lastSeen: 42, waiting: 'partial', receivedAt: null, refreshedAt: 50 }),
     { state: 'quiet', session: 'claude:desk:0123456789ab', lastSeen: 42,
       waiting: 'partial', receivedAt: null, refreshedAt: 50 });
-  assert.deepEqual(normalizeFollow({ state: 'on', instance: 'claude:desk:0123456789ab', askedAt: 42, waiting: null }),
-    { state: 'on', session: 'claude:desk:0123456789ab', lastSeen: 42,
-      waiting: 'unknown', receivedAt: null, refreshedAt: null });
   assert.equal(normalizeFollow(null), null);
   assert.equal(normalizeFollow({ state: 'gone' }), null);
   assert.equal(normalizeFollow('on'), null);

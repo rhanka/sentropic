@@ -43,10 +43,10 @@ test('the owner sees the follow state and stops it; another reader sees nothing 
   };
   assert.equal((await ask()).status, 200);
   const shown = await context(owner);
-  assert.deepEqual(Object.keys(shown.follow).sort(), ['askedAt', 'instance', 'receivedAt', 'refreshedAt', 'state', 'waiting']);
-  assert.deepEqual([shown.follow.state, shown.follow.instance, shown.follow.waiting],
+  assert.deepEqual(Object.keys(shown.follow).sort(), ['lastSeen', 'receivedAt', 'refreshedAt', 'session', 'state', 'waiting']);
+  assert.deepEqual([shown.follow.state, shown.follow.session, shown.follow.waiting],
     ['on', 'claude:pages-demo:0123456789ab', 1]);
-  assert.equal(typeof shown.follow.askedAt, 'number');
+  assert.equal(typeof shown.follow.lastSeen, 'number');
   // The writes mark: it moves with each write, and another reader never sees it.
   const writesBefore = shown.writes;
   assert.equal(typeof writesBefore, 'string');

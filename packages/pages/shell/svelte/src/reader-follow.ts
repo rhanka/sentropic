@@ -37,12 +37,12 @@ export function normalizeFollow(raw: unknown): ReaderFollowState | null {
   const value = raw as Record<string, unknown>;
   const state = value.state;
   if (state !== 'on' && state !== 'quiet' && state !== 'stopped' && state !== 'nobody') return null;
-  const session = value.session ?? value.instance;
+  const session = value.session;
   const waiting = value.waiting;
   return {
     state,
     session: typeof session === 'string' && session.length > 0 ? session : null,
-    lastSeen: time(value.lastSeen ?? value.askedAt),
+    lastSeen: time(value.lastSeen),
     waiting: typeof waiting === 'number' && Number.isFinite(waiting) && waiting >= 0 ? waiting
       : waiting === 'partial' || waiting === 'unknown' ? waiting : 'unknown',
     receivedAt: time(value.receivedAt),

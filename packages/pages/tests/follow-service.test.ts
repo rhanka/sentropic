@@ -133,17 +133,17 @@ test('the receipt shows in the display state; waiting is unknown after a write; 
   now += 1000;
   await ask(row.createdAt);
   const shown = await service.stateForDisplay(pageId);
-  assert.deepEqual([shown?.state, shown?.instance, shown?.askedAt, shown?.waiting, shown?.receivedAt],
+  assert.deepEqual([shown?.state, shown?.session, shown?.lastSeen, shown?.waiting, shown?.receivedAt],
     ['on', 'claude:demo:0123456789ab', now, 1, now]);
   writes.note(pageId);
   assert.equal((await service.stateForDisplay(pageId))?.waiting, 'unknown',
     'written since the reading: the number is unknown');
   const restarted = setup(async () => ({ rows: [], truncated: false }), flags).service;
   assert.deepEqual(await restarted.stateForDisplay(pageId),
-    { state: 'nobody', instance: null, askedAt: null, waiting: 'unknown', receivedAt: null, refreshedAt: now });
+    { state: 'nobody', session: null, lastSeen: null, waiting: 'unknown', receivedAt: null, refreshedAt: now });
   flags.stopped = true;
   assert.deepEqual(await restarted.stateForDisplay(pageId),
-    { state: 'stopped', instance: null, askedAt: null, waiting: 'unknown', receivedAt: null, refreshedAt: now });
+    { state: 'stopped', session: null, lastSeen: null, waiting: 'unknown', receivedAt: null, refreshedAt: now });
 });
 
 test('a new key does not inherit the reading held for the former key', async () => {
@@ -368,7 +368,7 @@ test('restart: nobody without an accepted session, quiet with one; quiet after 4
   assert.equal((await restarted.stateForDisplay(pageId))?.state, 'nobody');
   flags.accepted = true;
   const quiet = await restarted.stateForDisplay(pageId);
-  assert.deepEqual([quiet?.state, quiet?.instance, quiet?.askedAt, quiet?.waiting], ['quiet', null, null, 'unknown']);
+  assert.deepEqual([quiet?.state, quiet?.session, quiet?.lastSeen, quiet?.waiting], ['quiet', null, null, 'unknown']);
   const { ask, service } = setup(async () => ({ rows: [row], truncated: false }), flags);
   await ask();
   assert.equal((await service.stateForDisplay(pageId))?.state, 'on');

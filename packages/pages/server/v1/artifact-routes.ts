@@ -107,8 +107,8 @@ export async function withListening(tool: string, outcome: Awaited<ReturnType<Ar
   const display = await follow.listeningFor(artifactId, actor).catch(() => null);
   if (!display) return outcome;
   const listening = {
-    state: display.state, session: display.instance,
-    lastSeen: display.askedAt === null ? null : new Date(display.askedAt).toISOString(),
+    state: display.state, session: display.session,
+    lastSeen: display.lastSeen === null ? null : new Date(display.lastSeen).toISOString(),
     command: `cluster-mesh pages follow --site ${site} --page ${artifactId} --as <your instance> --once`,
     then: listeningThen[display.state],
   };

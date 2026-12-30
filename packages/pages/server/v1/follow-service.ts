@@ -35,12 +35,12 @@ export interface FollowState { state: 'on' | 'stopped'; waiting: number; latest:
 export type FollowAnswer = { ok: true; body: FollowState } |
   { ok: false; code: 'follow_unknown' | 'follow_busy' };
 export interface FollowDisplay {
-  state: 'on' | 'quiet' | 'stopped' | 'nobody'; instance: string | null; askedAt: number | null;
+  state: 'on' | 'quiet' | 'stopped' | 'nobody'; session: string | null; lastSeen: number | null;
   waiting: number | 'partial' | 'unknown'; receivedAt: number | null; refreshedAt: number;
 }
 
 interface WaitingEntry { commentId: string; threadId: string; number: number }
-interface Entry { key: string; instance: string; askedAt: number; principal: string; stored: number;
+interface Entry { key: string; session: string; lastSeen: number; principal: string; stored: number;
   hasRead: boolean; seenWrites: number; lastGoodAt: number; lastRightCheck: number;
   reading: Promise<void> | null; denied: boolean;
   waitingList: WaitingEntry[]; partial: boolean; receipts: Map<string, number> }
@@ -128,7 +128,7 @@ export function createFollowService(deps: FollowServiceDeps) {
     const now = clock.now();
     let entry = entries.get(input.artifactId);
     if (!entry || entry.key !== input.key) {
-      entry = { key: input.key, instance: input.instance, askedAt: now, principal: row.principal, stored: 0,
+      entry = { key: input.key, session: input.instance, lastSeen: now, principal: row.principal, stored: 0,
         hasRead: entry?.hasRead ?? false,
         seenWrites: entry?.seenWrites ?? deps.pageWrites.count(input.artifactId),
         lastGoodAt: entry?.lastGoodAt ?? 0, lastRightCheck: 0,
@@ -136,7 +136,7 @@ export function createFollowService(deps: FollowServiceDeps) {
         waitingList: entry?.waitingList ?? [], partial: entry?.partial ?? false, receipts: new Map() };
       entries.set(input.artifactId, entry);
     }
-    entry.instance = input.instance; entry.askedAt = now; entry.principal = row.principal;
+    entry.session = input.instance; entry.lastSeen = now; entry.principal = row.principal;
     entry.stored = Math.max(entry.stored, input.stored);
     const { stopped }: FollowPageState = sendingOff ? { stopped: true, accepted: true }
       : await deps.rows.pageState(input.artifactId);
@@ -183,7 +183,7 @@ export function createFollowService(deps: FollowServiceDeps) {
       : await deps.rows.pageState(artifactId);
     const now = clock.now();
     const entry = entries.get(artifactId);
-    const head = { instance: entry?.instance ?? null, askedAt: entry?.askedAt ?? null, refreshedAt: now };
+    const head = { session: entry?.session ?? null, lastSeen: entry?.lastSeen ?? null, refreshedAt: now };
     if (pageState.stopped) return { ...head, state: 'stopped', waiting: waitingForDisplay(entry, artifactId), receivedAt: null };
     if (!entry) return pageState.accepted
       ? { ...head, state: 'quiet', waiting: 'unknown', receivedAt: null }
@@ -191,7 +191,7 @@ export function createFollowService(deps: FollowServiceDeps) {
     const receivedAt = entry.waitingList.length &&
       entry.waitingList.every((w) => entry.receipts.has(w.commentId))
       ? Math.max(...entry.waitingList.map((w) => entry.receipts.get(w.commentId)!)) : null;
-    return { ...head, state: now - entry.askedAt <= settings.quietAfterMs ? 'on' : 'quiet',
+    return { ...head, state: now - entry.lastSeen <= settings.quietAfterMs ? 'on' : 'quiet',
       waiting: waitingForDisplay(entry, artifactId), receivedAt };
   }
 

@@ -142,8 +142,8 @@ test('the four publication tools carry listening for the owner, in each state; n
     accept: async () => { throw new Error('unused'); },
     listeningFor: async () => {
       if (broken) throw new Error('state unreadable');
-      return mine ? { state, instance: state === 'on' ? 'claude:demo:0123456789ab' : null,
-        askedAt: state === 'on' ? 1_800_000_000_000 : null, waiting: 2, receivedAt: null,
+      return mine ? { state, session: state === 'on' ? 'claude:demo:0123456789ab' : null,
+        lastSeen: state === 'on' ? 1_800_000_000_000 : null, waiting: 2, receivedAt: null,
         refreshedAt: 1_800_000_000_000 } : null;
     },
   };
