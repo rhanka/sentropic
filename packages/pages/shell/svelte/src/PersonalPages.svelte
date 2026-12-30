@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ConfirmationDialog from './ConfirmationDialog.svelte';
+  import DialogActions from './DialogActions.svelte';
   import { onMount, tick } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { Alert, Button, EmptyState, Input, Link, Modal, Tabs } from '@sentropic/design-system-svelte';
@@ -43,7 +45,6 @@
   const all = $derived($translate('Toutes les pages', 'All pages'));
   const publishLabel = $derived($translate('Publier', 'Publish'));
   const publicationTitle = $derived($translate('Publier une page', 'Publish a page'));
-  const cancel = $derived($translate('Annuler', 'Cancel'));
   const close = $derived($translate('Fermer', 'Close'));
   const canPublish = $derived(account.approved && !account.readOnly);
   const modalOpen = $derived(publishing || creatingArtifact || !!versionPage || !!moderationPage || !!deleting || !!visibilityRequest);
@@ -248,14 +249,6 @@
     }
   }
 
-  // Modal 0.75.1 always focuses its close button and always uses role="dialog".
-  // This confirmation starts on the safe action and announces the page title.
-  function focusCancel(node: HTMLElement) {
-    const modal = node.closest('.st-modal');
-    modal?.setAttribute('role', 'alertdialog');
-    modal?.querySelector<HTMLButtonElement>('.st-modal__close')?.setAttribute('disabled', '');
-    void tick().then(() => node.querySelector('button')?.focus());
-  }
 </script>
 
 {#snippet pageList()}
@@ -334,23 +327,18 @@
     {/if}
     {#if uploadError}<Alert tone="error" title={uploadError} />{/if}
     {#snippet footer()}
-      <Button variant="secondary" onclick={closePublishing} disabled={busy}>{cancel}</Button>
-      <Button type="submit" form="publish-form" disabled={busy || !title.trim() || !file || !!fileError}>{publishLabel}</Button>
+      <DialogActions {busy} ondismiss={closePublishing}
+        submit={{ form: 'publish-form', label: publishLabel, disabled: !title.trim() || !file || !!fileError }} />
     {/snippet}
   </Modal>
 {/if}
 
 {#if deleting}
   {@const entry = deleting}
-  <Modal open class="pages-modal pages-confirm" title={$translate('Supprimer cette page ?', 'Delete this page?')}
-    closeLabel={close} aria-describedby="pages-delete-title" dismissible={!busy} onclose={closeDelete}>
-    <p id="pages-delete-title">{entry.title}</p>
+  <ConfirmationDialog title={$translate('Supprimer la page ?', 'Delete the page?')} description={entry.title}
+    danger {busy} oncancel={closeDelete} onaccept={(event) => remove(entry, event.currentTarget)}>
     {#if deleteError}<Alert tone="error" title={deleteError} />{/if}
-    {#snippet footer()}
-      <div use:focusCancel><Button variant="secondary" onclick={closeDelete} disabled={busy}>{cancel}</Button></div>
-      <Button variant="danger" onclick={(event) => remove(entry, event.currentTarget)} disabled={busy}>{$translate('Supprimer', 'Delete')}</Button>
-    {/snippet}
-  </Modal>
+  </ConfirmationDialog>
 {/if}
 
 {#if account.artifacts && (versionPage || creatingArtifact)}

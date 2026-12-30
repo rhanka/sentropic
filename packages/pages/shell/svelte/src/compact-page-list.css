@@ -107,7 +107,7 @@
 .pages-modal .st-alert { margin-block-start: .75rem; }
 .st-modal.pages-confirm { width: min(100%, 22rem); text-align: center; }
 .pages-confirm .st-modal__close { display: none; }
-.pages-confirm .st-modal__header { justify-content: center; }
+.pages-confirm .st-modal__header { flex-direction: column; align-items: center; gap: .5rem; }
 .pages-confirm .st-modal__body { color: var(--st-semantic-text-secondary); }
 .pages-confirm .st-modal__footer { display: grid; grid-template-columns: 1fr 1fr; }
 .pages-confirm .st-modal__footer .st-button { width: 100%; }

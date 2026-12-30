@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { Alert, Modal } from '@sentropic/design-system-svelte';
   import { Copy, Download, Ellipsis, ExternalLink, History, Link2, MessageSquare, Pin, PinOff, Trash2 } from '@lucide/svelte';
   import SharedHeader, { type HeaderService } from '@sentropic/site-header';
@@ -6,6 +7,7 @@
   import { artifactId, artifactPublication, downloadComments, loginUrl, logout, pageError, pages, siteLogin, type SiteAccount } from './api.ts';
   import { languagePreference, locale, setLocale, translate } from './locale.ts';
   import Reader from './Reader.svelte';
+  import ConfirmationDialog from './ConfirmationDialog.svelte';
   import Sharing from './Sharing.svelte';
   import Upload from './Upload.svelte';
   import ArtifactPublication from './ArtifactPublication.svelte';
@@ -43,6 +45,9 @@
   let versionOpen = $state(false);
   let versionBusy = $state(false);
   let pageActionBusy = $state(false);
+  let deleting = $state(false);
+  let deleteOpener: HTMLElement | null = null;
+  let deleteError = $state('');
   let error = $state('');
   let copyStatus = $state('');
   const page = $derived(gate?.page);
@@ -129,18 +134,29 @@
     }
   }
 
+  function askDelete() {
+    deleteOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    deleteError = '';
+    deleting = true;
+  }
+
+  async function cancelDelete() {
+    if (pageActionBusy) return;
+    deleting = false;
+    await tick();
+    deleteOpener?.focus({ preventScroll: true });
+  }
+
   async function removePage() {
-    if (!managedArtifactId || !page?.canDelete || pageActionBusy || !window.confirm($translate(
-      `Supprimer « ${page.title} » ?`, `Delete “${page.title}”?`,
-    ))) return;
+    if (!managedArtifactId || !page?.canDelete || pageActionBusy) return;
     pageActionBusy = true;
-    error = '';
+    deleteError = '';
     try {
       if (account?.artifacts) await artifactPublication.remove(managedArtifactId);
       else await pages.artifacts_delete({ artifactId: managedArtifactId, workspaceRef: 'personal' });
       location.assign('/');
     } catch (cause) {
-      error = pageError(cause, $translate('Impossible de supprimer la page.', 'The page could not be deleted.'));
+      deleteError = pageError(cause, $translate('Impossible de supprimer la page.', 'The page could not be deleted.'));
       pageActionBusy = false;
     }
   }
@@ -167,7 +183,7 @@
     }] : []),
     ...(page?.canDelete && !account?.readOnly ? [{
       value: 'delete', icon: Trash2, label: $translate('Supprimer', 'Delete'), danger: true,
-      disabled: pageActionBusy, onclick: removePage,
+      disabled: pageActionBusy, onclick: askDelete,
     }] : []),
   ]);
   const services = $derived.by((): HeaderService[] => {
@@ -199,7 +215,7 @@
   });
 </script>
 
-<div class="app-surface" class:reader-surface={reader} class:reader-with-header={reader && !standalone}
+<div class="app-surface" inert={deleting} class:reader-surface={reader} class:reader-with-header={reader && !standalone}
   class:reader-header-detached={reader && !standalone && !pinned}>
   {#snippet header()}
     <SharedHeader product="Pages" logoSrc="/SENT-logo-squared.svg" title={page?.title}
@@ -250,3 +266,10 @@
     </Modal>
   {/if}
 </div>
+
+{#if deleting && page}
+  <ConfirmationDialog title={$translate('Supprimer la page ?', 'Delete the page?')} description={page.title}
+    danger busy={pageActionBusy} onaccept={removePage} oncancel={cancelDelete}>
+    {#if deleteError}<Alert tone="error" title={deleteError} />{/if}
+  </ConfirmationDialog>
+{/if}

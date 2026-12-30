@@ -40,12 +40,19 @@
   - `packages/pages/shell/svelte/src/PersonalPages.svelte`
   - `packages/pages/shell/svelte/src/PublicAccessDialog.svelte`
   - `packages/pages/shell/svelte/src/DialogActions.svelte`
+  - `packages/pages/shell/svelte/src/ConfirmationDialog.svelte`
+  - `packages/pages/shell/svelte/src/App.svelte`
+  - `packages/pages/shell/svelte/src/ArtifactPublication.svelte`
+  - `packages/pages/shell/svelte/src/Reader.svelte`
+  - `packages/pages/shell/svelte/src/selection/ThreadDetail.svelte`
   - `packages/pages/shell/svelte/src/Sharing.svelte`
   - `packages/pages/shell/svelte/src/compact-page-list.css`
   - `packages/pages/shell/svelte/src/style.css`
   - `packages/pages/tests/public-access-ui.test.ts`
   - `packages/pages/tests/public-access-browser.test.ts`
   - `packages/pages/tests/public-access-screenshots.test.ts`
+  - `packages/pages/tests/page-list.test.ts`
+  - `packages/pages/tests/reader-cross-bundle.test.ts`
   - `packages/pages/tests/fixtures/v0/public-access.ts`
   - `packages/pages/Makefile`
   - `.github/workflows/ci.yml`
