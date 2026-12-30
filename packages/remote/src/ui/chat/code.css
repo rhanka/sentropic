@@ -120,19 +120,19 @@ st-chat-code-workspace > #main-panel {
 }
 #conversation, #terminal-panel { min-block-size: 0; min-inline-size: 0; overflow: auto; }
 #remote-root {
-  --remote-chat-message: var(--st-typography-control-size, .9375rem) / 1.3125rem;
-  --remote-chat-session: var(--st-typography-label-size, .875rem) / 1.3125rem;
+  --remote-chat-message: .9375rem / 1.3125rem;
+  --remote-chat-session: .875rem / 1.3125rem;
   --remote-chat-secondary: .8125rem / 1.0625rem;
   --remote-chat-button: .8125rem / 1.1875rem;
   --remote-chat-primary-button: var(--remote-chat-message);
-  --remote-chat-detail: var(--st-component-badge-sm-fontSize, .6875rem) / 1.0625rem;
+  --remote-chat-detail: .6875rem / 1.0625rem;
   --remote-chat-input: var(--remote-chat-message);
   --remote-chat-code: var(--remote-chat-button);
 }
 #conversation, st-chat-thread { font: var(--remote-chat-message) var(--st-font-sans); }
 #conversation .st-chatMessage__bubble { font: var(--remote-chat-message) var(--st-font-sans); }
 #conversation .st-chatMessage__content :is(h1, h2, h3, h4, h5, h6, ul, ol, li) { font: inherit; }
-#conversation .st-chatMessage__content :is(strong, b) { font-weight: 600; }
+#conversation .st-chatMessage__content :is(strong, b, h1, h2, h3, h4, h5, h6) { font-weight: 600; }
 #conversation .st-chatMessage__content :is(pre, code), #conversation pre { font: var(--remote-chat-code) var(--st-font-mono, monospace); }
 #conversation .st-chatMessage__content table { font: var(--remote-chat-code) var(--st-font-sans); }
 #conversation :is(button, [role=button]),
@@ -172,8 +172,8 @@ st-chat-composer p { flex: 1 0 100%; padding: 0 var(--st-spacing-2) var(--st-spa
 st-chat-composer p:empty { padding: 0; position: absolute; }
 @media (max-width: 47.999rem) {
   #remote-root {
-    --remote-chat-secondary: var(--st-typography-label-size, .875rem) / 1.25rem;
-    --remote-chat-input: var(--st-typography-field-size, 1rem) / 1.375rem;
+    --remote-chat-secondary: .875rem / 1.25rem;
+    --remote-chat-input: max(16px, var(--st-typography-field-size, 1rem)) / 1.375rem;
     --remote-chat-primary-button: var(--remote-chat-button);
   }
   /* The turns and the field have the same sides as the views above them. */
@@ -463,5 +463,5 @@ st-chat-thread > .st-chatThread {
 }
 /* Safari on a touch device zooms into a field under 16 px, on a tablet too. */
 @supports (-webkit-touch-callout: none) {
-  #remote-root { --remote-chat-input: var(--st-typography-field-size, 1rem) / 1.375rem; }
+  #remote-root { --remote-chat-input: max(16px, var(--st-typography-field-size, 1rem)) / 1.375rem; }
 }

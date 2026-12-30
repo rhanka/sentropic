@@ -305,6 +305,11 @@ test('should keep the desktop composer centered and allow keyboard scrolling wit
   desk.goOn(next.events);
   await log.getByText('The keyboard focus stays in place.').waitFor();
   assert.deepEqual(await focus(), [true, 'none']);
+  // Losing window focus can fire blur while the log is still the active element.
+  await log.dispatchEvent('blur');
+  assert.deepEqual(await focus(), [true, 'none']);
+  await page.keyboard.press('ArrowDown');
+  assert.deepEqual(await focus(), [true, 'solid']);
 });
 
 for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] as const) {

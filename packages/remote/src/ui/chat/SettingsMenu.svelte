@@ -74,7 +74,7 @@
 <style>
   button, .setting, strong {
     display: flex; align-items: center; gap: .375rem; min-width: 0; padding: 0 .25rem;
-    font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-primary);
+    font: var(--remote-chat-button) var(--st-font-sans); color: var(--st-semantic-text-primary);
   }
   button { background: transparent; border: 0; cursor: pointer; }
   button, .setting { height: 2rem; }
@@ -84,7 +84,7 @@
   strong { padding: .25rem .75rem; }
   :global(.remote-setting-menu.st-menuPopover) {
     --st-component-menu-minWidth: min(15rem, calc(100vw - 1rem));
-    --st-component-menu-fontSize: .6875rem;
+    --st-component-menu-fontSize: .8125rem;
     --st-component-menu-radius: 0;
   }
   :global([data-color-mode=dark] .remote-setting-menu.st-menuPopover) {
