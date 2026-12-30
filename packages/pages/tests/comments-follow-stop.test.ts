@@ -29,8 +29,8 @@ test('the owner sees the follow state and stops it; another reader sees nothing 
     return JSON.parse(response.body).result;
   };
   assert.equal((await agent('follow', { key })).structuredContent.stopped, false);
-  // No question yet: nobody listens, and no reading invents a number.
-  assert.equal((await context(owner)).follow.state, 'nobody');
+  // No question yet: the key is accepted but no contact since the site started, and no reading invents a number.
+  assert.equal((await context(owner)).follow.state, 'quiet');
   assert.equal((await context(owner)).follow.waiting, 'unknown');
   assert.equal((await context(guestCookie)).follow, null);
   const ask = async (stored = '0') => {
