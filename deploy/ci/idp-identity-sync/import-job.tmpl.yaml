@@ -106,7 +106,21 @@ spec:
         - name: replica-sync
           image: ghcr.io/rhanka/sentropic-api:main
           workingDir: /work/in
-          command: ["sh", "-c", "node /workspace/api/dist/scripts/identity-replica-sync.js --relay-dir=/work/in > /work/cm-sync.log 2>&1; code=$?; cat /work/cm-sync.log; exit $code"]
+          command:
+            - node
+            - '-e'
+            - |
+              const fs = require('node:fs');
+              const { spawnSync } = require('node:child_process');
+              const log = '/work/cm-sync.log';
+              const fd = fs.openSync(log, 'w');
+              const child = spawnSync(process.execPath, process.argv.slice(1), { stdio: [0, fd, fd] });
+              fs.closeSync(fd);
+              if (child.error) console.error(child.error.message);
+              const signals = require('node:os').constants.signals;
+              const status = child.signal ? 128 + signals[child.signal] : child.status ?? 1;
+              process.stdout.write(fs.readFileSync(log), () => process.exit(status));
+          args: ['/workspace/api/dist/scripts/identity-replica-sync.js', '--relay-dir=/work/in']
           env:
             - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: sentropic-postgres, key: POSTGRES_PASSWORD } } }
             - { name: DATABASE_URL, value: "postgres://app:$(POSTGRES_PASSWORD)@postgres:5432/app" }

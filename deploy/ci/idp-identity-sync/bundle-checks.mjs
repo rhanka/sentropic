@@ -210,7 +210,8 @@ export function checkBundle(objects, tier) {
     assert(!JSON.stringify(pod).includes('idp-identity/latest'), 'no in-place latest/ relay path remains');
     const replicaSync = pod.initContainers[6];
     assert.equal(replicaSync.image, apiImage);
-    assert(replicaSync.command.join(' ').includes('node /workspace/api/dist/scripts/identity-replica-sync.js'), 'runner entrypoint');
+    assert.deepEqual(replicaSync.command.slice(0, 2), ['node', '-e']);
+    assert.deepEqual(replicaSync.args, ['/workspace/api/dist/scripts/identity-replica-sync.js', '--relay-dir=/work/in']);
     assert(replicaSync.command.join(' ').includes('/work/cm-sync.log'), 'phase-1 log feeds the phase-2 shell');
     assert.equal(envValue(replicaSync, 'DRY_RUN'), '0');
     assert.equal(envValue(replicaSync, 'MAX_SNAPSHOT_AGE_S'), '3600');

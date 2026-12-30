@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
-assert.match(process.version, /^v24\./);
+assert.match(process.version, /^v26\./);
 assert.notEqual(process.getuid(), 0);
 assert.equal(process.cwd(), '/workspace/api');
 const root = '/workspace/host';

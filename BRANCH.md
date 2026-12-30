@@ -1,55 +1,66 @@
-# Feature: Compact Pages list
+# Feature: Move remaining images to the minimal Node base
 
 ## Objective
-- [x] Ship the compact Pages list approved on 29 December, with direct opening, row actions, and dialog-based publishing.
+- [ ] Move the shared API and the active mail mock to the pinned Node 26 bases.
 
 ## Scope / Guardrails
-- [x] Worktree `tmp/worktrees/pages-any`, branch `feat/pages-compact-list` from `origin/main`.
-- [x] Local delivery with no push or merge.
-- [x] Dedicated `ENV=test-pages-compact` and `ENV=e2e-pages-compact`, with serialized checks in the design system lane.
-- [x] Pages is a private package using the installed design system 0.75.1.
+- [x] Use the designated isolated worktree and host-side static checks.
+- [ ] Build and qualify the images in GitHub CI after conductor handoff.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/pages/shell/**`
-  - `packages/pages/tests/**`
+  - `api/Dockerfile`
+  - `apps/artifact-content/src/index.ts`
+  - `deploy/ci/idp-identity-sync/bundle-checks.mjs`
+  - `deploy/ci/idp-identity-sync/import-job.tmpl.yaml`
+  - `deploy/k8s/overlays/preprod/idp-identity-sync/cronjob.yaml`
+  - `scripts/ci/base-images-allowlist.json`
+  - `scripts/security/hono-node-server-image.sh`
+  - `scripts/test-api-image-canonical.sh`
+  - `scripts/test-artifact-content-image.sh`, `scripts/instance/check-image.mjs`
+  - `tools/scw-tem-mock/Dockerfile`
 - **Forbidden Paths (must not change in this branch)**:
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `Makefile`
   - `docker-compose*.yml`
-  - `.cursor/rules/**`
+  - `api/drizzle/*.sql`
   - `.github/workflows/**`
-  - `api/**`
-  - `packages/pages/server/**`
-  - `packages/cluster-mesh/**`
-  - `scripts/ci/**`
-- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - None.
 - **Exception process**:
-  - Declare a BRxx-EXn exception in the feedback loop with reason, impact and rollback before changing scope.
+  - [x] Record the reason, impact and rollback for each exception here before editing.
 
 ## Feedback Loop
+- [x] BR3012-EX1 covers the Makefile runtime, seed and network checks plus API and IdP Compose probes. These commands must work in the shell-free runtime. Revert them with the API compatibility changes if needed.
 
 ## AI Flaky tests
-- [x] No AI tests in the change.
+- [ ] Record any GitHub CI failures after handoff.
 
 ## Orchestration Mode (AI-selected)
-- [x] Single branch with one final validation cycle.
+- [x] **Mono-branch + cherry-pick** with independently revertible image transitions.
+- [ ] **Multi-branch**
+
+## UAT Management (in orchestration context)
+- [ ] Qualify the candidate GitHub image digest in preproduction.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline and constraints**
-  - [x] Verify clean worktree and check branch with the host harness.
-  - [x] Read scope rules and approved mockup.
-- [x] **Lot 1 — Compact page list**
-  - [x] Render linked title and publication date, with an unpublished state.
-  - [x] Style the compact rows, action targets, confirmation, and narrow-screen text.
-  - [x] Add responsive row actions, copy feedback, deletion confirmation, and admin tabs.
-  - [x] Localize publishing and managed-access errors and dates in French and English.
-  - [x] Move the existing publishing form into a dialog and keep all upload paths.
-- [x] **Lot 2 — Final validation**
-  - [x] Update the existing integration fixtures and verify linked and unpublished rows.
-  - [x] Cover clipboard feedback, deletion, publishing, and permissions in `tests/page-list.test.ts`.
-  - [x] Run svelte-check, Pages tests and the shell build in sequence.
-  - [x] Exercise the built shell in Chromium at 360, 390 and 1440 px in both languages and themes.
-  - [x] Compare captures with the frozen mockup and record results in the lane report.
-  - [x] Resolve the review findings and verify keyboard focus at 390 and 1440 px and the separate-files upload journey on PostgreSQL.
+  - [x] Verify the existing worktree and branch with the host harness.
+  - [x] Trace image consumers and the current base pins.
+- [x] **Lot 1 — Mail mock**
+  - [x] Pin both Dockerfile stages and retire the superseded exception.
+  - [ ] In GitHub CI, run the Compose-backed E2E mail flow through MailDev.
+- [ ] **Lot 2 — Shared API and toolbox**
+  - [x] Use Node for the API and IdP health probes, E2E seed and replica sync.
+  - [x] Adapt the image checks to run with Node.
+  - [x] Prepare the pinned toolbox binaries for the glibc build stage.
+  - [x] Group the pinned Alpine npm repacks ahead of the base transition.
+  - [x] Migrate the image stages and preserve the shared host and auth payloads.
+  - [x] Preserve the Kubernetes API network check with a direct Node invocation.
+  - [ ] Qualify the canonical image and toolbox in GitHub CI.
+  - [ ] In preproduction, exercise Pages, Remote, OAuth, content and gateway routes.
+- [x] **Lot 3 — Scheduler and product recipes**
+  - [x] Document the Debian systemd exception for the CI-only scheduler.
+  - [x] Confirm the standalone Pages recipe has no tracked build consumer and propose its retirement.
+  - [x] Verify the Joint image's Remote base from the published manifest.

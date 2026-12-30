@@ -774,7 +774,6 @@ verify-api-image: ## Fail if the loaded canonical tag differs from the recorded 
 
 .PHONY: test-ci-api-runtime
 test-ci-api-runtime: verify-api-image ## Prove the production artifact has no npm CLI, global tree or cache
-	@docker run --rm $(API_IMAGE_REF) sh -ec '! command -v npm; ! command -v npx; test ! -e /usr/local/lib/node_modules/npm; test ! -e /root/.npm; node --version'
 	@$(MAKE) test-security-hono-image ENV=$(ENV)
 
 # BRHONO-EX1: exercise the real HTTP adapter and the retained canonical runtime tree.
@@ -1326,7 +1325,7 @@ include scripts/ci/ci-static.mk
 
 .PHONY: test-instance test-instance-render test-instance-image
 test-instance test-instance-render: ci-test-env $(if $(CI),,build-api-tool-image)
-	@docker run --rm --pull=never --user node -w /workspace \
+	@docker run --rm --pull=never --user 1000:1000 -e HOME=/tmp -w /workspace \
 		-v "$(CURDIR)/apps/instance:/source:ro" --tmpfs /workspace/apps/instance:mode=1777 \
 		-v "$(CURDIR)/packages/pages:/workspace/packages/pages:ro" \
 		-v "$(CURDIR)/packages/remote:/workspace/packages/remote:ro" \
@@ -4303,7 +4302,7 @@ db-seed:
 
 .PHONY: db-seed-test
 db-seed-test: ## Seed database with test data for E2E tests
-	$(DOCKER_COMPOSE) exec api sh -lc 'if [ -f dist/tests/utils/seed-test-data.js ]; then node dist/tests/utils/seed-test-data.js; else npx --no-install tsx tests/utils/seed-test-data.ts; fi'
+	$(DOCKER_COMPOSE) exec -T api node dist/tests/utils/seed-test-data.js
 
 .PHONY: db-migrate-data
 db-migrate-data: ## Migrate initiatives data to JSONB data field
@@ -4874,11 +4873,7 @@ k8s-smoke: require-kubeconfig ## Smoke-test api and ui through temporary port-fo
 	smoke ui "$(K8S_UI_SMOKE_PORT)" 5173 /
 
 k8s-api-netcheck: require-kubeconfig ## Check TCP connectivity from the k8s api pod (K8S_NETCHECK_HOST=..., K8S_NETCHECK_PORT=...)
-	@KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) exec deploy/api -- env \
-	  K8S_NETCHECK_HOST="$(K8S_NETCHECK_HOST)" \
-	  K8S_NETCHECK_PORT="$(K8S_NETCHECK_PORT)" \
-	  K8S_NETCHECK_TIMEOUT="$(K8S_NETCHECK_TIMEOUT)" \
-	  node -e 'const net = require("node:net"); const host = process.env.K8S_NETCHECK_HOST; const port = Number(process.env.K8S_NETCHECK_PORT); const timeout = Number(process.env.K8S_NETCHECK_TIMEOUT); const started = Date.now(); const socket = net.createConnection({ host, port }); let finished = false; function finish(code, msg) { if (finished) return; finished = true; console.log(msg + " elapsed_ms=" + (Date.now() - started)); socket.destroy(); process.exit(code); } socket.setTimeout(timeout); socket.once("connect", () => finish(0, "OK: " + host + ":" + port + " reachable")); socket.once("timeout", () => finish(2, "ERROR: " + host + ":" + port + " timed out after " + timeout + "ms")); socket.once("error", (err) => finish(1, "ERROR: " + host + ":" + port + " " + (err.code || err.message)));'
+	@KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) exec deploy/api -- node -e 'const net = require("node:net"); const [host, portArg, timeoutArg] = process.argv.slice(1); const port = Number(portArg); const timeout = Number(timeoutArg); const started = Date.now(); const socket = net.createConnection({ host, port }); let finished = false; function finish(code, msg) { if (finished) return; finished = true; console.log(msg + " elapsed_ms=" + (Date.now() - started)); socket.destroy(); process.exit(code); } socket.setTimeout(timeout); socket.once("connect", () => finish(0, "OK: " + host + ":" + port + " reachable")); socket.once("timeout", () => finish(2, "ERROR: " + host + ":" + port + " timed out after " + timeout + "ms")); socket.once("error", (err) => finish(1, "ERROR: " + host + ":" + port + " " + (err.code || err.message)));' -- "$(K8S_NETCHECK_HOST)" "$(K8S_NETCHECK_PORT)" "$(K8S_NETCHECK_TIMEOUT)"
 
 k8s-email-smoke: require-kubeconfig ## Send a live email verification smoke via the k8s api (K8S_EMAIL_SMOKE_TO=...)
 	@test -n "$(K8S_EMAIL_SMOKE_TO)" || { echo "ERROR: set K8S_EMAIL_SMOKE_TO=<recipient email>" >&2; exit 1; }

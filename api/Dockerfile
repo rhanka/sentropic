@@ -8,7 +8,12 @@
 # dependency image (ci-tool-deps). Defaults keep every other target unchanged.
 ARG BASE_FROM=dependencies
 ARG TOOL_DEPS_IMAGE=ci-tool-deps
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS deps-manifests
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd AS node-dev
+# Build stages write absolute outputs under /workspace, /build and /host.
+USER 0:0
+ENV HOME=/root
+
+FROM node-dev AS deps-manifests
 WORKDIR /workspace
 COPY package.json package-lock.json* ./
 COPY api/package.json ./api/package.json
@@ -189,84 +194,9 @@ console.log(`prune-lock: kept ${Object.keys(packages).length} of ${Object.keys(l
 EOF
 node /tmp/prune-lock.mjs
 PRUNE
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS dependencies
-# Security: Pin npm to a known-good version (reproducible build) to fix glob vulnerabilities in npm dependencies
+FROM node-dev AS dependencies
+# The pinned node-dev image supplies npm and its bundled dependencies.
 COPY scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json /opt/ci-tools/
-RUN node /opt/ci-tools/locked-tools.mjs --prefix /tmp/locked-npm --ignore-scripts npm@11.21.3 && \
-    rm -rf /usr/local/lib/node_modules/npm && \
-    cp -a /tmp/locked-npm/node_modules/npm /usr/local/lib/node_modules/npm && rm -rf /tmp/locked-npm
-# Security: Patch npm's bundled brace-expansion for CVE-2026-102276 / CVE-2026-102278
-RUN mkdir -p /tmp/brace-expansion-update && \
-    cd /tmp/brace-expansion-update && \
-    npm pack brace-expansion@5.0.12 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    rm -rf brace-expansion && \
-    tar -xzf /tmp/brace-expansion-update/brace-expansion-5.0.12.tgz && \
-    mv package brace-expansion && \
-    rm -rf /tmp/brace-expansion-update
-# Security: Patch npm's bundled undici for CVE-2026-19534 and CVE-2026-109869 (DoS via content-encodings, fixed in 6.29.1)
-RUN mkdir -p /tmp/undici-update && \
-    cd /tmp/undici-update && \
-    npm pack undici@6.29.1 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    rm -rf undici && \
-    tar -xzf /tmp/undici-update/undici-6.29.1.tgz && \
-    mv package undici && \
-    rm -rf /tmp/undici-update
-# Security: Patch npm's bundled http-cache-semantics for CVE-2026-93748
-RUN mkdir -p /tmp/http-cache-semantics-update && \
-    cd /tmp/http-cache-semantics-update && \
-    npm pack http-cache-semantics@4.3.0 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    rm -rf http-cache-semantics && \
-    tar -xzf /tmp/http-cache-semantics-update/http-cache-semantics-4.3.0.tgz && \
-    mv package http-cache-semantics && \
-    rm -rf /tmp/http-cache-semantics-update
-# Security: Force update glob in npm itself to fix CVE-2025-64756
-# Download glob 11.1.0 first, then replace npm's glob directory
-RUN mkdir -p /tmp/glob-update && \
-    cd /tmp/glob-update && \
-    npm pack glob@11.1.0 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d glob ]; then \
-      rm -rf glob && \
-      tar -xzf /tmp/glob-update/glob-11.1.0.tgz && \
-      mv package glob; \
-    fi && \
-    rm -rf /tmp/glob-update
-# Security: Force update tar in npm itself to fix CVE-2026-24842 (pinned for reproducible builds)
-RUN mkdir -p /tmp/tar-update && \
-    cd /tmp/tar-update && \
-    npm pack tar@7.5.24 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d tar ]; then \
-      rm -rf tar && \
-      tar -xzf /tmp/tar-update/tar-*.tgz && \
-      mv package tar; \
-    fi && \
-    rm -rf /tmp/tar-update
-# Security: Force update minimatch in npm itself to fix CVE-2026-27903 / CVE-2026-27904
-RUN mkdir -p /tmp/minimatch-update && \
-    cd /tmp/minimatch-update && \
-    npm pack minimatch@10.2.4 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d minimatch ]; then \
-      rm -rf minimatch && \
-      tar -xzf /tmp/minimatch-update/minimatch-10.2.4.tgz && \
-      mv package minimatch; \
-    fi && \
-    rm -rf /tmp/minimatch-update
-# Security: Force update picomatch inside npm's tinyglobby to fix CVE-2026-33671
-RUN mkdir -p /tmp/picomatch-update && \
-    cd /tmp/picomatch-update && \
-    npm pack picomatch@4.0.4 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d tinyglobby/node_modules/picomatch ]; then \
-      rm -rf tinyglobby/node_modules/picomatch && \
-      tar -xzf /tmp/picomatch-update/picomatch-4.0.4.tgz && \
-      mv package tinyglobby/node_modules/picomatch; \
-    fi && \
-    rm -rf /tmp/picomatch-update
 WORKDIR /workspace
 # Install only the api dependency closure (20 workspaces), lockfile-exact from
 # the pruned lock derived above: no ui, no chat-ui, no unrelated workspace deps.
@@ -380,11 +310,22 @@ CMD ["npm", "run", "dev"]
 
 # Retain legacy esbuild interfaces while rebuilding their embedded Go runtime.
 FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS ci-esbuild
+ENV CGO_ENABLED=0
 RUN mkdir -p /patched && \
     GOBIN=/patched go install github.com/evanw/esbuild/cmd/esbuild@v0.19.12 && \
     mv /patched/esbuild /patched/esbuild-0.19.12 && \
     GOBIN=/patched go install github.com/evanw/esbuild/cmd/esbuild@v0.18.20 && \
     mv /patched/esbuild /patched/esbuild-0.18.20
+
+# SECDAILY-EX6 (ACT-L04): pin the native ast-grep release asset by sha256. Prebuilt ELF
+# bytes only; no package-manager install and no install hooks. The gnu binary is executed
+# on the glibc Node lane. This stage only verifies and extracts the archive.
+RUN wget -q https://github.com/ast-grep/ast-grep/releases/download/0.51.0/app-x86_64-unknown-linux-gnu.zip -O /tmp/ast-grep.zip && \
+    echo 'a7eead5552d3a8daad70f5d50d935da44bd0c138e946b5b0a96b1d38169fa639  /tmp/ast-grep.zip' | sha256sum -c - && \
+    mkdir -p /opt/ast-grep && \
+    unzip -q -o /tmp/ast-grep.zip -d /opt/ast-grep && \
+    rm -f /tmp/ast-grep.zip && \
+    test -x /opt/ast-grep/sg && test -x /opt/ast-grep/ast-grep
 
 # CI runners retain npm, devDependencies, test sources and built workspaces.
 # This target is a toolbox only; the production target is the shipped SUT.
@@ -401,48 +342,21 @@ RUN test "$(node -p "require('/workspace/node_modules/esbuild/package.json').ver
     /workspace/node_modules/esbuild/bin/esbuild --version | grep -qx '0.19.12' && \
     /workspace/node_modules/@esbuild-kit/core-utils/node_modules/esbuild/bin/esbuild --version | grep -qx '0.18.20' && \
     rm -rf /patched
-# Update vulnerable bundled npm packages without changing npm's major version.
-RUN mkdir -p /tmp/tool-npm-patches && \
-    for dependency in ip-address@10.3.1 pacote@21.5.1; do \
-      package="${dependency%@*}"; version="${dependency##*@}"; \
-      npm pack "$dependency" --pack-destination /tmp/tool-npm-patches && \
-      rm -rf "/usr/local/lib/node_modules/npm/node_modules/$package" && \
-      mkdir -p "/usr/local/lib/node_modules/npm/node_modules/$package" && \
-      tar -xzf "/tmp/tool-npm-patches/$package-$version.tgz" --strip-components=1 \
-        -C "/usr/local/lib/node_modules/npm/node_modules/$package" || exit 1; \
-    done && rm -rf /tmp/tool-npm-patches /root/.npm
-# SECDAILY-EX6 (ACT-L04): pin the native ast-grep release asset by sha256. Prebuilt ELF
-# bytes only; no package-manager install and no install hooks. The gnu binary is executed
-# on the glibc-pinned Node lane, never at build time on this musl stage.
-RUN wget -q https://github.com/ast-grep/ast-grep/releases/download/0.51.0/app-x86_64-unknown-linux-gnu.zip -O /tmp/ast-grep.zip && \
-    echo 'a7eead5552d3a8daad70f5d50d935da44bd0c138e946b5b0a96b1d38169fa639  /tmp/ast-grep.zip' | sha256sum -c - && \
-    mkdir -p /opt/ast-grep && \
-    unzip -q -o /tmp/ast-grep.zip -d /opt/ast-grep && \
-    rm -f /tmp/ast-grep.zip && \
-    test -x /opt/ast-grep/sg && test -x /opt/ast-grep/ast-grep
+COPY --from=ci-esbuild /opt/ast-grep /opt/ast-grep
 
 # Non-browser API checks need no Chromium or duplicate Playwright installation.
 # The screen smoke uses the separately qualified E2E image's browser instead.
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS ci-tool-deps
+FROM node-dev AS ci-tool-deps
 WORKDIR /workspace
 # Dependency-only toolbox image: keyed solely by lockfiles, manifests, tool locks and
 # this Dockerfile, so main publishes it once and every PR run pulls it by digest.
 # Copy the prepared filesystem, not the install/cache history of its layers.
-RUN rm -rf /usr/local/lib/node_modules/npm
-COPY --from=ci-tool-base /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=ci-tool-base /workspace /workspace
 COPY --from=ci-tool-base /opt/ci-tools /opt/ci-tools
 COPY --from=ci-tool-base /opt/ast-grep /opt/ast-grep
 
 # Thin source layer: workspace sources and their builds on top of the dependency image.
 FROM ${TOOL_DEPS_IMAGE} AS ci-tools
-# Security: pin busybox 1.37.0-r34 — includes the fix for HIGH CVE-2026-140044
-# (httpd service without explicit document root/user; backported to Alpine
-# 3.23-stable on 2026-12-01). Pin libcrypto3/libssl3 3.5.10-r0 — fixes HIGH
-# CVE-2026-107494 and CVE-2026-124709 (OpenSSL QUIC). Applied here so the scanned toolbox image is
-# fixed without perturbing the published dependency image key.
-RUN apk add --no-cache busybox=1.37.0-r34 busybox-binsh=1.37.0-r34 ssl_client=1.37.0-r34 \
-      libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 && rm -rf /var/cache/apk/*
 COPY apps/sandbox-node ./apps/sandbox-node
 COPY --from=base /workspace/api /workspace/api
 COPY --from=base /workspace/packages /workspace/packages
@@ -455,7 +369,7 @@ CMD ["npm", "run", "dev"]
 # apps/auth-idp/web/Dockerfile (NOT a root workspace member; pulls @sentropic/auth-ui
 # via the relative `file:` dependency). Output: apps/auth-idp/web/build, COPYed into
 # the production stage so the SAME api image can serve the IdP login/consent screens.
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS idp-web-build
+FROM node-dev AS idp-web-build
 WORKDIR /workspace
 COPY packages/auth-ui ./packages/auth-ui
 COPY apps/auth-idp/web/package.json apps/auth-idp/web/package-lock.json* ./apps/auth-idp/web/
@@ -614,19 +528,12 @@ RUN npm prune --omit=dev --workspaces --include-workspace-root
 RUN node .security/audit-gate.mjs --omit=dev --workspaces --include-workspace-root
 
 # A fresh runtime omits deleted devDependencies and npm download-cache layers.
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS production
-# Security: pin busybox 1.37.0-r34 — includes the fix for HIGH CVE-2026-140044
-# (httpd service without explicit document root/user; backported to Alpine
-# 3.23-stable on 2026-12-01). Pin libcrypto3/libssl3 3.5.10-r0 — fixes HIGH
-# CVE-2026-107494 and CVE-2026-124709 (OpenSSL QUIC). Pinned for reproducibility, not apk upgrade.
-RUN apk add --no-cache busybox=1.37.0-r34 busybox-binsh=1.37.0-r34 ssl_client=1.37.0-r34 \
-      libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 && rm -rf /var/cache/apk/*
+FROM ghcr.io/rhanka/base/node:26@sha256:5b1f222ce36091f57c82023e7c0b45ecdd24f28c72d40879e4f61c2f169ef5f5 AS production
+# Keep the default API and IdP UID for the existing session and checkpoint volumes.
+USER 0:0
 WORKDIR /workspace
 ENV NODE_ENV=production
 COPY --from=production-dependencies /workspace /workspace
-# Runtime entrypoints and boot migrations use Node directly, never npm/npx.
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm && \
-    ! command -v npm && ! command -v npx && test ! -e /root/.npm
 # Retained input (canonical contract): /workspace/ui/package.json ships in the
 # production image because it is hashed into API_VERSION; the runtime never
 # imports the ui workspace, whose dependencies are no longer installed here.
@@ -642,4 +549,5 @@ COPY --from=build /workspace/apps/artifact-content/dist /workspace/apps/artifact
 COPY --from=idp-web-build /workspace/apps/auth-idp/web/build /workspace/apps/auth-idp/web/build
 COPY --from=build /host /workspace/host
 WORKDIR /workspace/api
+ENTRYPOINT []
 CMD ["node", "dist/index.js"]
