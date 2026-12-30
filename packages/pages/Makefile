@@ -10,6 +10,7 @@ PAGES_NODE_IMAGE ?= node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15
 # tests that start their own containers: the test container has no Docker.
 ENV ?=
 SCOPE ?=
+PAGES_DB_EXPECTED_SKIPS ?= $(if $(strip $(SCOPE)),,2)
 PAGES_PACKAGE_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 PAGES_ROOT_MAKEFILE := $(abspath $(PAGES_PACKAGE_DIR)/../../Makefile)
 # The database image is the deployed one: its manifest is the only pin.
@@ -73,8 +74,9 @@ test-pages-db: check-pages-db-env ## Run the Pages suites against a throwaway Po
 	skips="$$(grep -E '^ *(ok [0-9]+ - .*# SKIP|﹣ )' "$$log" | grep -vE '$(PAGES_DB_DOCKER_TESTS)' || true)"; \
 	[ -z "$$skips" ] || { printf 'These tests must run here, not skip:\n%s\n' "$$skips" >&2; exit 1; }; \
 	[ "$$(total pass)" -gt 0 ] || { echo 'No test passed' >&2; exit 1; }; \
-	[ -n "$(strip $(SCOPE))" ] || [ "$$(total skipped)" = 2 ] || { echo "A full run skips exactly 2 tests, got $$(total skipped)" >&2; exit 1; }; \
-	echo "test-pages-db: $$(total pass) passed, $$(total skipped) skipped"
+	expected="$(PAGES_DB_EXPECTED_SKIPS)"; skipped="$$(total skipped)"; \
+	[ -z "$$expected" ] || [ "$$skipped" = "$$expected" ] || { echo "Expected exactly $$expected skipped tests, got $$skipped" >&2; exit 1; }; \
+	echo "test-pages-db: $$(total pass) passed, $$skipped skipped"
 
 test-pages-frame: ## Run the reader frame and comments browser tests
 	@$(MAKE) -C "$(dir $(PAGES_ROOT_MAKEFILE))" test-pages SCOPE=tests/artifact-frame.test.ts ENV="$(ENV)"

@@ -131,8 +131,8 @@ for (const theme of ['light', 'dark'] as const) {
     });
     const bounds = (await send.boundingBox())!;
     assert.ok(bounds.y + bounds.height <= 460 && bounds.y >= 30, JSON.stringify(bounds));
-    await send.tap();
-    await conversation.getByText(fr('chat.applied'), { exact: true }).waitFor();
+    await send.tap({ position: { x: 1, y: 43 } });
+    await conversation.getByRole('log').getByText(fr('chat.received'), { exact: true }).waitFor();
     assert.deepEqual(posted, [{ content: 'Vérifie aussi la navigation par tabulation.', epoch: '1' }]);
     assert.deepEqual(acquires.map(({ action, acquireChallengeId }) => [action, acquireChallengeId]), [['acquire', undefined]]);
     assert.equal(popups.length, 0);
@@ -154,7 +154,7 @@ for (const theme of ['light', 'dark'] as const) {
     assert.equal(await page.getByRole('button', { name: fr('account.signOut'), exact: true }).isVisible(), true);
     await takeShot('account');
     await stop.tap();
-    assert.equal(await page.getByRole('button', { name: fr('stop.confirm'), exact: true }).isVisible(), true);
+    assert.equal(await page.getByRole('button', { name: fr('confirmation.confirm'), exact: true }).isVisible(), true);
   });
 }
 

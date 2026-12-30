@@ -15,13 +15,15 @@ for (const locale of ['fr', 'en'] as const) {
     const { site, root, socket, wait, field, write, typed } = await conversation(t, { story: asked, locale });
     const chat = root.querySelector<HTMLElement>('#conversation')!;
     const card = () => chat.querySelector('.st-chatPermission');
-    const instruction = locale === 'fr' ? 'Réponds dans la session, sur ton poste.' : 'Answer in the session, on your workstation.';
+    const instruction = locale === 'fr' ? 'Réponds sur ton poste.' : 'Answer on your workstation.';
+    const request = locale === 'fr' ? 'Réponds à la demande.' : 'Answer the request.';
     write('Later');
     for (const events of [[], [over(1), another(2)]]) {
       await site.tell(events);
       await wait();
       assert.equal(chat.hidden, false);
       assert.ok(card()?.textContent?.includes(instruction));
+      assert.equal(field.placeholder, request);
       assert.equal(card()?.querySelector('button'), null);
       assert.doesNotMatch(chat.textContent!, /terminal|autres choix|other choices/i);
     }

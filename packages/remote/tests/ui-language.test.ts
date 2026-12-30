@@ -225,7 +225,12 @@ test('a screen never mixes the two languages, before and after a change of langu
   oneLanguage('a stop that is lifted');
   button(root, messages['account.menu'].fr).click();
   button(root, messages['stop.remote'].fr).click();
-  button(root, messages['stop.confirm'].fr).click();
+  const stop = root.querySelector<HTMLElement>('.remote-stop [role=group]')!;
+  assert.equal(stop.querySelector('h2')!.textContent, 'Couper Remote');
+  assert.deepEqual([...stop.querySelectorAll('button')].map(button => button.textContent), ['Valider', 'Annuler']);
+  assert.equal(window.document.activeElement?.textContent, 'Annuler');
+  oneLanguage('stop confirmation');
+  button(root, messages['confirmation.confirm'].fr).click();
   oneLanguage('stopping');
   await settle();
   oneLanguage('stopped');

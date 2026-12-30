@@ -837,7 +837,7 @@ test('private product validations are dispatched and must all pass', async () =>
       .filter(({ job, selected }) => selected && validators.some(id => job.startsWith(id + ' (')) && /\((pages|remote)/.test(job));
     const members = expected.map(row => row.job);
     assert.deepEqual(verdict.required.map(({ identity }) => identity).sort(), [...members].sort());
-    assert.equal(members.length, slug === 'pages' ? 3 : 9);
+    assert.equal(members.length, slug === 'pages' ? 4 : 10);
     assert.ok(expected.every(row => row.selected && row.required));
     const executed = members.map((job) => ({ job, conclusion: 'success' }));
     assert.equal(evaluateExpected({ expected, executed }).ok, true);
@@ -846,7 +846,7 @@ test('private product validations are dispatched and must all pass', async () =>
       const workflow = structuredClone(ci);
       workflow.jobs[job].if = 'false';
       assert.equal(verifyDispatch({ ...input, workflow }).ok, false, job);
-      assert.equal(members.filter(name => name.startsWith(job + ' (')).length, job === 'api-static' ? (slug === 'pages' ? 1 : 2) : (slug === 'pages' ? 2 : 7));
+      assert.equal(members.filter(name => name.startsWith(job + ' (')).length, job === 'api-static' ? (slug === 'pages' ? 1 : 2) : (slug === 'pages' ? 3 : 8));
     }
     for (const job of members) {
       const others = executed.filter(row => row.job !== job);
@@ -863,7 +863,7 @@ test('joint code changes select the Pages job and require its result', async () 
   const changes = await lanesForFiles(root, ['apps/joint/src/main.ts']);
   const expected = workflowExpected(ci, { changes, event: 'pull_request' })
     .filter(({ job }) => /\(pages[-)]/.test(job));
-  assert.equal(expected.length, 3);
+  assert.equal(expected.length, 4);
   assert.ok(expected.every(row => row.selected));
   const executed = expected.map(({ job }) => ({ job, conclusion: 'success' }));
   assert.equal(evaluateExpected({ expected, executed }).ok, true);

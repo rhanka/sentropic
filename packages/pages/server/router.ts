@@ -156,7 +156,9 @@ type Route = { req: IncomingMessage; origin: string; target: string; path: strin
   /** When the request arrived (performance.now()). */
   arrived?: number;
   /** Only the files socket can hand off a published file to nginx. */
-  signGet?: SignGet };
+  signGet?: SignGet;
+  /** Receives the version whose file is the answer, on the separate public host alone. */
+  served?: (releaseId: string) => void };
 
 const sameOrigin = ({ req, origin }: Route) =>
   req.headers.origin === origin && req.headers['sec-fetch-site'] === 'same-origin';
@@ -504,6 +506,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
         const result = await rawPublic(page, { method, path: route.path,
           range: route.req.headers.range, accept: route.req.headers.accept }, signal);
         const answer = await fileAnswer(method, result, signal, separate ? 'separate' : 'neutral');
+        if (separate && (answer?.status === 200 || answer?.status === 206)) route.served?.(page.releaseId);
         if (answer || last || signal.aborted) return answer ?? notFound();
       }
     });

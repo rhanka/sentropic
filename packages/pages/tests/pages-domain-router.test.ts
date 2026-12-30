@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
-import { IncomingMessage } from 'node:http';
-import { Socket } from 'node:net';
-import { test } from 'node:test';
+import { once } from 'node:events';
+import { createServer, IncomingMessage, request, type RequestListener } from 'node:http';
+import { type AddressInfo, Socket } from 'node:net';
+import { test, type TestContext } from 'node:test';
+import pg from 'pg';
+import { createPagesService, parsePagesOptions } from '../server/app.ts';
 import { createRawRouter } from '../server/router.ts';
-import { artifactId, releaseId, site } from './fixtures/counting-store.ts';
+import { artifactId, releaseId, sha256, site } from './fixtures/counting-store.ts';
 import { files, neutralFixture } from './fixtures/neutral-page.ts';
 
 test('the separate origin serves only the public files and ignores the browser cookie', async () => {
@@ -47,4 +50,84 @@ test('the separate origin serves only the public files and ignores the browser c
   assert.deepEqual([closed.status, await closed.text()], [404, await unknown.text()]);
   state.visibility = 'public';
   assert.equal((await route('/')).status, 404);
+});
+
+test('only the version of the served file is reported, after a retry too, and never for a refusal', async () => {
+  const { f, state } = neutralFixture();
+  const separateBase = 'preprod.pages-sent-tech.ca', nextId = 'd0000000-0000-4000-8000-000000000002';
+  const router = createRawRouter(site, { artifactReader: f.reader, commentsEnabled: true, separateBase });
+  const read = async (path: string, { method = 'GET', range, base = separateBase }: { method?: string; range?: string; base?: string } = {}) => {
+    const req = new IncomingMessage(new Socket());
+    req.method = method;
+    req.headers = { ...(range && { range }) };
+    const reported: string[] = [];
+    const { status } = await router({ req, target: path, path, origin: `https://${artifactId}.${base}`,
+      served: (id) => reported.push(id) }, artifactId);
+    return [status, ...reported];
+  };
+  assert.deepEqual(await read('/'), [200, releaseId]);
+  assert.deepEqual(await read('/', { method: 'HEAD' }), [200, releaseId]);
+  assert.deepEqual(await read('/app.js', { range: 'bytes=0-3' }), [206, releaseId]);
+  assert.deepEqual(await read('/app.js', { range: 'bytes=9999-' }), [416]);
+  assert.deepEqual(await read('/none.js'), [404]);
+  assert.deepEqual(await read('/', { method: 'POST' }), [404]);
+  assert.deepEqual(await read('/app.js', { base: new URL(site).host }), [404]);
+  state.onAsk = () => { state.onAsk = () => {}; f.republish(nextId); };
+  assert.deepEqual(await read('/'), [200, nextId]);
+  state.fail = true;
+  assert.deepEqual(await read('/'), [404]);
+});
+
+async function listen(t: TestContext, handler: RequestListener) {
+  const server = createServer(handler);
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  return (server.address() as AddressInfo).port;
+}
+
+test('the version header leaves only the ordinary door of a service that asks for it', async (t) => {
+  const separateBase = 'preprod.pages-sent-tech.ca';
+  const file = files[1];
+  const s3 = await listen(t, (_, res) => { res.end(file.bytes); });
+  const rows: [string, Record<string, unknown>][] = [['v0_import_completions', {}],
+    ['pages_app.public_pages v', { artifactId, releaseId, ownerId: 'owner', visibility: 'neutral' }],
+    ['artifact_principals', { approved: true }], ['artifact_current', { release_id: releaseId }],
+    ['artifacts.releases', { id: releaseId, artifact_id: artifactId, state: 'ready', created_at: new Date(0),
+      manifest: JSON.stringify({ files: [{ path: file.path, mimeType: file.mimeType, digest: sha256(file.bytes), size: file.bytes.length }] }) }],
+    ['artifacts.artifacts', { owner_id: 'owner', storage_scope_id: 'pages-preprod', is_public: false, access_mode: 'restricted',
+      lifecycle_state: 'active', binding_name: 'b', created_at: new Date(0), updated_at: null, metadata: null }]];
+  const deadlines = new Set<number | undefined>();
+  t.mock.method(pg.Pool.prototype, 'query', async (query: string | { text: string; query_timeout?: number }, params?: unknown[]) => {
+    const sql = typeof query === 'string' ? query : query.text;
+    const [name, found] = rows.find(([name]) => sql.includes(name)) ?? [];
+    if (name === 'pages_app.public_pages v') deadlines.add(typeof query === 'string' ? undefined : query.query_timeout);
+    // A version is found by its own identifier, everything else by that of the page.
+    const known = !name?.startsWith('artifact') || name === 'artifact_principals' ||
+      params?.[0] === (name === 'artifacts.releases' ? releaseId : artifactId);
+    const row = known ? found : undefined;
+    return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+  });
+  const host = 'preprod.pages.sent-tech.ca';
+  const env = { PUBLIC_URL: `https://${host}`, PAGES_RAW_BASE: host, PAGES_PUBLIC_BASE: separateBase, PAGES_REPORT_CONTACT: 'report@example.test',
+    OIDC_ISSUER: 'https://issuer.example.test', PAGES_ARTIFACTS: 'on', DATABASE_URL: 'postgres://pages@127.0.0.1:1/pages',
+    PAGES_V0_IMPORT_DIGEST: '0'.repeat(64), PAGES_V0_IMPORT_COMPLETION_ID: artifactId, SESSION_ENCRYPTION_KEY: '01'.repeat(32),
+    READER_TICKET_HMAC_KEY: '02'.repeat(32), PAGES_V1_S3_ENDPOINT: `http://127.0.0.1:${s3}`, PAGES_V1_S3_REGION: 'test',
+    PAGES_V1_S3_BUCKET: 'pages', PAGES_V1_S3_WRITER_ACCESS_KEY: 'writer', PAGES_V1_S3_WRITER_SECRET_KEY: 'writer',
+    PAGES_V1_S3_READER_ACCESS_KEY: 'reader', PAGES_V1_S3_READER_SECRET_KEY: 'reader' };
+  for (const reportRead of [undefined, true]) {
+    const service = createPagesService({ ...parsePagesOptions(env), reportRead, publicReadTimeoutMs: reportRead ? 1500 : undefined }, { log() {} });
+    t.after(() => service.close());
+    const read = async (handler: RequestListener, path: string, base = separateBase) => {
+      const call = request({ port: await listen(t, handler), path, agent: false, headers: { Host: `${artifactId}.${base}` } }).end();
+      const [res] = await once(call, 'response') as [IncomingMessage];
+      await res.resume().toArray();
+      return [res.statusCode, res.headers['x-pages-read-release']];
+    };
+    assert.deepEqual(await read(service.handler, '/app.js'), [200, reportRead && releaseId]);
+    assert.deepEqual(await read(service.handler, '/none.js'), [404, undefined]);
+    assert.deepEqual(await read(service.handler, '/app.js', host), [404, undefined]);
+    assert.equal((await read(service.files!, '/app.js'))[1], undefined);
+    assert.deepEqual([...deadlines], [reportRead ? 1500 : undefined]);
+    deadlines.clear();
+  }
 });

@@ -1,5 +1,6 @@
 import type { ConversationProps } from './contract.ts';
 import type { Commands } from './commands.ts';
+import type { MessageKey } from '../i18n/messages.ts';
 import type { ThreadSurface } from './thread.ts';
 
 type Terminal = ConversationProps['terminal'];
@@ -8,7 +9,7 @@ interface Surface {
   composer(parent: HTMLElement, commands: Commands): {
     focus(): void;
     /** `partial`: its turns are here, and the next ones may not come. */
-    render(closed: boolean, hasStatus: boolean, live: boolean, partial: boolean): void;
+    render(closed: boolean, hasStatus: boolean, live: boolean, partial: boolean, approval: MessageKey): void;
   };
   answer(current: () => boolean, choose: () => void): void;
 }

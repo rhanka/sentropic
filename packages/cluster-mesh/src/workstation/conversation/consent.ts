@@ -3,8 +3,8 @@ import { openPosixControllingTty } from '../consent/tty-posix.js';
 import { runConsentPrompt, type ConsentTtyPort } from '../consent/tty-prompt.js';
 
 export const HISTORY_CONSENT = 'masked-history-v3';
-export const ANSWER_NOTICE = 'With the Claude plugin, the person in control can answer a single-choice question ' +
-  'or allow a tool once or decline it from their phone. No permanent permission is saved.';
+export const ANSWER_NOTICE = 'With the Claude plugin, the person in control can answer questions, with an option or in their own words, ' +
+  'and allow a tool once or decline it from their phone. No permanent permission is saved.';
 export const WORKSTATION_NOTICE = 'For tools other than Claude, permission requests are handled at the workstation.';
 export const MASKING_NOTICE = [
   'Recognized passwords, keys and tokens are masked on this workstation before sending.',

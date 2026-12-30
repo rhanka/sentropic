@@ -31,12 +31,13 @@
   }
 </script>
 
-<SettingsMenu label={labels.model} model {groups} value={selected?.id} display={selected?.label ?? labels.unknownSetting}
-  choose={editable ? id => void request(id) : undefined}/>
-{#if selected?.levels?.length}
-  <SettingsMenu label={labels.effort} groups={[{ entries: selected.levels }]} value={level?.id}
-    display={level?.label ?? labels.unknownSetting}
-    choose={editable ? id => { if (selected) void request(selected.id, id); } : undefined}/>
+{#if selected}
+  <SettingsMenu label={labels.model} model {groups} value={selected.id} display={selected.label}
+    choose={editable ? id => void request(id) : undefined}/>
+  {#if level && selected.levels}
+    <SettingsMenu label={labels.effort} groups={[{ entries: selected.levels }]} value={level.id} display={level.label}
+      choose={editable ? id => void request(selected.id, id) : undefined}/>
+  {/if}
 {/if}
 {#if result}
   <span role="status">{result.status === 'refused' ? labels.declined + ' ' + result.reason
@@ -44,5 +45,5 @@
 {/if}
 
 <style>
-  span { font-size: .6875rem; overflow-wrap: anywhere; }
+  span { font: var(--remote-chat-detail) var(--st-font-sans); overflow-wrap: anywhere; }
 </style>

@@ -48,6 +48,16 @@ export type PagesDependencies = {
   report?: (event: FilesReport) => void;
 };
 
+/** What a host adds to the parsed options. Standalone and joint set neither. */
+export type PagesServiceOptions = PagesOptions & {
+  /** The deadline of each visibility question of a visitor to the database. */
+  publicReadTimeoutMs?: number;
+  /** Only the instance sets this: its relay removes the header that tells the served version. */
+  reportRead?: boolean;
+};
+
+const readRelease = 'X-Pages-Read-Release';
+
 /** The log line of a failure: the fixed text of a download that was cut, otherwise `line`. */
 export const failureLine = (error: unknown, line: string) => error instanceof DownloadError ? error.message : line;
 
@@ -70,11 +80,11 @@ export async function send(req: IncomingMessage, res: ServerResponse, response: 
   else res.end(bytes);
 }
 
-export function createPagesService(options: PagesOptions, dependencies: PagesDependencies = {}) {
+export function createPagesService(options: PagesServiceOptions, dependencies: PagesDependencies = {}) {
   return constructPages((onClose, shutdown) => buildService(options, dependencies, onClose, shutdown));
 }
 
-function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = console.error, report }: PagesDependencies,
+function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, log = console.error, report }: PagesDependencies,
   onClose: OnClose, shutdown: PagesLifecycle) {
   const { site, siteHost, separateBase, reportContact, mode, readerKey, sessionOptions, sessionRegistry, importApproval } = options;
   const admission = createBodyAdmission();
@@ -102,7 +112,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
       const host = artifacts.readerHost;
       // Not given `log`: the instance drops the lines of Pages, and the operator must see this one.
       const publicPages = options.publicBase === undefined ? undefined : createPublicPages({ ...host, site,
-        base: options.publicBase, protection: { ...defaultProtection, contact: reportContact } });
+        base: options.publicBase, lookupTimeoutMs: options.publicReadTimeoutMs, protection: { ...defaultProtection, contact: reportContact } });
       const reader = createPagesReader({ ...host, publicPage: publicPages?.publicPage }, site, readerKey, registryPool);
       const sharing = createPagesSharing(host);
       const readOnly = mode === 'readonly';
@@ -216,6 +226,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     }
 
     let result: Response;
+    let servedRelease: string | undefined;
     let failure: unknown;
     let turn: Awaited<ReturnType<typeof takeTurn>>;
     try {
@@ -230,7 +241,8 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
         }
         if (!readerScript && (!separateId || req.method === 'GET' || req.method === 'HEAD')) await requireImport();
         const origin = separateId ? `https://${host}` : shell.rawOrigin(rawId);
-        result = await rawRoute({ req, target, path, origin, signGet }, rawId);
+        const served = options.reportRead && !signGet && separateId ? (releaseId: string) => { servedRelease = releaseId; } : undefined;
+        result = await rawRoute({ req, target, path, origin, signGet, served }, rawId);
       } else {
         const logout = path === '/auth/logout' && req.method === 'POST';
         const answer = async (signal?: AbortSignal) => {
@@ -256,6 +268,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     if (result.status >= 500) log(failureLine(failure, `Pages ${rawId ? 'raw' : 'site'} request failed (${result.status})`));
     // nginx copies this header of a yes to the visitor before it follows the address, and cannot remove it.
     if (result.headers.has('X-Accel-Redirect')) res.removeHeader('Cache-Control');
+    if (servedRelease && (result.status === 200 || result.status === 206)) res.setHeader(readRelease, servedRelease);
     await send(req, res, result);
   }
 
