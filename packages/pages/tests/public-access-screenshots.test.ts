@@ -82,6 +82,19 @@ test('the approved public-access views render at 390 and 1440 pixels in each the
       await page.getByRole('button', { name: `Actions, ${titles.compost}` }).click();
       await page.getByRole('menuitem', { name: 'Rendre publique' }).waitFor();
       await capture('menu');
+      if (phone) await page.getByRole('menuitem', { name: 'Supprimer' }).click();
+      else {
+        await page.keyboard.press('Escape');
+        await page.getByRole('button', { name: `Supprimer, ${titles.compost}` }).click();
+      }
+      const deleting = page.getByRole('alertdialog', { name: 'Supprimer la page ?' });
+      await deleting.getByRole('button', { name: 'Annuler', exact: true }).waitFor();
+      assert.deepEqual((await deleting.getByRole('button').allTextContents()).map((text) => text.trim()), ['Valider', 'Annuler']);
+      await capture('supprimer-page');
+      await deleting.getByRole('button', { name: 'Annuler', exact: true }).click();
+      await page.getByRole('button', { name: 'Publier', exact: true }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Annuler', exact: true }).waitFor();
+      await capture('publier');
 
       const compost = await share(titles.compost);
       await compost.getByText('Hugo Petit', { exact: true }).waitFor();
@@ -153,7 +166,7 @@ test('the approved public-access views render at 390 and 1440 pixels in each the
     for (const theme of ['light', 'dark']) {
       const files: string[] = await readdir(join(output, theme));
       for (const width of [390, 1440]) {
-        assert.equal(files.filter((file) => file.endsWith(`-${width}.png`)).length, 12, `${theme} at ${width}px`);
+        assert.equal(files.filter((file) => file.endsWith(`-${width}.png`)).length, 14, `${theme} at ${width}px`);
       }
     }
   }
