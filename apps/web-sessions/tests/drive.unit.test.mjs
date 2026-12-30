@@ -82,3 +82,43 @@ test('rule-limits-hold: returned answers require their own rule and secrets are 
   });
   assert.deepEqual(Array.from(result), [false, 'back', 'password: [masked]\nThe result.', false]);
 });
+
+test('work rule waits for one owner approval and uses only the verified destination', async () => {
+  const result = await onPage('', ['worker/drive'], async () => {
+    const records = [{ id: 'a', name: 'Source', provider: 'chatgpt-web', accountKind: 'personal', address: 'https://chatgpt.com/c/test' },
+      { id: 'b', name: 'Target', provider: 'gemini-web', accountKind: 'work', address: 'https://gemini.google.com/app/12345678' }];
+    const list = async () => records;
+    const deliveries = [];
+    let answer;
+    const send = async (target, request) => {
+      deliveries.push([target.id, request.origin, await drive.maySend(target, request), request.text.includes('safe message')]);
+      return { inputId: request.inputId, disposition: 'applied' };
+    };
+    const mesh = { async *follow() {
+      yield { type: 'content_delta', data: { delta: answer.text } };
+      yield { type: 'done', data: { metadata: { state: 'complete', turnKey: 'answer' } } };
+    } };
+    const drive = fixture.createDrive({ list, get: async () => ({ page: { cursor: 'question', turns: [answer] } }),
+      unconfirmed: async () => undefined }, mesh, send);
+    const rule = await drive.add({ from: 'a', to: 'b', kinds: ['question'], mode: 'send', returnAnswer: false });
+    answer = { key: 'answer', role: 'assistant', state: 'complete', text: `[[h2a:v1:question ref=${rule.ref}]] safe message [[/h2a]]` };
+    for await (const _event of drive.follow('a', 'question', new AbortController().signal)) { /* Drain. */ }
+    let proposal;
+    for (let i = 0; i < 60 && proposal?.phase !== 'ask'; i++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      proposal = (await drive.snapshot()).proposals[0];
+    }
+    const before = deliveries.length;
+    await drive.approve(proposal.id);
+    await drive.approve(proposal.id);
+    return [rule.mode, proposal.phase, before, deliveries.length, ...deliveries[0].slice(0, 1),
+      deliveries[0][1].from, ...deliveries[0].slice(2)];
+  }, () => {
+    let saved = JSON.stringify({ grants: { 'https://chatgpt.com/*': Date.now() + 60_000, 'https://gemini.google.com/*': Date.now() + 60_000 } });
+    window.chrome = { permissions: { contains: async () => true }, storage: { local: {
+      get: async () => JSON.parse(saved), set: async value => { saved = JSON.stringify({ ...JSON.parse(saved), ...value }); },
+    } } };
+    Object.defineProperty(navigator, 'locks', { value: { request: (_name, run) => run() } });
+  });
+  assert.deepEqual(Array.from(result), ['ask', 'ask', 0, 1, 'b', 'a', true, true]);
+});
