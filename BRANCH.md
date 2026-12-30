@@ -23,7 +23,7 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 1 — Agent menu**
   - [x] The tooltip gives the state alone and closes when the menu opens.
-  - [x] No address, no cut word, 8 px at least above the action, "unread" for the count.
+  - [x] One status line with the unread count and one action: no address, no hint, no cut word, 8 px at least above the action.
 - [x] **Lot 2 — Daily checks**
   - [x] Pin the musl and SQLite packages currently served by Alpine v3.24.
   - [x] Use the pulled toolbox directly: saving and loading it in the same job recorded the wrong producer.

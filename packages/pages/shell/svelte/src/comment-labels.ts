@@ -21,8 +21,6 @@ export interface FollowView {
   /** The state with its time and the unread count, for the menu. */
   status: string;
   action?: FollowAction;
-  /** One more line of the menu: how to reach an agent when none is there, else the receipt time. */
-  hint?: string;
 }
 
 export const followActionFailed = {
@@ -37,40 +35,29 @@ const followUnread = ({ waiting }: ReaderFollowState, fr: boolean): string => {
 };
 
 /** The words of the agent icon of the panel title line: one short status, one action. */
-export function followView(follow: ReaderFollowState | null, language: 'fr' | 'en',
-  now = Date.now()): FollowView | null {
+export function followView(follow: ReaderFollowState | null, language: 'fr' | 'en'): FollowView | null {
   if (!follow) return null;
   const fr = language === 'fr';
   const stop: FollowAction = { kind: 'stop', label: fr ? 'Suspendre' : 'Pause' };
-  const listen = fr ? 'Dis \u00e0 ta session : \u00ab \u00c9coute cette page \u00bb'
-    : 'Tell your session: \u201cListen to this page\u201d';
   const unread = followUnread(follow, fr);
-  let view: FollowView;
   if (follow.state === 'on') {
     const state = fr ? '\u00c0 l\u2019\u00e9coute' : 'Listening';
-    view = { icon: 'agent', action: stop, state, status: state + unread };
-  } else if (follow.state === 'quiet') {
+    return { icon: 'agent', action: stop, state, status: state + unread };
+  }
+  if (follow.state === 'quiet') {
     const state = fr ? 'Absent' : 'Away';
     if (follow.lastSeen !== null) {
       const { time } = commentDate(new Date(follow.lastSeen).toISOString(), language);
-      view = { icon: 'clock', action: stop, state, status: `${state} ${fr ? 'depuis' : 'since'} ${time}${unread}` };
-    } else {
-      view = { icon: 'clock', action: stop, state, hint: listen, status: state + unread };
+      return { icon: 'clock', action: stop, state, status: `${state} ${fr ? 'depuis' : 'since'} ${time}${unread}` };
     }
-  } else if (follow.state === 'stopped') {
+    return { icon: 'clock', action: stop, state, status: state + unread };
+  }
+  if (follow.state === 'stopped') {
     const state = fr ? 'Suspendu' : 'Paused';
-    view = { icon: 'pause', action: { kind: 'resume', label: fr ? 'Reprendre' : 'Resume' }, state, status: state + unread };
-  } else {
-    const state = fr ? 'Aucun agent' : 'No agent';
-    view = { icon: 'off', hint: listen, state, status: state + unread };
+    return { icon: 'pause', action: { kind: 'resume', label: fr ? 'Reprendre' : 'Resume' }, state, status: state + unread };
   }
-  if (!view.hint && follow.receivedAt !== null) {
-    const { day, time } = commentDate(new Date(follow.receivedAt).toISOString(), language);
-    const sameDay = new Date(follow.receivedAt).toDateString() === new Date(now).toDateString();
-    view.hint = fr ? (sameDay ? `Re\u00e7u \u00e0 ${time}` : `Re\u00e7u le ${day} \u00e0 ${time}`)
-      : (sameDay ? `Received at ${time}` : `Received on ${day} at ${time}`);
-  }
-  return view;
+  const state = fr ? 'Aucun agent' : 'No agent';
+  return { icon: 'off', state, status: state + unread };
 }
 
 export function commentApprovalLabels(language: 'fr' | 'en', createdAt: string) {

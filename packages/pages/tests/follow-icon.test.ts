@@ -103,7 +103,7 @@ test('the agent icon and its menu sit on the panel title line at 390 and 1440, i
     if (view.action) {
       const gap = await status.evaluate((el) => {
         const words = document.createRange();
-        words.selectNodeContents(el.nextElementSibling?.matches('.follow-hint') ? el.nextElementSibling : el);
+        words.selectNodeContents(el);
         return el.parentElement!.querySelector('[role="menu"]')!.getBoundingClientRect().top - words.getBoundingClientRect().bottom;
       });
       assert.ok(gap >= 8, `${label}: 8 px at least above the action, got ${gap}`);

@@ -187,7 +187,6 @@
     {#if follow && menuOpen}
       <MenuPopover bind:open={menuOpen} {trigger} placement="bottom-end" label={agentLabel} class="follow-menu" closeOnEscape={false} onkeydown={menuKeydown}>
         <p class="follow-status">{follow.status}</p>
-        {#if follow.hint}<p class="follow-hint">{follow.hint}</p>{/if}
         {#if follow.action}
           <Menu label={agentLabel} tabindex={-1} dense onselect={selectFollow} items={[
             { value: follow.action.kind, label: follow.action.label,
@@ -270,8 +269,7 @@
   header {display:flex; align-items:center; justify-content:space-between; padding:5px 10px 5px 14px; min-height:42px}
   h2 {font:600 14px/1.3 var(--st-font-display)}
   .head-actions {display:flex; align-items:center; gap:4px}
-  .follow-status, .follow-hint {margin:0; padding:10px 12px; font-size:14px; color:var(--muted); white-space:normal; overflow-wrap:anywhere}
-  .follow-status + .follow-hint {padding-top:0; font-size:13px}
+  .follow-status {margin:0; padding:10px 12px; font-size:14px; color:var(--muted); white-space:normal; overflow-wrap:anywhere}
   :global(.follow-tip-hidden .st-tooltip__content) {visibility:hidden}
   .follow-note {padding:0 14px 8px; color:var(--muted); text-align:center; overflow-wrap:anywhere}
   button.summary {font-family:inherit}
