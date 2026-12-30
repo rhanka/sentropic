@@ -4,6 +4,7 @@ import type { Delivery, DeliveryStatus } from './delivery.ts';
 import type { Message } from './model.ts';
 import { sessionPath } from './reader.ts';
 import type { FeedState, Fields } from './reader.ts';
+import type { FileOffer } from './files.ts';
 
 const qualified = 'installed-qualified';
 /** An answer that goes on this long after its stop, and says nothing: the stop is not confirmed. */
@@ -23,6 +24,7 @@ interface Context {
   readonly state: FeedState;
   /** What the workstation said that this session accepts. */
   readonly capabilities: Fields | undefined;
+  readonly files?: FileOffer;
   /** The permissions that wait for an answer. */
   readonly requests: number;
   /** The session waits for the person in its terminal: a return would answer in their place. */

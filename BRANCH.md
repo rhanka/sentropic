@@ -105,5 +105,6 @@
   - [ ] Add file selection, preparation and session drafts to the composer.
     - [x] Prepare browser-safe images and retain files in the session draft.
   - [ ] Upload on Send and preserve the draft and identifiers across retries.
+    - [x] Read offers on the existing stream and keep identifiers on the first input record.
   - [ ] Match the conversation echo and render file receipts.
   - [ ] Add browser gate coverage for both widths and themes.
