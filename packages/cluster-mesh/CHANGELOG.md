@@ -10,6 +10,7 @@
 - Shared secret masking handles long token runs and preserves text immediately before a masked JWT.
 - Remote `down` and `kill` confirm the original worker's exit when its stop reply is lost, without signalling a replacement worker.
 - The `comments` and `feedbacks` modules accept cluster-mesh 0.57.
+- The `./workstation/publish-client` entry exposes the publishing helpers without loading the enrolment ceremony.
 
 ## 0.56.1
 

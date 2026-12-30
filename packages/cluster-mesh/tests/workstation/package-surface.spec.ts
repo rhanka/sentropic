@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 // The committed generator owns the h2a deep-export block in package.json (P10).
@@ -21,6 +22,7 @@ const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.me
 const EXPECTED_EXPORTS = [
   ['./workstation/profile', 'workstation/profile'],
   ['./workstation/enrolment-client', 'workstation/enrolment-client'],
+  ['./workstation/publish-client', 'workstation/publish-client'],
   ['./workstation/catalogue-privacy', 'workstation/catalogue-privacy'],
   ['./workstation/consent', 'workstation/consent'],
   ['./workstation/link', 'workstation/link'],
@@ -75,6 +77,42 @@ describe('cluster-mesh workstation package surface', () => {
       types: './dist/workstation/consent/tty-posix.d.ts',
       import: './dist/workstation/consent/tty-posix.js',
     });
+  });
+
+  it('exposes exactly the publish-client values and types used by h2a', async () => {
+    const expectedValues = [
+      'AuthFileConcurrentWriteError', 'DamagedAuthFileError', 'assertServerBound', 'authFilePath',
+      'federationKey', 'isExpired', 'normalizeEndpointKey', 'readAuth', 'removeAuth',
+      'resolveFederationScope', 'serverKey', 'updateAuth', 'writeAuth',
+      'buildAuthorizeRequest', 'pkceChallengeS256', 'pkceS256', 'randomState', 'verifyCallbackState',
+      'SENTROPIC_ENVIRONMENTS', 'SENTROPIC_ENV_VARS', 'assertDeclaredResourceServer',
+      'assertFederationName', 'assertSafeEndpoint', 'configAuthScope', 'isFederationName',
+      'isLoopbackHostname', 'parseSentropicUserConfig', 'qualificationPublishConfig',
+      'readSentropicUserConfig', 'requireClientId', 'resolveAllPublishConfigs', 'resolvePublishConfig',
+      'SentropicLoginRequiredError', 'SentropicPublishError', 'SentropicWorkspaceAccessError',
+      'publicErrorMessage', 'safeErrorCode', 'REFRESH_LOCK_BUSY', 'REFRESH_LOCK_WAIT_MS', 'withRefreshLock',
+    ];
+    const expectedTypes = [
+      'AuthTarget', 'SentropicAuthToken', 'SentropicFederationScope', 'ResolvePublishConfigOptions',
+      'SentropicFederationDeclaration', 'SentropicPublishConfig', 'SentropicUserConfig',
+      'SentropicPublishErrorCode',
+    ];
+    const client = await import('../../src/workstation/publish-client/index.js');
+    expect(Object.keys(client).sort()).toEqual(expectedValues.sort());
+
+    const file = new URL('../../src/workstation/publish-client/index.ts', import.meta.url);
+    const source = ts.createSourceFile(file.pathname, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest);
+    const types: string[] = [];
+    for (const statement of source.statements) {
+      if (!ts.isExportDeclaration(statement) || !statement.moduleSpecifier ||
+          !statement.exportClause || !ts.isNamedExports(statement.exportClause)) {
+        throw new Error('The publish client must contain only named re-exports.');
+      }
+      for (const specifier of statement.exportClause.elements) {
+        if (statement.isTypeOnly || specifier.isTypeOnly) types.push(specifier.name.text);
+      }
+    }
+    expect(types.sort()).toEqual(expectedTypes.sort());
   });
 
   it('enumerates every h2a deep export explicitly, with no wildcard', () => {

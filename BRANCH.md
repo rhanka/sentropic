@@ -50,3 +50,4 @@
   - [x] Limit the token offset to JWT masking and update the release notes.
   - [x] Verify the focused tests on PostgreSQL, type-check the entry and load it from a local archive.
 - [x] **Lot 4**: confirm the original Remote worker's exit after a lost stop reply and test the exit orders and signal refusals.
+- [x] **Lot 5**: expose the publishing helpers through `./workstation/publish-client` and verify its export and import boundaries.

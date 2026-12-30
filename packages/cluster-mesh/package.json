@@ -345,6 +345,10 @@
       "types": "./dist/workstation/enrolment-client/index.d.ts",
       "import": "./dist/workstation/enrolment-client/index.js"
     },
+    "./workstation/publish-client": {
+      "types": "./dist/workstation/publish-client/index.d.ts",
+      "import": "./dist/workstation/publish-client/index.js"
+    },
     "./workstation/catalogue-privacy": {
       "types": "./dist/workstation/catalogue-privacy/index.d.ts",
       "import": "./dist/workstation/catalogue-privacy/index.js"
