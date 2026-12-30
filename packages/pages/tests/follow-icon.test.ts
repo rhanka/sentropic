@@ -73,6 +73,7 @@ test('the agent icon and its menu sit on the panel title line at 390 and 1440, i
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await page.emulateMedia({ colorScheme: scheme });
     setFollow(stateFollow);
+    if (stateFollow === null) { await page.reload(); await waitForEmptyComments(page); open = false; }
     if (open) { await press(commentsButton, touch); await panel.waitFor({ state: 'detached' }); open = false; }
     await press(commentsButton, touch); open = true; await panel.waitFor();
     const agent = panel.getByRole('button', { name: /Agent :/ });
@@ -83,7 +84,7 @@ test('the agent icon and its menu sit on the panel title line at 390 and 1440, i
     }
     const view = followView(stateFollow, 'fr', `${site}/p/${id}`);
     assert.ok(view && view.status.length <= 30, label);
-    await agent.waitFor();
+    await panel.getByRole('button', { name: view.status }).waitFor();
     assert.ok((await agent.getAttribute('aria-label') ?? '').includes(view.status), label);
     const [titleBox, iconBox, closeBox] = await Promise.all([
       box(panel.locator('header h2')), box(agent), box(panel.getByRole('button', { name: 'Fermer', exact: true }))]);

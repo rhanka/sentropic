@@ -22,5 +22,4 @@
     color:var(--muted); font-size:11px; line-height:16px; overflow-wrap:anywhere; margin-top:4px}
   .brief {margin-top:0}
   .icon {display:flex; justify-content:center; padding-top:1px}
-  time {white-space:nowrap}
 </style>

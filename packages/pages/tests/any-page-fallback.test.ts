@@ -614,7 +614,7 @@ test('a block draft whose block is gone is offered on the whole page', async t =
     await page.clock.fastForward(500);
   }
   await orphan.waitFor();
-  assert.match(await orphan.textContent() ?? '',/Votre brouillon est conservé/);
+  assert.match(await orphan.textContent() ?? '',/Ton brouillon est conservé/);
   assert.match(await orphan.textContent() ?? '',/Draft for a vanished block/);
   await page.getByRole('button',{name:'Porter sur la page entière'}).click();
   const entry = page.locator('.st-review-panel').getByRole('textbox',{name:'Page entière'});
@@ -1303,7 +1303,7 @@ test('a dialog closed after its block moved keeps its text reachable', async t =
   await page.locator('.review-draft').waitFor({state:'detached'});
   const orphan = page.locator('.review-orphan').filter({hasText:'Moved block draft'});
   await orphan.waitFor();
-  assert.match(await orphan.textContent() ?? '',/Votre brouillon est conservé/);
+  assert.match(await orphan.textContent() ?? '',/Ton brouillon est conservé/);
   await page.locator('.review-tools [aria-pressed=true]').waitFor();
   await page.frameLocator('.published-page').getByText('Morning observations',{exact:true}).click();
   assert.equal(await box.inputValue(),'Moved block draft',

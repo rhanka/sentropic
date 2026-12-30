@@ -79,7 +79,7 @@ test('Pages runs the joint code checks without the image-dependent Remote suite'
     "matrix.suite == 'pages-joint'", "matrix.suite == 'pages-postgres'", "matrix.suite == 'pages-joint'",
   ]);
   assert.equal(commands[0].run, 'make test-pages ENV=test-ci-pages');
-  assert.equal(commands[1].run, 'make -f packages/pages/Makefile test-pages-db ENV=test-ci-pages');
+  assert.equal(commands[1].run, 'make -f packages/pages/Makefile test-pages-db PAGES_FOLLOW_SCREENSHOTS=1 ENV=test-ci-pages');
   const joint = commands[2].run!;
   assert.ok(joint.startsWith('make -f apps/joint/Makefile test-joint '));
   assert.ok(joint.includes("SCOPE='$(filter-out apps/joint/tests/remote-real.test.ts,$(wildcard apps/joint/tests/*.test.ts apps/joint/tests/*.spec.ts))'"));

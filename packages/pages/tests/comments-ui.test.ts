@@ -339,7 +339,7 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await viewerPin.click();
     const human = viewerPage.locator('.message').filter({ hasText: 'Great heading' });
     const ai = viewerPage.locator('.message').filter({ hasText: 'The heading can stay.' });
-    await ai.getByText('Written by an AI, not approved yet', { exact: true }).waitFor();
+    await ai.getByTitle('Written by an AI, not approved yet').waitFor();
     assert.equal(await human.locator('.origin').count(), 0);
     assert.equal(await payloadsOf('lifecycle-event'), 4);
 
