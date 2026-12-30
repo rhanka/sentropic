@@ -140,6 +140,7 @@ export interface ChatMessage {
   readonly notice?: string;
   /** Ask: a line under the message: why its turn did not end well. */
   readonly outcome?: string;
+  readonly files?: readonly import('../chat/files.ts').FileLabel[];
   readonly delivery?: { id: number; label: string; reason?: string; notice?: string; refused: boolean };
 }
 /** Ask: a place in the reading. `offset`: from the top of the thread to the top of that block. */

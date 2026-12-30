@@ -22,6 +22,15 @@ export interface Delivery {
   echo?: string;
 }
 
+const attachmentName = '[a-z0-9_-][a-z0-9._-]{0,63}';
+const attachmentEnding = new RegExp('(?:^| )\\(attached: (' + attachmentName + '(?: ' + attachmentName + '){0,3}) \\)$');
+
+export function parseAttachmentEcho(text: string) {
+  const match = attachmentEnding.exec(text);
+  if (!match) return;
+  return { text: text.slice(0, match.index), files: match[1].split(' ').map((fileName, index) => ({ id: String(index), fileName })) };
+}
+
 /** Place confirmed typed sends beside their transcript turns after a reconnect. */
 export function reconcileEchoes(deliveries: readonly Delivery[], messages: readonly Message[], place: object) {
   const positions = new Map(messages.map(({ key }, index) => [key, index]));
@@ -60,19 +69,20 @@ export function retireMissingEchoes(deliveries: Delivery[], messages: readonly M
   }
 }
 
-export function deliveryWords(doc: Document, { id, status, reason, notice, unread, doubt, checked }: Delivery) {
+export function deliveryWords(doc: Document, { id, status, reason, notice, unread, doubt, checked, files }: Delivery) {
   if (status === 'pending' || status === 'applied') {
     return { id, label: t(doc, status === 'pending' ? 'chat.sending' : 'chat.received'), refused: false };
   }
   const why = reason ? t(doc, `chat.why.${reason}` as MessageKey) : undefined;
   const control = notice ? t(doc, notice) : undefined;
   if (status === 'uncertain' || status === 'unconfirmed') {
-    if (checked) return { id, label: t(doc, 'chat.delivery.unconfirmed'), refused: false };
+    if (checked || files?.length) return { id, label: t(doc, 'chat.delivery.unconfirmed'), refused: false };
     const key = status === 'uncertain' ? 'chat.uncertain' :
       doubt ? unread ? 'chat.unread.unconfirmed' : 'chat.unconfirmed' : 'terminal.send.uncertain';
     return { id, label: t(doc, key), reason: why, notice: control, refused: false };
   }
   const fallback = status === 'kept' ? 'chat.refused' : `chat.${status}` as const;
   const explanation = why ?? (control ? undefined : t(doc, fallback));
-  return { id, label: t(doc, 'chat.notSent'), reason: explanation, notice: control, refused: true };
+  return { id, label: why && files?.length ? why : t(doc, 'chat.notSent'),
+    reason: why && files?.length ? undefined : explanation, notice: control, refused: true };
 }

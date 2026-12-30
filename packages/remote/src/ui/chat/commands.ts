@@ -270,6 +270,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     const operation = request = new AbortController();
     const attempt: PendingSend = current = { content, attached: true, place: context().place };
     if (delivery) delivery.place = attempt.place;
+    if (draft.sent) draft.sent.place = attempt.place;
     clearTimeout(deadline);
     outcome = 'pending';
     changed();
@@ -422,6 +423,14 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
         if (delivery) { report('pending'); follow(); } else record('pending');
         go(undefined, true);
       }
+    },
+    canRetryFile(id: number | undefined) {
+      return !!delivery && delivery.id === id && delivery.status === 'kept' &&
+        (delivery.reason === 'file-cut' || delivery.reason === 'file-gone') &&
+        hasFiles() && !draft.sent && !blocked();
+    },
+    retryFile(id: number) {
+      if (this.canRetryFile(id)) this.send(draft.text);
     },
     /** Only this field forgets it. What the session holds stays there. */
     clear() {

@@ -3,7 +3,7 @@ import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor, ThreadMethods,
 import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import type { Given } from './answers.ts';
-import { deliveryWords, type Delivery } from './delivery.ts';
+import { deliveryWords, parseAttachmentEcho, type Delivery } from './delivery.ts';
 import { revisionOf } from './feed.ts';
 import { surfaceOf } from './surface.ts';
 import type { OlderState } from './history.ts';
@@ -211,8 +211,13 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   function messageOf(message: Message, active: boolean, agent: string,
     separate: ReadonlySet<Tool>, covered: ReadonlySet<Tool>, notice?: MessageKey): ChatMessage {
     const failure = ENDS.get(message.end ?? '');
+    const blocks = message.blocks.map((block) => blockOf(message, block, active, agent, separate, covered));
+    const [first] = blocks;
+    const attached = message.role === 'user' && blocks.length === 1 && first?.type === 'text' && !first.notice
+      ? parseAttachmentEcho(first.text) : undefined;
+    if (attached && first?.type === 'text') blocks[0] = { ...first, text: attached.text };
     return {
-      id: number(message.key), role: message.role, variant: 'code', blocks: message.blocks.map((block) => blockOf(message, block, active, agent, separate, covered)),
+      id: number(message.key), role: message.role, variant: 'code', blocks, files: attached?.files,
       status: active ? 'processing' : failure && message.end !== 'cancelled' ? 'failed' : 'completed',
       authorLabel: message.role === 'user' ? t(doc, 'chat.you') : agent || t(doc, 'chat.assistant'),
       ...(notice ? { notice: t(doc, notice) } : {}), ...(failure ? { outcome: t(doc, failure) } : {}),
@@ -255,7 +260,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     reading = next;
     const kept: typeof drawn = new Map();
     const prior = new Map<string | undefined, ChatMessage[]>();
-    const byKey = new Map<string, ChatMessage['delivery']>();
+    const byKey = new Map<string, { delivery: ChatMessage['delivery']; files: ChatMessage['files'] }>();
     const inputKeys = new Map(messages.filter(message => message.inputId).map(message => [message.inputId, message.key]));
     for (const entry of next.deliveries ?? []) {
       const delivery = deliveryWords(doc, entry);
@@ -263,16 +268,16 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       const local = 'delivery:' + entry.id;
       if (key && names.has(key)) {
         numbers.set(key, number(local));
-        byKey.set(key, delivery);
+        byKey.set(key, { delivery, files: entry.files });
       } else if (!entry.echo || entry.status !== 'applied') {
         const after = names.has(entry.after ?? '') ? entry.after : entry.after === undefined ? undefined : '';
         const list = prior.get(after) ?? [];
         const id = number(local);
-        const from = JSON.stringify(delivery);
+        const from = JSON.stringify([delivery, entry.files]);
         const before = drawn.get(local);
         const now: { from: string; message: ChatMessage } = before?.from === from ? before : { from, message: {
           id, role: 'user', variant: 'code', status: 'completed', authorLabel: t(doc, 'chat.you'),
-          blocks: [{ id: number(local + ':text'), type: 'text', text: plain(entry.content) }], delivery,
+          blocks: [{ id: number(local + ':text'), type: 'text', text: plain(entry.content) }], delivery, files: entry.files,
         } };
         kept.set(local, now);
         list.push(now.message);
@@ -292,14 +297,15 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       const notice = message.gap ? 'chat.gap' : undefined;
       // A request can read its questions in the turn before.
       const earlier = blocks.some(({ type }) => type === 'permission') ? messages[index - 1]?.version : '';
-      const delivery = byKey.get(message.key);
+      const local = byKey.get(message.key);
       const standalone = blocks.filter((block): block is Tool => block.type === 'tool-call' && separate.has(block));
       const hiddenHeadings = blocks.filter((block): block is Tool => block.type === 'tool-call' && covered.has(block));
-      const from = [message.version, earlier, notice, active, agent, localeOf(doc), next.revision, JSON.stringify(delivery),
+      const from = [message.version, earlier, notice, active, agent, localeOf(doc), next.revision, JSON.stringify(local),
         JSON.stringify(standalone.map(({ key }) => key)), JSON.stringify(hiddenHeadings.map(({ key }) => key)),
         JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
       const before = drawn.get(message.key);
-      const now = before?.from === from ? before : { from, message: { ...messageOf({ ...message, blocks }, active, agent, separate, covered, notice), delivery } };
+      const now = before?.from === from ? before : { from, message: messageOf({ ...message, blocks }, active, agent, separate, covered, notice) };
+      if (now !== before && local) now.message = { ...now.message, delivery: local.delivery, files: local.files ?? now.message.files };
       kept.set(message.key, now);
       return [now.message, ...(prior.get(message.key) ?? [])];
     }), ...(prior.get('') ?? [])];
