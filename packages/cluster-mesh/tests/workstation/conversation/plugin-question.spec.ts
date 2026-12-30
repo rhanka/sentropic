@@ -185,3 +185,21 @@ it.each([2, 3])('looks again, twice, when the probe of the process misses its ha
   else await h.advance(1000);
   expect(await state(result)).toEqual(recovers ? 'open' : {});
 });
+
+it.each(['clear', 'resume', 'other'])('offers questions of the same terminal after %s, unless its session is over', async reason => {
+  const { h, ask } = await terminalHost('question');
+  h.fire('session.end', { reason });
+  await h.advance(0);
+  ask();
+  const result = h.reply();
+  h.state();
+  const offered = () => expect(h.read('ask').asks[0].id).toBeTruthy();
+  if (reason === 'other') expect(await result).toEqual({});
+  else await vi.waitFor(offered, { interval: 5 });
+  expect(h.children).toHaveLength(reason === 'other' ? 0 : 1);
+  h.state('busy');
+  await h.advance(0);
+  expect(await result).toEqual({});
+  h.permission(); // A command still goes back to the terminal at once.
+  expect(await h.reply()).toEqual({});
+});

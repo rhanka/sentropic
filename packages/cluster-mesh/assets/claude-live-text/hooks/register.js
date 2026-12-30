@@ -15,6 +15,9 @@ export function register(on, clock = Date.now) {
   let current
   let submitted
   let workspace
+  // A cleared or resumed conversation keeps the terminal and gets no new start.
+  // Its questions still need the folder where that terminal began.
+  let folder
   let session
   const pane = { chain: Promise.resolve(), facts: {} }
   on('session.start', ($, e, next) => {
@@ -23,12 +26,12 @@ export function register(on, clock = Date.now) {
     session = stamp
     submitted = undefined
     updatePane($, pane, 'start', stamp, e)
-    workspace = undefined
+    workspace = folder = undefined
     reset()
     current?.stop()
     current = undefined
     if (SEND_ANSWERS) void Promise.resolve().then(() => {
-      if (session === stamp && e.isInteractive && e.surface === 'terminal') workspace = e.cwd
+      if (session === stamp && e.isInteractive && e.surface === 'terminal') workspace = folder = e.cwd
     }).catch(() => {})
     return result
   })
@@ -82,6 +85,9 @@ export function register(on, clock = Date.now) {
     reset()
     current?.stop()
     current = undefined
+    void Promise.resolve().then(() => {
+      if (session === stamp && !['clear', 'resume'].includes(e.reason)) folder = undefined
+    }).catch(() => { folder = undefined })
     updatePane($, pane, 'end', stamp, e)
     return result
   })
@@ -160,7 +166,7 @@ export function register(on, clock = Date.now) {
     // Even an ungranted or stalled second dispatch invalidates the first.
     outstanding?.cancel()
     outstanding = undefined
-    const terminal = SEND_ANSWERS && workspace
+    const terminal = SEND_ANSWERS && folder
 
     // Only an eligible request can hold the native reply for a remote decision.
     const eligibility = terminal && Promise.resolve().then(() => {
@@ -168,6 +174,7 @@ export function register(on, clock = Date.now) {
           e.agent_id == null && !e.mcp_server && answerable.includes(e.tool_name)) {
         // The page is often opened because a question waits.
         entry.open = e.tool_name === 'AskUserQuestion'
+        if (!workspace && !entry.open) return
         outstanding = entry.remote = response($, entry, terminal, result, next.signal)
         // Claude shows its own question beside this hook. If it does not, let go.
         const shown = () => { if (!wait) entry.remote.cancel() }
