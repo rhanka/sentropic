@@ -57,6 +57,12 @@
 .page-unpublished { display: grid; align-content: center; gap: .125rem; }
 .page-unpublished .st-selectableRow__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .page-caption { color: var(--st-semantic-text-secondary); font-size: .875rem; }
+.page-link .st-selectableRow__caption { overflow: visible; }
+.page-meta { display: flex; align-items: center; gap: .5rem; }
+.page-when { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-access { flex: none; }
+.page-access svg { display: block; }
+.page-access[data-alert] .st-tooltip__trigger { color: var(--st-semantic-feedback-error); }
 
 .page-tools { display: flex; margin-inline-end: -.25rem; }
 .page-tools > .st-tooltip { align-items: center; padding-inline: .25rem; }

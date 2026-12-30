@@ -9,7 +9,9 @@
   import ArtifactPublication from './ArtifactPublication.svelte';
   import CompactPageRow from './CompactPageRow.svelte';
   import PublishVersion from './PublishVersion.svelte';
+  import PublicAccessDialog from './PublicAccessDialog.svelte';
   import Sharing from './Sharing.svelte';
+  import type { AccessChoice, VisibilityData } from './public-access.ts';
 
   let { account }: { account: SiteAccount } = $props();
   const workspaceRef = 'personal';
@@ -26,6 +28,7 @@
   let versionPage = $state<PageSummary>();
   let versionBusy = $state(false);
   let moderationPage = $state<PageSummary>();
+  let visibilityRequest = $state<{ entry: PageSummary; choice: AccessChoice }>();
   let deleting = $state<PageSummary>();
   let deleteError = $state('');
   let publishing = $state(false);
@@ -43,7 +46,7 @@
   const cancel = $derived($translate('Annuler', 'Cancel'));
   const close = $derived($translate('Fermer', 'Close'));
   const canPublish = $derived(account.approved && !account.readOnly);
-  const modalOpen = $derived(publishing || creatingArtifact || !!versionPage || !!moderationPage || !!deleting);
+  const modalOpen = $derived(publishing || creatingArtifact || !!versionPage || !!moderationPage || !!deleting || !!visibilityRequest);
   const primary = $derived.by(() => {
     if (adminView) return account.artifacts && !account.readOnly ? 'access' : undefined;
     if (!account.approved || (!account.artifacts && account.readOnly)) return undefined;
@@ -69,6 +72,21 @@
     dialogReturnFocus = opener;
     if (adminView) moderationPage = entry;
     else versionPage = entry;
+  }
+
+  function openVisibility(entry: PageSummary, choice: AccessChoice, opener: HTMLElement) {
+    dialogReturnFocus = opener;
+    visibilityRequest = { entry, choice };
+  }
+
+  function updateVisibility({ visibility, publicState, olderVersionVisible }: VisibilityData) {
+    const id = visibilityRequest?.entry.id;
+    entries = entries?.map((entry) => entry.id === id ? { ...entry, visibility, publicState, olderVersionVisible } : entry);
+  }
+
+  function closeVisibility() {
+    visibilityRequest = undefined;
+    void restoreDialogFocus();
   }
 
   async function closeVersions(refresh = false, url?: string) {
@@ -262,6 +280,7 @@
         {#each entries as entry (entry.id)}
           <CompactPageRow {entry} {primary} {busy} phone={phone.current} canDelete={!account.readOnly}
             onprimary={(opener) => openPrimary(entry, opener)} onremove={(opener) => openDelete(entry, opener)}
+            onvisibility={!adminView && account.artifacts && canPublish ? (choice, opener) => openVisibility(entry, choice, opener) : undefined}
             oncopy={announce} />
         {/each}
       </ul>
@@ -294,6 +313,11 @@
   {/if}
   <div class="pages-sr-only" role="status">{announcement}</div>
 </main>
+
+{#if visibilityRequest}
+  <PublicAccessDialog pageId={visibilityRequest.entry.id} title={visibilityRequest.entry.title} request={visibilityRequest.choice}
+    onupdate={updateVisibility} onclose={closeVisibility} />
+{/if}
 
 {#if publishing}
   <Modal open class="pages-modal" title={publicationTitle} closeLabel={close} dismissible={!busy} onclose={closePublishing}>
