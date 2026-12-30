@@ -84,6 +84,7 @@
   - [ ] Gate uploads and options on the conversation and its control lease.
   - [ ] Build the attached message, protect retries and project transcript proof.
   - [x] Define the tool policy, terminal line and public transcript text.
+  - [x] Integrate attachment references and retries into the native input and acknowledgement path.
 - [ ] **Lot 3 — Focused verification and handoff**
   - [ ] Run `tests/workstation/remote-agent/session-files*.spec.ts` and `tests/workstation/conversation/session-file-proof.spec.ts` against synthetic fixtures.
   - [ ] Record the site handoff, evidence and live checks in the requested report.
