@@ -71,9 +71,10 @@ export const pages: Entry = {
   async worker(slot, root, assets) {
     const values = await readBindings(slot, files, root);
     const { parsePagesOptions, createPagesService } = await import('../../../packages/pages/server/app.ts');
-    const policy = readPolicyOption(slot.options.PAGES_PUBLIC_READS_JSON);
+    const env = slot.options as Record<string, string>;
+    const policy = readPolicyOption(env.PAGES_PUBLIC_READS_JSON);
     const options = {
-      ...parsePagesOptions({ ...slot.options as Record<string, string>, ...Object.fromEntries(values),
+      ...parsePagesOptions({ ...env, ...Object.fromEntries(values),
         PAGES_SESSION_DATABASE_URL: values.get('DATABASE_URL') }),
       ...(policy && { publicReadTimeoutMs: policy.lookupTimeoutMs, reportRead: true }),
     };

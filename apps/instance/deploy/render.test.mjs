@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parseReadPolicy } from '../../../packages/cluster-mesh/src/security/read-policy.ts';
 import { parseConfig } from '../config.ts';
 import { filesPart, readNginxFiles } from './files.mjs';
 import { rollout } from './rollout.mjs';
@@ -17,6 +18,9 @@ const remoteValues = {
   REMOTE_V1_EXPIRES_AT: new Date(Date.now() + 7 * 86400000).toISOString(),
 };
 const values = { ...remoteValues, PAGES_REPORT_CONTACT: 'reports@support.test' };
+const policyFile = 'pages-public-content.v1.json';
+const policyText = readFileSync(new URL('./public-reads/' + policyFile, import.meta.url), 'utf8');
+const readPolicy = JSON.parse(policyText);
 const keys = {
   'remote-oidc': ['REMOTE_OIDC_CLIENT_SECRET'],
   'remote-session': ['REMOTE_SESSION_KEY'],
@@ -37,9 +41,9 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const input = join(root, 'values.json'), out = join(root, 'out');
   mkdirSync(out, { mode: 0o755 });
-  const render = (data = values, tier = 'preprod', extra = [], image = digest, dir = out) => {
+  const render = (data = values, tier = 'preprod', extra = [], image = digest, dir = out, nodeArgs = []) => {
     writeFileSync(input, typeof data === 'string' ? data : JSON.stringify(data));
-    const result = spawnSync(process.execPath, [fileURLToPath(new URL('render.mjs', import.meta.url)),
+    const result = spawnSync(process.execPath, [...nodeArgs, fileURLToPath(new URL('render.mjs', import.meta.url)),
       '--tier', tier, '--digest', image, '--values', input, '--out', dir, ...extra], { encoding: 'utf8' });
     assert.ifError(result.error);
     assert.equal(result.stdout, '');
@@ -78,6 +82,7 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   const bound = tier === 'prod' ? '200' : '100';
   for (const [key, value] of Object.entries({ ...remoteValues, REMOTE_UTC_ERROR_BOUND_MS: bound })) assert.equal(local.options[key], value);
   assert.equal(local.options.PAGES_REPORT_CONTACT, undefined);
+  assert.equal(local.options.PAGES_PUBLIC_READS_JSON, undefined);
   const domain = (tier === 'prod' ? '' : 'preprod.') + 'remote.sent-tech.ca';
   assert.equal(local.options.REMOTE_PUBLIC_ORIGIN, 'https://' + domain);
   const siteHost = domain.replace('remote.', 'pages.');
@@ -87,6 +92,8 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   assert.deepEqual(site.hosts, [siteHost, '{uuid}.' + siteHost, publicBase, '{uuid}.' + publicBase]);
   assert.equal(site.options.PAGES_PUBLIC_BASE, publicBase);
   assert.equal(site.options.PAGES_REPORT_CONTACT, values.PAGES_REPORT_CONTACT);
+  assert.equal(site.options.PAGES_PUBLIC_READS_JSON, JSON.stringify(readPolicy));
+  assert.equal(readPolicy.addressSource, 'off');
   assert.equal(site.options.PAGES_UPLOAD_ATTEMPTS_PER_HOUR, '120');
   const deployment = docs.find(d => d.kind === 'Deployment');
   assert.equal(deployment.metadata.name, 'remote');
@@ -157,6 +164,47 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   for (const [name, text] of Object.entries(sql.data)) assert.equal(text, source('sql/' + name));
   assert.equal(render(values, tier).stderr.trim(), 'out');
   assert.equal(readFileSync(join(out, 'rollout.yaml'), 'utf8'), rollout);
+});
+
+test('rejects missing, duplicate and invalid reviewed policies for both tiers', t => {
+  const { out, render } = fixture(t);
+  for (const tier of ['preprod', 'prod']) {
+    const input = { ...values, REMOTE_UTC_ERROR_BOUND_MS: tier === 'prod' ? '200' : '100' };
+    for (const text of [null, policyText.replace('"version": 1', '"version": 1, "version": 1'),
+      JSON.stringify({ ...readPolicy, lookupTimeoutMs: 5001 })]) {
+      // Substitute only the policy read in the renderer process. The checkout stays intact.
+      const hook = `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        const read = fs.readFileSync;
+        fs.readFileSync = (path, ...args) => {
+          if (!String(path).endsWith('/public-reads/${policyFile}')) return read(path, ...args);
+          const text = ${JSON.stringify(text)};
+          if (text === null) throw new Error('ENOENT');
+          return text;
+        };
+        syncBuiltinESMExports();
+      `;
+      const result = render(input, tier, [], digest, out, ['--import', 'data:text/javascript,' + encodeURIComponent(hook)]);
+      assert.equal(result.status, 1);
+      assert.equal(result.stderr.trim(), 'PAGES_PUBLIC_READS_JSON');
+      assert.deepEqual(readdirSync(out), []);
+    }
+  }
+});
+
+test('validates a closed v1 policy including subordinate scopes and operational bounds', () => {
+  assert.deepEqual(parseReadPolicy(readPolicy), readPolicy);
+  for (const patch of [
+    { version: 2 }, { route: 'pages-files' }, { addressSource: 'x-forwarded-for' }, { paused: 'false' },
+    { unknown: true }, { maxKeysPerMap: 8193 }, { lookupTimeoutMs: 0 },
+    { visitorPauseSeconds: 61 }, { retrySeconds: -1 },
+    { all: { ...readPolicy.all, perSecond: Number.MAX_SAFE_INTEGER + 1 } },
+    { all: { ...readPolicy.all, inFlight: 49 } }, { page: { ...readPolicy.page, inFlight: 37 } },
+    { page: { ...readPolicy.page, burst: readPolicy.all.burst + 1 } },
+    { visitor: { ...readPolicy.visitor, inFlight: readPolicy.all.inFlight + 1 } },
+    { visitor: { ...readPolicy.visitor, extra: 5 } }, { visitor: [] },
+  ]) assert.throws(() => parseReadPolicy({ ...readPolicy, ...patch }), /^Error: PAGES_PUBLIC_READS_JSON$/);
 });
 
 test('the Pages Job applies the files as their owner, then tries the changes of the server with its login', t => {

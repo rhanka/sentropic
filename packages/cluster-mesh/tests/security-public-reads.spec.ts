@@ -40,7 +40,7 @@ test('refills all and page buckets independently without debiting on refusal', (
 test('releases each concurrency place once and charges no tokens for busy requests', () => {
   const limit = { perSecond: 10, burst: 5, inFlight: 1 };
   const gate = createReadGate({
-    ...policy, all: { ...limit, inFlight: 2 }, page: limit, visitor: limit, maxKeysPerMap: 3,
+    ...policy, all: { ...limit, burst: 6, inFlight: 2 }, page: limit, visitor: limit, maxKeysPerMap: 3,
   }, () => 0);
   const first = admitted(gate({ page: 'a', visitor: '1' }));
   const busy = { status: 503, reason: 'busy', retryAfter: 5 };
