@@ -43,6 +43,6 @@
 - [x] Validate policy, pin both tiers and provide the operator routes.
 - [x] Verify policy requirements for both tiers in `render.test.mjs`.
 - [x] Gate the public wildcard before relay.
-- [ ] Cover provenance, refusals and cleanup in `public-reads.test.ts`.
+- [x] Cover provenance, refusals and cleanup in `public-reads.test.ts`.
 - [ ] Render private download logs in both tiers and document release and rollback.
 - [ ] Qualify the integrated image, nginx and preproduction route.
