@@ -261,8 +261,8 @@ test('an admin can reduce and revoke access from the page list without opening t
     }
   });
   await page.goto(site);
-  await page.getByRole('button', { name: 'All pages' }).click();
-  await page.getByRole('button', { name: 'Manage access' }).click();
+  await page.getByRole('tab', { name: 'All pages' }).click();
+  await page.getByRole('button', { name: 'Manage access, ' + title }).click();
   const dialog = page.getByRole('dialog', { name: /Manage access to/ });
   await dialog.getByRole('button', { name: 'Change to viewer' }).click();
   await dialog.getByText('Viewer', { exact: true }).waitFor();
@@ -344,8 +344,9 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
 
   const title = 'Browser package witness';
   await page.goto(site);
-  await page.getByRole('button', { name: 'Upload individual files' }).click();
+  await page.getByRole('button', { name: 'Publish', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Publish a page' });
+  await dialog.getByRole('button', { name: 'Upload individual files' }).click();
   await dialog.getByRole('textbox', { name: 'Title' }).fill(title);
   await dialog.getByRole('button', { name: 'Prepare upload' }).click();
   const link = dialog.getByRole('link', { name: 'Open upload page' });
@@ -429,7 +430,11 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
   const receipt = await published.json();
   assert.equal(receipt.commitState, 'committed');
   const { artifactId, releaseId } = receipt.output;
-  await page.getByRole('link', { name: title }).waitFor();
+  await dialog.waitFor({ state: 'hidden' });
+  const publishedPage = page.locator('.page-list').getByRole('listitem').first().getByRole('link', { name: title });
+  await publishedPage.waitFor();
+  assert.equal(await publishedPage.getAttribute('href'), '/p/' + artifactId);
+  assert.equal(await page.getByRole('link', { name: 'Open page' }).getAttribute('href'), receipt.output.stableUrl);
   assert.deepEqual(cspBlocked, []);
 
   // The published package is the current release, byte-identical in the v1 bucket.

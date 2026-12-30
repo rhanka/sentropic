@@ -5,6 +5,7 @@
 - [ ] Identical simultaneous comment readings of one person in one session are shared; at most three store readings at a time per pod.
 - [ ] A person can judge and approve a page deletion asked by an AI, in French or English; the AI never approves.
 - [ ] Server and reader: a comment reaches the session by itself, the page shows who listens, and the owner can stop it.
+- [x] Ship the compact Pages list approved on 29 December, with direct opening, row actions, and dialog-based publishing.
 
 ## Scope / Guardrails
 - [x] Scope limited to the Allowed Paths below, in worktree `tmp/mesh-levels` on branch `feat/pages-comment-follow`, on top of `feat/pages-comment-origin`.
@@ -30,6 +31,7 @@
   - [x] `packages/pages/server/comments/read-gate.ts`
   - [x] `packages/pages/server/comments/read.ts`
   - [x] `packages/pages/server/comments-authority-v0.ts`
+  - [x] `packages/pages/shell/**`
   - [x] `packages/pages/tests/**`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
@@ -106,6 +108,15 @@
   - [x] Pages-local `required` lists of `artifacts_publish`, `artifacts_delete`, `artifacts_revert` in `tools/list`; owner told that claude.ai drops "Always allow" once for these four tools (the three schemas plus the `artifacts_ensure` description).
   - [x] Delete double bound to the first key; retry with the same key; a different key with that reference gets `confirmation_invalid` (403, no new link).
   - [x] Real-database proof in `packages/pages/tests/artifacts-host.test.ts`: same key, same reference; another key refused.
+- [x] **Compact list (from `origin/main`, PR feat/pages-compact-list)**
+  - [x] Render linked title and publication date, with an unpublished state; compact rows, responsive actions, dialog publishing.
+  - [x] Localize publishing and managed-access errors and dates in French and English.
+  - [x] Covered by `tests/page-list.test.ts`; shell exercised at 360, 390 and 1440 px in both languages and themes.
+- [ ] **Lot 1 finish — Person parameter and icon screen (DESIGN-3 section 4)**
+  - [ ] Server: a person parameter for waiting/stamping, per-person follow rows and stop, tool words for that person.
+  - [ ] Screen: one agent icon and its menu on the panel title line; short status words; per-comment waiting word.
+  - [ ] Tests: two people on one page, browser test of the icon/menu with 390/1440 light/dark screenshots as CI artifact.
+  - [ ] Switch `PAGES_FOLLOW_SENDING` off proves the page unchanged.
 - [ ] **Lot N — Final validation**
   - [ ] Independent review of the branch.
   - [ ] CI green, database suite included (`make test-pages`, `test-pages-db`).
