@@ -27,7 +27,7 @@
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
-- [x] BRBAR-EX1 allows `.github/workflows/ci.yml` to upload the synthetic composer captures from the existing Remote browser job. Rollback removes only the upload step.
+- [x] BR3012b-EX1 allows `.github/workflows/ci.yml` to upload the synthetic composer captures from the existing Remote browser job. Rollback removes only the upload step.
 
 ## AI Flaky tests
 - [x] Browser fixtures use synthetic data and require no AI provider.
@@ -49,6 +49,6 @@
   - [x] Match the approved row, preserve the newer typography and keep field notices in the field.
 - [ ] **Lot 3 — GitHub browser gate**
   - [x] Cover pending, confirmed, refused, unknown and consecutive sends with the browser fixtures.
-  - [ ] Update delivery and layout assertions in the existing browser gate.
-  - [ ] Capture the bar at 390 and 1440 px in light and dark.
+  - [x] Update delivery and layout assertions in the existing browser gate.
+  - [x] Capture the bar at 390 and 1440 px in light and dark.
   - [ ] Confirm GitHub results after integration.

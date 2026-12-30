@@ -2019,6 +2019,13 @@ jobs:
       - name: Drive the Remote screens from source with a real browser
         if: matrix.suite == 'remote-browser'
         run: make -f packages/remote/Makefile test-remote-login ENV=test-ci-remote
+      - name: Upload Remote composer screenshots
+        if: ${{ !cancelled() && matrix.suite == 'remote-browser' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: remote-composer-screenshots
+          overwrite: true
+          path: tmp/remote-login-shots/remote-composer-*.png
       - name: Test Pages from source
         if: matrix.suite == 'pages-joint'
         run: make test-pages ENV=test-ci-pages

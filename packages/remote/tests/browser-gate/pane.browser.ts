@@ -59,6 +59,7 @@ async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | '
     name: names[lang][index], workspaceName: capture ? projects[index] : 'sentropic',
     workspaceId: capture ? 'fixture-' + projects[index] : 'ws-live',
     ...(waiting && index >= 4 ? { workStatus: 'waiting' } : {}),
+    ...(capture && index === 1 ? { summary: { model: 'gpt-6.2-sol' } } : {}),
   }])));
   await page.reload();
   const desk = await workstation(t, live, [...shares].sort(), 'state.active', { workspaceId: 'ws-live' }, turn.events);
@@ -339,7 +340,23 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
       })), [['15px', '21px', '400'], ['15px', '21px', '400']]);
       assert.deepEqual(await metrics(page.locator('.remote-name > strong')), ['14px', '21px']);
       assert.deepEqual(await metrics(conversation.locator('textarea')), phone ? ['16px', '22px'] : ['15px', '21px']);
-      assert.deepEqual(await metrics(conversation.locator('.compose > [role=status]')), ['11px', '17px']);
+      const composer = conversation.locator('.compose');
+      const input = composer.getByRole('textbox');
+      const send = composer.getByRole('button', { name: messages['chat.send'][lang], exact: true });
+      assert.equal(await composer.getByRole('button').count(), 1);
+      assert.equal(await composer.getByRole('status').count(), 0);
+      assert.equal(await composer.getByText('GPT-6.2 sol', { exact: true }).count(), 1);
+      assert.equal(await composer.getByText(lang === 'fr' ? 'Inconnu' : 'Unknown', { exact: true }).count(), 1);
+      assert.deepEqual(await metrics(composer.locator('.setting').first()), ['11px', '17px']);
+      const bounds = (await send.boundingBox())!;
+      const bar = (await composer.boundingBox())!;
+      assert.deepEqual([bounds.width, bounds.height, bar.y + bar.height - bounds.y - bounds.height], [32, 32, 8]);
+      if (phone) {
+        assert.equal(await send.evaluate(button => {
+          const { left, bottom } = button.getBoundingClientRect();
+          return document.elementFromPoint(left - 5, bottom + 7) === button;
+        }), true);
+      }
       assert.deepEqual(await metrics(conversation.locator('.chat-message-action-button').first()), ['13px', '19px']);
       if (phone) {
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
@@ -347,6 +364,26 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
       }
       if (device === 'desktop') assert.equal(await page.locator('.xterm').count(), 0);
       await capture('conversation');
+      if (lang === 'fr') {
+        const shot = (state: string) => page.screenshot({
+          path: `/shots/remote-composer-${phone ? 390 : 1440}-${theme}-${state}.png`, animations: 'disabled',
+        });
+        await input.fill('Vérifie le retour du focus.');
+        await send.and(page.locator(':enabled')).waitFor();
+        await shot('draft');
+        const running = tape('menu-in-progress');
+        running.user('Vérifie la navigation au clavier.');
+        running.words('Je vérifie le retour du focus.');
+        desk.goOn(running.events);
+        const stop = composer.getByRole('button', { name: messages['chat.stop'].fr, exact: true });
+        await stop.waitFor();
+        const [left, right] = [(await stop.boundingBox())!, (await send.boundingBox())!];
+        assert.deepEqual([left.width, left.height, left.y], [32, 32, right.y]);
+        assert.ok(left.x + left.width < right.x);
+        assert.equal(await send.isDisabled(), true);
+        assert.equal(await input.inputValue(), 'Vérifie le retour du focus.');
+        await shot('running');
+      }
       if (device === 'phone') {
         await page.getByRole('button', { name: messages['pane.navigation'][lang], exact: true }).click();
         await open.waitFor({ timeout: 2000 });
