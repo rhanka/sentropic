@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { build } from 'esbuild';
 import { compile } from 'svelte/compiler';
+import { designSystemParts } from './design-system-parts';
 
 import { createFrenchAuthUiLabels } from '../src/labels.js';
 
@@ -30,6 +31,7 @@ const compileMagicLinkComponents = async (): Promise<{
     format: 'esm',
     conditions: ['svelte', 'node'],
     plugins: [
+      designSystemParts,
       {
         // The <st-login-screen> registration is browser-only; SSR renders the tag alone.
         name: 'stub-design-system-elements',

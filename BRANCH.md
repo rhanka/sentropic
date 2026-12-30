@@ -43,6 +43,7 @@
   - [x] `packages/cluster-mesh/**` (version 0.56.1: answer Claude questions from the page)
   - [x] `package-lock.json`, `api/package-lock.json`
   - [x] `scripts/ci/**`
+  - [x] `packages/auth-ui/tests/**` (test preparation only)
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -140,3 +141,6 @@
   - [x] Put Confirm and Cancel in one equal-width row on question cards and retain the tool permission choices.
   - [x] Use action titles and simple buttons for Remote disconnect, session stop, terminal paste and workstation enrollment.
   - [x] Require confirmation before clearing a draft and focus Cancel first.
+- [x] **Lot 11 — PR 1443 GitHub gate**
+  - [x] Remove the blank rows that a question fieldset laid out from its markup.
+  - [x] Compile only the used design system components in the auth-ui rendering tests, whose preparation reached its 10 s limit.
