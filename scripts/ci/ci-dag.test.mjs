@@ -14,7 +14,7 @@ test('the PostgreSQL Pages lane produces the public access browser artifact', ()
   const steps = workflow.jobs['test-api-unit-integration'].steps;
   const run = steps.find((step) => step.run?.includes('test-pages-db'));
   assert.equal(run.if, "matrix.suite == 'pages-postgres'");
-  assert.match(run.run.trimEnd(), /PAGES_PUBLIC_ACCESS_SCREENSHOTS=1 ENV=test-ci-pages$/);
+  assert.match(run.run.trimEnd(), /PAGES_PUBLIC_ACCESS_SCREENSHOTS=1 PAGES_FOLLOW_SCREENSHOTS=1 ENV=test-ci-pages$/);
   const upload = steps.find((step) => step.with?.name === 'public-access-screenshots');
   assert.ok(steps.indexOf(run) < steps.indexOf(upload));
   assert.equal(upload.if, "${{ !cancelled() && matrix.suite == 'pages-postgres' }}");
@@ -22,6 +22,11 @@ test('the PostgreSQL Pages lane produces the public access browser artifact', ()
   assert.equal(upload.with.path, 'tmp/pages-db/test-ci-pages-public-access-screenshots/**/*.png');
   assert.equal(upload.with.overwrite, true);
   assert.equal(upload.with['if-no-files-found'], 'error');
+  const followUpload = steps.find((step) => step.with?.name === 'comment-follow-screenshots');
+  assert.ok(steps.indexOf(run) < steps.indexOf(followUpload));
+  assert.equal(followUpload.if, "${{ !cancelled() && matrix.suite == 'pages-postgres' }}");
+  assert.equal(followUpload.with.path, 'tmp/pages-db/test-ci-pages-comment-follow-screenshots/**/*.png');
+  assert.equal(followUpload.with['if-no-files-found'], 'error');
 });
 
 test('should keep CI candidate producers and consumers independent of the deployment registry', () => {

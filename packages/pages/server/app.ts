@@ -7,7 +7,8 @@ import { assertSafeId, createPageStore, createS3Clients, type FetchFn, releasePr
 import { createPageAccess } from './adapters/sharing-s3.ts';
 import { createZipReader } from './adapters/zip.ts';
 import { createV0CommentsAuthority } from './comments-authority-v0.ts';
-import { openPagesComments } from './comments/comments.ts';
+import { openPagesComments, type PagesComments } from './comments/comments.ts';
+import { createPageWrites } from './comments/page-writes.ts';
 import { withinReadTime } from './comments/read-retry.ts';
 import type { PageMetadata, SiteActor } from './ports.ts';
 import { isReaderScript } from './reader-agent-payload.ts';
@@ -20,6 +21,8 @@ import { constructPages, createPagesDrain, type OnClose, type PagesLifecycle } f
 import type { PagesOptions } from './options.ts';
 import { createPagesMcpAuth } from './v1/mcp-auth.ts';
 import { createPagesModeration } from './v1/moderation.ts';
+import { createFollowRows } from './v1/follow-rows.ts';
+import { createFollowAddress, createFollowService } from './v1/follow-service.ts';
 import { defaultProtection } from './v1/public-checks.ts';
 import { createPublicPages } from './v1/public-pages.ts';
 import { publicRoot } from './v1/public-root.ts';
@@ -121,8 +124,18 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
         },
       });
       const authority = createArtifactCommentsAuthority(host, reader);
+      const pageWrites = createPageWrites();
+      // The follow reads through the comments service, and the comments
+      // service shows the follow state: each reaches the other later.
+      const commentsRef: { current?: PagesComments<SiteActor> } = {};
+      const followService = createFollowService({ rows: createFollowRows(registryPool!, scope), pageWrites,
+        settings: { sending: options.followSending },
+        readWaiting: (principal, pageId, signal) => commentsRef.current!.listArtifactCommentsAsPrincipal(principal, pageId, signal),
+        openAsPrincipal: (principal, pageId) => authority.openAsPrincipal(principal, pageId) });
       const comments = openPagesComments(options.comments, { capabilities: authority.capabilities, resolver: authority.resolver,
-        authorship: authority.authorship, decisions: { resolve: async () => null } }, { assets, authority, readOnly, artifactAuthority: true });
+        authorship: authority.authorship, decisions: { resolve: async () => null } },
+      { assets, authority, readOnly, artifactAuthority: true, pageWrites, follow: followService });
+      commentsRef.current = comments;
       onClose(() => comments.close().catch(() => log('Pages comments database shutdown failed')));
       return {
         artifacts, probe: artifacts.ready,
@@ -131,7 +144,8 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
           v1: { artifacts: { ...artifacts, actor: auth.artifactsActor }, reader, sharing, browserUpload: artifacts.browserUpload,
             moderation: createPagesModeration(host, Boolean(publicPages)), publicPages, countUpload: artifacts.countUpload,
             publishUploadedFiles: artifacts.publishUploadedFiles, readOnly,
-            mcpAuth: createPagesMcpAuth({ siteOrigin: site, oidcIssuer: sessionOptions.issuer, env: options.mcp }).mcp },
+            mcpAuth: createPagesMcpAuth({ siteOrigin: site, oidcIssuer: sessionOptions.issuer, env: options.mcp }).mcp,
+            follow: createFollowAddress(followService), followService },
           ready: artifacts.ready,
         }),
         rawRoute: createRawRouter(site, { assets, artifactReader: reader, commentsEnabled: comments.enabled, separateBase, log }),

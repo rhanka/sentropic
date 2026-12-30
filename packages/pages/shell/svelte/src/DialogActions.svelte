@@ -3,7 +3,8 @@
   import { publicAccessCopy as copy } from '../../../core/src/public-access-copy.ts';
   import { translate } from './locale.ts';
 
-  let { mode = 'confirm', onaccept, ondismiss, busy = false, danger = false, size = 'md', submit }: {
+  let { mode = 'confirm', onaccept, ondismiss, busy = false, danger = false, size = 'md', submit,
+    acceptLabel, acceptDescribedBy, acceptBusy }: {
     mode?: 'confirm' | 'retry' | 'message';
     onaccept?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
     ondismiss: () => void;
@@ -11,6 +12,9 @@
     danger?: boolean;
     size?: 'sm' | 'md';
     submit?: { form: string; label: string; disabled: boolean };
+    acceptLabel?: string;
+    acceptDescribedBy?: string;
+    acceptBusy?: boolean;
   } = $props();
 </script>
 
@@ -18,6 +22,7 @@
   <Button type="submit" form={submit.form} disabled={busy || submit.disabled}>{submit.label}</Button>
 {:else if mode !== 'message'}
   <Button {size} variant={danger ? 'danger' : 'primary'} aria-disabled={busy}
+    aria-label={acceptLabel} aria-describedby={acceptDescribedBy} aria-busy={acceptBusy}
     onclick={(event) => { if (!busy) onaccept?.(event); }}>
     {mode === 'confirm' ? $translate(...copy.confirm) : $translate(...copy.retry)}
   </Button>

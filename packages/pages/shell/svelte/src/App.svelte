@@ -122,11 +122,11 @@
       await downloadComments(managedArtifactId, format);
     } catch (cause) {
       error = pageError(cause, $translate('Impossible de télécharger les commentaires.', 'The comments could not be downloaded.'), {
-        denied: $translate('Vous n’avez pas accès aux commentaires de cette page.', 'You do not have access to the comments of this page.'),
-        forbidden: $translate('Acceptez d’abord de lire cette page.', 'Agree to read this page first.'),
-        export_busy: $translate('D’autres téléchargements sont en cours. Réessayez dans quelques secondes.',
+        denied: $translate('Tu n’as pas accès aux commentaires de cette page.', 'You do not have access to the comments of this page.'),
+        forbidden: $translate('Accepte d’abord de lire cette page.', 'Agree to read this page first.'),
+        export_busy: $translate('D’autres téléchargements sont en cours. Réessaie dans quelques secondes.',
           'Other downloads are running. Try again in a few seconds.'),
-        export_timeout: $translate('Le téléchargement a pris trop de temps et a été arrêté. Réessayez plus tard.',
+        export_timeout: $translate('Le téléchargement a pris trop de temps et a été arrêté. Réessaie plus tard.',
           'The download took too long and was stopped. Try again later.'),
       });
     } finally {

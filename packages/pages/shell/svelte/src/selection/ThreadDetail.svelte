@@ -2,7 +2,7 @@
   import { getContext, tick, untrack } from 'svelte';
   import { Button, CommentComposer, IconButton, resolveReviewLabels, type ThreadPanelProps } from '@sentropic/design-system-svelte';
   import { canEditOrDeleteComment, type ReviewThread } from '@sentropic/design-system-review-core';
-  import { ArrowLeft, CheckCheck, CircleAlert, CircleCheck, Pencil, Trash, Undo2, X } from '@lucide/svelte';
+  import { ArrowLeft, CheckCheck, CircleAlert, Pencil, Trash, Undo2, X } from '@lucide/svelte';
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import { locale, translate } from '../locale.ts';
   import { CommentsRequestError } from '../reader-comments.ts';
@@ -42,6 +42,7 @@
   let editing = $state<string>();
   let deleting = $state<string>();
   let approving = $state<string>();
+  let approvalDismissed = $state<string>();
   let approvalAlert = $state<{ id: string; outcome: 'changed' | 'failed' | 'hiddenCharacters' }>();
 
   async function approve(id: string, revision: string, body: string, createdAt: string, button: HTMLElement) {
@@ -207,7 +208,7 @@
               <DialogActions size="sm" danger {busy} onaccept={() => remove(message.id)} ondismiss={cancel} />
             </div>
           </div>
-        {:else if mine && !closed && !editing && !deleting && approvalAction?.() &&
+        {:else if mine && !closed && !editing && !deleting && approvalDismissed !== message.id && approvalAction?.() &&
           originRow?.origin === 'ai' && originRow.revision && originRow.body === message.body}
           {@const copy = commentApprovalLabels($locale, message.createdAt)}
           {@const helpId = approvalId + '-' + message.id}
@@ -216,14 +217,13 @@
           <div class="approval">
             {#if alert}
               <span id={helpId} role="alert"><CircleAlert size={14} aria-hidden="true"/><span>{copy[alert]}</span></span>
-            {:else}
-              <span id={helpId}>{copy.help}</span>
             {/if}
-            <Button size="sm" variant="secondary" aria-disabled={busy} aria-busy={approving === message.id}
-              aria-describedby={helpId} aria-label={copy.name}
-              onclick={event => approve(message.id, revision, message.body, message.createdAt, event.currentTarget)}>
-              <CircleCheck size={15} aria-hidden="true"/>{copy.button}
-            </Button>
+            <div class="controls">
+              <DialogActions size="sm" {busy} acceptLabel={copy.name} acceptBusy={approving === message.id}
+                acceptDescribedBy={alert ? helpId : undefined}
+                onaccept={event => approve(message.id, revision, message.body, message.createdAt, event.currentTarget)}
+                ondismiss={() => { approvalDismissed = message.id; }} />
+            </div>
           </div>
         {/if}
       {/if}
@@ -247,11 +247,12 @@
   .meta,.confirm {justify-content:space-between}
   .confirm {margin-block:8px; flex-wrap:wrap}
   .confirm-title {display:grid; justify-items:center; gap:4px}
-  .approval {display:flex; align-items:center; justify-content:flex-end; gap:12px;
+  .approval {display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap;
     margin:8px 0 6px auto; max-width:85%;
     --st-component-button-anatomy-density-sm-fontSize:12px}
-  .approval > span {flex:1; font-size:11px; line-height:16px; color:var(--muted); text-wrap:balance}
-  .approval > [role=alert] {display:flex; gap:6px; color:var(--st-semantic-text-primary); font-weight:550}
+  .approval > [role=alert] {flex:1 1 100%; display:flex; gap:6px; justify-content:flex-end;
+    font-size:11px; line-height:16px; color:var(--st-semantic-text-primary); font-weight:550; text-wrap:balance}
+  .approval .controls {display:flex; align-items:center; gap:4px}
   .approval > [role=alert] :global(svg) {flex:none; margin-top:1px}
   .approval :global(button) {flex:none; white-space:nowrap}
   .approval :global(button.st-button--sm) {min-height:36px}

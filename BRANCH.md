@@ -4,6 +4,10 @@
 
 - [x] Supply authorized page lists and the sharing dialog with public visibility data.
 - [x] Deliver the approved public-access controls and wire browser screenshot capture.
+- [ ] A signed follow question tells whether a comment of the page owner waits, with no text and no new secret.
+- [ ] Identical simultaneous comment readings of one person in one session are shared; at most three store readings at a time per pod.
+- [ ] A person can judge and approve a page deletion asked by an AI, in French or English; the AI never approves.
+- [ ] Server and reader: a comment reaches the session by itself, the page shows who listens, and the owner can stop it.
 
 ## Scope / Guardrails
 
@@ -63,10 +67,32 @@
   - `scripts/ci/ci-unit-graph.test.mjs`
   - `scripts/ci/publishable-ci-wiring.test.mjs`
   - `packages/remote/tests/repository/ci-workflow.repo-test.ts`
+  - `packages/pages/server/comments/comment-follow.ts`
+  - `packages/pages/server/comments/page-writes.ts`
+  - `packages/pages/server/comments/comments.ts`
+  - `packages/pages/server/comments/read-retry.ts`
+  - `packages/pages/server/comments/read-share.ts`
+  - `packages/pages/server/comments/read-gate.ts`
+  - `packages/pages/server/comments/read.ts`
+  - `packages/pages/server/comments-authority-v0.ts`
+  - `packages/pages/server/v1/follow-question.ts`
+  - `packages/pages/server/v1/follow-rows.ts`
+  - `packages/pages/server/v1/follow-service.ts`
+  - `packages/pages/server/v1/comments-authority.ts`
+  - `packages/pages/server/v1/comments-tool.ts`
+  - `packages/pages/server/options.ts`
+  - `packages/pages/docs/mcp.md`
+  - `packages/pages/deploy/v1/k8s/base/ingress.yaml`
+  - `packages/pages/shell/**`
+  - `packages/pages/tests/**`
+  - `apps/joint/src/config.ts`
+  - `apps/instance/uses/pages.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `.track/**`
+  - `tmp/conductor-perf/**`
   - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `packages/pages/server/v1/migrations/**`
@@ -80,6 +106,13 @@
 - [x] BRPA-EX1 allows the named shell, tests and CI paths for the approved screen and screenshot artifact. The existing Pages PostgreSQL lane runs the browser tests. Roll back the screen and artifact commits independently of the data handoff.
 - [x] Keep screenshot capture and upload on the main PostgreSQL shard and check both shard invocations.
 - [x] Correct the API and shell types, keep select focus after Escape, and apply the December 30 confirmation and copy decisions.
+- [x] BR1414-EX1 allows `packages/pages/server/router.ts` and `packages/pages/server/app.ts` for the follow address and its wiring; rollback: revert the wiring lines.
+- [x] BR1414-EX2 allows `packages/pages/docs/mcp.md` so the tool document names `waiting` and the follow tool; rollback: revert.
+- [x] BR1414-EX3 allows `packages/pages/deploy/v1/k8s/base/ingress.yaml` so the follow address is public on the site host like `api/comments`; rollback: remove the alternative.
+- [x] BR1414-EX4 allows `packages/pages/shell/svelte/src/**` for the listener display and stop; rollback: revert the shell commits.
+- [x] BR1414-EX5 allows `apps/joint/src/config.ts` and `apps/instance/uses/pages.ts` for the `PAGES_FOLLOW_SENDING` operator switch; rollback: remove the accepted name in each list.
+- [x] BR1414-EX6 allows `packages/pages/Makefile` and `.github/workflows/ci.yml` for the `comment-follow-screenshots` artifact, opt-in only; rollback: remove the two blocks and the upload step.
+- [x] BR1414-EX7 allows `packages/remote/tests/repository/ci-workflow.repo-test.ts` whose pipeline contract compares the whole `test-pages-db` command; rollback: remove the variable from the workflow and the expectation together.
 
 ## AI Flaky tests
 
@@ -115,3 +148,10 @@
   - [x] Add both confirmation entry points and the named reader to `public-access-browser.test.ts`.
   - [x] Wire the mockup states in `public-access-screenshots.test.ts` to upload from the Pages lane.
   - [x] Run the CI DAG and publishable wiring checks locally.
+- [x] **Comment follow (joined branch)**
+  - [x] Waiting counts per person and thread, follow question, rows, service and tool.
+  - [x] Shared comment readings, access gate and idle retry.
+  - [x] Human confirmation page for an AI-asked page deletion.
+  - [x] Person parameter and agent icon screen with opposed Valider/Annuler buttons.
+  - [ ] Independent review of the joined branch (this handoff).
+  - [ ] CI green, database suite included (`make test-pages`, `test-pages-db`).

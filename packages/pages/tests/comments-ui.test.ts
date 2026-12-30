@@ -10,10 +10,14 @@ import { createCommentsPgDriver } from '../server/comments/driver.ts';
 import { applyCommentsMigrations } from '../server/comments/migrate.ts';
 import { buildInstallScript } from '../server/v1/migrations/runner.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
+import { commentsClient } from './fixtures/v0/comments-client.ts';
+import { startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
 import { startStorage } from './fixtures/v0/storage-http.ts';
 import { client, publishAndRead, readPublishedPage, signIn, site } from './fixtures/v0/server-http.ts';
+import { followView } from '../shell/svelte/src/comment-labels.ts';
+import type { ReaderFollowState } from '../shell/svelte/src/reader-follow.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
 const agentTag = '<script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>';
@@ -284,7 +288,7 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await frHeading.click();
     const frComposer = frPage.getByRole('dialog', { name: 'Nouveau commentaire' });
     await frComposer.getByPlaceholder(/Rédigez le commentaire/).waitFor({ timeout: 15_000 });
-    assert.equal(await frComposer.getByText('Vous', { exact: true }).count(), 1);
+    assert.equal(await frComposer.getByText('Tu', { exact: true }).count(), 1);
     assert.equal(await frComposer.getByRole('button', { name: 'Publier', exact: true }).count(), 1);
     await frComposer.getByRole('button', { name: 'Annuler', exact: true }).click();
     // Nothing English is left in the comments: list, thread, reply, close, badge and accessible names.
@@ -335,7 +339,7 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await viewerPin.click();
     const human = viewerPage.locator('.message').filter({ hasText: 'Great heading' });
     const ai = viewerPage.locator('.message').filter({ hasText: 'The heading can stay.' });
-    await ai.getByText('Written by an AI, not approved yet', { exact: true }).waitFor();
+    await ai.getByTitle('Written by an AI, not approved yet').waitFor();
     assert.equal(await human.locator('.origin').count(), 0);
     assert.equal(await payloadsOf('lifecycle-event'), 4);
 
@@ -416,3 +420,86 @@ test('reader composer on a block without data-anchor-id shows a human label, not
     await composer.getByText('Paragraph · Plain block', { exact: true }).waitFor({ timeout: 15_000 });
     assert.equal(await composer.getByText(/nth-of-type/).count(), 0);
   });
+
+const at = (day: number, hour: number, minute: number) => new Date(2026, 11, day, hour, minute).getTime();
+const followNow = at(29, 12, 0);
+const followOf = (state: ReaderFollowState['state'], extra: Partial<ReaderFollowState> = {}): ReaderFollowState => ({
+  state, session: 'claude:desk:0123456789ab', lastSeen: at(29, 9, 12), waiting: 'unknown',
+  receivedAt: null, refreshedAt: null, ...extra,
+});
+
+test('the agent icon status is short, in tu form, in both languages', () => {
+  const url = 'https://example.test/p/1';
+  const view = (state: ReaderFollowState, language: 'fr' | 'en') => followView(state, language, url, followNow);
+  const on = followOf('on', { waiting: 2, receivedAt: at(29, 9, 24) });
+  assert.equal(view(on, 'fr')?.status, '\u00c0 l\u2019\u00e9coute \u00b7 2 en attente');
+  assert.equal(view(on, 'en')?.status, 'Listening \u00b7 2 waiting');
+  assert.equal(view(on, 'fr')?.title, 'Re\u00e7u \u00e0 09:24');
+  assert.equal(view(on, 'en')?.title, 'Received at 9:24 AM');
+  assert.equal(view(on, 'fr')?.icon, 'agent');
+  assert.deepEqual(view(on, 'fr')?.action, { kind: 'stop', label: 'Suspendre' });
+  assert.deepEqual(view(on, 'en')?.action, { kind: 'stop', label: 'Pause' });
+  assert.equal(view(followOf('quiet'), 'fr')?.status, 'Absent depuis 09:12');
+  assert.equal(view(followOf('quiet'), 'en')?.status, 'Away since 9:12 AM');
+  assert.equal(view(followOf('quiet'), 'fr')?.icon, 'clock');
+  assert.equal(view(followOf('quiet', { lastSeen: null }), 'fr')?.status, 'Absent');
+  assert.equal(view(followOf('quiet', { lastSeen: null }), 'en')?.status, 'Away');
+  assert.equal(view(followOf('quiet', { lastSeen: null }), 'fr')?.title,
+    `Dis \u00e0 ta session : \u00ab \u00c9coute cette page \u00bb ${url}`);
+  assert.equal(view(followOf('nobody', { session: null, lastSeen: null }), 'fr')?.status, 'Aucun agent');
+  assert.equal(view(followOf('nobody', { session: null, lastSeen: null }), 'en')?.status, 'No agent');
+  assert.equal(view(followOf('nobody', { session: null, lastSeen: null }), 'fr')?.action, undefined);
+  assert.equal(view(followOf('quiet', { lastSeen: null, waiting: 3 }), 'fr')?.status, 'Absent \u00b7 3 en attente');
+  for (const state of [on, followOf('quiet'), followOf('quiet', { lastSeen: null }),
+    followOf('stopped', { waiting: 1 }), followOf('nobody', { session: null, lastSeen: null, waiting: 3 })]) {
+    for (const language of ['fr', 'en'] as const) {
+      const shown = view(state, language);
+      assert.ok((shown?.status.length ?? 99) <= 30, `status of 30 characters at most: ${shown?.status}`);
+      assert.ok(!/vous/i.test(`${shown?.status} ${shown?.title ?? ''}`), 'never vous');
+    }
+  }
+});
+
+test('the agent icon resumes a stopped sending, with its short status', () => {
+  const stopped = followOf('stopped', { waiting: 1 });
+  assert.equal(followView(stopped, 'fr', '', followNow)?.status, 'Suspendu \u00b7 1 en attente');
+  assert.equal(followView(stopped, 'en', '', followNow)?.status, 'Paused \u00b7 1 waiting');
+  assert.equal(followView(stopped, 'fr', '', followNow)?.icon, 'pause');
+  assert.deepEqual(followView(stopped, 'fr', '', followNow)?.action, { kind: 'resume', label: 'Reprendre' });
+  assert.deepEqual(followView(stopped, 'en', '', followNow)?.action, { kind: 'resume', label: 'Resume' });
+});
+
+test('the agent icon leaves the number out when unknown, and shows nothing to another reader', () => {
+  assert.equal(followView(followOf('on', { waiting: 'unknown' }), 'fr', '', followNow)?.status, '\u00c0 l\u2019\u00e9coute');
+  assert.equal(followView(followOf('on', { waiting: 0 }), 'en', '', followNow)?.status, 'Listening');
+  assert.equal(followView(followOf('on', { waiting: 'partial' }), 'fr', '', followNow)?.status, '\u00c0 l\u2019\u00e9coute \u00b7 \u2026 en attente');
+  assert.equal(followView(followOf('on', { waiting: 'partial' }), 'en', '', followNow)?.status, 'Listening \u00b7 \u2026 waiting');
+  assert.equal(followView(null, 'fr', '', followNow), null, 'no follow for another reader, no icon');
+  assert.equal(followView(null, 'en', '', followNow), null);
+});
+
+test('the open page asks the context again when its panel opens after loading', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+  const { call, sign, port } = await startReaderStack(t, 'pages_follow_panel');
+  const owner = await sign('owner', 'Ada Owner');
+  const html = '<!doctype html><title>Follow panel</title><h1 data-anchor-id="heading">Published page</h1>';
+  const expectedHtml = html.replace('<!doctype html>', '<!doctype html>' + agentTag);
+  const { artifactId } = await publishAndRead(call, owner, html, expectedHtml);
+  await (await commentsClient(call, owner, artifactId)).create('a question');
+  const page = await openPagesBrowser(t, port, owner);
+  await page.addInitScript(() => {
+    const counted = window as unknown as { __contexts?: number };
+    counted.__contexts = 0;
+    const original = window.fetch.bind(window);
+    window.fetch = async (...args: Parameters<typeof fetch>) => {
+      if (String(args[0]).includes('/context')) counted.__contexts = (counted.__contexts ?? 0) + 1;
+      return original(...args);
+    };
+  });
+  await page.goto(`${site}/p/${artifactId}`);
+  const frame = page.frameLocator('iframe.published-page');
+  await frame.getByRole('heading', { name: 'Published page' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: /Comments/ }).click();
+  await page.getByRole('button', { name: /No agent/ }).waitFor({ timeout: 30_000 });
+  await page.waitForFunction(() => (window as unknown as { __contexts?: number }).__contexts !== undefined
+    && (window as unknown as { __contexts?: number }).__contexts! >= 2, undefined, { timeout: 30_000 });
+});

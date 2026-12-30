@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { CommentsPorts } from '../comments/comments.ts';
 import { pageResource } from '../comments/validate-d12.ts';
@@ -6,12 +7,13 @@ import type { SiteActor } from '../ports.ts';
 import { pageDisplayTitle, type PagesReaderOptions, type createPagesReader } from './reader.ts';
 import { principalOf } from './sharing.ts';
 
-/** MCP path of the page owner: no browser session, no reader consent. It reads, and writes only when asked to. */
-type Trust = false | 'read' | 'write';
+/** MCP path of the page owner: no browser session, no reader consent. It reads, and writes only when asked to.
+ * `principal` is the follow reading: the stored owner account alone, reads only, no actor at all. */
+type Trust = false | 'read' | 'write' | 'principal';
 
 export function createArtifactCommentsAuthority({ pool, storageScopeId, directory }: PagesReaderOptions,
   reader: ReturnType<typeof createPagesReader>) {
-  const current = new AsyncLocalStorage<{ principal: string; actor: SiteActor; pageId: string;
+  const current = new AsyncLocalStorage<{ principal: string; actor: SiteActor | null; pageId: string;
     releaseId: string; resource: ReturnType<typeof pageResource>; active: boolean; trusted: Trust }>();
 
   // One read of the store asks for the rights of the same person again for each record, twice, inside a transaction of
@@ -36,7 +38,7 @@ export function createArtifactCommentsAuthority({ pool, storageScopeId, director
     const consented = !!trusted || (await reader.evaluateGate(pageId, principal)).allowed;
     // Trusted reads never write: no comment, revise or archive capability without a browser session,
     // unless the caller opened the page to write (the MCP write tools, behind the write scope).
-    let canComment = trusted !== 'read' && selection.acl.ownerId === principal;
+    let canComment = trusted !== 'read' && trusted !== 'principal' && selection.acl.ownerId === principal;
     if (!trusted && !canComment && consented) {
       const role = await pool.query(
         "SELECT 1 FROM pages_app.access_roles WHERE artifact_id=$1 AND principal_id=$2 AND role='commenter'",
@@ -50,7 +52,9 @@ export function createArtifactCommentsAuthority({ pool, storageScopeId, director
   async function fresh(principal: string) {
     const page = current.getStore();
     if (!page?.active || page.principal !== principal) return;
-    const ask = () => access(page.actor, page.pageId, page.releaseId, page.trusted);
+    const ask = () => page.actor === null
+      ? accessPrincipal(page.principal, page.pageId, page.releaseId)
+      : access(page.actor, page.pageId, page.releaseId, page.trusted);
     const read = oneRead.getStore();
     const verdict = await (read ? read.verdict ??= ask() : ask());
     if (verdict?.consented) return { verdict, page };
@@ -116,17 +120,39 @@ export function createArtifactCommentsAuthority({ pool, storageScopeId, director
     open: (actor: SiteActor, pageId: string, requestedRelease?: string) => open(actor, pageId, requestedRelease, false),
     // Page context for the artifact owner through MCP: read-only unless the tool writes.
     openTrusted: (actor: SiteActor, pageId: string, write = false) => open(actor, pageId, undefined, write ? 'write' : 'read'),
+    // The follow reading: no sign-in to rebuild (the stored row holds only a hash), so the
+    // account is taken as an explicit value and checked again at every fresh check.
+    openAsPrincipal: (principal: string, pageId: string) => openPrincipal(principal, pageId),
   };
+
+  async function accessPrincipal(principal: string, pageId: string, releaseId?: string) {
+    const selection = await reader.select(releaseId ?? pageId, principal);
+    if (selection?.artifactId !== pageId || (releaseId && selection.releaseId !== releaseId)) return;
+    if (selection.acl.ownerId !== principal) return;
+    return { consented: true, canComment: false, canModerate: false, selection };
+  }
+
+  async function openPrincipal(principal: string, pageId: string) {
+    const verdict = await accessPrincipal(principal, pageId);
+    return verdict ? pageOf(principal, null, pageId, verdict, 'principal') : null;
+  }
 
   async function open(actor: SiteActor, pageId: string, requestedRelease: string | undefined, trusted: Trust) {
     const verdict = await access(actor, pageId, requestedRelease, trusted);
-    if (!verdict) return null;
-    const { selection, consented, canComment, canModerate } = verdict;
+    return verdict ? pageOf(principalOf(actor), actor, pageId, verdict, trusted) : null;
+  }
+
+  function pageOf(principal: string, actor: SiteActor | null, pageId: string,
+    { selection, consented, canComment, canModerate }: NonNullable<Awaited<ReturnType<typeof access>>>, trusted: Trust) {
     const ctx = { scope: { tenantId: storageScopeId, workspaceId: `personal:${selection.acl.ownerId}` },
       pageId, releaseId: selection.releaseId };
     const resource = pageResource(ctx);
-    const principal = principalOf(actor);
-    return { ...ctx, resource, principal, consented, canComment, canModerate,
+    // Only a browser opening may share a generation: the digest binds principal, session, release,
+    // trust and rights, and never leaves this process. Trusted and principal openings get none.
+    const shareId = !trusted && actor?.sessionId ? createHash('sha256')
+      .update(JSON.stringify(['share-v1', principal, actor.sessionId, selection.releaseId, String(trusted), consented, canComment, canModerate]))
+      .digest('hex') : undefined;
+    return { ...ctx, resource, principal, consented, canComment, canModerate, ...(shareId && { shareId }),
       oneRead: <T>(run: () => Promise<T>) => oneRead.run({}, run),
       withContext: async <T>(run: () => Promise<T>) => {
         const request = { principal, actor, pageId, releaseId: selection.releaseId, resource, active: consented, trusted };

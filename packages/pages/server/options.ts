@@ -53,6 +53,7 @@ export function parsePagesOptions(env: Record<string, string | undefined>) {
   }
   return {
     site, siteHost, mode, artifacts, ...publicSettings, comments, mcp,
+    followSending: env.PAGES_FOLLOW_SENDING !== 'off',
     sessionRegistry: env.PAGES_SESSION_DATABASE_URL,
     importApproval: artifacts?.importApproval ?? approvedV0Import(env),
     readerKey, sessionOptions,
