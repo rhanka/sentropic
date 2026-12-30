@@ -1,55 +1,70 @@
-# Feature: Compact Pages list
+# Feature: Public access data for Pages
 
 ## Objective
-- [x] Ship the compact Pages list approved on 29 December, with direct opening, row actions, and dialog-based publishing.
+
+- [x] Supply authorized page lists and the sharing dialog with public visibility data.
 
 ## Scope / Guardrails
-- [x] Worktree `tmp/worktrees/pages-any`, branch `feat/pages-compact-list` from `origin/main`.
-- [x] Local delivery with no push or merge.
-- [x] Dedicated `ENV=test-pages-compact` and `ENV=e2e-pages-compact`, with serialized checks in the design system lane.
-- [x] Pages is a private package using the installed design system 0.75.1.
+
+- [x] Work in `tmp/public-access-ui` on `feat/public-access-ui`.
+- [x] Deliver the design and report in the handoff directory.
+- [x] Preserve existing visibility decisions and the confirmation flow.
+- [x] Reserve screen changes for the approved mockup.
+- [x] Use named staging and Make commits under 150 changed lines.
+- [x] Leave runtime validation to GitHub Actions for this handoff.
 
 ## Branch Scope Boundaries (MANDATORY)
+
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/pages/shell/**`
-  - `packages/pages/tests/**`
+  - `packages/pages/core/src/ports/pages.ts`
+  - `packages/pages/server/app.ts`
+  - `packages/pages/server/router.ts`
+  - `packages/pages/server/v1/artifacts.ts`
+  - `packages/pages/server/v1/moderation.ts`
+  - `packages/pages/server/v1/public-pages.ts`
+  - `packages/pages/server/v1/visibility-page.ts`
+  - `packages/pages/tests/public-access-data.test.ts`
+  - `packages/pages/tests/public-versions.test.ts`
+  - `packages/pages/tests/visibility-page.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `.github/workflows/**`
-  - `api/**`
-  - `packages/pages/server/**`
-  - `packages/cluster-mesh/**`
-  - `scripts/ci/**`
+  - `plan/NN-BRANCH_*.md`
+  - `packages/pages/shell/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - None.
+  - `packages/pages/server/v1/migrations/**`
+  - `.github/workflows/**`
 - **Exception process**:
   - Declare a BRxx-EXn exception in the feedback loop with reason, impact and rollback before changing scope.
 
 ## Feedback Loop
 
+- [ ] Confirm the Design System mockup before screen implementation.
+
 ## AI Flaky tests
-- [x] No AI tests in the change.
+
+- [x] This lot adds deterministic HTTP and database coverage.
 
 ## Orchestration Mode (AI-selected)
+
 - [x] Single branch with one final validation cycle.
 
+## UAT Management (in orchestration context)
+
+- [ ] Validate the screens during the subsequent UI lot.
+
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline and constraints**
-  - [x] Verify clean worktree and check branch with the host harness.
-  - [x] Read scope rules and approved mockup.
-- [x] **Lot 1 — Compact page list**
-  - [x] Render linked title and publication date, with an unpublished state.
-  - [x] Style the compact rows, action targets, confirmation, and narrow-screen text.
-  - [x] Add responsive row actions, copy feedback, deletion confirmation, and admin tabs.
-  - [x] Localize publishing and managed-access errors and dates in French and English.
-  - [x] Move the existing publishing form into a dialog and keep all upload paths.
-- [x] **Lot 2 — Final validation**
-  - [x] Update the existing integration fixtures and verify linked and unpublished rows.
-  - [x] Cover clipboard feedback, deletion, publishing, and permissions in `tests/page-list.test.ts`.
-  - [x] Run svelte-check, Pages tests and the shell build in sequence.
-  - [x] Exercise the built shell in Chromium at 360, 390 and 1440 px in both languages and themes.
-  - [x] Compare captures with the frozen mockup and record results in the lane report.
-  - [x] Resolve the review findings and verify keyboard focus at 390 and 1440 px and the separate-files upload journey on PostgreSQL.
+
+- [x] **Lot 0 — Baseline and design**
+  - [x] Verify the isolated branch using the host harness and read the requirements.
+  - [x] Write the one-page public access design.
+- [ ] **Lot 1 — Server data**
+  - [ ] Read visibility with list rows and preserve list membership.
+  - [ ] Add owner-only opening eligibility to the existing visibility data.
+  - [ ] Cover page states and named sharing in `packages/pages/tests/public-access-data.test.ts`.
+  - [ ] Cover suspension in `packages/pages/tests/public-versions.test.ts` and the visibility JSON response in `packages/pages/tests/visibility-page.test.ts`.
+- [ ] **Lot 2 — Validation**
+  - [ ] Run the branch scope and diff checks and write the handoff report.
+  - [ ] Run the Pages typecheck and PostgreSQL suite in GitHub Actions.
