@@ -15,7 +15,9 @@
   - [x] `packages/remote/src/ui/ds/contract.ts`
   - [x] `packages/remote/src/ui/i18n/messages.ts`
   - [x] `packages/remote/tests/browser-gate/**`
-  - [x] `packages/remote/tests/chat-ui.test.ts`
+  - [x] `packages/remote/**`
+  - [x] `packages/cluster-mesh/tests/integrations/phone-answers.spec.ts`
+  - [x] `scripts/ci/**`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -47,6 +49,10 @@
   - [x] Track the outcome and recovery with the corresponding text in the thread.
 - [x] **Lot 2 — Composer**
   - [x] Match the approved row, preserve the newer typography and keep field notices in the field.
+- [x] **Lot 2b — One delivery with the neighbour branches**
+  - [x] Show a Claude question with its options, and answer one to four questions when the workstation offers it.
+  - [x] Say « Réponds sur ton poste. » when it can only be answered there.
+  - [x] Take the split of the Pages database suite (`scripts/ci/**`, same tests, same limit).
 - [ ] **Lot 3 — GitHub browser gate**
   - [x] Cover pending, confirmed, refused, unknown and consecutive sends with the browser fixtures.
   - [x] Verify static syntax, Svelte compilation and the workflow upload configuration.
