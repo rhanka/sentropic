@@ -1,4 +1,4 @@
-import { waitingSummary } from '../comments/comment-follow.ts';
+import { activityOf, waitingComments } from '../comments/comment-follow.ts';
 import type { ArtifactCommentsRead } from '../comments/comments.ts';
 import type { PageWrites } from '../comments/page-writes.ts';
 import type { FollowPageState, FollowRows } from './follow-rows.ts';
@@ -11,11 +11,14 @@ import { principalOf } from './sharing.ts';
 // reading at a time per page, shared by the questions; it starts when the
 // counter moved since the last good reading, or after ten minutes. A busy,
 // failed or unfinished reading keeps the last values.
-const READ_AGAIN_MS = 10 * 60_000;
-// A reading opens the page before the 45 s read budget starts, on a pool with
-// no query timeout: past this limit the page is freed and the late reading is
-// discarded, so a silent connection loss cannot hold the old values forever.
-const READ_LIMIT_MS = 60_000;
+export const FOLLOW_DEFAULTS = Object.freeze({
+  quietAfterMs: 45_000, readAgainMs: 10 * 60_000, readWaitMs: 5_000, readLimitMs: 60_000,
+});
+export interface FollowSettings {
+  quietAfterMs?: number; readAgainMs?: number; readWaitMs?: number; readLimitMs?: number;
+  /** The operator switch of the whole sending: off, no question announces anything. */
+  sending?: boolean;
+}
 const MAX_FOREIGN_FINDS = 2;
 
 export interface FollowServiceDeps {
@@ -23,10 +26,7 @@ export interface FollowServiceDeps {
   pageWrites: PageWrites;
   readWaiting: (principal: string, pageId: string, signal?: AbortSignal) => Promise<ArtifactCommentsRead | null>;
   clock?: { now(): number };
-  /** How long a question waits for a reading before answering with the last values. */
-  readWaitMs?: number;
-  /** How long a reading may run before it is given up and the page freed. */
-  readLimitMs?: number;
+  settings?: FollowSettings;
   /** The page of this account exists and belongs to it; null otherwise. */
   openAsPrincipal: (principal: string, artifactId: string) => Promise<object | null>;
 }
@@ -39,35 +39,59 @@ export interface FollowDisplay {
   waiting: number | null; receivedAt: number | null;
 }
 
+interface WaitingEntry { commentId: string; threadId: string; number: number }
 interface Entry { key: string; instance: string; askedAt: number; principal: string; stored: number;
-  waiting: number; latest: number; hasRead: boolean; seenWrites: number; lastGoodAt: number; lastRightCheck: number;
+  hasRead: boolean; seenWrites: number; lastGoodAt: number; lastRightCheck: number;
   reading: Promise<void> | null; denied: boolean;
-  receivedAt: number | null; receivedFor: number }
+  waitingList: WaitingEntry[]; partial: boolean; receipts: Map<string, number> }
+interface PageNumbers { byComment: Map<string, { number: number; fingerprint: string }>; last: number; issued: Set<number> }
 
 export function createFollowService(deps: FollowServiceDeps) {
   const clock = deps.clock ?? { now: () => Date.now() };
+  const settings = { ...FOLLOW_DEFAULTS, ...deps.settings };
+  const sendingOff = deps.settings?.sending === false;
   const entries = new Map<string, Entry>();
+  const numbersByPage = new Map<string, PageNumbers>();
   let foreignFinds = 0;
 
   async function refresh(entry: Entry, artifactId: string): Promise<void> {
     const fresh = entry.hasRead && deps.pageWrites.count(artifactId) === entry.seenWrites &&
-      clock.now() - entry.lastGoodAt < READ_AGAIN_MS;
+      clock.now() - entry.lastGoodAt < settings.readAgainMs;
     if (fresh) return;
     if (!entry.reading) {
       const noted = deps.pageWrites.count(artifactId);
       entry.reading = (async () => {
         try {
-          const read = await withLimit(deps.readWaiting(entry.principal, artifactId),
-            deps.readLimitMs ?? READ_LIMIT_MS);
+          const read = await withLimit(deps.readWaiting(entry.principal, artifactId), settings.readLimitMs);
           if (read === null) { entry.denied = true; return; }
-          const summary = waitingSummary(read.rows, clock.now());
-          entry.waiting = summary.waiting; entry.latest = summary.latest;
+          const now = clock.now();
+          const waitingRows = waitingComments(read.rows, now)
+            .sort((a, b) => activityOf(a) - activityOf(b) || (a.commentId < b.commentId ? -1 : a.commentId > b.commentId ? 1 : 0));
+          const named = new Set(deps.pageWrites.takeThreads(artifactId));
+          const pages = numbersByPage.get(artifactId) ?? { byComment: new Map(), last: 0, issued: new Set<number>() };
+          const present = new Set<string>();
+          entry.waitingList = waitingRows.map((row) => {
+            present.add(row.commentId);
+            const fingerprint = `${row.revision ?? ''}:${activityOf(row)}`;
+            const existing = pages.byComment.get(row.commentId);
+            let number: number;
+            if (existing && existing.fingerprint === fingerprint && !named.has(row.threadId)) number = existing.number;
+            else {
+              number = Math.max(now, pages.last + 1);
+              pages.last = number; pages.issued.add(number);
+              pages.byComment.set(row.commentId, { number, fingerprint });
+            }
+            return { commentId: row.commentId, threadId: row.threadId, number };
+          });
+          for (const id of [...pages.byComment.keys()]) if (!present.has(id)) pages.byComment.delete(id);
+          numbersByPage.set(artifactId, pages);
+          entry.partial = read.partial === true;
           entry.hasRead = true; entry.seenWrites = noted; entry.lastGoodAt = clock.now(); entry.denied = false;
         } catch { /* busy or failed: keep the last values, the counter is not kept */ }
         finally { entry.reading = null; }
       })();
     }
-    await within(entry.reading, deps.readWaitMs ?? 5_000);
+    await within(entry.reading, settings.readWaitMs);
   }
 
   async function withLimit<T>(work: Promise<T>, ms: number): Promise<T> {
@@ -104,31 +128,37 @@ export function createFollowService(deps: FollowServiceDeps) {
     let entry = entries.get(input.artifactId);
     if (!entry || entry.key !== input.key) {
       entry = { key: input.key, instance: input.instance, askedAt: now, principal: row.principal, stored: 0,
-        waiting: entry?.waiting ?? 0, latest: entry?.latest ?? 0, hasRead: entry?.hasRead ?? false,
+        hasRead: entry?.hasRead ?? false,
         seenWrites: entry?.seenWrites ?? deps.pageWrites.count(input.artifactId),
         lastGoodAt: entry?.lastGoodAt ?? 0, lastRightCheck: 0,
-        reading: null, denied: false, receivedAt: null, receivedFor: 0 };
+        reading: null, denied: false,
+        waitingList: entry?.waitingList ?? [], partial: entry?.partial ?? false, receipts: new Map() };
       entries.set(input.artifactId, entry);
     }
     entry.instance = input.instance; entry.askedAt = now; entry.principal = row.principal;
     entry.stored = Math.max(entry.stored, input.stored);
-    const { stopped }: FollowPageState = await deps.rows.pageState(input.artifactId);
+    const { stopped }: FollowPageState = sendingOff ? { stopped: true, accepted: true }
+      : await deps.rows.pageState(input.artifactId);
     if (!stopped) {
       await refresh(entry, input.artifactId);
       if (entry.denied) {
         entries.delete(input.artifactId);
         return { ok: false, code: 'follow_unknown' };
       }
-      // The receipt: the stored value came back at the newest waiting change.
-      if (entry.latest > 0 && entry.stored >= entry.latest && entry.latest > entry.receivedFor) {
-        entry.receivedFor = entry.latest;
-        entry.receivedAt = now;
+      // The receipt, per comment: the value it gives back counts only when Pages gave it.
+      const pages = numbersByPage.get(input.artifactId);
+      const presented = pages?.issued.has(input.stored) ? input.stored : 0;
+      const at = clock.now();
+      for (const waiting of entry.waitingList) {
+        if (waiting.number <= presented && !entry.receipts.has(waiting.commentId)) {
+          entry.receipts.set(waiting.commentId, at);
+        }
       }
     }
     if (stopped) {
       // Stopped reads no comment, but a lost right must still end the follow:
       // check it at most every ten minutes, as a fresh reading would.
-      if (now - entry.lastRightCheck >= READ_AGAIN_MS) {
+      if (now - entry.lastRightCheck >= settings.readAgainMs) {
         const open = await deps.openAsPrincipal(entry.principal, input.artifactId);
         entry.lastRightCheck = now;
         if (!open) {
@@ -138,8 +168,8 @@ export function createFollowService(deps: FollowServiceDeps) {
       }
       return { ok: true, body: { state: 'stopped', waiting: 0, latest: 0, stored: entry.stored } };
     }
-    return { ok: true, body: { state: 'on', waiting: entry.hasRead ? entry.waiting : 0,
-      latest: entry.hasRead ? entry.latest : 0, stored: entry.stored } };
+    return { ok: true, body: { state: 'on', waiting: entry.hasRead ? entry.waitingList.length : 0,
+      latest: entry.hasRead ? entry.waitingList.reduce((max, w) => Math.max(max, w.number), 0) : 0, stored: entry.stored } };
   }
 
   async function stateForDisplay(artifactId: string): Promise<FollowDisplay | null> {
@@ -148,8 +178,9 @@ export function createFollowService(deps: FollowServiceDeps) {
     if (!entry) return stopped ? { state: 'stopped', instance: null, askedAt: null, waiting: null,
       receivedAt: null } : null;
     return { state: stopped ? 'stopped' : 'on', instance: entry.instance, askedAt: entry.askedAt,
-      waiting: entry.hasRead && deps.pageWrites.count(artifactId) === entry.seenWrites ? entry.waiting : null,
-      receivedAt: entry.latest > 0 && entry.stored >= entry.latest ? entry.receivedAt : null };
+      waiting: entry.hasRead && deps.pageWrites.count(artifactId) === entry.seenWrites ? entry.waitingList.length : null,
+      receivedAt: entry.waitingList.length && entry.waitingList.every((w) => entry.receipts.has(w.commentId))
+        ? Math.max(...entry.waitingList.map((w) => entry.receipts.get(w.commentId)!)) : null };
   }
 
   // The follow tool: only the page owner accepts a key, checked through the
@@ -161,7 +192,7 @@ export function createFollowService(deps: FollowServiceDeps) {
     const accepted = await deps.rows.accept({ artifactId: input.artifactId, key: input.key, principal });
     if (!accepted.ok) return accepted;
     return { ok: true, until: accepted.until.toISOString(),
-      stopped: (await deps.rows.pageState(input.artifactId)).stopped };
+      stopped: sendingOff || (await deps.rows.pageState(input.artifactId)).stopped };
   }
 
   return { answer, accept, stateForDisplay,

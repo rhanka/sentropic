@@ -12,11 +12,12 @@ const keyA = 'a'.repeat(43);
 let now = 1_800_000_000_000;
 const waitingRow = (body = 'question'): ArtifactCommentRow => ({ commentId: randomUUID(), threadId: randomUUID(),
   anchor: 'D1', threadReleaseId: 'r1', principal: 'owner', isOwner: true, attribution: PAGE_ATTRIBUTION,
-  revision: 'r', archived: false, createdAt: now - 60_000, editedAt: null, body });
+  revision: 'r', archived: false, createdAt: now, editedAt: null, body });
 const tick = async () => { for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r)); };
 
+const FIRST = 1_800_000_000_000;
 function setup(readWaiting: (principal: string, page: string) => Promise<ArtifactCommentsRead | null>,
-  flags: { stopped?: boolean; accepted?: boolean; keys?: Set<string> } = {}, opts: { readWaitMs?: number; readLimitMs?: number;
+  flags: { stopped?: boolean; accepted?: boolean; keys?: Set<string> } = {}, opts: { settings?: { readWaitMs?: number; readLimitMs?: number; sending?: boolean };
     open?: () => Promise<object | null>;
     find?: (page: string, key: string) => Promise<{ principal: string; expiresAt: Date } | null> } = {}) {
   const writes = createPageWrites();
@@ -28,7 +29,7 @@ function setup(readWaiting: (principal: string, page: string) => Promise<Artifac
     setStopped: async (_page, _principal, stopped) => { flags.stopped = stopped; },
   };
   const service = createFollowService({ rows, pageWrites: writes, readWaiting, clock: { now: () => now },
-    readWaitMs: opts.readWaitMs, readLimitMs: opts.readLimitMs,
+    settings: opts.settings,
     openAsPrincipal: async () => opts.open ? opts.open() : ({}) });
   return { service, writes, ask: (stored = 0, key = keyA) => service.answer({ artifactId: pageId, instance: 'claude:demo:0123456789ab', key, stored }) };
 }
@@ -111,13 +112,14 @@ test('a slow reading does not hold the question: the last values go first', asyn
     calls += 1;
     if (calls === 1) return { rows: [first], truncated: false };
     return new Promise<ArtifactCommentsRead>((resolve) => { release = resolve; });
-  }, {}, { readWaitMs: 20 });
+  }, {}, { settings: { readWaitMs: 20 } });
   const initial = await ask();
   writes.note(pageId);
   assert.deepEqual(await ask(), initial, 'the question answers with the last values while the reading goes on');
   release!({ rows: [second], truncated: false });
   await tick();
-  assert.deepEqual(await ask(), { ok: true, body: { state: 'on', waiting: 1, latest: second.createdAt, stored: 0 } });
+  assert.deepEqual(await ask(), { ok: true, body: { state: 'on', waiting: 1, latest: FIRST + 1, stored: 0 } },
+    'a comment first seen waiting gets the next number, past the last given');
   assert.equal(calls, 2);
 });
 
@@ -154,7 +156,7 @@ test('a new key does not inherit the reading held for the former key', async () 
     calls += 1;
     if (calls === 1) return new Promise<ArtifactCommentsRead>((resolve) => { release = resolve; });
     return { rows: [row], truncated: false };
-  }, flags, { readWaitMs: 20 });
+  }, flags, { settings: { readWaitMs: 20 } });
   const firstA = ask(0, keyA);
   await tick();
   assert.equal(calls, 1);
@@ -198,7 +200,7 @@ test('a reading that finds no right refuses; a right found again clears the refu
     calls += 1;
     if (mode === 'ok') return { rows: [row], truncated: false };
     return new Promise<ArtifactCommentsRead | null>((resolve) => { release = resolve; });
-  }, {}, { readWaitMs: 20 });
+  }, {}, { settings: { readWaitMs: 20 } });
   const refused = ask();
   await tick();
   release!(null);
@@ -239,7 +241,7 @@ test('a reading that never ends is given up and the next question reads again', 
     calls += 1;
     if (mode === 'hung') return new Promise<ArtifactCommentsRead>(() => undefined);
     return { rows: [row], truncated: false };
-  }, {}, { readLimitMs: 50 });
+  }, {}, { settings: { readLimitMs: 50 } });
   assert.deepEqual(await ask(), { ok: true, body: { state: 'on', waiting: 0, latest: 0, stored: 0 } });
   mode = 'ok';
   assert.deepEqual(await ask(),
