@@ -21,20 +21,24 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
     minuteStart: number; minuteUsed: number; hourStart: number; hourUsed: number; dayStart: number; dayUsed: number;
   };
   const counts = new Map<string, { app: string; lastUsedAt: number; windows: Windows }>();
-  const strikes = new Map<string, StoredStrike[]>();
+  const strikes = new Map<string, { app: string; history: StoredStrike[] }>();
   let nextId = 0n;
   const iso = (time: number): string => new Date(time).toISOString();
   const keyOf = ({ app, account }: SecurityAccount): string => JSON.stringify([app, account]);
+  const historyOf = (of: SecurityAccount): StoredStrike[] => strikes.get(keyOf(of))?.history ?? [];
+  const saveHistory = (of: SecurityAccount, history: StoredStrike[]): void => {
+    strikes.set(keyOf(of), { app: of.app, history });
+  };
   const change = (of: SecurityAccount, next: (strike: StoredStrike, time: string) => StoredStrike): void => {
     const time = now().toISOString();
-    strikes.set(keyOf(of), (strikes.get(keyOf(of)) ?? []).map((strike) => next(strike, time)));
+    saveHistory(of, historyOf(of).map((strike) => next(strike, time)));
   };
 
   return Object.freeze<SecurityStore>({
     async count({ app, account, action }, { perMinute = Infinity, perHour = Infinity, perDay }, settings) {
       const time = now().getTime();
       const nowAt = iso(time);
-      const history = strikes.get(keyOf({ app, account })) ?? [];
+      const history = historyOf({ app, account });
       const active = activeSuspension(lastSuspensionStep(history, settings, nowAt), nowAt);
       if (active) return { admitted: false, suspension: { now: nowAt, until: active.until, reasons: structuredClone(active.strike.reasons) } };
       const key = JSON.stringify([app, account, action]);
@@ -57,8 +61,7 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
       const at = now().toISOString();
       const admitted = Date.parse(admittedAt);
       if (!Number.isFinite(admitted) || admitted > Date.parse(at)) throw new TypeError('security: invalid admittedAt');
-      const key = keyOf(of);
-      const history = strikes.get(key) ?? [];
+      const history = historyOf(of);
       const last = lastSuspensionStep(history, settings, admittedAt);
       const trace = admitted <= Date.parse(at) - TRACE_RETENTION
         || (last !== undefined && admitted < last.end)
@@ -70,14 +73,14 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
       const previous = history.at(-1);
       history.push(strike);
       if (previous && compareStrikes(previous, strike) > 0) history.sort(compareStrikes);
-      strikes.set(key, history);
+      saveHistory(of, history);
     },
     strikes: async (of) => ({
-      now: now().toISOString(), strikes: structuredClone(strikes.get(keyOf(of)) ?? []),
+      now: now().toISOString(), strikes: structuredClone(historyOf(of)),
     }),
     async readSuspension(of, settings) {
       const nowAt = now().toISOString();
-      const history = strikes.get(keyOf(of)) ?? [];
+      const history = historyOf(of);
       const last = lastSuspensionStep(history, settings, nowAt);
       if (!last) return { now: nowAt, last: undefined };
       const through = history.reduce((latest, strike) =>
@@ -86,8 +89,7 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
     },
     async cancel(of, ref, _by, settings) {
       const nowAt = now().toISOString();
-      const key = keyOf(of);
-      const history = strikes.get(key) ?? [];
+      const history = historyOf(of);
       if (!history.some((strike) => strike.ref === ref && strike.cancelledAt === null)) return;
       const before = activeSuspension(lastSuspensionStep(history, settings, nowAt), nowAt);
       const cancelled = history.map((strike) =>
@@ -99,22 +101,39 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
         && (strike.liftedAt === null || Date.parse(strike.liftedAt) > Date.parse(nowAt))
           ? { ...strike, liftedAt: nowAt } : strike
       )) : cancelled;
-      strikes.set(key, keptOpen);
+      saveHistory(of, keptOpen);
     },
     async lift(of, { from, through }) {
       change(of, (strike, time) => (compareStrikes(strike, from) >= 0 && BigInt(strike.id) <= BigInt(through)
         && strike.liftedAt === null && strike.cancelledAt === null
         ? { ...strike, liftedAt: time } : strike));
     },
-    async purge(app) {
-      const cutoff = now().getTime() - 2 * DAY;
-      let removed = 0;
+    async purge(app, settings) {
+      const time = now().getTime();
+      let removedCounts = 0;
       for (const [key, usage] of counts) {
-        if (usage.app !== app || usage.lastUsedAt > cutoff) continue;
+        if (usage.app !== app || usage.lastUsedAt > time - 2 * DAY) continue;
         counts.delete(key);
-        if (++removed === 1000) break;
+        if (++removedCounts === 1000) break;
       }
-      return { counts: removed };
+
+      const cutoff = time - TRACE_RETENTION;
+      let removedStrikes = 0;
+      for (const [key, entry] of strikes) {
+        if (entry.app !== app || !entry.history[0] || Date.parse(entry.history[0].at) > cutoff) continue;
+        const prefix = entry.history.filter(({ at }) => Date.parse(at) <= cutoff);
+        const next = entry.history.find(({ at, trace, cancelledAt }) => Date.parse(at) > cutoff && !trace && cancelledAt === null);
+        const keepPrefix = lastSuspensionStep(prefix, settings, next?.at ?? iso(time)) !== undefined;
+        entry.history = entry.history.filter((strike) => {
+          if (removedStrikes >= 1000 || Date.parse(strike.at) > cutoff) return true;
+          if (keepPrefix && !strike.trace && strike.cancelledAt === null) return true;
+          removedStrikes += 1;
+          return false;
+        });
+        if (entry.history.length === 0) strikes.delete(key);
+        if (removedStrikes === 1000) break;
+      }
+      return { counts: removedCounts, strikes: removedStrikes };
     },
   });
 };

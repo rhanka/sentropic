@@ -123,9 +123,13 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
         AND (s.at, s.id) >= (first.at, first.id) AND s.id <= guarded.through_id
         AND s.lifted_at IS NULL AND s.cancelled_at IS NULL`, [app, account, from.id, through, by]);
     },
-    async purge(app) {
-      const [row] = await run(`SELECT "${schema}".security_purge_counts($1) AS counts`, [app]);
-      return { counts: Number(row!.counts) };
+    async purge(app, { stepsMinutes, rememberHours }) {
+      const [row] = await run(`
+        SELECT "${schema}".security_purge_counts(app) AS counts,
+               "${schema}".security_purge_strikes(app, steps, remember) AS strikes
+        FROM (VALUES ($1::text, $2::integer[], $3::integer)) AS settings(app, steps, remember)`,
+      [app, stepArray(stepsMinutes), rememberHours]);
+      return { counts: Number(row!.counts), strikes: Number(row!.strikes) };
     },
   });
 };

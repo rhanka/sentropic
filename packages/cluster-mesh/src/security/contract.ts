@@ -104,6 +104,7 @@ export interface UsedUp {
 
 export interface PurgeResult {
   readonly counts: number;
+  readonly strikes: number;
 }
 
 export type CountResult =
@@ -125,6 +126,6 @@ export interface SecurityStore {
   cancel(of: SecurityAccount, ref: string, by: string, settings: SuspensionSettings): Promise<void>;
   /** Lifts from the strike that closed the account, through the last identity seen in the snapshot. */
   lift(of: SecurityAccount, range: StrikeRange, by: string): Promise<void>;
-  /** Removes one batch of expired data for this application. */
-  purge(app: string): Promise<PurgeResult>;
+  /** Removes up to 1,000 expired rows per table for this application. */
+  purge(app: string, settings: SuspensionSettings): Promise<PurgeResult>;
 }

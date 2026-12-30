@@ -40,4 +40,5 @@
   - [x] Apply hourly quotas through settings, memory and decisions.
   - [x] Purge idle quota rows when called by the host.
   - [x] Add PostgreSQL retention for reports and their suspension history.
+  - [x] Purge expired reports while preserving remembered steps.
 - [ ] **Lot 2**: CI green, review, publication on npm.

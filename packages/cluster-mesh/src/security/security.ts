@@ -145,6 +145,6 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
         }
       });
     },
-    purge: () => mutate(() => store.purge(app)),
+    purge: () => mutate(() => store.purge(app, settings.suspension)),
   });
 };
