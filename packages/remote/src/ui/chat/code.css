@@ -462,3 +462,7 @@ st-chat-thread > .st-chatThread {
   }
   @keyframes more-sessions { 0%, 95% { opacity: 1; } 98%, 100% { opacity: 0; } }
 }
+/* Safari on a touch device zooms into a field under 16 px, on a tablet too. */
+@supports (-webkit-touch-callout: none) {
+  #remote-root { --remote-chat-input: var(--st-typography-field-size, 1rem) / 1.375rem; }
+}
