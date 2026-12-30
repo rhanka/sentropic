@@ -88,7 +88,7 @@ test('a request that is answered on the page is shown whole: what this page does
   assert.deepEqual(names('Bash', { command: 'ls', description: '', timeout: 5, run_in_background: true }), ['run_in_background', 'command', 'description', 'timeout']);
   assert.deepEqual(names('WebFetch', { offset: 0, prompt: 'b', url: 'a' }), ['url', 'prompt', 'offset']);
   assert.deepEqual(asked('AskUserQuestion', { questions: [question] }), {
-    args: [{ name: 'Base', lines: [{ text: 'Which one?' }, { text: '• A — First' }, { text: '• B' }] }],
+    args: [{ name: 'Base', lines: [{ text: 'Which one?', prompt: true }, { text: '• A', description: ' — First' }, { text: '• B' }] }],
     questions: [{ header: 'Base', question: 'Which one?', multiSelect: false, freeText: true,
       options: [{ value: '0', label: 'A', description: 'First' }, { value: '1', label: 'B', description: '' }] }],
   });
@@ -146,12 +146,13 @@ test('one call asks up to four questions, with one choice or several, and none t
 });
 
 test('the questions of a call can be read whole when they are not answered on the page', () => {
-  const told = (json: string) => questionsTold(json, (code) => code).map((arg) => [arg.name, ...'lines' in arg ? arg.lines.map(({ text }) => text) : []]);
+  const told = (json: string) => questionsTold(json, (code) => code).map((arg) => [arg.name, ...'lines' in arg ? arg.lines : []]);
   const [first] = question.options;
   const call = { questions: [{ ...question, multiSelect: true, options: [{ ...first, preview: '<b>' }, { label: 'B, C' }] }, { question: 'Why?\nSay it.' }], metadata: {} };
-  const whole = [['Base', 'Which one?', '• A — First', '• B, C'], [undefined, 'Why?', 'Say it.']];
+  const whole = [['Base', { text: 'Which one?', prompt: true }, { text: '• A', description: ' — First' }, { text: '• B, C' }],
+    [undefined, { text: 'Why?', prompt: true }, { text: 'Say it.', prompt: true }]];
   assert.deepEqual(told(JSON.stringify(call)), whole, 'also with what this page cannot answer');
-  assert.deepEqual(told(JSON.stringify(call).slice(0, -22)), [whole[0], [undefined, 'Why?', 'Say']], 'the end is on its way, or was cut');
+  assert.deepEqual(told(JSON.stringify(call).slice(0, -22)), [whole[0], [undefined, { text: 'Why?', prompt: true }, { text: 'Say', prompt: true }]], 'the end is on its way, or was cut');
   for (const json of ['', '{', '[]', 'null', '{"questions":5}', '{"questions":[1,{"question":" "}]}', '{"command":"ls"}']) assert.deepEqual(told(json), [], json);
 });
 
@@ -165,7 +166,8 @@ test('a sign that no one sees never looks like the same letters typed in the req
     { lines: [{ text: 'a', change: 'removed' }, { text: [{ text: 'a' }, back], change: 'added' }, { text: '' }] }, 'a change that no eye would see');
   assert.deepEqual(change('\u00a0', '\\u00a0'), { lines: [{ text: [space], change: 'removed' }, { text: '\\u00a0', change: 'added' }] }, 'one put in the place of the other');
   assert.deepEqual(asked('AskUserQuestion', { questions: [{ ...question, header: 'Base\u00a0', question: '\u00a0?', options: [{ label: 'A', description: '\r' }, { label: 'B\u00a0', description: '' }] }] }),
-    { args: [{ name: [{ text: 'Base' }, space], lines: [{ text: [space, { text: '?' }] }, { text: [{ text: '• A — ' }, back] }, { text: [{ text: '• B' }, space] }] }],
+    { args: [{ name: [{ text: 'Base' }, space], lines: [{ text: [space, { text: '?' }], prompt: true },
+      { text: '• A', description: [{ text: ' — ' }, back] }, { text: [{ text: '• B' }, space] }] }],
       questions: [{ header: [{ text: 'Base' }, space], question: [space, { text: '?' }], multiSelect: false, freeText: true,
         options: [{ value: '0', label: 'A', description: [back] }, { value: '1', label: [{ text: 'B' }, space], description: '' }] }] });
   // Fillers that are blank, joints, marks of direction, variants, labels, private signs, half a letter.

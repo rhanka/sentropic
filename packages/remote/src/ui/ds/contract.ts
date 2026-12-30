@@ -86,6 +86,8 @@ export type ChatText = string | readonly { readonly text: string; readonly name?
 export interface ChatLine {
   readonly text: ChatText;
   readonly change?: 'removed' | 'added';
+  readonly prompt?: boolean;
+  readonly description?: ChatText;
 }
 /** Ask: an argument of a call, made to be read. A text goes on under itself, never past the side. */
 export type ChatArgument = { readonly name?: ChatText } & ({ readonly text: ChatText } | { readonly lines: readonly ChatLine[] });

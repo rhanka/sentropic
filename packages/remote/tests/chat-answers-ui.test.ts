@@ -290,7 +290,7 @@ test('a question that the workstation does not name takes the place of its tool 
     assert.doesNotMatch(said, /AskUserQuestion ·/);
     await f.tell({ type: 'status', streamId, sequence: 4, data: { state: 'approval_resolved', displayId, outcome: 'cancelled' } } as ChatEvent);
     assert.equal(log.querySelector('.st-chatQuestion'), null);
-    assert.match(log.textContent!, /AskUserQuestion · en cours/);
+    assert.match(log.textContent!, /AskUserQuestion · .*en cours/);
   });
 });
 

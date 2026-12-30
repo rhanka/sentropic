@@ -124,7 +124,7 @@
           outcome={applied ? 'applied' : undefined} onanswer={reply}>
           {#if !offered}
             {#if error}<p role="alert">{error}</p>{:else if pending}<p role="status">{status}</p>{/if}
-            {#if first}<div class="told"><Arguments {args}/></div>{:else}<p>{block.detail}</p><pre>{block.target}</pre>{/if}
+            {#if first}<div class="told"><Arguments {args}/></div>{:else}<p class="prompt">{block.detail}</p><pre class="options">{block.target}</pre>{/if}
           {/if}
         </ChatQuestion>
       {:else}
@@ -163,5 +163,6 @@
   p, pre { margin: .25rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   p { font: var(--remote-chat-secondary) var(--st-font-sans); }
   div :global(.st-chatQuestion__stack) { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .told :global(code) { font: inherit; }
+  .prompt { font: 600 var(--remote-chat-message) var(--st-font-sans); }
+  :global(#conversation) .options { font: var(--remote-chat-message) var(--st-font-sans); }
 </style>

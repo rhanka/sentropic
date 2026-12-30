@@ -172,7 +172,8 @@ test('a question that is not answered here is read whole, from its request or el
     const [shown, apart] = [[turn('turn', [...calls, request], end)], [turn('turn', calls, end), turn('ask', [request])]].map((messages) => {
       const { args = [], choices, disabled, toolName, detail, target, notice, labels } = surface().render(request, { answerable: [], messages });
       assert.deepEqual([choices, disabled, labels.fallbackAction], [[], true, 'Answer on your workstation.']);
-      return { toolName, title: labels.title, said: args.map((arg) => [arg.name, ...'lines' in arg ? arg.lines.map(({ text }) => text) : []]), detail, target, notice };
+      const said = args.map(arg => [arg.name, ...'lines' in arg ? arg.lines.map(({ text, description }) => String(text) + (description ?? '')) : []]);
+      return { toolName, title: labels.title, said, detail, target, notice };
     });
     assert.deepEqual(apart, shown, 'the same when the request has a turn of its own');
     return shown;

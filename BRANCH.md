@@ -97,3 +97,5 @@
   - [x] Reserve checkboxes for multiple choices and keep an existing written answer visible when a choice is made.
   - [x] Restore the tool line when the workstation question card leaves the thread.
   - [x] Omit model and effort labels when their current values are unknown.
+  - [x] Match message typography and spacing in answerable questions, and stack the actions on phones.
+  - [x] Give workstation question labels, prompts and descriptions their own typography and divide successive questions.

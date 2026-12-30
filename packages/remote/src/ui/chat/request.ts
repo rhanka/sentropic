@@ -128,11 +128,18 @@ function exact(text: string, unseen: (code: string) => string): ChatText {
 }
 
 const listOf = (value: unknown) => Array.isArray(value) ? value.filter(isObject) : [];
+function optionLines(label: unknown, description: unknown, spell: Spell): ChatLine[] {
+  const lines = spelled(linesOf('• ' + label), spell);
+  if (!words(description) || !description) return lines;
+  const [first, ...rest] = (' — ' + description).split('\n');
+  const last = lines.pop()!;
+  return [...lines, { ...last, description: spell(first) }, ...rest.map(text => ({ text: '', description: spell(text) }))];
+}
 /** The questions of a call as a person reads them: each one, then its options, one below the other. */
 const told = (call: unknown, spell: Spell): ChatArgument[] => listOf(isObject(call) && call.questions).filter(({ question }) => some(question)).map(({ header, question, options }) => ({
   ...(some(header) ? { name: spell(String(header)) } : {}),
-  lines: spelled([question, ...listOf(options).filter(({ label }) => some(label)).map(({ label, description }) =>
-    '• ' + label + (words(description) && description ? ' — ' + description : ''))].flatMap((text) => linesOf(String(text))), spell),
+  lines: [...spelled(linesOf(String(question)), spell).map(line => ({ ...line, prompt: true })),
+    ...listOf(options).filter(({ label }) => some(label)).flatMap(({ label, description }) => optionLines(label, description, spell))],
 }));
 /** The questions of a request that is not answered here, or of its call. Whatever can be read of them is read, also when the end is missing. */
 export const questionsTold = (json: string, unseen: (code: string) => string) => told(read(json), (text) => exact(text, unseen));

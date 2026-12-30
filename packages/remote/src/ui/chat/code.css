@@ -416,6 +416,36 @@ st-chat-thread > .st-chatThread {
 :is(.st-chatPermission__fallbackAction, .st-chatQuestion__stack > p):has(> strong:empty) { display: none; }
 @media (max-width: 47.999rem) { .st-chatPermission__fallbackAction { justify-self: stretch; } }
 
+#conversation .st-chatQuestion.compact :is(legend, label.st-chatQuestion__title, .st-chatQuestion__row) {
+  font: var(--remote-chat-message) var(--st-font-sans);
+}
+#conversation .st-chatQuestion.compact :is(legend, label.st-chatQuestion__title) { font-weight: 600; }
+#conversation .st-chatQuestion.compact legend { margin-block-end: var(--st-spacing-2); }
+#conversation .st-chatQuestion.compact legend .st-chatQuestion__meta { font: var(--remote-chat-detail) var(--st-font-sans); }
+#conversation .st-chatQuestion.compact fieldset :is(.st-chatQuestion__row .st-chatQuestion__meta, p.st-chatQuestion__meta) {
+  font: var(--remote-chat-secondary) var(--st-font-sans);
+}
+#conversation .st-chatQuestion.compact .st-chatQuestion__meta:empty { display: none; }
+#conversation .st-chatQuestion form > [data-field-id^="words-"] {
+  margin-block-start: calc(var(--st-spacing-3) - var(--st-spacing-2));
+}
+#conversation .st-chatQuestion form > [data-field-id] + fieldset {
+  position: relative;
+  margin-block-start: calc(var(--st-spacing-6) - var(--st-spacing-2));
+}
+#conversation .st-chatQuestion form > [data-field-id] + fieldset::before {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: calc(-1 * var(--st-spacing-3));
+  border-block-start: 1px solid var(--st-semantic-border-subtle);
+}
+#conversation .st-chatQuestion__actions { justify-content: center; }
+#conversation .st-chatQuestion__actions button { font: var(--remote-chat-button) var(--st-font-sans); }
+@media (max-width: 47.999rem) {
+  #conversation .st-chatQuestion__actions { display: grid; grid-template-columns: minmax(0, 1fr); }
+}
+
 /* A card that is answered here. The whole request scrolls in one frame: what became of the answer and the buttons stay in
    reach under it, and none of them moves while a finger is on it. */
 .st-chatPermission:has(> .st-chatPermission__actions) { --remote-ask: max(8rem, 100cqb - 15rem); }
