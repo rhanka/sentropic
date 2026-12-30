@@ -416,9 +416,16 @@ test('without a conversation to look at, a doubt sends the person to the worksta
   assert.equal(f.delivery('Bonjour'), says('chat.unread.unconfirmed'));
 });
 
-test('Claude keeps its button after a doubt', async (t) => {
+test('Claude keeps its button after a doubt and a manual message does not confirm a checked attempt', async (t) => {
   const f = await doubted(t, { cliHost: 'claude' });
   assert.deepEqual([f.delivery('Bonjour'), f.field.readOnly], [says('terminal.send.uncertain'), false]);
   assert.ok(button(f.root, says('control.checked')));
   assert.equal(f.root.textContent!.includes(says('chat.retry')), false);
+  button(f.root, says('control.checked')).click();
+  await f.wait();
+  f.write('La suite');
+  await f.site.tell(told('Bonjour', true));
+  await f.wait();
+  assert.deepEqual([f.field.value, f.delivery('Bonjour')], ['La suite', says('chat.delivery.unconfirmed')]);
+  assert.doesNotMatch(f.root.textContent!, /Reçu/);
 });

@@ -323,7 +323,6 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       const [echo] = matches;
       if (echo?.place !== place || (matches.length > 1 && echo.status !== 'applied')) return;
       echo.echo = key;
-      if (echo.checked) echo.status = 'applied';
       const { sent } = draft;
       if (echo !== delivery || sent?.place !== place) return;
       sent.shown = true;
