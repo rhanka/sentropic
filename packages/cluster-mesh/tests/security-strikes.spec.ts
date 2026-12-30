@@ -15,9 +15,9 @@ onEachStore('security strikes', (open) => {
     expect(refusal!.retryAfterSeconds).toBeLessThanOrEqual(301);
     expect(await security.status('bob')).toBeUndefined();
     expect(await securityOn(world, undefined, 'other').status('alice')).toBeUndefined();
-    expect(await security.admit('publish', 'alice')).toMatchObject({ code: 'suspended', reasons: bad('v1').reasons });
+    expect(await security.admit('publish', 'alice')).toMatchObject({ ok: false, refusal: { code: 'suspended', reasons: bad('v1').reasons } });
     await world.wait(5 * MINUTE);
-    expect(await security.admit('publish', 'alice')).toBeUndefined();
+    expect(await security.admit('publish', 'alice')).toMatchObject({ ok: true });
     expect(await security.status('alice')).toBeUndefined();
   });
 

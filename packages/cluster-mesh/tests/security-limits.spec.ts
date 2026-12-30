@@ -1,24 +1,27 @@
 import { describe, expect, it } from 'vitest';
+import type { AdmissionResult } from '../src/security/contract.js';
 import { createSecurity } from '../src/security/security.js';
 import { HOUR, memoryWorld, MINUTE, onEachStore, securityOn } from './fixtures/security-stores.js';
 
-const times = async (count: number, act: () => Promise<unknown>): Promise<number> =>
-  (await Promise.all(Array.from({ length: count }, act))).filter((refusal) => refusal === undefined).length;
+const times = async (count: number, act: () => Promise<AdmissionResult>): Promise<number> =>
+  (await Promise.all(Array.from({ length: count }, act))).filter((entry) => entry.ok).length;
 
 onEachStore('security limits', (open) => {
   it('makes the 11th use in a minute wait, and counts each account and action apart', async () => {
     const world = open();
     const security = securityOn(world);
     expect(await times(10, () => security.admit('publish', 'alice'))).toBe(10);
-    const refusal = await security.admit('publish', 'alice');
+    const result = await security.admit('publish', 'alice');
+    if (result.ok) throw new Error('expected an admission refusal');
+    const { refusal } = result;
     expect(refusal).toMatchObject({ code: 'rate_limited', reasons: [], limit: { action: 'publish', uses: 10, per: 'minute' } });
     expect(refusal!.retryAfterSeconds).toBeGreaterThan(50);
     expect(refusal!.retryAfterSeconds).toBeLessThanOrEqual(61);
-    expect(await security.admit('publish', 'bob')).toBeUndefined();
-    expect(await security.admit('open', 'alice')).toBeUndefined();
-    expect(await securityOn(world, undefined, 'other').admit('publish', 'alice')).toBeUndefined();
+    expect(await security.admit('publish', 'bob')).toMatchObject({ ok: true });
+    expect(await security.admit('open', 'alice')).toMatchObject({ ok: true });
+    expect(await securityOn(world, undefined, 'other').admit('publish', 'alice')).toMatchObject({ ok: true });
     await world.wait(MINUTE);
-    expect(await security.admit('publish', 'alice')).toBeUndefined();
+    expect(await security.admit('publish', 'alice')).toMatchObject({ ok: true });
   });
 
   it('does not count a refused use and reports the full day limit', async () => {
@@ -26,8 +29,10 @@ onEachStore('security limits', (open) => {
     const security = securityOn(world, { limits: { open: { perMinute: 2, perDay: 3 } } });
     expect(await times(50, () => security.admit('open', 'alice'))).toBe(2);
     await world.wait(MINUTE);
-    expect(await security.admit('open', 'alice')).toBeUndefined();
-    const refusal = await security.admit('open', 'alice');
+    expect(await security.admit('open', 'alice')).toMatchObject({ ok: true });
+    const result = await security.admit('open', 'alice');
+    if (result.ok) throw new Error('expected an admission refusal');
+    const { refusal } = result;
     expect(refusal?.limit).toEqual({ action: 'open', uses: 3, per: 'day' });
     expect(refusal!.retryAfterSeconds).toBeGreaterThan(23 * 3600);
     await world.wait(24 * HOUR);
@@ -40,20 +45,33 @@ onEachStore('security limits', (open) => {
     await security.admit('open', 'alice');
     await world.wait(24 * HOUR - 30_000);
     expect(await times(2, () => security.admit('open', 'alice'))).toBe(2);
-    const refusal = await security.admit('open', 'alice');
+    const result = await security.admit('open', 'alice');
+    if (result.ok) throw new Error('expected an admission refusal');
+    const { refusal } = result;
     expect(refusal?.limit).toEqual({ action: 'open', uses: 2, per: 'minute' });
     expect(refusal!.retryAfterSeconds).toBeGreaterThan(50);
   });
 });
 
 describe('security limits', () => {
+  it('issues distinct permits with the store time, even for simultaneous uses', async () => {
+    const security = securityOn(memoryWorld());
+    const [first, second] = await Promise.all([security.admit('open', 'alice'), security.admit('open', 'alice')]);
+    if (!first.ok || !second.ok) throw new Error('expected both actions to be admitted');
+    expect(first.permit).toMatchObject({
+      app: 'pages', account: 'alice', action: 'open', admittedAt: '2026-12-29T10:00:00.000Z',
+    });
+    expect(second.permit.admittedAt).toBe(first.permit.admittedAt);
+    expect(second.permit.id).not.toBe(first.permit.id);
+  });
+
   it('tells a time in whole seconds that is never too early', async () => {
     const world = memoryWorld();
     const security = securityOn(world, { limits: { open: { perMinute: 1 } } });
     await world.wait(300);
     await security.admit('open', 'alice');
     await world.wait(20_000);
-    expect(await security.admit('open', 'alice')).toMatchObject({ retryAt: '2026-12-29T10:01:01Z', retryAfterSeconds: 41 });
+    expect(await security.admit('open', 'alice')).toMatchObject({ ok: false, refusal: { retryAt: '2026-12-29T10:01:01Z', retryAfterSeconds: 41 } });
   });
 
   it('refuses an action without a limit, an account or an application without a name', async () => {

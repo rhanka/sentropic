@@ -1,4 +1,4 @@
-import type { ActionLimits, Reason, Refusal, SecuritySettings, SecurityState, SecurityStore, UsedUp } from './contract.js';
+import type { ActionLimits, AdmissionResult, Reason, Refusal, SecuritySettings, SecurityState, SecurityStore, UsedUp } from './contract.js';
 import { activeSuspension } from './suspension.js';
 
 const MINUTE = 60_000;
@@ -14,7 +14,7 @@ export interface SecurityOptions {
 /** An account is always the key of a person, given by the application. When the store does not answer, each function throws. */
 export interface Security {
   /** Counts one use of an action, or refuses and counts nothing. */
-  admit(action: string, account: string): Promise<Refusal | undefined>;
+  admit(action: string, account: string): Promise<AdmissionResult>;
   /** The suspension in force, or undefined. Counts nothing. */
   status(account: string): Promise<Refusal | undefined>;
   /** The suspension in force and what the next counting strike would trigger. Counts nothing. */
@@ -79,11 +79,12 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
     async admit(action, account) {
       const limits = Object.hasOwn(settings.limits, action) ? settings.limits[action] : undefined;
       if (!limits) throw new TypeError(`security: no limit is set for the action ${action}`);
-      const result = await store.count({ ...of(account), action }, limits, settings.suspension);
-      if (result.admitted) return undefined;
-      if ('used' in result) return rateLimited(action, limits, result.used);
+      const use = { ...of(account), action };
+      const result = await store.count(use, limits, settings.suspension);
+      if (result.admitted) return { ok: true, permit: { ...use, id: crypto.randomUUID(), admittedAt: result.now } };
+      if ('used' in result) return { ok: false, refusal: rateLimited(action, limits, result.used) };
       const { now, until, reasons } = result.suspension;
-      return suspended(now, until, reasons);
+      return { ok: false, refusal: suspended(now, until, reasons) };
     },
     status,
     state,

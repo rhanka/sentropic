@@ -71,6 +71,15 @@ export interface SecurityAccount {
   readonly account: string;
 }
 
+/** A successful admission. The host may persist it with the action for later reporting. */
+export interface Permit extends SecurityAccount {
+  readonly action: string;
+  readonly id: string;
+  readonly admittedAt: string;
+}
+
+export type AdmissionResult = { readonly ok: true; readonly permit: Permit } | { readonly ok: false; readonly refusal: Refusal };
+
 /** The present minute and day of an action that has no use left. A day is 24 hours from its first use. */
 export interface UsedUp {
   readonly now: string;

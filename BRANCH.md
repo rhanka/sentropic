@@ -30,4 +30,5 @@
   - [x] Add the PostgreSQL quota decision.
   - [x] Apply the suspension gate to admission.
   - [x] Use one store clock for admission and reporting.
+  - [x] Issue a persistable permit for each admitted action.
 - [ ] **Lot 2**: CI green, review, publication on npm.
