@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { onPage } from './page-fixture.mjs';
+
+function mockExtension() {
+  Object.defineProperty(navigator, 'language', { value: 'en-US' });
+  const messages = [];
+  const sessions = [];
+  const approval = { address: 'https://fixture.invalid/', tabId: 7, documentId: 'test', addressless: true,
+    firstQuestion: 'Owner-approved question' };
+  let draft;
+  let follow;
+  const chrome = window.chrome ?? {};
+  chrome.tabs = { query: async () => [{ id: 7, active: true }] };
+  chrome.runtime = {
+    async sendMessage(request) {
+      messages.push(request);
+      let value;
+      switch (request.action) {
+        case 'list': value = sessions; break;
+        case 'identify': value = approval; break;
+        case 'add':
+          value = { ...request.fields, id: 'saved' };
+          sessions.push(value);
+          break;
+        case 'unconfirmed': value = draft?.inputId; break;
+        case 'send':
+          if (messages.filter(message => message.action === 'send').length === 1) {
+            draft = request;
+            value = { disposition: 'uncertain', inputId: request.inputId };
+          } else value = { disposition: 'applied', inputId: request.inputId, turnKey: 'new-question' };
+          break;
+        case 'resolve-send':
+          value = request.sent ? undefined : draft.text;
+          draft = undefined;
+          break;
+        case 'stop': value = 'stopped'; break;
+      }
+      return { ok: true, value };
+    },
+    connect() {
+      let receive;
+      return {
+        onMessage: { addListener(listener) { receive = listener; } },
+        onDisconnect: { addListener() {} },
+        disconnect() {},
+        postMessage(request) {
+          follow = request;
+          receive({ type: 'content_delta', data: { delta: 'Streamed answer' } });
+        },
+      };
+    },
+  };
+  window.chrome = chrome;
+  window.checked = () => ({ messages, follow });
+}
+
+test('panel binds an approved question, recovers an uncertain draft and follows only an explicit second send', async () => {
+  const result = await onPage('<main><div id="bar"></div><div id="sessions"></div><div id="detail"></div></main>',
+    ['panel/sessions', 'panel/session'], async () => {
+      const get = id => document.getElementById(id);
+      const find = caption => [...document.querySelectorAll('button')].find(button => button.textContent === caption);
+      const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+      fixture.showSessions(get('sessions'), fixture.sessionPanel(get('detail'), get('bar'), () => {}));
+      const stopBeforeSelection = find('Stop').disabled && !find('Stop').hidden;
+      await tick();
+      find('Add chat').click();
+      await tick();
+      const beforeApproval = window.checked().messages.filter(message => message.action === 'add').length;
+      const questionVisible = get('sessions').textContent.includes('Owner-approved question');
+      const [name, account] = get('sessions').querySelectorAll('input');
+      name.value = 'Example';
+      account.value = 'Owner';
+      find('Confirm').click();
+      await tick();
+      const draft = get('detail').querySelector('textarea');
+      draft.value = 'An explicit message';
+      draft.dispatchEvent(new Event('input', { bubbles: true }));
+      find('Send').click();
+      await tick();
+      const held = find('Send').disabled && !find('No').parentElement.hidden && !draft.value;
+      find('No').click();
+      await tick();
+      const recovered = draft.value;
+      const sendsAfterNo = window.checked().messages.filter(message => message.action === 'send').length;
+      find('Send').click();
+      await tick();
+      find('Stop').click();
+      await tick();
+      return { ...window.checked(), stopBeforeSelection, beforeApproval, questionVisible, held, recovered,
+        sendsAfterNo, streamed: get('detail').textContent.includes('Streamed answer'),
+        stopped: get('bar').textContent.includes('Stopped.') };
+    }, mockExtension);
+  assert.ok(result.stopBeforeSelection && result.questionVisible && result.held);
+  assert.equal(result.beforeApproval, 0);
+  assert.equal(result.messages.find(message => message.action === 'add').approval.firstQuestion, 'Owner-approved question');
+  assert.equal(result.recovered, 'An explicit message');
+  assert.equal(result.sendsAfterNo, 1);
+  const sends = result.messages.filter(message => message.action === 'send');
+  assert.equal(sends.length, 2);
+  assert.notEqual(sends[0].inputId, sends[1].inputId);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.follow)), { id: 'saved', cursor: 'new-question' });
+  assert.ok(result.streamed && result.stopped);
+});

@@ -6,13 +6,13 @@ const require = createRequire(import.meta.url);
 export const esbuild = require(process.env.ESBUILD_MODULE || 'esbuild');
 const app = fileURLToPath(new URL('..', import.meta.url));
 
-export async function onPage(markup, modules, inspect) {
+export async function onPage(markup, modules, inspect, before) {
   const { outputFiles } = await esbuild.build({
     absWorkingDir: app,
     stdin: { resolveDir: app, contents: modules.map((name) => `export * from './src/${name}.ts';`).join('\n') },
     platform: 'browser', format: 'iife', globalName: 'fixture', bundle: true, write: false,
   });
-  const script = outputFiles[0].text + `\nwindow.fixture = fixture;`;
+  const script = (before ? `(${before.toString()})();\n` : '') + outputFiles[0].text + `\nwindow.fixture = fixture;`;
   if (process.env.JSDOM_MODULE) {
     const { JSDOM } = require(process.env.JSDOM_MODULE);
     const { window } = new JSDOM(markup, { runScripts: 'outside-only', url: 'https://fixture.invalid/chat/one' });

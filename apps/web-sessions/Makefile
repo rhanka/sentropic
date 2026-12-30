@@ -1,7 +1,7 @@
 APP := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 NODE ?= node --max-old-space-size=1500
 TSC ?= node_modules/typescript/bin/tsc
-UNIT_TESTS ?= tests/manifest.unit.test.mjs tests/structure.unit.test.mjs tests/store.unit.test.mjs tests/worker.unit.test.mjs tests/provider.unit.test.mjs
+UNIT_TESTS ?= tests/manifest.unit.test.mjs tests/structure.unit.test.mjs tests/store.unit.test.mjs +	tests/worker.unit.test.mjs tests/provider.unit.test.mjs tests/p1-binding.unit.test.mjs +	tests/p1-teaching.unit.test.mjs tests/p1-panel.unit.test.mjs tests/viewer.unit.test.mjs
 
 .PHONY: typecheck-web-sessions lint-web-sessions test-web-sessions test-web-sessions-unit build-web-sessions build-web-sessions-p1 package-web-sessions
 typecheck-web-sessions:

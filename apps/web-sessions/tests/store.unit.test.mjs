@@ -33,3 +33,31 @@ test('retains owner-added sessions and handles a concurrent press across worker 
   assert.deepEqual(result.remaining, []);
   assert.equal(result.expiredSend, undefined);
 });
+
+test('an interrupted press returns a draft only after the owner rejects delivery and keeps its send record', async () => {
+  const result = await workerFixture(`
+    import { createSessionStore } from './src/store/db.ts';
+    import { createSendJournal } from '../../packages/llm-mesh/src/sessions/send-state.ts';
+    globalThis.run = async () => {
+      const store = createSessionStore();
+      await store.add({ id: 'chat', provider: 'copilot-web', address: 'https://copilot.microsoft.com/' }, 'Approved question');
+      const input = { inputId: 'input', text: 'Draft', origin: { by: 'owner' } };
+      const journal = createSendJournal(store.sendStates('chat', input));
+      await journal.prepare('input');
+      const beforePress = await store.unconfirmed('chat');
+      await journal.beginPress('input');
+      const restart = createSessionStore();
+      const afterPress = await restart.unconfirmed('chat');
+      const firstQuestion = (await restart.get('chat')).firstQuestion;
+      const recovered = await restart.resolveUnconfirmed('chat', 'input', false);
+      const afterResolution = await restart.unconfirmed('chat');
+      const repeated = await journal.beginPress('input');
+      return { beforePress, afterPress, firstQuestion, recovered, afterResolution, repeated };
+    };`);
+  assert.equal(result.beforePress, undefined);
+  assert.equal(result.afterPress, 'input');
+  assert.equal(result.firstQuestion, 'Approved question');
+  assert.equal(result.recovered, 'Draft');
+  assert.equal(result.afterResolution, undefined);
+  assert.equal(result.repeated, false);
+});
