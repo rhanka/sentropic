@@ -1,5 +1,6 @@
 import { maxPageBytes, pageFrame, renderPage } from '../viewer/frame.js';
 import { element, label } from './client.js';
+import { showPageComments } from './page-comments.js';
 import { text } from './text.js';
 
 export function showPages(root: HTMLElement) {
@@ -13,11 +14,13 @@ export function showPages(root: HTMLElement) {
   file.type = 'file';
   file.accept = '.html,.htm,text/html';
   panel.append(element('h2', words.pages), label(words.htmlFile, file), status, frame);
+  const comments = showPageComments(panel);
   root.append(panel);
 
   function open(html: string) {
     try {
-      renderPage(frame, html);
+      const plain = renderPage(frame, html);
+      void comments(frame.srcdoc, plain).catch(() => { status.textContent = words.noPage; });
       frame.hidden = false;
       status.textContent = '';
     } catch { status.textContent = words.pageTooLarge; }

@@ -14,14 +14,16 @@ export function authorizedPanel(sender: MessageSender | undefined, id: string) {
 export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof webSessions>,
   store: ReturnType<typeof createSessionStore>, teaching: ReturnType<typeof createTeaching>, labels: () => TeachLabels) {
   const sending = new Map<string, AbortController>();
-  async function send(request: Extract<PanelAction, { action: 'send' }>) {
+  async function send(request: Extract<PanelAction, { action: 'send' | 'send-comments' }>) {
     const { id, inputId, text } = request;
     if (sending.has(id)) throw Error('busy');
     const controller = new AbortController();
     sending.set(id, controller);
     try {
       if (await store.unconfirmed(id)) throw Error('unconfirmed');
-      return await provider.send(id, { inputId, text, origin: { by: 'owner' } }, controller.signal);
+      const origin = request.action === 'send' ? { by: 'owner' } as const
+        : { by: 'comments', pageId: request.pageId } as const;
+      return await provider.send(id, { inputId, text, origin }, controller.signal);
     } finally { sending.delete(id); }
   }
   async function run(request: PanelAction) {
@@ -36,6 +38,9 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
       case 'read': return provider.read(request.id);
       case 'resume': return provider.resume(request.id, new AbortController().signal);
       case 'send': return send(request);
+      case 'send-comments':
+        if (!/^[0-9a-f]{64}$/.test(request.pageId)) throw Error('wrong_session');
+        return send(request);
       case 'unconfirmed': return sending.has(request.id) ? undefined : store.unconfirmed(request.id);
       case 'resolve-send':
         if (sending.has(request.id)) throw Error('busy');

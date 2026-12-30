@@ -22,6 +22,8 @@ const messages = {
       sending: 'Sending…', following: 'Following…', finished: 'Finished.', doubtful: 'Perhaps unfinished.',
       pages: 'Pages', htmlFile: 'HTML file', viewPage: 'Open page', preview: 'Page preview', noPage: 'No HTML page found.',
       pageTooLarge: 'The HTML file must be at most 1 MiB.',
+      comments: { page: 'Page comments', whole: 'Whole page', passage: 'Text to select', choose: 'Choose passage',
+        comment: 'Comment', add: 'Add comment', remove: 'Delete', target: 'Destination' },
       refusals: {
         site_off: 'Enable the site first.', not_open: 'Open the conversation on its site.',
         wrong_session: 'The conversation changed.', site_changed: 'The site changed. Show the plugin.',
@@ -62,6 +64,8 @@ const messages = {
       sending: 'Envoi…', following: 'Suivi…', finished: 'Terminée.', doubtful: 'Peut-être inachevée.',
       pages: 'Pages', htmlFile: 'Fichier HTML', viewPage: 'Ouvrir page', preview: 'Aperçu de la page', noPage: 'Aucune page HTML trouvée.',
       pageTooLarge: 'Le fichier HTML doit faire au plus 1 Mio.',
+      comments: { page: 'Commentaires sur la page', whole: 'Page entière', passage: 'Texte à sélectionner', choose: 'Choisir passage',
+        comment: 'Commentaire', add: 'Ajouter commentaire', remove: 'Supprimer', target: 'Destination' },
       refusals: {
         site_off: 'Activez le site.', not_open: 'Ouvrez la conversation sur son site.',
         wrong_session: 'La conversation a changé.', site_changed: 'Le site a changé. Montrez-le au plugin.',

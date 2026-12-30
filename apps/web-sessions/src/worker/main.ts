@@ -5,6 +5,7 @@ import { text } from '../panel/text.js';
 import { enabledSites, expireGrants, grantAlarm } from '../sites/grants.js';
 import { sessionSites, siteByHost, siteNames } from '../sites/addresses.js';
 import { createSessionStore } from '../store/db.js';
+import { createPageComments } from '../store/comments.js';
 import { createPageChannel, type PagePortOptions } from './channel.js';
 import { webSessions } from './sessions.js';
 import { attachPanel } from './panel.js';
@@ -20,7 +21,9 @@ const sync = () => {
   void enabledSites().then(channel.revokeOutside, () => channel.revokeOutside());
   void synchronizeSite().catch(() => { /* Missing grants leave the page disabled. */ });
 };
-const purge = () => { void store.purge().catch(() => { /* The next alarm retries. */ }); };
+const purge = () => {
+  void Promise.all([store.purge(), createPageComments().purge()]).catch(() => { /* The next alarm retries. */ });
+};
 
 export function createWorkerProvider(descriptor: Parameters<typeof createBrowserProvider>[0]['descriptor'], options: PagePortOptions) {
   return createBrowserProvider({ descriptor, store, port: channel.port(options),

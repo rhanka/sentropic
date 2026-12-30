@@ -10,6 +10,7 @@ export type PanelAction =
   | { action: 'add'; approval: ConversationApproval; fields: SessionName }
   | { action: 'cached' | 'read' | 'resume' | 'stop' | 'unconfirmed'; id: string }
   | { action: 'send'; id: string; inputId: string; text: string }
+  | { action: 'send-comments'; id: string; inputId: string; text: string; pageId: string }
   | { action: 'resolve-send'; id: string; inputId: string; sent: boolean };
 
 export type PanelReply<T> = { ok: true; value: T } | { ok: false; reason: string };
