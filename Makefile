@@ -4873,11 +4873,7 @@ k8s-smoke: require-kubeconfig ## Smoke-test api and ui through temporary port-fo
 	smoke ui "$(K8S_UI_SMOKE_PORT)" 5173 /
 
 k8s-api-netcheck: require-kubeconfig ## Check TCP connectivity from the k8s api pod (K8S_NETCHECK_HOST=..., K8S_NETCHECK_PORT=...)
-	@KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) exec deploy/api -- env \
-	  K8S_NETCHECK_HOST="$(K8S_NETCHECK_HOST)" \
-	  K8S_NETCHECK_PORT="$(K8S_NETCHECK_PORT)" \
-	  K8S_NETCHECK_TIMEOUT="$(K8S_NETCHECK_TIMEOUT)" \
-	  node -e 'const net = require("node:net"); const host = process.env.K8S_NETCHECK_HOST; const port = Number(process.env.K8S_NETCHECK_PORT); const timeout = Number(process.env.K8S_NETCHECK_TIMEOUT); const started = Date.now(); const socket = net.createConnection({ host, port }); let finished = false; function finish(code, msg) { if (finished) return; finished = true; console.log(msg + " elapsed_ms=" + (Date.now() - started)); socket.destroy(); process.exit(code); } socket.setTimeout(timeout); socket.once("connect", () => finish(0, "OK: " + host + ":" + port + " reachable")); socket.once("timeout", () => finish(2, "ERROR: " + host + ":" + port + " timed out after " + timeout + "ms")); socket.once("error", (err) => finish(1, "ERROR: " + host + ":" + port + " " + (err.code || err.message)));'
+	@KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) exec deploy/api -- node -e 'const net = require("node:net"); const [host, portArg, timeoutArg] = process.argv.slice(1); const port = Number(portArg); const timeout = Number(timeoutArg); const started = Date.now(); const socket = net.createConnection({ host, port }); let finished = false; function finish(code, msg) { if (finished) return; finished = true; console.log(msg + " elapsed_ms=" + (Date.now() - started)); socket.destroy(); process.exit(code); } socket.setTimeout(timeout); socket.once("connect", () => finish(0, "OK: " + host + ":" + port + " reachable")); socket.once("timeout", () => finish(2, "ERROR: " + host + ":" + port + " timed out after " + timeout + "ms")); socket.once("error", (err) => finish(1, "ERROR: " + host + ":" + port + " " + (err.code || err.message)));' -- "$(K8S_NETCHECK_HOST)" "$(K8S_NETCHECK_PORT)" "$(K8S_NETCHECK_TIMEOUT)"
 
 k8s-email-smoke: require-kubeconfig ## Send a live email verification smoke via the k8s api (K8S_EMAIL_SMOKE_TO=...)
 	@test -n "$(K8S_EMAIL_SMOKE_TO)" || { echo "ERROR: set K8S_EMAIL_SMOKE_TO=<recipient email>" >&2; exit 1; }

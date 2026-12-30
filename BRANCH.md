@@ -32,7 +32,7 @@
   - [x] Record the reason, impact and rollback for each exception here before editing.
 
 ## Feedback Loop
-- [x] BR3012-EX1 covers the Makefile runtime and seed commands plus API and IdP Compose probes. These commands must work in the shell-free runtime. Revert them with the API compatibility changes if needed.
+- [x] BR3012-EX1 covers the Makefile runtime, seed and network checks plus API and IdP Compose probes. These commands must work in the shell-free runtime. Revert them with the API compatibility changes if needed.
 
 ## AI Flaky tests
 - [ ] Record any GitHub CI failures after handoff.
@@ -57,6 +57,7 @@
   - [x] Prepare the pinned toolbox binaries for the glibc build stage.
   - [x] Group the pinned Alpine npm repacks ahead of the base transition.
   - [x] Migrate the image stages and preserve the shared host and auth payloads.
+  - [x] Preserve the Kubernetes API network check with a direct Node invocation.
   - [ ] Qualify the canonical image and toolbox in GitHub CI.
   - [ ] In preproduction, exercise Pages, Remote, OAuth, content and gateway routes.
 - [ ] **Lot 3 — Scheduler and product recipes**
