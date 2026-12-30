@@ -26,7 +26,8 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
 - [ ] **P0**: contract types, installable small plugin, "Save the page structure", archive.
   - [x] A1
   - [x] A2
-  - [ ] B1 B2
+  - [x] B1
+  - [ ] B2
 - [ ] **P1**: Copilot alone on the whole path.
   - [ ] A3
   - [x] A4
