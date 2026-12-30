@@ -177,6 +177,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     }
     if (event.type === 'status') receipt(event.data);
     if (incoming) settle(); else changed();
+    return true;
   }
 
   function forgetWord() {
@@ -229,10 +230,9 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
       if (incoming) settle();
     },
     apply(event: ChatEvent) {
-      const fresh = event.type === 'status' && event.data.state === 'user_message' && event.data.truncated !== true && !incoming &&
+      const fresh = event.type === 'status' && event.data.state === 'user_message' && event.data.truncated !== true && !incoming && !owed &&
         !messages().some(({ key }) => key === 'user:' + event.streamId);
-      apply(event);
-      if (fresh) said?.(String((event.data.message as Fields).content), 'user:' + event.streamId);
+      if (apply(event) && fresh) said?.(String((event.data.message as Fields).content), 'user:' + event.streamId);
     },
     receipt,
   };

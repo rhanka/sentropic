@@ -47,12 +47,12 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   let request: AbortController | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   /** What was sent and has no answer yet. `key`: it left by the route of the messages. */
-  let current: { readonly key?: string; readonly content: string; readonly place?: object } | undefined;
+  let current: { readonly key?: string; readonly content: string; readonly place?: object; readonly retryOf?: Delivery } | undefined;
   let halt: { readonly turn: string; silent?: string; timer?: ReturnType<typeof setTimeout> } | undefined;
   let fencedEpoch: number | undefined;
   let outcome = '';
   const deliveries = draft.deliveries ??= [];
-  let delivery = draft.sent?.doubt && deliveries.at(-1)?.status === 'unconfirmed' ? deliveries.at(-1) : undefined;
+  let delivery = draft.sent?.doubt ? deliveries.findLast(entry => entry.status === 'unconfirmed' && entry.content === draft.text) : undefined;
 
   function record(status: DeliveryStatus) {
     delivery = { id: (deliveries.at(-1)?.id ?? 0) + 1, content: draft.text, after: context().lastMessage, status };
@@ -174,6 +174,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
 
   function finish(value: DeliveryStatus, reason = '') {
     if (!current) return;
+    const { retryOf } = current;
     why = value === 'kept' && REASONS.includes(reason) ? reason : '';
     clearTimeout(deadline);
     request?.abort();
@@ -187,6 +188,10 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       draft.unsure = undefined;
     }
     if (value !== 'uncertain' || alone) current = undefined;
+    if (value === 'kept' && retryOf && doubt()) {
+      report('kept', why);
+      delivery = retryOf;
+    }
     report(outcome === 'applied' ? 'applied' : doubt() ? 'unconfirmed' : value, why);
     if (value === 'uncertain') terminal.doubt();
     changed();
@@ -238,7 +243,12 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       void post(sessionPath(sid) + '/messages', { content, clientCapabilities: { serverToolApproval: true } });
       return;
     }
-    current = { content, place: sent?.place };
+    const retryOf = sent?.doubt && delivery?.place ? delivery : undefined;
+    if (retryOf) {
+      report('unconfirmed', sent?.why);
+      record('pending');
+    }
+    current = { content, place: sent?.place, retryOf };
     if (delivery) delivery.place = context().place;
     if (sent) { sent.place = context().place; wait(); }
     outcome = 'pending';
@@ -303,14 +313,17 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       return doubt() && !held() && !tap && (unsure ? canAcquire : ['send', 'take'].includes(send));
     },
     /** A live message of the person: when it is the text of this field, it arrived. */
-    said(text: string, key?: string) {
+    said(text: string, key: string) {
       const place = context().place;
-      const echo = key && place && deliveries.find(entry => !entry.inputId && !entry.echo && entry.place === place &&
-        (entry.status === 'pending' || entry.status === 'applied' || (entry === delivery && doubt())) &&
+      if (!place || deliveries.some(entry => entry.echo === key)) return;
+      const matches = deliveries.filter(entry => !entry.inputId && !entry.echo && entry.place &&
+        (entry.status === 'pending' || entry.status === 'applied' || entry.status === 'unconfirmed') &&
         entry.content.trim() === text.trim());
-      if (echo) echo.echo = key;
+      const [echo] = matches;
+      if (echo?.place !== place || (matches.length > 1 && echo.status !== 'applied')) return;
+      echo.echo = key;
       const { sent } = draft;
-      if (!sent?.place || sent.place !== context().place || text.trim() !== draft.text.trim()) return;
+      if (echo !== delivery || sent?.place !== place) return;
       sent.shown = true;
       if (!current) { end('applied'); report('applied'); }
     },

@@ -290,6 +290,34 @@ test('a text that the conversation shows meanwhile does not leave twice', async 
   assert.deepEqual([f.field.value, f.typed().length], ['', 4]);
 });
 
+test('a delayed echo of the first of two identical sends does not settle the second', async (t) => {
+  const f = await session(t);
+  await f.send('OK');
+  await f.applied(1);
+  await f.applied(2);
+  await f.send('OK');
+  await f.applied(3);
+  await f.answer(4, 'uncertain');
+
+  await f.site.tell(told('OK', true));
+  await f.wait(1000);
+  assert.deepEqual([f.field.value, f.field.readOnly, f.hint()], ['OK', true, says('chat.unconfirmed')]);
+  assert.equal(f.root.textContent!.split(says('chat.received')).length - 1, 1);
+  assert.ok(button(f.root, says('chat.takeBack')));
+});
+
+test('a single echo cannot identify which of two uncertain tries reached the workstation', async (t) => {
+  const f = await doubted(t);
+  button(f.root, says('chat.retry')).click();
+  await f.wait();
+  await f.applied(3);
+  await f.answer(4, 'uncertain');
+  await f.site.tell(told('Bonjour', true));
+  await f.wait(1000);
+  assert.deepEqual([f.field.value, f.field.readOnly, f.hint()], ['Bonjour', true, says('chat.unconfirmed')]);
+  assert.doesNotMatch(f.root.textContent!, /Reçu/);
+});
+
 test('from the tap to its end, the field holds the text that leaves, and nothing else', async (t) => {
   const f = await session(t);
   const locked = () => [f.field.value, f.field.readOnly];
