@@ -1786,9 +1786,11 @@ export class TrunkClient {
       if (rec.ch >= 2 && !conn.activeChannels.has(rec.ch)) {
         return this.#handleUnallocatedChannel(conn, rec);
       }
-      if ((rec.t === "x-sx-watch" || rec.t === "x-sx-history") && rec.ch >= 2 &&
+      if ((rec.t === "x-sx-watch" || rec.t === "x-sx-history" || rec.t === "x-sx-options" || rec.t === "x-sx-file") && rec.ch >= 2 &&
           conn.phase === "ready" && !conn.catalogueInvalid) {
-        this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec as TrunkConversationRecord);
+        if (rec.t === "x-sx-file") {
+          this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec, !this.#pairing?.stepUpRequired);
+        } else this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec as TrunkConversationRecord);
       }
       return;
     }

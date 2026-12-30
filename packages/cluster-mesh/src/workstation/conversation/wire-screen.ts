@@ -6,6 +6,8 @@ import { isSxRecord, sanitizeTrunkLabel, trunkLabelJcsBytes, trunkLabelUtf8Bytes
 import { contentDelta, extractText, isProjection, isTurnDelta, screenedEvent, splitText, wireToolName } from './wire-text.js';
 import { screened } from './masking.js';
 import { visibleAttachmentText } from './session-file-text.js';
+import { isSessionFileResponse } from '../../trunk/session-files.js';
+import { isSessionOptionsState } from '../../trunk/session-options.js';
 export { screenedEvent } from './wire-text.js';
 
 type RecordBody = Record<string, unknown>;
@@ -111,6 +113,8 @@ export function screenedCatalogueRow(row: RecordBody): RecordBody {
 export function permitsConversation(record: RecordBody): boolean {
   switch (record.t) {
     case 'x-sx-claude': return isClaudeFrame({ ...record, v: 1, s: 1 }, 'station-to-site');
+    case 'x-sx-file': return isSessionFileResponse({ ...record, v: 1, s: 1 });
+    case 'x-sx-options': return isSessionOptionsState({ ...record, v: 1, s: 1 });
     case 'cat.snapshot.part':
       return record.ch === 1 && Array.isArray(record.rows) && record.rows.every(row => rows.has(row));
     case 'cat.delta':
