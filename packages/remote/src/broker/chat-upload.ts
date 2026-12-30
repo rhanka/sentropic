@@ -36,13 +36,16 @@ export async function transferFile(file: FileUpload, clock: BrokerClock,
   let wake: (() => void) | undefined;
   let cancelTimer: (() => void) | undefined;
   const stop = () => {
+    if (result) return;
     result = uploadRefusal('file-cut');
+    cancelTimer?.();
     void reader.cancel().catch(() => {});
     wake?.();
   };
-  const arm = () => {
+  const refreshDeadline = () => {
     cancelTimer?.();
-    cancelTimer = clock.schedule(deadlineMs, stop);
+    // The final piece is complete only after a kept or refused reply.
+    cancelTimer = !result && (sent > acked || sent === of) ? clock.schedule(deadlineMs, stop) : undefined;
   };
   const wait = () => new Promise<void>(resolve => { wake = resolve; });
   listen(reply => {
@@ -59,25 +62,28 @@ export async function transferFile(file: FileUpload, clock: BrokerClock,
       if (sent !== 1 && (sent !== of || acked !== of)) { stop(); return; }
       result = { status: 201, file: reply.file, name: reply.name };
     }
-    arm();
+    refreshDeadline();
     wake?.();
   });
   const flush = async () => {
     while (!result && sent - acked >= window) await wait();
-    if (!result && !send(sent++, of, piece.subarray(0, fill).toString('base64'))) stop();
+    if (!result) {
+      const idle = sent === acked;
+      if (!send(sent++, of, piece.subarray(0, fill).toString('base64'))) stop();
+      if (idle) refreshDeadline();
+    }
     fill = 0;
   };
   file.signal.addEventListener('abort', stop, { once: true });
   if (file.signal.aborted) stop();
-  else arm();
   try {
     for (;;) {
       if (result && 'reason' in result) return result;
       const { done, value } = await reader.read();
       if (done) break;
       length += value.byteLength;
-      if (length > file.size) return uploadRefusal('file-large');
-      if (sent === acked || result) arm();
+      if (length > file.size) return result ?? uploadRefusal('file-large');
+      refreshDeadline();
       if (result) continue;
       for (let at = 0; at < value.byteLength && !result;) {
         const count = Math.min(piece.length - fill, value.byteLength - at);
@@ -87,13 +93,13 @@ export async function transferFile(file: FileUpload, clock: BrokerClock,
         if (fill === piece.length && sent + 1 < of) await flush();
       }
     }
-    if (result && 'reason' in result) return result;
+    if (result) return result;
     if (length !== file.size) return uploadRefusal('file-cut');
     await flush();
     while (!result) await wait();
     return result;
   } catch {
-    return uploadRefusal('file-cut');
+    return result ?? uploadRefusal('file-cut');
   } finally {
     cancelTimer?.();
     file.signal.removeEventListener('abort', stop);

@@ -402,7 +402,7 @@ test('should forward at most sixteen pieces and wait for the workstation receipt
 });
 
 test('should drop incomplete uploads on abort, lost control and workstation silence', async t => {
-  for (const ended of ['abort', 'control', 'timeout'] as const) await t.test(ended, async t => {
+  for (const ended of ['abort', 'control', 'timeout', 'final acknowledgement without receipt'] as const) await t.test(ended, async t => {
     const s = site(t);
     const phone = await s.reading();
     announceFiles(phone);
@@ -412,10 +412,14 @@ test('should drop incomplete uploads on abort, lost control and workstation sile
     }) : 'hi';
     const pending = phone.upload(body, ended === 'abort' ? { 'Content-Length': '4097' } : {}, abort.signal);
     await settle();
-    assert.ok(s.frames.some(frame => frame.t === 'x-sx-file' && frame.kind === 'piece'));
+    const first = s.frames.find(frame => frame.t === 'x-sx-file' && frame.kind === 'piece');
+    assert.ok(first?.kind === 'piece');
     if (ended === 'abort') abort.abort();
     else if (ended === 'control') phone.lose();
     else {
+      if (ended === 'final acknowledgement without receipt') {
+        phone.fileRecord({ kind: 'got', upload: first.upload, next: 1 });
+      }
       s.clock.advance(9_999);
       assert.ok(!s.frames.some(frame => frame.t === 'x-sx-file' && frame.kind === 'drop'));
       s.clock.advance(1);
@@ -423,6 +427,54 @@ test('should drop incomplete uploads on abort, lost control and workstation sile
     assert.equal((await pending).status, ended === 'control' ? 403 : 503);
     assert.ok(s.frames.some(frame => frame.t === 'x-sx-file' && frame.kind === 'drop'));
   });
+});
+
+test('should allow slow body reads before a piece is sent and after it is acknowledged', async t => {
+  const s = site(t);
+  const phone = await s.reading();
+  announceFiles(phone);
+  let body!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({ start(controller) { body = controller; } });
+  const pending = phone.upload(stream, { 'Content-Length': '4097' });
+  const pieces = () => s.frames.filter(frame => frame.t === 'x-sx-file' && frame.kind === 'piece');
+  await settle();
+  s.clock.advance(10_001);
+  body.enqueue(new Uint8Array(4096));
+  await settle();
+  const first = pieces()[0];
+  assert.ok(first?.kind === 'piece');
+  phone.fileRecord({ kind: 'got', upload: first.upload, next: 1 });
+  s.clock.advance(10_001);
+  body.enqueue(new Uint8Array(1));
+  body.close();
+  await settle();
+  assert.equal(pieces().length, 2);
+  phone.fileRecord({ kind: 'got', upload: first.upload, next: 2 });
+  const file = 'A'.repeat(22);
+  phone.fileRecord({ kind: 'kept', upload: first.upload, file, name: 'notes.txt' });
+  assert.deepEqual(await replyOf(await pending), [201, { file, name: 'notes.txt' }]);
+});
+
+test('should retain the replay receipt while the rest of the body is slow', async t => {
+  const s = site(t);
+  const phone = await s.reading();
+  announceFiles(phone);
+  let body!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({ start(controller) {
+    body = controller;
+    body.enqueue(new Uint8Array(4096));
+  } });
+  const pending = phone.upload(stream, { 'Content-Length': '4097' });
+  await settle();
+  const first = s.frames.find(frame => frame.t === 'x-sx-file' && frame.kind === 'piece');
+  assert.ok(first?.kind === 'piece');
+  const file = 'A'.repeat(22);
+  phone.fileRecord({ kind: 'kept', upload: first.upload, file, name: 'notes.txt' });
+  s.clock.advance(10_001);
+  assert.equal(body.desiredSize, 1, 'the replay keeps draining the body');
+  body.enqueue(new Uint8Array(1));
+  body.close();
+  assert.deepEqual(await replyOf(await pending), [201, { file, name: 'notes.txt' }]);
 });
 
 test('each card of the examples reads as its page: a handle only for an exact, eligible request', async t => {
