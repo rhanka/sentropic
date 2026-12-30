@@ -48,7 +48,7 @@
   <button type="button" bind:this={trigger} aria-label={label + ' · ' + display} aria-expanded={open}
     aria-haspopup="listbox" aria-controls={open ? id : undefined} onkeydown={keyboard}
     onclick={() => open ? close() : show()}>
-    {@render caption()}<ChevronDown size={14} aria-hidden="true"/>
+    {@render caption()}<ChevronDown size={12} aria-hidden="true"/>
   </button>
   <MenuPopover {trigger} bind:open placement="top-start" {label} onkeydown={keyboard} class="remote-setting-menu">
     <div {id} bind:this={list}>
@@ -68,7 +68,7 @@
     </div>
   </MenuPopover>
 {:else}
-  <span class="setting" title={label}>{@render caption()}</span>
+  <span class="setting" role="group" aria-label={label} title={label}>{@render caption()}<ChevronDown size={12} aria-hidden="true"/></span>
 {/if}
 
 <style>
@@ -76,7 +76,9 @@
     display: flex; align-items: center; gap: .375rem; min-width: 0; padding: 0 .25rem;
     font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-primary);
   }
-  button { background: transparent; border: 0; cursor: pointer; height: 2rem; }
+  button { background: transparent; border: 0; cursor: pointer; }
+  button, .setting { height: 2rem; }
+  button :global(svg:last-child), .setting :global(svg:last-child) { margin-inline-start: auto; }
   span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   button :global(svg), .setting :global(svg) { flex: none; }
   strong { padding: .25rem .75rem; }
@@ -90,7 +92,7 @@
   }
   @media (any-pointer: coarse) {
     button { position: relative; min-width: 44px; }
-    button::after { content: ''; position: absolute; inset: 0 0 -12px; }
+    button::after { content: ''; position: absolute; inset: -4px 0 -8px; }
     :global(.remote-setting-menu [role=option]) { min-height: 44px; }
   }
 </style>

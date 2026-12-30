@@ -46,8 +46,12 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
   const back = !draft ? undefined : readOnly && (closed || commands.over) ? 'copy' : commands.held ? 'field' : undefined;
   /** What stands in the empty field in place of its invitation. It is not said again under it. */
   const why = readOnly && !draft && CLOSED.includes(reason) ? label(reason) : '';
+  const fieldReason = closed ? 'feed.closed' : held;
+  const fieldWhy = CLOSED.includes(fieldReason) || ['feed.closed', 'cut', 'connecting', 'unavailable', 'working', 'late',
+    commands.misread?.key].includes(fieldReason) ? label(fieldReason) : '';
+  const stopNotice = ['unstopped', 'stopUnsent', 'stopLate', 'stopBehind'].includes(outcome) ? label(outcome) : '';
   return {
-    draft, back, running, actionKey, why, hint: hint === why ? '' : hint, controlNotice: commands.controlNotice,
+    draft, back, running, actionKey, why, fieldWhy, stopNotice, hint: hint === why ? '' : hint, controlNotice: commands.controlNotice,
     disabled: closed && !draft, readOnly,
     blocked: closed || (reach === 'off' && !commands.seen) || reach === 'over' ||
       (running ? stopping : commands.shut || reach === 'asking' || !!reason || !draft.trim()),

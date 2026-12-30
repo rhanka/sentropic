@@ -8,7 +8,7 @@
   import type { Commands } from './commands.ts';
   import type { ControlState } from './controls.ts';
   import type { ConversationProps } from './contract.ts';
-  import ModelMark from './ModelMark.svelte';
+  import SettingsMenu from './SettingsMenu.svelte';
   import ModelSettings from './ModelSettings.svelte';
   import { words } from './words.ts';
   type Props = Pick<ConversationProps, 'locale'> & {
@@ -27,12 +27,13 @@
     const sendLabel = state.running ? messages['chat.send'][locale] : label;
     return () => sendLabel;
   });
-  const writing = $derived(words(locale).write);
+  const labels = $derived(words(locale));
+  const writing = $derived(labels.write);
   export function focus() { input.focus(); }
-  export async function reuse(text: string) {
+  export async function reuse(text: string, refused = false) {
     if (state.readOnly || state.disabled) return;
     // Preserve an unsent draft when bringing a previous turn back into it.
-    const value = state.draft ? state.draft + '\n' + text : text;
+    const value = state.draft && !(refused && state.draft === text) ? state.draft + '\n' + text : text;
     commands.edit(value);
     refresh();
     await tick();
@@ -54,7 +55,7 @@
     input.rows = 1;
     while (input.rows < 5 && input.scrollHeight > input.clientHeight) input.rows++;
   }
-  $effect(() => { state.draft; state.why; height; fit(); });
+  $effect(() => { state.draft; state.fieldWhy; height; fit(); });
   $effect(() => {
     const win = input.ownerDocument.defaultView!;
     if (win.CSS?.supports?.('field-sizing', 'content')) return;
@@ -64,12 +65,13 @@
   });
 </script>
 {#snippet empty()}{/snippet}
-<div class="compose" class:shut={!!state.why}>
+<div class="compose" class:shut={state.readOnly || !!state.fieldWhy}>
   <ChatComposer mode="ai" value={state.draft} disabled={state.disabled} ariaLabel={writing}
     surfaceRole="group" tabIndex={-1} autoGrow containerHeight={height} onKeyDown={key} renderFloatingLayer={empty}>
     {#snippet renderComposerSurface()}
       <textarea bind:this={input} value={state.draft} rows={1} autocomplete="off" spellcheck={false}
-        placeholder={state.why || writing} aria-label={writing} aria-description={state.why || undefined} readonly={state.readOnly} disabled={state.disabled}
+        placeholder={state.fieldWhy || writing} aria-label={writing} aria-description={state.fieldWhy || undefined}
+        title={state.fieldWhy || undefined} readonly={state.readOnly} disabled={state.disabled}
         oncompositionstart={() => composing = true} oncompositionend={() => composing = false}
         oninput={() => {
           if (state.readOnly || state.disabled) return;
@@ -78,14 +80,14 @@
         }}></textarea>
     {/snippet}
     {#snippet renderLeftControls()}
-      {#if info?.settings}
-        <ModelSettings {locale} settings={info.settings} locked={state.running || state.disabled || state.readOnly || !!commands.blocked()}/>
-      {:else if info?.model}
-        {@const label = words(locale).lastModel}
-        <span class="model" role="group" aria-label={label} title={label}>
-          <ModelMark model={info.model}/><span>{info.model}</span>
-        </span>
-      {/if}
+      <div class="settings">
+        {#if info?.settings}
+          <ModelSettings {locale} settings={info.settings} locked={state.running || state.disabled || state.readOnly || !!commands.blocked()}/>
+        {:else}
+          <SettingsMenu label={info?.model ? labels.lastModel : labels.model} model groups={[]} display={info?.model ?? labels.unknownSetting}/>
+          <SettingsMenu label={labels.effort} groups={[]} display={labels.unknownSetting}/>
+        {/if}
+      </div>
     {/snippet}
     {#snippet renderRightActions()}
       <ChatComposerActions labels={actionLabels}
@@ -96,10 +98,10 @@
       </ChatComposerActions>
     {/snippet}
   </ChatComposer>
-  <p role="status">{state.hint}{#if state.controlNotice} <span>{messages[state.controlNotice][locale]}</span>{/if}</p>
 </div>
 <style>
-  .compose { min-width: 0; padding: .5rem; border-top: 1px solid var(--st-semantic-border-subtle); }
+  .compose { min-width: 0; padding: 0 .5rem .5rem; border-top: 1px solid var(--st-semantic-border-subtle); }
+  .compose :global(.chat-composer-footer) { padding: 0; border: 0; }
   .compose :global(.chat-composer-surface) {
     border-radius: 0; padding: 0 .5rem; background: var(--st-semantic-surface-default);
     min-width: 0; overflow-y: auto; overflow-x: hidden;
@@ -107,34 +109,32 @@
   textarea {
     box-sizing: border-box; field-sizing: content; resize: none; width: 100%; display: block;
     font: var(--remote-chat-input) var(--st-font-sans); color: inherit; background: transparent; border: 0;
-    padding: .625rem 0; min-height: 2.5rem; max-height: min(9rem, calc(var(--remote-viewport-height, 100dvh) * .3));
+    padding: .375rem 0 0; min-height: 1.75rem; max-height: min(9rem, calc(var(--remote-viewport-height, 100dvh) * .3));
   }
   .shut, .shut :global(.chat-composer-surface) { background: var(--st-semantic-surface-subtle); }
-  .shut textarea { cursor: default; }
-  .shut textarea::placeholder { color: var(--st-semantic-text-secondary); opacity: 1; }
+  textarea:read-only { cursor: default; }
+  textarea::placeholder { color: var(--st-semantic-text-muted); opacity: 1; }
+  .shut textarea::placeholder { color: var(--st-semantic-text-secondary); }
   textarea:focus { outline: none; border: 0; box-shadow: none; }
   .compose :global(.chat-composer-footer > div > .flex), .compose :global(.ml-auto) {
     display: flex; align-items: center; gap: .375rem; min-width: 0;
   }
-  .compose :global(.ml-auto) { margin-left: auto; flex: none; }
+  .settings { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 6rem); align-items: center;
+    gap: .375rem; min-width: 0; padding-left: calc(2rem + .375rem); }
+  .compose :global(.ml-auto) { margin-left: auto; flex: none; gap: .5rem; }
+  .compose :global(.ml-auto button:focus-visible) { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: 2px; }
   .compose :global(.ml-auto button) {
     width: 2rem; height: 2rem; display: grid; place-items: center; border: none; cursor: pointer;
     color: var(--st-semantic-action-primaryText, white); background: var(--st-semantic-action-primary); border-radius: .25rem;
   }
   .compose :global(.ml-auto button:disabled) { opacity: .6; cursor: default; }
-  .compose :global(.chat-composer-stop-button) { color: inherit; background: var(--st-semantic-surface-subtle); }
-  .model, p { margin: 0; font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
-  /* In line with the text of the field. */
-  p { padding-inline: .5rem; }
-  .model { display: flex; align-items: center; gap: .375rem; min-width: 0; padding-left: .5rem; }
-  .model span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .model :global(svg) { flex: none; }
+  .compose :global(.ml-auto .chat-composer-stop-button) { color: var(--st-semantic-text-secondary); background: transparent; }
+  .compose :global(.ml-auto .chat-composer-stop-button:hover:not(:disabled)) { background: var(--st-semantic-surface-subtle); }
   @media (any-pointer: coarse) {
-    /* Start below the field so its last line remains selectable. */
     .compose :global(.ml-auto) { gap: 12px; }
     .compose :global(.ml-auto button) { position: relative; }
     .compose :global(.ml-auto button)::after {
-      content: ''; position: absolute; inset: 0 -6px -12px; min-width: 44px; min-height: 44px;
+      content: ''; position: absolute; inset: -4px -6px -8px; min-width: 44px; min-height: 44px;
     }
   }
 </style>

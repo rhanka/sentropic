@@ -177,7 +177,6 @@ st-chat-composer p:empty { padding: 0; position: absolute; }
     --remote-chat-primary-button: var(--remote-chat-button);
   }
   /* The turns and the field have the same sides as the views above them. */
-  #conversation { padding-block-end: max(var(--st-spacing-1), env(safe-area-inset-bottom)); }
   #conversation > st-chat-thread { min-block-size: 0; }
   st-chat-composer textarea { max-block-size: min(9rem, calc(var(--remote-viewport-height, 100dvh) * .3)); }
   st-chat-code-workspace > #main-panel { grid-area: 1 / 1; }

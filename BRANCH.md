@@ -41,12 +41,12 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline**
   - [x] Read lane rules, owner wording and the reference. Verify the worktree with harness.
-- [ ] **Lot 1 — Delivery feedback**
+- [x] **Lot 1 — Delivery feedback**
   - [x] Record each send attempt independently of the active draft and stop command.
   - [x] Project local and confirmed messages into the thread with their own status lines.
-  - [ ] Track the outcome and recovery with the corresponding text in the thread.
-- [ ] **Lot 2 — Composer**
-  - [ ] Match the approved row, preserve the newer typography and keep field notices in the field.
+  - [x] Track the outcome and recovery with the corresponding text in the thread.
+- [x] **Lot 2 — Composer**
+  - [x] Match the approved row, preserve the newer typography and keep field notices in the field.
 - [ ] **Lot 3 — GitHub browser gate**
   - [ ] Update delivery and layout assertions in the existing browser gate.
   - [ ] Capture the bar at 390 and 1440 px in light and dark.

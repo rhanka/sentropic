@@ -32,6 +32,7 @@
   let unsure = $state(false);
   let doubt = $state(false);
   let retries = $state(false);
+  let recoveryId = $state<number>();
   let unavailable = $state(false);
   let news = $state(false);
   let jumpButton = $state.raw<HTMLButtonElement>();
@@ -78,6 +79,7 @@
             unsure = state.unsure && state.canAcquire && !commands.seen;
             doubt = commands.doubt;
             retries = commands.retries;
+            recoveryId = commands.delivery?.id;
             unavailable = state.refused || commands.blocked() === 'unavailable';
             partial = incomplete && !unavailable;
             refresh = () => { controls = controlState(parent.ownerDocument, commands, closed, hasStatus); };
@@ -99,9 +101,30 @@
   $effect(() => { props.locale; session?.changed(); });
 </script>
 
+{#snippet reclaim()}
+  {#if controls?.back}<button type="button" onclick={takeBack}>{messages['chat.takeBack'][props.locale]}</button>{/if}
+{/snippet}
+{#snippet recovery(id: number)}
+  {#if id === recoveryId && (doubt || unsure || controls?.back)}{@render recoveryButtons()}{/if}
+{/snippet}
+{#snippet recoveryButtons()}
+  <div class="doubt">
+    {#if doubt}
+      <button type="button" disabled={!retries} onclick={() => actions?.retry()}>{messages['chat.retry'][props.locale]}</button>
+      {@render reclaim()}
+      <button type="button" onclick={() => actions?.clear()}>{messages['chat.clear'][props.locale]}</button>
+    {:else}
+      {#if unsure}<button type="button" onclick={() => { if (props.terminal.snapshot().unsure) props.terminal.acquire(); }}>
+        {messages['control.checked'][props.locale]}
+      </button>{/if}
+      {@render reclaim()}
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet renderTurn(entry: ChatTimelineItem)}
   {#if surface}<Turn turn={entry.message} locale={props.locale} {surface}
-    reuse={controls?.readOnly ? undefined : text => composer?.reuse(text)}/>{/if}
+    reuse={controls?.readOnly ? undefined : (text, refused) => composer?.reuse(text, refused)} {recovery}/>{/if}
 {/snippet}
 
 <div class="column" bind:this={column} bind:clientHeight={height}>
@@ -122,24 +145,9 @@
         onclick={() => surface?.thread.scrollToLatest({ focus: true })}>{news ? thread.labels.newActivity : thread.labels.latest}</button>
     {/if}
   </div>
-  {#snippet reclaim()}
-    {#if controls?.back}<button type="button" onclick={takeBack}>{messages['chat.takeBack'][props.locale]}</button>{/if}
-  {/snippet}
-  {#if doubt}
-    <div class="doubt">
-      <button type="button" disabled={!retries} onclick={() => actions?.retry()}>{messages['chat.retry'][props.locale]}</button>
-      {@render reclaim()}
-      <button type="button" onclick={() => actions?.clear()}>{messages['chat.clear'][props.locale]}</button>
-    </div>
-  {:else}
-    <div class="doubt">
-      {#if unsure}<button type="button" onclick={() => { if (props.terminal.snapshot().unsure) props.terminal.acquire(); }}>
-        {messages['control.checked'][props.locale]}
-      </button>{/if}
-      {@render reclaim()}
-    </div>
-  {/if}
-  <p class="note" role="status">{controls?.back === 'copy' ? copied : partial ? messages['chat.partial'][props.locale] : ''}</p>
+  <div>{#if recoveryId === undefined && (doubt || unsure || controls?.back)}{@render recoveryButtons()}{/if}</div>
+  <p class="note" role="status">{#if controls?.stopNotice}{controls.stopNotice}{#if controls.controlNotice} <span>{messages[controls.controlNotice][props.locale]}</span>{/if}
+    {:else if controls?.back === 'copy'}{copied}{:else if partial}{messages['chat.partial'][props.locale]}{/if}</p>
   {#if controls && actions && refresh && (!unavailable || controls.draft)}
     <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} locale={props.locale}/>
   {/if}
@@ -198,6 +206,7 @@
   .older { align-self: center; }
   .doubt { display: flex; flex-wrap: wrap; }
   .doubt button { flex: 1 0 auto; }
+  .note:empty { position: absolute; }
   .note { margin: 0; padding: 0 1rem; font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
   @media (any-pointer: coarse) { .doubt button { min-height: 44px; } }
 </style>

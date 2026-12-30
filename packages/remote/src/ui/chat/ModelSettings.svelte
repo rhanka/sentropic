@@ -33,11 +33,9 @@
 
 <SettingsMenu label={labels.model} model {groups} value={selected?.id} display={selected?.label ?? labels.unknownSetting}
   choose={editable ? id => void request(id) : undefined}/>
-{#if selected?.levels?.length}
-  <SettingsMenu label={labels.effort} groups={[{ entries: selected.levels }]} value={level?.id}
+  <SettingsMenu label={labels.effort} groups={selected?.levels?.length ? [{ entries: selected.levels }] : []} value={level?.id}
     display={level?.label ?? labels.unknownSetting}
     choose={editable ? id => { if (selected) void request(selected.id, id); } : undefined}/>
-{/if}
 {#if result}
   <span role="status">{result.status === 'refused' ? labels.declined + ' ' + result.reason
     : result.status === 'unknown' ? labels.unconfirmed : labels[result.status]}</span>
