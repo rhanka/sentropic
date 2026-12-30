@@ -13,6 +13,7 @@ import type { BrowserFrame, BrowserSession, TrunkFrame } from '../src/broker/pro
 import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import { createStepUpGate } from '../src/server/step-up.ts';
 import { mountChatCommands } from '../src/server/chat-command-routes.ts';
+import { mountChatFiles } from '../src/server/chat-file-routes.ts';
 import { mountChatRoutes } from '../src/server/chat-routes.ts';
 import { chatStream } from '../src/server/chat-stream.ts';
 import { createCommands } from '../src/chat/commands.ts';
@@ -166,12 +167,14 @@ function site(t: TestContext) {
       return broker.watchChat(view, {
         authorized: () => !feed.closed && broker.resolveChatView(session, view.chatViewRef, view.sid) === view,
         onEvent: event => feed.accept(event, clock.now()),
+        onOptions: offer => feed.setOptions(offer),
         onClose: reason => reason === 'parked' ? views.park(view, clock.now()) : views.remove(view),
         onUnavailable: () => feed.unavailable('unsupported'),
       }, producer ? { producer, afterCliSeq: cliSeq } : undefined);
     },
   });
   mountChatCommands(app, { ...common, submit: createCommands(clock, store, broker, deliveries(clock, store)) });
+  mountChatFiles(app, { ...common, upload: broker.uploadChatFile.bind(broker) });
   t.after(() => broker.killAll());
 
   /** One phone of the owner: its own site session, connection, channel and view. */
@@ -284,6 +287,21 @@ function site(t: TestContext) {
           headers: { ...headers(), 'Content-Type': 'application/json', 'Idempotency-Key': yes.request.headers['Idempotency-Key'], ...extra },
         });
       },
+      upload(body: string | ReadableStream<Uint8Array> = 'hi', extra: Record<string, string> = {}, signal?: AbortSignal, id = sid) {
+        return app.request(`/api/v1/chat/sessions/${id}/files`, {
+          method: 'POST', body, signal, duplex: 'half',
+          headers: { ...headers(), 'Content-Length': '2', 'X-Remote-Revision': '1', 'Idempotency-Key': 'upload-1',
+            'X-Remote-File-Name': 'notes.txt', 'X-Remote-File-Sha256': sha256('hi'), ...extra },
+        } as RequestInit);
+      },
+      fileRecord(record: { kind: string } & Record<string, unknown>, t: 'x-sx-options' | 'x-sx-file' = 'x-sx-file') {
+        const frame = { v: 1, t, ch, s: ++hop, ...record };
+        trunk.receive(frame as Parameters<typeof trunk.receive>[0], trunkRecordJcsBytes(frame).length);
+      },
+      sendInput(data: string, files?: readonly string[], inSeq = 1, ackThrough = 0) {
+        conn.receive({ t: 'term.in', ch: 2, sid, generation: 1, incarnation: 'inc-1', origin: 'user',
+          epoch, inSeq, ackThrough, dataB64: Buffer.from(data).toString('base64'), chat: true, ...(files && { files }) });
+      },
       feed: () => feeds.get(ref)!,
       /** The phone's frames, for its control state. */
       seen,
@@ -322,6 +340,90 @@ function site(t: TestContext) {
 type Site = ReturnType<typeof site>;
 type Phone = ReturnType<Site['phone']>;
 const ofAudit = (row: any, like: any) => Object.fromEntries(Object.keys(like).map(key => [key, row[key]]));
+
+const files = { types: ['text'], maxFiles: 4, maxBytes: 10 * 1024 * 1024 };
+const announceFiles = (phone: Phone, revision = 1, offer: object | null = files) =>
+  phone.fileRecord({ kind: 'state', revision, ...(offer && { files: offer }) }, 'x-sx-options');
+
+test('should require a signed-in controller and a current file offer before reading bytes', async t => {
+  const s = site(t);
+  const phone = s.phone();
+  await phone.bootstrap();
+  assert.deepEqual(s.frames.filter(frame => frame.t === 'x-sx-options'), [{ t: 'x-sx-options', ch: phone.ch, kind: 'query' }]);
+  const read = await phone.stream();
+  announceFiles(phone);
+  assert.match(await read(), /"state":"session_options"/);
+  assert.equal((await phone.upload('hi', { cookie: 'signed-out' })).status, 401);
+  assert.equal((await phone.upload('hi', { origin: 'https://other.example' })).status, 403);
+  assert.equal((await phone.upload('hi', { 'X-Remote-View': 'old' })).status, 403);
+  assert.equal((await phone.upload('hi', {}, undefined, 'another-session')).status, 403);
+  assert.equal((await phone.upload()).status, 403);
+  await phone.take();
+  assert.equal((await phone.upload('hi', { 'Content-Length': '' })).status, 400);
+  assert.equal((await phone.upload('hi', { 'Content-Length': String(files.maxBytes + 1) })).status, 413);
+  assert.equal((await phone.upload('hi', { 'X-Remote-File-Name': 'picture.jpg' })).status, 415);
+  assert.equal((await phone.upload('hi', { 'X-Remote-Revision': '2' })).status, 409);
+  assert.equal((await phone.upload('too long')).status, 413);
+  assert.equal(s.frames.filter(frame => frame.t === 'x-sx-file').length, 0);
+  announceFiles(phone, 2, null);
+  assert.match(await read(), /"revision":2/);
+  assert.equal((await phone.upload('hi', { 'X-Remote-Revision': '2' })).status, 415);
+});
+
+test('should forward at most sixteen pieces and wait for the workstation receipt', async t => {
+  const s = site(t);
+  const phone = await s.reading();
+  announceFiles(phone);
+  const body = 'x'.repeat(4096 * 17 + 1);
+  const pending = phone.upload(body, { 'Content-Length': String(body.length), 'X-Remote-File-Sha256': sha256(body) });
+  await settle();
+  const pieces = () => s.frames.filter(frame => frame.t === 'x-sx-file' && frame.kind === 'piece');
+  assert.equal(pieces().length, 16);
+  assert.equal((await phone.upload()).status, 409);
+  const first = pieces()[0];
+  assert.ok(first.t === 'x-sx-file' && first.kind === 'piece' && 'size' in first);
+  const { upload } = first;
+  assert.equal(first.size, body.length);
+  assert.equal(first.epoch, epoch);
+  assert.equal(first.sha256, sha256(body));
+  for (let next = 1; next <= 16; next++) phone.fileRecord({ kind: 'got', upload, next });
+  await settle();
+  assert.equal(pieces().length, 18);
+  phone.fileRecord({ kind: 'got', upload, next: 17 });
+  phone.fileRecord({ kind: 'got', upload, next: 18 });
+  const file = 'A'.repeat(22);
+  phone.fileRecord({ kind: 'kept', upload, file, name: 'notes.txt' });
+  assert.deepEqual(await replyOf(await pending), [201, { file, name: 'notes.txt' }]);
+  phone.sendInput(' ', [file]);
+  await settle();
+  assert.deepEqual(s.frames.findLast(frame => frame.t === 'term.in')?.files, [file]);
+  assert.ok(s.rows.some(row => row.event === 'sx-file-intent'));
+  assert.doesNotMatch(JSON.stringify(s.rows), /notes\.txt|dataB64|sha256/i);
+});
+
+test('should drop incomplete uploads on abort, lost control and workstation silence', async t => {
+  for (const ended of ['abort', 'control', 'timeout'] as const) await t.test(ended, async t => {
+    const s = site(t);
+    const phone = await s.reading();
+    announceFiles(phone);
+    const abort = new AbortController();
+    const body = ended === 'abort' ? new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new Uint8Array(4096)); },
+    }) : 'hi';
+    const pending = phone.upload(body, ended === 'abort' ? { 'Content-Length': '4097' } : {}, abort.signal);
+    await settle();
+    assert.ok(s.frames.some(frame => frame.t === 'x-sx-file' && frame.kind === 'piece'));
+    if (ended === 'abort') abort.abort();
+    else if (ended === 'control') phone.lose();
+    else {
+      s.clock.advance(9_999);
+      assert.ok(!s.frames.some(frame => frame.t === 'x-sx-file' && frame.kind === 'drop'));
+      s.clock.advance(1);
+    }
+    assert.equal((await pending).status, ended === 'control' ? 403 : 503);
+    assert.ok(s.frames.some(frame => frame.t === 'x-sx-file' && frame.kind === 'drop'));
+  });
+});
 
 test('each card of the examples reads as its page: a handle only for an exact, eligible request', async t => {
   for (const [name, card] of Object.entries<any>(cards)) await t.test(name, async t => {

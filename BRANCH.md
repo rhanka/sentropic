@@ -100,7 +100,7 @@
     - [x] Implement bounded piece streaming and cancellation.
     - [x] Bind uploads to one live controller, offer and session.
   - [x] Pass ordered attachment identifiers on the existing message path.
-  - [ ] Exercise route, transport and message limits with synthetic requests.
+  - [x] Exercise route, transport and message limits with synthetic requests.
 - [ ] **B3 — Conversation page**
   - [x] Add file selection, preparation and session drafts to the composer.
     - [x] Prepare browser-safe images and retain files in the session draft.
