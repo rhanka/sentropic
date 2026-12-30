@@ -5,6 +5,8 @@
 
 ## Scope / Guardrails
 - [x] Work in `tmp/remote-bar` on `fix/remote-chat-bar` from `fix/remote-chat-look`.
+- [x] Apply the Design System follow-up in `tmp/remote-bar-look` on `fix/remote-bar-look` from `52a9e8adea`.
+- [x] Limit Lot 11 to Remote chat presentation and the existing browser gate and its fixtures.
 - [x] Use the existing page state and the GitHub browser gate.
 - [x] Leave the live trial and integration to the conductor.
 
@@ -140,3 +142,8 @@
   - [x] Put Confirm and Cancel in one equal-width row on question cards and retain the tool permission choices.
   - [x] Use action titles and simple buttons for Remote disconnect, session stop, terminal paste and workstation enrollment.
   - [x] Require confirmation before clearing a draft and focus Cancel first.
+- [x] **Lot 11 — Design System question card and title**
+  - [x] Center the question actions at natural width and split the row evenly below 600 px, with 44 px targets.
+  - [x] Set the question gaps, stack the field label above the prompt and align the choice controls with the first line.
+  - [x] Size the title status circles to 8 px and use a Claude model in the captures.
+  - [x] Update the browser measurements for 390 and 1440 px in French and English.
