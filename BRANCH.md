@@ -5,58 +5,42 @@
 
 ## Scope / Guardrails
 - [x] Work in `tmp/remote-attach` on `feat/remote-attach-workstation` from `52a9e8adea`.
-- [x] Use isolated host tests with `ENV=test-ci10-b` for the installed harness scope target.
+- [x] Use isolated host tests and select the installed harness scope target with `ENV=test-ci10-b`.
 - [x] Leave the live trial and integration to the conductor.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
-  - [x] `packages/cluster-mesh/src/security/public-reads.ts`
-  - [x] `packages/cluster-mesh/src/security/read-policy.ts`
-  - [x] `packages/cluster-mesh/tests/security-public-reads.spec.ts`
-  - [x] `apps/instance/host.ts`
-  - [x] `apps/instance/read-log.ts`
-  - [x] `apps/instance/read-log.test.ts`
-  - [x] `apps/instance/relay.ts`
-  - [x] `apps/instance/relay.test.ts`
-  - [x] `packages/pages/server/app.ts`
-  - [x] `packages/pages/server/router.ts`
-  - [x] `packages/pages/server/v1/public-pages.ts`
-  - [x] `packages/pages/tests/pages-domain-router.test.ts`
-  - [x] `packages/pages/tests/public-pages.test.ts`
-  - [x] `apps/instance/public-reads.ts`
-  - [x] `apps/instance/public-reads.test.ts`
-  - [x] `apps/instance/uses/pages.ts`
-  - [x] `apps/instance/deploy/render.mjs`
-  - [x] `apps/instance/deploy/render.test.mjs`
-  - [x] `apps/instance/deploy/public-reads/pages-public-content.v1.json`
-  - [x] `apps/instance/deploy/public-reads/pages-public-content.preprod.yaml`
-  - [x] `apps/instance/deploy/public-reads/pages-public-content.prod.yaml`
-  - [x] `apps/instance/deploy/files/preprod/installation.conf`
-  - [x] `apps/instance/deploy/files/prod/installation.conf`
-  - [x] `apps/instance/deploy/OPERATOR.md`
   - [x] `BRANCH.md`
-  - [x] `packages/remote/src/ui/chat/**`
-  - [x] `packages/remote/src/ui/ds/contract.ts`
-  - [x] `packages/remote/src/ui/i18n/messages.ts`
-  - [x] `packages/remote/tests/browser-gate/**`
-  - [x] `packages/remote/**`
-  - [x] `packages/cluster-mesh/**` (version 0.56.1: answer Claude questions from the page)
-  - [x] `package-lock.json`, `api/package-lock.json`
-  - [x] `scripts/ci/**`
+  - [x] `packages/cluster-mesh/src/trunk/index.ts`
+  - [x] `packages/cluster-mesh/src/trunk/session-*.ts`
+  - [x] `packages/cluster-mesh/src/workstation/conversation/claude-turns.ts`
+  - [x] `packages/cluster-mesh/src/workstation/conversation/index.ts`
+  - [x] `packages/cluster-mesh/src/workstation/conversation/session-file-text.ts`
+  - [x] `packages/cluster-mesh/src/workstation/conversation/wire-screen.ts`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/file-*.ts`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/service.ts`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/terminal-*.ts`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/trunk-client.ts`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/types.ts`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/up-native-effects.ts`
+  - [x] `packages/cluster-mesh/tests/workstation/conversation/session-file-proof.spec.ts`
+  - [x] `packages/cluster-mesh/tests/workstation/remote-agent/session-files-*.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
   - [x] `plan/NN-BRANCH_*.md`
+  - [x] `packages/remote/**`
+  - [x] `packages/cluster-mesh/package.json`
 - [x] **Conditional Paths**:
   - [x] `.github/workflows/**`
-  - [x] `packages/pages/Makefile`
 - [x] **Exception process**:
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
 
 - [x] Defer the release entry to the workstation handoff when the package changelog has no Unreleased heading.
+- [ ] Qualify the provisional attachment types in the permitted tool sessions during B0.
 
 ## AI Flaky tests
 
@@ -87,6 +71,6 @@
   - [x] Integrate attachment references and retries into the native input and acknowledgement path.
   - [x] Route attachment extensions through the open conversation and its outbound record filter.
 - [ ] **Lot 3 — Focused verification and handoff**
+  - [x] Add fixtures for upload ordering, digest, private storage, quotas and attachment identity.
   - [ ] Run `tests/workstation/remote-agent/session-files*.spec.ts` and `tests/workstation/conversation/session-file-proof.spec.ts` against synthetic fixtures.
   - [ ] Record the site handoff, evidence and live checks in the requested report.
-
