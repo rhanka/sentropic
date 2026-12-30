@@ -8,6 +8,34 @@ const messages = {
     prompt: 'Ask for a numbered list of 40 animals. Capture the page while it is answering.',
     wait: 'Capture once the answer is complete.', preview: 'Page structure preview',
     reviewed: 'I reviewed the preview', save: 'Save JSON',
+    p1: {
+      activate: 'Enable Copilot', structure: 'Save structure', captureAnswer: 'Capture answer', captureEnd: 'Capture end',
+      unsupported: 'Only Copilot is ready.', teach: 'Show controls', teaching: 'Select the controls in the Copilot tab.',
+      recipe: 'Recipe file', apply: 'Apply recipe', fingerprint: 'Compare this fingerprint with the one you received.',
+      sessions: 'Conversations', add: 'Add chat', empty: 'No conversations added.', bind: 'First question',
+      bindHelp: 'Confirm that this is the first question of the conversation you want to add.',
+      name: 'Name', account: 'Account name', accountKind: 'Account type', personal: 'Personal', work: 'Work',
+      confirm: 'Confirm', cancel: 'Cancel', read: 'Read', resume: 'Resume', follow: 'Follow', stop: 'Stop', stopAll: 'Stop all',
+      question: 'Question', answer: 'Answer', partial: 'Partial history', message: 'Message', send: 'Send', copy: 'Copy message',
+      sent: 'Sent.', sendFailed: 'Could not send.', uncertain: 'Delivery uncertain.', sentQuestion: 'Was it sent?',
+      yes: 'Yes', no: 'No', stopped: 'Stopped.', idle: 'Nothing running.', stopUncertain: 'Could not confirm the stop.',
+      sending: 'Sending…', following: 'Following…', finished: 'Finished.', doubtful: 'Perhaps unfinished.',
+      pages: 'Pages', htmlFile: 'HTML file', viewPage: 'Open page', preview: 'Page preview', noPage: 'No HTML page found.',
+      refusals: {
+        site_off: 'Enable Copilot first.', not_open: 'Open the conversation in Copilot.',
+        wrong_session: 'The conversation changed.', site_changed: 'Copilot has changed. Show the controls again.',
+        signin: 'Sign in to Copilot.', limit: 'Copilot reached a limit.', blocked: 'Copilot is blocked.',
+        ambiguous: 'Keep only one matching conversation tab open.', busy: 'Copilot is busy.',
+        draft_present: 'The Copilot text box contains a draft.', too_long: 'Enter a message of up to 30,000 characters.',
+        stopped: 'Stopped.', first_question: 'Open a conversation with its first question visible.',
+        session_name: 'Enter a name for the conversation and the account.', invalid_recipe: 'This Copilot recipe is invalid.',
+      },
+      teachingLabels: {
+        prompts: { composer: 'Select the text box.', send: 'Select Send.', user: 'Select a question.',
+          assistant: 'Select an answer.', stop: 'Start an answer, then select Stop while it is visible.' },
+        pick: 'Select', review: 'Check the highlighted controls.', confirm: 'Confirm', cancel: 'Cancel',
+      },
+    },
   },
   fr: {
     strip: { session: 'Sessions IA suit cette conversation', stop: 'Arrêter' },
@@ -18,7 +46,36 @@ const messages = {
     prompt: 'Demandez une liste numérotée de 40 animaux. Capturez la page pendant la réponse.',
     wait: 'Faites la dernière capture une fois la réponse terminée.', preview: 'Aperçu de la structure de la page',
     reviewed: 'J’ai lu l’aperçu', save: 'Enregistrer le JSON',
+    p1: {
+      activate: 'Activer Copilot', structure: 'Enregistrer structure', captureAnswer: 'Capturer réponse', captureEnd: 'Capturer fin',
+      unsupported: 'Seul Copilot est prêt.', teach: 'Montrer commandes', teaching: 'Sélectionnez les commandes dans l’onglet Copilot.',
+      recipe: 'Fichier recette', apply: 'Appliquer recette', fingerprint: 'Comparez cette empreinte à celle que vous avez reçue.',
+      sessions: 'Conversations', add: 'Ajouter conversation', empty: 'Aucune conversation ajoutée.', bind: 'Première question',
+      bindHelp: 'Confirmez que c’est la première question de la conversation à ajouter.',
+      name: 'Nom', account: 'Nom du compte', accountKind: 'Type de compte', personal: 'Personnel', work: 'Travail',
+      confirm: 'Confirmer', cancel: 'Annuler', read: 'Lire', resume: 'Reprendre', follow: 'Suivre', stop: 'Arrêter', stopAll: 'Tout arrêter',
+      question: 'Question', answer: 'Réponse', partial: 'Historique partiel', message: 'Message', send: 'Envoyer', copy: 'Copier message',
+      sent: 'Envoyé.', sendFailed: 'Envoi impossible.', uncertain: 'Envoi incertain.', sentQuestion: 'Le message est-il parti ?',
+      yes: 'Oui', no: 'Non', stopped: 'Arrêté.', idle: 'Aucune réponse en cours.', stopUncertain: 'Arrêt incertain.',
+      sending: 'Envoi…', following: 'Suivi…', finished: 'Terminée.', doubtful: 'Peut-être inachevée.',
+      pages: 'Pages', htmlFile: 'Fichier HTML', viewPage: 'Ouvrir page', preview: 'Aperçu de la page', noPage: 'Aucune page HTML trouvée.',
+      refusals: {
+        site_off: 'Activez Copilot.', not_open: 'Ouvrez la conversation dans Copilot.',
+        wrong_session: 'La conversation a changé.', site_changed: 'Copilot a changé. Montrez de nouveau les commandes.',
+        signin: 'Connectez-vous à Copilot.', limit: 'Copilot a atteint une limite.', blocked: 'Copilot est bloqué.',
+        ambiguous: 'Gardez un seul onglet sur cette conversation.', busy: 'Copilot est occupé.',
+        draft_present: 'La zone de saisie de Copilot contient un brouillon.', too_long: 'Saisissez un message de 30 000 caractères au plus.',
+        stopped: 'Arrêté.', first_question: 'Ouvrez une conversation dont la première question est visible.',
+        session_name: 'Indiquez le nom de la conversation et celui du compte.', invalid_recipe: 'Cette recette Copilot est invalide.',
+      },
+      teachingLabels: {
+        prompts: { composer: 'Sélectionnez la zone de saisie.', send: 'Sélectionnez Envoyer.', user: 'Sélectionnez une question.',
+          assistant: 'Sélectionnez une réponse.', stop: 'Lancez une réponse, puis sélectionnez Arrêter pendant qu’il est visible.' },
+        pick: 'Sélectionner', review: 'Vérifiez les commandes encadrées.', confirm: 'Confirmer', cancel: 'Annuler',
+      },
+    },
   },
 };
 
-export const text = messages[navigator.language.startsWith('fr') ? 'fr' : 'en'];
+export const language = navigator.language.startsWith('fr') ? 'fr' : 'en';
+export const text = messages[language];
