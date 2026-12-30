@@ -129,22 +129,22 @@ test('the receipt shows in the display state; waiting is unknown after a write; 
   const flags = { stopped: false };
   const { ask, service, writes } = setup(async () => ({ rows: [row], truncated: false }), flags);
   await ask(0);
-  assert.equal((await service.stateForDisplay(pageId))?.receivedAt, null);
+  assert.equal((await service.stateForDisplay(pageId, 'owner'))?.receivedAt, null);
   now += 1000;
   await ask(row.createdAt);
-  const shown = await service.stateForDisplay(pageId);
+  const shown = await service.stateForDisplay(pageId, 'owner');
   assert.deepEqual([shown?.state, shown?.session, shown?.lastSeen, shown?.waiting, shown?.receivedAt],
     ['on', 'claude:demo:0123456789ab', now, 1, now]);
   writes.note(pageId);
-  assert.equal((await service.stateForDisplay(pageId))?.waiting, 'unknown',
+  assert.equal((await service.stateForDisplay(pageId, 'owner'))?.waiting, 'unknown',
     'written since the reading: the number is unknown');
-  assert.equal((await service.stateForDisplay(pageId))?.receivedAt, null,
+  assert.equal((await service.stateForDisplay(pageId, 'owner'))?.receivedAt, null,
     'written since the reading: no receipt is claimed for the new text');
   const restarted = setup(async () => ({ rows: [], truncated: false }), flags).service;
-  assert.deepEqual(await restarted.stateForDisplay(pageId),
+  assert.deepEqual(await restarted.stateForDisplay(pageId, 'owner'),
     { state: 'nobody', session: null, lastSeen: null, waiting: 'unknown', receivedAt: null, refreshedAt: now });
   flags.stopped = true;
-  assert.deepEqual(await restarted.stateForDisplay(pageId),
+  assert.deepEqual(await restarted.stateForDisplay(pageId, 'owner'),
     { state: 'stopped', session: null, lastSeen: null, waiting: 'unknown', receivedAt: null, refreshedAt: now });
 });
 
@@ -354,17 +354,17 @@ test('a clock set back still rises; a value never given receipts nothing; a new 
   assert.ok(edited.ok && edited.body.latest === FIRST + 1, 'the number rises past the last given, clock set back or not');
   const latest = edited.ok ? edited.body.latest : 0;
   await ask(9_999_999_999_999);
-  assert.equal((await service.stateForDisplay(pageId))?.receivedAt, null, 'a value Pages never gave counts as 0');
+  assert.equal((await service.stateForDisplay(pageId, 'owner'))?.receivedAt, null, 'a value Pages never gave counts as 0');
   await ask(latest);
-  assert.equal((await service.stateForDisplay(pageId))?.receivedAt, now, 'the given value receipts the comment');
+  assert.equal((await service.stateForDisplay(pageId, 'owner'))?.receivedAt, now, 'the given value receipts the comment');
   current = [{ ...row, revision: 'r3', editedAt: FIRST - 40_000 }];
   writes.note(pageId);
   await ask(latest);
-  assert.equal((await service.stateForDisplay(pageId))?.receivedAt, null,
+  assert.equal((await service.stateForDisplay(pageId, 'owner'))?.receivedAt, null,
     'an edit renumbers: the old receipt does not count for the new number');
   await ask(0, keyB);
-  assert.equal((await service.stateForDisplay(pageId))?.receivedAt, null, 'a new listener starts with no receipts');
-  assert.equal((await service.stateForDisplay(pageId))?.waiting, 1);
+  assert.equal((await service.stateForDisplay(pageId, 'owner'))?.receivedAt, null, 'a new listener starts with no receipts');
+  assert.equal((await service.stateForDisplay(pageId, 'owner'))?.waiting, 1);
 });
 
 test('restart: nobody without an accepted session, quiet with one; quiet after 45 seconds; the switch stops all', async () => {
@@ -372,20 +372,21 @@ test('restart: nobody without an accepted session, quiet with one; quiet after 4
   const flags = { accepted: false, stopped: false };
   const row = waitingRow();
   const restarted = setup(async () => ({ rows: [row], truncated: false }), flags).service;
-  assert.equal((await restarted.stateForDisplay(pageId))?.state, 'nobody');
+  assert.equal((await restarted.stateForDisplay(pageId, 'owner'))?.state, 'nobody');
   flags.accepted = true;
-  const quiet = await restarted.stateForDisplay(pageId);
+  const quiet = await restarted.stateForDisplay(pageId, 'owner');
   assert.deepEqual([quiet?.state, quiet?.session, quiet?.lastSeen, quiet?.waiting], ['quiet', null, null, 'unknown']);
   const { ask, service } = setup(async () => ({ rows: [row], truncated: false }), flags);
   await ask();
-  assert.equal((await service.stateForDisplay(pageId))?.state, 'on');
+  assert.equal((await service.stateForDisplay(pageId, 'owner'))?.state, 'on');
   now += 45_001;
-  assert.equal((await service.stateForDisplay(pageId))?.state, 'quiet', 'no question for 45 seconds');
+  assert.equal((await service.stateForDisplay(pageId, 'owner'))?.state, 'quiet', 'no question for 45 seconds');
   let calls = 0;
   const off = setup(async () => { calls += 1; return { rows: [row], truncated: false }; }, flags,
     { settings: { sending: false } });
   assert.deepEqual(await off.ask(), { ok: true, body: { state: 'stopped', waiting: 0, latest: 0, stored: 0 } });
-  assert.equal((await off.service.stateForDisplay(pageId))?.state, 'stopped');
+  assert.equal(await off.service.stateForDisplay(pageId, 'owner'), null,
+    'the switch off shows nothing on the page: no icon can appear');
   assert.equal(calls, 0, 'the switch off reads no comment and announces nothing');
 });
 
@@ -401,4 +402,21 @@ test('one invented key asked many times costs one read', async () => {
   assert.equal(finds, 1);
   release();
   for (const answer of await Promise.all(pending)) assert.deepEqual(answer, { ok: false, code: 'follow_unknown' });
+});
+
+test('a question of another person counts only their own waiting comments', async () => {
+  now = 1_800_000_000_000;
+  const keyB = 'b'.repeat(43);
+  const ownerRow = waitingRow('owner question');
+  const ownerSecond = { ...waitingRow('owner second'), createdAt: now - 2_000 };
+  const guestRow = { ...waitingRow('guest question'), principal: 'guest', isOwner: false, createdAt: now - 1_000 };
+  const { ask, writes } = setup(async () => ({ rows: [ownerRow, ownerSecond, guestRow], truncated: false }),
+    { keys: new Set([keyA, keyB]) },
+    { find: async (_page, key) => ({ principal: key === keyB ? 'guest' : 'owner', expiresAt: new Date(now) }) });
+  const asOwner = await ask(0, keyA);
+  assert.equal(asOwner.ok && asOwner.body.waiting, 2, 'two owner comments wait for the owner session');
+  writes.note(pageId);
+  const asGuest = await ask(0, keyB);
+  assert.equal(asGuest.ok && asGuest.body.waiting, 1,
+    'one guest comment waits for the guest session, the owner ones do not');
 });
