@@ -39,5 +39,5 @@
   - [x] Cover loading, focus restoration and keyboard entry in `packages/remote/tests/browser-gate/phone.browser.ts`.
 - [ ] **Lot 2 — Responsive typography**
   - [x] Apply the desktop and phone font metrics while retaining touch target minimums.
-  - [ ] Cover computed styles and narrow layouts in `packages/remote/tests/browser-gate/pane.browser.ts`.
+  - [x] Cover computed styles, keyboard scrolling and narrow layouts in `packages/remote/tests/browser-gate/pane.browser.ts`.
   - [ ] Run the Remote browser gate and compare captures on GitHub.
