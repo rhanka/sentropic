@@ -75,3 +75,4 @@
   - [x] Select the send and stop actions independently of the model and effort settings.
   - [x] Keep checked attempts unconfirmed when matching text appears without a receipt.
   - [x] Place confirmed retries once in the transcript while retaining older unconfirmed attempts.
+  - [x] Suppress duplicate instructions when a question call has a card.

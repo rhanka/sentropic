@@ -216,6 +216,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     if (next.requests.length && next.revision === undefined) next = { ...next, revision: revisionOf(next.requests[0]) };
     const { messages, agent, working, requests, answerable, given } = next;
     const separate = new Set<Tool>();
+    const represented = new Set<Tool>();
     for (const request of requests) {
       if (request.tool !== QUESTION && request.tool !== 'unknown') continue;
       const calls = callsNear(messages, messages.findIndex(({ blocks }) => blocks.includes(request)));
@@ -223,7 +224,16 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       if (questions.length > 1 || (mayBePermission(request) && questions.length < calls.length)) {
         for (const question of questions) separate.add(question);
       }
+      if (request.tool !== QUESTION || !request.callKey) continue;
+      const answer = given?.(request);
+      const raw = answer?.refused?.request ?? answer?.submitted?.request ??
+        (answerable?.includes(request) ? request.card?.request : undefined);
+      if (raw && askedOf(QUESTION, raw, '', unseen)?.questions) {
+        const matches = questions.filter(call => call.key === request.callKey);
+        if (matches.length === 1) represented.add(matches[0]);
+      }
     }
+    for (const call of represented) separate.delete(call);
     const names = new Set(messages.map(({ key }) => key));
     gone = new Map(reading?.messages.filter(({ key }) => !names.has(key)).flatMap((message) =>
       message.blocks.filter(({ type }) => type === 'tool-call').map((block) => [block.key, numberOf(message, block)] as const)));

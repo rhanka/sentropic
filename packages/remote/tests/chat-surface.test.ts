@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Given } from '../src/ui/chat/answers.ts';
 import { retireMissingEchoes, type Delivery } from '../src/ui/chat/delivery.ts';
-import type { Permission, Tool } from '../src/ui/chat/model.ts';
+import { turnsOf, type Permission, type Tool } from '../src/ui/chat/model.ts';
 import { threadView, type Reading, type RequestBlock } from '../src/ui/chat/thread.ts';
 import type { ThreadProperties } from '../src/ui/ds/contract.ts';
 
@@ -109,6 +109,28 @@ test('one complete question preserves option order and cannot grant outside that
     const unsupported = surface().render(permission('AskUserQuestion', { questions }));
     assert.equal(unsupported.disabled, true);
     assert.deepEqual(unsupported.choices, []);
+  }
+});
+
+test('only the question call without a card says to answer on the workstation', () => {
+  const input = { questions: [{ header: 'Build', question: 'Which one?', options: [{ label: 'A', description: '' }] }] };
+  const offered = permission('AskUserQuestion', input);
+  const messages = turnsOf([
+    ...['first', 'second'].map(id => ({ type: 'tool_call_start', streamId: 'private-turn',
+      data: { tool_call_id: id, name: offered.tool, args: offered.target } })),
+    { type: 'status', streamId: 'private-turn', data: { state: 'approval_required', displayId: 'private-id',
+      toolCallId: 'first', toolName: offered.tool, target: offered.target, detail: offered.detail, expiresAt: offered.expiresAt,
+      approvalId: offered.card!.approvalId, argsDigest: offered.card!.argsDigest } },
+  ]);
+  const request = messages[0].blocks.find((block): block is Permission => block.type === 'permission')!;
+  const { render, blocks } = surface();
+  for (const submitted of [false, true]) {
+    const card = render(request, { messages, answerable: submitted ? [] : [request], given: submitted
+      ? () => ({ value: 'deny', open: false, lost: false, said: ['chat.answer.sent'], submitted: { request: offered.target } })
+      : undefined });
+    assert.equal(card.disabled, submitted);
+    assert.deepEqual(blocks().flatMap(block => block.type === 'tool-call' ? [block.question?.instruction] : []),
+      [undefined, 'Answer on your workstation.']);
   }
 });
 

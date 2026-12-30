@@ -10,6 +10,7 @@ export interface Tool {
 }
 export interface Permission {
   readonly type: 'permission'; readonly key: string; readonly tool: string; readonly target: string;
+  readonly callKey?: string;
   /** Identity of the event even when a reread withdraws its handle. */
   readonly source?: string;
   readonly detail: string; readonly scope: string; readonly expiresAt: number; outcome?: string;
@@ -109,13 +110,14 @@ function reduce(turns: Turns, { type, streamId, sequence, data }: Piece): void {
       side(turns, 'assistant', streamId);
     } else if (data.state === 'started') side(turns, 'assistant', streamId);
     else if (data.state === 'approval_required') {
-      const { displayId, toolName, scope, expiresAt, approvalId, argsDigest } = data;
+      const { displayId, toolName, toolCallId, scope, expiresAt, approvalId, argsDigest } = data;
       const [name, target, detail] = [toolName, data.target, data.detail].map((words) => typeof words === 'string' ? words : '');
       const { blocks } = side(turns, 'assistant', streamId);
       const key = 'permission:' + displayId;
       const previous = blocks.findIndex(block => block.key === key);
       const request: Permission = {
         type: 'permission', key,
+        ...(typeof toolCallId === 'string' && toolCallId ? { callKey: 'tool:' + toolCallId } : {}),
         ...(sequence === undefined ? {} : { source: JSON.stringify([streamId, sequence, displayId, argsDigest]) }),
         // Without one of the three, the page does not know what is asked.
         tool: name && target && detail ? named(name) : 'unknown',
