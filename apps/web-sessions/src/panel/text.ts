@@ -28,6 +28,7 @@ const messages = {
         ambiguous: 'Keep only one matching conversation tab open.', busy: 'Copilot is busy.',
         draft_present: 'The Copilot text box contains a draft.', too_long: 'Enter a message of up to 30,000 characters.',
         stopped: 'Stopped.', first_question: 'Open a conversation with its first question visible.',
+        unconfirmed: 'Check whether the previous message was sent.',
         session_name: 'Enter a name for the conversation and the account.', invalid_recipe: 'This Copilot recipe is invalid.',
       },
       teachingLabels: {
@@ -66,6 +67,7 @@ const messages = {
         ambiguous: 'Gardez un seul onglet sur cette conversation.', busy: 'Copilot est occupé.',
         draft_present: 'La zone de saisie de Copilot contient un brouillon.', too_long: 'Saisissez un message de 30 000 caractères au plus.',
         stopped: 'Arrêté.', first_question: 'Ouvrez une conversation dont la première question est visible.',
+        unconfirmed: 'Vérifiez si le message précédent est parti.',
         session_name: 'Indiquez le nom de la conversation et celui du compte.', invalid_recipe: 'Cette recette Copilot est invalide.',
       },
       teachingLabels: {

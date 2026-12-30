@@ -45,6 +45,9 @@ export function createSessionStore(now = Date.now) {
 
   const alive = <T extends { expiresAt: number }>(row: T | undefined): row is T => !!row && row.expiresAt > now();
   const expiry = () => now() + retentionMs;
+  const unconfirmed = (row: StoredSend | undefined): row is StoredSend & { request: SendRequest } =>
+    alive(row) && !!row.request && (row.state.phase === 'pressing'
+      || (row.state.phase === 'settled' && row.state.delivery.disposition === 'uncertain'));
   async function erase(sessions: IDBObjectStore, sends: IDBObjectStore, id: IDBValidKey) {
     const keys = await result(sends.index('sessionId').getAllKeys(id));
     await Promise.all([result(sessions.delete(id)), ...keys.map(key => result(sends.delete(key)))]);
@@ -83,6 +86,18 @@ export function createSessionStore(now = Date.now) {
     pendingRequest: (sessionId: string, inputId: string) => transact('readonly', async (_, sends) => {
       const row: StoredSend | undefined = await result(sends.get([sessionId, inputId]));
       return alive(row) ? row.request : undefined;
+    }),
+    unconfirmed: (sessionId: string) => transact('readonly', async (_, sends) => {
+      const rows: StoredSend[] = await result(sends.index('sessionId').getAll(sessionId));
+      return rows.find(unconfirmed)?.inputId;
+    }),
+    resolveUnconfirmed: (sessionId: string, inputId: string, sent: boolean) => transact('readwrite', async (sessions, sends) => {
+      const session: StoredSession | undefined = await result(sessions.get(sessionId));
+      const row: StoredSend | undefined = await result(sends.get([sessionId, inputId]));
+      if (!alive(session) || !unconfirmed(row)) throw Error('not_open');
+      const state: SendState = { phase: 'settled', delivery: { inputId, disposition: 'uncertain' } };
+      await result(sends.put({ ...row, state, request: undefined } satisfies StoredSend));
+      return sent ? undefined : row.request.text;
     }),
     sendStates: (sessionId: string, draft?: SendRequest): SendStateStore => ({
       read: inputId => transact('readonly', async (_, sends) => {

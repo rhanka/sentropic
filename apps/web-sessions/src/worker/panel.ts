@@ -13,6 +13,17 @@ export function authorizedPanel(sender: MessageSender | undefined, id: string) {
 
 export function attachPanel(provider: SessionProvider, sessions: ReturnType<typeof copilotSessions>,
   store: ReturnType<typeof createSessionStore>, teaching: ReturnType<typeof createTeaching>, labels: () => TeachLabels) {
+  const sending = new Map<string, AbortController>();
+  async function send(request: Extract<PanelAction, { action: 'send' }>) {
+    const { id, inputId, text } = request;
+    if (sending.has(id)) throw Error('busy');
+    const controller = new AbortController();
+    sending.set(id, controller);
+    try {
+      if (await store.unconfirmed(id)) throw Error('unconfirmed');
+      return await provider.send(id, { inputId, text, origin: { by: 'owner' } }, controller.signal);
+    } finally { sending.delete(id); }
+  }
   async function run(request: PanelAction) {
     switch (request.action) {
       case 'ping': return;
@@ -24,11 +35,16 @@ export function attachPanel(provider: SessionProvider, sessions: ReturnType<type
       case 'cached': return (await store.get(request.id))?.page;
       case 'read': return provider.read(request.id);
       case 'resume': return provider.resume(request.id, new AbortController().signal);
-      case 'send': return provider.send(request.id, {
-        inputId: request.inputId, text: request.text, origin: { by: 'owner' },
-      }, new AbortController().signal);
-      case 'stop': return provider.stop(request.id);
+      case 'send': return send(request);
+      case 'unconfirmed': return sending.has(request.id) ? undefined : store.unconfirmed(request.id);
+      case 'resolve-send':
+        if (sending.has(request.id)) throw Error('busy');
+        return store.resolveUnconfirmed(request.id, request.inputId, request.sent);
+      case 'stop':
+        sending.get(request.id)?.abort();
+        return provider.stop(request.id);
       case 'stop-all': {
+        for (const controller of sending.values()) controller.abort();
         const results = await Promise.all((await provider.list()).map(({ id }) => provider.stop(id)));
         return results.includes('uncertain') ? 'uncertain' : results.includes('stopped') ? 'stopped' : 'nothing_running';
       }
