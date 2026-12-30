@@ -34,7 +34,7 @@
   const marks = $derived(accessMarks(entry));
   const nextAccess = $derived(accessChoice(entry) === 'private' ? 'neutral' : 'private');
   const accessAction = $derived(onvisibility && entry.visibility && (href || nextAccess === 'private') ? {
-    value: 'visibility', label: $translate(...(nextAccess === 'neutral' ? copy.open : copy.close)),
+    value: 'visibility', label: nextAccess === 'neutral' ? $translate(...copy.open) : $translate(...copy.close),
     icon: nextAccess === 'neutral' ? Globe : Lock, disabled: busy,
   } : undefined);
   const markIcons = { globe: Globe, clock: Clock, alert: CircleAlert };
@@ -103,7 +103,8 @@
 {#snippet indicators()}
   {#each marks as mark (mark)}
     {@const Icon = markIcons[mark]}
-    {@const label = $translate(...accessLabels[mark === 'alert' && entry.publicClosed ? 'closed' : mark])}
+    {@const [fr, en] = accessLabels[mark === 'alert' && entry.publicClosed ? 'closed' : mark]}
+    {@const label = $translate(fr, en)}
     <Tooltip content={label} class="page-access" role="img" aria-label={label} data-alert={mark === 'alert' ? '' : undefined}>
       <Icon size={16} aria-hidden="true" />
     </Tooltip>

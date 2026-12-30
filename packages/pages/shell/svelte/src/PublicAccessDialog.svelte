@@ -94,12 +94,15 @@
   <div class="public-access-details" id={detailsId} aria-busy={busy}>
     {#if opening || closing || refused}<strong>{title}</strong>{/if}
     {#if opening}
-      {#each openingNotes as note}<p>{$translate(...note)}</p>{/each}
+      {#each openingNotes as [fr, en]}<p>{$translate(fr, en)}</p>{/each}
       <code class="public-access-value">{access?.publicUrl}</code>
     {:else if closing}
       <p>{$translate('Seules les personnes invitées auront accès.', 'Only invited people will have access.')}</p>
     {:else if suspended || refused}
-      {#if reason}<p>{$translate(...publicReasonLabels[reason.detail ?? reason.code])}</p>{/if}
+      {#if reason}
+        {@const [fr, en] = publicReasonLabels[reason.detail ?? reason.code]}
+        <p>{$translate(fr, en)}</p>
+      {/if}
       {#if refused && reason?.path}<code class="public-access-value">{reason.path}{reason.line === undefined ? '' : `:${reason.line}`}</code>{/if}
       {#if suspended && access?.suspension?.retryAfterSeconds != null}
         <p>{publicRetryNote($translate, access.suspension.retryAfterSeconds)}</p>

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createPostgresManagementUnit } from '@sentropic/artifacts/adapters/postgres-management';
 import type { ArtifactCommitCoordinator, AuthorizeCommit, FinalizeRequest, FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
-import { byLastPublished } from '../../core/src/ports/pages.ts';
+import { byLastPublished, type PageSummary } from '../../core/src/ports/pages.ts';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../request-error.ts';
 import { listedVisibility, pageCheckColumns, pageCheckJoins, windowState, type PageCheckRow } from './public-pages.ts';
@@ -40,7 +40,7 @@ export function createPagesModeration(options: PagesModerationOptions, publicPag
            AND (($2::text IS NULL AND a.lifecycle_state IN ('active','withdrawn'))
               OR (a.owner_id=$2 AND a.lifecycle_state='active'))`,
       publicPagesEnabled ? [storageScopeId, ownerId, rulesRevision] : [storageScopeId, ownerId]);
-    return rows.map((row) => {
+    return rows.map((row): PageSummary => {
       const { id, title, display_title, created_at, published_at } = row;
       const access = publicPagesEnabled ? listedVisibility(row) : undefined;
       const ownActivePage = row.owner_id === viewerId && row.lifecycle_state === 'active';

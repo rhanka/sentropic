@@ -247,10 +247,11 @@ export function plainScreen(language: string | null | undefined, screen: PlainSc
   const heading = say(fr, en);
   const title = plainLine(values.title ?? '') || values.fallbackTitle;
   const reason = values.reason;
+  const reasonLabel: readonly [string, string] | undefined = reason && publicReasonLabels[reason.detail ?? reason.code];
   const notes = screenText(say, screen, values);
   const body = (title ? paragraph(`<strong>${escaped(title)}</strong>`) : '') +
     (values.artifactId ? paragraph(`<small>${escaped(values.artifactId)}</small>`) : '') +
-    (reason ? paragraph(say(...publicReasonLabels[reason.detail ?? reason.code])) : '') +
+    (reasonLabel ? paragraph(say(...reasonLabel)) : '') +
     notes.map(paragraph).join('') +
     (values.administratorRequired ? paragraph(say(...copy.administrator)) : '') +
     (reason?.path === undefined ? '' : codeBox(plainLine(reason.path) + (reason.line === undefined ? '' : `:${reason.line}`))) +

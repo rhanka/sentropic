@@ -39,7 +39,7 @@
     <div class="access-state">
       {#if waiting}<span class="share-detail" role="status">{$translate(...accessLabels.clock)}</span>
       {:else}
-        <Tag tone="error">{$translate(...accessLabels[access.publicClosed ? 'closed' : 'alert'])}</Tag>
+        <Tag tone="error">{access.publicClosed ? $translate(...accessLabels.closed) : $translate(...accessLabels.alert)}</Tag>
         <Button size="sm" variant="secondary" onclick={(event) => onrequest('details', event.currentTarget)}>
           <Eye size={16} aria-hidden="true" />{$translate('Voir', 'View')}
         </Button>
