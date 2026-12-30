@@ -3,7 +3,7 @@ import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../request-error.ts';
 import { plainScreen, reportUrl, type PlainAction } from './plain-screens.ts';
 import type { Refusal } from './public-checks.ts';
-import { AccountRefused, CheckRefused, type PublicPages, type Visibility, windowState } from './public-pages.ts';
+import { AccountRefused, CheckRefused, pageVisibility, type PublicPages, type Visibility, windowState } from './public-pages.ts';
 import { isReasonCode, type Reason } from './public-rules.ts';
 
 export const visibilityPath = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visibility$/;
@@ -19,19 +19,23 @@ export const visibilityError = (status: number, code: string, details = {}, retr
     headers: { ...jsonHeaders, ...(retryAfter !== undefined && { 'Retry-After': String(retryAfter) }) } });
 
 async function visibilityJson(pages: PublicPages, artifactId: string, actor: SiteActor) {
-  const { visibility, state, isOwner, blocked, currentCheck, checkedReleaseId, account, causedSuspension } = await pages.look(artifactId, actor, 'private');
+  const { visibility, state, isOwner, blocked, currentCheck, checkedReleaseId, account, causedSuspension, openEligibility } =
+    await pages.look(artifactId, actor, 'private', true);
   const refused = currentCheck?.verdict === 'refused' || currentCheck?.verdict === 'bad';
   const publicReleaseId = state?.publicReleaseId ?? null;
   const contact = pages.settings.contact;
+  const access = blocked ? pageVisibility('private') : pageVisibility(visibility, state, currentCheck?.verdict);
+  const ownerAccount = isOwner && !blocked ? account : undefined;
   return Response.json({
-    state: blocked ? 'private' : account?.suspension ? 'suspended' : windowState(state?.publicState ?? (refused ? 'refused' : 'private')),
-    visibility: blocked ? 'private' : visibility, publicReleaseId, checkedReleaseId, isOwner, blocked,
+    ...access, state: ownerAccount?.suspension ? 'suspended' : windowState(access.publicState),
+    publicReleaseId, checkedReleaseId, isOwner, blocked,
     publicUrl: pages.publicUrl(artifactId, visibility === 'private' || blocked ? 'neutral' : visibility),
-    reasons: blocked ? [] : account?.suspension ? refusalReasons(account.suspension) : state?.reasons ?? (refused ? currentCheck?.reasons : undefined) ?? [],
-    counts: Boolean(account && currentCheck?.verdict === 'bad'),
-    causedSuspension: actor.admin && causedSuspension,
-    ...(account && { next: account.next }),
-    ...(account?.suspension && { suspension: refusalDetails(account.suspension) }),
+    reasons: blocked ? [] : ownerAccount?.suspension ? refusalReasons(ownerAccount.suspension) : state?.reasons ?? (refused ? currentCheck?.reasons : undefined) ?? [],
+    counts: Boolean(ownerAccount && currentCheck?.verdict === 'bad'),
+    causedSuspension: isOwner && actor.admin && causedSuspension,
+    ...(isOwner && openEligibility && { openEligibility }),
+    ...(ownerAccount && { next: ownerAccount.next }),
+    ...(ownerAccount?.suspension && { suspension: refusalDetails(ownerAccount.suspension) }),
     ...(contact && { contact, reportUrl: reportUrl(contact, artifactId) }),
   }, { headers: jsonHeaders });
 }

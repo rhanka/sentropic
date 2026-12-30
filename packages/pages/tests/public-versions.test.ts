@@ -293,8 +293,12 @@ test('account protection counts a serious check and accepting it cancels the sus
   await assert.rejects(pages.setVisibility(id, owner, 'neutral', 'site'), { code: 'suspended', counts: true });
   assert.equal(strikes, 1);
   assert.equal((await pages.look(id, admin, 'private')).causedSuspension, true);
+  assert.equal((await pages.look(id, owner, 'private', true)).openEligibility, 'suspended');
+  assert.equal((await pages.look(id, admin, 'private', true)).openEligibility, undefined);
+  assert.equal((await pages.look(id, admin, 'private', true)).account, undefined);
   assert.equal(await pages.publicPage(id), undefined);
   await pages.setAccepted(id, first, admin, true);
   assert.equal((await pages.look(id, owner, 'private')).account?.suspension, undefined);
+  assert.equal((await pages.look(id, owner, 'private', true)).openEligibility, 'allowed');
   assert.equal(await pages.publicPage(id), undefined);
 });

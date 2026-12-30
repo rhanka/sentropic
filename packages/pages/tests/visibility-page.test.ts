@@ -41,12 +41,13 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
     if (state.refusal) throw new RequestError(state.refusal === 'email_not_verified' ? 403 : 409, state.refusal);
   };
   const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'settings' | 'lookAtOwner' | 'setBlocked' | 'setAccepted' | 'liftSuspension'> = {
-    async look(_id, { sub, admin }, wanted) {
+    async look(_id, { sub, admin }, wanted, forShare) {
       if (!admin) allow(sub, wanted === 'private');
       return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked, state: state.visibility === 'private' ? undefined
         : { visibility: state.visibility, publicState: 'open', publicReleaseId: id, reasons: [], ...state.seen },
         currentCheck: state.verdict ? { verdict: state.verdict, reasons: [] } : undefined,
         checkedReleaseId: version, account: state.account, causedSuspension: state.causedSuspension,
+        openEligibility: forShare && !admin ? (state.account?.suspension ? 'suspended' : 'allowed') : undefined,
         review: admin ? { releaseId: version, verdict: state.verdict, reasons: state.verdict === 'refused' ? [{ code: 'password_field', path: 'index.html', line: 42 }] : [] } : undefined };
     },
     settings: { maxOpenPages: 10, contact: 'pages@example.test' },
@@ -382,14 +383,16 @@ test('the sharing window reads the future address and receives the resulting sta
   const read = () => call(`/p/${id}/visibility`, { headers });
   const response = await read();
   assert.equal(response.status, 200);
-  assert.deepEqual(JSON.parse(response.body), { state: 'private', visibility: 'private', publicReleaseId: null, checkedReleaseId: version, isOwner: true, blocked: false,
+  assert.deepEqual(JSON.parse(response.body), { state: 'private', visibility: 'private', publicState: 'private', olderVersionVisible: false,
+    openEligibility: 'allowed', publicReleaseId: null, checkedReleaseId: version, isOwner: true, blocked: false,
     publicUrl: `https://${id}.${rawBase}/`, reasons: [], counts: false, causedSuspension: false, contact: 'pages@example.test',
     reportUrl: `mailto:pages%40example.test?subject=%5BSignalement%20Pages%5D%20${id}` });
   state.seen = { publicState: 'waiting', publicReleaseId: null };
   const opened = await call(path('neutral'), { method: 'POST', headers });
   assert.equal(opened.status, 200);
   assert.equal(opened.headers.location, undefined);
-  assert.equal(JSON.parse(opened.body).state, 'checking');
+  const { state: waiting, publicState, olderVersionVisible } = JSON.parse(opened.body);
+  assert.deepEqual([waiting, publicState, olderVersionVisible], ['checking', 'waiting', false]);
   const posted = await call(path('neutral'), { method: 'POST', headers: { ...sameOrigin(site), Cookie: headers.Cookie,
     'Content-Type': 'application/json' }, body: '{}' });
   assert.equal(JSON.parse(posted.body).state, 'checking');
@@ -415,6 +418,7 @@ test('a suspension retains the visible release and reports the next step without
   const admin = await sign('admin');
   state.visibility = 'neutral';
   state.verdict = 'bad';
+  state.seen = { publicState: 'refused' };
   state.causedSuspension = true;
   state.account = { next: { minutes: 60 }, suspension: { code: 'suspended', retryAt: '2026-12-30T12:01:00Z',
     retryAfterSeconds: 60, reasons: [{ code: 'collects', path: 'index.html', line: 3, releaseId: version }] } };
@@ -423,7 +427,12 @@ test('a suspension retains the visible release and reports the next step without
   assert.deepEqual([result.state, result.publicReleaseId, result.counts, result.next, result.causedSuspension],
     ['suspended', id, true, { minutes: 60 }, false]);
   assert.deepEqual(result.reasons, [{ code: 'collects', path: 'index.html', line: 3 }]);
-  assert.equal((await get(admin)).causedSuspension, true);
+  assert.equal(result.openEligibility, 'suspended');
+  assert.equal(result.olderVersionVisible, true);
+  const adminData = await get(admin);
+  assert.equal(adminData.publicState, 'refused');
+  assert.equal(adminData.causedSuspension, false);
+  for (const key of ['openEligibility', 'suspension', 'next']) assert.equal(Object.hasOwn(adminData, key), false, key);
   const blocked = await call(path('private'), { headers: { Cookie: owner } });
   assert.match(blocked.body, /Publication suspendue/);
   assert.match(blocked.body, /Données sensibles envoyées ailleurs/);

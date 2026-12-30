@@ -20,6 +20,7 @@ export type PublicState = { visibility: OpenVisibility; publicState: 'open' | 'w
   /** The version that visitors see now. */ publicReleaseId: string | null;
   /** Why the present version is refused. */ reasons: readonly Reason[] };
 export type WindowState = 'private' | 'checking' | 'open' | 'refused' | 'suspended';
+export type OpenEligibility = 'allowed' | 'limit_exceeded' | 'suspended';
 export const windowState = (check: PublicState['publicState'] | 'private'): WindowState => check === 'waiting' ? 'checking' : check;
 export type VisibilityChange = { status: 'changed' | 'unchanged' | 'confirmation_required'; visibility: Visibility };
 
@@ -140,6 +141,13 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
     }
   }
 
+  async function openLimitReached(tx: FinalizeTxClient, principal: string) {
+    const { rows: [open] } = await tx.query<{ count: number }>(`SELECT count(*)::integer AS count FROM pages_app.public_pages v
+      JOIN artifacts.artifacts a ON a.id=v.artifact_id WHERE a.storage_scope_id=$1 AND a.owner_id=$2
+        AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`, [storageScopeId, principal]);
+    return open.count >= checks.protection.maxOpenPages;
+  }
+
   /** Refuses, or gives the present state. To open a private page, all that opening needs is checked here. */
   async function admit(tx: FinalizeTxClient, id: string, actor: SiteActor, wanted: Visibility, via: 'mcp' | 'site', lock: boolean) {
     const principal = principalOf(actor);
@@ -162,10 +170,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
     const { rowCount: published } = await tx.query(
       `SELECT 1 FROM artifacts.releases WHERE artifact_id=$1 AND id=$2 AND state='ready'`, [id, page.currentReleaseId]);
     if (!published) throw new RequestError(409, 'not_published');
-    const { rows: [open] } = await tx.query<{ count: number }>(`SELECT count(*)::integer AS count FROM pages_app.public_pages v
-      JOIN artifacts.artifacts a ON a.id=v.artifact_id WHERE a.storage_scope_id=$1 AND a.owner_id=$2
-        AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`, [storageScopeId, principal]);
-    if (open.count >= checks.protection.maxOpenPages) throw new RequestError(409, 'limit_exceeded');
+    if (await openLimitReached(tx, principal)) throw new RequestError(409, 'limit_exceeded');
     return { principal, visibility, present };
   }
 
@@ -217,7 +222,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   }
 
   /** The page as shown to somebody who may make this change. */
-  async function look(artifactId: string, actor: SiteActor, wanted: Visibility) {
+  async function look(artifactId: string, actor: SiteActor, wanted: Visibility, forShare = false) {
     const page = await transaction(pool, async (client) => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const tx = finalizeClient(client);
@@ -231,15 +236,19 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
       const currentCheck = row && checkedState(row);
       const review = actor.admin && actor.emailVerified && present.releaseId && row
         ? { verdict: null, reasons: [], ...currentCheck, releaseId: present.releaseId } : undefined;
-      return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal, blocked: page.blocked, review,
+      const isOwner = page.owner_id === principal;
+      const limitReached = forShare && isOwner ? await openLimitReached(tx, principal) : undefined;
+      return { visibility, title: page.title ?? '', isOwner, blocked: page.blocked, review, limitReached,
         ownerId: page.owner_id, version: present.releaseId,
         state: row && publicState(row), currentCheck };
     });
     // Without a state: private, or closed by a block.
-    const { ownerId, version, ...details } = page;
-    const account: AccountState | undefined = page.blocked ? undefined : await accounts?.state(ownerId);
+    const { ownerId, version, limitReached, ...details } = page;
+    const account: AccountState | undefined = page.blocked || (forShare && !page.isOwner) ? undefined : await accounts?.state(ownerId);
     const causedSuspension = Boolean(version && account?.suspension?.reasons.some((reason) => reason.releaseId === version));
-    return { ...details, checkedReleaseId: version ?? null, account, causedSuspension };
+    const openEligibility: OpenEligibility | undefined = limitReached === undefined ? undefined
+      : limitReached ? 'limit_exceeded' : account?.suspension ? 'suspended' : 'allowed';
+    return { ...details, checkedReleaseId: version ?? null, account, causedSuspension, openEligibility };
   }
 
   /** An administrator accepts or refuses a version, on their own account too. */

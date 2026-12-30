@@ -64,9 +64,9 @@
 - [ ] **Lot 1 — Server data**
   - [x] Read visibility with owned and admin list rows and preserve list membership.
   - [x] Include public state for named shares in the Artifacts list.
-  - [ ] Add owner-only opening eligibility to the existing visibility data.
+  - [x] Add owner-only opening eligibility to the existing visibility data.
   - [ ] Cover page states and named sharing in `packages/pages/tests/public-access-data.test.ts`.
-  - [ ] Cover suspension in `packages/pages/tests/public-versions.test.ts` and the visibility JSON response in `packages/pages/tests/visibility-page.test.ts`.
+  - [x] Cover suspension in `packages/pages/tests/public-versions.test.ts` and the visibility JSON response in `packages/pages/tests/visibility-page.test.ts`.
 - [ ] **Lot 2 — Validation**
   - [ ] Run the branch scope and diff checks and write the handoff report.
   - [ ] Run the Pages typecheck and PostgreSQL suite in GitHub Actions.
