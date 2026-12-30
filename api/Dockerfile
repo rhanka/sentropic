@@ -8,7 +8,12 @@
 # dependency image (ci-tool-deps). Defaults keep every other target unchanged.
 ARG BASE_FROM=dependencies
 ARG TOOL_DEPS_IMAGE=ci-tool-deps
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS deps-manifests
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd AS node-dev
+# Build stages write absolute outputs under /workspace, /build and /host.
+USER 0:0
+ENV HOME=/root
+
+FROM node-dev AS deps-manifests
 WORKDIR /workspace
 COPY package.json package-lock.json* ./
 COPY api/package.json ./api/package.json
@@ -189,23 +194,9 @@ console.log(`prune-lock: kept ${Object.keys(packages).length} of ${Object.keys(l
 EOF
 node /tmp/prune-lock.mjs
 PRUNE
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS dependencies
-# Security: Pin npm to a known-good version (reproducible build) to fix glob vulnerabilities in npm dependencies
+FROM node-dev AS dependencies
+# The pinned node-dev image supplies npm and its bundled dependencies.
 COPY scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json /opt/ci-tools/
-RUN node /opt/ci-tools/locked-tools.mjs --prefix /tmp/locked-npm --ignore-scripts npm@11.21.3 && \
-    rm -rf /usr/local/lib/node_modules/npm && \
-    cp -a /tmp/locked-npm/node_modules/npm /usr/local/lib/node_modules/npm && rm -rf /tmp/locked-npm
-# Keep the pinned npm repack on Alpine until the builder changes base.
-RUN set -eu; \
-    work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT; \
-    tree=/usr/local/lib/node_modules/npm/node_modules; \
-    for spec in brace-expansion@5.0.12 undici@6.29.1 http-cache-semantics@4.3.0 glob@11.1.0 tar@7.5.24 tinyglobby/node_modules/picomatch@4.0.4; do \
-      dest="${spec%@*}"; version="${spec##*@}"; package="${dest##*/}"; \
-      npm pack "$package@$version" --pack-destination "$work"; \
-      case "$package" in glob|tar|picomatch) test -d "$tree/$dest" || continue ;; esac; \
-      rm -rf "$tree/$dest"; mkdir "$tree/$dest"; \
-      tar -xzf "$work/$package-$version.tgz" --strip-components=1 -C "$tree/$dest"; \
-    done
 WORKDIR /workspace
 # Install only the api dependency closure (20 workspaces), lockfile-exact from
 # the pruned lock derived above: no ui, no chat-ui, no unrelated workspace deps.
@@ -351,40 +342,21 @@ RUN test "$(node -p "require('/workspace/node_modules/esbuild/package.json').ver
     /workspace/node_modules/esbuild/bin/esbuild --version | grep -qx '0.19.12' && \
     /workspace/node_modules/@esbuild-kit/core-utils/node_modules/esbuild/bin/esbuild --version | grep -qx '0.18.20' && \
     rm -rf /patched
-# Update vulnerable bundled npm packages without changing npm's major version.
-RUN mkdir -p /tmp/tool-npm-patches && \
-    for dependency in ip-address@10.3.1 pacote@21.5.1; do \
-      package="${dependency%@*}"; version="${dependency##*@}"; \
-      npm pack "$dependency" --pack-destination /tmp/tool-npm-patches && \
-      rm -rf "/usr/local/lib/node_modules/npm/node_modules/$package" && \
-      mkdir -p "/usr/local/lib/node_modules/npm/node_modules/$package" && \
-      tar -xzf "/tmp/tool-npm-patches/$package-$version.tgz" --strip-components=1 \
-        -C "/usr/local/lib/node_modules/npm/node_modules/$package" || exit 1; \
-    done && rm -rf /tmp/tool-npm-patches /root/.npm
 COPY --from=ci-esbuild /opt/ast-grep /opt/ast-grep
 
 # Non-browser API checks need no Chromium or duplicate Playwright installation.
 # The screen smoke uses the separately qualified E2E image's browser instead.
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS ci-tool-deps
+FROM node-dev AS ci-tool-deps
 WORKDIR /workspace
 # Dependency-only toolbox image: keyed solely by lockfiles, manifests, tool locks and
 # this Dockerfile, so main publishes it once and every PR run pulls it by digest.
 # Copy the prepared filesystem, not the install/cache history of its layers.
-RUN rm -rf /usr/local/lib/node_modules/npm
-COPY --from=ci-tool-base /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=ci-tool-base /workspace /workspace
 COPY --from=ci-tool-base /opt/ci-tools /opt/ci-tools
 COPY --from=ci-tool-base /opt/ast-grep /opt/ast-grep
 
 # Thin source layer: workspace sources and their builds on top of the dependency image.
 FROM ${TOOL_DEPS_IMAGE} AS ci-tools
-# Security: pin busybox 1.37.0-r34 — includes the fix for HIGH CVE-2026-140044
-# (httpd service without explicit document root/user; backported to Alpine
-# 3.23-stable on 2026-12-01). Pin libcrypto3/libssl3 3.5.10-r0 — fixes HIGH
-# CVE-2026-107494 and CVE-2026-124709 (OpenSSL QUIC). Applied here so the scanned toolbox image is
-# fixed without perturbing the published dependency image key.
-RUN apk add --no-cache busybox=1.37.0-r34 busybox-binsh=1.37.0-r34 ssl_client=1.37.0-r34 \
-      libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 && rm -rf /var/cache/apk/*
 COPY apps/sandbox-node ./apps/sandbox-node
 COPY --from=base /workspace/api /workspace/api
 COPY --from=base /workspace/packages /workspace/packages
@@ -397,7 +369,7 @@ CMD ["npm", "run", "dev"]
 # apps/auth-idp/web/Dockerfile (NOT a root workspace member; pulls @sentropic/auth-ui
 # via the relative `file:` dependency). Output: apps/auth-idp/web/build, COPYed into
 # the production stage so the SAME api image can serve the IdP login/consent screens.
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS idp-web-build
+FROM node-dev AS idp-web-build
 WORKDIR /workspace
 COPY packages/auth-ui ./packages/auth-ui
 COPY apps/auth-idp/web/package.json apps/auth-idp/web/package-lock.json* ./apps/auth-idp/web/
@@ -556,19 +528,12 @@ RUN npm prune --omit=dev --workspaces --include-workspace-root
 RUN node .security/audit-gate.mjs --omit=dev --workspaces --include-workspace-root
 
 # A fresh runtime omits deleted devDependencies and npm download-cache layers.
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS production
-# Security: pin busybox 1.37.0-r34 — includes the fix for HIGH CVE-2026-140044
-# (httpd service without explicit document root/user; backported to Alpine
-# 3.23-stable on 2026-12-01). Pin libcrypto3/libssl3 3.5.10-r0 — fixes HIGH
-# CVE-2026-107494 and CVE-2026-124709 (OpenSSL QUIC). Pinned for reproducibility, not apk upgrade.
-RUN apk add --no-cache busybox=1.37.0-r34 busybox-binsh=1.37.0-r34 ssl_client=1.37.0-r34 \
-      libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 && rm -rf /var/cache/apk/*
+FROM ghcr.io/rhanka/base/node:26@sha256:5b1f222ce36091f57c82023e7c0b45ecdd24f28c72d40879e4f61c2f169ef5f5 AS production
+# Keep the default API and IdP UID for the existing session and checkpoint volumes.
+USER 0:0
 WORKDIR /workspace
 ENV NODE_ENV=production
 COPY --from=production-dependencies /workspace /workspace
-# Runtime entrypoints and boot migrations use Node directly, never npm/npx.
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm && \
-    ! command -v npm && ! command -v npx && test ! -e /root/.npm
 # Retained input (canonical contract): /workspace/ui/package.json ships in the
 # production image because it is hashed into API_VERSION; the runtime never
 # imports the ui workspace, whose dependencies are no longer installed here.
@@ -584,4 +549,5 @@ COPY --from=build /workspace/apps/artifact-content/dist /workspace/apps/artifact
 COPY --from=idp-web-build /workspace/apps/auth-idp/web/build /workspace/apps/auth-idp/web/build
 COPY --from=build /host /workspace/host
 WORKDIR /workspace/api
+ENTRYPOINT []
 CMD ["node", "dist/index.js"]

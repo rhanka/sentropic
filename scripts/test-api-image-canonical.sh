@@ -288,6 +288,8 @@ retained_exclusions() {
       assert.ok(!existsSync("/workspace/" + path), "Unexpected retained input: " + path);
     }
   ' -- "${required[@]}" --exclude "${excluded[@]}"
+  docker run --rm --workdir /workspace --entrypoint node "$image" \
+    --no-node-snapshot -e 'require("isolated-vm")'
   echo "PASS: retained filesystem matches the hashed inputs exactly"
 }
 
