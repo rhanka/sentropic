@@ -69,3 +69,5 @@
   - [x] Show questions in mixed turns.
   - [x] Keep matched deliveries within the transcript.
   - [x] Check the exact skips in each Pages shard.
+- [ ] **Lot 5 — PR 1443 second review**
+  - [x] Use keyed terminal echoes in fixtures and assert both scoped PostgreSQL jobs.
