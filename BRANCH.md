@@ -95,6 +95,7 @@
 - [ ] **B2 — Site**
   - [x] Carry the options announcement to the conversation feed.
   - [ ] Stream the upload under the message authorization and control lease.
+    - [x] Implement bounded piece streaming and cancellation.
   - [ ] Pass ordered attachment identifiers on the existing message path.
   - [ ] Exercise route, transport and message limits with synthetic requests.
 - [ ] **B3 — Conversation page**

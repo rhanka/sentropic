@@ -34,6 +34,7 @@ export class ChatWatch {
   #closed = false;
   #pending = 0;
   options?: SessionOptionsState;
+  cancelUpload?: () => void;
 
   constructor(ch: number, sid: string, sink: ChatSink, live: () => boolean,
               send: (grant: Grant) => boolean, checkpoint?: ChatCheckpoint) {
@@ -49,6 +50,7 @@ export class ChatWatch {
   receiveOptions(state: SessionOptionsState) {
     if (this.#closed || !this.#live() || state.revision <= (this.options?.revision ?? 0)) return;
     this.options = state;
+    this.cancelUpload?.();
     this.#sink.onOptions?.(state);
   }
 
@@ -116,6 +118,7 @@ export class ChatWatch {
   close(reason: 'parked' | 'closed'): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.cancelUpload?.();
     this.#cancel?.();
     try { this.#sink.onClose(reason); } catch { /* never interrupt terminal teardown */ }
   }

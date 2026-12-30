@@ -14,6 +14,7 @@
     "tsconfig.json"
   ],
   "addedAfterRelocation": [
+    "src/broker/chat-upload.ts",
     "deploy/OAUTH-ROLLBACK.md",
     "deploy/README.md",
     "deploy/ROLLBACK-r4.md",
