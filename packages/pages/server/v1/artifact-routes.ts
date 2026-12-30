@@ -38,7 +38,9 @@ const simpleCycleInstructions = 'Pages publishes web pages. Existing page: call 
   + 'confirmation_expired: repeat without confirmationRef to get a new link. '
   + 'Lost answer: repeat the identical call with the same idempotencyKey. '
   + 'conflict or confirmation_stale: read again, then use a new idempotencyKey. '
-  + 'access_denied on every call: ask the user to sign in once on the Pages site.';
+  + 'access_denied on every call: ask the user to sign in once on the Pages site. '
+  + 'After each publication, do what `listening` says, so that the owner\'s comments reach you. '
+  + 'When the user asks you to process the comments of a page, call artifacts_comments_list with waiting: true, act, then answer each thread with its `seen`.';
 
 type Application = ReturnType<typeof createPagesArtifactApplication>;
 type Actor = SiteActor & { scopes: readonly string[] };
@@ -77,6 +79,40 @@ function storageNeed(name: unknown, input: unknown): StorageNeed | undefined {
     case 'artifacts_publish_bundle_v2':
       return args.assets !== undefined || args.keepUnmodifiedPaths === true ? { edits: false } : undefined;
   }
+}
+
+const publishTools = new Set(['artifacts_publish', 'artifacts_publish_bundle',
+  'artifacts_publish_bundle_v2', 'artifacts_revert']);
+const listeningThen = {
+  on: 'If session is you, keep the command running, or start it again if it has ended. ' +
+    'If not, leave the other one in place unless the user asks.',
+  quiet: 'Start the command now, in the background. When it prints a public key, call artifacts_comments_follow with it. ' +
+    'When it ends, do what its last line says. No terminal: nothing to start.',
+  nobody: 'Start the command now, in the background. When it prints a public key, call artifacts_comments_follow with it. ' +
+    'When it ends, do what its last line says. No terminal: nothing to start.',
+  stopped: 'The owner stopped the sending on the page. Start nothing, and tell the user.',
+} as const;
+
+/**
+ * Adds `listening` to the answers of the four tools that publish, for the page
+ * owner alone, in the manner of withVisibility. A state that cannot be read
+ * leaves the answer unchanged: it never fails a publication.
+ */
+export async function withListening(tool: string, outcome: Awaited<ReturnType<ArtifactApp['execute']>>,
+  follow: CommentsFollowPort, actor: SiteActor, site: string) {
+  if (!outcome.ok || !publishTools.has(tool) || !follow.listeningFor) return outcome;
+  const body = outcome.result.body as { artifactId?: unknown };
+  if (typeof body?.artifactId !== 'string') return outcome;
+  const artifactId = body.artifactId;
+  const display = await follow.listeningFor(artifactId, actor).catch(() => null);
+  if (!display) return outcome;
+  const listening = {
+    state: display.state, session: display.instance,
+    lastSeen: display.askedAt === null ? null : new Date(display.askedAt).toISOString(),
+    command: `cluster-mesh pages follow --site ${site} --page ${artifactId} --as <your instance>`,
+    then: listeningThen[display.state],
+  };
+  return { ...outcome, result: { ...outcome.result, body: { ...body, listening } } };
 }
 
 export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false,
@@ -233,7 +269,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         if (refused) return refused;
         const input = need ? await read(({ params }) => (params as Record<string, unknown>).arguments) : args.arguments;
         const answered = await host.invoke(name, input ?? {}, actor);
-        const result = publicPages ? await withVisibility(name, answered, publicPages) : answered;
+        const visible = publicPages ? await withVisibility(name, answered, publicPages) : answered;
+        const result = follow ? await withListening(name, visible, follow, actor, site) : visible;
         const projected = projectArtifactHttpOutcome(result, true).body;
         return reply({ isError: !result.ok, structuredContent: projected,
           content: [{ type: 'text', text: JSON.stringify(projected) }] });

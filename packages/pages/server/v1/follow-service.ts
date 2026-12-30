@@ -208,7 +208,13 @@ export function createFollowService(deps: FollowServiceDeps) {
     return { ok: true, until: accepted.until.toISOString(), stopped: pageState.stopped };
   }
 
-  return { answer, accept, stateForDisplay,
+  // The listening state for the owner alone, for a publication answer: another account gets null.
+  async function listeningFor(artifactId: string, actor: SiteActor): Promise<FollowDisplay | null> {
+    if (!await deps.openAsPrincipal(principalOf(actor), artifactId)) return null;
+    return stateForDisplay(artifactId);
+  }
+
+  return { answer, accept, stateForDisplay, listeningFor,
     setStopped: (artifactId: string, principal: string, stopped: boolean) =>
       deps.rows.setStopped(artifactId, principal, stopped) };
 }

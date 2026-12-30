@@ -9,6 +9,7 @@ import { approvalOf, originOf } from '../../core/src/review/origin.ts';
 import { CommentsReadError } from '../comments/read-budget.ts';
 import { seenOf, waitingComments } from '../comments/comment-follow.ts';
 import { isFollowKey } from './follow-question.ts';
+import type { FollowDisplay } from './follow-service.ts';
 
 // Pages-local MCP tools (the names are reserved for a later version of the shared
 // @sentropic/artifacts package; these are a local extension until then): an agent signed in as the page owner
@@ -140,6 +141,8 @@ export const commentsFollowTool = {
 export interface CommentsFollowPort {
   accept(input: { artifactId: string; key: string; actor: SiteActor }): Promise<
     { ok: true; until: string; stopped: boolean } | { ok: false; code: 'not_found' | 'follow_limit' }>;
+  /** The listening state of a page for its owner; null for another account. */
+  listeningFor?(artifactId: string, actor: SiteActor): Promise<FollowDisplay | null>;
 }
 
 type Cursor = { t: number; c: string };
