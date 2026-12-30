@@ -25,7 +25,7 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
 ## Plan / Todo (lot-based)
 - [ ] **P0**: contract types, installable small plugin, "Save the page structure", archive.
   - [x] A1
-  - [ ] A2
+  - [x] A2
   - [ ] B1 B2
 - [ ] **P1**: Copilot alone on the whole path.
   - [ ] A3 A4 A5 A6 A7 A8
