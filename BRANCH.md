@@ -17,10 +17,11 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`, `docker-compose*.yml`, `ui/chrome-ext/**`
 - [x] **Conditional Paths**:
-  - [x] `.github/workflows/web-sessions.yml` (BR-WS-EX1)
+  - [x] `.github/workflows/web-sessions.yml` (BR-WS-EX1, BR00w-EX1)
 
 ## Feedback Loop
 - [x] `BR-WS-EX1`: new file `.github/workflows/web-sessions.yml`; reason: the plugin needs its own checks in a real Chromium; impact: one job, only for its paths; rollback: delete the file.
+- [x] `BR00w-EX1` is the harness-compatible ID for BR-WS-EX1. The same workflow checks and uploads the candidate. Restore the prior artifact path and name to roll back the workflow update.
 
 ## Plan / Todo (lot-based)
 - [x] **P0**: contract types, installable small plugin, "Save the page structure", archive.
@@ -48,5 +49,5 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
   - [x] A11
   - [x] B9
   - [x] B10
-  - [ ] B11
+  - [x] B11
 - [ ] **Final gates**: `validate-web-sessions`, `validate-llm-mesh`, review by another model family, owner's trial.

@@ -6,3 +6,6 @@ COPY apps/web-sessions/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY apps/web-sessions ./
 COPY packages/llm-mesh/src /repo/packages/llm-mesh/src
+COPY packages/comments/src /repo/packages/comments/src
+COPY packages/contracts/src /repo/packages/contracts/src
+COPY packages/cluster-mesh/src/shared /repo/packages/cluster-mesh/src/shared

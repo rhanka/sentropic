@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 
-const packaged = resolve('artifacts/sessions-ia');
+const packaged = resolve('artifacts-candidate/sessions-ia');
 const origin = 'https://copilot.cloud.microsoft/*';
 
 async function withExtension(extension, profile, run) {
@@ -28,7 +28,13 @@ test('ships a loadable extension and previews three sanitized snapshots before s
       const [panel] = context.pages();
       await panel.goto(address);
       await panel.getByText('No site turned on').waitFor();
-      await panel.getByText('0.1.1', { exact: true }).waitFor();
+      const manifest = JSON.parse(await readFile(join(packaged, 'manifest.json'), 'utf8'));
+      await panel.getByText(manifest.version, { exact: true }).waitFor();
+      await panel.getByRole('button', { name: 'Open example' }).click();
+      await panel.getByLabel('Comment', { exact: true }).fill('Explain the opening time.');
+      await panel.getByRole('button', { name: 'Add comment' }).click();
+      await panel.getByText(/Whole page\s+Explain the opening time/).waitFor();
+      assert.ok(await panel.getByRole('button', { name: 'Send', exact: true }).isDisabled());
     });
     const extension = join(temp, 'granted');
     await cp(packaged, extension, { recursive: true });
@@ -59,18 +65,19 @@ async function capture(context, address) {
     panel.on('pageerror', error => problems.push(error.message));
     panel.on('console', message => { if (message.type() === 'error') problems.push(message.text()); });
     await panel.goto(address);
-    await panel.evaluate(origin => chrome.storage.local.set({ p0: { origin, expiresAt: Date.now() + 60_000 } }), origin);
+    await panel.evaluate(origin => chrome.storage.local.set({ grants: { [origin]: Date.now() + 60_000 } }), origin);
+    await site.bringToFront();
     await panel.reload();
-    const start = panel.getByRole('button', { name: 'Save the page structure' });
+    const start = panel.getByRole('button', { name: 'Save structure' });
     await start.waitFor({ timeout: 5000 }).catch(async () => assert.fail(
       `panel: ${await panel.locator('main').innerText()} | errors: ${problems.join(' ; ')}`));
     await start.click();
-    await panel.getByRole('button', { name: 'Capture answering' }).waitFor();
+    await panel.getByRole('button', { name: 'Capture answer', exact: true }).waitFor();
     await site.getByRole('main').evaluate(main => main.append(document.createElement('article')));
-    await panel.getByRole('button', { name: 'Capture answering' }).click();
-    await panel.getByRole('button', { name: 'Capture finished' }).waitFor();
+    await panel.getByRole('button', { name: 'Capture answer', exact: true }).click();
+    await panel.getByRole('button', { name: 'Capture end' }).waitFor();
     await site.getByRole('main').evaluate(main => main.append(document.createElement('footer')));
-    await panel.getByRole('button', { name: 'Capture finished' }).click();
+    await panel.getByRole('button', { name: 'Capture end' }).click();
     const preview = await panel.getByRole('textbox', { name: 'Page structure preview' }).inputValue();
     assert.doesNotMatch(preview, /secret|76543[1-5]/i);
     assert.match(preview, /"######"/);

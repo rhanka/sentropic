@@ -10,7 +10,7 @@ export async function onPage(markup, modules, inspect, before) {
   const { outputFiles } = await esbuild.build({
     absWorkingDir: app,
     stdin: { resolveDir: app, contents: modules.map((name) => `export * from './src/${name}.ts';`).join('\n') },
-    platform: 'browser', format: 'iife', globalName: 'fixture', bundle: true, write: false,
+    platform: 'browser', format: 'iife', globalName: 'fixture', loader: { '.html': 'text' }, bundle: true, write: false,
   });
   const script = (before ? `(${before.toString()})();\n` : '') + outputFiles[0].text + `\nwindow.fixture = fixture;`;
   if (process.env.JSDOM_MODULE) {

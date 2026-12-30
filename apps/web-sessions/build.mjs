@@ -5,11 +5,13 @@ const require = createRequire(import.meta.url);
 const { build, transform } = require(process.env.ESBUILD_MODULE || 'esbuild');
 const { code } = await transform(await readFile('src/sites/addresses.ts', 'utf8'), { loader: 'ts', format: 'esm' });
 const { sessionSites, siteByHost } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
-const p1 = process.env.WEB_SESSIONS_PHASE === 'p1';
-const artifacts = p1 ? 'artifacts-p1' : 'artifacts';
+const phase = process.env.WEB_SESSIONS_PHASE ?? 'candidate';
+const candidate = phase === 'candidate';
+const p1 = phase !== 'p0';
+const artifacts = candidate ? 'artifacts-candidate' : p1 ? 'artifacts-p1' : 'artifacts';
 const output = `${artifacts}/sessions-ia`;
 const manifest = JSON.parse(await readFile('manifest.json', 'utf8'));
-manifest.version = JSON.parse(await readFile('package.json', 'utf8')).version;
+manifest.version = candidate ? JSON.parse(await readFile('package.json', 'utf8')).version : '0.1.1';
 manifest.optional_host_permissions = Object.entries(siteByHost)
   .filter(([, id]) => !p1 || sessionSites.includes(id)).map(([host]) => `https://${host}/*`);
 
@@ -31,3 +33,10 @@ await writeFile(`${artifacts}/PERMISSIONS.txt`, [
   'Permissions:', ...manifest.permissions, '', 'Optional sites:', ...manifest.optional_host_permissions,
   '', 'outside addresses: none', '',
 ].join('\n'));
+if (candidate) {
+  await cp('example.html', `${output}/example.html`);
+  const guide = (await readFile('INSTALL.fr.md', 'utf8')).replaceAll('@VERSION@', manifest.version);
+  await writeFile(`${artifacts}/INSTALL.fr.md`, guide);
+  await cp(`${artifacts}/INSTALL.fr.md`, `${output}/INSTALL.fr.md`);
+  await cp(`${artifacts}/PERMISSIONS.txt`, `${output}/PERMISSIONS.txt`);
+}

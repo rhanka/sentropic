@@ -26,11 +26,11 @@ jobs:
       - name: Check, test offline, and package the extension
         run: |
           mkdir -p artifacts-web-sessions
-          docker run --rm --network none -v "$PWD/artifacts-web-sessions:/repo/apps/web-sessions/artifacts" \
+          docker run --rm --network none -v "$PWD/artifacts-web-sessions:/repo/apps/web-sessions/artifacts-candidate" \
             -w /repo web-sessions-test make -f apps/web-sessions/Makefile \
             typecheck-web-sessions lint-web-sessions test-web-sessions package-web-sessions ENV=test-web-sessions
       - uses: actions/upload-artifact@v7
         with:
-          name: web-sessions-p0
+          name: web-sessions-candidate
           path: artifacts-web-sessions/
           if-no-files-found: error
