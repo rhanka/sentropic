@@ -39,7 +39,7 @@
 ## Plan / Todo (lot-based)
 - [x] Verify the worktree and record scope.
 - [x] Implement local token and concurrency limits.
-- [ ] Exercise pause and map reclamation in `security-public-reads.spec.ts`.
+- [x] Exercise pause and map reclamation in `security-public-reads.spec.ts`.
 - [ ] Validate policy, pin both tiers in `render.test.mjs` and provide the operator routes.
 - [ ] Gate the public wildcard and cover provenance, refusals and cleanup in `public-reads.test.ts`.
 - [ ] Render private download logs in both tiers and document release and rollback.
