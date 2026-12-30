@@ -31,4 +31,5 @@
   - [x] Apply the suspension gate to admission.
   - [x] Use one store clock for admission and reporting.
   - [x] Issue a persistable permit for each admitted action.
+  - [x] Share the report setup across the suspension tests.
 - [ ] **Lot 2**: CI green, review, publication on npm.
