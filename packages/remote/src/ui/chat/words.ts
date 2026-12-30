@@ -9,7 +9,8 @@ const labels = {
     write: 'Write a message…', copy: 'Copy', copied: 'Copied', failed: 'Could not copy the message.',
     edit: 'Reuse in draft', allow: 'Allow once',
     deny: 'Deny', answer: 'Answer', skip: 'Do not answer',
-    unknown: 'Request', alternative: 'Or write your answer',
+    unknown: 'Request', alternative: 'Or write your answer', several: 'You can choose several.',
+    each: '{header}: choose from the list or write your answer, not both.',
   },
   fr: {
     lastModel: 'Modèle de la dernière réponse',
@@ -19,7 +20,8 @@ const labels = {
     write: 'Écrire un message…', copy: 'Copier', copied: 'Copié', failed: 'Impossible de copier le message.',
     edit: 'Reprendre dans le brouillon', allow: 'Autoriser une fois',
     deny: 'Refuser', answer: 'Répondre', skip: 'Ne pas répondre',
-    unknown: 'Demande', alternative: 'Ou écris ta réponse',
+    unknown: 'Demande', alternative: 'Ou écris ta réponse', several: 'Plusieurs choix possibles.',
+    each: '{header} : choisis dans la liste ou écris ta réponse, pas les deux.',
   },
 };
 

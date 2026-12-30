@@ -81,9 +81,20 @@ test('one complete question preserves option order and cannot grant outside that
   assert.deepEqual(card.questions?.map(({ options }) => options.map(({ label, value }) => [label, value])), [[['Zulu', '0'], ['Alpha', '1']]]);
   for (const value of ['allow-once', '1', 'free', '[]', '[{"options":[2]}]', '[{"options":[0,1]}]', '[{"options":[1]},{"options":[0]}]', '[{"options":[1]}]']) choose(card, value);
   assert.deepEqual(answers, ['[{"options":[1]}]']);
-  for (const questions of [[{ ...question, multiSelect: true }], [question, question], [{ ...question, options: [] }]]) {
+  for (const questions of [[{ ...question, options: [] }], [question, question], [question, { ...question, question: 'Why?', more: 'x' }]]) {
     const unsupported = surface().render(permission('AskUserQuestion', { questions }));
     assert.equal(unsupported.disabled, true);
     assert.deepEqual(unsupported.choices, []);
   }
+});
+
+test('the answers to several questions leave together, and none of them alone', () => {
+  const { answers, render, choose } = surface();
+  const ask = (header: string, multiSelect: boolean) => ({ header, question: header + '?', multiSelect, options: ['A', 'B', 'C'].map(label => ({ label, description: '' })) });
+  const card = render(permission('AskUserQuestion', { questions: [ask('One', false), ask('Several', true), ask('Words', false)] }));
+  assert.deepEqual(card.questions?.map(({ header, multiSelect }) => [header, multiSelect]), [['One', false], ['Several', true], ['Words', false]]);
+  assert.deepEqual(card.choices.map(({ value }) => value), ['deny']);
+  const good = [{ options: [2] }, { options: [0, 2] }, { options: [], words: 'Later, in 2027' }];
+  for (const value of [good.slice(0, 2), [good[1], good[0], good[2]], good]) choose(card, JSON.stringify(value));
+  assert.deepEqual(answers, [JSON.stringify(good)]);
 });

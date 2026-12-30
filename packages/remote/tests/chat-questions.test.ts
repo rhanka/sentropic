@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chosenIn, questionFields, receiptOf, selections, type Question } from '../src/ui/chat/questions.ts';
+import { chosenIn, questionFields, receiptOf, selections, unanswered, type Question } from '../src/ui/chat/questions.ts';
 
 const limits = { selections: 16, characters: 10 };
 const single: Question = {
@@ -14,7 +14,8 @@ const words = { fieldId: 'words-1', type: 'text' as const, text: 'my reply' };
 
 test('the form follows request order and emits option positions in source order', () => {
   const questions = [single, several];
-  const fields = questionFields(questions, limits, 'Or type');
+  const fields = questionFields(questions, limits, 'Or type', 'Several');
+  assert.deepEqual(fields.map(field => field.description), [undefined, 'Several', undefined]);
   assert.deepEqual(fields.map(field => field.type), ['single-choice', 'multiple-choice', 'text']);
   assert.deepEqual(fields[0].options?.map(option => option.label), ['Zulu', 'Alpha', 'India']);
   assert.equal(fields[1].maxSelected, 16);
@@ -31,6 +32,12 @@ test('no partial, mixed, repeated, out-of-bounds or oversized answer leaves the 
   }
   assert.equal(selections([single, several], [first, second], { ...limits, selections: 1 }), undefined);
   assert.equal(selections([single, single], [first, words], limits), undefined);
+});
+
+test('the questions that lack an answer of their own are told apart', () => {
+  const names = (...entries: Parameters<typeof unanswered>[1][number][]) => unanswered([single, several], entries).map(({ header }) => header);
+  assert.deepEqual([names(), names(first), names(second), names(first, second), names(first, words)], [['Database', 'Suites'], ['Suites'], ['Database'], [], []]);
+  assert.deepEqual([names(second, words), names(first, second, words)], [['Database', 'Suites'], ['Suites']], 'a choice and a text are two answers');
 });
 
 test('a card sends one answer for each of its questions, and nothing that it does not offer', () => {

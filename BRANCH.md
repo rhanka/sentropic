@@ -57,7 +57,7 @@
   - [x] Accept one to four answers, with several options or own words.
   - [x] Cover each accepted and refused form, and keep their content out of the audit.
 - [ ] **Lot 3 — Page**
-  - [ ] Read one to four questions, with single and multiple choice and own words, and send them together.
+  - [x] Read one to four questions, with single and multiple choice and own words, and send them together.
   - [ ] Show the questions whole, with one line, when they are answered in the terminal.
   - [ ] Cover the reader of the request, the card, the answer sent and the phone gate at 390 and 1440 px.
 - [ ] **Lot 4 — Documents and versions**
