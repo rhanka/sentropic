@@ -46,4 +46,5 @@
   - [x] Expose assistant refusal text and administrator audit actors.
   - [x] Enforce opaque application, action and account keys.
   - [x] Verify that both stores report the same expired quota windows.
+  - [x] Limit the token offset to JWT masking and update the release notes.
 - [ ] **Lot 2**: CI green, review, publication on npm.

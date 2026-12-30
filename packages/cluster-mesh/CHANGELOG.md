@@ -2,11 +2,12 @@
 
 ## 0.57.0
 
-- New entry `./security`: limits and suspension for any action of any application, counted by account. `createSecurity` gives `admit` (counts one use, or refuses and says when to come back), `status`, `strike`, `cancel` and `lift`. The application decides what is bad and what a suspension stops.
-- Each bad result closes the account longer; after the last step, an administrator reopens it. The step is forgotten some time after the end of the last suspension, and a false alarm counts no more once cancelled.
-- `resolveSecuritySettings` reads the settings of the operator over the defaults of the application, and names a wrong one. Stores: memory and PostgreSQL (`assets/storage/postgres/security/001-security.sql`).
+- The new `./security` entry offers per-account rate limits and suspensions. `admit` returns a permit or a refusal. Hosts can save the permit and report a bad result with `strike`. Database unavailability is retryable after five seconds.
+- Counting reports lengthen suspensions, up to an administrator reopening the account. Steps stay remembered after a suspension ends. Administrators can use `cancel` for false alarms and `lift` to reopen while remembering the step.
+- `resolveSecuritySettings` validates operator settings against the application’s limits, including hourly quotas. Memory and PostgreSQL stores support host-triggered `purge`. PostgreSQL installation assets are listed in `assets/storage/postgres/security/manifest.json`.
 - `state(account)` gives the current suspension and the duration or administrator requirement for the next counting strike.
 - `matchSecretRule` is exported by `./security`, and reads a text of several MiB once for each rule.
+- Shared secret masking handles long token runs and preserves text immediately before a masked JWT.
 - The `comments` and `feedbacks` modules accept cluster-mesh 0.57.
 
 ## 0.56.0

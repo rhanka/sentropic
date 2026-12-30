@@ -1,6 +1,6 @@
 // Deterministic secret-content detectors (SPEC_LIVE §10, L4b-2).
 // A text may hold several MiB: each rule reads it once. `x{20}x*` is `x{20,}`, written so that a long run costs less memory.
-// A group, when a rule has one, is what stands before the secret in the same run of characters.
+const JWT_BEARER_RULE = 'secret:jwt-bearer';
 const SECRET_TEXT_RULES: readonly { readonly rule: string; readonly regex: RegExp }[] = [
   { rule: 'secret:private-key-pem', regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
   { rule: 'secret:aws-access-key', regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
@@ -12,7 +12,7 @@ const SECRET_TEXT_RULES: readonly { readonly rule: string; readonly regex: RegEx
   { rule: 'secret:sendgrid-token', regex: /\bSG\.[\w-]{8}[\w-]*\.[\w-]{8}[\w-]*/ },
   { rule: 'secret:twilio-key', regex: /\bSK[a-zA-Z0-9]{32}\b/ },
   { rule: 'secret:webhook', regex: /https?:\/\/(?:hooks\.slack\.com\/services|(?:\w+\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks)\/[^\s"'<>]+/i },
-  { rule: 'secret:jwt-bearer', regex: /(?<![\w-])(?=([\w-]*?)\beyJ)\1eyJ[\w-]{10}[\w-]*\.eyJ[\w-]{10}[\w-]*\.[\w-]{10}[\w-]*\b/ },
+  { rule: JWT_BEARER_RULE, regex: /(?<![\w-])(?=([\w-]*?)\beyJ)\1eyJ[\w-]{10}[\w-]*\.eyJ[\w-]{10}[\w-]*\.[\w-]{10}[\w-]*\b/ },
   {
     rule: 'secret:credential-assignment',
     regex: /\b(?:api_secret|secret_key|private_key|auth_token|access_token|client_secret|db_password|database_password)\s*[:=]\s*['"]?[A-Za-z0-9/+_.-]{12}[A-Za-z0-9/+_.-]*/i,
@@ -46,8 +46,9 @@ export const maskPassages = (text: string, spans: [number, number][], assigned =
   for (const { rule, regex } of SECRET_TEXT_RULES) {
     if (assigned && rule === 'secret:credential-assignment') continue;
     for (const match of text.matchAll(new RegExp(regex.source, `${regex.flags}g`))) {
-      const from = (match.index ?? 0) + (match[1]?.length ?? 0);
-      spans.push([from, (match.index ?? 0) + match[0].length]);
+      const start = match.index ?? 0;
+      const prefixLength = rule === JWT_BEARER_RULE ? (match[1]?.length ?? 0) : 0;
+      spans.push([start + prefixLength, start + match[0].length]);
       if (rule === 'secret:private-key-pem') privateKey = true;
     }
   }
