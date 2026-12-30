@@ -135,13 +135,12 @@ async function exercise(scenario: Scenario, target?: number, occurrence?: number
     } else if (scenario === 'answer') {
       await h.advance(100);
     } else if (scenario === 'question') {
-      // Asked while nobody reads. Its silent child fails before a page opens.
+      // Asked while nobody reads. A later page can answer while its child is held.
       h.detach();
       const input = { questions: [{ question: 'Which?', header: 'Pick', options: [{ label: 'A', description: '' }] }] };
       h.permission({ tool_name: 'AskUserQuestion', tool_input: input });
       h.state();
       await h.advance(0);
-      h.children[0]!.exit(1);
       h.ask(true);
       await look();
       await h.advance(1000);
@@ -152,10 +151,20 @@ async function exercise(scenario: Scenario, target?: number, occurrence?: number
     }
     await h.advance(0);
     armed = false;
+    if (scenario === 'question') {
+      // Settle the recorded child read. Its replacement stays open outside the replay.
+      h.children[0]!.exit(0);
+      await h.advance(0);
+    }
     if (target === undefined) {
       if (scenario === 'answer') expect(await h.reply()).toEqual({ decision: { behavior: 'allow' } });
       if (scenario === 'preview') expect(h.read()).toMatchObject({ text: 'old ', end: true });
       if (scenario === 'offer' || scenario === 'question') expect(h.read('ask').asks[0].id).toBeTruthy();
+      if (scenario === 'question') {
+        h.state('busy');
+        await h.advance(0);
+        expect(await h.reply()).toEqual({});
+      }
       return;
     }
     expect(paused, `${scenario} #${occurrence}`).toBe(true);

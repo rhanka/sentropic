@@ -135,18 +135,23 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
     })();
   };
   type Ended = { done: true; value?: { code: number } };
-  const children: { argv: readonly string[]; until: number; alive: boolean; exit: (code?: number) => void }[] = [];
+  const children: { argv: readonly string[]; until: number; alive: boolean;
+    exit: (code?: number) => void; failRead: () => void }[] = [];
   /** A silent child. Its last argument is its life in seconds. */
   const spawn = ({ argv }: { argv: readonly string[] }) => {
     call('spawn');
     let settle!: (ended: Ended) => void;
-    const ended = new Promise<Ended>(resolve => { settle = resolve; });
+    let failRead!: () => void;
+    const ended = new Promise<Ended>((resolve, reject) => {
+      settle = resolve;
+      failRead = () => reject(new Error('child read refused'));
+    });
     const child = { argv, until: now + Number(argv.at(-1)) * 1000, alive: true, exit(code?: number) {
       child.alive = false;
       settle({ done: true, value: code === undefined ? undefined : { code } });
-    } };
+    }, failRead };
     children.push(child);
-    return { next: api('child', () => ended), return: async () => { child.exit(); return ended; } };
+    return { next: api('child', () => ended), return: async () => { child.exit(); return { done: true }; } };
   };
   let percentage: number | undefined;
   const transcript = root.endsWith('/.config')

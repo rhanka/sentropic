@@ -175,7 +175,9 @@ export function register(on, clock = Date.now) {
         // The page is often opened because a question waits.
         entry.open = e.tool_name === 'AskUserQuestion'
         if (!workspace && !entry.open) return
-        outstanding = entry.remote = response($, entry, terminal, result, next.signal)
+        outstanding = entry.remote = response($, entry, terminal, result, next.signal, () => {
+          if (wait && requests?.[0] === entry) refresh(wait)
+        })
         // Claude shows its own question beside this hook. If it does not, let go.
         const shown = () => { if (!wait) entry.remote.cancel() }
         if (entry.open && !schedule($, 1000, shown)) entry.remote.cancel()
@@ -283,13 +285,14 @@ export function register(on, clock = Date.now) {
     // The same reader would refuse an id added to a card already shown without it.
     if (remote && request.open && !id && remote.rest()) return file.clear()
     const at = await item.now()
-    if (!at || !active()) return
+    const publishable = () => active() && !(id && request.holdFailed)
+    if (!at || !publishable()) return
     const wrote = await file.put(session => {
       if (batch.some(r => r.session !== session)) return
       return { ...proof, since, at, asks: batch.map(r => id ? { id, ...r.ask } : r.ask) }
-    }, active)
+    }, publishable)
     if (!wrote) await file.clear()
-    else if (id && active()) remote.listen(path, active, file)
+    else if (id && publishable()) remote.listen(path, publishable, file)
   }
 }
 
@@ -420,7 +423,7 @@ async function hold($, done) {
 }
 
 // One closure per dispatch, even for identical consecutive inputs.
-function response($, entry, workspace, prior, signal) {
+function response($, entry, workspace, prior, signal, refreshNotice) {
   let finish, timer, offered, watching, stopped = false
   const done = new Promise(resolve => { finish = resolve })
   const cancel = decision => {
@@ -435,7 +438,16 @@ function response($, entry, workspace, prior, signal) {
   else signal?.addEventListener('abort', abort, { once: true })
   const ready = Promise.resolve(prior).then(r => r && !Object.keys(r).length).catch(() => false)
   const result = ready.then(ok => ok ? done : prior)
-  if (entry.open) void ready.then(ok => ok && hold($, done)).catch(() => {})
+  function holdFailed() {
+    if (stopped) return
+    entry.holdFailed = true
+    cancel()
+    void offered?.file.clear().catch(() => {})
+    refreshNotice()
+  }
+  if (entry.open) void ready.then(ok => {
+    if (ok && !stopped) return hold($, done).then(holdFailed, holdFailed)
+  })
   // Nobody reads. The id stays with its agreement, and the watch stops until then.
   function rest() {
     watching = undefined

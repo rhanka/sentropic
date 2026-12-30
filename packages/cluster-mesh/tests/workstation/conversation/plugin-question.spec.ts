@@ -3,7 +3,7 @@ import { existsSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from '
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { fixtureGrant } from './fixtures.js';
-import { digestOf, terminalHost } from './plugin-terminal.js';
+import { digestOf, examples, terminalHost } from './plugin-terminal.js';
 
 const renewed = 'b'.repeat(64);
 const state = (result: unknown) => Promise.race([result, 'open']);
@@ -81,18 +81,88 @@ it('holds a question past the ten seconds of a hook, for a page that opens much 
   expect(h.children.map(child => child.alive)).toEqual([false]);
 });
 
-it('starts another silent child when one ends, and leaves the question when none can run', async () => {
+it('renews the silent child after an hour and stops it when the terminal answers', async () => {
   const { h, result } = await question();
   await h.advance(3_600_000);
   expect(h.children.map(child => child.alive)).toEqual([false, true]);
   expect(h.children[1]!.argv).toEqual(['/usr/bin/env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin', 'sleep', '3600']);
-  h.children[1]!.exit(1);
-  await h.advance(0);
-  await h.advance(10_000);
   expect(await state(result)).toBe('open');
-  await h.advance(1);
+  h.state('busy');
+  await h.advance(0);
   expect(await result).toEqual({});
-  expect(h.children).toHaveLength(2);
+  expect(h.children.map(child => child.alive)).toEqual([false, false]);
+});
+
+it.each(['before', 'after'].flatMap(phase => ['exit', 'spawn', 'read'].map(failure => [phase, failure])))(
+  'keeps only a read-only notice when the child fails %s the offer (%s)', async (phase, failure) => {
+    const { h, ask, answer } = await terminalHost('question');
+    const fail = () => {
+      const child = h.children.at(-1);
+      if (failure === 'spawn') {
+        h.faults.add('spawn');
+        child?.exit(0); // Refuse the next spawn if a child is already running.
+      } else if (failure === 'exit') child!.exit(1);
+      else child!.failRead();
+    };
+    if (phase === 'before') {
+      if (failure === 'spawn') fail();
+      else {
+        const spawn = h.engine.process.spawn;
+        h.engine.process.spawn = options => {
+          const child = spawn(options);
+          fail();
+          return child;
+        };
+      }
+    }
+    ask();
+    const result = h.reply();
+    h.state();
+    let oldId: string | undefined;
+    if (phase === 'after') {
+      const { id, input } = await vi.waitFor(() => {
+        const card = h.read('ask').asks[0];
+        expect(card.id).toBeTruthy();
+        return card;
+      }, { interval: 5 });
+      oldId = id;
+      answer({ v: 2, digest: digestOf(input), decision: 'allow', answers: [{ options: [0] }] }, id);
+      utimesSync(h.file(id + '.answer'), new Date(h.now()), new Date(h.now()));
+      fail();
+    }
+    await h.advance(0);
+    expect(await state(result)).toEqual({});
+    const { asks: [notice] } = h.read('ask');
+    expect(notice).toMatchObject({ tool: 'AskUserQuestion', input: examples.cards.question.ask.asks[0].input });
+    expect(notice.id).toBeUndefined();
+    expect(h.children.every(child => !child.alive)).toBe(true);
+    await h.advance(1000);
+    expect(h.read('ask').asks[0].id).toBeUndefined();
+    if (oldId) expect(existsSync(h.file(oldId + '.taken'))).toBe(false);
+  });
+
+it('withdraws an offer while its rename is still returning from the host', async () => {
+  const { h, ask } = await terminalHost('question');
+  const rename = h.engine.fs.rename;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  h.engine.fs.rename = async (from, to) => {
+    const result = await rename(from, to);
+    if (to === h.file('ask')) await pending;
+    return result;
+  };
+  ask();
+  const result = h.reply();
+  h.state();
+  try {
+    await vi.waitFor(() => expect(h.read('ask').asks[0].id).toBeTruthy(), { interval: 5 });
+    h.children[0]!.exit(1);
+    await h.advance(0);
+    expect(await state(result)).toEqual({});
+    expect(existsSync(h.file('ask'))).toBe(false);
+  } finally { release(); }
+  await h.advance(0);
+  expect(h.read('ask').asks[0].id).toBeUndefined();
 });
 
 it('keeps the id of an agreement and never lends it to the next one', async () => {

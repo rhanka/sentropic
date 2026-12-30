@@ -41,6 +41,7 @@
   - Declare a BRxx-EXn exception in the feedback loop with reason, impact and rollback before changing scope.
 
 ## Feedback Loop
+- [x] Withdraw the remote Claude answer and keep the read-only question if the silent child fails.
 - [x] BR3012q-EX3 allows the version number alone in `packages/cluster-mesh/src/memory/host-entry.ts`, `packages/cluster-mesh/assets/remote-capture/gemini/gemini-extension.json` and `api/package-lock.json`: the package publishes one version, and these files repeat it. Rollback restores the former number.
 - [x] BR3012q-EX2 allows `packages/cluster-mesh/src/workstation/conversation/consent.ts`: the sharing agreement still says that the phone answers a single-choice question. Only that sentence changes. Rollback restores the sentence.
 - [x] BR3012q-EX1 allows `.github/workflows/ci.yml` to upload the synthetic question captures from the existing Remote browser job. Rollback removes only the upload step.
