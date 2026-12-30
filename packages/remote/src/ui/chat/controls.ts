@@ -54,6 +54,8 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
   const stopNotice = ['unstopped', 'stopUnsent', 'stopLate', 'stopBehind'].includes(outcome) ? label(outcome) : '';
   return {
     draft, back, running, actionKey, why, fieldWhy, stopNotice, hint: hint === why ? '' : hint, controlNotice: commands.controlNotice,
+    fileOffer: commands.fileOffer, draftFiles: commands.draftFiles.slice(), fileError: commands.fileError,
+    preparingFiles: commands.preparingFiles,
     disabled: closed && !draft, readOnly,
     blocked: closed || (reach === 'off' && !commands.seen) || reach === 'over' ||
       (running ? stopping : commands.shut || reach === 'asking' || !!reason || (!draft.trim() && !commands.hasFiles)),

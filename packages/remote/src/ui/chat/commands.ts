@@ -4,7 +4,7 @@ import type { Delivery, DeliveryStatus } from './delivery.ts';
 import type { Message } from './model.ts';
 import { sessionPath } from './reader.ts';
 import type { FeedState, Fields } from './reader.ts';
-import { FILE_TEXT_BYTES, fileReason, uploadFile, type FileOffer } from './files.ts';
+import { FILE_TEXT_BYTES, fileReason, prepareFile, uploadFile, type FileOffer } from './files.ts';
 
 const qualified = 'installed-qualified';
 /** An answer that goes on this long after its stop, and says nothing: the stop is not confirmed. */
@@ -64,6 +64,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   let halt: { readonly turn: string; silent?: string; timer?: ReturnType<typeof setTimeout> } | undefined;
   let fencedEpoch: number | undefined;
   let outcome = '';
+  let preparing = false;
+  let disposed = false;
   const deliveries = draft.deliveries ??= [];
   let lastId = deliveries.at(-1)?.id ?? 0;
   let delivery = draft.sent?.doubt ? deliveries.filter(entry => entry.status === 'unconfirmed' && entry.content === draft.text).at(-1) : undefined;
@@ -128,6 +130,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   /** What keeps a text here, whoever has control. */
   function blocked(): string {
     if (away()) return away();
+    if (preparing) return 'files.preparing';
     if (current) return outcome;
     // A text of this field has its own sentence for it.
     if (doubt()) return 'unconfirmed';
@@ -458,6 +461,36 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     },
     get draft() { return hasFiles() && draft.sent && !draft.sent.doubt ? '' : draft.text; },
     get hasFiles() { return hasFiles(); },
+    get fileOffer() { return context().files; },
+    get draftFiles() { return draft.sent && !draft.sent.doubt ? [] : draft.files ?? []; },
+    get fileError() { return draft.sent && !draft.sent.doubt ? undefined : draft.fileError; },
+    get preparingFiles() { return preparing; },
+    async addFiles(files: readonly File[], doc: Document) {
+      const offer = context().files;
+      if (!offer || draft.sent || current || preparing || disposed || !files.length) return;
+      preparing = true;
+      draft.fileError = undefined;
+      changed();
+      try {
+        for (const source of files) {
+          if (disposed || context().files !== offer) break;
+          if ((draft.files?.length ?? 0) >= offer.maxFiles) { draft.fileError = 'file-many'; break; }
+          const picked = await prepareFile(source, offer, doc);
+          if (disposed || context().files !== offer) break;
+          if (typeof picked === 'string') draft.fileError = picked;
+          else (draft.files ??= []).push(picked);
+        }
+      } finally {
+        preparing = false;
+        changed();
+      }
+    },
+    removeFile(id: string | undefined) {
+      if (!id || draft.sent || current) return;
+      draft.files = draft.files?.filter(file => file.id !== id);
+      draft.fileError = undefined;
+      changed();
+    },
     /** What a tap does now: it can take control first. */
     get reach() { return terminal.snapshot().send; },
     get running() { return !context().plain && running() !== undefined; },
@@ -535,6 +568,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       outcome = '';
     },
     dispose() {
+      disposed = true;
       if (!draft.sent && (current || outcome === 'unconfirmed')) draft.unsure = true;
       const uploading = current?.attached && request;
       if (draft.sent && !draft.sent.doubt) {
