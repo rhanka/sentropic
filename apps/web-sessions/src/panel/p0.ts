@@ -1,6 +1,7 @@
 import { browser, siteLeaseMs } from '../browser.js';
 import type { pageStructure } from '../page/structure.js';
-import { copilotPattern, sitePattern } from '../sites/addresses.js';
+import { providerFor, sessionPattern, siteNames, sitePattern } from '../sites/addresses.js';
+import { enabledSites, setSiteGrant } from '../sites/grants.js';
 import { text } from './text.js';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -13,7 +14,7 @@ const status = get('status');
 const help = get('help');
 const stages = ['waiting', 'answering', 'finished'] as const;
 declare const __WEB_SESSIONS_P1__: boolean;
-const supported = __WEB_SESSIONS_P1__ ? copilotPattern : sitePattern;
+const supported = __WEB_SESSIONS_P1__ ? sessionPattern : sitePattern;
 const labels = __WEB_SESSIONS_P1__
   ? { start: text.p1.structure, answering: text.p1.captureAnswer, finished: text.p1.captureEnd, save: text.p1.saveJson }
   : text;
@@ -24,20 +25,27 @@ let started = 0;
 const snapshots: { stage: typeof stages[number]; elapsedMs: number; page: NonNullable<ReturnType<typeof pageStructure>> }[] = [];
 
 async function refresh() {
-  const { p0 } = await browser.storage.local.get('p0');
-  origin = p0 && (!__WEB_SESSIONS_P1__ || supported(p0.origin)) && p0.expiresAt > Date.now()
-    && await browser.permissions.contains({ origins: [p0.origin] }) ? p0.origin : undefined;
   const active = (await browser.tabs.query({ currentWindow: true })).find(tab => tab.active);
   candidate = supported(active?.url);
-  status.textContent = origin ? text.on : text.off;
+  if (__WEB_SESSIONS_P1__) {
+    const patterns = await enabledSites();
+    if (origin !== candidate) resetCapture();
+    origin = candidate && patterns.includes(candidate) ? candidate : undefined;
+    status.textContent = origin ? text.on : patterns.length ? '' : text.off;
+  } else {
+    const { p0 } = await browser.storage.local.get('p0');
+    origin = p0 && p0.expiresAt > Date.now() && await browser.permissions.contains({ origins: [p0.origin] }) ? p0.origin : undefined;
+    status.textContent = origin ? text.on : text.off;
+  }
   const selected = (origin ?? candidate)?.slice(0, -2);
   const unknown = active?.url?.startsWith('https://') ? new URL(active.url).origin : '';
   get('address').textContent = selected ?? unknown;
-  help.textContent = origin || candidate ? '' : __WEB_SESSIONS_P1__ ? text.p1.unsupported : text.open;
+  help.textContent = origin || candidate ? '' : text.open;
   toggle.hidden = !origin && !candidate;
-  toggle.textContent = origin ? text.disable : __WEB_SESSIONS_P1__ ? text.p1.activate : text.enable;
+  const provider = providerFor(active?.url);
+  toggle.textContent = origin ? text.disable : __WEB_SESSIONS_P1__ && provider ? `${text.p1.activate} ${siteNames[provider]}` : text.enable;
   capture.hidden = !origin;
-  capture.textContent = labels.start;
+  if (!snapshots.length || snapshots.length === stages.length) capture.textContent = labels.start;
 }
 
 function resetCapture() {
@@ -70,7 +78,8 @@ toggle.onclick = async () => {
       help.textContent = text.denied;
       return;
     }
-    await navigator.locks.request('p0-sites', async () => {
+    if (__WEB_SESSIONS_P1__ && (requested || origin)) await setSiteGrant((requested ?? origin)!, !!requested);
+    else await navigator.locks.request('p0-sites', async () => {
       const previous = (await browser.storage.local.get('p0')).p0;
       if (previous && previous.origin !== requested) await browser.permissions.remove({ origins: [previous.origin] });
       if (!requested) await browser.storage.local.remove('p0');
@@ -91,17 +100,23 @@ capture.onclick = async () => {
   toggle.disabled = true;
   try {
     if (snapshots.length === stages.length) resetCapture();
-    const grant = (await browser.storage.local.get('p0')).p0;
-    if (!origin || grant?.origin !== origin || grant.expiresAt <= Date.now()) throw Error();
+    const granted = origin;
+    if (!granted) throw Error();
+    if (__WEB_SESSIONS_P1__) {
+      if (!(await enabledSites()).includes(granted)) throw Error();
+    } else {
+      const grant = (await browser.storage.local.get('p0')).p0;
+      if (grant?.origin !== granted || grant.expiresAt <= Date.now()) throw Error();
+    }
     const stage = stages[snapshots.length];
     if (stage === 'waiting') {
-      const tabs = (await browser.tabs.query({ currentWindow: true })).filter(tab => sitePattern(tab.url) === origin);
+      const tabs = (await browser.tabs.query({ currentWindow: true })).filter(tab => sitePattern(tab.url) === granted);
       tabId = tabs.find(tab => tab.active)?.id ?? (tabs.length === 1 ? tabs[0].id : undefined);
       started = performance.now();
     }
-    if (tabId === undefined || !await browser.permissions.contains({ origins: [origin] })) throw Error();
-    const page = await captureDocument(tabId, origin.slice(0, -2));
-    if (!page) throw Error();
+    if (tabId === undefined || !await browser.permissions.contains({ origins: [granted] })) throw Error();
+    const page = await captureDocument(tabId, granted.slice(0, -2));
+    if (!page || origin !== granted) throw Error();
     snapshots.push({ stage, elapsedMs: Math.round(performance.now() - started), page });
     capture.textContent = stage === 'waiting' ? labels.answering : stage === 'answering' ? labels.finished : labels.start;
     help.textContent = stage === 'waiting' ? text.prompt : stage === 'answering' ? text.wait : '';
@@ -132,7 +147,7 @@ get('confirmedLabel').textContent = text.reviewed;
 save.textContent = labels.save;
 void refresh().catch(() => { status.textContent = text.unavailable; });
 const refreshCandidate = () => {
-  if (!origin && !toggle.disabled) void refresh().catch(() => { status.textContent = text.unavailable; });
+  if ((!origin || __WEB_SESSIONS_P1__) && !toggle.disabled) void refresh().catch(() => { status.textContent = text.unavailable; });
 };
 browser.tabs.onActivated.addListener(refreshCandidate);
 browser.tabs.onUpdated.addListener(refreshCandidate);

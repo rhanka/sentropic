@@ -4,13 +4,14 @@ import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 const require = createRequire(import.meta.url);
 const { build, transform } = require(process.env.ESBUILD_MODULE || 'esbuild');
 const { code } = await transform(await readFile('src/sites/addresses.ts', 'utf8'), { loader: 'ts', format: 'esm' });
-const { copilotHosts, siteByHost } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+const { sessionSites, siteByHost } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 const p1 = process.env.WEB_SESSIONS_PHASE === 'p1';
 const artifacts = p1 ? 'artifacts-p1' : 'artifacts';
 const output = `${artifacts}/sessions-ia`;
 const manifest = JSON.parse(await readFile('manifest.json', 'utf8'));
 manifest.version = JSON.parse(await readFile('package.json', 'utf8')).version;
-manifest.optional_host_permissions = (p1 ? copilotHosts : Object.keys(siteByHost)).map(host => `https://${host}/*`);
+manifest.optional_host_permissions = Object.entries(siteByHost)
+  .filter(([, id]) => !p1 || sessionSites.includes(id)).map(([host]) => `https://${host}/*`);
 
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });

@@ -1,5 +1,6 @@
 import type { SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
 import type { ConversationApproval } from '../worker/sessions.js';
+import { siteNames, type WebProvider } from '../sites/addresses.js';
 import { activeTabId, button, call, element, label, reasonText } from './client.js';
 import { text } from './text.js';
 
@@ -45,7 +46,7 @@ export function showSessions(root: HTMLElement, select: (record?: SessionRecord)
       first.hidden = !result.addressless;
       firstQuestion.textContent = result.firstQuestion ?? '';
       form.hidden = false;
-      name.focus();
+      cancel.focus();
     }, report).finally(() => { add.disabled = false; });
   });
   form.onsubmit = event => {
@@ -65,7 +66,8 @@ export function showSessions(root: HTMLElement, select: (record?: SessionRecord)
   async function refresh(preferred?: string) {
     records = await call<readonly SessionRecord[]>({ action: 'list' });
     selection.replaceChildren(...records.map(record => {
-      const option = element('option', `${record.name} · ${record.account} (${words[record.accountKind]})`);
+      const site = siteNames[record.provider as WebProvider];
+      const option = element('option', `${site ? `${site} · ` : ''}${record.name} · ${record.account} (${words[record.accountKind]})`);
       option.value = record.id;
       return option;
     }));

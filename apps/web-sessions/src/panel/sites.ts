@@ -1,5 +1,6 @@
 import { browser } from '../browser.js';
 import { copilotPattern } from '../sites/addresses.js';
+import { enabledSites } from '../sites/grants.js';
 import { inspectRecipe } from '../sites/recipe.js';
 import { activeTabId, button, call, element, label, reasonText } from './client.js';
 import { text } from './text.js';
@@ -30,11 +31,10 @@ export function showSites(root: HTMLElement) {
     apply.hidden = true;
   }
   async function refresh() {
-    const { p0 } = await browser.storage.local.get('p0');
-    const next = copilotPattern(p0?.origin);
+    const activeTab = (await browser.tabs.query({ currentWindow: true })).find(tab => tab.active);
+    const next = copilotPattern(activeTab?.url);
     const { teaching } = await browser.storage.session.get('teaching');
-    pattern = p0 && next && p0.expiresAt > Date.now() && await browser.permissions.contains({ origins: [next] })
-      ? next : undefined;
+    pattern = next && (await enabledSites()).includes(next) ? next : undefined;
     if (pending?.pattern !== pattern) clearRecipe();
     section.hidden = !pattern;
     const active = !!pattern && pattern === copilotPattern(teaching?.address) && !!teaching && teaching.expiresAt > Date.now();
@@ -62,5 +62,6 @@ export function showSites(root: HTMLElement) {
   root.append(section);
   browser.storage.onChanged.addListener(() => { void refresh().catch(report); });
   browser.permissions.onRemoved.addListener(() => { void refresh().catch(report); });
+  browser.tabs.onActivated.addListener(() => { void refresh().catch(report); });
   void refresh().catch(report);
 }

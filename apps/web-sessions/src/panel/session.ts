@@ -113,7 +113,8 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
       finally { loading = false; }
     }
     view.append(button(words.read, () => { void read('read'); }), button(words.resume, () => { void read('resume', true); }),
-      button(words.follow, () => { if (!loading) void read('read', true); }), sendPanel(id, follow), history, stream);
+      button(words.follow, () => { if (!loading) void read('read', true); }),
+      sendPanel(id, follow, record.provider === 'chatgpt-web' ? 200_000 : 30_000), history, stream);
     detail.append(view);
     void call<SessionPage | undefined>({ action: 'cached', id }).then(saved => { if (saved && !page) render(saved); }, report);
   };

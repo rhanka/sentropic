@@ -2,13 +2,13 @@ import type { Delivery } from '../../../../packages/llm-mesh/src/sessions/contra
 import { ActionRefused, button, call, element, label, reasonText } from './client.js';
 import { text } from './text.js';
 
-export function sendPanel(id: string, onSent: (turnKey: string) => void) {
+export function sendPanel(id: string, onSent: (turnKey: string) => void, maxChars = 30_000) {
   const words = text.p1;
   const region = element('div');
   const status = element('p');
   status.setAttribute('role', 'status');
   const draft = element('textarea');
-  draft.maxLength = 30_000;
+  draft.maxLength = maxChars;
   draft.rows = 3;
   const confirmation = element('div');
   let pending: { inputId: string; localText?: string } | undefined;
