@@ -108,10 +108,12 @@ st-chat-code-workspace > #main-panel {
 .remote-name > span:first-of-type { min-width: 0; }
 .remote-work { display: flex; flex: none; order: 3; margin-left: .375rem; }
 .remote-work :is(.st-chatSessionList__sign--dot, .st-chatSessionList__sign--circle) { align-items: center; inline-size: 8px; }
-.remote-work :is(.st-chatSessionList__sign--dot, .st-chatSessionList__sign--circle)::before {
+/* In the list each mark keeps its place, so that every row has its mark at the same distance. */
+.remote-pane .st-chatSessionList__item :is(.st-chatSessionList__sign--dot, .st-chatSessionList__sign--circle) { align-items: center; justify-content: center; }
+:is(.remote-work, .remote-pane .st-chatSessionList__item) :is(.st-chatSessionList__sign--dot, .st-chatSessionList__sign--circle)::before {
   content: ''; box-sizing: border-box; inline-size: 8px; block-size: 8px; border: 4px solid currentColor; border-radius: 50%;
 }
-.remote-work .st-chatSessionList__sign--circle::before { border-width: 1px; }
+:is(.remote-work, .remote-pane .st-chatSessionList__item) .st-chatSessionList__sign--circle::before { border-width: 1px; }
 .remote-name[data-tool]::after { margin-left: .375rem; }
 #remote-root #main-panel:has(.remote-name) { padding: .75rem 0 0; gap: 0; }
 /* Selection, resuming and offline instructions share the same readable column. */

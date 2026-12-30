@@ -446,6 +446,14 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
       assert.equal(await composer.getByText(lang === 'fr' ? 'Inconnu' : 'Unknown', { exact: true }).count(), 0);
       assert.equal(await composer.locator('.setting').count(), 1);
       assert.deepEqual(await metrics(composer.locator('.setting').first()), ['11px', '17px']);
+      const logo = (await composer.locator('.setting svg').first().boundingBox())!;
+      const text = await input.evaluate((field) => {
+        const { paddingLeft, paddingTop } = getComputedStyle(field);
+        const box = field.getBoundingClientRect();
+        return [box.left + parseFloat(paddingLeft), box.top + parseFloat(paddingTop) - field.closest('.compose')!.getBoundingClientRect().top];
+      });
+      assert.ok(Math.abs(text[0] - logo.x) <= 1, `the text starts at the model logo: ${text[0]} and ${logo.x}`);
+      assert.ok(text[1] >= 8, `the text keeps 8 px under the line: ${text[1]}`);
       const bounds = (await send.boundingBox())!;
       const bar = (await composer.boundingBox())!;
       const below = bar.y + bar.height - bounds.y - bounds.height;
@@ -732,6 +740,10 @@ test('should show today’s workstation catalogue without enriching the received
   const row = pane.getByRole('button', { name: new RegExp('^' + name + ' · ') });
   assert.equal(await row.locator('[data-sign], .st-chatSessionList__sign').count(), 1);
   assert.equal(await row.getByRole('img', { name: messages['work.idle'].fr, exact: true }).count(), 1);
+  assert.deepEqual(await row.locator('.st-chatSessionList__sign').evaluate((mark) => {
+    const circle = getComputedStyle(mark, '::before');
+    return [circle.width, circle.height, circle.borderWidth];
+  }), ['8px', '8px', '1px'], 'the mark of the list has the size of the mark beside the title');
   assert.equal(await row.getAttribute('aria-label'), name + ' · ' + messages['work.idle'].fr);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.screenshot({ path: '/shots/today-workstation-fr-light.png', animations: 'disabled' });

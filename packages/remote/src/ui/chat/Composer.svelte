@@ -158,7 +158,7 @@
   .compose { min-width: 0; padding: 0 .5rem .5rem; border-top: 1px solid var(--st-semantic-border-subtle); }
   .compose :global(.chat-composer-footer) { padding: 0; border: 0; }
   .compose :global(.chat-composer-surface) {
-    border-radius: 0; padding: 0 .5rem; background: var(--st-semantic-surface-default);
+    border-radius: 0; padding: .375rem .25rem 0; background: var(--st-semantic-surface-default);
     min-width: 0; overflow-y: auto; overflow-x: hidden;
   }
   textarea {
