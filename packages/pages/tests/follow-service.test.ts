@@ -16,7 +16,7 @@ const waitingRow = (body = 'question'): ArtifactCommentRow => ({ commentId: rand
 const tick = async () => { for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r)); };
 
 function setup(readWaiting: (principal: string, page: string) => Promise<ArtifactCommentsRead | null>,
-  flags: { stopped?: boolean; keys?: Set<string> } = {}, opts: { readWaitMs?: number; readLimitMs?: number;
+  flags: { stopped?: boolean; accepted?: boolean; keys?: Set<string> } = {}, opts: { readWaitMs?: number; readLimitMs?: number;
     open?: () => Promise<object | null>;
     find?: (page: string, key: string) => Promise<{ principal: string; expiresAt: Date } | null> } = {}) {
   const writes = createPageWrites();
@@ -24,7 +24,7 @@ function setup(readWaiting: (principal: string, page: string) => Promise<Artifac
     accept: async () => { throw new Error('unused'); },
     find: opts.find ?? (async (_page, key) =>
       flags.keys?.has(key) === false ? null : { principal: 'owner', expiresAt: new Date(now) }),
-    isStopped: async () => flags.stopped === true,
+    pageState: async () => ({ stopped: flags.stopped === true, accepted: flags.accepted === true }),
     setStopped: async (_page, _principal, stopped) => { flags.stopped = stopped; },
   };
   const service = createFollowService({ rows, pageWrites: writes, readWaiting, clock: { now: () => now },

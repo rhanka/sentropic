@@ -1,7 +1,7 @@
 import { waitingSummary } from '../comments/comment-follow.ts';
 import type { ArtifactCommentsRead } from '../comments/comments.ts';
 import type { PageWrites } from '../comments/page-writes.ts';
-import type { FollowRows } from './follow-rows.ts';
+import type { FollowPageState, FollowRows } from './follow-rows.ts';
 import { checkFollowQuestion } from './follow-question.ts';
 import type { SiteActor } from '../ports.ts';
 import { principalOf } from './sharing.ts';
@@ -112,7 +112,7 @@ export function createFollowService(deps: FollowServiceDeps) {
     }
     entry.instance = input.instance; entry.askedAt = now; entry.principal = row.principal;
     entry.stored = Math.max(entry.stored, input.stored);
-    const stopped = await deps.rows.isStopped(input.artifactId);
+    const { stopped }: FollowPageState = await deps.rows.pageState(input.artifactId);
     if (!stopped) {
       await refresh(entry, input.artifactId);
       if (entry.denied) {
@@ -143,7 +143,7 @@ export function createFollowService(deps: FollowServiceDeps) {
   }
 
   async function stateForDisplay(artifactId: string): Promise<FollowDisplay | null> {
-    const stopped = await deps.rows.isStopped(artifactId);
+    const { stopped } = await deps.rows.pageState(artifactId);
     const entry = entries.get(artifactId);
     if (!entry) return stopped ? { state: 'stopped', instance: null, askedAt: null, waiting: null,
       receivedAt: null } : null;
@@ -161,7 +161,7 @@ export function createFollowService(deps: FollowServiceDeps) {
     const accepted = await deps.rows.accept({ artifactId: input.artifactId, key: input.key, principal });
     if (!accepted.ok) return accepted;
     return { ok: true, until: accepted.until.toISOString(),
-      stopped: await deps.rows.isStopped(input.artifactId) };
+      stopped: (await deps.rows.pageState(input.artifactId)).stopped };
   }
 
   return { answer, accept, stateForDisplay,

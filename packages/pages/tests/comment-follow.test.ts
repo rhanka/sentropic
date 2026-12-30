@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { seenOf, threadSeen, waitingComments, waitingSummary, WAITING_WINDOW_MS } from '../server/comments/comment-follow.ts';
+import { seenOf, threadSeen, waitingComments, WAITING_WINDOW_MS } from '../server/comments/comment-follow.ts';
 import type { ArtifactCommentRow } from '../server/comments/comments.ts';
 import { AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION, PAGE_ATTRIBUTION } from '../core/src/review/origin.ts';
 
@@ -45,12 +45,10 @@ test('a comment of seven days or more does not wait, a younger edit of it does',
   assert.deepEqual(resolution([row(1, { createdAt: now - 8 * 24 * 3_600_000, editedAt: now - 60_000 })]), ['c1']);
 });
 
-test('the summary counts the waiting comments by their last change', () => {
-  const answer = row(3, { attribution: AI_ATTRIBUTION, createdAt: now - 120_000, editedAt: now - 60_000 });
+test('an answer covers its own thread only', () => {
+  const answer = row(3, { attribution: AI_ATTRIBUTION, createdAt: now - 120_000 });
   const other = row(2, { threadId: randomUUID() });
-  assert.deepEqual(waitingSummary([row(1), other, answer], now),
-    { waiting: 1, latest: other.createdAt }, 'the answer covers its own thread only');
-  assert.deepEqual(waitingSummary([], now), { waiting: 0, latest: 0 });
+  assert.deepEqual(resolution([row(1), other, answer]), ['c2']);
 });
 
 test('seven days count from the newest waiting comment of the thread', () => {

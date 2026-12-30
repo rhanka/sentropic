@@ -9,10 +9,12 @@ export const FOLLOW_LIMIT = 10;
 
 export interface FollowRow { principal: string; expiresAt: Date }
 export type FollowAccept = { ok: true; until: Date } | { ok: false; code: 'follow_limit' };
+export interface FollowPageState { stopped: boolean; accepted: boolean }
 export interface FollowRows {
   accept(input: { artifactId: string; key: string; principal: string }): Promise<FollowAccept>;
   find(artifactId: string, key: string): Promise<FollowRow | null>;
-  isStopped(artifactId: string): Promise<boolean>;
+  /** The stop row and the accepted session of a page, in one query. */
+  pageState(artifactId: string): Promise<FollowPageState>;
   setStopped(artifactId: string, principal: string, stopped: boolean): Promise<void>;
 }
 
@@ -49,11 +51,14 @@ export function createFollowRows(pool: Pool, storageScopeId: string): FollowRows
       const row = rows[0];
       return row ? { principal: row.principal_id, expiresAt: row.expires_at } : null;
     },
-    async isStopped(artifactId) {
-      const { rows } = await pool.query(
-        `SELECT 1 FROM pages_app.reader_sessions WHERE storage_scope_id=$1 AND session_id=$2 AND ${live}`,
-        [storageScopeId, stopId(artifactId)]);
-      return rows.length === 1;
+    async pageState(artifactId) {
+      const { rows } = await pool.query<{ stopped: boolean; accepted: boolean }>(
+        `SELECT COALESCE(bool_or(session_id=$2), false) AS stopped,
+                COALESCE(bool_or(starts_with(session_id, $3)), false) AS accepted
+           FROM pages_app.reader_sessions
+          WHERE storage_scope_id=$1 AND ${live} AND (session_id=$2 OR starts_with(session_id, $3))`,
+        [storageScopeId, stopId(artifactId), prefix(artifactId)]);
+      return rows[0] ?? { stopped: false, accepted: false };
     },
     async setStopped(artifactId, principal, stopped) {
       if (!stopped) {

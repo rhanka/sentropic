@@ -67,3 +67,4 @@ export function waitingSummary(rows: readonly ArtifactCommentRow[], now: number)
     latest: waiting.reduce((max, row) => Math.max(max, activityOf(row)), 0),
   };
 }
+

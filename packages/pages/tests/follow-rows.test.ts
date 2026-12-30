@@ -60,14 +60,16 @@ test('the stop survives a new follow and only an explicit resume removes it', { 
   const rows = createFollowRows(db, 'pages-preprod');
   const artifactId = randomUUID();
   await rows.accept({ artifactId, key: key(), principal: 'owner-principal' });
+  assert.deepEqual(await rows.pageState(artifactId), { stopped: false, accepted: true }, 'an accepted session');
+  assert.deepEqual(await rows.pageState(randomUUID()), { stopped: false, accepted: false }, 'none for another page');
   await rows.setStopped(artifactId, 'owner-principal', true);
-  assert.equal(await rows.isStopped(artifactId), true);
+  assert.deepEqual(await rows.pageState(artifactId), { stopped: true, accepted: true });
   await rows.setStopped(artifactId, 'owner-principal', true);
-  assert.equal(await rows.isStopped(artifactId), true, 'stopping twice is one row');
+  assert.equal((await rows.pageState(artifactId)).stopped, true, 'stopping twice is one row');
   await rows.accept({ artifactId, key: key('b'), principal: 'owner-principal' });
-  assert.equal(await rows.isStopped(artifactId), true, 'a later acceptance stays stopped');
+  assert.equal((await rows.pageState(artifactId)).stopped, true, 'a later acceptance stays stopped');
   await rows.setStopped(artifactId, 'owner-principal', false);
-  assert.equal(await rows.isStopped(artifactId), false);
+  assert.deepEqual(await rows.pageState(artifactId), { stopped: false, accepted: true });
   const { rows: stored } = await db.query<{ session_id: string }>(
     "SELECT session_id FROM pages_app.reader_sessions WHERE session_id LIKE 'follow:%'");
   assert.ok(stored.length > 0);
