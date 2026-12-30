@@ -102,7 +102,7 @@
   - [x] Pass ordered attachment identifiers on the existing message path.
   - [ ] Exercise route, transport and message limits with synthetic requests.
 - [ ] **B3 — Conversation page**
-  - [ ] Add file selection, preparation and session drafts to the composer.
+  - [x] Add file selection, preparation and session drafts to the composer.
     - [x] Prepare browser-safe images and retain files in the session draft.
     - [x] Keep file selection and refusal state with the current draft.
   - [ ] Upload on Send and preserve the draft and identifiers across retries.
