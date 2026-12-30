@@ -318,7 +318,7 @@ interface ChannelState {
   pid?: number;
   cliHost?: Cli | null;
   conversationRoot?: Root | null;
-  files?: { key: symbol; queued: number; cancelled: number; upload?: string; chain: Promise<void> };
+  files?: { key: symbol; queued: number; cancelled: number; upload?: string; finished?: string; chain: Promise<void> };
   startedAt?: number;
   nativeId?: string;
   socketPath?: string;
@@ -505,35 +505,45 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       offer,
       receive(record, offered, controlAllowed) {
         const { upload } = record;
+        const finish = () => {
+          queue.finished = upload;
+          queue.cancelled++;
+        };
         if (record.kind === "drop") {
-          if (queue.upload === upload) queue.cancelled++;
+          if (queue.upload === upload) finish();
           fileStore?.drop(queue.key, upload);
           return;
         }
+        if (record.n !== 0 && queue.finished === upload) return;
         if (!offered || !fileStore || !types || !cliHost || !input) {
           send({ kind: "refused", upload, reason: "file-type" });
           return;
         }
         if (!controlAllowed || ctx.fileControlAllowed?.() === false) {
-          if (queue.upload === upload) queue.cancelled++;
+          if (queue.upload === upload) finish();
           fileStore.drop(queue.key, upload);
           send({ kind: "refused", upload, reason: "not-controller" });
           return;
         }
         if (queue.queued >= 16 || (queue.queued > 0 && queue.upload !== upload)) {
-          if (queue.upload === upload) queue.cancelled++;
+          if (queue.upload === upload) finish();
           fileStore.drop(queue.key, upload);
           send({ kind: "refused", upload, reason: "file-cut" });
           return;
         }
         queue.queued++;
         queue.upload = upload;
+        if (record.n === 0 && queue.finished === upload) queue.finished = undefined;
         const cancelled = queue.cancelled;
         const active = () => current() && queue.cancelled === cancelled;
         queue.chain = queue.chain.then(async () => {
           if (!active()) return;
           const first = record.n === 0 && "size" in record ? record : fileStore.grant(queue.key, upload);
-          if (!first) { send({ kind: "refused", upload, reason: "file-cut" }); return; }
+          if (!first) {
+            finish();
+            send({ kind: "refused", upload, reason: "file-cut" });
+            return;
+          }
           const { epoch, grantExpiresAtMs } = first;
           let liveControl = true;
           const authorized = await input.withChatLease(ch, {
@@ -543,18 +553,19 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
             liveControl = ctx.fileControlAllowed?.() !== false;
             if (!liveControl) return;
             for (const reply of fileStore.piece(queue.key, { sid, shareRevision, generation, incarnation, epoch }, record, types)) {
+              if (reply.kind !== "got") finish();
               send(reply);
             }
           });
           if ((!authorized || !liveControl) && active()) {
-            queue.cancelled++;
+            finish();
             fileStore.drop(queue.key, upload);
             const allowed = catalogue.withShareAllowed(sid, () => {}, { shareRevision }).allowed;
             send({ kind: "refused", upload, reason: allowed ? "not-controller" : "excluded" });
           }
         }).catch(() => {
           if (!active()) return;
-          queue.cancelled++;
+          finish();
           fileStore.drop(queue.key, upload);
           send({ kind: "refused", upload, reason: "file-cut" });
         }).finally(() => { queue.queued--; });

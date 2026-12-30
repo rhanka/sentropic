@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, fstatSync, readFileSync, writeSync, type Stats } from 'node:fs';
+import { closeSync, fstatSync, readSync, writeSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
 import {
   SESSION_FILE_MAX_BYTES, SESSION_FILE_MAX_COUNT, SESSION_FILE_PIECE_BYTES, SESSION_IMAGE_MAX_BYTES,
@@ -48,10 +48,12 @@ export class SessionFileStore {
   readonly #kept = new Map<string, Kept>();
   readonly #times = new Map<string, number[]>();
   readonly #now: () => number;
+  readonly #hasSpace: () => boolean;
   readonly #timer: NodeJS.Timeout;
 
   constructor(private readonly directory: AttachmentDirectory, private readonly options: Options) {
     this.#now = options.now ?? Date.now;
+    this.#hasSpace = options.hasSpace ?? (() => directory.free());
     this.clean();
     this.#timer = setInterval(() => this.clean(), 1000);
     this.#timer.unref();
@@ -212,7 +214,7 @@ export class SessionFileStore {
         if (piece.of !== Math.max(1, Math.ceil(piece.size / SESSION_FILE_PIECE_BYTES))) return refuse('file-cut');
         if ([...this.#pending.values()].some(item => item.binding.sid === binding.sid)) return refuse('file-cut');
         if (total + piece.size > MAX_STORED_BYTES || (this.#times.get(binding.sid)?.length ?? 0) >= 30 ||
-            !(this.options.hasSpace ?? (() => this.directory.free()))()) return refuse('file-full');
+            !this.#hasSpace()) return refuse('file-full');
         const id = randomBytes(16).toString('base64url');
         const share = attachmentShare(binding.shareRevision);
         const fd = this.directory.create(share, id);
@@ -230,16 +232,20 @@ export class SessionFileStore {
       pending.expires = now + IDLE_UPLOAD_MS;
       const got = { kind: 'got', upload, next: ++pending.next } as const;
       if (pending.next < pending.of) return [got];
-      const content = readFileSync(pending.fd);
+      if (!this.#hasSpace()) return refuse('file-full');
+      const written = fstatSync(pending.fd);
+      if (written.size !== pending.size) return refuse('file-cut');
+      const content = Buffer.allocUnsafe(pending.size);
+      if (readSync(pending.fd, content, 0, content.length, 0) !== content.length) return refuse('file-cut');
       const sha256 = createHash('sha256').update(content).digest('hex');
-      if (content.length !== pending.size || sha256 !== pending.first.sha256.toLowerCase()) return refuse('file-cut');
+      if (sha256 !== pending.first.sha256.toLowerCase()) return refuse('file-cut');
       const format = identifyAttachment(content, pending.first.name);
       if (!format || !types.includes(format.type)) return refuse('file-type');
       if (format.type === 'image' && content.length > SESSION_IMAGE_MAX_BYTES) return refuse('file-large');
       const cleaned = cleanAttachmentName(pending.first.name, format.extension);
       const name = screened(cleaned) === cleaned ? cleaned : 'file.' + format.extension;
       const expires = now + UNSENT_MS;
-      const stat = this.directory.keep(pending.share, pending.id, name, fstatSync(pending.fd), expires);
+      const stat = this.directory.keep(pending.share, pending.id, name, written, expires);
       const { id, share, size } = pending;
       this.#kept.set(id, { key, binding, upload, id, share, size, name, stat, sha256, type: format.type, expires });
       this.#pending.delete(channel);

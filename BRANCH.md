@@ -71,6 +71,8 @@
   - [x] Integrate attachment references and retries into the native input and acknowledgement path.
   - [x] Route attachment extensions through the open conversation and its outbound record filter.
   - [x] Recheck attachment availability at dispatch and clean ended shares across agent restarts.
+  - [x] Settle completed uploads once and discard pieces already in flight on an idempotent replay.
+  - [x] Require memory-backed storage and recheck available space before keeping a file.
 - [ ] **Lot 3 — Focused verification and handoff**
   - [x] Add fixtures for upload ordering, digest, private storage, quotas and attachment identity.
   - [ ] Run `tests/workstation/remote-agent/session-files*.spec.ts` and `tests/workstation/conversation/session-file-proof.spec.ts` against synthetic fixtures.

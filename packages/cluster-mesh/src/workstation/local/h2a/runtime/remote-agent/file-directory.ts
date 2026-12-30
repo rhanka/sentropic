@@ -9,6 +9,7 @@ import { attachmentInstructions } from './file-types.js';
 
 const attachmentShareId = /^[a-f0-9]{16}$/;
 const part = '.upload';
+const TMPFS_MAGIC = 0x01021994;
 const dirFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const uid = process.getuid?.();
 const owns = (stat: Stats, mode: number) => stat.uid === uid && (stat.mode & 0o7777) === mode;
@@ -63,6 +64,7 @@ export class AttachmentDirectory {
 
   ready(share: string): void {
     this.#inRoot(fd => {
+      if (statfsSync(byFd(fd)).type !== TMPFS_MAGIC) throw new Error('attachment storage is not in memory');
       try { child(fd, share, false, noInstructions); }
       catch (error) { if (!missing(error)) throw error; }
     });
@@ -70,8 +72,8 @@ export class AttachmentDirectory {
 
   free(): boolean {
     return this.#inRoot(fd => {
-      const { bavail, blocks } = statfsSync(byFd(fd));
-      return blocks > 0 && bavail / blocks >= 0.1;
+      const { type, bavail, blocks } = statfsSync(byFd(fd));
+      return type === TMPFS_MAGIC && blocks > 0 && bavail / blocks >= 0.1;
     });
   }
 
@@ -96,7 +98,8 @@ export class AttachmentDirectory {
       const from = byFd(fd, part);
       const actual = lstatSync(from);
       if (!actual.isFile() || !owns(actual, 0o600) || actual.nlink !== 1 ||
-          actual.ino !== written.ino || actual.dev !== written.dev) throw new Error('attachment replaced');
+          actual.ino !== written.ino || actual.dev !== written.dev ||
+          actual.size !== written.size || actual.mtimeMs !== written.mtimeMs) throw new Error('attachment replaced');
       const to = byFd(fd, name);
       linkSync(from, to);
       unlinkSync(from);
