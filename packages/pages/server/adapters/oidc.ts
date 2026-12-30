@@ -69,7 +69,7 @@ function readCookies(request: Request) {
     const equals = pair.indexOf('=');
     if (equals < 0) continue;
     const name = pair.slice(0, equals).trim();
-    if (name !== PREAUTH_COOKIE && name !== SESSION_COOKIE) continue;
+    if (name !== PREAUTH_COOKIE && name !== RETURN_COOKIE && name !== SESSION_COOKIE) continue;
     if (cookies.has(name)) return null;
     cookies.set(name, pair.slice(equals + 1).trim());
   }
