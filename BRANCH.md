@@ -48,6 +48,7 @@
 - [x] **Lot 2 — Composer**
   - [x] Match the approved row, preserve the newer typography and keep field notices in the field.
 - [ ] **Lot 3 — GitHub browser gate**
+  - [x] Cover pending, confirmed, refused, unknown and consecutive sends with the browser fixtures.
   - [ ] Update delivery and layout assertions in the existing browser gate.
   - [ ] Capture the bar at 390 and 1440 px in light and dark.
   - [ ] Confirm GitHub results after integration.

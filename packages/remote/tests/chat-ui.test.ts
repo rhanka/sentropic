@@ -111,7 +111,7 @@ test('unknown read-only settings show no picker', async t => {
 
 test('mobile chat keeps literal drafts through acquisition and only clears on the native receipt', async t => {
   const { root, posts, edit, input, socket, surfaces, window, emit, paint } = await fixture(t);
-  assert.equal(root.querySelector('.compose [aria-haspopup=listbox], .compose .setting'), null);
+  assert.equal(root.querySelector('.compose [aria-haspopup=listbox]'), null);
   const message = '  café 👋  ';
   const send = button(root, 'Send message');
   assert.ok(send.disabled);

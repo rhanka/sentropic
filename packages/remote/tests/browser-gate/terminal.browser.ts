@@ -41,7 +41,7 @@ test('should keep the place of who reads above, and lead back to the last line',
   const composer = page.locator('#conversation .compose');
   await composer.locator('textarea').fill('Now the month');
   await composer.getByRole('button').click();
-  await composer.getByText(fr('chat.applied')).waitFor();
+  await page.getByRole('log').getByText(fr('chat.received'), { exact: true }).waitFor();
   await latest.waitFor({ state: 'hidden' });
   assert.ok(await answer.evaluate(node => node.getBoundingClientRect().top >= node.closest('[role=log]')!.getBoundingClientRect().top));
   assert.doesNotMatch(await page.locator('body').innerText(), /raw output/);
@@ -81,7 +81,8 @@ test('should retry a refused opening, reclaim control and keep the guide readabl
   for (const message of ['First', 'After takeover']) {
     await chat.getByRole('textbox').fill(message);
     await chat.getByRole('button', { name: fr('chat.send') }).click();
-    await chat.getByText(fr('chat.applied')).waitFor();
+    await chat.locator('.st-chatMessage--user').filter({ has: page.getByText(message, { exact: true }) })
+      .getByText(fr('chat.received'), { exact: true }).waitFor();
     if (message === 'First') desk.takeBack();
   }
   assert.equal(desk.all('term.ctl').filter(frame => frame.action === 'acquire').length, 2);
@@ -212,9 +213,9 @@ test('should keep the header in place and restore the send position after a cut'
     await chat.getByText(fr('chat.feed.offline')).waitFor();
     assert.equal(await send.isDisabled(), true);
     assert.deepEqual(await title.boundingBox(), header);
-    // The connection notice takes a line below the disabled button.
-    const notice = await chat.locator('.compose [role="status"]').evaluate(el => el.getBoundingClientRect().height);
-    assert.deepEqual(await send.boundingBox(), { ...before, y: before.y - notice });
+    assert.equal(await input.getAttribute('placeholder'), fr('chat.cut'));
+    assert.equal(await chat.locator('.compose [role=status]').count(), 0);
+    assert.deepEqual(await send.boundingBox(), before);
     const told = page.waitForResponse(response => response.url().endsWith('/bootstrap') && response.ok(), { timeout: 15_000 });
     await context.setOffline(false);
     await told;

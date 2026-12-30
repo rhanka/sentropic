@@ -365,6 +365,9 @@ const inSight = (part: Locator) => part.evaluate((node) => new Promise<boolean>(
 }));
 const cardOf = (page: Page) => page.locator('#conversation .st-chatRequest');
 const sendOf = (page: Page) => page.getByRole('button', { name: fr('chat.send'), exact: true });
+const sentText = (page: Page, text: string) => page.locator('#conversation [role=log] .st-chatMessage--user')
+  .filter({ has: page.getByText(text, { exact: true }) });
+const received = (page: Page, text: string) => sentText(page, text).getByText(fr('chat.received'), { exact: true });
 const acquires = (desk: Awaited<ReturnType<typeof opened>>['desk']) =>
   desk.all('term.ctl').filter(frame => frame.action === 'acquire').length;
 
@@ -440,8 +443,12 @@ test('should take control once and submit one draft on a double tap', async t =>
   await page.touchscreen.tap(x, y);
   await desk.next('term.ctl', frame => frame.action === 'acquire');
   assert.deepEqual([acquires(desk), desk.typed(), await input.inputValue()], [1, '', text]);
+  const attempt = sentText(page, text);
+  await attempt.getByText(fr('chat.sending'), { exact: true }).waitFor();
+  assert.equal(await received(page, text).count(), 0);
+  assert.equal(await page.locator('.compose [role=status]').count(), 0);
   desk.grant();
-  await page.getByText(fr('chat.applied')).waitFor();
+  await received(page, text).waitFor();
   assert.deepEqual([acquires(desk), desk.typed(), await input.inputValue()], [1, text + '\r', '']);
 });
 
@@ -451,6 +458,10 @@ test('should require a workstation check after uncertain input and never replay 
   await send.tap();
   const checked = page.getByRole('button', { name: fr('control.checked') });
   await checked.waitFor();
+  const attempt = sentText(page, text);
+  await attempt.getByText(fr('terminal.send.uncertain'), { exact: true }).waitFor();
+  assert.equal(await received(page, text).count(), 0);
+  assert.equal(await attempt.getByRole('button', { name: fr('control.checked') }).count(), 1);
   assert.equal(await send.isDisabled(), true);
   assert.equal(await input.inputValue(), text);
   const before = desk.typed();
@@ -468,14 +479,17 @@ test('should retain the draft on refusal and send only on a fresh tap', async t 
   const { desk, page, input, send, text } = await drafted(t);
   desk.says.control = 'refused-held';
   await send.tap();
-  await page.getByText(fr('terminal.send.refused')).waitFor();
+  const refused = sentText(page, text).filter({ has: page.getByText(fr('chat.notSent'), { exact: true }) });
+  await refused.waitFor();
   assert.ok(await inSight(heldNotice(page)));
+  await refused.getByRole('button', { name: fr('chat.takeBack'), exact: true }).tap();
   assert.deepEqual([desk.typed(), await input.inputValue()], ['', text]);
   desk.says.control = 'granted';
   await send.tap();
-  await page.getByText(fr('chat.applied')).waitFor();
+  await received(page, text).waitFor();
   assert.deepEqual([acquires(desk), desk.typed()], [2, text + '\r']);
-  assert.equal(await heldNotice(page).count(), 0);
+  assert.equal(await refused.count(), 1);
+  assert.ok(await refused.getByText(fr('control.refused-held'), { exact: true }).isVisible());
 });
 
 for (const pending of [false, true]) test('should reopen in observation after losing the link ' +
@@ -495,7 +509,7 @@ for (const pending of [false, true]) test('should reopen in observation after lo
   assert.deepEqual([acquires(desk), desk.typed(), await input.inputValue()], [Number(pending), '', text]);
   desk.says.control = 'granted';
   await send.tap();
-  await page.getByText(fr('chat.applied')).waitFor();
+  await received(page, text).waitFor();
   assert.deepEqual([acquires(desk), desk.typed()], [Number(pending) + 1, text + '\r']);
 });
 
@@ -517,7 +531,7 @@ for (const reply of ['granted', 'refused-held'] as const) test('should request c
   const session = await drafted(t);
   const { desk, input, page, send, text } = session;
   await send.tap();
-  await page.getByText(fr('chat.applied')).waitFor();
+  await received(page, text).waitFor();
   await input.fill('After reconnect');
   await cut(session, () => page.getByText(fr('chat.feed.offline')).waitFor());
   await send.and(page.locator(':enabled')).waitFor();
@@ -525,14 +539,15 @@ for (const reply of ['granted', 'refused-held'] as const) test('should request c
   desk.says.control = reply;
   await send.tap();
   if (reply === 'refused-held') {
-    await page.getByText(fr('terminal.send.refused')).waitFor();
+    await sentText(page, 'After reconnect').getByText(fr('chat.notSent'), { exact: true }).waitFor();
     assert.ok(await inSight(page.locator('#conversation').getByText(fr('control.refused-kept'), { exact: true })));
     assert.equal(desk.typed(), text + '\r');
     assert.equal(await input.inputValue(), 'After reconnect');
     desk.says.control = 'granted';
     await send.tap();
   }
-  await page.getByText(fr('chat.applied')).waitFor();
+  await received(page, 'After reconnect').waitFor();
+  assert.equal(await received(page, text).count(), 1);
   assert.equal(desk.typed(), text + '\rAfter reconnect\r');
   assert.equal(acquires(desk), reply === 'granted' ? 2 : 3);
 });
@@ -591,7 +606,7 @@ test('should keep the draft when a question appears before control arrives', asy
   desk.goOn(saveMenuTest());
   await cardOf(page).waitFor();
   desk.grant();
-  await page.getByText(fr('chat.approval')).waitFor();
+  await page.getByPlaceholder(fr('chat.approval'), { exact: true }).waitFor();
   assert.deepEqual([desk.typed(), await input.inputValue(), await send.isDisabled()], ['', text, true]);
   assert.equal(await inSight(cardOf(page)), true);
 });

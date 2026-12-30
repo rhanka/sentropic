@@ -79,7 +79,7 @@ test('should block a draft on a new request and allow a stop and fresh message d
   desk.goOn(save.events);
   await conversation.getByText('Create the menu focus test?').waitFor({ timeout: 5_000 });
   desk.grant();
-  await conversation.getByText(fr('chat.approval'), { exact: true }).waitFor({ timeout: 5_000 });
+  await conversation.getByPlaceholder(fr('chat.approval'), { exact: true }).waitFor({ timeout: 5_000 });
   assert.equal(await field.inputValue(), 'Yes', 'the pending question keeps the draft in the field');
   await page.screenshot({ path: '/shots/phone-chat-opening-question.png' });
   await gets('');
