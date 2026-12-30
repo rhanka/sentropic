@@ -351,7 +351,8 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
       assert.equal(await composer.getByRole('button').count(), 1);
       assert.equal(await composer.getByRole('status').count(), 0);
       assert.equal(await composer.getByText('GPT-6.2 sol', { exact: true }).count(), 1);
-      assert.equal(await composer.getByText(lang === 'fr' ? 'Inconnu' : 'Unknown', { exact: true }).count(), 1);
+      assert.equal(await composer.getByText(lang === 'fr' ? 'Inconnu' : 'Unknown', { exact: true }).count(), 0);
+      assert.equal(await composer.locator('.setting').count(), 1);
       assert.deepEqual(await metrics(composer.locator('.setting').first()), ['11px', '17px']);
       const bounds = (await send.boundingBox())!;
       const bar = (await composer.boundingBox())!;

@@ -85,9 +85,8 @@
       <div class="settings">
         {#if info?.settings}
           <ModelSettings {locale} settings={info.settings} locked={state.running || state.disabled || state.readOnly || !!commands.blocked()}/>
-        {:else}
-          <SettingsMenu label={info?.model ? labels.lastModel : labels.model} model groups={[]} display={info?.model ?? labels.unknownSetting}/>
-          <SettingsMenu label={labels.effort} groups={[]} display={labels.unknownSetting}/>
+        {:else if info?.model}
+          <SettingsMenu label={labels.lastModel} model groups={[]} display={info.model}/>
         {/if}
       </div>
     {/snippet}
@@ -123,6 +122,7 @@
   }
   .settings { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 6rem); align-items: center;
     gap: .375rem; min-width: 0; padding-left: calc(2rem + .375rem); }
+  .settings:empty { display: none; }
   .compose :global(.ml-auto) { margin-left: auto; flex: none; gap: .5rem; }
   .compose :global(.ml-auto button:focus-visible) { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: 2px; }
   .compose :global(.ml-auto button) {

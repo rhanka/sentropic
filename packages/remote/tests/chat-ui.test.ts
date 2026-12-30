@@ -103,10 +103,10 @@ test('model and effort menus require a session action and never send draft input
   assert.deepEqual([input.value, posts.length, socket.sent.length], ['keep this draft', 0, before]);
 });
 
-test('unknown read-only settings show no picker', async t => {
+test('the composer leaves both settings blank when the current values are unknown', async t => {
   const { root } = await fixture(t, 202, { models: [] });
-  assert.match(root.querySelector('.compose')!.textContent!, /Unknown/);
-  assert.equal(root.querySelector('.compose [aria-haspopup=listbox]'), null);
+  assert.equal(root.querySelector('.compose .settings')!.textContent!.trim(), '');
+  assert.equal(root.querySelector('.compose .settings [role=group], .compose [aria-haspopup=listbox]'), null);
 });
 
 test('mobile chat keeps literal drafts through acquisition and only clears on the native receipt', async t => {

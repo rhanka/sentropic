@@ -3,7 +3,7 @@ import type { Locale } from '../i18n/text.ts';
 const labels = {
   en: {
     lastModel: 'Model of the last answer',
-    model: 'Model', effort: 'Effort', unknownSetting: 'Unknown',
+    model: 'Model', effort: 'Effort',
     applied: 'Setting applied.', next: 'Applies to the next message.', declined: 'Change refused.',
     unconfirmed: 'Setting unknown. Check your workstation.',
     write: 'Write a message…', copy: 'Copy', copied: 'Copied', failed: 'Could not copy the message.',
@@ -14,7 +14,7 @@ const labels = {
   },
   fr: {
     lastModel: 'Modèle de la dernière réponse',
-    model: 'Modèle', effort: 'Effort', unknownSetting: 'Inconnu',
+    model: 'Modèle', effort: 'Effort',
     applied: 'Réglage appliqué.', next: 'Au prochain message.', declined: 'Modification refusée.',
     unconfirmed: 'Réglage inconnu. Vérifie sur ton poste.',
     write: 'Écrire un message…', copy: 'Copier', copied: 'Copié', failed: 'Impossible de copier le message.',

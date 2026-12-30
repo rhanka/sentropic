@@ -96,3 +96,4 @@
   - [x] Give the composer distinct instructions for questions and requests in French and English.
   - [x] Reserve checkboxes for multiple choices and keep an existing written answer visible when a choice is made.
   - [x] Restore the tool line when the workstation question card leaves the thread.
+  - [x] Omit model and effort labels when their current values are unknown.

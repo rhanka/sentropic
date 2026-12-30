@@ -31,11 +31,14 @@
   }
 </script>
 
-<SettingsMenu label={labels.model} model {groups} value={selected?.id} display={selected?.label ?? labels.unknownSetting}
-  choose={editable ? id => void request(id) : undefined}/>
-<SettingsMenu label={labels.effort} groups={selected?.levels?.length ? [{ entries: selected.levels }] : []} value={level?.id}
-  display={level?.label ?? labels.unknownSetting}
-  choose={editable ? id => { if (selected) void request(selected.id, id); } : undefined}/>
+{#if selected}
+  <SettingsMenu label={labels.model} model {groups} value={selected.id} display={selected.label}
+    choose={editable ? id => void request(id) : undefined}/>
+  {#if level && selected.levels}
+    <SettingsMenu label={labels.effort} groups={[{ entries: selected.levels }]} value={level.id} display={level.label}
+      choose={editable ? id => void request(selected.id, id) : undefined}/>
+  {/if}
+{/if}
 {#if result}
   <span role="status">{result.status === 'refused' ? labels.declined + ' ' + result.reason
     : result.status === 'unknown' ? labels.unconfirmed : labels[result.status]}</span>
