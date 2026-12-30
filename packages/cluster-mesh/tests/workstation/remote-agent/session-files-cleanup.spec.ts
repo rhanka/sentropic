@@ -65,7 +65,7 @@ it('refuses a redirected storage folder and leaves the target alone', () => {
   rmdirSync(directory.root);
   symlinkSync(outside, directory.root, 'dir');
   expect(store.ready(binding.shareRevision)).toBe(false);
-  expect(upload(pdf)).toMatchObject({ reason: 'file-full' });
+  expect(upload(pdf)).toMatchObject({ reason: 'file-cut' });
   expect(readFileSync(join(outside, 'test'), 'utf8')).toBe('untouched');
 });
 
