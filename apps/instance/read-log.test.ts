@@ -5,7 +5,7 @@ import { createServer, request, type IncomingMessage, type RequestListener, type
 import { connect, type AddressInfo } from 'node:net';
 import { Writable } from 'node:stream';
 import { test, type TestContext } from 'node:test';
-import { readLog, type ReadStart } from './read-log.ts';
+import { noteRead, readLog, type ReadStart } from './read-log.ts';
 
 const page = randomUUID();
 const start: ReadStart = { method: 'GET', page, visitor: null, document: true };
@@ -36,6 +36,7 @@ test('one line has the exact fields, and nothing of the request that is not in t
   const log = readLog(sink, () => 1798671000125, () => mono.shift()!);
   const { get } = await listen(t, (_, res) => {
     log.begin(res, { ...start, visitor: '203.0.113.7' }).refuse('visitor_rate');
+    noteRead(res, { bytes: 4 });
     res.writeHead(429, { 'Retry-After': '1' }).end('trop');
   });
   assert.equal((await get()).statusCode, 429);

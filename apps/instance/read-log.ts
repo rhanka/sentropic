@@ -11,7 +11,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const visitorCode = /^[0-9a-f]{32}$/;
 const maxWaiting = 1024;
 
-/** Called by the relay for the response it fills. `bytes` adds up; nothing happens for a response without a log. */
+/** Called by whoever fills the response: the relay, or the gate for its refusal. `bytes` adds up; without a log nothing happens. */
 export function noteRead(res: ServerResponse, { bytes, release, html }: { bytes?: number; release?: string; html?: boolean }): void {
   const note = notes.get(res);
   if (!note) return;
@@ -61,19 +61,9 @@ export function readLog(write: NodeJS.WritableStream = process.stdout, wall = Da
       notes.set(res, note);
       let refusal: ReadReason | undefined;
       let open = true;
-      // A reply made in the host is one `end(body)`. The relay ends without a body and counts its own chunks.
-      const end = res.end;
-      res.end = function (this: ServerResponse, ...args: unknown[]) {
-        const [body, encoding] = args;
-        if (open && !res.writableEnded && (typeof body === 'string' || body instanceof Uint8Array))
-          note.bytes += Buffer.byteLength(body, typeof encoding === 'string' ? encoding as BufferEncoding : undefined);
-        return Reflect.apply(end, this, args);
-      } as typeof end;
-      const { socket } = res.req;
       function emit(complete: boolean) {
         if (!open) return;
         open = false;
-        socket.off('close', cut);
         notes.delete(res);
         const status = res.headersSent ? res.statusCode : 0;
         const served = complete && method === 'GET' && status === 200;
@@ -86,11 +76,8 @@ export function readLog(write: NodeJS.WritableStream = process.stdout, wall = Da
           complete, reason: refusal ?? (complete ? outcome(status) : 'aborted'), document: document && served && note.html,
         }) + '\n');
       }
-      const cut = () => emit(false);
       res.once('finish', () => emit(true));
-      res.once('close', cut);
-      // A queued response of a pipelined connection has no socket yet, and hears nothing when the visitor leaves.
-      socket.once('close', cut);
+      res.once('close', () => emit(false));
       return { refuse(reason) { refusal = reason; } };
     },
   };
