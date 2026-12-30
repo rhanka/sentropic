@@ -660,7 +660,7 @@ function publication($, suffix, arrival, displaced) {
         await $.fs.rename(temp, candidate.path)
         renamed = true
         version = undefined
-        const keep = await wanted().catch(() => false)
+        const keep = active() && await wanted().catch(() => false)
         if (suffix === '.live' && !fields.end && keep && active()) return true
         version = await removalToken(candidate)
         if (!version) return false

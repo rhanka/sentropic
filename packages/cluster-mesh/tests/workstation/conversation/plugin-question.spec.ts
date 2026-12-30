@@ -165,6 +165,43 @@ it('withdraws an offer while its rename is still returning from the host', async
   expect(h.read('ask').asks[0].id).toBeUndefined();
 });
 
+it('removes a cancelled offer installed by a pending rename without waiting for a reader check', async () => {
+  const { h, ask } = await terminalHost('question');
+  const { rename, stat } = h.engine.fs;
+  let pending = false, installed = false;
+  let install!: () => void, resume!: () => void;
+  const beforeInstall = new Promise<void>(resolve => { install = resolve; });
+  const readerCheck = new Promise<void>(resolve => { resume = resolve; });
+  h.engine.fs.rename = async (from, to) => {
+    if (to !== h.file('ask') || pending) return rename(from, to);
+    pending = true;
+    await beforeInstall;
+    const result = await rename(from, to);
+    installed = true;
+    return result;
+  };
+  h.engine.fs.stat = async (...args) => {
+    if (installed && args[0] === h.dir) await readerCheck;
+    return stat(...args);
+  };
+  ask();
+  const result = h.reply();
+  h.state();
+  try {
+    await vi.waitFor(() => expect(pending).toBe(true), { interval: 5 });
+    h.children[0]!.exit(1);
+    await h.advance(0);
+    expect(await state(result)).toEqual({});
+    expect(existsSync(h.file('ask'))).toBe(false);
+    install();
+    await h.advance(0);
+    expect(installed).toBe(true);
+    expect(existsSync(h.file('ask'))).toBe(false);
+  } finally { install(); resume(); }
+  await h.advance(0);
+  expect(h.read('ask').asks[0].id).toBeUndefined();
+});
+
 it('keeps the id of an agreement and never lends it to the next one', async () => {
   const { h, result, look, choose } = await question();
   h.ask(true);

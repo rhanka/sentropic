@@ -41,6 +41,7 @@
   - Declare a BRxx-EXn exception in the feedback loop with reason, impact and rollback before changing scope.
 
 ## Feedback Loop
+- [x] Remove a cancelled Claude answer offer as soon as an in-flight rename returns.
 - [x] Complete a remote answer after clear or resume with a new session, transcript and reader.
 - [x] Withdraw the remote Claude answer and keep the read-only question if the silent child fails.
 - [x] BR3012q-EX3 allows the version number alone in `packages/cluster-mesh/src/memory/host-entry.ts`, `packages/cluster-mesh/assets/remote-capture/gemini/gemini-extension.json` and `api/package-lock.json`: the package publishes one version, and these files repeat it. Rollback restores the former number.
