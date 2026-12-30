@@ -6,16 +6,17 @@ import { startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { publishAndRead, readPublishedPage, sameOrigin, site, testHtml } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
+const expectedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
 const { privateKey } = generateKeyPairSync('ed25519');
 const key = createPublicKey(privateKey).export({ format: 'jwk' }).x as string;
 
 test('the owner sees the follow state and stops it; another reader sees nothing and gets 403', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
   const { call, sign: signIn, idp } = await startReaderStack(t, 'pages_follow_stop');
   const owner = await signIn('owner', 'Ada Owner');
-  const { artifactId, post } = await publishAndRead(call, owner, testHtml);
+  const { artifactId, post } = await publishAndRead(call, owner, testHtml, expectedHtml);
   const guestCookie = await signIn('guest', 'Bob Guest');
   assert.equal((await post('/api/artifacts_set_access', { pageId: artifactId, email: 'guest@example.test', role: 'commenter' })).status, 204);
-  await readPublishedPage(call, guestCookie, artifactId, { grantConsent: true, expectedHtml: testHtml });
+  await readPublishedPage(call, guestCookie, artifactId, { grantConsent: true, expectedHtml });
   const question = await (await commentsClient(call, owner, artifactId)).create('please change this');
   const context = async (cookie: string) => JSON.parse((await call(`/api/comments/${artifactId}/context`,
     { headers: { ...sameOrigin(site), Cookie: cookie } })).body);

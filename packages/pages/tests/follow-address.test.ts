@@ -11,6 +11,7 @@ const databaseUrl = process.env.DATABASE_URL;
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
 const key = createPublicKey(privateKey).export({ format: 'jwk' }).x as string;
 const instance = 'claude:pages-demo:0123456789ab';
+const expectedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
 
 function questionHeaders(artifactId: string, stored = '0') {
   const time = String(Date.now());
@@ -23,7 +24,7 @@ function questionHeaders(artifactId: string, stored = '0') {
 test('a signed question needs no cookie; an unknown page and a bad signature refuse', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
   const { call, sign: signIn, idp, db } = await startReaderStack(t, 'pages_follow_address');
   const owner = await signIn('owner', 'Ada Owner');
-  const { artifactId } = await publishAndRead(call, owner, testHtml);
+  const { artifactId } = await publishAndRead(call, owner, testHtml, expectedHtml);
   const principal = principalOf({ iss: idp.issuer, sub: 'owner' } as SiteActor);
   const accepted = await createFollowRows(db, 'pages-preprod').accept({ artifactId, key, principal });
   assert.equal(accepted.ok, true);

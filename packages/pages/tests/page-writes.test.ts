@@ -8,6 +8,7 @@ import { startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { publishAndRead, readPublishedPage, testHtml } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
+const expectedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
 
 test('counts are per page and start at zero', () => {
   const writes = createPageWrites();
@@ -48,10 +49,10 @@ test('the monotonic clock rises past a repeated or set-back millisecond', () => 
 test('a reading is not counted; a settled write is, also when it fails', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
   const { call, sign, env } = await startReaderStack(t, 'pages_page_writes');
   const owner = await sign('owner', 'Ada Owner');
-  const { artifactId, post } = await publishAndRead(call, owner, testHtml);
+  const { artifactId, post } = await publishAndRead(call, owner, testHtml, expectedHtml);
   const guestCookie = await sign('guest', 'Bob Guest');
   assert.equal((await post('/api/artifacts_set_access', { pageId: artifactId, email: 'guest@example.test', role: 'commenter' })).status, 204);
-  await readPublishedPage(call, guestCookie, artifactId, { grantConsent: true, expectedHtml: testHtml });
+  await readPublishedPage(call, guestCookie, artifactId, { grantConsent: true, expectedHtml });
   const question = await (await commentsClient(call, guestCookie, artifactId)).create('a question');
   const ownerClient = await commentsClient(call, owner, artifactId);
   const ctx = ownerClient.context;

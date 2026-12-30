@@ -437,7 +437,7 @@ test('the follow line names each listener state in both languages', () => {
   assert.equal(followLine(followOf('quiet'), 'fr', followNow)?.text, 'desk n’écoute plus depuis 09:12');
   assert.equal(followLine(followOf('quiet'), 'en', followNow)?.text, 'desk stopped listening at 9:12 AM');
   assert.match(followLine(followOf('quiet', { lastSeen: at(28, 9, 12) }), 'fr', followNow)?.text ?? '', /depuis le 28 .* à 09:12/);
-  assert.match(followLine(followOf('quiet', { lastSeen: at(28, 9, 12) }), 'en', followNow)?.text ?? '', /stopped listening on .*28 .* at 9:12 AM/);
+  assert.match(followLine(followOf('quiet', { lastSeen: at(28, 9, 12) }), 'en', followNow)?.text ?? '', /stopped listening on \w+ 28 at 9:12 AM/);
   assert.equal(followLine(followOf('quiet', { lastSeen: null }), 'fr', followNow)?.text,
     'desk : aucun contact depuis le redémarrage');
   assert.equal(followLine(followOf('quiet', { session: null, lastSeen: null }), 'en', followNow)?.text,
