@@ -89,6 +89,7 @@ export function teachPage(document: Document, labels: TeachLabels, bound: () => 
       prompt.textContent = next ? labels.prompts[next] : labels.review;
       pick.textContent = next ? labels.pick : labels.confirm;
       pick.disabled = false;
+      if (!next) cancel.focus();
     }
     function candidate(event: MouseEvent) {
       shield.style.pointerEvents = 'none';
