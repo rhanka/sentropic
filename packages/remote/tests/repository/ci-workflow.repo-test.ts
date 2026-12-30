@@ -82,7 +82,7 @@ test('Pages runs the joint code checks without the image-dependent Remote suite'
   assert.equal(commands[0].run, 'make test-pages ENV=test-ci-pages');
   const db = 'make -f packages/pages/Makefile test-pages-db';
   assert.equal(commands[1].run?.trim().replace(/ \\\n +/g, ' '),
-    db + " SCOPE='$(filter-out packages/pages/tests/artifact-frame.test.ts,$(wildcard packages/pages/tests/*.test.ts))' PAGES_DB_EXPECTED_SKIPS=2 PAGES_FOLLOW_SCREENSHOTS=1 ENV=test-ci-pages");
+    db + " SCOPE='$(filter-out packages/pages/tests/artifact-frame.test.ts,$(wildcard packages/pages/tests/*.test.ts))' PAGES_FOLLOW_SCREENSHOTS=1 PAGES_DB_EXPECTED_SKIPS=2 ENV=test-ci-pages");
   assert.equal(commands[2].run, db + ' SCOPE=packages/pages/tests/artifact-frame.test.ts PAGES_DB_EXPECTED_SKIPS=0 ENV=test-ci-pages-frame');
   const joint = commands[3].run!;
   assert.ok(joint.startsWith('make -f apps/joint/Makefile test-joint '));
