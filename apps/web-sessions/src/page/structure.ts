@@ -2,10 +2,10 @@
 export function pageStructure(origin: string, publicOrigins: string[]) {
   if (location.origin !== origin) return null;
   const words = new Set(('send stop cancel retry edit copy regenerate reply new chat conversation attach search menu close settings share ' +
-    'submit generating generation response streaming writing answer the your prompt message microphone create pause producing ' +
+    'submit generating generation response responding streaming writing answer a the this your prompt message microphone create pause producing ' +
     'envoyer envoi arrêter interrompre annuler réessayer modifier copier répondre nouveau discussion joindre rechercher ' +
     'fermer paramètres partager soumettre réponse génération générer diffusion rédaction cours en de du des la le les un une votre ma ' +
-    'assistant user composer input editor markdown button active container content disabled hidden messages primary selected toolbar').split(' '));
+    'assistant user composer input editor markdown button active container content disabled hidden messages primary selected toolbar data aria').split(' '));
   const names = 'html head body main article section aside nav header footer div span p ol ul li h1 h2 h3 form label textarea input button a iframe pre code table thead tbody tr td th details summary svg';
   const roles = 'main banner dialog complementary navigation form log status article list listitem textbox button link menu menuitem combobox progressbar alert region';
   const attributes = 'id class name href src role type value title placeholder contenteditable disabled hidden aria-label aria-labelledby aria-describedby aria-live aria-busy aria-hidden aria-expanded aria-pressed aria-controls data-testid data-test data-cy'.split(' ');
@@ -20,16 +20,17 @@ export function pageStructure(origin: string, publicOrigins: string[]) {
     }
   };
   remember(document.title);
+  remember(document.body?.innerText ?? '');
   for (const element of Array.from(nodes)) {
     // Style sheets and scripts repeat the names of the interface. They are not text of the page.
-    if (!['script', 'style', 'template'].includes(element.localName)) for (const node of Array.from(element.childNodes)) {
+    if (!['script', 'style', 'template', 'noscript'].includes(element.localName)) for (const node of Array.from(element.childNodes)) {
       if (node.nodeType === 3 && node.nodeValue) remember(node.nodeValue);
     }
-    for (const attr of ['href', 'title', 'aria-label', 'alt', 'placeholder']) {
+    for (const attr of ['href', 'src', 'title', 'aria-label', 'aria-description', 'alt', 'placeholder']) {
       const value = element.getAttribute(attr);
       if (!value) continue;
       remember(value);
-      if (attr === 'href') {
+      if (attr === 'href' || attr === 'src') {
         try { remember(decodeURIComponent(value)); } catch { /* The literal was already checked. */ }
       }
     }
@@ -64,10 +65,9 @@ export function pageStructure(origin: string, publicOrigins: string[]) {
         frame = publicOrigins.includes(url.origin) ? url.origin : 'other';
       } catch { frame = 'other'; }
     }
-    const known = attrs.flatMap(name => {
+    const known = attrs.flatMap<string | number>(name => {
       if (attributes.includes(name)) return [name];
-      const result = /^(data|aria)-/.test(name) ? identifier(name) : undefined;
-      return typeof result === 'string' ? [result] : [];
+      return /^(data|aria)-/.test(name) ? [identifier(name)] : [];
     });
     const values = Object.fromEntries(Object.entries({
       ...closedValues, type: tag === 'input' ? inputTypes : tag === 'button' ? ['button', 'submit', 'reset'] : [],

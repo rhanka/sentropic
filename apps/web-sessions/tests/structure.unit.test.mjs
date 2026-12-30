@@ -21,7 +21,7 @@ test('structure preserves useful identifiers while redacting words found in page
       'aria-live': 'polite', 'aria-busy': 'PrivateName', 'data-variant2': 'PrivateValue',
       'data-message-author-role': 'assistant', legacy: 'PrivateValue' },
     'Alice 456789', ['fai-ChatInput__editor', 'ds-markdown', 'item456789', 'VendorClass', 'siteLinkword',
-      'brand-titleword', 'brand-Hintword', 'brand-PrivateName', 'unsafe.class', 'a'.repeat(61)], body),
+      'brand-titleword', 'brand-Hintword', 'brand-PrivateName', 'unsafe.class', 'a'.repeat(61), 'record-Combinedtext'], body),
     element('a', { href: 'https://private.example/Linkword', title: 'Hintword' }),
     element('iframe', { src: 'https://private.example/PrivateFrame' }),
     element('iframe', { src: `${origin}/PrivateFrame` }), element('private-tag', { role: 'PrivateRole' }),
@@ -29,10 +29,10 @@ test('structure preserves useful identifiers while redacting words found in page
     element('style', {}, '.fai-ChatInput__editor .VendorClass { color: red }')];
   const module = { exports: {} };
   runInNewContext(code, { module, URL, location: new URL(`${origin}/chat/456789?title=PrivateTitle`),
-    document: { title: 'Titleword', getElementsByTagName: () => nodes } });
+    document: { title: 'Titleword', body: { innerText: 'Combinedtext' }, getElementsByTagName: () => nodes } });
   const page = module.exports.pageStructure(origin, [origin]);
   const serialized = JSON.stringify(page);
-  assert.doesNotMatch(serialized, /PrivateName|PrivateValue|Alice|Linkword|Titleword|Hintword|456789|unsafe\.class|a{61}/i);
+  assert.doesNotMatch(serialized, /PrivateName|PrivateValue|Alice|Linkword|Titleword|Hintword|Combinedtext|456789|unsafe\.class|a{61}/i);
   assert.equal(page.path, '/chat/<id>');
   assert.equal(page.elements[1].label, 'Arrêter la génération');
   assert.equal(page.elements[1].classes[0], 'send-button');
@@ -42,7 +42,8 @@ test('structure preserves useful identifiers while redacting words found in page
   assert.deepEqual([...page.elements[2].classes.slice(0, 4)], ['fai-ChatInput__editor', 'ds-markdown', 'item######', 'VendorClass']);
   assert.equal(page.elements[2].classes[4], 'siteLinkword'.length);
   assert.equal(page.elements[2].testId, 'chat-Alice'.length);
-  assert.equal(page.elements[2].unknownAttributes, 2);
+  assert.equal(page.elements[2].unknownAttributes, 1);
+  assert.ok(page.elements[2].attributes.includes('data-alice'.length));
   assert.ok(page.elements[2].attributes.includes('data-variant#'));
   assert.equal(page.elements[2].values['aria-live'], 'polite');
   assert.equal(page.elements[2].values['aria-busy'], undefined);
