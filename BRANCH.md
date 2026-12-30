@@ -6,13 +6,14 @@
 ## Scope / Guardrails
 - [x] Worktree `tmp/claude-questions`, branch `feat/remote-claude-questions` from `origin/main`.
 - [x] Claude and its AskUserQuestion tool only. The other permissions keep what they have.
-- [x] No change in how the reader of the workstation works, so that a running agent keeps working with the new module.
+- [x] Keep the publication format compatible with a running workstation reader.
 - [x] No local suite, container, browser or install in this branch. The tests run on GitHub.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/cluster-mesh/assets/claude-live-text/**`
+  - `packages/cluster-mesh/src/workstation/conversation/wait-notices.ts`
   - `packages/cluster-mesh/tests/**`
   - `packages/cluster-mesh/README.md`
   - `packages/cluster-mesh/CHANGELOG.md`
@@ -41,6 +42,7 @@
   - Declare a BRxx-EXn exception in the feedback loop with reason, impact and rollback before changing scope.
 
 ## Feedback Loop
+- [x] BR3012q-EX4 allows `packages/cluster-mesh/src/workstation/conversation/wait-notices.ts` to keep a question visible when its answer ID is withdrawn. Rollback restores the reader's generic notice for that transition.
 - [x] Remove a cancelled Claude answer offer as soon as an in-flight rename returns.
 - [x] Complete a remote answer after clear or resume with a new session, transcript and reader.
 - [x] Withdraw the remote Claude answer and keep the read-only question if the silent child fails.
