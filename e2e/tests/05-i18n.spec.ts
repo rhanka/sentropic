@@ -99,12 +99,15 @@ test.describe('Internationalization reliability', () => {
     const closeButtonLabel = lang === 'fr' ? 'Annuler' : 'Cancel';
 
     const warningLocator = page.getByText(warningText);
-    if (await warningLocator.isVisible().catch(() => false)) {
+    const emptyLocator = page.getByText(emptyText);
+    // The matrix loads after the page: wait for one of the two states before choosing the path.
+    await expect(warningLocator.or(emptyLocator).first()).toBeVisible({ timeout: 10_000 });
+    if (await warningLocator.isVisible()) {
       return;
     }
 
     // Fallback path when no active matrix is loaded: keep deterministic i18n checks in the matrix area.
-    await expect(page.getByText(emptyText)).toBeVisible({ timeout: 10_000 });
+    await expect(emptyLocator).toBeVisible({ timeout: 10_000 });
     await page.getByRole('button', { name: createLabel }).click();
     const createDialog = page.locator('div.fixed.inset-0').filter({ hasText: createDialogBody }).last();
     await expect(createDialog).toBeVisible({ timeout: 5_000 });

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { userKeyFor } from '../server/adapters/s3.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
@@ -193,13 +195,23 @@ test('the page offers edit and delete on one\'s own comments only, in French',
     const question = page.getByText('Supprimer ce message ?', {exact:false});
     await remove.click();
     await question.waitFor();
+    assert.deepEqual((await page.getByRole('dialog', { name: 'Supprimer ce message ?' }).getByRole('button').allTextContents())
+      .map((text) => text.trim()), ['Valider', 'Annuler']);
+    const folder = process.env.PAGES_PUBLIC_ACCESS_SCREENSHOTS && join(process.env.PAGES_PUBLIC_ACCESS_SCREENSHOTS, 'message');
+    if (folder) {
+      await mkdir(folder, { recursive: true });
+      for (const width of [390, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.screenshot({ path: join(folder, `supprimer-message-${width}.png`), animations: 'disabled' });
+      }
+    }
     await page.getByRole('button',{name:'Annuler',exact:true}).click();
     await question.waitFor({state:'detached'});
     await item('Texte corrigé').waitFor();
     const deleted = page.waitForResponse((response) => response.url().endsWith(`/${first.commentId}/lifecycle`));
     await remove.click();
     await question.waitFor();
-    await page.getByRole('button',{name:'Supprimer',exact:true}).click();
+    await page.getByRole('button',{name:'Valider',exact:true}).click();
     assert.equal((await deleted).status(), 200);
     await item('Texte corrigé').waitFor({ state: 'detached', timeout: 15_000 });
     await page.reload();
