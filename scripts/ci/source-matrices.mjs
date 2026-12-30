@@ -15,7 +15,7 @@ export function sourceMatrices(changes = {}) {
     ],
     'test-api-unit-integration': [
       ...(remote ? suites('remote-browser', 'remote-migration', 'remote-heartbeat', 'remote-locks', 'remote-packed') : []),
-      ...(pages ? suites('pages-postgres', 'pages-joint') : []),
+      ...(pages ? suites('pages-postgres-frame', 'pages-postgres', 'pages-joint') : []),
       ...(api ? [
         ...[1, 2].map(app_shard => ({ suite: 'app-cluster-mesh', app_shard })),
         ...[8, 2, 3, 4, 6, 5, 1, 7].map(endpoints_shard => ({ suite: 'endpoints', endpoints_shard })),
