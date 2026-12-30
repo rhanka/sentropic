@@ -88,7 +88,7 @@ function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = fal
     },
     confirmation: {
       read: async (ref: string, actorId: string) => actorId === userKeyFor(actor.iss, actor.sub)
-        ? { ref, artifactId, expectedCurrentReleaseId: releaseId,
+        ? { ref, artifactId, title: null, approved: false, expectedCurrentReleaseId: releaseId,
           expiresAt: new Date(Date.now() + 600_000) } : undefined,
       approve: async (_ref: string, actorId: string) => {
         approvals.push(actorId);

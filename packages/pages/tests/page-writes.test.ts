@@ -39,7 +39,7 @@ test('a reading is not counted; a settled write is, also when it fails', { skip:
     { PAGES_COMMENTS: 'on', DATABASE_URL: env.DATABASE_URL, COMMENTS_CURSOR_KEY: env.COMMENTS_CURSOR_KEY },
     { capabilities: { check: async () => true }, resolver: { resolve: async () => 'exact' },
       decisions: { resolve: async () => null } } as never,
-    { authority: authority as never, pageWrites });
+    { authority: authority as never, pageWrites: writes });
   t.after(() => comments.close());
   const actor = {} as SiteActor;
   const read = await comments.listArtifactCommentsAsPrincipal(ctx.principal, artifactId);
