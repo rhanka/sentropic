@@ -6,14 +6,14 @@
 
   let { row, actorId, brief = false }: { row?: ReaderRow; actorId: string; brief?: boolean } = $props();
   const label = $derived(commentOriginLabel(row?.origin, row?.approval,
-    row?.authorship.author.displayLabel ?? '', actorId, $locale, brief));
+    row?.authorship.author.displayLabel ?? '', actorId, $locale));
   const Icon = $derived(row?.origin === 'ai' ? Bot : row?.approval ? CircleCheck : CircleDashed);
 </script>
 
 {#if label}
-  <div class="origin" class:brief>
+  <div class="origin" class:brief title={label.title}>
     <span class="icon"><Icon size={14} aria-hidden="true"/></span>
-    <span>{label.text}{#if label.date}{' '}<time datetime={row?.approval?.at}>{label.date}</time>{/if}</span>
+    <span>{label.text}</span>
   </div>
 {/if}
 

@@ -7,90 +7,74 @@ export type CommentOriginView = (id: string) => ReaderRow | undefined;
 export type ApproveComment = (id: string, revision: string, body: string) => Promise<'approved' | 'changed'>;
 export const approveCommentContext = Symbol('approve-comment');
 export const hiddenCharactersMessage = {
-  fr: 'Ce texte contient des caractères invisibles. Réécrivez-le pour le valider.',
+  fr: 'Ce texte contient des caractères invisibles. Réécris-le pour le valider.',
   en: 'This text contains invisible characters. Rewrite it to approve it.',
 };
 
-export type FollowLineIcon = 'radio' | 'clock' | 'pause' | 'off';
-export type FollowActionKind = 'stop' | 'resume' | 'listen';
-export interface FollowAction { kind: FollowActionKind; label: string; title?: string }
-export interface FollowLine {
-  icon: FollowLineIcon;
-  text: string;
-  /** The full session name, for the title of the line. */
+export type FollowIcon = 'agent' | 'clock' | 'pause' | 'off';
+export type FollowActionKind = 'stop' | 'resume';
+export interface FollowAction { kind: FollowActionKind; label: string }
+export interface FollowView {
+  icon: FollowIcon;
+  /** Short status, 30 characters at most. */
+  status: string;
+  action?: FollowAction;
+  /** The full words, for the tooltip: a receipt time, or how to reach an agent when none is there. */
   title?: string;
-  actions: FollowAction[];
 }
 
 export const followActionFailed = {
-  fr: 'L’envoi n’a pas pu être changé. Réessayez.',
-  en: 'Sending could not be changed. Try again.',
+  fr: 'Pas changé. Réessaie.',
+  en: 'Not changed. Try again.',
 };
 
-/** The session name shown: the middle part of its full name. */
-export function followSessionName(session: string): string {
-  const parts = session.split(':');
-  return parts.length > 2 && parts[1] ? parts[1] : session;
-}
+const followWaiting = (follow: ReaderFollowState, fr: boolean, afterTime: boolean): string => {
+  if (typeof follow.waiting === 'number' && follow.waiting > 0) {
+    return afterTime ? ` \u00b7 ${follow.waiting}`
+      : fr ? ` \u00b7 ${follow.waiting} en attente` : ` \u00b7 ${follow.waiting} waiting`;
+  }
+  if (follow.waiting === 'partial') {
+    return afterTime ? ' \u00b7 \u2026' : fr ? ' \u00b7 \u2026 en attente' : ' \u00b7 \u2026 waiting';
+  }
+  return '';
+};
 
-function followDay(at: number, now: number): boolean {
-  const day = new Date(at);
-  const today = new Date(now);
-  return day.getFullYear() === today.getFullYear() && day.getMonth() === today.getMonth() && day.getDate() === today.getDate();
-}
-
-/** The words of the listener line, under the title of the panel. */
-export function followLine(follow: ReaderFollowState | null, language: 'fr' | 'en', now = Date.now()): FollowLine | null {
+/** The words of the agent icon of the panel title line: one short status, one action. */
+export function followView(follow: ReaderFollowState | null, language: 'fr' | 'en',
+  url = '', now = Date.now()): FollowView | null {
   if (!follow) return null;
   const fr = language === 'fr';
-  const name = follow.session ? followSessionName(follow.session) : null;
-  const stop: FollowAction = { kind: 'stop', label: fr ? 'Arrêter l’envoi' : 'Stop sending' };
-  const listen: FollowAction = { kind: 'listen', label: fr ? 'Dire à une session' : 'Tell a session' };
-  let line: FollowLine;
+  const stop: FollowAction = { kind: 'stop', label: fr ? 'Suspendre' : 'Pause' };
+  const listen = url ? (fr ? `Dis \u00e0 ta session : \u00ab \u00c9coute cette page \u00bb ${url}`
+    : `Tell your session: \u201cListen to this page\u201d ${url}`) : undefined;
+  let view: FollowView;
   if (follow.state === 'on') {
-    line = { icon: 'radio', actions: [stop], text: name
-      ? fr ? `${name} écoute cette page` : `${name} is listening to this page`
-      : fr ? 'Une session écoute cette page' : 'A session is listening to this page' };
+    view = { icon: 'agent', action: stop,
+      status: (fr ? '\u00c0 l\u2019\u00e9coute' : 'Listening') + followWaiting(follow, fr, false) };
   } else if (follow.state === 'quiet') {
-    let text: string;
-    if (name && follow.lastSeen !== null) {
-      const { day, time } = commentDate(new Date(follow.lastSeen).toISOString(), language);
-      const when = followDay(follow.lastSeen, now) ? (fr ? time : `at ${time}`)
-        : fr ? `le ${day} à ${time}` : `on ${day} at ${time}`;
-      text = fr ? `${name} n’écoute plus depuis ${when}` : `${name} stopped listening ${when}`;
-    } else if (name) {
-      text = fr ? `${name} : aucun contact depuis le redémarrage` : `${name}: no contact since the site restarted`;
+    if (follow.lastSeen !== null) {
+      const { time } = commentDate(new Date(follow.lastSeen).toISOString(), language);
+      view = { icon: 'clock', action: stop,
+        status: (fr ? `Absent depuis ${time}` : `Away since ${time}`) + followWaiting(follow, fr, true) };
     } else {
-      text = fr ? 'Aucun contact depuis le redémarrage du site' : 'No contact since the site restarted';
+      view = { icon: 'clock', action: stop, title: listen,
+        status: (fr ? 'Absent' : 'Away') + followWaiting(follow, fr, false) };
     }
-    line = { icon: 'clock', actions: [listen, stop], text };
   } else if (follow.state === 'stopped') {
-    line = { icon: 'pause', actions: [{ kind: 'resume', label: fr ? 'Reprendre l’envoi' : 'Resume sending',
-      title: fr ? 'Les commentaires en attente seront envoyés.' : 'Comments that are waiting will be sent.' }],
-      text: fr ? 'Envoi arrêté' : 'Sending stopped' };
+    view = { icon: 'pause', action: { kind: 'resume', label: fr ? 'Reprendre' : 'Resume' },
+      status: (fr ? 'Suspendu' : 'Paused') + followWaiting(follow, fr, false) };
   } else {
-    line = { icon: 'off', actions: [listen],
-      text: fr ? 'Aucune session n’écoute cette page' : 'No session is listening to this page' };
-  }
-  if (typeof follow.waiting === 'number' && follow.waiting > 0) {
-    line.text += fr ? ` · ${follow.waiting} commentaire${follow.waiting > 1 ? 's' : ''} sans réponse`
-      : ` · ${follow.waiting} unanswered comment${follow.waiting > 1 ? 's' : ''}`;
-  } else if (follow.waiting === 'partial') {
-    line.text += fr ? ' · des commentaires sans réponse' : ' · some comments are still unanswered';
+    view = { icon: 'off', title: listen,
+      status: (fr ? 'Aucun agent' : 'No agent') + followWaiting(follow, fr, false) };
   }
   if (follow.receivedAt !== null) {
     const { day, time } = commentDate(new Date(follow.receivedAt).toISOString(), language);
-    line.text += fr ? (followDay(follow.receivedAt, now) ? ` · reçu à ${time}` : ` · reçu le ${day} à ${time}`)
-      : (followDay(follow.receivedAt, now) ? ` · received at ${time}` : ` · received on ${day} at ${time}`);
+    const sameDay = new Date(follow.receivedAt).toDateString() === new Date(now).toDateString();
+    const receipt = fr ? (sameDay ? `Re\u00e7u \u00e0 ${time}` : `Re\u00e7u le ${day} \u00e0 ${time}`)
+      : (sameDay ? `Received at ${time}` : `Received on ${day} at ${time}`);
+    view.title = view.title ? `${view.title} \u00b7 ${receipt}` : receipt;
   }
-  if (follow.session) line.title = follow.session;
-  return line;
-}
-
-/** What the owner says to a session when none listens. */
-export function followListenText(language: 'fr' | 'en', url: string): string {
-  return language === 'fr' ? `Dites à votre session : « Écoute cette page » ${url}`
-    : `Tell your session: “Listen to this page” ${url}`;
+  return view;
 }
 
 export function commentApprovalLabels(language: 'fr' | 'en', createdAt: string) {
@@ -98,15 +82,13 @@ export function commentApprovalLabels(language: 'fr' | 'en', createdAt: string) 
   return language === 'fr' ? {
     button: 'Valider',
     name: `Valider le commentaire du ${day} à ${time}`,
-    help: 'Vous l’avez lu et vous le reprenez à votre compte.',
     approved: 'Texte validé.',
-    changed: 'Ce texte a changé entre-temps. Relisez-le, puis validez-le.',
-    failed: 'Ce texte n’a pas pu être validé. Réessayez.',
+    changed: 'Ce texte a changé entre-temps. Relis-le, puis valide-le.',
+    failed: 'Ce texte n’a pas pu être validé. Réessaie.',
     hiddenCharacters: hiddenCharactersMessage.fr,
   } : {
     button: 'Approve',
     name: `Approve the comment of ${day} at ${time}`,
-    help: 'You have read it and you stand by it.',
     approved: 'Text approved.',
     changed: 'This text changed in the meantime. Read it again, then approve it.',
     failed: 'This text could not be approved. Try again.',
@@ -125,19 +107,22 @@ export function commentDate(at: string, language: 'fr' | 'en', seconds = false) 
 
 export function commentOriginLabel(
   origin: CommentOrigin | undefined, approval: CommentApproval | null | undefined,
-  author: string, actorId: string, language: 'fr' | 'en', brief: boolean,
+  author: string, actorId: string, language: 'fr' | 'en',
 ) {
   const fr = language === 'fr';
   if (origin === 'page') return;
-  if (origin === 'ai') return { text: fr ? 'Écrit par une IA, pas encore validé' : 'Written by an AI, not approved yet' };
-  if (origin !== 'ai_approved' || !approval) return { text: fr ? 'Origine inconnue' : 'Unknown origin' };
-  const text = fr
-    ? (approval.sameText ? 'Écrit par une IA, validé' : 'Écrit par une IA, modifié et validé')
-    : (approval.sameText ? 'Written by an AI, approved' : 'Written by an AI, edited and approved');
-  if (brief) return { text };
-  const name = approval.by === actorId ? (fr ? 'vous' : 'you') : author;
-  const { day, time } = commentDate(approval.at, language);
-  return { text: fr ? `${text} par ${name}` : `${text} by ${name}`,
-    date: fr ? `le ${day} à ${time}` : `on ${day} at ${time}` };
+  if (origin !== 'ai' && origin !== 'ai_approved') return { text: fr ? 'Origine inconnue' : 'Unknown origin' };
+  const agent = author ? (fr ? `Agent de ${author}` : `${author}\u2019s agent`) : (fr ? 'Agent' : 'Agent');
+  if (origin === 'ai') {
+    return { text: agent, title: fr ? 'Écrit par une IA, pas encore validé' : 'Written by an AI, not approved yet' };
+  }
+  if (!approval) return { text: agent };
+  const fragments = commentDate(approval.at, language);
+  const who = approval.by === actorId ? (fr ? 'toi' : 'you') : author;
+  const title = fr
+    ? (approval.sameText ? `Écrit par une IA, validé par ${who} le ${fragments.day} à ${fragments.time}`
+      : `Écrit par une IA, modifié et validé par ${who} le ${fragments.day} à ${fragments.time}`)
+    : (approval.sameText ? `Written by an AI, approved by ${who} on ${fragments.day} at ${fragments.time}`
+      : `Written by an AI, edited and approved by ${who} on ${fragments.day} at ${fragments.time}`);
+  return { text: agent, title };
 }
-
