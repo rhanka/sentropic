@@ -1955,7 +1955,7 @@ jobs:
       MAILDEV_UI_PORT: '1591'
     timeout-minutes: ${{ startsWith(matrix.suite, 'pages-') && 20 || 360 }}
     strategy:
-      max-parallel: 27
+      max-parallel: 28
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.test_matrix) }}
     steps:
@@ -2019,18 +2019,38 @@ jobs:
       - name: Drive the Remote screens from source with a real browser
         if: matrix.suite == 'remote-browser'
         run: make -f packages/remote/Makefile test-remote-login ENV=test-ci-remote
+      - name: Upload Remote composer screenshots
+        if: ${{ !cancelled() && matrix.suite == 'remote-browser' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: remote-composer-screenshots
+          overwrite: true
+          path: tmp/remote-login-shots/remote-composer-*.png
       - name: Test Pages from source
         if: matrix.suite == 'pages-joint'
         run: make test-pages ENV=test-ci-pages
       - name: Test Pages on PostgreSQL (two Docker-only skips)
         if: matrix.suite == 'pages-postgres'
-        run: make -f packages/pages/Makefile test-pages-db ENV=test-ci-pages
+        run: |
+          make -f packages/pages/Makefile test-pages-db \
+            SCOPE='$(filter-out packages/pages/tests/artifact-frame.test.ts,$(wildcard packages/pages/tests/*.test.ts))' \
+            PAGES_DB_EXPECTED_SKIPS=2 ENV=test-ci-pages
+      - name: Test the Pages reader frame on PostgreSQL
+        if: matrix.suite == 'pages-postgres-frame'
+        run: make -f packages/pages/Makefile test-pages-db SCOPE=packages/pages/tests/artifact-frame.test.ts PAGES_DB_EXPECTED_SKIPS=0 ENV=test-ci-pages-frame
       # Only remote-real needs the pinned Remote image. Keep the full suite available locally.
       - name: Test the joint program
         if: matrix.suite == 'pages-joint'
         run: |
           make -f apps/joint/Makefile test-joint \
             SCOPE='$(filter-out apps/joint/tests/remote-real.test.ts,$(wildcard apps/joint/tests/*.test.ts apps/joint/tests/*.spec.ts))' ENV=test-ci-joint
+      - name: Upload Remote question screenshots
+        if: ${{ !cancelled() && matrix.suite == 'remote-browser' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: remote-question-screenshots
+          overwrite: true
+          path: tmp/remote-login-shots/remote-question-*.png
 
   # Only these suites qualify the shipped production image. Source suites may
   # start as soon as their independently built toolbox is available.

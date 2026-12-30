@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "route": "pages-public-content",
+  "addressSource": "off",
+  "paused": false,
+  "all":     { "perSecond": 120, "burst": 300, "inFlight": 48 },
+  "page":    { "perSecond":  40, "burst": 150, "inFlight": 36 },
+  "visitor": { "perSecond":  20, "burst": 100, "inFlight": 40 },
+  "visitorPauseSeconds": 2,
+  "retrySeconds": 5,
+  "maxKeysPerMap": 4096,
+  "lookupTimeoutMs": 2000
+}

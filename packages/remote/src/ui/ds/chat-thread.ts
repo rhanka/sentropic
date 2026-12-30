@@ -1,7 +1,7 @@
 import { messageView } from './chat-message.ts';
 import type { MessageView } from './chat-message.ts';
 import type { ChatMessage, ElementEvents, ThreadAnchor, ThreadMethods, ThreadProperties } from './contract.ts';
-import { drawn, make, mark, place } from './drawn.ts';
+import { drawn, focusLog, make, mark, place, write } from './drawn.ts';
 import type { Win } from './drawn.ts';
 import { icon } from './icons.ts';
 import { letterAt, lineOf } from './reading.ts';
@@ -90,7 +90,7 @@ export function chatThread(win: Win) {
         return [message.id, view];
       }));
       log.setAttribute('aria-label', label);
-      older.textContent = loadingOlder ? labels.loadingOlder : labels.older;
+      write(older, loadingOlder ? labels.loadingOlder : labels.older);
       mark(older, 'aria-disabled', loadingOlder && 'true');
       notice.textContent = olderNotice;
       place(past, hasOlder ? [older] : olderNotice ? [notice] : []);
@@ -105,7 +105,7 @@ export function chatThread(win: Win) {
       this.#last = last;
       if (follow) this.#follow(); else this.#measure();
       this.#offerEnd();
-      if (held && !this.contains(held)) log.focus({ preventScroll: true });
+      if (held && !this.contains(held)) focusLog(log);
       this.#atRest();
     }
 
@@ -125,7 +125,7 @@ export function chatThread(win: Win) {
     scrollToLatest(options?: { readonly focus?: boolean }) {
       this.#follow();
       this.#offerEnd();
-      if (options?.focus) this.#dom.log.focus({ preventScroll: true });
+      if (options?.focus) focusLog(this.#dom.log);
     }
 
     captureAnchor(): ThreadAnchor | null {
@@ -183,7 +183,7 @@ export function chatThread(win: Win) {
       }
       const held = this.#end && this.ownerDocument.activeElement === jump;
       place(this, this.#end ? [log] : [log, jump]);
-      if (held) log.focus({ preventScroll: true });
+      if (held) focusLog(log);
     }
 
     #scrolled() {

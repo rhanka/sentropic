@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { build } from 'esbuild';
 import { compile } from 'svelte/compiler';
+import { designSystemParts } from './design-system-parts';
 
 import { createFrenchAuthUiLabels } from '../src/labels.js';
 
@@ -44,6 +45,7 @@ const compileClient = async (): Promise<Mounted> => {
     format: 'esm',
     conditions: ['svelte', 'browser'],
     plugins: [
+      designSystemParts,
       {
         // Host registration stand-in: the real element lives in @sentropic/design-system-elements.
         name: 'stub-design-system-elements',

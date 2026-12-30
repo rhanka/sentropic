@@ -975,13 +975,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     submit, sendKey: key, focusTerminal: () => { if (isTerminalPaneVisible()) surface.focus(); },
   });
 
-  const pastePrompt = confirmation(view, 'terminal.pasteSend', 'terminal.pasteCancel', () => {
+  const pastePrompt = confirmation(view, 'terminal.pasteTitle', () => {
     const bytes = paste;
     paste = undefined;
     if (bytes) sendInput(bytes, 'user');
     surface.focus();
   }, () => { paste = undefined; surface.focus(); });
-  const stopPrompt = confirmation(view, 'terminal.stopConfirm', 'terminal.stopCancel', () => { void confirmStop(); });
+  const stopPrompt = confirmation(view, 'terminal.stop', () => { void confirmStop(); }, undefined, { danger: true });
   async function confirmStop() {
     const target = address();
     if (!target || !stopIfIncarnation || stop.disabled) return;

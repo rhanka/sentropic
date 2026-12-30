@@ -3,6 +3,7 @@ import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor, ThreadMethods,
 import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import type { Given } from './answers.ts';
+import { deliveryWords, type Delivery } from './delivery.ts';
 import { revisionOf } from './feed.ts';
 import { surfaceOf } from './surface.ts';
 import type { OlderState } from './history.ts';
@@ -10,11 +11,14 @@ import { spotIn } from './line.ts';
 import type { Spot } from './line.ts';
 import { plain } from './model.ts';
 import type { Block, Message, Permission, Tool } from './model.ts';
-import { askedOf, requestOf } from './request.ts';
+import { chosenIn } from './questions.ts';
+import type { Question } from './questions.ts';
+import { askedOf, questionsTold, requestOf } from './request.ts';
 
 export interface Reading {
   readonly revision?: unknown;
   readonly messages: readonly Message[];
+  readonly deliveries?: readonly Delivery[];
   /** The one who answers: « Claude ». Empty when unknown. */
   readonly agent: string;
   /** The last turn goes on. */
@@ -31,7 +35,12 @@ export interface Reading {
 export type RequestBlock = Extract<ChatBlock, { type: 'permission' }> & {
   readonly delivery?: MessageKey;
   readonly expiresAt?: number;
+  /** What the agent asks, one after the other. All the answers leave together. */
+  readonly questions?: readonly Question[];
 };
+/** One of the buttons of the card, or an answer to each of its questions. */
+const offers = ({ choices, questions }: RequestBlock, value: string) =>
+  choices.some((choice) => choice.value === value) || (questions !== undefined && chosenIn(questions, value) !== undefined);
 
 // How a turn ended, when that needs a word.
 const ENDS = new Map<string, MessageKey>([
@@ -39,7 +48,8 @@ const ENDS = new Map<string, MessageKey>([
   ['error', 'chat.end.failed'], ['failed', 'chat.end.failed'], ['unavailable', 'chat.end.failed'],
 ]);
 // What an agent waits for, by the name of its tool. Any other tool waits for a permission.
-const ASKS = new Map<string, MessageKey>([['AskUserQuestion', 'chat.ask.question'], ['ExitPlanMode', 'chat.ask.plan']]);
+const QUESTION = 'AskUserQuestion';
+const ASKS = new Map<string, MessageKey>([[QUESTION, 'chat.ask.question'], ['ExitPlanMode', 'chat.ask.plan']]);
 /** A line is as long as this at most. */
 const LINE = 120;
 // The argument that says what a call is about. Its text can be cut before the end.
@@ -92,7 +102,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   listen(thread, 'st-thread-older', ({ byHand }) => older(byHand));
   listen(thread, 'st-permission-choice', ({ toolCallId, value }) => {
     const card = [...drawn.values()].flatMap(({ message }) => message.blocks).find(({ id }) => id === toolCallId);
-    if (card?.type !== 'permission' || card.disabled || ![...card.options ?? [], ...card.choices].some((choice) => choice.value === value)) return;
+    if (card?.type !== 'permission' || card.disabled || !offers(card, value)) return;
     const offer = cards.get(toolCallId);
     if (!offer) return;
     const { request, revision } = offer;
@@ -110,19 +120,51 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     return asked.get(id)!.args;
   }
 
-  function blockOf(message: Message, block: Block, active: boolean, agent: string): ChatBlock {
+  function blockOf(message: Message, block: Block, active: boolean, agent: string,
+    separate: ReadonlySet<Tool>, covered: ReadonlySet<Tool>): ChatBlock {
     const id = numberOf(message, block);
     if (block.type === 'text') return { type: 'text', id, text: block.text, ...(block.cut ? { notice: t(doc, 'chat.truncated') } : {}) };
-    if (block.type === 'tool-call') return {
-      type: 'tool-call', id, toolCallId: id, toolName: block.name || t(doc, 'chat.tool'), summary: subjectOf(block.args),
-      // A call can lack its result once its turn is over: it does not run any more.
-      status: block.status === 'running' && !active ? 'completed' : block.status,
-      args: argsOf(id, block), result: block.result || undefined, truncated: block.cut, expanded: unfolded.has(id),
-      statusLabels: { running: t(doc, 'chat.tool.running'), completed: t(doc, 'chat.tool.completed'), failed: t(doc, 'chat.tool.failed') },
-      labels: { args: t(doc, 'chat.args'), result: t(doc, 'chat.result'), truncated: t(doc, 'chat.truncated') },
-    };
+    if (block.type === 'tool-call') {
+      const question = separate.has(block) ? questionsTold(block.args, unseen) : [];
+      return {
+        type: 'tool-call', id, toolCallId: id, toolName: block.name || t(doc, 'chat.tool'), summary: subjectOf(block.args),
+        // A call can lack its result once its turn is over: it does not run any more.
+        status: block.status === 'running' && !active && !question.length ? 'completed' : block.status,
+        args: argsOf(id, block), result: block.result || undefined, truncated: block.cut, expanded: unfolded.has(id),
+        statusLabels: { running: t(doc, 'chat.tool.running'), completed: t(doc, 'chat.tool.completed'), failed: t(doc, 'chat.tool.failed') },
+        labels: { args: t(doc, 'chat.args'), result: t(doc, 'chat.result'), truncated: t(doc, 'chat.truncated') },
+        ...(question.length ? { question: { args: question, instruction: t(doc, 'chat.ask.terminal') } } : {}),
+        ...(covered.has(block) ? { coveredByQuestion: true } : {}),
+      };
+    }
     return permissionOf(message, block, agent);
   }
+
+  const unseen = (code: string) => t(doc, 'chat.unseen', { code });
+  const mayBePermission = ({ tool, detail }: Permission) => tool === 'unknown' && detail !== 'input needed';
+  function callsNear(messages: readonly Message[], at: number) {
+    return messages.slice(Math.max(0, at - 1), at + 1).filter(({ end }) => !end).flatMap(({ blocks }) => blocks)
+      .filter((block): block is Tool => block.type === 'tool-call' && block.status === 'running');
+  }
+  /**
+   * The questions of a request that is not answered here. It can say little of them, or not even that it asks one: the call that
+   * still waits for its result then has them. The request can have a turn of its own, right after the one of its call.
+   */
+  function questionsOf(messages: readonly Message[], { key }: Message, request: Permission) {
+    const { tool, target, cut } = request;
+    if (tool !== QUESTION && tool !== 'unknown') return undefined;
+    const at = messages.findIndex((message) => message.key === key);
+    const calls = callsNear(messages, at);
+    const questions = calls.filter(({ name }) => name === QUESTION);
+    // The agent can wait for a permission of another call.
+    if (mayBePermission(request) && questions.length < calls.length) return undefined;
+    return [{ args: target, cut }, ...questions.length === 1 ? questions : []]
+      .map(({ args, cut }) => ({ args: questionsTold(args, unseen), cut })).find(({ args }) => args.length);
+  }
+
+  const submittedFor = (message: Message, block: Permission, answer?: Given) =>
+    message.key === reading!.messages.at(-1)?.key && !message.end && block.tool === QUESTION &&
+      !block.outcome && block.expiresAt > Date.now() ? answer?.submitted : undefined;
 
   /** A request that waits. Once it is over, only what became of its answer stays. */
   function permissionOf(message: Message, block: Permission, agent: string): ChatBlock {
@@ -130,40 +172,47 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     // Told again, a request has another card: it is a new one, also under the finger.
     const id = number(JSON.stringify([message.key, block.key, block.card?.approvalId, block.card?.argsDigest,
       block.expiresAt, reading!.revision]));
-    const { value: chosen, said = [], open = true, lost = false, refused } = reading!.given?.(block) ?? {};
+    const answer = reading!.given?.(block);
+    const { value: chosen, said = [], open = true, lost = false, refused } = answer ?? {};
+    const submittedQuestion = submittedFor(message, block, answer);
     const who = agent || t(doc, 'chat.agent');
     const shown = {
       type: 'permission', id, toolCallId: id, toolName: block.tool, choices: [], controlled: true, cancelValue: null, disabled: true,
       detail: '', target: '', expiresAt: block.expiresAt,
       ...(said.length ? { status: t(doc, said), delivery: said[0] } : {}),
     } as const;
-    if (!waits) return { ...shown, labels: { title: '', fallbackAction: '' } };
-    // The workstation knows that the agent waits, and not for what. It then gives the reason of the agent as it is.
-    const known = block.tool !== 'unknown';
-    const asks = ASKS.get(block.tool);
-    const title = t(doc, asks ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer'), { agent: who });
+    if (!waits && !submittedQuestion) return { ...shown, labels: { title: '', fallbackAction: '' } };
     const answerable = reading!.answerable?.includes(block);
-    const raw = refused?.request ?? (answerable ? block.card?.request : undefined);
-    const asked = raw ? askedOf(block.tool, raw, t(doc, 'chat.file'), (code) => t(doc, 'chat.unseen', { code })) : undefined;
-    if (asked && !refused && answerable) {
-      cards.set(id, { request: block, revision: revisionOf(block) });
-      const choices = asked.options ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
+    const raw = refused?.request ?? submittedQuestion?.request ?? (answerable ? block.card?.request : undefined);
+    const asked = raw ? askedOf(block.tool, raw, t(doc, 'chat.file'), unseen) : undefined;
+    const read = asked ? undefined : questionsOf(reading!.messages, message, block);
+    const tool = read ? QUESTION : block.tool;
+    // The workstation knows that the agent waits, and not for what. It then gives the reason of the agent as it is.
+    const known = tool !== 'unknown';
+    const asks = ASKS.get(tool);
+    const title = t(doc, asks ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer'), { agent: who });
+    if (asked && !refused && (answerable || submittedQuestion)) {
+      if (answerable && open) cards.set(id, { request: block, revision: revisionOf(block) });
+      const choices = asked.questions ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
         : [{ value: 'allow-once', label: t(doc, 'chat.answer.once') }, { value: 'deny', label: t(doc, 'chat.answer.no') }];
       return { ...shown, ...asked, choices, disabled: !open, ...(open ? {} : { chosen }),
         labels: { title, more: t(doc, 'chat.answer.more'), fallbackAction: lost ? t(doc, 'chat.ask.terminal') : '' } };
     }
+    const labels = { title, fallbackAction: t(doc, 'chat.ask.terminal') };
+    if (read) return { ...shown, toolName: tool, args: read.args, ...(read.cut ? { notice: t(doc, 'chat.ask.cut') } : {}), labels };
     // Without a reason of the agent, it gives the name of the tool: the title says this one in plain words.
     const detail = asks && block.detail === block.tool ? '' : block.detail;
     return {
       ...shown, ...asked, detail: known ? detail : t(doc, 'chat.ask.unknown'), target: known && !asked ? block.target : '',
-      ...(known && block.cut ? { notice: t(doc, 'chat.ask.cut') } : {}), labels: { title, fallbackAction: t(doc, 'chat.ask.terminal') },
+      ...(known && block.cut ? { notice: t(doc, 'chat.ask.cut') } : {}), labels,
     };
   }
 
-  function messageOf(message: Message, active: boolean, agent: string, notice?: MessageKey): ChatMessage {
+  function messageOf(message: Message, active: boolean, agent: string,
+    separate: ReadonlySet<Tool>, covered: ReadonlySet<Tool>, notice?: MessageKey): ChatMessage {
     const failure = ENDS.get(message.end ?? '');
     return {
-      id: number(message.key), role: message.role, variant: 'code', blocks: message.blocks.map((block) => blockOf(message, block, active, agent)),
+      id: number(message.key), role: message.role, variant: 'code', blocks: message.blocks.map((block) => blockOf(message, block, active, agent, separate, covered)),
       status: active ? 'processing' : failure && message.end !== 'cancelled' ? 'failed' : 'completed',
       authorLabel: message.role === 'user' ? t(doc, 'chat.you') : agent || t(doc, 'chat.assistant'),
       ...(notice ? { notice: t(doc, notice) } : {}), ...(failure ? { outcome: t(doc, failure) } : {}),
@@ -173,29 +222,87 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   function render(next: Reading) {
     if (next.requests.length && next.revision === undefined) next = { ...next, revision: revisionOf(next.requests[0]) };
     const { messages, agent, working, requests, answerable, given } = next;
+    const separate = new Set<Tool>();
+    const represented = new Set<Tool>();
+    const covered = new Set<Tool>();
+    for (const request of requests) {
+      if (request.tool !== QUESTION && request.tool !== 'unknown') continue;
+      const at = messages.findIndex(({ blocks }) => blocks.includes(request));
+      if (at === -1) continue;
+      const calls = callsNear(messages, at);
+      const questions = calls.filter(({ name }) => name === QUESTION);
+      if (questions.length > 1 || (mayBePermission(request) && questions.length < calls.length)) {
+        for (const question of questions) separate.add(question);
+      }
+      const answer = given?.(request);
+      const raw = answer?.refused?.request ?? answer?.submitted?.request ??
+        (answerable?.includes(request) ? request.card?.request : undefined);
+      const match = questions.find(call => call.key === request.callKey);
+      const offered = request.tool === QUESTION && raw && askedOf(QUESTION, raw, '', unseen)?.questions;
+      if (offered && !answer?.refused) {
+        if (match) represented.add(match);
+        continue;
+      }
+      const read = questionsOf(messages, messages[at], request);
+      const shown = read ? match ?? (questions.length === 1 ? questions[0] : undefined)
+        : match && request.tool === QUESTION && !separate.has(match) ? match : undefined;
+      if (shown) { covered.add(shown); represented.add(shown); }
+    }
+    for (const call of represented) separate.delete(call);
     const names = new Set(messages.map(({ key }) => key));
     gone = new Map(reading?.messages.filter(({ key }) => !names.has(key)).flatMap((message) =>
       message.blocks.filter(({ type }) => type === 'tool-call').map((block) => [block.key, numberOf(message, block)] as const)));
     reading = next;
     const kept: typeof drawn = new Map();
-    const shown = messages.flatMap((message, index) => {
+    const prior = new Map<string | undefined, ChatMessage[]>();
+    const byKey = new Map<string, ChatMessage['delivery']>();
+    const inputKeys = new Map(messages.filter(message => message.inputId).map(message => [message.inputId, message.key]));
+    for (const entry of next.deliveries ?? []) {
+      const delivery = deliveryWords(doc, entry);
+      const key = (entry.inputId ? inputKeys.get(entry.inputId) : undefined) ?? (entry.status === 'applied' ? entry.echo : undefined);
+      const local = 'delivery:' + entry.id;
+      if (key && names.has(key)) {
+        numbers.set(key, number(local));
+        byKey.set(key, delivery);
+      } else if (!entry.echo || entry.status !== 'applied') {
+        const after = names.has(entry.after ?? '') ? entry.after : entry.after === undefined ? undefined : '';
+        const list = prior.get(after) ?? [];
+        const id = number(local);
+        const from = JSON.stringify(delivery);
+        const before = drawn.get(local);
+        const now: { from: string; message: ChatMessage } = before?.from === from ? before : { from, message: {
+          id, role: 'user', variant: 'code', status: 'completed', authorLabel: t(doc, 'chat.you'),
+          blocks: [{ id: number(local + ':text'), type: 'text', text: plain(entry.content) }], delivery,
+        } };
+        kept.set(local, now);
+        list.push(now.message);
+        prior.set(after, list);
+      }
+    }
+    const shown = [...(prior.get(undefined) ?? []), ...messages.flatMap((message, index) => {
       const active = working && index === messages.length - 1;
       const asks = (block: Permission) => {
         const waits = requests.includes(block);
         const answer = given?.(block);
-        return [waits, answer?.refused && !waits ? undefined : answer, answerable?.includes(block)] as const;
+        return [waits, answer?.refused && !waits ? undefined : answer, answerable?.includes(block), submittedFor(message, block, answer)] as const;
       };
       const blocks = message.blocks.filter((block) => block.type !== 'permission' || asks(block).some(Boolean));
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
-      if (!blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];
+      if (!blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return prior.get(message.key) ?? [];
       const notice = message.gap ? 'chat.gap' : undefined;
-      const from = [message.version, notice, active, agent, localeOf(doc), next.revision,
+      // A request can read its questions in the turn before.
+      const earlier = blocks.some(({ type }) => type === 'permission') ? messages[index - 1]?.version : '';
+      const delivery = byKey.get(message.key);
+      const standalone = blocks.filter((block): block is Tool => block.type === 'tool-call' && separate.has(block));
+      const hiddenHeadings = blocks.filter((block): block is Tool => block.type === 'tool-call' && covered.has(block));
+      const from = [message.version, earlier, notice, active, agent, localeOf(doc), next.revision, JSON.stringify(delivery),
+        JSON.stringify(standalone.map(({ key }) => key)), JSON.stringify(hiddenHeadings.map(({ key }) => key)),
         JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
       const before = drawn.get(message.key);
-      const now = before?.from === from ? before : { from, message: messageOf({ ...message, blocks }, active, agent, notice) };
+      const now = before?.from === from ? before : { from, message: { ...messageOf({ ...message, blocks }, active, agent, separate, covered, notice), delivery } };
       kept.set(message.key, now);
-      return [now.message];
-    });
+      return [now.message, ...(prior.get(message.key) ?? [])];
+    }), ...(prior.get('') ?? [])];
     drawn = kept;
     const history = next.older === 'refused' ? t(doc, 'chat.olderUnavailable') : '';
     if (historyStatus.textContent !== history) historyStatus.textContent = history;
@@ -230,6 +337,16 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   }
   return {
     render,
+    get approval(): MessageKey {
+      const blocks = [...drawn.values()].flatMap(({ message }) => message.blocks);
+      const questions = blocks.filter((block): block is RequestBlock =>
+        block.type === 'permission' && block.toolName === QUESTION && !!block.labels.title);
+      const submitted = ({ delivery }: RequestBlock) => delivery === 'chat.answer.sent' || delivery === 'chat.answer.applied';
+      const unanswered = questions.filter(block => !submitted(block));
+      if (unanswered.some(block => block.choices.length)) return 'chat.question';
+      if (unanswered.length || blocks.some(block => block.type === 'tool-call' && block.question)) return 'chat.ask.terminal';
+      return questions.find(submitted)?.delivery ?? 'chat.approval';
+    },
     /**
      * Draws while the person goes on reading the same line. At the end of the thread the element
      * follows by itself.

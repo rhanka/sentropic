@@ -472,7 +472,7 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()
         static: sourceMatrices(changes)['api-static'].length };
       const proofs = args.flatMap((arg, i) => arg === '--proof-file' ? [JSON.parse(fs.readFileSync(args[i + 1], 'utf8'))] : []);
       const proof = wallClockProof(proofs, policyDigest(workflow));
-      const shapeValid = independent && noCapacityMutexes && matrixWidths.api === 27 && matrixWidths.e2e === 6
+      const shapeValid = independent && noCapacityMutexes && matrixWidths.api === 28 && matrixWidths.e2e === 6
         && matrixWidths.clusterMesh === 10 && matrixWidths.static === 4;
       console.log(JSON.stringify({ perRunSlots: demand, observedSlotsLowerBound: OBSERVED_SLOTS_LOWER_BOUND, releaseGroups: 2,
         scenarios, independentValidators: independent, noCapacityMutexes, matrixWidths, shapeValid, wallClockProof: proof,

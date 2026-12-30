@@ -2733,9 +2733,8 @@ export class RemoteBroker {
     if (!audit || !this.#stepUpGate || !audit.isHealthy()) return 503;
     if (!ordinal(command.byteCount, 1) || command.byteCount > 8192) return 413;
     if (!browser || !channel || !mapping || !grant || !lease || lease.epoch !== epoch) return 403;
-    // The first step never carries words (spec 7.6). Neither the handle nor anything else leaves.
-    if (payload.t === 'sx.permission' && (!isRemoteDecision(payload.decision) || 'words' in payload ||
-        payload.answers?.some(answer => answer.words !== undefined))) return 409;
+    // Own words answer a question, never a permission (spec 7.6). Neither the handle nor anything else leaves.
+    if (payload.t === 'sx.permission' && (!isRemoteDecision(payload.decision) || 'words' in payload)) return 409;
     // An answer names the epoch of this controller and the earlier of the grant and lease ends:
     // the workstation takes it only from a positive epoch before that time.
     const frame = payload.t === 'sx.permission'

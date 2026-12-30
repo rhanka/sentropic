@@ -38,7 +38,7 @@ describe('conversation agreement', () => {
     expect(CONVERSATION_TERMS_TEXT).toContain('values continued on the next line');
     expect(CONVERSATION_TERMS_TEXT).toMatch(/site can also receive the raw text.*secrets/i);
     expect(CONVERSATION_TERMS_TEXT).not.toMatch(/terminal/i);
-    expect(CONVERSATION_TERMS_TEXT).toMatch(/person in control.*single-choice.*once.*decline.*phone.*No permanent permission/);
+    expect(CONVERSATION_TERMS_TEXT).toMatch(/person in control.*questions.*own words.*once.*decline.*phone.*No permanent permission/);
     expect(HISTORY_CONSENT).not.toBe('unmasked-history-v1');
   });
 
