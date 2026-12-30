@@ -80,9 +80,10 @@
   - [x] Keep only the receipt when a submitted question expires or a newer turn starts.
   - [x] Keep live first-message receipts and typed echoes during the initial reading.
   - [x] Record direct echo matches before their transcript turns can be evicted.
-- [ ] **Lot 6 — PR 1443 final review**
+- [x] **Lot 6 — PR 1443 final review**
   - [x] Exclude delayed history from typed receipts after the composer opens.
   - [x] Preserve a replacement draft when a send receives its acknowledgement.
   - [x] End a refused question at expiry during a cut.
   - [x] Assert the delayed echo against the attempt with recovery controls.
   - [x] Assert the scroll on the Send tap before control arrives.
+  - [x] Attach an early Claude terminal echo when its send is confirmed.
