@@ -54,6 +54,7 @@ function inline(node: Node): string {
     const content = text.includes('`') ? ` ${text.trim()} ` : text.trim();
     return `${delimiter}${content}${delimiter}`;
   }
+  if (tag === 'Q') return `“${text.trim()}”`;
   const marker = /^(STRONG|B)$/.test(tag) ? '**' : /^(EM|I)$/.test(tag) ? '*' : /^(DEL|S)$/.test(tag) ? '~~' : '';
   return text.replace(/^(\s*)([\s\S]*?)(\s*)$/, `$1${marker}$2${marker}$3`);
 }

@@ -44,7 +44,7 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
   - [x] B8
 - [ ] **1.0.0**: the four other sites one by one, comments, rules, installation page.
   - [x] A9
-  - [ ] A10
+  - [x] A10
   - [ ] A11
   - [x] B9
   - [ ] B10
