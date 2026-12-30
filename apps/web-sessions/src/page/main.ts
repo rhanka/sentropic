@@ -7,7 +7,7 @@ import { readPage, readTurns } from './reader.js';
 import { stopInPage, visibleControls } from './stop.js';
 import { showStopStrip, type StripLabels } from './strip.js';
 import { teachPage, type TeachLabels } from './teach.js';
-import { sendInPage } from './typing.js';
+import { matchesChatGPTText, sendInPage } from './typing.js';
 import { watchSession } from './watcher.js';
 
 interface PageBinding { sessionId: string; address: string; recipe: string; firstQuestion?: string; taught?: boolean }
@@ -85,6 +85,7 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
     const { sessionId, address, firstQuestion, taught } = command.binding;
     const recipe = parseRecipe(command.binding.recipe, document);
     const markers = recipe.selectors;
+    const chatgpt = recipe.provider === 'chatgpt-web';
     const firstUser = () => {
       const first = visibleControls(document, `${markers.user},${markers.assistant}`)[0];
       return first?.matches(markers.user) && !first.matches(markers.assistant) ? mdOf(first) || undefined : undefined;
@@ -111,14 +112,16 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
     if (command.action === 'send') {
       const { request } = command;
       if (request.text.length > recipe.maxChars) return { inputId: request.inputId, disposition: 'refused', reason: 'too_long' };
-      const questions = () => readTurns(document, markers).filter((turn) => turn.role === 'user' && turn.text === request.text);
+      const compare = chatgpt ? matchesChatGPTText : undefined;
+      const questions = () => readTurns(document, markers).filter((turn) => turn.role === 'user'
+        && (compare ? compare(turn.text, request.text) : turn.text === request.text));
       const existing = questions().length;
       const signal = sendAbort.signal;
       const clear = command.labels && showStrip('send', command.labels, () => {
         cancel('send');
         void stopInPage(document, markers.stop, bound).catch(() => {});
       });
-      const delivery = await sendInPage({ document, composer: markers.composer, send: markers.send, request, signal,
+      const delivery = await sendInPage({ document, composer: markers.composer, send: markers.send, request, signal, compare,
         check: () => !bound() ? 'wrong_session' : checkNotice() ?? (visibleControls(document, markers.stop).length ? 'busy' : undefined),
         pressing: async () => (await runtime.sendMessage({ type: 'web-sessions:pressing', sessionId, address,
           inputId: request.inputId })).allowed === true,
@@ -141,7 +144,7 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
         if (result === 'stopped') watch.abort();
       }).catch(() => {});
     });
-    refresh = watchSession({ document, markers, cursor: command.cursor, quietMs: recipe.quietMs, bound,
+    refresh = watchSession({ document, markers, cursor: command.cursor, quietMs: recipe.quietMs, bound, requireFinal: chatgpt,
       check: checkNotice, signal: watch.signal, emit: (event) => {
         if (event.type === 'done' || event.type === 'refused') clearStrip('follow');
         void runtime.sendMessage({ type: 'web-sessions:session-event', sessionId, address,

@@ -8,6 +8,7 @@ export function watchSession(options: {
   markers: TurnMarkers & { stop?: string };
   cursor: string;
   quietMs: number;
+  requireFinal?: boolean;
   bound: () => boolean;
   check?: () => Refusal | undefined;
   signal: AbortSignal;
@@ -61,7 +62,8 @@ export function watchSession(options: {
     const controls = markers.stop ? Array.from(document.querySelectorAll(markers.stop)).filter(isVisible) : [];
     if (controls.length > 1) return refuse('ambiguous');
     seenStop ||= controls.length === 1;
-    const stop = controls.length ? 'running' : seenStop || answer?.state === 'complete' ? 'gone' : 'unknown';
+    const final = answer?.state === 'complete';
+    const stop = controls.length || (options.requireFinal && !final) ? 'running' : seenStop || final ? 'gone' : 'unknown';
     const time = now();
     if (stop !== previousStop) changedAt = time;
     previousStop = stop;

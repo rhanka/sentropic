@@ -13,6 +13,15 @@ const hasAttachment = (box: HTMLElement) => !plain(box)
 const hasDraft = (box: HTMLElement) => plain(box) ? read(box) !== '' : !!box.textContent
   || box.querySelector(':not(div,p,br,span),[contenteditable="false"],[role="img"],[aria-label]') !== null;
 
+export function matchesChatGPTText(actual: string, expected: string) {
+  if (normalize(actual) === normalize(expected)) return true;
+  const alnum = (value: string) => value.replace(/[^\p{L}\p{N}]/gu, '');
+  const seen = alnum(actual);
+  const wanted = alnum(expected);
+  return !!wanted && seen.length >= wanted.length * 0.97 && seen.length <= wanted.length * 1.03
+    && seen.slice(0, 300) === wanted.slice(0, 300) && seen.slice(-300) === wanted.slice(-300);
+}
+
 function setValue(box: HTMLElement, text: string) {
   if (plain(box)) {
     const view = box.ownerDocument.defaultView!;
@@ -42,6 +51,7 @@ function insert(box: HTMLElement, text: string) {
 export async function sendInPage(options: {
   document: Document; composer: string; send: string;
   request: Pick<SendRequest, 'inputId' | 'text'>; signal: AbortSignal;
+  compare?: (actual: string, expected: string) => boolean;
   check: () => Refusal | undefined; pressing: () => Promise<boolean>;
   seen: () => { turnKey?: string } | undefined; traceMs?: number;
 }): Promise<Delivery> {
@@ -68,7 +78,8 @@ export async function sendInPage(options: {
     try { insert(box, text); } finally { ownText = read(box); }
     const moved = check();
     if (moved) return refusal(moved);
-    if (!text.trim() || ownText !== normalize(text)) return refusal('site_changed');
+    const matches = !plain(box) && options.compare ? options.compare(ownText, text) : ownText === normalize(text);
+    if (!text.trim() || !matches) return refusal('site_changed');
 
     const controls = visibleControls(document, options.send);
     if (controls.length > 1) return refusal('ambiguous');
