@@ -32,10 +32,13 @@ const profile = compileArtifactsProfile({
   ...RADAR_ARTIFACTS_PROFILE, profileRevisionId: 'pages-artifacts.v2', resultEnvelopeVersion: 2,
   requireExpectedCurrentReleaseId: true,
   selectedCapabilities: [...new Set([...RADAR_ARTIFACTS_PROFILE.selectedCapabilities, 'artifacts_list_versions',
-    'artifacts_revert', 'artifacts_create_upload_page'] as const)],
+    'artifacts_revert', 'artifacts_create_upload_page', 'artifacts_publish_bundle',
+    'artifacts_publish_bundle_v2'] as const)],
   operations: [
     ...RADAR_ARTIFACTS_PROFILE.operations.filter(({ operation }) => operation !== 'create_upload_page'),
     { operation: 'create_upload_page', limits: {}, defaults: {} },
+    { operation: 'publish_bundle', limits: { idempotencyKeyMaxUnits: 256 }, defaults: { profile: {} } },
+    { operation: 'publish_bundle_v2', limits: { idempotencyKeyMaxUnits: 256 }, defaults: { profile: {} } },
   ],
 });
 
