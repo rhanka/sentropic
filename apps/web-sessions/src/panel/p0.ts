@@ -63,10 +63,11 @@ async function captureDocument(id: number, expected: string) {
   if (!documentId || frame.result !== expected) return null;
   const read = () => browser.tabs.sendMessage<ReturnType<typeof pageStructure>>(id,
     { type: 'web-sessions:structure', origin: expected }, { documentId });
-  try { return await read(); } catch {
-    await browser.scripting.executeScript({ target: { tabId: id, documentIds: [documentId] }, files: ['structure.js'] });
-    return read();
-  }
+  // Another script of the extension can already listen in this page: no answer also means that this one is missing.
+  const present = await read().catch(() => null);
+  if (present) return present;
+  await browser.scripting.executeScript({ target: { tabId: id, documentIds: [documentId] }, files: ['structure.js'] });
+  return read();
 }
 
 toggle.onclick = async () => {
