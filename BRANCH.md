@@ -74,6 +74,6 @@
   - [x] Settle completed uploads once and discard pieces already in flight on an idempotent replay.
   - [x] Require memory-backed storage and recheck available space before keeping a file.
 - [ ] **Lot 3 — Focused verification and handoff**
-  - [x] Add fixtures for upload ordering, digest, private storage, quotas and attachment identity.
+  - [x] Verify ordering, digests, private storage, quotas and attachment identity in `session-files-store.spec.ts`.
   - [ ] Run `tests/workstation/remote-agent/session-files*.spec.ts` and `tests/workstation/conversation/session-file-proof.spec.ts` against synthetic fixtures.
   - [ ] Record the site handoff, evidence and live checks in the requested report.
