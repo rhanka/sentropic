@@ -9,7 +9,7 @@ export type RuntimePort = {
   onDisconnect: { addListener(listener: () => void): void };
 };
 export type SavedRecipe = { source: string; taught: boolean };
-type LocalData = { p0: SiteGrant; grants: Record<string, number>; recipes: Record<string, SavedRecipe> };
+type LocalData = { p0: SiteGrant; grants: Record<string, number>; recipes: Record<string, SavedRecipe>; comments: StoredComment[] };
 type Teaching = { tabId: number; address: string; documentId: string; id: string; expiresAt: number };
 type Origins = { origins: string[] };
 type ContentScript = { id: string; js: string[]; matches: string[]; allFrames: false; persistAcrossSessions: false };
@@ -64,3 +64,5 @@ export const browser = (globalThis as unknown as { chrome: {
     onAlarm: { addListener(listener: (alarm: { name: string }) => void): void };
   };
 } }).chrome;
+import type { StoredComment } from './store/comments.js';
+

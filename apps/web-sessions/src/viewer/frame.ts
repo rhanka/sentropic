@@ -38,4 +38,6 @@ export function renderPage(frame: HTMLIFrameElement, html: string) {
   frame.srcdoc = '<!doctype html><meta charset="utf-8">' +
     '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; base-uri \'none\'; form-action \'none\'">' +
     `<body>${contents.innerHTML}</body>`;
+  for (const block of contents.querySelectorAll('br,div,li,p,pre,td,tr,section,h1,h2,h3,h4,h5,h6')) block.after('\n');
+  return contents.textContent?.trim() ?? '';
 }
