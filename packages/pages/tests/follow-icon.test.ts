@@ -82,8 +82,8 @@ test('the agent icon and its menu sit on the panel title line at 390 and 1440, i
       assert.equal(await panel.locator('p.follow').count(), 0, label);
       return;
     }
-    const view = followView(stateFollow, 'fr', `${site}/p/${id}`);
-    assert.ok(view && view.status.length <= 30, label);
+    const view = followView(stateFollow, 'fr');
+    assert.ok(view, label);
     await panel.getByRole('button', { name: view.status }).waitFor();
     assert.ok((await agent.getAttribute('aria-label') ?? '').includes(view.status), label);
     const [titleBox, iconBox, closeBox] = await Promise.all([
@@ -95,7 +95,19 @@ test('the agent icon and its menu sit on the panel title line at 390 and 1440, i
     await press(agent, touch);
     const menu = panel.locator('.follow-menu');
     await menu.waitFor();
-    await menu.getByText(view.status, { exact: true }).waitFor();
+    const status = menu.getByText(view.status, { exact: true });
+    await status.waitFor();
+    assert.equal(await panel.locator('.st-tooltip__content').evaluate((el) => getComputedStyle(el).visibility), 'hidden',
+      `${label}: the tooltip closes when the menu opens`);
+    assert.ok(await menu.evaluate((el) => el.scrollWidth <= el.clientWidth), `${label}: no word of the menu is cut`);
+    if (view.action) {
+      const gap = await status.evaluate((el) => {
+        const words = document.createRange();
+        words.selectNodeContents(el.nextElementSibling?.matches('.follow-hint') ? el.nextElementSibling : el);
+        return el.parentElement!.querySelector('[role="menu"]')!.getBoundingClientRect().top - words.getBoundingClientRect().bottom;
+      });
+      assert.ok(gap >= 8, `${label}: 8 px at least above the action, got ${gap}`);
+    }
     if (view.action) await menu.getByRole('menuitem', { name: view.action.label, exact: true }).waitFor();
     else assert.equal(await menu.getByRole('menuitem').count(), 0, `${label}: no action in the menu`);
     assert.ok(await page.evaluate((w) => document.documentElement.scrollWidth <= w, width), `${label}: no sideways overflow`);
