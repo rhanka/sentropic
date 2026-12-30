@@ -9,6 +9,7 @@
   import { describeItem, limitedLabel } from './labels.ts';
   import { cycle } from './focus.ts';
   import Byline from './Byline.svelte';
+  import DialogActions from '../DialogActions.svelte';
   import Thumbnail from './Thumbnail.svelte';
   import Origin from './Origin.svelte';
   import {
@@ -102,7 +103,7 @@
   }
   function confirm(id: string) {
     deleting = id;
-    void tick().then(() => messages.querySelector<HTMLButtonElement>('.confirm button')?.focus());
+    void tick().then(() => messages.querySelector<HTMLButtonElement>('.confirm [data-modal-initial-focus]')?.focus());
   }
   async function change() {
     if (busy || !action) return;
@@ -195,13 +196,15 @@
       {:else}
         <p class="body" class:mine tabindex="-1">{message.body}</p>
         {#if deleting === message.id}
-          <div class="confirm">
-            <span>{$translate('Supprimer ce message ?', 'Delete this message?')}</span>
+          {@const title = $translate('Supprimer ce message ?', 'Delete this message?')}
+          <div class="confirm" role="dialog" tabindex="-1" aria-label={title} onkeydown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            if (!busy) cancel();
+          }}>
+            <div class="confirm-title"><Trash size={16} aria-hidden="true" /><span>{title}</span></div>
             <div class="controls">
-              <Button size="sm" variant="ghost" disabled={busy} onclick={cancel}>{labels.cancel}</Button>
-              <Button size="sm" variant="danger" disabled={busy} onclick={() => remove(message.id)}>
-                {$translate('Supprimer','Delete')}
-              </Button>
+              <DialogActions size="sm" danger {busy} onaccept={() => remove(message.id)} ondismiss={cancel} />
             </div>
           </div>
         {:else if mine && !closed && !editing && !deleting && approvalAction?.() &&
@@ -243,6 +246,7 @@
   .meta,.controls,.confirm {display:flex; align-items:center; gap:4px}
   .meta,.confirm {justify-content:space-between}
   .confirm {margin-block:8px; flex-wrap:wrap}
+  .confirm-title {display:grid; justify-items:center; gap:4px}
   .approval {display:flex; align-items:center; justify-content:flex-end; gap:12px;
     margin:8px 0 6px auto; max-width:85%;
     --st-component-button-anatomy-density-sm-fontSize:12px}

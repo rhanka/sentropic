@@ -67,6 +67,11 @@ import { tick, untrack }`],
             source = source.replace(before, after);
           }
         }
+        if (path.endsWith('/@sentropic/design-system-svelte/dist/CommentComposer.svelte')) {
+          const actions = /(<div class="st-review-composer__actions">)(\s*\{#if onCancel[\s\S]*?\{\/if\})(\s*<Button\s+type="submit"[\s\S]*?<\/Button>)/;
+          if (!actions.test(source)) throw new Error('Recheck the Pages comment action order after updating the design system.');
+          source = source.replace(actions, '$1$3$2');
+        }
         if (path.endsWith('/@sentropic/design-system-svelte/dist/Combobox.svelte')) {
           // The pinned component only supports local substring filtering and plain labels.
           const adaptations = [

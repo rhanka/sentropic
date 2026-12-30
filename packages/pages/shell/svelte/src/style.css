@@ -165,10 +165,6 @@ main.reader .reader-error a {
 .reader.navigation-pending { grid-template-rows: auto minmax(0, 1fr); }
 .reader.agent-missing.navigation-pending { grid-template-rows: auto auto minmax(0, 1fr); }
 .reader-navigation { grid-row: 1; justify-self: stretch; margin: var(--st-spacing-2) var(--st-spacing-4); }
-/* Bound host of the confirmation's « Annuler » (Reader.svelte focuses the safe
-   choice through it). display: contents keeps the button itself the flex item of
-   the notice's actions row, so the confirmation lays out exactly as before. */
-.reader-navigation-cancel { display: contents; }
 .reader.agent-missing > .reader-navigation { grid-row: 2; }
 .reader.navigation-pending > .reader-review { grid-row: 2; }
 .reader.agent-missing.navigation-pending > .reader-review { grid-row: 3; }
