@@ -45,4 +45,5 @@
   - [x] Require validated settings when creating the module.
   - [x] Expose assistant refusal text and administrator audit actors.
   - [x] Enforce opaque application, action and account keys.
+  - [x] Verify that both stores report the same expired quota windows.
 - [ ] **Lot 2**: CI green, review, publication on npm.

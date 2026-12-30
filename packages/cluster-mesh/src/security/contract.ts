@@ -97,7 +97,7 @@ export interface Permit extends SecurityAccount {
 
 export type AdmissionResult = { readonly ok: true; readonly permit: Permit } | { readonly ok: false; readonly refusal: Refusal };
 
-/** The present quota windows of an action that has no use left. Each starts at its first use. */
+/** Refusal counters. Expired windows appear empty at the time of the refusal. */
 export interface UsedUp {
   readonly now: string;
   readonly minuteStart: string;

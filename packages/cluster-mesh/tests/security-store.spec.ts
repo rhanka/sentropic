@@ -44,6 +44,18 @@ onEachStore('security store', (open) => {
     expect(await store.count(publish, limits, suspension)).toMatchObject({ admitted: true });
     expect(await store.count(publish, limits, suspension)).toMatchObject({ used: { minuteUsed: 1, dayUsed: 1 } });
   });
+
+  it('reports expired windows as empty while the day is full', async () => {
+    const { store, wait } = open();
+    const limits = { perMinute: 1, perHour: 1, perDay: 1 };
+    const admitted = await store.count(publish, limits, suspension);
+    if (!admitted.admitted) throw new Error('expected admission');
+    const now = new Date(Date.parse(admitted.now) + HOUR).toISOString();
+    await wait(HOUR);
+    expect(await store.count(publish, limits, suspension)).toEqual({
+      admitted: false, used: { now, minuteStart: now, minuteUsed: 0, hourStart: now, hourUsed: 0, dayStart: admitted.now, dayUsed: 1 },
+    });
+  });
 });
 
 onPostgres('security store on two connections', (open) => {
