@@ -171,6 +171,9 @@
   p, pre { margin: .25rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   p { font: var(--remote-chat-secondary) var(--st-font-sans); }
   div :global(.st-chatQuestion__stack) { white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A fieldset would lay out the blanks of its markup as empty rows. Its texts keep theirs. */
+  div :global(fieldset.st-chatQuestion__stack) { white-space: normal; }
+  div :global(fieldset.st-chatQuestion__stack > *) { white-space: pre-wrap; }
   .prompt { font: 600 var(--remote-chat-message) var(--st-font-sans); }
   :global(#conversation) .options { font: var(--remote-chat-message) var(--st-font-sans); }
 </style>
