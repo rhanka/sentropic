@@ -99,7 +99,7 @@
   - [x] Stream the upload under the message authorization and control lease.
     - [x] Implement bounded piece streaming and cancellation.
     - [x] Bind uploads to one live controller, offer and session.
-  - [ ] Pass ordered attachment identifiers on the existing message path.
+  - [x] Pass ordered attachment identifiers on the existing message path.
   - [ ] Exercise route, transport and message limits with synthetic requests.
 - [ ] **B3 — Conversation page**
   - [ ] Add file selection, preparation and session drafts to the composer.

@@ -132,6 +132,8 @@ export interface Input extends BrowserTerminalAddress {
   dataB64: string;
   /** A message of the chat, or its Return: the workstation checks that no question is open. */
   chat?: true;
+  /** Ordered workstation receipts, carried on the chat text only. */
+  files?: readonly string[];
 }
 export interface InputAck {
   t: 'term.in.ack';

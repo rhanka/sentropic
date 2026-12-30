@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { isSxRecord } from '#cluster-mesh/trunk';
+import { isSxRecord, sessionFileId, SESSION_FILE_TEXT_BYTES } from '#cluster-mesh/trunk';
 import { isRemoteDecision } from '../chat/decisions.ts';
 import type { ChatCommand } from './protocol.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
@@ -2934,6 +2934,24 @@ export class RemoteBroker {
     }
     const bytes = base64Bytes(record.dataB64, 4096);
     if (bytes <= 0 || record.inSeq !== lease.sentThrough + 1) return this.#dropBrowser(browser, 'protocol-error');
+    if (record.files !== undefined) {
+      const offer = mapping.chat?.watch?.options?.files;
+      const text = Buffer.from(record.dataB64, 'base64').toString('utf8');
+      const plain = text.startsWith('\x1b[200~') && text.endsWith('\x1b[201~') ? text.slice(6, -6) : text;
+      const reason = record.chat !== true || record.origin !== 'user' || !offer || mapping.chat?.watch?.closed
+        ? 'file-type'
+        : !Array.isArray(record.files) || record.files.length < 1 || record.files.length > offer.maxFiles ||
+            !record.files.every(sessionFileId) || new Set(record.files).size !== record.files.length
+          ? 'file-many'
+          : Buffer.byteLength(plain) > SESSION_FILE_TEXT_BYTES || /[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(plain)
+            ? 'file-text' : undefined;
+      if (reason) {
+        refuse(reason);
+        // The workstation cannot skip the rejected input sequence.
+        this.#release(channel, 'released');
+        return;
+      }
+    }
     // S4: enforce deterministic terminal-reply allowlist (blocks OSC 52, DCS, APC) & 10/s rate limit.
     if (record.origin === 'terminal-reply') {
       const check = this.#authorizer.validateTerminalInput(
@@ -2966,6 +2984,7 @@ export class RemoteBroker {
       origin: record.origin,
       dataB64: record.dataB64,
       ...(record.chat === true ? { chat: true as const } : {}),
+      ...(record.files === undefined ? {} : { files: [...record.files] }),
     };
 
     if (!this.#auditGate) {
@@ -3112,6 +3131,9 @@ export class RemoteBroker {
       return;
     }
     if (left(opId)) return;
+    if (outbound.files && (!mapping.chat?.watch?.options?.files || mapping.chat.watch.closed)) {
+      return refuseAndRelease('file-type', opId);
+    }
     // §4.3.2 / SAT-16: the full mutate predicate is re-evaluated here and the
     // forward follows in the SAME synchronous turn — no await in between. A
     // kill, a lease deadline, an opt-out or a logout during the audit wait
