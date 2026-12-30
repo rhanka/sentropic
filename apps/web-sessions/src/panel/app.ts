@@ -1,6 +1,7 @@
 import './p0.js';
 import { call, element } from './client.js';
 import { showPages } from './pages.js';
+import { showRules } from './rules.js';
 import { sessionPanel } from './session.js';
 import { showSessions } from './sessions.js';
 import { showSites } from './sites.js';
@@ -15,4 +16,5 @@ main.prepend(bar);
 showSites(main);
 showSessions(main, sessionPanel(detail, bar, showPages(pages)));
 main.append(detail, pages);
+showRules(main);
 setInterval(() => { void call({ action: 'ping' }).catch(() => undefined); }, 25_000);

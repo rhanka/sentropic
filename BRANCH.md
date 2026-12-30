@@ -47,6 +47,6 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
   - [x] A10
   - [x] A11
   - [x] B9
-  - [ ] B10
+  - [x] B10
   - [ ] B11
 - [ ] **Final gates**: `validate-web-sessions`, `validate-llm-mesh`, review by another model family, owner's trial.
