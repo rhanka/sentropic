@@ -207,13 +207,36 @@ test('a return that is refused leaves a doubt: the same text can leave again, un
   assert.deepEqual([f.field.value, f.typed().length, f.field.readOnly], ['', 4, false]);
 });
 
-test('what is cleared here goes from the field alone', async (t) => {
-  const f = await doubted(t);
-  button(f.root, says('chat.clear')).click();
+function clearHere(root: HTMLElement) {
+  const trigger = button(root, says('chat.clear'));
+  const controls = trigger.parentElement!;
+  trigger.click();
+  button(controls, says('confirmation.confirm')).click();
+}
+
+test('what is cleared here goes from the field alone after confirmation', async (t) => {
+  const f = await session(t);
+  await f.send('Bonjour');
+  await f.wait(30_000);
+  const trigger = () => button(f.root, says('chat.clear'));
+  const review = trigger().parentElement!;
+  const writes = f.typed().length;
+  trigger().click();
   await f.wait();
-  assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('Bonjour'), f.typed().length], ['', false, says('chat.unconfirmed'), 2]);
+  const cancel = button(review, says('confirmation.cancel'));
+  assert.deepEqual([review.querySelector('h2')!.textContent, ...[...review.querySelectorAll('button')].map(button => button.textContent?.trim())],
+    [says('chat.clearTitle'), 'Valider', 'Annuler']);
+  assert.ok(button(review, 'Valider').classList.contains('danger'));
+  assert.ok(f.root.ownerDocument.activeElement === cancel);
+  cancel.click();
+  await f.wait();
+  assert.ok(f.root.ownerDocument.activeElement === trigger());
+  assert.deepEqual([f.field.value, f.field.readOnly, f.typed().length], ['Bonjour', true, writes]);
+  clearHere(f.root);
+  await f.wait();
+  assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('Bonjour'), f.typed().length], ['', false, says('chat.unconfirmed'), writes]);
   await f.send('Autre chose');
-  await f.answer(3, 'refused', 'text-left');
+  await f.answer(writes + 1, 'refused', 'text-left');
   assert.deepEqual([f.field.value, f.delivery('Autre chose')], ['Autre chose', says('chat.notSent') + ' ' + says('chat.why.text-left')]);
 });
 
@@ -223,7 +246,7 @@ test('a late answer to a text that was cleared here does not touch the next one,
       const f = await session(t);
       await f.send('Bonjour');
       await f.wait(30_000);
-      button(f.root, says('chat.clear')).click();
+      clearHere(f.root);
       await f.send('Autre chose');
       await f.answer(1, result, reason);
       assert.deepEqual([f.field.value, f.root.querySelectorAll('.doubt button').length, f.delivery('Autre chose')], ['Autre chose', 0, says('chat.sending')]);
@@ -237,7 +260,7 @@ test('a late answer to a text that was cleared here does not touch the next one,
     const f = await session(t);
     await f.send('Bonjour');
     await f.wait(30_000);
-    button(f.root, says('chat.clear')).click();
+    clearHere(f.root);
     await f.answer(1, 'uncertain');
     assert.deepEqual([f.field.value, f.field.readOnly, f.root.querySelectorAll('.doubt button').length, f.delivery('Bonjour')], ['', false, 0, says('chat.unconfirmed')]);
     assert.equal(f.root.textContent!.includes(says('control.checked')), false);
@@ -475,7 +498,7 @@ test('the field is never lost: each wait has an end, and what is in doubt is cle
       await f.wait(30_000);
       assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('Bonjour')], ['Bonjour', true, says('chat.unconfirmed')]);
       if (why.includes('cut')) assert.equal(button(f.root, says('chat.retry')).disabled, true);
-      button(f.root, says('chat.clear')).click();
+      clearHere(f.root);
       await f.wait();
       assert.deepEqual([f.field.value, f.field.readOnly, f.typed()], ['', false, ['Bonjour']]);
       f.write('Autre chose');
@@ -488,7 +511,7 @@ test('what is cleared leaves no button to press, also when control does not come
   const f = await doubted(t);
   f.socket.emit({ ...address, t: 'term.ctl.state', state: 'released', epoch: 7 } as never);
   await f.wait();
-  button(f.root, says('chat.clear')).click();
+  clearHere(f.root);
   f.socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-held' } as never);
   await f.wait();
   assert.equal(f.root.querySelector('#conversation')!.textContent!.includes(says('control.checked')), false);

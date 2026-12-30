@@ -77,7 +77,10 @@ test('a text in doubt waits in its session, whatever the person opens meanwhile,
   assert.deepEqual(f.says(), ['Bonjour', true, 3]);
   await f.arrives();
   assert.deepEqual([f.says(), f.typed()], [['Bonjour', true, 3], 1]);
-  button(f.root, 'Clear here').click();
+  const clear = button(f.root, 'Clear here');
+  const controls = clear.parentElement!;
+  clear.click();
+  button(controls, 'Confirm').click();
   await f.drawn();
   assert.deepEqual([f.says(), f.typed()], [['', false, 0], 1]);
 });

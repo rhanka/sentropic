@@ -515,6 +515,7 @@ export const messages = {
   'chat.retry': { en: 'Try again', fr: 'Réessayer' },
   'chat.takeBack': { en: 'Take my text back', fr: 'Reprendre mon texte' },
   'chat.clear': { en: 'Clear here', fr: 'Effacer ici' },
+  'chat.clearTitle': { en: 'Clear the draft here?', fr: 'Effacer le brouillon ici ?' },
   'chat.cleared': {
     en: 'Cleared here. If it was already written in the session, it stays there.',
     fr: 'Effacé ici. S’il était déjà écrit dans la session, il y reste.',

@@ -279,12 +279,13 @@ test('should stop the site without its keys, and show what the site answered unt
 
   button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
-  const panel = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
+  const panel = root.querySelector<HTMLElement>('[role="group"][aria-label="Disconnect Remote"]')!;
   assert.equal(panel.hidden, false);
   // Without its keys the site would open for no passkey, and only a new installation would bring it back.
   assert.equal(panel.querySelector('input, label'), null, 'nothing offers to revoke the keys');
-  assert.deepEqual([...panel.children].map((node) => node.textContent), [messages['stop.explain'].en, 'Confirm stop all', 'Cancel']);
-  button(root, 'Confirm stop all').click();
+  assert.deepEqual([...panel.children].map((node) => node.textContent), [messages['stop.remote'].en, messages['stop.explain'].en, 'Confirm', 'Cancel']);
+  assert.ok(button(panel, 'Confirm').classList.contains('st-button--danger'));
+  button(root, 'Confirm').click();
   const writing = [messages['stop.writing'].en];
   assert.deepEqual(told(root), writing, 'said at once');
   await flush();
@@ -326,7 +327,7 @@ test('should go on with a stop whose answer confirms nothing', async (t) => {
 
   button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
-  button(root, 'Confirm stop all').click();
+  button(root, 'Confirm').click();
   await flush();
   await flush();
   const [{ key: orderId }] = stopsOf(h);
@@ -355,7 +356,7 @@ test('should stop again after a stop and a recovery, without a reload', async (t
   const stop = async () => {
     button(root, messages['account.menu'].en).click();
     button(root, 'Stop all').click();
-    button(root, 'Confirm stop all').click();
+    button(root, 'Confirm').click();
     assert.equal(held(button(root, 'Stop all')), true, 'one request at a time');
     assert.deepEqual(told(root), [messages['stop.writing'].en], 'its progress is on screen');
     await flush();
@@ -392,7 +393,7 @@ test('should send one stop at a time, and lift nothing, until its answer is read
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const { root, sockets: [socket] } = h.fixture;
   const press = (node: HTMLElement) => node.dispatchEvent(new h.fixture.window.Event('click') as unknown as Event);
-  const review = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
+  const review = root.querySelector<HTMLElement>('[role="group"][aria-label="Disconnect Remote"]')!;
   socket.emit(connState(killed));
   const lift = button(root, recoveryButtonLabels.reactivate);
 
@@ -400,8 +401,8 @@ test('should send one stop at a time, and lift nothing, until its answer is read
   button(root, messages['account.menu'].en).click();
   stopAll.click();
   // The events are sent to the nodes themselves: a disabled button is not the only guard.
-  press(button(root, 'Confirm stop all'));
-  press(button(root, 'Confirm stop all'));
+  press(button(root, 'Confirm'));
+  press(button(root, 'Confirm'));
   await flush();
   assert.equal(stopsOf(h).length, 1, 'the first tap alone reaches the server');
   assert.equal(review.hidden, true);
@@ -425,7 +426,7 @@ test('should send one stop at a time, and lift nothing, until its answer is read
   assert.equal(button(root, recoveryButtonLabels.reactivate).disabled, false);
   button(root, messages['account.menu'].en).click();
   stopAll.click();
-  button(root, 'Confirm stop all').click();
+  button(root, 'Confirm').click();
   await flush();
   assert.equal(stopsOf(h).length, 2);
 
@@ -461,7 +462,7 @@ test('should send a stop again when it never answers, and say that everything ma
     const waits = [messages['stop.writing'].en, why];
     button(root, messages['account.menu'].en).click();
     button(root, 'Stop all').click();
-    button(root, 'Confirm stop all').click();
+    button(root, 'Confirm').click();
     await flush();
     h.scheduler.advance(9_999);
     assert.deepEqual([told(root), doubt(), signals[0]?.aborted], [waits, false, false], silent);
@@ -496,7 +497,7 @@ test('should drop the text of a silent stop with the lock, and never the stop it
   socket.emit(connState(killed));
   button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
-  button(root, 'Confirm stop all').click();
+  button(root, 'Confirm').click();
   await flush();
   assert.equal(doubt(), true);
   // The lock that lifts is the one of another stop: this one did not reach the site.
@@ -739,7 +740,7 @@ test('should name the action being confirmed, and say when its window never answ
   button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
   button(root, recoveryButtonLabels.unquarantine).click();
-  assert.equal(root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!.hidden, true, 'another choice closes the review');
+  assert.equal(root.querySelector<HTMLElement>('[role="group"][aria-label="Disconnect Remote"]')!.hidden, true, 'another choice closes the review');
   assert.ok(root.textContent!.includes('The stop was not sent.'));
   assert.match(notice(), /^Leaving quarantine\. Confirm with your passkey/);
   socket.emit(recoverState('unquarantine', { expiresAtMs: Date.now() + 1_500 }));
@@ -775,7 +776,7 @@ test('should say that a reviewed stop was not sent when a recovery takes its pla
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const { root, sockets: [socket] } = h.fixture;
-  const review = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
+  const review = root.querySelector<HTMLElement>('[role="group"][aria-label="Disconnect Remote"]')!;
   const stops = () => h.calls.filter((call) => call.url === '/api/v1/kill').length;
   const unsent = 'The stop was not sent.';
 
@@ -793,7 +794,7 @@ test('should say that a reviewed stop was not sent when a recovery takes its pla
 
   button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
-  button(root, 'Confirm stop all').click();
+  button(root, 'Confirm').click();
   assert.equal(root.textContent!.includes(unsent), false, 'this one is sent');
   await flush();
   assert.equal(stops(), 1);
@@ -1050,8 +1051,8 @@ test('should ask before it stops, and send nothing on opening, closing or an old
 
   button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
-  const stop = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
-  assert.equal(window.document.activeElement?.textContent, messages['stop.cancel'].en, 'Enter cancels');
+  const stop = root.querySelector<HTMLElement>('[role="group"][aria-label="Disconnect Remote"]')!;
+  assert.equal(window.document.activeElement?.textContent, messages['confirmation.cancel'].en, 'Enter cancels');
   assert.ok(page.closest('[inert]'), 'the terminal and the chat receive no key');
   [...stop.querySelectorAll('button')].at(-1)!.click();
   assert.deepEqual([stop.hidden, page.closest('[inert]')], [true, null]);
@@ -1065,9 +1066,9 @@ test('should ask before it stops, and send nothing on opening, closing or an old
   old.click();
   button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
-  assert.equal(stop.firstElementChild!.textContent, messages['stop.explain'].en);
+  assert.equal(stop.querySelector('p')!.textContent, messages['stop.explain'].en);
   assert.deepEqual(stopsOf(h), []);
-  button(root, 'Confirm stop all').click();
+  button(root, 'Confirm').click();
   await flush();
   assert.equal(stopsOf(h).length, 1);
 });

@@ -106,6 +106,7 @@
   - [x] Add a browser gate case for a single paste over the pending text.
   - [x] Attach the transcript echo to an identical resend when its own receipt confirms delivery.
   - [x] Use the submitted answer's delivery status while its question remains visible.
-- [ ] **Lot 10 — PR 1443 button review**
+- [x] **Lot 10 — PR 1443 button review**
   - [x] Put Confirm and Cancel in one equal-width row on question cards and retain the tool permission choices.
   - [x] Use action titles and simple buttons for Remote disconnect, session stop, terminal paste and workstation enrollment.
+  - [x] Require confirmation before clearing a draft and focus Cancel first.

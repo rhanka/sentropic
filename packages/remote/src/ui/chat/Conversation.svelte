@@ -39,6 +39,20 @@
 
   let copied = $state('');
   let partial = $state(false);
+  let clearReview = $state<{ id: number | undefined }>();
+  let clearTrigger = $state.raw<HTMLButtonElement>();
+
+  $effect(() => {
+    if (clearReview && (!doubt || clearReview.id !== recoveryId)) clearReview = undefined;
+  });
+
+  function focusCancel(button: HTMLButtonElement) { button.focus(); }
+
+  async function cancelClear() {
+    clearReview = undefined;
+    await tick();
+    clearTrigger?.focus();
+  }
 
   async function takeBack() {
     if (controls?.back === 'field') { actions?.takeBack(); await tick(); composer?.focus(); return; }
@@ -109,10 +123,16 @@
 {/snippet}
 {#snippet recoveryButtons()}
   <div class="doubt">
-    {#if doubt}
+    {#if doubt && clearReview && clearReview.id === recoveryId}
+      <h2>{messages['chat.clearTitle'][props.locale]}</h2>
+      <button type="button" class="danger" onclick={() => { clearReview = undefined; actions?.clear(); }}>
+        {messages['confirmation.confirm'][props.locale]}
+      </button>
+      <button type="button" use:focusCancel onclick={cancelClear}>{messages['confirmation.cancel'][props.locale]}</button>
+    {:else if doubt}
       <button type="button" disabled={!retries} onclick={() => actions?.retry()}>{messages['chat.retry'][props.locale]}</button>
       {@render reclaim()}
-      <button type="button" onclick={() => actions?.clear()}>{messages['chat.clear'][props.locale]}</button>
+      <button type="button" bind:this={clearTrigger} onclick={() => clearReview = { id: recoveryId }}>{messages['chat.clear'][props.locale]}</button>
     {:else}
       {#if unsure}<button type="button" onclick={() => { if (props.terminal.snapshot().unsure) props.terminal.acquire(); }}>
         {messages['control.checked'][props.locale]}
@@ -209,7 +229,9 @@
   .latest { position: absolute; right: 1rem; bottom: .5rem; }
   .older { align-self: center; }
   .doubt { display: flex; flex-wrap: wrap; }
+  .doubt h2 { flex-basis: 100%; font: 600 var(--remote-chat-button) var(--st-font-sans); }
   .doubt button { flex: 1 0 auto; }
+  .doubt .danger { color: var(--st-semantic-text-inverse); background: var(--st-semantic-action-danger); }
   .note:empty { position: absolute; }
   .note { margin: 0; padding: 0 1rem; font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
   @media (any-pointer: coarse) { .doubt button { min-height: 44px; } }

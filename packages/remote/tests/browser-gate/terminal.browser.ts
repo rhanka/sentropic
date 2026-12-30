@@ -132,7 +132,7 @@ test('should send a stop again to the next server before anything opens there, w
   });
   await page.getByRole('button', { name: fr('account.menu'), exact: true }).click();
   await page.getByRole('button', { name: fr('stop.allName'), exact: true }).click();
-  await page.getByRole('button', { name: fr('stop.confirm'), exact: true }).click();
+  await page.getByRole('button', { name: fr('confirmation.confirm'), exact: true }).click();
   await listed;
   const card = page.locator('.remote-latch-banner');
   await page.waitForTimeout(300);
@@ -164,7 +164,7 @@ test('should end writing with the general stop, and open its session again once 
     .then(() => page.waitForEvent('websocket')).then((link) => link.waitForEvent('framereceived'));
   await press('account.menu');
   await press('stop.allName');
-  await press('stop.confirm');
+  await press('confirmation.confirm');
   await lasts;
   await page.locator('.remote-latch-banner').getByText(/^Tu as tout arrêté à \d\d:\d\d$/).waitFor({ timeout: 5_000 });
   assert.equal(await page.locator('#conversation textarea:enabled, #conversation .compose button:enabled').count(), 0);
