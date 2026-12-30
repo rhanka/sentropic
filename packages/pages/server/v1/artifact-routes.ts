@@ -101,7 +101,7 @@ const listeningThen = {
 export async function withListening(tool: string, outcome: Awaited<ReturnType<ArtifactApp['execute']>>,
   follow: CommentsFollowPort, actor: SiteActor, site: string) {
   if (!outcome.ok || !publishTools.has(tool) || !follow.listeningFor) return outcome;
-  const body = outcome.result.body as { artifactId?: unknown };
+  const body = outcome.result.body as Record<string, unknown> & { artifactId?: unknown };
   if (typeof body?.artifactId !== 'string') return outcome;
   const artifactId = body.artifactId;
   const display = await follow.listeningFor(artifactId, actor).catch(() => null);
