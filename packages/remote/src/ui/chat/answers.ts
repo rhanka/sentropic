@@ -40,9 +40,9 @@ export interface Given {
   readonly refused?: { readonly request: string };
 }
 
-/** `allow-once` and `deny` are the words of the site. Any other value is the place of one option of the question. */
+/** `allow-once` and `deny` are the words of the site. Any other value is the list of the answers to the questions, as the site takes it. */
 const decisionOf = (value: string) => value === 'allow-once' || value === 'deny' ? { decision: value }
-  : { decision: 'allow-once', answers: [{ options: [Number(value)] }] };
+  : { decision: 'allow-once', answers: JSON.parse(value) };
 const isHere = ({ approvalId, argsDigest }: Card, requests: readonly Permission[]) =>
   requests.some(({ card }) => card?.approvalId === approvalId && card.argsDigest === argsDigest);
 

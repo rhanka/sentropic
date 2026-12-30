@@ -62,3 +62,20 @@ export function selections(groups: readonly Question[], entries: readonly ChatQu
   }
   return result;
 }
+
+/** The answers that a card sends, one for each question. Whatever the card does not offer is no answer. */
+export function chosenIn(groups: readonly Question[], value: string): Selection[] | undefined {
+  try {
+    const chosen: Selection[] = JSON.parse(value);
+    return chosen.length === groups.length && groups.every((group, at) => {
+      const { options, words } = chosen[at];
+      if (words !== undefined) return group.freeText && !options.length && words.trim() !== '';
+      return options.length > 0 && (group.multiSelect || options.length === 1) && new Set(options).size === options.length &&
+        options.every(place => Number.isInteger(place) && group.options[place] !== undefined);
+    }) ? chosen : undefined;
+  } catch { return undefined; }
+}
+
+/** What was answered, under the text of each question. */
+export const receiptOf = (chosen: readonly Selection[]) => chosen.map(({ options, words }, at): ChatQuestionAnswer => words === undefined
+  ? { fieldId: 'choice-' + at, type: 'selection', optionIds: options.map(String) } : { fieldId: 'choice-' + at, type: 'text', text: words });

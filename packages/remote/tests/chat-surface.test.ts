@@ -78,9 +78,9 @@ test('one complete question preserves option order and cannot grant outside that
   const question = { header: 'System', question: 'Where?', multiSelect: false,
     options: [{ label: 'Zulu', description: 'First' }, { label: 'Alpha', description: 'Second' }] };
   const card = render(permission('AskUserQuestion', { questions: [question] }));
-  assert.deepEqual(card.options?.map(({ label, value }) => [label, value]), [['Zulu', '0'], ['Alpha', '1']]);
-  for (const value of ['allow-once', '2', 'free', '1']) choose(card, value);
-  assert.deepEqual(answers, ['1']);
+  assert.deepEqual(card.questions?.map(({ options }) => options.map(({ label, value }) => [label, value])), [[['Zulu', '0'], ['Alpha', '1']]]);
+  for (const value of ['allow-once', '1', 'free', '[]', '[{"options":[2]}]', '[{"options":[0,1]}]', '[{"options":[1]},{"options":[0]}]', '[{"options":[1]}]']) choose(card, value);
+  assert.deepEqual(answers, ['[{"options":[1]}]']);
   for (const questions of [[{ ...question, multiSelect: true }], [question, question], [{ ...question, options: [] }]]) {
     const unsupported = surface().render(permission('AskUserQuestion', { questions }));
     assert.equal(unsupported.disabled, true);

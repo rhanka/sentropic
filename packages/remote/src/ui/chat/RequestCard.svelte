@@ -1,11 +1,12 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { ChatPermissionRequest, ChatQuestion, PERMISSION_LABELS_FR } from '@sentropic/design-system-svelte';
+  import type { ChatQuestionIntent } from '@sentropic/design-system-svelte';
   import type { ChatArgument } from '../ds/contract.ts';
   import { messages } from '../i18n/messages.ts';
   import type { Locale } from '../i18n/text.ts';
   import { guardAnswers } from './gesture.ts';
-  import { readable as text, questionFields, selections } from './questions.ts';
+  import { chosenIn, questionFields, readable as text, receiptOf, selections } from './questions.ts';
   import type { Intent } from './scroll.ts';
   import type { RequestBlock } from './thread.ts';
   import { words } from './words.ts';
@@ -70,10 +71,7 @@
 
   // Only the qualified single-choice form can be sent through the current session.
   const limits = { selections: 1, characters: 0 };
-  const groups = $derived(block.options && first ? [{
-    header: first.name ?? '', question: 'text' in first ? first.text : value(first),
-    options: block.options, multiSelect: false, freeText: false,
-  }] : []);
+  const groups = $derived(block.questions ?? []);
   function value(arg?: ChatArgument) {
     if (!arg) return '';
     return 'text' in arg ? text(arg.text) : arg.lines.map(line => text(line.text)).join('\n');
@@ -83,6 +81,11 @@
   function answer(value?: string) {
     if (!value || block.disabled || !offered || !block.expiresAt || block.expiresAt <= Date.now()) return;
     intent('st-permission-choice', { toolCallId: block.toolCallId, value });
+  }
+  function reply({ kind, answers = [] }: ChatQuestionIntent) {
+    if (kind === 'decline') return answer('deny');
+    const chosen = selections(groups, answers, limits);
+    if (chosen) answer(JSON.stringify(chosen));
   }
 </script>
 
@@ -99,19 +102,13 @@
           fields={offered ? questionFields(groups, limits, labels.alternative) : undefined}
           actions={offered ? [{ actionId: 'submit', kind: 'submit', label: labels.answer, variant: 'primary' },
             { actionId: 'deny', kind: 'decline', label: labels.skip }] : undefined}
-          answers={applied && block.chosen ? [block.chosen === 'deny'
-            ? { fieldId: 'choice-0', type: 'text', text: labels.skip }
-            : { fieldId: 'choice-0', type: 'selection', optionIds: [block.chosen] }] : undefined}
-          outcome={applied ? 'applied' : undefined}
-          onanswer={response => {
-            const chosen = selections(groups, response.answers ?? [], limits);
-            if (response.kind === 'decline') answer('deny');
-            else if (chosen?.length === 1 && chosen[0].options.length === 1) answer(String(chosen[0].options[0]));
-          }}>
+          answers={applied && block.chosen ? block.chosen === 'deny'
+            ? [{ fieldId: 'choice-0', type: 'text', text: labels.skip }]
+            : receiptOf(chosenIn(groups, block.chosen) ?? []) : undefined}
+          outcome={applied ? 'applied' : undefined} onanswer={reply}>
           {#if !offered}
             {#if error}<p role="alert">{error}</p>{:else if pending}<p role="status">{status}</p>{/if}
-            <p>{block.detail}</p><pre>{first ? value(first) : block.target}</pre>
-            {#each block.options ?? [] as option}<p>{text(option.label)}</p>{/each}
+            {#if first}<div class="told"><Arguments {args}/></div>{:else}<p>{block.detail}</p><pre>{block.target}</pre>{/if}
           {/if}
         </ChatQuestion>
       {:else}
@@ -149,4 +146,5 @@
   .seen { visibility: hidden; }
   p, pre { margin: .25rem 0; font-size: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   div :global(.st-chatQuestion__stack) { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .told :global(code) { font-family: inherit; }
 </style>

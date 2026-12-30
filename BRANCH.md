@@ -20,6 +20,7 @@
   - `packages/remote/src/chat/**`
   - `packages/remote/src/broker/broker.ts`
   - `packages/remote/src/ui/chat/**`
+  - `packages/remote/src/ui/ds/**`
   - `packages/remote/src/ui/i18n/messages.ts`
   - `packages/remote/tests/**`
   - `packages/remote/package.json`

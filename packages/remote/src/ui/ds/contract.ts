@@ -89,7 +89,7 @@ export interface ChatLine {
 }
 /** Ask: an argument of a call, made to be read. A text goes on under itself, never past the side. */
 export type ChatArgument = { readonly name?: ChatText } & ({ readonly text: ChatText } | { readonly lines: readonly ChatLine[] });
-/** An answer that the person can give with one tap. `description`: under the button, for an option of the agent. */
+/** An answer that the person can give with one tap. `description`: under the label, for an option of the agent. */
 export interface ChatChoice { readonly value: string; readonly label: ChatText; readonly description?: ChatText }
 export type ChatBlock =
   | {
@@ -115,8 +115,8 @@ export type ChatBlock =
     readonly choices: readonly ChatChoice[]; readonly controlled: true; readonly cancelValue: null; readonly disabled: boolean;
     /** Ask: `target` is whole, in fixed width, in a frame of its own: the button stays in reach under it. Empty: no frame. */
     readonly detail: string; readonly target: string;
-    /** Ask: with choices, the whole request, one argument after the other, then the options of a question. All of it in one frame. */
-    readonly args?: readonly ChatArgument[]; readonly options?: readonly ChatChoice[];
+    /** Ask: with choices, the whole request, one argument after the other. All of it in one frame. */
+    readonly args?: readonly ChatArgument[];
     /** Ask: the value that was chosen, and what became of it. */
     readonly chosen?: string; readonly status?: string;
     /** Ask: a line under both: the workstation cut them. */
