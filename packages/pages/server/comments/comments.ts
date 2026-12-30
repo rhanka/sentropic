@@ -697,7 +697,7 @@ export function openPagesComments<Actor>(
     const queryValid = admitted === 'listing' ? listing === 'valid'
       : !query || ((admitted === 'paged' || admitted === 'lifecycle-read') && pagedQuery);
     if (!queryValid) return invalid();
-    const { withGrant, pinReader, storedComment, approvalBasis } = storeOf(page);
+    const { withGrant, pinReader, storedComment, approvalBasis, head } = storeOf(page);
     const validKey = (key: unknown) => typeof key === 'string' && key.length > 0 && key.length <= 256;
     const isRevision = (expected: unknown) => typeof expected === 'object' && expected !== null &&
       isDeepStrictEqual(Object.keys(expected).sort(), ['kind', 'revisionHash']) &&
@@ -747,6 +747,9 @@ export function openPagesComments<Actor>(
       let body: Uint8Array<ArrayBuffer> | undefined;
       let dropLength = false;
       let noteThreadId: string | undefined;
+      // The checks that read the store, made again inside the write queue: a
+      // closing or an answer that settled meanwhile must be seen, never raced.
+      let recheck: (() => Promise<Response | undefined>) | undefined;
       let capability: 'read' | 'comment' | 'revise' | LifecycleCapability = 'read';
       if (creation || lifecycle || commentWrite) {
         let bytes = await readBytes(req);
@@ -760,6 +763,15 @@ export function openPagesComments<Actor>(
           if (decisionRef !== '' || !validKey(idempotencyKey) ||
               !isDeepStrictEqual(scope, page.scope) || !isDeepStrictEqual(expected, { kind: 'creation', aggregateVersion: 0 })) return invalid();
           await validateD1Creation(creation, content, page, undefined, pinReader);
+          recheck = async () => {
+            await validateD1Creation(creation, content, page, undefined, pinReader);
+            if (creation === 'comment' && !await storedComment(content.commentId)) {
+              const event = await head({ kind: 'lifecycle-events', objectKind: 'thread', objectId: content.threadId });
+              if (event && 'action' in event && event.action === 'archive')
+                return Response.json({ code: 'thread_closed' }, { status: 409 });
+            }
+            return undefined;
+          };
           capability = creation === 'annotation' ? 'revise' : 'comment';
         } else if (commentWrite) {
           const [, commentId, kind] = commentWrite;
@@ -805,6 +817,31 @@ export function openPagesComments<Actor>(
               dropLength = true;
             }
           }
+          recheck = async () => {
+            const fresh = await storedComment(commentId);
+            if (!fresh) return commentsMissing();
+            if (fresh.closed && !(!edit && page.canModerate))
+              return Response.json({ code: 'thread_closed' }, { status: 409 });
+            if (edit) {
+              await validateD1Creation('comment', envelope.content, page, undefined, pinReader);
+              if (originOf(fresh.attribution) === 'ai') {
+                const basis = await approvalBasis(commentId, envelope.expected.revisionHash);
+                if (!basis) return Response.json({ code: 'denied' }, { status: 403 });
+                if (basis.expectedText === null) return Response.json({ code: 'conflict' }, { status: 409 });
+                const text = envelope.content.body.text as string;
+                if (hasHiddenChars(text)) return Response.json({ code: 'hidden_characters' }, { status: 400 });
+                const sameText = sameCommentText(text, basis.expectedText) &&
+                  (originOf(basis.expectedAttribution) === 'ai' ||
+                    isDeepStrictEqual(basis.expectedAttribution, AI_APPROVED_SAME_TEXT_ATTRIBUTION));
+                envelope.content.provenance.attribution = sameText
+                  ? AI_APPROVED_SAME_TEXT_ATTRIBUTION : AI_APPROVED_NEW_TEXT_ATTRIBUTION;
+                bytes = Buffer.from(JSON.stringify(envelope), 'utf8');
+                body = new Uint8Array(bytes);
+                dropLength = true;
+              }
+            }
+            return undefined;
+          };
         } else {
           const [, threadId] = lifecycle!;
           if (!envelope || !isDeepStrictEqual(Object.keys(envelope).sort(),
@@ -826,13 +863,17 @@ export function openPagesComments<Actor>(
         }
         body = new Uint8Array(bytes);
       }
-      const headers = new Headers();
-      for (const [name, value] of Object.entries(req.headers)) {
-        if (value === undefined || (dropLength && name.toLowerCase() === 'content-length')) continue;
-        headers.set(name, Array.isArray(value) ? value.join(', ') : value);
-      }
-      const request = new Request(origin + tail + query, { method: req.method, headers, body });
-      const write = () => withGrant(capability, (runtime, grant) => runtime.fetch(grant, request), noteThreadId);
+      const write = async () => {
+        const refused = await recheck?.();
+        if (refused) return refused;
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(req.headers)) {
+          if (value === undefined || (dropLength && name.toLowerCase() === 'content-length')) continue;
+          headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+        }
+        const sent = new Request(origin + tail + query, { method: req.method, headers, body });
+        return withGrant(capability, (runtime, grant) => runtime.fetch(grant, sent), noteThreadId);
+      };
       const settled = capability === 'read' ? await write() : await writeQueue.runSerialized(page.pageId, write);
       return settled ?? Response.json({ code: 'denied' }, { status: 403 });
     } catch (error) {

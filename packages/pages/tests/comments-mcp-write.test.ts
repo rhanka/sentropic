@@ -160,3 +160,56 @@ test('an agent signed in as the page owner reads all comments, answers, closes a
     const crlfItem = (await mine('list')).structuredContent.items.find((item: any) => item.commentId === crlfId);
     assert.deepEqual([crlfItem.origin, crlfItem.approval?.sameText], ['ai_approved', true]);
   });
+
+test('an owner write racing an AI closing or answer is seen or comes after, never lost in between',
+  { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+    const { call, sign, idp } = await startReaderStack(t, 'pages_comment_race');
+    const owner = await sign('owner', 'Ada Owner');
+    const { artifactId } = await publishAndRead(call, owner, testHtml, html);
+    const ownerClient = await commentsClient(call, owner, artifactId);
+    const token = await idp.accessToken({ sub: 'owner', aud: site + '/api/v1/mcp/apps/pages',
+      scope: 'pages:artifacts:read pages:artifacts:write', client_id: 'pages-mcp' });
+    const agent = async (tool: string, args: object = {}) => {
+      const response = await call('/api/v1/mcp/apps/pages', { method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name: `artifacts_comments_${tool}`, arguments: { artifactId, ...args } } }) });
+      return response.status === 200 ? JSON.parse(response.body).result : { status: response.status };
+    };
+    const waitingSeen = async (threadId: string) =>
+      (await agent('list', { waiting: true })).structuredContent.items
+        .filter((item: any) => item.threadId === threadId).at(-1)?.seen as string | undefined;
+
+    // A new owner comment racing the AI closing of its thread: exactly one lands.
+    // Both landing would leave the new comment unannounced in the closed thread.
+    const first = await ownerClient.create('owner request one');
+    const seen1 = await waitingSeen(first.threadId);
+    assert.equal(typeof seen1, 'string', 'the waiting list gives the seen');
+    const extra = { threadId: first.threadId, commentId: randomUUID(), pins: first.pins };
+    const [closed, extraResponse] = await Promise.all([
+      agent('close', { threadId: first.threadId, seen: seen1 }),
+      ownerClient.post('/', ownerClient.wrap(ownerClient.contentOf(extra, 'also change the title'))),
+    ]);
+    assert.equal(closed.isError === false, extraResponse.status !== 200,
+      'the closing or the new comment lands, never both');
+    if (extraResponse.status === 200)
+      assert.equal(typeof await waitingSeen(first.threadId), 'string', 'the thread stays open and waits');
+    else
+      assert.ok(!(await ownerClient.texts(first.threadId)).some((r) => r.text === 'also change the title'),
+        'the refused comment is not in the closed thread');
+
+    // An owner edit racing the AI answer: the answer sees the edit or lands before it.
+    const second = await ownerClient.create('owner request two');
+    const seen2 = await waitingSeen(second.threadId);
+    assert.equal(typeof seen2, 'string');
+    const [answered, edited] = await Promise.all([
+      agent('reply', { threadId: second.threadId, body: 'on it', idempotencyKey: 'race-answer', seen: seen2 }),
+      ownerClient.edit(second, 'owner request two, edited'),
+    ]);
+    if (edited.status === 200 && answered.isError === false) {
+      const seenNow = await waitingSeen(second.threadId);
+      assert.ok(seenNow && seenNow !== seen2, 'the edit after the answer waits again under a new seen');
+    } else if (edited.status === 200) {
+      assert.equal(answered.structuredContent.code, 'comment_changed', 'the answer after the edit is refused');
+    }
+  });
