@@ -76,6 +76,57 @@ BEGIN
 END;
 $$;
 
+-- The account lock covers both the suspension lookup and the quota decision.
+CREATE FUNCTION "__SECURITY_SCHEMA__".security_count(
+  app_name text, account_key text, action_name text, per_minute integer, per_day integer,
+  steps integer[], remember_hours integer
+) RETURNS TABLE (
+  now_at timestamptz, admitted boolean, ends_at timestamptz, reasons jsonb,
+  minute_start timestamptz, minute_used integer, day_start timestamptz, day_used integer
+) LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+  current_count "__SECURITY_SCHEMA__".security_counts%ROWTYPE;
+BEGIN
+  PERFORM "__SECURITY_SCHEMA__".security_lock(app_name, account_key);
+  now_at := date_trunc('milliseconds', clock_timestamp());
+  SELECT NULLIF(state.ends_at, 'infinity'), s.reasons
+  INTO ends_at, reasons
+  FROM "__SECURITY_SCHEMA__".security_last_strike(app_name, account_key, steps, remember_hours, now_at) AS state
+  JOIN "__SECURITY_SCHEMA__".security_strikes AS s ON s.id = state.strike_id
+  WHERE state.ends_at > now_at;
+  IF FOUND THEN
+    admitted := false;
+    RETURN NEXT;
+    RETURN;
+  END IF;
+
+  SELECT c.* INTO current_count FROM "__SECURITY_SCHEMA__".security_counts AS c
+  WHERE c.app = app_name AND c.account = account_key AND c.action = action_name;
+  minute_start := current_count.minute_start;
+  minute_used := current_count.minute_used;
+  day_start := current_count.day_start;
+  day_used := current_count.day_used;
+  IF minute_start IS NULL OR now_at >= minute_start + interval '1 minute' THEN
+    minute_start := now_at;
+    minute_used := 0;
+  END IF;
+  IF day_start IS NULL OR now_at >= day_start + interval '24 hours' THEN
+    day_start := now_at;
+    day_used := 0;
+  END IF;
+  admitted := minute_used < per_minute AND day_used < per_day;
+  IF admitted THEN
+    INSERT INTO "__SECURITY_SCHEMA__".security_counts AS c
+      (app, account, action, minute_start, minute_used, day_start, day_used, admitted)
+    VALUES (app_name, account_key, action_name, minute_start, minute_used + 1, day_start, day_used + 1, true)
+    ON CONFLICT (app, account, action) DO UPDATE SET
+      minute_start = EXCLUDED.minute_start, minute_used = EXCLUDED.minute_used,
+      day_start = EXCLUDED.day_start, day_used = EXCLUDED.day_used;
+  END IF;
+  RETURN NEXT;
+END;
+$$;
+
 CREATE FUNCTION "__SECURITY_SCHEMA__".security_cancel(
   app_name text, account_key text, bad_ref text, operated_by text, steps integer[], remember_hours integer
 ) RETURNS void LANGUAGE plpgsql VOLATILE AS $$

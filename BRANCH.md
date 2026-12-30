@@ -27,4 +27,5 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 1**: settings, suspension, limits, strikes, tables, tests on both stores.
 - [ ] **Lot 3**: complete the 0.57.0 module follow-up checks.
+  - [x] Add the PostgreSQL quota decision.
 - [ ] **Lot 2**: CI green, review, publication on npm.
