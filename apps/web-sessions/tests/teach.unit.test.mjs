@@ -17,3 +17,15 @@ test('teaching generalizes turn markers and rejects private controls', async () 
     'button[aria-label="Stop generating"]', 'article[data-message-author-role="user"]',
     'article[data-message-author-role="assistant"]', null]);
 });
+
+test('teaching can use the owner-selected classes and localized controls without a recipe', async () => {
+  const selectors = await onPage(`<textarea></textarea><button type="submit">Send</button>
+    <div class="question"><p>Question</p></div><div class="answer"><p>Answer</p></div>
+    <button aria-label="Stop streaming">Stop</button>`, ['page/teach'], () => {
+    const steps = ['composer', 'send', 'user', 'assistant', 'stop'];
+    const nodes = document.querySelectorAll('textarea, button, p');
+    return Array.from(nodes, (node, index) => fixture.teachSelector(node, steps[index])?.selector);
+  });
+  assert.deepEqual(Array.from(selectors), ['textarea', 'button[type="submit"]', 'div.question', 'div.answer',
+    'button[aria-label="Stop streaming"]']);
+});

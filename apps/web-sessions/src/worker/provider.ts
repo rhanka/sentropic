@@ -35,11 +35,14 @@ export function createBrowserProvider({ descriptor, store, port, maxChars = 30_0
     const target = await port.locate(record);
     return typeof target !== 'string' && target.address !== record.address ? 'wrong_session' : target;
   }
-  async function readBound(record: SessionRecord, before?: string) {
+  async function readBound(record: SessionRecord, before?: string, completion?: Record<string, unknown>) {
     const target = checked<PageTarget>(await locate(record));
     const page = await port.read(target, record, before);
     if (!samePage(target, checked<PageTarget>(await locate(record)))) throw new Error('wrong_session');
-    if (before === undefined) await store.savePage(record.id, page);
+    const state = completion?.state === 'complete' ? 'complete' as const : 'doubtful' as const;
+    if (before === undefined) await store.savePage(record.id, completion ? {
+      ...page, turns: page.turns.map(turn => turn.role === 'assistant' && turn.key === completion.turnKey ? { ...turn, state } : turn),
+    } : page);
     return page;
   }
 
@@ -129,7 +132,7 @@ export function createBrowserProvider({ descriptor, store, port, maxChars = 30_0
           if (combined.aborted) { yield refused('stopped'); return; }
           if (typeof current === 'string') { yield refused(current); return; }
           if (!samePage(target, current)) { yield refused('wrong_session'); return; }
-          if (event.type === 'done') await readBound(record);
+          if (event.type === 'done') await readBound(record, undefined, event.data.metadata);
           yield event;
           if (event.type === 'done' || event.type === 'refused') return;
         }
@@ -141,7 +144,9 @@ export function createBrowserProvider({ descriptor, store, port, maxChars = 30_0
       follows.get(id)?.abort();
       try {
         const record = await recordFor(id);
-        return record ? await port.stop(checked<PageTarget>(await locate(record)), record) : 'nothing_running';
+        if (!record) return 'nothing_running';
+        const target = await locate(record);
+        return target === 'not_open' ? 'nothing_running' : await port.stop(checked<PageTarget>(target), record);
       } catch { return 'uncertain'; }
     },
     async resume(id, signal) { return readBound(await this.open({ id }, signal)); },

@@ -19,8 +19,8 @@ export function createPageChannel() {
   const request = <T>(target: PageTarget, command: PageCommand) =>
     browser.tabs.sendMessage<T>(target.tabId, command, { documentId: target.documentId });
   const ping = (target: PageTarget) => request<{ ok?: boolean }>(target, { type: 'web-sessions:page', action: 'ping' });
-  const cancel = (target: PageTarget) => {
-    void request(target, { type: 'web-sessions:page', action: 'cancel' }).catch(() => undefined);
+  const cancel = (target: PageTarget, operation?: 'send' | 'follow') => {
+    void request(target, { type: 'web-sessions:page', action: 'cancel', operation }).catch(() => undefined);
   };
 
   async function targetForTab(tabId: number, address: string): Promise<PageTarget> {
@@ -112,14 +112,16 @@ export function createPageChannel() {
         async send(target, record, input, signal, press) {
           const { tabId } = target;
           if (sending.has(tabId)) return { inputId: input.inputId, disposition: 'refused', reason: 'busy' };
-          const abort = () => cancel(target);
+          const abort = () => cancel(target, 'send');
           sending.set(tabId, { target, sessionId: record.id, handle: { inputId: input.inputId, press } });
           try {
             await ensurePage(target);
             const binding = await options.binding(record);
             signal.throwIfAborted();
             signal.addEventListener('abort', abort, { once: true });
-            const reply = await request<Delivery | { reason: Refusal }>(target, { type: 'web-sessions:page', action: 'send', binding, request: input });
+            const reply = await request<Delivery | { reason: Refusal }>(target, {
+              type: 'web-sessions:page', action: 'send', binding, request: input, labels: text.strip,
+            });
             return 'disposition' in reply ? reply : { inputId: input.inputId, disposition: 'refused', reason: reply.reason };
           } finally { signal.removeEventListener('abort', abort); sending.delete(tabId); }
         },
@@ -163,7 +165,7 @@ export function createPageChannel() {
             clearInterval(heartbeat);
             signal.removeEventListener('abort', abort);
             following.delete(tabId);
-            if (!finished) cancel(target);
+            if (!finished) cancel(target, 'follow');
           }
         },
         async stop(target, record) {
