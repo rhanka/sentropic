@@ -26,14 +26,17 @@ async function visibilityJson(pages: PublicPages, artifactId: string, actor: Sit
   const contact = pages.settings.contact;
   const access = blocked ? pageVisibility('private') : pageVisibility(visibility, state, currentCheck?.verdict);
   const ownerAccount = isOwner && !blocked ? account : undefined;
+  const pageReasons = blocked ? [] : state?.reasons ?? (refused ? currentCheck?.reasons : undefined) ?? [];
   return Response.json({
     ...access, state: ownerAccount?.suspension ? 'suspended' : windowState(access.publicState),
     publicReleaseId, checkedReleaseId, isOwner, blocked,
     publicUrl: pages.publicUrl(artifactId, visibility === 'private' || blocked ? 'neutral' : visibility),
-    reasons: blocked ? [] : ownerAccount?.suspension ? refusalReasons(ownerAccount.suspension) : state?.reasons ?? (refused ? currentCheck?.reasons : undefined) ?? [],
+    reasons: ownerAccount?.suspension ? refusalReasons(ownerAccount.suspension) : pageReasons,
+    ...(ownerAccount?.suspension && { pageReasons }),
     counts: Boolean(ownerAccount && currentCheck?.verdict === 'bad'),
     causedSuspension: isOwner && actor.admin && causedSuspension,
     ...(isOwner && openEligibility && { openEligibility }),
+    ...(isOwner && openEligibility === 'limit_exceeded' && { maxOpenPages: pages.settings.maxOpenPages }),
     ...(ownerAccount && { next: ownerAccount.next }),
     ...(ownerAccount?.suspension && { suspension: refusalDetails(ownerAccount.suspension) }),
     ...(contact && { contact, reportUrl: reportUrl(contact, artifactId) }),

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { openingNotes, publicAccessCopy as copy, publicReasonLabels, publicRetryNote } from '../../core/src/public-access-copy.ts';
 import type { Reason } from './public-rules.ts';
 
 const style = `/* Plain pages of Sentropic Pages: open, close, block, delete, refusals. No script, no outside file.
@@ -100,12 +101,12 @@ const brand = `<header><svg class="brand-logo" width="32" height="32" viewBox="0
 type Label = readonly [fr: string, en: string, icon: keyof typeof icons];
 const publishingFailed = ['Publication impossible', 'Publishing failed', 'alert'] as const;
 const headings = {
-  question: ['Rendre publique ?', 'Make public?', 'open'],
+  question: [...copy.openTitle, 'open'],
   open: ['Page publique', 'Public page', 'open'],
   checking: ['Vérification…', 'Checking…', 'checking'],
-  refused: ['Page refusée', 'Page refused', 'alert'],
+  refused: [...copy.refused, 'alert'],
   closed: ['Page privée', 'Private page', 'lock'],
-  suspended: ['Publication suspendue', 'Publishing suspended', 'clock'],
+  suspended: [...copy.suspended, 'clock'],
   rate_limited: ['Trop d’essais', 'Too many attempts', 'clock'],
   invalid_request: ['Lien incorrect', 'Invalid link', 'alert'],
   page_not_found: ['Page introuvable', 'Page not found', 'alert'],
@@ -131,12 +132,12 @@ const headings = {
 } satisfies Record<string, Label>;
 
 const controls = {
-  publish: ['Rendre publique', 'Make public', 'open'],
-  close: ['Rendre privée', 'Make private', 'lock'],
-  cancel: ['Annuler', 'Cancel', 'cancel'],
+  publish: [...copy.open, 'open'],
+  close: [...copy.close, 'lock'],
+  cancel: [...copy.cancel, 'cancel'],
   view: ['Voir', 'View', 'view'],
-  retry: ['Réessayer', 'Try again', 'refresh'],
-  refresh: ['Actualiser', 'Refresh', 'refresh'],
+  retry: [...copy.retry, 'refresh'],
+  refresh: [...copy.refresh, 'refresh'],
   block: ['Bloquer', 'Block', 'lock'],
   unblock: ['Débloquer', 'Unblock', 'open'],
   accept: ['Accepter', 'Accept', 'accept'],
@@ -147,20 +148,6 @@ const controls = {
   sign_in: ['Connexion', 'Sign in', 'account'],
   delete: ['Supprimer', 'Delete', 'cancel'],
 } satisfies Record<string, Label>;
-
-const reasonLabels = {
-  password_field: ['Champ de mot de passe', 'Password field'],
-  card_field: ['Champ de carte bancaire', 'Card number field'],
-  program_link: ['Programme ou commande à lancer', 'Program or command to run'],
-  leaves_page: ['Redirection automatique vers un site', 'Automatic redirect to another site'],
-  hidden_code: ['Code caché', 'Hidden code'],
-  secret: ['Clé secrète', 'Secret key'],
-  too_large: ['Page trop volumineuse', 'Page too large'],
-  collects: ['Données sensibles envoyées ailleurs', 'Sensitive data sent elsewhere'],
-  administrator: ['Refus par un administrateur', 'Refused by an administrator'],
-  not_checked: ['Vérification impossible', 'Unable to check'],
-  markup_limit: ['Balisage trop volumineux', 'Markup too large'],
-} satisfies Record<Reason['code'] | NonNullable<Reason['detail']>, [string, string]>;
 
 export type PlainScreen = keyof typeof headings;
 export type PlainAction = { code: keyof typeof controls } & ({ href: string } | { post: string | null });
@@ -198,25 +185,16 @@ function locale(acceptLanguage: string | null | undefined) {
 }
 type Say = (fr: string, en: string) => string;
 
-function retry(say: Say, seconds: number) {
-  const wait = seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.ceil(seconds / 60)} min`
-    : seconds < 86400 ? `${Math.ceil(seconds / 3600)} h` : say(`${Math.ceil(seconds / 86400)} j`, `${Math.ceil(seconds / 86400)} d`);
-  return say(`Réessayez dans ${wait}.`, `Try again in ${wait}.`);
-}
-
 const reportSubject = (id: string) => `[Signalement Pages] ${id}`;
 export const reportUrl = (contact: string, id: string) =>
   `mailto:${encodeURIComponent(contact)}?subject=${encodeURIComponent(reportSubject(id))}`;
 
 function screenText(say: Say, screen: PlainScreen, values: Values) {
   switch (screen) {
-    case 'question': return [
-      say('Tout le monde pourra lire et copier cette page.', 'Anyone can read and copy this page.'),
-      say('Chaque nouvelle version vérifiée sera publique.', 'Each checked version will be public.'),
-    ];
+    case 'question': return openingNotes.map(([fr, en]) => say(fr, en));
     case 'checking': return [say('Quelques secondes.', 'A few seconds.')];
-    case 'suspended': return values.retryAfterSeconds == null ? [] : [retry(say, values.retryAfterSeconds)];
-    case 'rate_limited': return [retry(say, values.retryAfterSeconds ?? 0)];
+    case 'suspended': return values.retryAfterSeconds == null ? [] : [publicRetryNote(say, values.retryAfterSeconds)];
+    case 'rate_limited': return [publicRetryNote(say, values.retryAfterSeconds ?? 0)];
     case 'provider_unavailable': return [say('Réessayez plus tard.', 'Try again later.')];
     case 'email_not_verified': return [say('Votre adresse e-mail n’est pas vérifiée.', 'Your email address is unverified.')];
     case 'limit_exceeded': return [say(`Vous avez atteint la limite de ${values.maxOpenPages} pages publiques.`,
@@ -272,11 +250,11 @@ export function plainScreen(language: string | null | undefined, screen: PlainSc
   const notes = screenText(say, screen, values);
   const body = (title ? paragraph(`<strong>${escaped(title)}</strong>`) : '') +
     (values.artifactId ? paragraph(`<small>${escaped(values.artifactId)}</small>`) : '') +
-    (reason ? paragraph(say(...reasonLabels[reason.detail ?? reason.code])) : '') +
+    (reason ? paragraph(say(...publicReasonLabels[reason.detail ?? reason.code])) : '') +
     notes.map(paragraph).join('') +
-    (values.administratorRequired ? paragraph(say('Contactez un administrateur.', 'Contact an administrator.')) : '') +
+    (values.administratorRequired ? paragraph(say(...copy.administrator)) : '') +
     (reason?.path === undefined ? '' : codeBox(plainLine(reason.path) + (reason.line === undefined ? '' : `:${reason.line}`))) +
-    (values.previous ? paragraph(say('L’ancienne version reste visible.', 'The previous version stays visible.')) : '') +
+    (values.previous ? paragraph(say(...copy.previous)) : '') +
     (values.address ? codeBox(values.address) : '') +
     (screen === 'public_root' ? rootText(say, values.contact ?? '') : '') +
     (values.actions?.length ? `<div class="plain-actions">${values.actions.map((action) => renderAction(say, action)).join('')}</div>` : '');
