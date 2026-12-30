@@ -490,7 +490,7 @@ export function openPagesComments<Actor>(
     let rows: ArtifactCommentRow[] = [];
     let chars = 0;
     let truncated = false;
-    let partial = false;
+    let partial = false as boolean;
     const trim = () => {
       const bounded = boundArtifactComments(rows);
       rows = bounded.rows;

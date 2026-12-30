@@ -166,7 +166,7 @@ test('the four publication tools carry listening for the owner, in each state; n
       async (take) => take({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { artifactId } } }, () => {}));
     return (await response!.json()).result;
   };
-  const command = `cluster-mesh pages follow --site ${site} --page ${artifactId} --as <your instance>`;
+  const command = `cluster-mesh pages follow --site ${site} --page ${artifactId} --as <your instance> --once`;
   for (const wanted of ['nobody', 'quiet', 'on', 'stopped'] as State[]) {
     state = wanted;
     const answer = await call('artifacts_publish');

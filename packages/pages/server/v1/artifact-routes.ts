@@ -109,7 +109,7 @@ export async function withListening(tool: string, outcome: Awaited<ReturnType<Ar
   const listening = {
     state: display.state, session: display.instance,
     lastSeen: display.askedAt === null ? null : new Date(display.askedAt).toISOString(),
-    command: `cluster-mesh pages follow --site ${site} --page ${artifactId} --as <your instance>`,
+    command: `cluster-mesh pages follow --site ${site} --page ${artifactId} --as <your instance> --once`,
     then: listeningThen[display.state],
   };
   return { ...outcome, result: { ...outcome.result, body: { ...body, listening } } };
@@ -270,7 +270,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         const input = need ? await read(({ params }) => (params as Record<string, unknown>).arguments) : args.arguments;
         const answered = await host.invoke(name, input ?? {}, actor);
         const visible = publicPages ? await withVisibility(name, answered, publicPages) : answered;
-        const result = follow ? await withListening(name, visible, follow, actor, site) : visible;
+        const result = follow ? await withListening(name, visible, follow, actor, new URL(request.url).origin) : visible;
         const projected = projectArtifactHttpOutcome(result, true).body;
         return reply({ isError: !result.ok, structuredContent: projected,
           content: [{ type: 'text', text: JSON.stringify(projected) }] });
