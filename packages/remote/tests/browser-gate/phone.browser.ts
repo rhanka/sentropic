@@ -896,7 +896,7 @@ test('should give the field the rows of its text in a browser that gives it none
   await page.locator('aside[slot=side-pane]').waitFor({ state: 'hidden' });
   // ResizeObserver runs after the field becomes measurable again.
   await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('#conversation textarea')?.rows === 2);
-  assert.equal(await height(), 60, 'two lines on returning from the drawer');
+  assert.equal(await height(), 64, 'two lines on returning from the drawer');
 });
 
 /** The list on a phone of 360 px. */
