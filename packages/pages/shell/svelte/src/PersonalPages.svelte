@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ConfirmationDialog from './ConfirmationDialog.svelte';
+  import DialogActions from './DialogActions.svelte';
   import { onMount, tick } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { Alert, Button, EmptyState, Input, Link, Modal, Tabs } from '@sentropic/design-system-svelte';
@@ -9,7 +11,9 @@
   import ArtifactPublication from './ArtifactPublication.svelte';
   import CompactPageRow from './CompactPageRow.svelte';
   import PublishVersion from './PublishVersion.svelte';
+  import PublicAccessDialog from './PublicAccessDialog.svelte';
   import Sharing from './Sharing.svelte';
+  import type { AccessChoice, VisibilityData } from './public-access.ts';
 
   let { account }: { account: SiteAccount } = $props();
   const workspaceRef = 'personal';
@@ -26,6 +30,7 @@
   let versionPage = $state<PageSummary>();
   let versionBusy = $state(false);
   let moderationPage = $state<PageSummary>();
+  let visibilityRequest = $state<{ entry: PageSummary; choice: AccessChoice }>();
   let deleting = $state<PageSummary>();
   let deleteError = $state('');
   let publishing = $state(false);
@@ -40,10 +45,9 @@
   const all = $derived($translate('Toutes les pages', 'All pages'));
   const publishLabel = $derived($translate('Publier', 'Publish'));
   const publicationTitle = $derived($translate('Publier une page', 'Publish a page'));
-  const cancel = $derived($translate('Annuler', 'Cancel'));
   const close = $derived($translate('Fermer', 'Close'));
   const canPublish = $derived(account.approved && !account.readOnly);
-  const modalOpen = $derived(publishing || creatingArtifact || !!versionPage || !!moderationPage || !!deleting);
+  const modalOpen = $derived(publishing || creatingArtifact || !!versionPage || !!moderationPage || !!deleting || !!visibilityRequest);
   const primary = $derived.by(() => {
     if (adminView) return account.artifacts && !account.readOnly ? 'access' : undefined;
     if (!account.approved || (!account.artifacts && account.readOnly)) return undefined;
@@ -69,6 +73,21 @@
     dialogReturnFocus = opener;
     if (adminView) moderationPage = entry;
     else versionPage = entry;
+  }
+
+  function openVisibility(entry: PageSummary, choice: AccessChoice, opener: HTMLElement) {
+    dialogReturnFocus = opener;
+    visibilityRequest = { entry, choice };
+  }
+
+  function updateVisibility({ visibility, publicState, olderVersionVisible, publicClosed }: VisibilityData) {
+    const id = visibilityRequest?.entry.id;
+    entries = entries?.map((entry) => entry.id === id ? { ...entry, visibility, publicState, olderVersionVisible, publicClosed } : entry);
+  }
+
+  function closeVisibility() {
+    visibilityRequest = undefined;
+    void restoreDialogFocus();
   }
 
   async function closeVersions(refresh = false, url?: string) {
@@ -230,14 +249,6 @@
     }
   }
 
-  // Modal 0.75.1 always focuses its close button and always uses role="dialog".
-  // This confirmation starts on the safe action and announces the page title.
-  function focusCancel(node: HTMLElement) {
-    const modal = node.closest('.st-modal');
-    modal?.setAttribute('role', 'alertdialog');
-    modal?.querySelector<HTMLButtonElement>('.st-modal__close')?.setAttribute('disabled', '');
-    void tick().then(() => node.querySelector('button')?.focus());
-  }
 </script>
 
 {#snippet pageList()}
@@ -262,6 +273,7 @@
         {#each entries as entry (entry.id)}
           <CompactPageRow {entry} {primary} {busy} phone={phone.current} canDelete={!account.readOnly}
             onprimary={(opener) => openPrimary(entry, opener)} onremove={(opener) => openDelete(entry, opener)}
+            onvisibility={account.artifacts && canPublish && (!adminView || entry.isOwner) ? (choice, opener) => openVisibility(entry, choice, opener) : undefined}
             oncopy={announce} />
         {/each}
       </ul>
@@ -295,6 +307,11 @@
   <div class="pages-sr-only" role="status">{announcement}</div>
 </main>
 
+{#if visibilityRequest}
+  <PublicAccessDialog pageId={visibilityRequest.entry.id} title={visibilityRequest.entry.title} request={visibilityRequest.choice}
+    onupdate={updateVisibility} onclose={closeVisibility} />
+{/if}
+
 {#if publishing}
   <Modal open class="pages-modal" title={publicationTitle} closeLabel={close} dismissible={!busy} onclose={closePublishing}>
     <form id="publish-form" class="field-stack" onsubmit={publish}>
@@ -310,23 +327,18 @@
     {/if}
     {#if uploadError}<Alert tone="error" title={uploadError} />{/if}
     {#snippet footer()}
-      <Button variant="secondary" onclick={closePublishing} disabled={busy}>{cancel}</Button>
-      <Button type="submit" form="publish-form" disabled={busy || !title.trim() || !file || !!fileError}>{publishLabel}</Button>
+      <DialogActions {busy} ondismiss={closePublishing}
+        submit={{ form: 'publish-form', label: publishLabel, disabled: !title.trim() || !file || !!fileError }} />
     {/snippet}
   </Modal>
 {/if}
 
 {#if deleting}
   {@const entry = deleting}
-  <Modal open class="pages-modal pages-confirm" title={$translate('Supprimer cette page ?', 'Delete this page?')}
-    closeLabel={close} aria-describedby="pages-delete-title" dismissible={!busy} onclose={closeDelete}>
-    <p id="pages-delete-title">{entry.title}</p>
+  <ConfirmationDialog title={$translate('Supprimer la page ?', 'Delete the page?')} description={entry.title}
+    danger {busy} oncancel={closeDelete} onaccept={(event) => remove(entry, event.currentTarget)}>
     {#if deleteError}<Alert tone="error" title={deleteError} />{/if}
-    {#snippet footer()}
-      <div use:focusCancel><Button variant="secondary" onclick={closeDelete} disabled={busy}>{cancel}</Button></div>
-      <Button variant="danger" onclick={(event) => remove(entry, event.currentTarget)} disabled={busy}>{$translate('Supprimer', 'Delete')}</Button>
-    {/snippet}
-  </Modal>
+  </ConfirmationDialog>
 {/if}
 
 {#if account.artifacts && (versionPage || creatingArtifact)}

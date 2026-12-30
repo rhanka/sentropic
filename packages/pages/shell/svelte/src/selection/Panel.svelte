@@ -71,8 +71,7 @@
     return () => cancelAnimationFrame(frame);
   });
   let panel = $state<HTMLElement>();
-  const pageUrl = location.href.split('#')[0];
-  const follow = $derived(followView(review.follow ?? null, $locale, pageUrl));
+  const follow = $derived(followView(review.follow ?? null, $locale));
   const followIcons = { agent: Bot, clock: Clock, pause: Pause, off: CircleDashed };
   const agentLabel = $derived($translate('Agent', 'Agent'));
   let followBusy = $state(false);
@@ -175,8 +174,8 @@
       <div class="head-actions">
         {#if follow}
           {@const FollowIcon = followIcons[follow.icon]}
-          <Tooltip content={follow.title ?? follow.status} placement="bottom">
-            <IconButton size="sm" disabled={review.writing} aria-label={`${agentLabel} : ${follow.status}${follow.title ? '. ' + follow.title : ''}`}
+          <Tooltip content={follow.state} placement="bottom" class={menuOpen ? 'follow-tip-hidden' : ''}>
+            <IconButton size="sm" disabled={review.writing} aria-label={`${agentLabel} : ${follow.status}`}
               aria-haspopup="menu" aria-expanded={menuOpen} onclick={toggleMenu} onkeydown={menuKeydown}>
               <FollowIcon size={17} aria-hidden="true"/>
             </IconButton>
@@ -270,7 +269,8 @@
   header {display:flex; align-items:center; justify-content:space-between; padding:5px 10px 5px 14px; min-height:42px}
   h2 {font:600 14px/1.3 var(--st-font-display)}
   .head-actions {display:flex; align-items:center; gap:4px}
-  .follow-status {padding:8px 12px 2px; font-size:14px; color:var(--muted); white-space:nowrap}
+  .follow-status {margin:0; padding:10px 12px; font-size:14px; color:var(--muted); white-space:normal; overflow-wrap:anywhere}
+  :global(.follow-tip-hidden .st-tooltip__content) {visibility:hidden}
   .follow-note {padding:0 14px 8px; color:var(--muted); text-align:center; overflow-wrap:anywhere}
   button.summary {font-family:inherit}
   .tabs {display:flex; align-items:center; justify-content:space-between; padding-inline:10px;

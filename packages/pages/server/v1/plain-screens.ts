@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { openingNotes, publicAccessCopy as copy, publicLimitNote, publicReasonLabels, publicRetryNote } from '../../core/src/public-access-copy.ts';
 import type { Reason } from './public-rules.ts';
 
 const style = `/* Plain pages of Sentropic Pages: open, close, block, delete, refusals. No script, no outside file.
@@ -39,6 +40,7 @@ h1 { margin-bottom: .25rem; font-size: 1.375rem; line-height: 1.25; }
   background: var(--page); border: 1px solid var(--line); border-radius: .375rem;
   font-family: ui-monospace, monospace;
 }
+.plain-address { overflow: visible; white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .plain-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; margin-top: .25rem; }
 form { margin: 0; }
 a { display: inline-block; color: var(--link); text-underline-offset: .15em; }
@@ -100,12 +102,12 @@ const brand = `<header><svg class="brand-logo" width="32" height="32" viewBox="0
 type Label = readonly [fr: string, en: string, icon: keyof typeof icons];
 const publishingFailed = ['Publication impossible', 'Publishing failed', 'alert'] as const;
 const headings = {
-  question: ['Rendre publique ?', 'Make public?', 'open'],
+  question: [...copy.openTitle, 'open'],
   open: ['Page publique', 'Public page', 'open'],
   checking: ['Vérification…', 'Checking…', 'checking'],
-  refused: ['Page refusée', 'Page refused', 'alert'],
+  refused: [...copy.refused, 'alert'],
   closed: ['Page privée', 'Private page', 'lock'],
-  suspended: ['Publication suspendue', 'Publishing suspended', 'clock'],
+  suspended: [...copy.suspended, 'clock'],
   rate_limited: ['Trop d’essais', 'Too many attempts', 'clock'],
   invalid_request: ['Lien incorrect', 'Invalid link', 'alert'],
   page_not_found: ['Page introuvable', 'Page not found', 'alert'],
@@ -119,6 +121,7 @@ const headings = {
   own_account: ['Action impossible', 'Action unavailable', 'alert'],
   blocked: ['Compte bloqué', 'Account blocked', 'lock'],
   block: ['Bloquer le compte ?', 'Block account?', 'lock'],
+  unblock: ['Débloquer le compte ?', 'Unblock account?', 'open'],
   accept: ['Accepter la version ?', 'Accept this version?', 'accept'],
   refuse: ['Refuser la version ?', 'Refuse this version?', 'alert'],
   lift: ['Lever la suspension ?', 'Lift the suspension?', 'clock'],
@@ -131,12 +134,12 @@ const headings = {
 } satisfies Record<string, Label>;
 
 const controls = {
-  publish: ['Rendre publique', 'Make public', 'open'],
-  close: ['Rendre privée', 'Make private', 'lock'],
-  cancel: ['Annuler', 'Cancel', 'cancel'],
+  publish: [...copy.open, 'open'],
+  close: [...copy.close, 'lock'],
+  cancel: [...copy.cancel, 'cancel'],
   view: ['Voir', 'View', 'view'],
-  retry: ['Réessayer', 'Try again', 'refresh'],
-  refresh: ['Actualiser', 'Refresh', 'refresh'],
+  retry: [...copy.retry, 'refresh'],
+  refresh: [...copy.refresh, 'refresh'],
   block: ['Bloquer', 'Block', 'lock'],
   unblock: ['Débloquer', 'Unblock', 'open'],
   accept: ['Accepter', 'Accept', 'accept'],
@@ -147,20 +150,6 @@ const controls = {
   sign_in: ['Connexion', 'Sign in', 'account'],
   delete: ['Supprimer', 'Delete', 'cancel'],
 } satisfies Record<string, Label>;
-
-const reasonLabels = {
-  password_field: ['Champ de mot de passe', 'Password field'],
-  card_field: ['Champ de carte bancaire', 'Card number field'],
-  program_link: ['Programme ou commande à lancer', 'Program or command to run'],
-  leaves_page: ['Redirection automatique vers un site', 'Automatic redirect to another site'],
-  hidden_code: ['Code caché', 'Hidden code'],
-  secret: ['Clé secrète', 'Secret key'],
-  too_large: ['Page trop volumineuse', 'Page too large'],
-  collects: ['Données sensibles envoyées ailleurs', 'Sensitive data sent elsewhere'],
-  administrator: ['Refus par un administrateur', 'Refused by an administrator'],
-  not_checked: ['Vérification impossible', 'Unable to check'],
-  markup_limit: ['Balisage trop volumineux', 'Markup too large'],
-} satisfies Record<Reason['code'] | NonNullable<Reason['detail']>, [string, string]>;
 
 export type PlainScreen = keyof typeof headings;
 export type PlainAction = { code: keyof typeof controls } & ({ href: string } | { post: string | null });
@@ -185,8 +174,8 @@ const attribute = (text: string) => escaped(text).replaceAll('&#38;', '&amp;');
 const plainLine = (text: string) => text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
   .replace(/[\s\p{Cc}]+/gu, ' ').trim();
 const paragraph = (text: string) => `<p>${text}</p>`;
-const codeBox = (text: string) =>
-  `<code class="plain-value" tabindex="0" title="${attribute(text)}">${escaped(text)}</code>`;
+const codeBox = (text: string, address = false) =>
+  `<code class="plain-value${address ? ' plain-address' : ''}" tabindex="0" title="${attribute(text)}">${escaped(text)}</code>`;
 
 function locale(acceptLanguage: string | null | undefined) {
   for (const language of (acceptLanguage ?? '').toLowerCase().split(',')) {
@@ -198,29 +187,19 @@ function locale(acceptLanguage: string | null | undefined) {
 }
 type Say = (fr: string, en: string) => string;
 
-function retry(say: Say, seconds: number) {
-  const wait = seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.ceil(seconds / 60)} min`
-    : seconds < 86400 ? `${Math.ceil(seconds / 3600)} h` : say(`${Math.ceil(seconds / 86400)} j`, `${Math.ceil(seconds / 86400)} d`);
-  return say(`Réessayez dans ${wait}.`, `Try again in ${wait}.`);
-}
-
 const reportSubject = (id: string) => `[Signalement Pages] ${id}`;
 export const reportUrl = (contact: string, id: string) =>
   `mailto:${encodeURIComponent(contact)}?subject=${encodeURIComponent(reportSubject(id))}`;
 
 function screenText(say: Say, screen: PlainScreen, values: Values) {
   switch (screen) {
-    case 'question': return [
-      say('Tout le monde pourra lire et copier cette page.', 'Anyone can read and copy this page.'),
-      say('Chaque nouvelle version vérifiée sera publique.', 'Each checked version will be public.'),
-    ];
+    case 'question': return openingNotes.map(([fr, en]) => say(fr, en));
     case 'checking': return [say('Quelques secondes.', 'A few seconds.')];
-    case 'suspended': return values.retryAfterSeconds == null ? [] : [retry(say, values.retryAfterSeconds)];
-    case 'rate_limited': return [retry(say, values.retryAfterSeconds ?? 0)];
-    case 'provider_unavailable': return [say('Réessayez plus tard.', 'Try again later.')];
-    case 'email_not_verified': return [say('Votre adresse e-mail n’est pas vérifiée.', 'Your email address is unverified.')];
-    case 'limit_exceeded': return [say(`Vous avez atteint la limite de ${values.maxOpenPages} pages publiques.`,
-      `You’ve reached the limit of ${values.maxOpenPages} public pages.`)];
+    case 'suspended': return values.retryAfterSeconds == null ? [] : [publicRetryNote(say, values.retryAfterSeconds)];
+    case 'rate_limited': return [publicRetryNote(say, values.retryAfterSeconds ?? 0)];
+    case 'provider_unavailable': return [say('Réessaie plus tard.', 'Try again later.')];
+    case 'email_not_verified': return [say('Ton adresse e-mail n’est pas vérifiée.', 'Your email address is unverified.')];
+    case 'limit_exceeded': return [publicLimitNote(say, values.maxOpenPages)];
     case 'pages_read_only': return [say('Les pages sont en lecture seule.', 'Pages are read-only.')];
     case 'not_confirmed': return [say('Le changement reste à confirmer.', 'The change is unconfirmed.')];
     case 'not_published': return [say('Cette page n’a aucune version publiée.', 'This page has no published version.')];
@@ -234,10 +213,10 @@ function screenText(say: Say, screen: PlainScreen, values: Values) {
     case 'refuse': return [say('Cette version sera refusée.', 'This version will be refused.'),
       ...(values.refusalSuspends ? [say('La publication sera aussi suspendue.', 'Publishing will also be suspended.')] : [])];
     case 'lift': return [say('Le compte pourra réessayer.', 'The account can try again.')];
-    case 'delete_sign_in': return [say('Votre adresse e-mail doit être vérifiée.', 'Your email address must be verified.')];
-    case 'delete_invalid': return [say('Utilisez un nouveau lien ou un autre compte.', 'Use a new link or another account.')];
+    case 'delete_sign_in': return [say('Ton adresse e-mail doit être vérifiée.', 'Your email address must be verified.')];
+    case 'delete_invalid': return [say('Utilise un nouveau lien ou un autre compte.', 'Use a new link or another account.')];
     case 'delete_approved': return [say('La page n’est pas encore supprimée.', 'The page is not deleted yet.'),
-      say('Dites à votre assistant de terminer.', 'Tell your assistant to finish.')];
+      say('Dis à ton assistant de terminer.', 'Tell your assistant to finish.')];
     case 'delete': return [say('Plus personne n’aura accès à la page.', 'No one will have access to the page.'),
       say('C’est définitif.', 'This is permanent.')];
     default: return [];
@@ -248,15 +227,18 @@ function rootText(say: Say, contact: string) {
   const url = reportUrl(contact, '<page id>').replace('%40', '@');
   const link = `<a href="${attribute(url)}">${escaped(plainLine(contact))}</a>`;
   return paragraph(say('Chaque page est écrite par son propriétaire.', 'Each page is written by its owner.')) + paragraph(say(
-    `Pour en signaler une, envoyez son lien à ${link}.`, `To report one, send its link to ${link}.`));
+    `Pour en signaler une, envoie son lien à ${link}.`, `To report one, send its link to ${link}.`));
 }
 
-function renderAction(say: Say, action: PlainAction) {
+const confirmationScreens = new Set<PlainScreen>(['question', 'block', 'unblock', 'accept', 'refuse', 'lift', 'delete']);
+
+function renderAction(say: Say, action: PlainAction, confirmation: boolean, focusCancel: boolean) {
   const [fr, en, name] = controls[action.code];
-  const label = icon(name) + say(fr, en);
+  const cancel = confirmation && action.code === 'cancel';
+  const label = cancel ? say(...copy.cancel) : confirmation && 'post' in action ? say(...copy.confirm) : icon(name) + say(fr, en);
   if ('href' in action) {
     const secondary = action.code === 'publish' ? '' : ' secondary';
-    return `<a href="${attribute(action.href)}" class="plain-button${secondary}">${label}</a>`;
+    return `<a href="${attribute(action.href)}" class="plain-button${secondary}"${cancel && focusCancel ? ' autofocus' : ''}>${label}</a>`;
   }
   const target = action.post === null ? '' : ` action="${attribute(action.post)}"`;
   return `<form method="post"${target}><button>${label}</button></form>`;
@@ -269,17 +251,19 @@ export function plainScreen(language: string | null | undefined, screen: PlainSc
   const heading = say(fr, en);
   const title = plainLine(values.title ?? '') || values.fallbackTitle;
   const reason = values.reason;
+  const reasonLabel: readonly [string, string] | undefined = reason && publicReasonLabels[reason.detail ?? reason.code];
   const notes = screenText(say, screen, values);
   const body = (title ? paragraph(`<strong>${escaped(title)}</strong>`) : '') +
     (values.artifactId ? paragraph(`<small>${escaped(values.artifactId)}</small>`) : '') +
-    (reason ? paragraph(say(...reasonLabels[reason.detail ?? reason.code])) : '') +
+    (reasonLabel ? paragraph(say(...reasonLabel)) : '') +
     notes.map(paragraph).join('') +
-    (values.administratorRequired ? paragraph(say('Contactez un administrateur.', 'Contact an administrator.')) : '') +
+    (values.administratorRequired ? paragraph(say(...copy.administrator)) : '') +
     (reason?.path === undefined ? '' : codeBox(plainLine(reason.path) + (reason.line === undefined ? '' : `:${reason.line}`))) +
-    (values.previous ? paragraph(say('L’ancienne version reste visible.', 'The previous version stays visible.')) : '') +
-    (values.address ? codeBox(values.address) : '') +
+    (values.previous ? paragraph(say(...copy.previous)) : '') +
+    (values.address ? codeBox(values.address, true) : '') +
     (screen === 'public_root' ? rootText(say, values.contact ?? '') : '') +
-    (values.actions?.length ? `<div class="plain-actions">${values.actions.map((action) => renderAction(say, action)).join('')}</div>` : '');
+    (values.actions?.length ? `<div class="plain-actions">${values.actions
+      .map((action) => renderAction(say, action, confirmationScreens.has(screen), screen === 'delete')).join('')}</div>` : '');
   return new Response(
     `<!doctype html><html lang="${lang}"><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1"><title>${heading}</title><style>${style}</style>
