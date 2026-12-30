@@ -446,3 +446,44 @@ test('the JSON window can still read visibility during a read-only period', asyn
   const answer = await call(path('private'), { method: 'POST', headers });
   assert.deepEqual([answer.status, JSON.parse(answer.body)], [503, { error: { code: 'pages_read_only' } }]);
 });
+
+test('a refused page that is still private offers a way back to the page', async (t) => {
+  const { call, sign, state } = await fixture(t);
+  const Cookie = await sign('owner');
+  const back = `href="/p/${id}"`;
+  state.refusal = 'check_refused';
+  const answer = await call(path('neutral'), { method: 'POST', headers: { ...sameOrigin(site), Cookie } });
+  assert.equal(answer.status, 409);
+  assert.ok(answer.body.includes(back), answer.body);
+  state.refusal = '';
+  state.verdict = 'refused';
+  const show = async () => (await call(path('private'), { headers: { Cookie } })).body;
+  const refused = await show();
+  assert.match(refused, /Page refusée/);
+  assert.ok(refused.includes(back), refused);
+  state.account = { next: { minutes: 60 }, suspension: { code: 'suspended', retryAt: '2026-12-30T12:01:00Z', retryAfterSeconds: 60, reasons: [] } };
+  const suspended = await show();
+  assert.match(suspended, /Publication suspendue/);
+  assert.ok(suspended.includes(back), suspended);
+  // An open page is closed instead: it has the button that makes it private.
+  state.visibility = 'neutral';
+  const open = await show();
+  assert.ok(!open.includes(back) && open.includes('<form method="post" action="?to=private">'), open);
+});
+
+test('the address without a parameter shows the present state, and changes nothing', async (t) => {
+  const { call, sign, state } = await fixture(t);
+  const Cookie = await sign('owner');
+  const bare = `/p/${id}/visibility`;
+  const read = async (address: string) => { const { status, body } = await call(address, { headers: { Cookie } }); return { status, body }; };
+  for (const visibility of ['private', 'neutral'] as const) {
+    state.visibility = visibility;
+    assert.deepEqual(await read(bare), await read(path('private')));
+    assert.equal((await read(bare)).status, 200);
+  }
+  assert.equal((await call(bare, { method: 'POST', headers: { ...sameOrigin(site), Cookie } })).status, 400);
+  assert.equal(state.visibility, 'neutral');
+  const anonymous = await call(bare);
+  assert.deepEqual([anonymous.status, anonymous.headers.location],
+    [303, `/auth/login?${new URLSearchParams({ return_to: `${bare}?to=private` })}`]);
+});
