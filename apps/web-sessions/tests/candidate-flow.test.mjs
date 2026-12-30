@@ -57,6 +57,7 @@ async function approveRule(panel, source, destination) {
   await button(rule, 'Envoyer').click();
   await approve(panel);
   assert.match(await singleNewMessage(destination.site, original), /Message de la session Essai ChatGPT[\s\S]*Vérifie le programme\.$/);
+  await button(rule, 'Envoyer').waitFor({ state: 'hidden' });
 }
 
 test('candidate runs the five conversations, offline comments and an approval rule in full Chromium', async () => {
@@ -78,6 +79,9 @@ test('candidate runs the five conversations, offline comments and an approval ru
       const state = await fixtureState(sessions[name].site);
       assert.equal(state.running, false);
       assert.equal(state.stops, 2, `${name} received its second native Stop`);
+    }
+    for (const [name, { site }] of Object.entries(sessions)) {
+      assert.equal((await fixtureState(site)).messages.length, ['Claude', 'Vibe'].includes(name) ? 2 : 1, name);
     }
 
     await panel.close();

@@ -30,6 +30,7 @@ export async function exerciseSite(context, panel, worker, config) {
   await panel.getByLabel('Nom du compte', { exact: true }).fill('Synthétique');
   await panel.getByLabel('Type de compte', { exact: true }).selectOption('personal');
   await button(panel, 'Valider').click();
+  await conversations(panel).locator('option:checked').filter({ hasText: `Essai ${config.name}` }).waitFor({ state: 'attached' });
   await button(panel, 'Lire').click();
   await visible(panel, `Réponse initiale ${config.name}.`);
   const id = await conversations(panel).inputValue();
