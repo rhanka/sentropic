@@ -409,7 +409,9 @@ export function openPagesComments<Actor>(
       const { withGrant, head, pinReader } = storeOf(page);
       const { threadId } = command;
       const post = async (capability: 'comment' | LifecycleCapability, tail: string, body: object) => {
-        const named = (body as { action?: unknown }).action === 'restore' ? threadId : undefined;
+        // Only the page owner writes here, as themself or through their AI: a reopening names its thread.
+        const ownerAccount = principal === scope.workspaceId.replace(/^personal:/, '');
+        const named = (body as { action?: unknown }).action === 'restore' && ownerAccount ? threadId : undefined;
         const response = await withGrant(capability, (runtime, grant) => runtime.fetch(grant, new Request('http://comments.internal' + tail, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })), named);
         // 403 on an answer whose thread was just read: its identifier belongs to an answer deleted since.
@@ -882,6 +884,7 @@ export function openPagesComments<Actor>(
                   (expected as { kind?: unknown }).kind === 'revision' &&
                   typeof (expected as { revisionHash?: unknown }).revisionHash === 'string' &&
                   ((expected as { revisionHash: string }).revisionHash.length > 0))) return invalid();
+          // A reopening names its thread only when the page owner does it (the AI path above is the same account).
           if (action === 'restore' && isOwner) noteThreadId = threadId;
           capability = action === 'archive' ? (archiveKind === 'personal' ? 'personal-archive' : 'shared-archive') : 'shared-restore';
         }

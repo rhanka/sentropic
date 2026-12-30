@@ -89,3 +89,46 @@ test('through the routes: a reader comment keeps the number, a reopening by the 
   assert.equal((await guestClient.thread(question.threadId, 'restore', JSON.parse(closedAgain.body).hash)).status, 200);
   assert.equal((await askLatest(reopened.latest)).latest, reopened.latest, 'a reopening by a reader does not renumber');
 });
+
+test('through the routes: a reopening by the owner AI changes the number, a reopening by a reader does not',
+  { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+    const { call, sign: signIn, idp, db } = await startReaderStack(t, 'pages_follow_named_ai');
+    const owner = await signIn('owner', 'Ada Owner');
+    const { artifactId, post } = await publishAndRead(call, owner, testHtml, expectedHtml);
+    const guestCookie = await signIn('guest', 'Bob Guest');
+    assert.equal((await post('/api/artifacts_set_access', { pageId: artifactId, email: 'guest@example.test', role: 'commenter' })).status, 204);
+    await readPublishedPage(call, guestCookie, artifactId, { grantConsent: true, expectedHtml });
+    const ownerClient = await commentsClient(call, owner, artifactId);
+    const guestClient = await commentsClient(call, guestCookie, artifactId);
+    const question = await ownerClient.create('please change this');
+    const principal = principalOf({ iss: idp.issuer, sub: 'owner' } as SiteActor);
+    assert.equal((await createFollowRows(db, 'pages-preprod').accept({ artifactId, key, principal })).ok, true);
+    const askLatest = async (stored: number) => {
+      const answer = await call(`/api/follow/${artifactId}`, { headers: questionHeaders(artifactId, String(stored)) });
+      assert.equal(answer.status, 200, answer.body);
+      return JSON.parse(answer.body) as { waiting: number; latest: number };
+    };
+    const token = await idp.accessToken({ sub: 'owner', aud: site + '/api/v1/mcp/apps/pages',
+      scope: 'pages:artifacts:write', client_id: 'pages-mcp' });
+    const reopenByAi = async (threadId: string) => {
+      const response = await call('/api/v1/mcp/apps/pages', { method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name: 'artifacts_comments_reopen', arguments: { artifactId, threadId } } }) });
+      assert.equal(response.status, 200, response.body);
+      return JSON.parse(response.body).result;
+    };
+    const first = await askLatest(0);
+    assert.deepEqual([first.waiting, first.latest > 0], [1, true]);
+    const closedByOwner = await ownerClient.thread(question.threadId, 'archive');
+    assert.equal(closedByOwner.status, 200, closedByOwner.body);
+    const reopenedByAi = await reopenByAi(question.threadId);
+    assert.deepEqual(reopenedByAi.structuredContent, { threadId: question.threadId, threadState: 'open', changed: true });
+    const afterAi = await askLatest(first.latest);
+    assert.ok(afterAi.latest > first.latest, 'a reopening by the owner AI renumbers the waiting comment');
+    assert.equal(afterAi.waiting, 1);
+    const closedAgain = await ownerClient.thread(question.threadId, 'archive');
+    assert.equal(closedAgain.status, 200, closedAgain.body);
+    assert.equal((await guestClient.thread(question.threadId, 'restore', JSON.parse(closedAgain.body).hash)).status, 200);
+    assert.equal((await askLatest(afterAi.latest)).latest, afterAi.latest, 'a reopening by a reader does not renumber');
+  });
