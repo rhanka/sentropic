@@ -37,7 +37,7 @@ export type ReadJson = <T>(take: (input: Record<string, unknown>, again: () => v
 export type PagesArtifactHost = Pick<Application, 'profile' | 'confirmation' | 'upload'> & {
   storageScopeId: string;
   actor(request: Request): Promise<Actor | null>;
-  invoke(tool: ArtifactsToolName, args: unknown, actor: Actor): ReturnType<ArtifactApp['execute']>;
+  invoke(tool: ArtifactsToolName, args: unknown, actor: Actor, listVisibility?: boolean): ReturnType<ArtifactApp['execute']>;
 };
 
 const error = (status: number, code: string) => Response.json({ code }, { status });
@@ -367,7 +367,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     const refused = need && await claimStorage(need, actor, turn);
     if (refused) return refused;
     const input = need ? await read(({ workspaceRef: _checked, ...given }) => given) : args;
-    const result = projectArtifactHttpOutcome(await host.invoke(name, input, actor), true);
+    const result = projectArtifactHttpOutcome(await host.invoke(name, input, actor,
+      name === 'artifacts_list' && publicPages !== null), true);
     return Response.json(result.body, { status: result.status });
   };
 }

@@ -78,7 +78,7 @@ export type PageCheckRow = {
 export const pageCheckColumns = `v.visibility, c.release_id AS present, visible.id AS shown, k.verdict,
   ('bad' IS NOT DISTINCT FROM (${lastDecision('a.id')})) AS admin_closed`;
 export const pageCheckJoins = `LEFT JOIN pages_app.artifact_principals page_owner ON page_owner.storage_scope_id=a.storage_scope_id
-    AND page_owner.actor_id=a.owner_id AND page_owner.approved AND a.lifecycle_state='active'
+    AND page_owner.actor_id=a.owner_id AND page_owner.approved AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL
   LEFT JOIN pages_app.public_pages v ON v.artifact_id=a.id AND page_owner.actor_id IS NOT NULL
   LEFT JOIN pages_app.public_checks k ON k.release_id=c.release_id AND page_owner.actor_id IS NOT NULL
     AND (k.decided_by IS NOT NULL OR k.rules >= $3)
@@ -106,8 +106,8 @@ export function pageVisibility(visibility: Visibility, state?: PublicState, verd
   };
 }
 
-export function listedVisibility(row: PageCheckRow): PageVisibility {
-  return pageVisibility(row.visibility ?? 'private', publicState(row), checkedState(row)?.verdict);
+export function listedVisibility(row: PageCheckRow, includePrivateRefusal = true): PageVisibility {
+  return pageVisibility(row.visibility ?? 'private', publicState(row), includePrivateRefusal ? checkedState(row)?.verdict : undefined);
 }
 
 /** The only place that decides whether everyone can open a page. */
