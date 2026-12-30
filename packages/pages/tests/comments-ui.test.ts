@@ -422,60 +422,56 @@ test('reader composer on a block without data-anchor-id shows a human label, not
   });
 
 const at = (day: number, hour: number, minute: number) => new Date(2026, 11, day, hour, minute).getTime();
-const followNow = at(29, 12, 0);
 const followOf = (state: ReaderFollowState['state'], extra: Partial<ReaderFollowState> = {}): ReaderFollowState => ({
   state, session: 'claude:desk:0123456789ab', lastSeen: at(29, 9, 12), waiting: 'unknown',
   receivedAt: null, refreshedAt: null, ...extra,
 });
 
 test('the agent icon status is short, in tu form, in both languages', () => {
-  const url = 'https://example.test/p/1';
-  const view = (state: ReaderFollowState, language: 'fr' | 'en') => followView(state, language, url, followNow);
+  const view = (state: ReaderFollowState, language: 'fr' | 'en') => followView(state, language);
   const on = followOf('on', { waiting: 2, receivedAt: at(29, 9, 24) });
-  assert.equal(view(on, 'fr')?.status, '\u00c0 l\u2019\u00e9coute \u00b7 2 en attente');
-  assert.equal(view(on, 'en')?.status, 'Listening \u00b7 2 waiting');
-  assert.equal(view(on, 'fr')?.title, 'Re\u00e7u \u00e0 09:24');
-  assert.equal(view(on, 'en')?.title, 'Received at 9:24 AM');
+  assert.equal(view(on, 'fr')?.status, '\u00c0 l\u2019\u00e9coute \u00b7 2 non lus');
+  assert.equal(view(on, 'en')?.status, 'Listening \u00b7 2 unread');
   assert.equal(view(on, 'fr')?.icon, 'agent');
   assert.deepEqual(view(on, 'fr')?.action, { kind: 'stop', label: 'Suspendre' });
   assert.deepEqual(view(on, 'en')?.action, { kind: 'stop', label: 'Pause' });
   assert.equal(view(followOf('quiet'), 'fr')?.status, 'Absent depuis 09:12');
   assert.equal(view(followOf('quiet'), 'en')?.status, 'Away since 9:12 AM');
+  assert.equal(view(followOf('quiet', { waiting: 2 }), 'fr')?.status, 'Absent depuis 09:12 \u00b7 2 non lus');
   assert.equal(view(followOf('quiet'), 'fr')?.icon, 'clock');
   assert.equal(view(followOf('quiet', { lastSeen: null }), 'fr')?.status, 'Absent');
   assert.equal(view(followOf('quiet', { lastSeen: null }), 'en')?.status, 'Away');
-  assert.equal(view(followOf('quiet', { lastSeen: null }), 'fr')?.title,
-    `Dis \u00e0 ta session : \u00ab \u00c9coute cette page \u00bb ${url}`);
   assert.equal(view(followOf('nobody', { session: null, lastSeen: null }), 'fr')?.status, 'Aucun agent');
   assert.equal(view(followOf('nobody', { session: null, lastSeen: null }), 'en')?.status, 'No agent');
   assert.equal(view(followOf('nobody', { session: null, lastSeen: null }), 'fr')?.action, undefined);
-  assert.equal(view(followOf('quiet', { lastSeen: null, waiting: 3 }), 'fr')?.status, 'Absent \u00b7 3 en attente');
+  assert.equal(view(followOf('quiet', { lastSeen: null, waiting: 3 }), 'fr')?.status, 'Absent \u00b7 3 non lus');
   for (const state of [on, followOf('quiet'), followOf('quiet', { lastSeen: null }),
     followOf('stopped', { waiting: 1 }), followOf('nobody', { session: null, lastSeen: null, waiting: 3 })]) {
     for (const language of ['fr', 'en'] as const) {
       const shown = view(state, language);
-      assert.ok((shown?.status.length ?? 99) <= 30, `status of 30 characters at most: ${shown?.status}`);
-      assert.ok(!/vous/i.test(`${shown?.status} ${shown?.title ?? ''}`), 'never vous');
+      assert.ok(shown && shown.state.split(' ').length <= 3, `state of three words at most: ${shown?.state}`);
+      assert.ok(!/https?:/.test(`${shown.state} ${shown.status}`), 'never an address');
+      assert.ok(!/vous/i.test(`${shown?.status}`), 'never vous');
     }
   }
 });
 
 test('the agent icon resumes a stopped sending, with its short status', () => {
   const stopped = followOf('stopped', { waiting: 1 });
-  assert.equal(followView(stopped, 'fr', '', followNow)?.status, 'Suspendu \u00b7 1 en attente');
-  assert.equal(followView(stopped, 'en', '', followNow)?.status, 'Paused \u00b7 1 waiting');
-  assert.equal(followView(stopped, 'fr', '', followNow)?.icon, 'pause');
-  assert.deepEqual(followView(stopped, 'fr', '', followNow)?.action, { kind: 'resume', label: 'Reprendre' });
-  assert.deepEqual(followView(stopped, 'en', '', followNow)?.action, { kind: 'resume', label: 'Resume' });
+  assert.equal(followView(stopped, 'fr')?.status, 'Suspendu \u00b7 1 non lu');
+  assert.equal(followView(stopped, 'en')?.status, 'Paused \u00b7 1 unread');
+  assert.equal(followView(stopped, 'fr')?.icon, 'pause');
+  assert.deepEqual(followView(stopped, 'fr')?.action, { kind: 'resume', label: 'Reprendre' });
+  assert.deepEqual(followView(stopped, 'en')?.action, { kind: 'resume', label: 'Resume' });
 });
 
 test('the agent icon leaves the number out when unknown, and shows nothing to another reader', () => {
-  assert.equal(followView(followOf('on', { waiting: 'unknown' }), 'fr', '', followNow)?.status, '\u00c0 l\u2019\u00e9coute');
-  assert.equal(followView(followOf('on', { waiting: 0 }), 'en', '', followNow)?.status, 'Listening');
-  assert.equal(followView(followOf('on', { waiting: 'partial' }), 'fr', '', followNow)?.status, '\u00c0 l\u2019\u00e9coute \u00b7 \u2026 en attente');
-  assert.equal(followView(followOf('on', { waiting: 'partial' }), 'en', '', followNow)?.status, 'Listening \u00b7 \u2026 waiting');
-  assert.equal(followView(null, 'fr', '', followNow), null, 'no follow for another reader, no icon');
-  assert.equal(followView(null, 'en', '', followNow), null);
+  assert.equal(followView(followOf('on', { waiting: 'unknown' }), 'fr')?.status, '\u00c0 l\u2019\u00e9coute');
+  assert.equal(followView(followOf('on', { waiting: 0 }), 'en')?.status, 'Listening');
+  assert.equal(followView(followOf('on', { waiting: 'partial' }), 'fr')?.status, '\u00c0 l\u2019\u00e9coute \u00b7 \u2026 non lus');
+  assert.equal(followView(followOf('on', { waiting: 'partial' }), 'en')?.status, 'Listening \u00b7 \u2026 unread');
+  assert.equal(followView(null, 'fr'), null, 'no follow for another reader, no icon');
+  assert.equal(followView(null, 'en'), null);
 });
 
 test('the open page asks the context again when its panel opens after loading', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {

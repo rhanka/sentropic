@@ -18,6 +18,8 @@ PAGES_PG_IMAGE = $(shell sed -nE 's/^ *image: (postgres:17-alpine@sha256:[0-9a-f
 PAGES_DB_PROJECT = sentropic-$(ENV)-pages
 # The last log of each ENV stays here, in the ignored root tmp/.
 PAGES_DB_STATE := $(abspath $(PAGES_PACKAGE_DIR)/../../tmp/pages-db)
+PAGES_PUBLIC_ACCESS_SCREENSHOTS ?=
+PAGES_DB_SCREENSHOTS = $(if $(filter 1,$(PAGES_PUBLIC_ACCESS_SCREENSHOTS)),$(PAGES_DB_STATE)/$(ENV)-public-access-screenshots)
 PAGES_FOLLOW_SCREENSHOTS ?=
 PAGES_DB_FOLLOW_SCREENSHOTS = $(if $(filter 1,$(PAGES_FOLLOW_SCREENSHOTS)),$(PAGES_DB_STATE)/$(ENV)-comment-follow-screenshots)
 PAGES_DB_DOCKER_TESTS := pinned postgres boots, answers and is cleaned up|ledger applies, reruns as no-op, aborts drift and rolls back failure
@@ -47,6 +49,7 @@ test-pages-db: SHELL := /bin/bash
 test-pages-db: check-pages-db-env ## Run the Pages suites against a throwaway PostgreSQL (SCOPE=<test files> narrows)
 	@set -euo pipefail; pg="$(PAGES_DB_PROJECT)-pg-1"; suite="$(PAGES_DB_PROJECT)-suite-1"; watcher=; status=0; \
 	state="$(PAGES_DB_STATE)/$(ENV)"; log="$$state.log"; mkdir -p "$(PAGES_DB_STATE)"; : > "$$log"; : > "$$state.lost"; : > "$$state.client"; \
+	$(if $(PAGES_DB_SCREENSHOTS),mkdir -p "$(PAGES_DB_SCREENSHOTS)";) \
 	$(if $(PAGES_DB_FOLLOW_SCREENSHOTS),mkdir -p "$(PAGES_DB_FOLLOW_SCREENSHOTS)";) \
 	cleanup() { timeout 60 docker rm -f -v "$$suite" "$$pg" >/dev/null 2>&1 || true; }; \
 	trap '[ -z "$$watcher" ] || kill "$$watcher" 2>/dev/null || true; cleanup' EXIT; trap 'exit 130' INT TERM; \
@@ -64,6 +67,7 @@ test-pages-db: check-pages-db-env ## Run the Pages suites against a throwaway Po
 	{ docker run --rm --name "$$suite" --network "container:$$pg" $(if $(PAGES_TEST_APPARMOR),--security-opt apparmor=unconfined) \
 		-u "$$(id -u):$$(id -g)" --memory 6g --memory-swap 6g --pids-limit 4096 \
 		-e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -e SCOPE="$(SCOPE)" -e DATABASE_URL=postgres://pages:pages@127.0.0.1:5432/pages \
+		$(if $(PAGES_DB_SCREENSHOTS),-e PAGES_PUBLIC_ACCESS_SCREENSHOTS=/screenshots -v "$(PAGES_DB_SCREENSHOTS):/screenshots") \
 		$(if $(PAGES_DB_FOLLOW_SCREENSHOTS),-e PAGES_FOLLOW_SCREENSHOTS=/screenshots-follow -v "$(PAGES_DB_FOLLOW_SCREENSHOTS):/screenshots-follow") \
 		-v "$(PAGES_PACKAGE_DIR):/work:ro" -v "$(PAGES_PACKAGE_DIR)/../site-header:/site-header:ro" -v "$(PAGES_ROOT_MAKEFILE):/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc '$(PAGES_DB_SUITE)' & \
 		echo $$! > "$$state.client"; wait $$!; } 2>&1 | tee "$$log" || status=$$?; \

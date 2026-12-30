@@ -51,7 +51,7 @@ test('origin labels distinguish people, unknown origin and approvals in both lan
   const fr = commentApprovalLabels('fr', morning);
   const en = commentApprovalLabels('en', morning);
   assert.equal(fr.name, 'Valider le commentaire du 28 déc. à 09:14:27');
-  assert.equal(en.name, 'Approve the comment of Dec 28 at 9:14:27 AM');
+  assert.equal(en.name, 'Confirm the comment of Dec 28 at 9:14:27 AM');
   assert.equal(fr.hiddenCharacters, 'Ce texte contient des caractères invisibles. Réécris-le pour le valider.');
   assert.equal('help' in fr, false, 'the opposed buttons carry no sentence of their own');
   assert.equal(en.hiddenCharacters, 'This text contains invisible characters. Rewrite it to approve it.');

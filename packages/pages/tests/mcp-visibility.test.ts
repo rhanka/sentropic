@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
+import { userKeyFor } from '../server/adapters/s3.ts';
 import { RequestError } from '../server/router.ts';
 import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost } from '../server/v1/artifact-routes.ts';
 import type { PublicPages, PublicState, VisibilityChange } from '../server/v1/public-pages.ts';
@@ -16,6 +17,7 @@ const [id, shut] = ['a0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-
 const version = 'b0000000-0000-4000-8000-000000000001';
 const open = { visibility: 'neutral', publicState: 'open', publicReleaseId: version, publicUrl: `https://${id}.${rawBase}/` };
 const click = `${site}/p/${id}/visibility?to=neutral`;
+const ownerPrincipal = userKeyFor(site, 'owner');
 
 function fixture(body: object = {}, scopes = ['pages:artifacts:read', 'pages:artifacts:write'], readOnly = false) {
   const state = { answer: undefined as VisibilityChange | Error | undefined, calls: [] as unknown[], lost: false,
@@ -27,7 +29,7 @@ function fixture(body: object = {}, scopes = ['pages:artifacts:read', 'pages:art
       return state.answer;
     },
     publicUrl: (artifactId: string) => `https://${artifactId}.${rawBase}/`,
-    async openAmong() { if (state.lost) throw new Error('database lost'); return new Map([[id, state.seen]]); },
+    async openAmong() { if (state.lost) throw new Error('database lost'); return new Map([[id, { ...state.seen, ownerId: ownerPrincipal }]]); },
     settings: { maxOpenPages: 10, contact: 'pages@example.test' },
   } as unknown as PublicPages;
   const host = { profile, storageScopeId: 'pages-preprod',
@@ -88,9 +90,9 @@ test('the three read tools give the visibility of each page', async () => {
 
 test('the read tools and the publications say what visitors see, and why a version is refused', async () => {
   const { state, run, pages } = fixture();
-  const seen = async (tool: string) => {
-    const outcome = await withVisibility('artifacts_' + tool, { ok: true, result: { status: 200, body: { artifactId: id } } } as never, pages);
-    return outcome.ok && outcome.result.body as { artifactId: string; message?: string };
+  const seen = async (tool: string, principal: string | undefined = ownerPrincipal) => {
+    const outcome = await withVisibility('artifacts_' + tool, { ok: true, result: { status: 200, body: { artifactId: id } } } as never, pages, principal);
+    return outcome.ok && outcome.result.body as { artifactId: string; message?: string; reasons?: unknown };
   };
   const waiting = { visibility: 'neutral', publicState: 'waiting', publicReleaseId: null } as const;
   state.seen = { ...waiting, reasons: [] };
@@ -101,6 +103,10 @@ test('the read tools and the publications say what visitors see, and why a versi
     assert.deepEqual(rest, { artifactId: id, ...state.seen, publicUrl: open.publicUrl }, tool);
     assert.match(message, /It asks for a password or a code\. File index\.html, line 42\. Visitors still see the version before\./);
   }
+  const refusedForReader = await seen('get', userKeyFor(site, 'reader'));
+  assert.ok(refusedForReader);
+  assert.equal(refusedForReader.reasons, undefined, 'a named reader is not told the refusal reasons');
+  assert.ok(!refusedForReader.message?.includes('index.html') && refusedForReader.message?.includes('Visitors still see the version before.'), refusedForReader.message);
   state.answer = { status: 'unchanged', visibility: 'neutral' };
   state.seen = { ...state.seen, publicReleaseId: null, reasons: [{ code: 'administrator' }] };
   const { message, publicUrl } = await run(visibilityTool.name, { artifactId: id, visibility: 'neutral' });
@@ -128,7 +134,7 @@ test('an agent asks, the owner clicks, the agent gets the address, then closes t
   const page = await openPagesBrowser(t, port, cookie);
   await page.setExtraHTTPHeaders({ 'Accept-Language': 'en' });
   await page.goto(asked.managementUrl);
-  await page.getByRole('button', { name: 'Make public' }).click();
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
   await page.getByRole('heading', { name: 'Public page' }).waitFor();
   const { status, publicUrl } = await set('neutral');
   assert.deepEqual([status, publicUrl], ['unchanged', `https://${artifactId}.${rawBase}/`]);

@@ -10,4 +10,7 @@ const applyTheme = () => {
 applyTheme();
 if (new URLSearchParams(location.search).get('view') === 'page') scheme.addEventListener('change', applyTheme);
 
+window.addEventListener('pointerdown', () => { document.documentElement.dataset.pointer = ''; }, true);
+window.addEventListener('keydown', () => { delete document.documentElement.dataset.pointer; }, true);
+
 mount(App, { target: document.body });
