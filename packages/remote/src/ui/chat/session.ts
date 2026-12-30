@@ -9,6 +9,7 @@ import { conversationFeed } from './feed.ts';
 import type { Message, Permission } from './model.ts';
 import type { FeedState, Fields } from './reader.ts';
 import { threadView } from './thread.ts';
+import { surfaceOf } from './surface.ts';
 
 /** A site that says nothing for this long about a new session has no conversation to show. */
 const DISCOVERY_MS = 5000;
@@ -53,7 +54,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
 
   // Many events of one moment make one drawing.
   const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
-  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, said: (text) => actions.said(text) });
+  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, said: (text, key) => actions.said(text, key) });
   /** The workstation refuses this conversation of Claude. The other tools say it for a moment, and take a text all the same. */
   const refusedHere = () => can().read === false && can().claude !== false;
   /** The same now, with nothing more on its way. A cut proves nothing. */
@@ -85,6 +86,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const { state: doing = '' } = can();
     const gone = unreadable();
     return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: !gone && waiting(), turn: late ? undefined : turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place,
+      lastMessage: feed.messages.at(-1)?.key,
       // Once it is refused, its last state may be old: nobody waits for its end, nor for an answer.
       doing: gone || refusedHere() && !told() && ['working', 'waiting_background'].includes(doing) ? '' : doing };
   }, draw, () => log.latest());
@@ -149,12 +151,13 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     if (state !== 'live') actions.freeze();
     // Keep the transcript through a cut. Only a live feed can confirm a pending request.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
-    say(state, !messages.length);
+    const deliveries = surfaceOf(parent) ? actions.deliveries : [];
+    say(state, !messages.length && !deliveries.length);
     const now = Date.now();
     const pending = waitingIn(turn);
     const shown = pending.filter(block => requests.includes(block) || given.of(block)?.refused);
     log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older,
-      requests: shown, answerable, given: given.of }));
+      requests: shown, answerable, given: given.of, deliveries }));
     // The composer reads the catalogue's pending count through waiting().
     panes(available, requests.length);
     panel.render(state === 'closed', !messages.length && banner.textContent !== '' && !actions.unread, state === 'live', refusedNow() && messages.length > 0);

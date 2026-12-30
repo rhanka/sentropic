@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, type Snippet } from 'svelte';
+  import { messages } from '../i18n/messages.ts';
   import { ChatMessage, Collapsible } from '@sentropic/design-system-svelte';
   import MessageActions from '@sentropic/chat-ui/components/MessageActions.svelte';
   import type { ChatMessage as Turn } from '../ds/contract.ts';
@@ -9,8 +10,9 @@
   import Arguments from './Arguments.svelte';
   import RequestCard from './RequestCard.svelte';
 
-  let { turn, locale, surface, reuse }: {
-    turn: Turn; locale: Locale; surface: ReturnType<typeof scrollSurface>; reuse?: (text: string) => void;
+  let { turn, locale, surface, reuse, recovery }: {
+    turn: Turn; locale: Locale; surface: ReturnType<typeof scrollSurface>; reuse?: (text: string, refused: boolean) => void;
+    recovery?: Snippet<[number]>;
   } = $props();
   const content = $derived(turn.blocks.map(block => block.type === 'text' ? block.text : '').join(''));
   const labels = $derived(words(locale));
@@ -45,12 +47,23 @@
     {/snippet}
     {#snippet actions()}
       {#if content}
-        {#key locale}
-          <MessageActions compact role="user" isCopied={copied} onCopy={copy}
-            labels={(key: string) => key === 'common.copy' ? labels.copy : labels.edit}
-            onEdit={reuse ? () => reuse?.(content) : undefined}/>
-        {/key}
-        <span role="status" class="st-visually-hidden">{feedback}</span>
+        <div class="message-actions">
+          {#if turn.delivery}
+            <span class="delivery" role="status">
+              <span class="delivery-label">{turn.delivery.label}</span>
+              {#if turn.delivery.reason}<span>{turn.delivery.reason}</span>{/if}
+              {#if turn.delivery.notice}<span>{turn.delivery.notice}</span>{/if}
+            </span>
+          {/if}
+          {#key locale}
+            <MessageActions compact role="user" isCopied={copied} onCopy={copy}
+              labels={(key: string) => key === 'common.copy' ? labels.copy :
+                turn.delivery?.refused ? messages['chat.takeBack'][locale] : labels.edit}
+              onEdit={reuse ? () => reuse?.(content, !!turn.delivery?.refused) : undefined}/>
+          {/key}
+          <span role="status" class="st-visually-hidden">{feedback}</span>
+        </div>
+        {#if turn.delivery && recovery}{@render recovery(turn.delivery.id)}{/if}
       {/if}
     {/snippet}
   </ChatMessage>
@@ -83,6 +96,10 @@
 {#if turn.outcome}<p role="status">{turn.outcome}</p>{/if}
 
 <style>
+  .message-actions { display: flex; align-items: center; justify-content: flex-end; gap: .5rem; min-width: 0; }
+  .delivery { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 0 .375rem; text-align: end;
+    overflow-wrap: anywhere; font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
+  @media (any-pointer: coarse) { .message-actions { gap: 12px; } }
   p, small { display: block; margin: 0; font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .25rem 0; }
 </style>

@@ -30,7 +30,7 @@ interface Options {
   /** Each status and each receipt, once. */
   receipt(data: Fields): void;
   /** A new message of the person has just come, live: no older page and no reading that is told again. */
-  said?(text: string): void;
+  said?(text: string, key: string): void;
 }
 
 /**
@@ -232,7 +232,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
       const fresh = event.type === 'status' && event.data.state === 'user_message' && event.data.truncated !== true && !incoming &&
         !messages().some(({ key }) => key === 'user:' + event.streamId);
       apply(event);
-      if (fresh) said?.(String((event.data.message as Fields).content));
+      if (fresh) said?.(String((event.data.message as Fields).content), 'user:' + event.streamId);
     },
     receipt,
   };

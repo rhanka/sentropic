@@ -542,6 +542,8 @@ export const messages = {
   'chat.busy': { en: 'The agent is working. Wait until it has finished.', fr: 'L’agent travaille. Attends qu’il ait fini.' },
   'chat.late': { en: 'Wait for the workstation to catch up.', fr: 'Attends que le poste rattrape son retard.' },
   'chat.pending': { en: 'Waiting for workstation confirmation…', fr: 'En attente de confirmation du poste…' },
+  'chat.received': { en: 'Received', fr: 'Reçu' },
+  'chat.notSent': { en: 'Not sent', fr: 'Non envoyé' },
   'chat.sending': { en: 'Sending…', fr: 'Envoi…' },
   'chat.oversize': { en: 'Message too large for the connection. Shorten it and retry.', fr: 'Message trop long pour la connexion. Raccourcis-le puis réessaie.' },
   'chat.refused': { en: 'Request refused. Check control and try again.', fr: 'Demande refusée. Vérifie le contrôle et réessaie.' },

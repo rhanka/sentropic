@@ -3,6 +3,7 @@ import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor, ThreadMethods,
 import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import type { Given } from './answers.ts';
+import { deliveryWords, type Delivery } from './delivery.ts';
 import { revisionOf } from './feed.ts';
 import { surfaceOf } from './surface.ts';
 import type { OlderState } from './history.ts';
@@ -15,6 +16,7 @@ import { askedOf, requestOf } from './request.ts';
 export interface Reading {
   readonly revision?: unknown;
   readonly messages: readonly Message[];
+  readonly deliveries?: readonly Delivery[];
   /** The one who answers: « Claude ». Empty when unknown. */
   readonly agent: string;
   /** The last turn goes on. */
@@ -178,7 +180,26 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       message.blocks.filter(({ type }) => type === 'tool-call').map((block) => [block.key, numberOf(message, block)] as const)));
     reading = next;
     const kept: typeof drawn = new Map();
-    const shown = messages.flatMap((message, index) => {
+    const prior = new Map<string | undefined, ChatMessage[]>();
+    const byKey = new Map<string, ChatMessage['delivery']>();
+    const inputKeys = new Map(messages.filter(message => message.inputId).map(message => [message.inputId, message.key]));
+    for (const entry of next.deliveries ?? []) {
+      const delivery = deliveryWords(doc, entry);
+      const key = entry.inputId ? inputKeys.get(entry.inputId) : entry.status === 'applied' ? entry.echo : undefined;
+      const local = 'delivery:' + entry.id;
+      if (key && names.has(key)) {
+        numbers.set(key, number(local));
+        byKey.set(key, delivery);
+      } else {
+        const after = names.has(entry.after ?? '') ? entry.after : entry.after === undefined ? undefined : '';
+        const list = prior.get(after) ?? [];
+        const id = number(local);
+        list.push({ id, role: 'user', variant: 'code', status: 'completed', authorLabel: t(doc, 'chat.you'),
+          blocks: [{ id: number(local + ':text'), type: 'text', text: plain(entry.content) }], delivery });
+        prior.set(after, list);
+      }
+    }
+    const shown = [...(prior.get(undefined) ?? []), ...messages.flatMap((message, index) => {
       const active = working && index === messages.length - 1;
       const asks = (block: Permission) => {
         const waits = requests.includes(block);
@@ -187,15 +208,16 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       };
       const blocks = message.blocks.filter((block) => block.type !== 'permission' || asks(block).some(Boolean));
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
-      if (!blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];
+      if (!blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return prior.get(message.key) ?? [];
       const notice = message.gap ? 'chat.gap' : undefined;
-      const from = [message.version, notice, active, agent, localeOf(doc), next.revision,
+      const delivery = byKey.get(message.key);
+      const from = [message.version, notice, active, agent, localeOf(doc), next.revision, JSON.stringify(delivery),
         JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
       const before = drawn.get(message.key);
-      const now = before?.from === from ? before : { from, message: messageOf({ ...message, blocks }, active, agent, notice) };
+      const now = before?.from === from ? before : { from, message: { ...messageOf({ ...message, blocks }, active, agent, notice), delivery } };
       kept.set(message.key, now);
-      return [now.message];
-    });
+      return [now.message, ...(prior.get(message.key) ?? [])];
+    }), ...(prior.get('') ?? [])];
     drawn = kept;
     const history = next.older === 'refused' ? t(doc, 'chat.olderUnavailable') : '';
     if (historyStatus.textContent !== history) historyStatus.textContent = history;

@@ -24,6 +24,7 @@ export type Block = Text | Tool | Permission;
 export interface Message {
   key: string;
   readonly role: 'user' | 'assistant';
+  inputId?: string;
   readonly blocks: Block[];
   /** How the turn ended: `stop`, or a failure. */
   end?: string;
@@ -100,9 +101,10 @@ const named = (name: string) => {
 function reduce(turns: Turns, { type, streamId, sequence, data }: Piece): void {
   if (type === 'status') {
     if (data.state === 'user_message') {
-      const { blocks } = side(turns, 'user', streamId);
-      blocks.length = 0;
-      say(blocks, String((data.message as Fields).content), cut(data));
+      const user = side(turns, 'user', streamId);
+      user.inputId = typeof data.inputId === 'string' ? data.inputId : undefined;
+      user.blocks.length = 0;
+      say(user.blocks, String((data.message as Fields).content), cut(data));
       // The answer of the agent starts here, before its first word.
       side(turns, 'assistant', streamId);
     } else if (data.state === 'started') side(turns, 'assistant', streamId);
