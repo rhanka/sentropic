@@ -6,7 +6,7 @@
 ## Scope / Guardrails
 - [x] Worktree `tmp/claude-questions`, branch `feat/remote-claude-questions` from `origin/main`.
 - [x] Claude and its AskUserQuestion tool only. The other permissions keep what they have.
-- [x] No change in the reader of the workstation, so that a running agent keeps working with the new module.
+- [x] No change in how the reader of the workstation works, so that a running agent keeps working with the new module.
 - [x] No local suite, container, browser or install in this branch. The tests run on GitHub.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -41,6 +41,7 @@
   - Declare a BRxx-EXn exception in the feedback loop with reason, impact and rollback before changing scope.
 
 ## Feedback Loop
+- [x] BR3012q-EX2 allows `packages/cluster-mesh/src/workstation/conversation/consent.ts`: the sharing agreement still says that the phone answers a single-choice question. Only that sentence changes. Rollback restores the sentence.
 - [x] BR3012q-EX1 allows `.github/workflows/ci.yml` to upload the synthetic question captures from the existing Remote browser job. Rollback removes only the upload step.
 
 ## AI Flaky tests
