@@ -32,7 +32,7 @@ const load = compileFunction(instrumented.replace('export function register', 'f
 
 const renewed = 'b'.repeat(64);
 const tool = { kind: 'tool', index: 1 };
-const cases = ['preview', 'notice', 'offer', 'duplicate', 'answer', 'retry', 'cleanup', 'pane'] as const;
+const cases = ['preview', 'notice', 'offer', 'duplicate', 'answer', 'question', 'retry', 'cleanup', 'pane'] as const;
 type Scenario = typeof cases[number];
 type Pause = { scenario: Scenario; occurrence: number };
 const coverage = sites.map((): Pause[] => []);
@@ -56,14 +56,19 @@ async function exercise(scenario: Scenario, target?: number, occurrence?: number
   h.engine.env.get = async key => key === 'HOME' ? HOME : undefined;
   h.ask(true);
   const attempts: string[] = [];
+  const ids: Record<string, string[]> = { [fixtureGrant]: [], [renewed]: [] };
   const write = h.engine.fs.write;
   h.engine.fs.write = async (path, raw, options) => {
-    if (path.startsWith(h.dir + '/')) attempts.push(JSON.parse(raw).grant);
+    if (path.startsWith(h.dir + '/')) {
+      const { grant, asks } = JSON.parse(raw);
+      attempts.push(grant);
+      if (asks?.[0].id) ids[grant]!.push(asks[0].id);
+    }
     return write(path, raw, options);
   };
   const workspace = temporaryFolder();
   const ambiguous = scenario === 'duplicate' || scenario === 'answer';
-  const interactive = scenario === 'offer' || ambiguous;
+  const interactive = scenario === 'offer' || scenario === 'question' || ambiguous;
   const published = () => existsSync(h.file('ask'));
   let id = '';
   function answer() {
@@ -101,6 +106,12 @@ async function exercise(scenario: Scenario, target?: number, occurrence?: number
     h.ask();
     h.faults.add('rename');
   }
+  // A digest runs outside the manual clock. The next look waits for it.
+  const look = async () => {
+    await vi.waitFor(() => expect(h.timers.length).toBeGreaterThan(0), { interval: 1 });
+    await h.advance(1000);
+    await vi.waitFor(() => expect(paused || published()).toBe(true), { interval: 1 });
+  };
   if (scenario === 'cleanup') h.afterRename(h.detach);
   if (scenario === 'preview') writeFileSync(h.file('part'), 'occupied');
 
@@ -123,6 +134,17 @@ async function exercise(scenario: Scenario, target?: number, occurrence?: number
       }
     } else if (scenario === 'answer') {
       await h.advance(100);
+    } else if (scenario === 'question') {
+      // Asked while nobody reads. Its silent child fails before a page opens.
+      h.detach();
+      const input = { questions: [{ question: 'Which?', header: 'Pick', options: [{ label: 'A', description: '' }] }] };
+      h.permission({ tool_name: 'AskUserQuestion', tool_input: input });
+      h.state();
+      await h.advance(0);
+      h.children[0]!.exit(1);
+      h.ask(true);
+      await look();
+      await h.advance(1000);
     } else {
       expect(h.permission()).toEqual({ received: [true], unchanged: !interactive });
       expect(h.state()).toEqual({ received: [true], unchanged: true });
@@ -133,7 +155,7 @@ async function exercise(scenario: Scenario, target?: number, occurrence?: number
     if (target === undefined) {
       if (scenario === 'answer') expect(await h.reply()).toEqual({ decision: { behavior: 'allow' } });
       if (scenario === 'preview') expect(h.read()).toMatchObject({ text: 'old ', end: true });
-      if (scenario === 'offer') expect(h.read('ask').asks[0].id).toBeTruthy();
+      if (scenario === 'offer' || scenario === 'question') expect(h.read('ask').asks[0].id).toBeTruthy();
       return;
     }
     expect(paused, `${scenario} #${occurrence}`).toBe(true);
@@ -159,6 +181,18 @@ async function exercise(scenario: Scenario, target?: number, occurrence?: number
     expect(claimed()).toBe(committed);
     expect(existsSync(h.file(id + '.taken'))).toBe(false);
     expect(offered()).toBe(false);
+  } else if (scenario === 'question') {
+    // The open question goes to the new agreement alone, under an id of its own.
+    await look();
+    await vi.waitFor(() => expect(offered()).toBe(true), { interval: 1 });
+    expect(h.read('ask')).toMatchObject({ grant: renewed, asks: [{ id: ids[renewed]![0] }] });
+    expect(new Set(ids[renewed]).size).toBe(1);
+    expect(ids[fixtureGrant]).not.toContain(ids[renewed]![0]);
+    expect(attempts.lastIndexOf(fixtureGrant)).toBeLessThan(attempts.indexOf(renewed));
+    h.state('busy');
+    await h.advance(0);
+    expect(published()).toBe(false);
+    expect(await h.reply()).toEqual({});
   } else {
     expect(attempts.every(grant => grant === fixtureGrant)).toBe(true);
     expect(published() || existsSync(h.file('live'))).toBe(false);

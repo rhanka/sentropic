@@ -51,7 +51,7 @@
 - [ ] **Lot 1 — Claude module**
   - [x] Offer an open question to a reader that comes later, with one id for each agreement.
   - [x] Keep the question open longer than the ten seconds that Claude gives to a hook.
-  - [ ] Cover both in `plugin-question.spec.ts` and in `plugin-barriers.spec.ts`.
+  - [x] Cover both in `plugin-question.spec.ts` and in `plugin-barriers.spec.ts`.
 - [ ] **Lot 2 — Page server**
   - [ ] Accept one to four answers, with several options or own words.
   - [ ] Cover each accepted and refused form, and keep their content out of the audit.
