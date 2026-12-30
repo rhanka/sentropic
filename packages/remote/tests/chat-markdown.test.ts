@@ -3,6 +3,7 @@ import { findPackageJSON, registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import type { MarkdownPart } from '../src/ui/chat/markdown.ts';
+import { letterAt, lineOf } from '../src/ui/ds/reading.ts';
 
 // The package's public entry also imports Svelte components, which Node cannot load.
 const streamdown = findPackageJSON('svelte-streamdown', import.meta.url)!;
@@ -27,6 +28,22 @@ test('links and images require a visible label', () => {
   assert.deepEqual(links.map(part => markdown.markdownHref(part, base)), [
     undefined, undefined, `${base}read`, `${base}map.png`,
   ]);
+});
+
+test('links defined shortcut references and leaves undefined references readable', () => {
+  const raw = '[Read Me] [missing] [guide], [manual][guide] and [guide][]\n\n'
+    + '[read me]: /read?x=1&amp;y=2\n[guide]: /guide\n';
+  const parts = markdownParts(raw);
+  const base = 'https://remote.example.org/';
+  const linksOf = (items: MarkdownPart[]): MarkdownPart[] => items.flatMap(part => (
+    part.token.type === 'link' ? [part] : linksOf(part.children)
+  ));
+  const links = linksOf(parts);
+  assert.deepEqual(links.map(part => markdown.markdownHref(part, base)), [
+    `${base}read?x=1&y=2`, `${base}guide`, `${base}guide`, `${base}guide`,
+  ]);
+  assert.equal(runsOf([parts[0]]).map(run => run.text).join(''), 'Read Me [missing] guide, manual and guide');
+  assert.equal(runsOf([links[0]])[0].offset, 1);
 });
 
 test('retains reading offsets through escaped table pipes', () => {
@@ -62,6 +79,30 @@ test('decodes visible entities and keeps their source positions', () => {
   }
 });
 
+test('reading positions round-trip between decoded glyphs and wire offsets', () => {
+  const spans = runsOf(markdownParts('A &amp;B')).map((run, index) => ({
+    firstChild: { textContent: run.text, nodeType: 3, TEXT_NODE: 3, rect: { bottom: index + 1 } },
+    dataset: { sourceOffset: String(run.offset), sourceLength: run.sourceLength?.toString() },
+  }));
+  type Words = (typeof spans)[number]['firstChild'];
+  let selected: Words;
+  const range = {
+    selectNodeContents(words: Words) { selected = words; },
+    setStart(words: Words) { selected = words; },
+    setEnd() {},
+    getBoundingClientRect() { return selected.rect; },
+    getClientRects() { return [selected.rect]; },
+  };
+  const block = {
+    querySelector: () => ({ querySelectorAll: () => spans }),
+    ownerDocument: { createRange: () => range },
+  } as unknown as HTMLElement;
+  assert.equal(letterAt(block, 1), 2);
+  assert.equal(lineOf(block, 6), spans[1].firstChild.rect);
+  assert.equal(letterAt(block, 2), 7);
+  assert.equal(lineOf(block, 7), spans[2].firstChild.rect);
+});
+
 test('decodes a link destination before applying the HTTP(S) policy', () => {
   const base = 'https://remote.example.org/conversation/';
   const href = markdownUrl('https://example.org/?x=1&amp;y=2', base);
@@ -76,7 +117,8 @@ test('decodes a link destination before applying the HTTP(S) policy', () => {
 test('falls back to plain text', () => {
   const long = 'A paragraph about the trip. '.repeat(1_000);
   const outline = Array.from({ length: 40 }, (_, index) => '  '.repeat(index) + '- chapter').join('\n');
-  for (const raw of [long, outline]) {
+  const nested = Array.from({ length: 35 }, () => '- ').join('') + 'Chapter';
+  for (const raw of [long, outline, nested]) {
     let calls = 0;
     const parts = markdownParts(raw, () => { calls++; return []; });
     assert.equal(calls, 0);

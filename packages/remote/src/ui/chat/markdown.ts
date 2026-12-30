@@ -10,7 +10,33 @@ export type MarkdownPart = {
 
 const MAX_MARKDOWN_LENGTH = 16 * 1024;
 const MAX_MARKDOWN_DEPTH = 32;
-const deepMarkup = /(?:^[ \t]{64}|(?:>[ \t]*){33}|[*_~`]{65}|\[{33})/mu;
+const deepContainer = /^[ \t]*(?:(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))[ \t]*){33}/mu;
+
+function exceedsMarkdownDepth(text: string): boolean {
+  if (deepContainer.test(text) || /(?:^[ \t]{64}|[*_~`]{65})/mu.test(text)) return true;
+  let brackets = 0;
+  for (const match of text.matchAll(/[\[\]]/gu)) {
+    brackets = match[0] === '[' ? brackets + 1 : Math.max(0, brackets - 1);
+    if (brackets > MAX_MARKDOWN_DEPTH) return true;
+  }
+  return false;
+}
+
+function referenceLinks(text: string, destinations: ReadonlyMap<string, string>): StreamdownToken[] {
+  const tokens: StreamdownToken[] = [];
+  const literal = (value: string): StreamdownToken => ({ type: 'text', raw: value, text: value });
+  let start = 0;
+  for (const match of text.matchAll(/\[([^\[\]]+)\]/gu)) {
+    const name = match[1].trim().replace(/\s+/gu, ' ').toLowerCase();
+    const href = destinations.get(name);
+    if (!href) continue;
+    if (match.index > start) tokens.push(literal(text.slice(start, match.index)));
+    tokens.push({ type: 'link', raw: match[0], text: match[1], href, title: null, tokens: [] });
+    start = match.index + match[0].length;
+  }
+  if (start && start < text.length) tokens.push(literal(text.slice(start)));
+  return tokens;
+}
 
 function textRuns(text: string, offset: number, decode: boolean, escapedPipes = false): TextRun[] {
   const runs: TextRun[] = [];
@@ -33,10 +59,11 @@ export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
   const plain = (): MarkdownPart[] => [{
     token: { type: 'text', raw, text: raw }, children: [], runs: [{ text: raw, offset: 0 }],
   }];
-  if (raw.length > MAX_MARKDOWN_LENGTH || deepMarkup.test(raw)) return plain();
+  if (raw.length > MAX_MARKDOWN_LENGTH || exceedsMarkdownDepth(raw)) return plain();
 
   const source = raw.replace(/\r\n?/gu, '\n');
   const carriageReturns = [...raw.matchAll(/\r\n/gu)].map((match, index) => match.index - index);
+  const destinations = new Map<string, string>();
   function rawOffset(offset: number): number {
     let low = 0;
     let high = carriageReturns.length;
@@ -88,6 +115,10 @@ export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
       }
       const first = text ? find(text, body, to, escapedPipes) : undefined;
       if (location) cursor = to;
+      if (token.type === 'inline-citations' && destinations.size) {
+        const links = referenceLinks(text, destinations);
+        if (links.length) return { token, children: place(links, body, to, nesting + 1, escapedPipes), runs: [] };
+      }
       if ('tokens' in token && token.tokens?.length && token.type !== 'image') {
         // Inline children start after their opening Markdown markers and end before a link destination.
         const table = escapedPipes || token.type === 'table';
@@ -117,7 +148,11 @@ export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
   }
 
   try {
-    return place(tokenize(source), 0, source.length);
+    const tokens = tokenize(source);
+    for (const token of tokens) {
+      if (token.type === 'def' && !destinations.has(token.tag)) destinations.set(token.tag, token.href);
+    }
+    return place(tokens, 0, source.length);
   } catch {
     return plain();
   }

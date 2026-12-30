@@ -78,7 +78,7 @@
 - [x] **Mono-branch**: no new screen here; S6a/S6b show the state after the next merge.
 
 ## Plan / Todo (lot-based)
-- [ ] Verify Remote Markdown display and reading anchors for integration into `feat/pages-comment-follow-merge`.
+- [x] Verify Remote Markdown display and reading anchors for integration into `feat/pages-comment-follow-merge`.
 - [x] **Lot 1 — What waits (S1)**
   - [x] `waitingComments`: owner page comments, unanswered, unclosed, under 7 days; `waiting` filter of the list tool.
 - [x] **Lot 2 — The question (S2a)**

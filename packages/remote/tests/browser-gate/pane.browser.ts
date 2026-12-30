@@ -417,6 +417,7 @@ for (const theme of ['light', 'dark'] as const) for (const width of [390, 1440])
       '# Reconnect checks', '', '- **Cursor restored**', '- Use `resume()`', '',
       '1. Open the terminal', '2. Confirm the cursor', '',
       '[Guide](/guide) · [Reference](https://example.org/reference) · ![Terminal trace](https://media.example.org/trace.png)', '',
+      '[](/unlabelled) ![](https://media.example.org/unlabelled.png)', '',
       '[Script link](javascript:alert%281%29) · [Data link](data:text/html,example)', '',
       '<img id="raw-markdown-image" src="https://media.example.org/raw.png">', '',
       '| Check | Result |', '| --- | --- |', '| Offset | Ret',
@@ -453,6 +454,7 @@ for (const theme of ['light', 'dark'] as const) for (const width of [390, 1440])
       assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
     }
     assert.equal(await reply.getByRole('link', { name: 'Terminal trace' }).getAttribute('href'), 'https://media.example.org/trace.png');
+    assert.equal(await reply.locator('a[href$="/unlabelled"], a[href$="/unlabelled.png"]').count(), 0);
     for (const name of ['Script link', 'Data link']) {
       assert.equal(await reply.getByText(name, { exact: true }).count(), 1);
       assert.equal(await reply.getByRole('link', { name }).count(), 0);
