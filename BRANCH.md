@@ -74,15 +74,15 @@
 
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Read repository rules, the attachment contract and the branch template. Verify the branch with harness.
-- [ ] **Lot 1 — Wire and storage**
+- [x] **Lot 1 — Wire and storage**
   - [x] Define and validate file and options records in `src/trunk/session-files.ts` and `src/trunk/session-options.ts`.
   - [x] Identify supported formats without decoding images or unpacking Office files.
   - [x] Anchor storage and cleanup in private runtime directories.
   - [x] Admit bounded uploads and validate their bytes before keeping them.
   - [x] Stream pieces into private directories, identify formats and apply limits and retention.
-- [ ] **Lot 2 — Workstation conversation**
-  - [ ] Gate uploads and options on the conversation and its control lease.
-  - [ ] Build the attached message, protect retries and project transcript proof.
+- [x] **Lot 2 — Workstation conversation**
+  - [x] Gate uploads and options on the conversation and its control lease.
+  - [x] Build the attached message, protect retries and project transcript proof.
   - [x] Define the tool policy, terminal line and public transcript text.
   - [x] Integrate attachment references and retries into the native input and acknowledgement path.
   - [x] Route attachment extensions through the open conversation and its outbound record filter.

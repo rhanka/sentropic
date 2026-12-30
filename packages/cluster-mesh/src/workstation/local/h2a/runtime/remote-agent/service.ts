@@ -35,6 +35,8 @@ import { claudeProof, sameOwner, type FindClaude } from "./resume-shares.js";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import { invalidateRunnerAuthority, readBootMs } from "./runner-authority-store.js";
+import { AttachmentDirectory } from "./file-directory.js";
+import { attachmentShare } from "./file-store.js";
 
 import {
   isRemoteControlEnabled,
@@ -323,7 +325,22 @@ function upWaitNotice(options: RemoteControlRunOptions): string | undefined {
 // while the worker still owns the slot.
 function downReport(options: ExclusionsLocationOptions): RemoteControlResult {
   let stopped: boolean | undefined;
-  const confirmed = () => stopped ??= !runnerMayBeRunning(options);
+  const confirmed = () => {
+    if (stopped !== undefined) return stopped;
+    stopped = !runnerMayBeRunning(options);
+    const runtime = (options.env ?? process.env).XDG_RUNTIME_DIR;
+    if (stopped && runtime) {
+      try {
+        const directory = new AttachmentDirectory(runtime);
+        if (existsSync(directory.root)) {
+          const live = readShareAllowlist(options);
+          if (live.ok) directory.retained(new Set(live.file.entries.map(entry => attachmentShare(entry.shareRevision))),
+            Date.now(), new Set());
+        }
+      } catch { /* An unavailable private directory is rechecked by the next agent. */ }
+    }
+    return stopped;
+  };
   return {
     verb: "down",
     get ok() { return confirmed(); },

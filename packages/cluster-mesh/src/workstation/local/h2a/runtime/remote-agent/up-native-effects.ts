@@ -41,6 +41,8 @@ import { createTerminalInput, type TerminalInputOptions } from "./terminal-input
 import type { TrunkTerminalConsumer } from "./trunk-client.js";
 import { readShareAllowlist } from "./share-allowlist.js";
 import { createClaudeInFront, createTypingGuard, createTypingState } from "./typing-guard.js";
+import { AttachmentDirectory } from "./file-directory.js";
+import { SessionFileStore } from "./file-store.js";
 
 /**
  * The catalogue the bridge reads. In production this is
@@ -223,6 +225,19 @@ export function createRemoteUpNativeEffects(
     })
   });
 
+  const runtime = (options.env ?? process.env).XDG_RUNTIME_DIR;
+  let fileStore: SessionFileStore | undefined;
+  if (runtime) {
+    try {
+      fileStore = new SessionFileStore(new AttachmentDirectory(runtime), {
+        liveShares: () => {
+          const shares = readShareAllowlist(options);
+          return shares.ok ? new Map(shares.file.entries.map(entry => [entry.sid, entry.shareRevision])) : null;
+        }
+      });
+    } catch { /* Invalid or unavailable private runtime directory. */ }
+  }
+
   const input = createTerminalInput({
     ...(options.input ?? {}),
     root: options.root,
@@ -230,6 +245,7 @@ export function createRemoteUpNativeEffects(
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     ...(options.env !== undefined ? { env: options.env } : {}),
     readDeadlineClock: deadlineClock,
+    fileStore,
     typingGuard,
     withLiveChatAllowed: options.catalogue.withLiveChatAllowed?.bind(options.catalogue),
     withShareAllowed: (sid, enqueue, frame) =>
@@ -252,7 +268,8 @@ export function createRemoteUpNativeEffects(
       readBootMs: () => readBootMs(options),
       monotonicNow: options.monotonicNow
     }),
-    input
+    input,
+    fileStore
   });
 
   return {
