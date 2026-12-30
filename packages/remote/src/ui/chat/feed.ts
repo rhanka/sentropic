@@ -63,7 +63,9 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEa
   let incoming: Projection | undefined;
   let quiet: ReturnType<typeof setTimeout> | undefined;
   let limit: ReturnType<typeof setTimeout> | undefined;
-  // How many events, written before the workstation began to tell, are still to come. Each of these turns opens and ends again on its way.
+  // The announced history still to come, even after the composer stops waiting for it.
+  let historyRemaining = 0;
+  // How many of those events still hold the composer closed.
   let owed = 0;
   let begun = false;
   let overdue: ReturnType<typeof setTimeout> | undefined;
@@ -171,13 +173,15 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEa
     if (!(incoming ?? live).apply(event)) { if (state) changed(); return; }
     // The first word of a new reading gives their number. A later one comes behind them.
     if (state === 'capabilities') {
-      owe(begun ? 0 : Math.max(0, Number(event.data.liveBoundary ?? 1) - 1));
+      if (!begun) historyRemaining = Math.max(0, Number(event.data.liveBoundary ?? 1) - 1);
+      owe(begun ? 0 : historyRemaining);
       begun = true;
       // The time to wait counts from this word.
       if (owed) { clearTimeout(limit); limit = undefined; }
     } else if (!event.streamId.startsWith('view:')) {
       begun = true;
-      if (owed) owe(owed - 1);
+      if (historyRemaining) historyRemaining--;
+      if (owed) owe(historyRemaining);
     }
     if (state === 'user_message' && typeof event.data.inputId === 'string') {
       directEcho?.(event.data.inputId, 'user:' + event.streamId);
@@ -198,6 +202,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEa
     clearTimeout(closing);
     clearTimers();
     owe(0);
+    historyRemaining = 0;
     begun = false;
     forgetPages();
     forgetWord();
@@ -231,6 +236,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEa
         if (live.continues(events)) { clearTimers(); incoming = undefined; } else {
           incoming = projection(truncated && events.length > 0);
           owe(0);
+          historyRemaining = 0;
           begun = false;
         }
       }
@@ -241,8 +247,9 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEa
       const key = 'user:' + event.streamId;
       const fresh = live && !owed && event.type === 'status' && event.data.state === 'user_message' &&
         !messages().some(message => message.key === key) && !incoming?.messages.some(message => message.key === key);
+      const pastHistory = historyRemaining === 0;
       const identified = typeof event.data.inputId === 'string';
-      if (apply(event, fresh && identified) && fresh && !identified && event.data.truncated !== true && (!incoming || trackEarlyEcho?.())) {
+      if (apply(event, fresh && identified) && fresh && pastHistory && !identified && event.data.truncated !== true && (!incoming || trackEarlyEcho?.())) {
         said?.(String((event.data.message as Fields).content), key);
       }
     },

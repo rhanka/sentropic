@@ -154,6 +154,20 @@ test('live input reaches its send while the first reading is still buffered', as
   assert.equal(shown(), 'direct typed');
 });
 
+test('typed echoes start past the announced history even when the wait expires', async (t) => {
+  const { site, feed, wait, shown, said, sent } = await opened(t);
+  const history = turn('old');
+  await site.say({ ...capabilities, liveBoundary: 1 + history.length });
+  await wait(LONGEST_MS);
+  assert.equal(feed.catchingUp, false);
+  sent();
+  await site.tell(history);
+  await wait(QUIET_MS);
+  assert.deepEqual([shown(), said], ['old', []]);
+  await site.tell(turn('new'));
+  assert.deepEqual(said, ['Ask new']);
+});
+
 test('a direct send can retire when its echo and anchor are evicted before drawing', async (t) => {
   const { site, feed, direct } = await opened(t, 'anchor');
   const [event, ...answer] = turn('direct');

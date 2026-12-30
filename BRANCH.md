@@ -80,3 +80,5 @@
   - [x] Keep only the receipt when a submitted question expires or a newer turn starts.
   - [x] Keep live first-message receipts and typed echoes during the initial reading.
   - [x] Record direct echo matches before their transcript turns can be evicted.
+- [ ] **Lot 6 — PR 1443 final review**
+  - [x] Exclude delayed history from typed receipts after the composer opens.
