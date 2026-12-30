@@ -42,22 +42,29 @@ CREATE TABLE "__SECURITY_SCHEMA__".security_strikes (
   cancelled_by text
 );
 CREATE INDEX security_strikes_account ON "__SECURITY_SCHEMA__".security_strikes (app, account, at, id);
+CREATE INDEX security_strikes_age ON "__SECURITY_SCHEMA__".security_strikes (app, at, id);
 CREATE INDEX security_strikes_active_order ON "__SECURITY_SCHEMA__".security_strikes (app, account, at, id)
   INCLUDE (lifted_at, admitted_at) WHERE cancelled_at IS NULL AND NOT trace;
 CREATE INDEX security_strikes_admission ON "__SECURITY_SCHEMA__".security_strikes (app, account, admission_id);
 CREATE INDEX security_strikes_active_id ON "__SECURITY_SCHEMA__".security_strikes (app, account, id)
   WHERE cancelled_at IS NULL;
 
+CREATE FUNCTION "__SECURITY_SCHEMA__".security_lock_key(app_name text, account_key text)
+RETURNS bigint LANGUAGE sql STABLE AS $$
+  SELECT hashtextextended(
+    jsonb_build_array('"__SECURITY_SCHEMA__".security_strikes'::regclass::oid, app_name, account_key)::text, 0);
+$$;
+
 CREATE FUNCTION "__SECURITY_SCHEMA__".security_lock(app_name text, account_key text)
 RETURNS void LANGUAGE sql VOLATILE AS $$
-  SELECT pg_advisory_xact_lock(hashtextextended(
-    jsonb_build_array('"__SECURITY_SCHEMA__".security_strikes'::regclass::oid, app_name, account_key)::text, 0));
+  SELECT pg_advisory_xact_lock("__SECURITY_SCHEMA__".security_lock_key(app_name, account_key));
 $$;
 
 -- Follow the steps by seeking directly to the first strike after each suspension.
 -- A trace cannot extend a suspension, and the next step is forgotten only after its full memory window.
 CREATE FUNCTION "__SECURITY_SCHEMA__".security_last_strike(
-  app_name text, account_key text, steps integer[], remember_hours integer, observed_at timestamptz
+  app_name text, account_key text, steps integer[], remember_hours integer, observed_at timestamptz,
+  through_at timestamptz DEFAULT 'infinity'
 ) RETURNS TABLE (strike_id bigint, step integer, ends_at timestamptz) LANGUAGE plpgsql STABLE AS $$
 DECLARE
   candidate record;
@@ -71,6 +78,7 @@ BEGIN
     SELECT s.at, s.id, s.lifted_at INTO candidate
     FROM "__SECURITY_SCHEMA__".security_strikes AS s
     WHERE s.app = app_name AND s.account = account_key AND s.cancelled_at IS NULL AND NOT s.trace
+      AND s.at <= through_at
       AND s.at >= last_end AND s.admitted_at >= last_end AND (s.at, s.id) > (last_at, last_id)
     ORDER BY s.at, s.id LIMIT 1;
     EXIT WHEN NOT FOUND;
@@ -98,13 +106,67 @@ BEGIN
   PERFORM "__SECURITY_SCHEMA__".security_lock(app_name, account_key);
   observed_at := "__SECURITY_SCHEMA__".security_now();
   INSERT INTO "__SECURITY_SCHEMA__".security_strikes (app, account, at, admitted_at, admission_id, ref, reasons, trace)
-  VALUES (app_name, account_key, observed_at, permitted_at, permit_id, bad_ref, why, EXISTS (
+  VALUES (app_name, account_key, observed_at, permitted_at, permit_id, bad_ref, why,
+    permitted_at <= observed_at - interval '8760 hours' OR EXISTS (
     SELECT 1 FROM "__SECURITY_SCHEMA__".security_last_strike(app_name, account_key, steps, remember_hours, permitted_at) AS state
     WHERE state.ends_at > permitted_at
   ) OR EXISTS (
     SELECT 1 FROM "__SECURITY_SCHEMA__".security_strikes AS s
     WHERE s.app = app_name AND s.account = account_key AND s.admission_id = permit_id
   ));
+END;
+$$;
+
+-- An older chain can be discarded once it has been forgotten at the next retained report.
+CREATE FUNCTION "__SECURITY_SCHEMA__".security_keep_strike_prefix(
+  app_name text, account_key text, steps integer[], remember_hours integer, observed_at timestamptz, cutoff timestamptz
+) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM "__SECURITY_SCHEMA__".security_last_strike(
+      app_name, account_key, steps, remember_hours,
+      COALESCE((
+        SELECT min(s.at) FROM "__SECURITY_SCHEMA__".security_strikes AS s
+        WHERE s.app = app_name AND s.account = account_key AND s.at > cutoff
+          AND s.cancelled_at IS NULL AND NOT s.trace
+      ), observed_at), cutoff
+    )
+  );
+$$;
+
+CREATE FUNCTION "__SECURITY_SCHEMA__".security_purge_strikes(app_name text, steps integer[], remember_hours integer)
+RETURNS integer LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+  observed_at timestamptz := "__SECURITY_SCHEMA__".security_now();
+  cutoff timestamptz := observed_at - interval '8760 hours';
+  target text;
+  keep_prefix boolean;
+  batch_count integer;
+  removed integer := 0;
+BEGIN
+  FOR target IN
+    SELECT s.account FROM "__SECURITY_SCHEMA__".security_strikes AS s
+    WHERE s.app = app_name AND s.at <= cutoff
+    GROUP BY s.account
+    HAVING bool_or(s.trace OR s.cancelled_at IS NOT NULL) OR NOT "__SECURITY_SCHEMA__".security_keep_strike_prefix(
+      app_name, s.account, steps, remember_hours, observed_at, cutoff
+    )
+    ORDER BY min(s.at), s.account
+  LOOP
+    EXIT WHEN removed >= 1000;
+    IF NOT pg_try_advisory_xact_lock("__SECURITY_SCHEMA__".security_lock_key(app_name, target)) THEN
+      CONTINUE;
+    END IF;
+    keep_prefix := "__SECURITY_SCHEMA__".security_keep_strike_prefix(app_name, target, steps, remember_hours, observed_at, cutoff);
+    DELETE FROM "__SECURITY_SCHEMA__".security_strikes WHERE id IN (
+      SELECT s.id FROM "__SECURITY_SCHEMA__".security_strikes AS s
+      WHERE s.app = app_name AND s.account = target AND s.at <= cutoff
+        AND (NOT keep_prefix OR s.trace OR s.cancelled_at IS NOT NULL)
+      ORDER BY s.at, s.id LIMIT 1000 - removed
+    );
+    GET DIAGNOSTICS batch_count = ROW_COUNT;
+    removed := removed + batch_count;
+  END LOOP;
+  RETURN removed;
 END;
 $$;
 

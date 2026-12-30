@@ -4,6 +4,7 @@ import { activeSuspension, lastSuspensionStep } from './suspension.js';
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+const TRACE_RETENTION = 365 * DAY;
 const compareStrikes = (left: StoredStrike, right: StoredStrike): number => {
   const timeOrder = Date.parse(left.at) - Date.parse(right.at);
   if (timeOrder !== 0 || left.id === right.id) return timeOrder;
@@ -59,7 +60,9 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
       const key = keyOf(of);
       const history = strikes.get(key) ?? [];
       const last = lastSuspensionStep(history, settings, admittedAt);
-      const trace = (last !== undefined && admitted < last.end) || history.some((row) => row.admissionId === admissionId);
+      const trace = admitted <= Date.parse(at) - TRACE_RETENTION
+        || (last !== undefined && admitted < last.end)
+        || history.some((row) => row.admissionId === admissionId);
       const strike: StoredStrike = {
         id: String(++nextId), at, admissionId, admittedAt: iso(admitted), trace,
         ref, reasons: structuredClone(reasons), liftedAt: null, cancelledAt: null,

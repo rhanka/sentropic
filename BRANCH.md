@@ -39,4 +39,5 @@
   - [x] Add the hourly quota window to PostgreSQL.
   - [x] Apply hourly quotas through settings, memory and decisions.
   - [x] Purge idle quota rows when called by the host.
+  - [x] Add PostgreSQL retention for reports and their suspension history.
 - [ ] **Lot 2**: CI green, review, publication on npm.
