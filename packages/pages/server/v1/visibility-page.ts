@@ -47,6 +47,9 @@ type Review = NonNullable<Awaited<ReturnType<PublicPages['look']>>['review']>;
 const decisionTarget = (to: Decision, releaseId: string) => `?${new URLSearchParams({ to, version: releaseId })}`;
 const refusedVersion = ({ verdict }: Review) => verdict === 'refused' || verdict === 'bad';
 const cancel: PlainAction = { code: 'cancel', href: '?to=private' };
+/** An administrator may have no access to the page itself. */
+const leave = (artifactId: string, isOwner = true): PlainAction =>
+  isOwner ? { code: 'cancel', href: `/p/${artifactId}` } : { code: 'my_pages', href: '/' };
 const close: PlainAction = { code: 'close', post: '?to=private' };
 const refresh = (to: Visibility): PlainAction => ({ code: 'refresh', href: `?to=${to}` });
 const view = (href: string): PlainAction => ({ code: 'view', href });
@@ -95,7 +98,7 @@ async function statePage(language: string | undefined, pages: PublicPages, artif
   const reviewReason = review && !isOpen && refusedVersion(review) ? review.reasons[0] : undefined;
   if (account?.suspension) {
     const { suspension } = account;
-    const actions = [...releases, refresh(to), ...(isOpen ? [close] : []), ...moderation];
+    const actions = [...releases, refresh(to), isOpen ? close : leave(artifactId, isOwner), ...moderation];
     if (actor.admin && actor.emailVerified) actions.push(suspension.code === 'administrator_required'
       ? { code: 'lift', href: '?to=lift' } : { code: 'lift', post: '?to=lift' });
     return plainScreen(language, 'suspended', { ...page, address, previous, actions,
@@ -105,7 +108,7 @@ async function statePage(language: string | undefined, pages: PublicPages, artif
   if (visibility === 'private' && (currentCheck?.verdict === 'bad' || currentCheck?.verdict === 'refused')) {
     return plainScreen(language, 'refused', { ...page, reason: currentCheck.reasons[0] ?? reviewReason,
       administratorRequired: currentCheck.reasons.some(({ code }) => code === 'administrator'),
-      actions: [refresh(to), ...moderation] });
+      actions: [refresh(to), leave(artifactId, isOwner), ...moderation] });
   }
   if (visibility !== 'private') {
     if (state?.publicState !== 'open') {
@@ -123,7 +126,7 @@ async function statePage(language: string | undefined, pages: PublicPages, artif
     return plainScreen(language, 'closed', { ...page, reason: reviewReason, actions: [...(isOwner ? [publish] : []), ...moderation] });
   }
   return plainScreen(language, 'question', { ...page, address: pages.publicUrl(artifactId, to),
-    actions: [{ code: 'publish', post: `?to=${to}` }, { code: 'cancel', href: `/p/${artifactId}` }] });
+    actions: [{ code: 'publish', post: `?to=${to}` }, leave(artifactId)] });
 }
 
 /** Where the owner opens a page to everyone, or closes it. The session of the browser is the only proof accepted. */
@@ -131,12 +134,12 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
   { method: string; search: URLSearchParams; actor: SiteActor | null; readOnly: boolean; language?: string; json?: boolean }) {
   if (json && !actor) return visibilityError(401, 'unauthorized');
   if (json && method !== 'GET' && method !== 'POST') return visibilityError(405, 'method_not_allowed');
-  const to = json && method === 'GET' && search.size === 0 ? 'private' : search.get('to');
+  const to = method === 'GET' && search.size === 0 ? 'private' : search.get('to');
   const version = search.get('version') ?? '';
   const decision = (to === 'accept' || to === 'refuse') && pageIdPattern.test(version);
   const account = to === 'block' || to === 'unblock' || to === 'lift';
   const known = (decision && search.size === 2) || ((account || to === 'private' || to === 'neutral') &&
-    (search.size === 1 || (json && method === 'GET' && search.size === 0)));
+    (search.size === 1 || (method === 'GET' && search.size === 0)));
   const permitted = known && !(actor && !actor.admin && (decision || account));
   if (!permitted || (method !== 'GET' && method !== 'POST')) {
     if (json) return visibilityError(400, 'invalid_request');
@@ -146,7 +149,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
   const here = `/p/${artifactId}/visibility?to=${decision || to === 'lift' ? 'private' : to}`;
   const go = (location: string) => new Response(null, { status: 303, headers: { Location: location } });
   if (!actor) {
-    const returnTo = method === 'GET' ? `/p/${artifactId}/visibility?${search}` : here;
+    const returnTo = method === 'GET' && search.size ? `/p/${artifactId}/visibility?${search}` : here;
     return go(`/auth/login?${new URLSearchParams({ return_to: returnTo })}`);
   }
   if (readOnly && (!json || method === 'POST')) return json ? visibilityError(503, 'pages_read_only') : plainScreen(language, 'pages_read_only', {}, 503);
@@ -181,10 +184,10 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
     if (cause instanceof AccountRefused) {
       const { refusal } = cause;
       if (refusal.code === 'rate_limited' && refusal.limit) {
-        return plainScreen(language, 'rate_limited', { retryAfterSeconds: refusal.retryAfterSeconds }, cause.status);
+        return plainScreen(language, 'rate_limited', { retryAfterSeconds: refusal.retryAfterSeconds, actions: [leave(artifactId)] }, cause.status);
       }
       return plainScreen(language, 'suspended', { reason: refusalReasons(refusal)[0], retryAfterSeconds: refusal.retryAfterSeconds,
-        administratorRequired: refusal.retryAfterSeconds === null, actions: [refresh('private')] }, cause.status);
+        administratorRequired: refusal.retryAfterSeconds === null, actions: [refresh('private'), leave(artifactId)] }, cause.status);
     }
     if ((cause.code === 'provider_unavailable' && method === 'POST' && to === 'neutral') || cause instanceof CheckRefused) {
       const page = await pages.look(artifactId, actor, 'private').catch(() => undefined);
@@ -196,7 +199,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
       }
       if (cause instanceof CheckRefused) return plainScreen(language, 'refused', { ...values, reason: cause.reasons[0],
         administratorRequired: cause.reasons.some(({ code }) => code === 'administrator'),
-        actions: [...visible, refresh('private')] }, cause.status);
+        actions: [...visible, refresh('private'), ...(address ? [] : [leave(artifactId)])] }, cause.status);
     }
     switch (cause.code) {
       case 'provider_unavailable': return failed();
