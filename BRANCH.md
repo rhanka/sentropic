@@ -72,3 +72,4 @@
 - [x] **Lot 3 — Local validation and handoff**
   - [x] Verify the scope, equivalence manifest and candidate archive pin.
   - [x] Verify the production pane and its focus behavior with an isolated Node DOM check.
+  - [x] Synchronize chat-ui 1.6.0 across the active locks, version checks and guarded Remote page archive.
