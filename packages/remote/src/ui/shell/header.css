@@ -113,6 +113,7 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 /* Centre the guide on the conductor chevron, with room for either a role or a plain title. */
 .remote-pane { --remote-toggle: 24px; }
 .remote-pane [data-row] .agents::before { left: calc(20px + var(--remote-toggle) / 2); z-index: 1; }
+.remote-pane [data-row] .repo:has([data-lead]) + .agents::before { left: calc(10px + var(--remote-toggle) / 2); }
 .remote-pane [data-row] .agents .agents { margin-inline-start: 20px; }
 .remote-pane [data-row] .line:not(.leaf) .st-agentRow { padding-inline-start: 20px; }
 .remote-pane [data-row] .agents .leaf .st-agentRow { padding-inline-start: calc(29px + var(--remote-toggle)); }
@@ -143,6 +144,8 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   min-width: 0;
   font: var(--remote-chat-session) var(--st-font-sans);
 }
+#remote-root .remote-pane [data-row] .repo .group .st-agentRow__name { font: inherit; }
+#remote-root .remote-pane [data-row] .repo .group[data-lead] { background: transparent; }
 .remote-pane [data-row] .st-chatSessionList__item :is(.st-chatSessionList__meta, .st-chatSessionList__last, .st-chatSessionList__end) {
   position: absolute;
   width: 1px;

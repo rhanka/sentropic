@@ -76,7 +76,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
   /** The open session, or the topmost folded line above it. */
   function shown(nodes: PaneItem[]): string | null {
     for (const node of nodes) {
-      if (node.key === active) return node.key;
+      if (node.key === active || (active && node.lead?.key === active)) return node.key;
       const below = shown(node.children);
       if (below) return collapsed().has(node.key) ? node.key : below;
     }
@@ -84,7 +84,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
   }
   /** Unfolds what hides a session. */
   function reveal(node: PaneItem, id: string): boolean {
-    if (node.key === id) return true;
+    if (node.key === id || node.lead?.key === id) return true;
     if (!node.children.some(child => reveal(child, id))) return false;
     // A search has its own folds: the session stays in sight once it is cleared.
     folded.delete(node.key);
@@ -107,14 +107,19 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
   const expanded = () => [...labels.keys()].filter(key => !collapsed().has(key));
   const hidden = new Set<string>();
   let tools = new Map<string, string>();
+  const visible = (node: PaneItem) => inactive || node.key === active || !hidden.has(node.key);
   // Each word is found anywhere on the way down to a session: its portfolio, its repository, its role, its title or its tool.
   function filter(nodes: PaneItem[], missing = fold(query).split(/\s+/).filter(Boolean)): PaneItem[] {
     return nodes.flatMap(node => {
       const said = fold([node.role, node.label, tools.get(node.key)].join(' '));
       const left = missing.filter(word => !said.includes(word));
-      const found = !left.length;
       const children = filter(node.children, left);
-      if (node.kind === 'agent' && found && (inactive || node.key === active || !hidden.has(node.key))) return [{ ...node, children }];
+      if (node.lead) {
+        const { lead } = node;
+        const words = fold([lead.label, lead.role, tools.get(lead.key)].join(' '));
+        if (visible(lead) && left.every(word => words.includes(word))) return [{ ...node, children }];
+      }
+      if (node.kind === 'agent' && !left.length && visible(node)) return [{ ...node, children }];
       return children.length ? [{ ...node, children }] : [];
     });
   }
@@ -178,7 +183,9 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       const orders = new Map<PaneItem, number>();
       const arrivals = new Map<PaneItem, number>();
       tools = new Map();
-      const focused = doc.activeElement?.closest<HTMLElement>('[data-session-id]')?.dataset.sessionId;
+      const focusedButton = doc.activeElement?.closest<HTMLElement>('[data-session-id]');
+      const focused = focusedButton?.dataset.sessionId;
+      const focusedLine = focusedButton?.matches('[data-lead]') ? focusedButton.closest('[data-row]') : null;
       labels = new Map();
       hidden.clear();
       folios = new Map();
@@ -223,11 +230,14 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
           if (row.agent) tools.set(row.id, row.agent);
           session.canOpen = !row.disabled;
           session.renderSession = button => {
+            const repository = parent.lead === session ? parent : undefined;
+            const line = repository ?? session;
             // The same words are not read twice.
-            paint(button, { ...row, agent: undefined, ...(row.mark?.text === row.note && { note: undefined }) }, props);
+            paint(button, { ...row, title: line.label, agent: undefined, ...(row.mark?.text === row.note && { note: undefined }) }, props);
             markRow(button, row.mark);
             // The row cuts a long name: it is whole here, then what its sign says.
-            const name = [row.role, row.title].filter(Boolean).join(' · ');
+            const title = repository ? row.title : [row.role, row.title].filter(Boolean).join(' · ');
+            const name = repository ? [line.label, title === line.label ? '' : title].filter(Boolean).join(' · ') : title;
             const state = row.mark?.alone ? row.mark.text : props.statusLabels[row.status ?? ''] ?? row.status;
             const said = [name, state].filter(Boolean).join(' · ');
             button.setAttribute('aria-label', said);
@@ -235,17 +245,19 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
             const about = (button.getAttribute('aria-describedby') ?? '').split(' ').filter(id =>
               id && !id.endsWith('-state') && !(row.mark?.alone && id.endsWith('-mark')));
             // Without a description, a browser reads the tooltip in its place: it then belongs to the line around the button.
-            const [seen, line] = about.length ? [button, button.parentElement] : [button.parentElement, button];
+            const [seen, other] = about.length ? [button, button.parentElement] : [button.parentElement, button];
             if (about.length) button.setAttribute('aria-describedby', about.join(' ')); else button.removeAttribute('aria-describedby');
-            line?.removeAttribute('title');
-            const tip = (placed.has(row.stationId) ? [name, state] : [state]).concat(row.mark?.shown && !row.mark.alone ? row.mark.text : []).filter(Boolean).join('\n');
+            other?.removeAttribute('title');
+            const tip = (repository ? [title, state] : [
+              ...(placed.has(row.stationId) ? [title] : []), state, row.mark?.shown && !row.mark.alone ? row.mark.text : '',
+            ]).filter(Boolean).join('\n');
             if (tip) seen?.setAttribute('title', tip); else seen?.removeAttribute('title');
             markTool(button, row.agent);
             // A folded conductor keeps its own sign, and says in front of it what waits below.
-            const below = collapsed().has(row.id) ? strongest(session.children.map(({ decision }) => decision)) : null;
+            const below = collapsed().has(line.key) ? strongest(line.children.map(({ decision }) => decision)) : null;
             if (below) {
               button.dataset.below = below;
-              button.setAttribute('aria-label', saidBelow(said, session.children, below, localeOf(doc)));
+              button.setAttribute('aria-label', saidBelow(said, line.children, below, localeOf(doc)));
             } else delete button.dataset.below;
           };
           labels.set(row.id, row.title);
@@ -253,6 +265,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
         }
       }
       // Resolve after collecting every row. A malformed cycle must never swallow a session.
+      const conductors = new Map<PaneItem, { node: PaneItem; target: PaneItem } | null>();
       for (const { node, group, parentId } of sessions.values()) {
         // A parent counts in the same group only. What is wrong further up changes nothing for this session.
         const above = (id?: string) => { const found = id ? sessions.get(id) : undefined; return found?.group === group ? found : undefined; };
@@ -266,6 +279,20 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
         const target = parent && !looped ? parent.node : group;
         target.children.push(node);
         if (target.kind === 'agent') target.childCount = target.children.length;
+        if (group.kind === 'workspace' && fold(node.role ?? '') === 'conductor') {
+          conductors.set(group, conductors.has(group) ? null : { node, target });
+        }
+      }
+      for (const [group, conductor] of conductors) {
+        if (!conductor) continue;
+        const { node, target } = conductor;
+        target.children.splice(target.children.indexOf(node), 1);
+        if (target.kind === 'agent') target.childCount = target.children.length;
+        group.children.push(...node.children);
+        node.children = [];
+        node.childCount = 0;
+        group.lead = node;
+        group.renderSession = node.renderSession;
       }
       // With a portfolio, every line has a place that no state changes. Without one, the sessions that wait come first.
       const rank = ({ kind, role }: PaneItem) => fold(role ?? '') === 'conductor' ? 0 : ['portfolio', 'workspace', 'agent', 'shared'].indexOf(kind) + 1;
@@ -276,7 +303,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
         arrivals.get(left)! - arrivals.get(right)!);
       function settle(node: PaneItem): PaneItem['decision'] {
         if (placed.size) inOrder(node.children);
-        return node.decision = strongest([node.own, ...node.children.map(settle)]);
+        return node.decision = strongest([node.own, node.lead?.own ?? null, ...node.children.map(settle)]);
       }
       if (placed.size) inOrder(nodes);
       nodes.forEach(settle);
@@ -293,7 +320,11 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       pane.update({ nodes, words: words(doc), emptyLabel: props.emptyLabel,
         legend: props.legend, omittedLabel: omitted ? props.labels.omitted(omitted) : '' });
       if (opens) host.querySelector(`[data-session-id="${activeId}"]`)?.scrollIntoView?.({ block: 'nearest' });
-      if (focused && !host.contains(doc.activeElement)) focusSession(focused);
+      if (focused && !host.contains(doc.activeElement)) {
+        const name = focusedLine?.querySelector<HTMLElement>('.group');
+        if (name?.isConnected) name.focus();
+        else focusSession(focused);
+      }
     },
     focusSession,
     dispose() { if (parent) parent.setPane(); else shell.dispose(); },

@@ -8,6 +8,8 @@ export type PaneItem = Omit<PaneTreeNode, 'scope' | 'kind' | 'children'> & {
   kind: PaneTreeNode['kind'] | 'shared';
   scope?: PaneScope;
   children: PaneItem[];
+  /** The session opened by this group's name. */
+  lead?: PaneItem;
   canOpen?: boolean;
   tool?: import('svelte').Snippet;
   activity?: "done" | "background" | "loop" | "paused" | PaneAgentStatus;

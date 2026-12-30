@@ -34,7 +34,7 @@
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
-- [x] BR3012-S1-EX1 permits `.github/workflows/ci.yml` to upload synthetic pane captures from the existing browser gate. Rollback removes the upload step.
+- [x] BR3012s-EX1 permits `.github/workflows/ci.yml` to upload synthetic pane captures from the existing browser gate. Rollback removes the upload step.
 
 ## AI Flaky tests
 - [x] Use synthetic fixtures with no AI provider.
@@ -49,10 +49,10 @@
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Read the repository rules and SEAT.md and check the worktree and PR base.
   - [x] Identify the existing Remote and chat-ui checks and select the GitHub browser lane.
-- [ ] **Lot 1 — Repository line**
-  - [ ] Render and activate the lead from the repository line in `PaneTree.svelte`.
-  - [ ] Place the unique conductor, preserve descendants and account for selection, search and folded counts in the Remote catalogue.
-  - [ ] Preserve repository typography, hover and guide alignment in `header.css`.
+- [x] **Lot 1 — Repository line**
+  - [x] Render and activate the lead from the repository line in `PaneTree.svelte`.
+  - [x] Place the unique conductor, preserve descendants and account for selection, search and folded counts in the Remote catalogue.
+  - [x] Preserve repository typography, hover and guide alignment in `header.css`.
 - [ ] **Lot 2 — Tests and browser evidence**
   - [ ] Update `fleet-ui.test.ts` for structure, labels, search, inactive sessions and seat changes.
   - [ ] Update `pane-tree.dom.spec.ts` for disclosure, keyboard focus, activation and keyed updates.

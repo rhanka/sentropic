@@ -37,13 +37,21 @@
   // AgentRow nests its buttons inside its own root, so the first focusable control
   // of a row is a descendant button, not a direct child.
   // Keys may contain quotes, brackets or escapes. They never become part of a selector.
-  const handle = (key: string) => Array.from(nav?.querySelectorAll<HTMLElement>('[data-row]') ?? [])
-    .find(row => row.dataset.row === key)?.querySelector<HTMLButtonElement>(":scope > .groupLine > button, :scope > .line .st-agentRow__main, :scope > .st-agentRow button, :scope > button") ?? null;
+  function handle(key: string): HTMLButtonElement | null {
+    const row = Array.from(nav?.querySelectorAll<HTMLElement>('[data-row]') ?? []).find(row => row.dataset.row === key);
+    return row?.querySelector<HTMLButtonElement>(':scope > .groupLine > .group[data-lead]')
+      ?? row?.querySelector<HTMLButtonElement>(':scope > .groupLine > button, :scope > .line .st-agentRow__main, :scope > .st-agentRow button, :scope > button')
+      ?? null;
+  }
   function walk(list: PaneItem[], up: Map<string, string | null>, rows: PaneItem[], parent: string | null): void {
     for (const n of list) { up.set(n.key, parent); rows.push(n); if (open(n.key)) walk(n.children, up, rows, n.key); }
   }
   function parents(list: PaneItem[], up: Map<string, string | null>, parent: string | null): void {
-    for (const n of list) { up.set(n.key, parent); parents(n.children, up, n.key); }
+    for (const n of list) {
+      up.set(n.key, parent);
+      if (n.lead) up.set(n.lead.key, n.key);
+      parents(n.children, up, n.key);
+    }
   }
   // Focus rescue (review F5): folding an ancestor unmounts the focused descendant and
   // drops focus to the document body. Track the last focused row; after the visible
@@ -101,7 +109,8 @@
     function update({ node, words, expanded }: typeof options) {
       const toggle = row.querySelector<HTMLButtonElement>(".st-agentRow__toggle");
       if (toggle && words) toggle.setAttribute("aria-label", (expanded ? words.collapse : words.expand) + " " + node.label);
-      const main = row.querySelector<HTMLButtonElement>(".st-agentRow__main");
+      const main = row.querySelector<HTMLButtonElement>(".st-agentRow__main, .group[data-lead]");
+      if (!main) row.removeAttribute('title');
       if (main) {
         const sign = node.renderSession ? null : main.querySelector(".st-paneSign")?.getAttribute("aria-label");
         main.setAttribute("aria-label", [node.role, node.label, sign].filter(Boolean).join(" · "));
@@ -159,25 +168,35 @@
     {:else if node.kind === 'agent'}
       {@render agentFallback(node)}
     {:else}
-      <div class="groupLine" class:repo={node.kind === 'workspace'}>
+      <div class="groupLine" class:repo={node.kind === 'workspace'} use:decorate={{ node, words, expanded: open(node.key) }}>
         {#if node.children.length > 0}
           <button class="disclose" type="button" aria-expanded={open(node.key)}
             aria-label={(open(node.key) ? words?.collapse ?? 'Collapse' : words?.expand ?? 'Expand') + ' ' + node.label}
             onclick={() => toggle(node.key)}><ChevronRight size={12} aria-hidden="true" /></button>
         {/if}
-        <button type="button" class="group" aria-label={node.label} aria-current={selectedKey === node.key ? 'true' : undefined}
-          onclick={() => { onSelect?.(node.key); if (words && node.children.length > 0) toggle(node.key); }}>
+        {#key node.lead?.key}
+        <button type="button" class="group" data-lead={node.lead ? '' : undefined} aria-label={node.label}
+          aria-disabled={node.lead?.canOpen === false ? 'true' : undefined} aria-current={selectedKey === node.key ? 'true' : undefined}
+          onclick={() => {
+            if (node.lead) {
+              if (node.lead.canOpen !== false) openConversation(node.lead);
+            } else {
+              onSelect?.(node.key);
+              if (words && node.children.length > 0) toggle(node.key);
+            }
+          }}>
           {#if node.kind === 'portfolio'}<Layers2 size={14} aria-hidden="true" />
           {:else if node.kind === 'workspace'}<FolderGit2 size={14} aria-hidden="true" />{/if}
-          <span>{node.label}</span>
+          <span class:st-agentRow__name={!!node.lead}>{node.label}</span>
           {#if node.locked}<Lock size={14} aria-label={words?.locked} />
           {:else if node.folder}<Folder size={14} aria-hidden="true" />
-          {:else if !open(node.key) && node.decision}<PaneSign state={node.decision} labels={words?.signLabels} />{/if}
+          {:else if !node.lead && !open(node.key) && node.decision}<PaneSign state={node.decision} labels={words?.signLabels} />{/if}
         </button>
+        {/key}
       </div>
     {/if}
     {#if node.children.length > 0 && open(node.key)}
-      <ul class:agents={node.kind === "agent"}>
+      <ul class:agents={node.kind === "agent" || !!node.lead}>
         {#each node.children as child (child.key)}
           {@render row(child)}
         {/each}
@@ -206,7 +225,7 @@
   .groupLine .group:only-child { padding-left: 24px; }
   .repo .group { font-size: .875rem; font-weight: 520; }
   .group :global(svg) { color: var(--st-semantic-text-secondary); flex: none; opacity: .83; }
-  .group > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: auto; }
+  .group > span:first-of-type { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: auto; }
   .line { min-width: 0; }
   .leaf :global(.st-agentRow__toggle) { display: none; }
   .painted :global(.st-agentRow__main > .st-statusDot),
