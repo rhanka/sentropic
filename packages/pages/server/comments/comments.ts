@@ -389,8 +389,9 @@ export function openPagesComments<Actor>(
       const { withGrant, head, pinReader } = storeOf(page);
       const { threadId } = command;
       const post = async (capability: 'comment' | LifecycleCapability, tail: string, body: object) => {
+        const named = (body as { action?: unknown }).action === 'restore' ? threadId : undefined;
         const response = await withGrant(capability, (runtime, grant) => runtime.fetch(grant, new Request('http://comments.internal' + tail, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })), threadId);
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })), named);
         // 403 on an answer whose thread was just read: its identifier belongs to an answer deleted since.
         if (response?.ok || response?.status === 409 || (response?.status === 403 && capability === 'comment')) return response.ok;
         throw Object.assign(new Error('comments write failed'), { status: response?.status ?? 403 });
@@ -575,8 +576,15 @@ export function openPagesComments<Actor>(
       await runtime.storageRoot.bindNew(grant);
       // Counted once the write has settled, whatever its result: counted before
       // the write, a comment could be missed by the follow until its next reading.
-      try { return await run(runtime, grant); }
-      finally { if (capability !== 'read') pageWrites?.note(pageId, threadId); }
+      // The thread name is kept only when the write succeeded.
+      try {
+        const result = await run(runtime, grant);
+        if (capability !== 'read') pageWrites?.note(pageId, result instanceof Response && !result.ok ? undefined : threadId);
+        return result;
+      } catch (error) {
+        if (capability !== 'read') pageWrites?.note(pageId);
+        throw error;
+      }
     };
     const pinReader = {
       async readAnnotationHead(annotationId: string) {
@@ -738,7 +746,7 @@ export function openPagesComments<Actor>(
       }
       let body: Uint8Array<ArrayBuffer> | undefined;
       let dropLength = false;
-      let writeThreadId: string | undefined;
+      let noteThreadId: string | undefined;
       let capability: 'read' | 'comment' | 'revise' | LifecycleCapability = 'read';
       if (creation || lifecycle || commentWrite) {
         let bytes = await readBytes(req);
@@ -752,7 +760,6 @@ export function openPagesComments<Actor>(
           if (decisionRef !== '' || !validKey(idempotencyKey) ||
               !isDeepStrictEqual(scope, page.scope) || !isDeepStrictEqual(expected, { kind: 'creation', aggregateVersion: 0 })) return invalid();
           await validateD1Creation(creation, content, page, undefined, pinReader);
-          if (typeof content?.threadId === 'string') writeThreadId = content.threadId;
           capability = creation === 'annotation' ? 'revise' : 'comment';
         } else if (commentWrite) {
           const [, commentId, kind] = commentWrite;
@@ -770,7 +777,8 @@ export function openPagesComments<Actor>(
           if (!await capabilities.check(principal, capability, [resource])) return Response.json({ code: 'denied' }, { status: 403 });
           const stored = await storedComment(commentId);
           if (!stored) return commentsMissing();
-          writeThreadId = stored.threadId;
+          if (!edit && (originOf(stored.attribution) === 'ai' || originOf(stored.attribution) === 'ai_approved'))
+            noteThreadId = stored.threadId;
           // Only the author edits. The author or a platform administrator deletes: never the page owner as such.
           // The authorship port repeats the deletion rule inside the write transaction.
           const own = stored.author === principal;
@@ -813,7 +821,7 @@ export function openPagesComments<Actor>(
                   (expected as { kind?: unknown }).kind === 'revision' &&
                   typeof (expected as { revisionHash?: unknown }).revisionHash === 'string' &&
                   ((expected as { revisionHash: string }).revisionHash.length > 0))) return invalid();
-          writeThreadId = threadId;
+          if (action === 'restore' && isOwner) noteThreadId = threadId;
           capability = action === 'archive' ? (archiveKind === 'personal' ? 'personal-archive' : 'shared-archive') : 'shared-restore';
         }
         body = new Uint8Array(bytes);
@@ -824,7 +832,7 @@ export function openPagesComments<Actor>(
         headers.set(name, Array.isArray(value) ? value.join(', ') : value);
       }
       const request = new Request(origin + tail + query, { method: req.method, headers, body });
-      const write = () => withGrant(capability, (runtime, grant) => runtime.fetch(grant, request), writeThreadId);
+      const write = () => withGrant(capability, (runtime, grant) => runtime.fetch(grant, request), noteThreadId);
       const settled = capability === 'read' ? await write() : await writeQueue.runSerialized(page.pageId, write);
       return settled ?? Response.json({ code: 'denied' }, { status: 403 });
     } catch (error) {

@@ -4,8 +4,9 @@ import { test } from 'node:test';
 import { createFollowRows } from '../server/v1/follow-rows.ts';
 import { principalOf } from '../server/v1/sharing.ts';
 import type { SiteActor } from '../server/ports.ts';
+import { commentsClient } from './fixtures/v0/comments-client.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
-import { publishAndRead, site, testHtml } from './fixtures/v0/server-http.ts';
+import { publishAndRead, readPublishedPage, site, testHtml } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -54,4 +55,37 @@ test('comments off: the address does not exist; read-only host: pages_read_only'
   const readOnly = await startReaderStack(t, 'pages_follow_readonly', { PAGES_ARTIFACTS: 'readonly' });
   const refused = await readOnly.call(`/api/follow/${artifactId}`, { headers: questionHeaders(artifactId) });
   assert.deepEqual([refused.status, JSON.parse(refused.body)], [503, { code: 'pages_read_only' }]);
+});
+
+test('through the routes: a reader comment keeps the number, a reopening by the owner changes it', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+  const { call, sign: signIn, idp, db } = await startReaderStack(t, 'pages_follow_named');
+  const owner = await signIn('owner', 'Ada Owner');
+  const { artifactId, post } = await publishAndRead(call, owner, testHtml, expectedHtml);
+  const guestCookie = await signIn('guest', 'Bob Guest');
+  assert.equal((await post('/api/artifacts_set_access', { pageId: artifactId, email: 'guest@example.test', role: 'commenter' })).status, 204);
+  await readPublishedPage(call, guestCookie, artifactId, { grantConsent: true, expectedHtml });
+  const ownerClient = await commentsClient(call, owner, artifactId);
+  const guestClient = await commentsClient(call, guestCookie, artifactId);
+  const question = await ownerClient.create('please change this');
+  const principal = principalOf({ iss: idp.issuer, sub: 'owner' } as SiteActor);
+  assert.equal((await createFollowRows(db, 'pages-preprod').accept({ artifactId, key, principal })).ok, true);
+  const askLatest = async (stored: number) => {
+    const answer = await call(`/api/follow/${artifactId}`, { headers: questionHeaders(artifactId, String(stored)) });
+    assert.equal(answer.status, 200, answer.body);
+    return JSON.parse(answer.body) as { waiting: number; latest: number };
+  };
+  const first = await askLatest(0);
+  assert.deepEqual([first.waiting, first.latest > 0], [1, true]);
+  await guestClient.reply(question, 'I agree');
+  assert.equal((await askLatest(first.latest)).latest, first.latest, 'a reader comment in the thread keeps the number');
+  const closedByOwner = await ownerClient.thread(question.threadId, 'archive');
+  assert.equal(closedByOwner.status, 200, closedByOwner.body);
+  assert.equal((await ownerClient.thread(question.threadId, 'restore', JSON.parse(closedByOwner.body).hash)).status, 200);
+  const reopened = await askLatest(first.latest);
+  assert.ok(reopened.latest > first.latest, 'a reopening by the owner renumbers the waiting comment');
+  assert.equal(reopened.waiting, 1);
+  const closedAgain = await ownerClient.thread(question.threadId, 'archive');
+  assert.equal(closedAgain.status, 200, closedAgain.body);
+  assert.equal((await guestClient.thread(question.threadId, 'restore', JSON.parse(closedAgain.body).hash)).status, 200);
+  assert.equal((await askLatest(reopened.latest)).latest, reopened.latest, 'a reopening by a reader does not renumber');
 });
