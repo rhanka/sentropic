@@ -195,78 +195,17 @@ COPY scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json /opt/ci-tools/
 RUN node /opt/ci-tools/locked-tools.mjs --prefix /tmp/locked-npm --ignore-scripts npm@11.21.3 && \
     rm -rf /usr/local/lib/node_modules/npm && \
     cp -a /tmp/locked-npm/node_modules/npm /usr/local/lib/node_modules/npm && rm -rf /tmp/locked-npm
-# Security: Patch npm's bundled brace-expansion for CVE-2026-102276 / CVE-2026-102278
-RUN mkdir -p /tmp/brace-expansion-update && \
-    cd /tmp/brace-expansion-update && \
-    npm pack brace-expansion@5.0.12 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    rm -rf brace-expansion && \
-    tar -xzf /tmp/brace-expansion-update/brace-expansion-5.0.12.tgz && \
-    mv package brace-expansion && \
-    rm -rf /tmp/brace-expansion-update
-# Security: Patch npm's bundled undici for CVE-2026-19534 and CVE-2026-109869 (DoS via content-encodings, fixed in 6.29.1)
-RUN mkdir -p /tmp/undici-update && \
-    cd /tmp/undici-update && \
-    npm pack undici@6.29.1 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    rm -rf undici && \
-    tar -xzf /tmp/undici-update/undici-6.29.1.tgz && \
-    mv package undici && \
-    rm -rf /tmp/undici-update
-# Security: Patch npm's bundled http-cache-semantics for CVE-2026-93748
-RUN mkdir -p /tmp/http-cache-semantics-update && \
-    cd /tmp/http-cache-semantics-update && \
-    npm pack http-cache-semantics@4.3.0 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    rm -rf http-cache-semantics && \
-    tar -xzf /tmp/http-cache-semantics-update/http-cache-semantics-4.3.0.tgz && \
-    mv package http-cache-semantics && \
-    rm -rf /tmp/http-cache-semantics-update
-# Security: Force update glob in npm itself to fix CVE-2025-64756
-# Download glob 11.1.0 first, then replace npm's glob directory
-RUN mkdir -p /tmp/glob-update && \
-    cd /tmp/glob-update && \
-    npm pack glob@11.1.0 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d glob ]; then \
-      rm -rf glob && \
-      tar -xzf /tmp/glob-update/glob-11.1.0.tgz && \
-      mv package glob; \
-    fi && \
-    rm -rf /tmp/glob-update
-# Security: Force update tar in npm itself to fix CVE-2026-24842 (pinned for reproducible builds)
-RUN mkdir -p /tmp/tar-update && \
-    cd /tmp/tar-update && \
-    npm pack tar@7.5.24 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d tar ]; then \
-      rm -rf tar && \
-      tar -xzf /tmp/tar-update/tar-*.tgz && \
-      mv package tar; \
-    fi && \
-    rm -rf /tmp/tar-update
-# Security: Force update minimatch in npm itself to fix CVE-2026-27903 / CVE-2026-27904
-RUN mkdir -p /tmp/minimatch-update && \
-    cd /tmp/minimatch-update && \
-    npm pack minimatch@10.2.4 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d minimatch ]; then \
-      rm -rf minimatch && \
-      tar -xzf /tmp/minimatch-update/minimatch-10.2.4.tgz && \
-      mv package minimatch; \
-    fi && \
-    rm -rf /tmp/minimatch-update
-# Security: Force update picomatch inside npm's tinyglobby to fix CVE-2026-33671
-RUN mkdir -p /tmp/picomatch-update && \
-    cd /tmp/picomatch-update && \
-    npm pack picomatch@4.0.4 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d tinyglobby/node_modules/picomatch ]; then \
-      rm -rf tinyglobby/node_modules/picomatch && \
-      tar -xzf /tmp/picomatch-update/picomatch-4.0.4.tgz && \
-      mv package tinyglobby/node_modules/picomatch; \
-    fi && \
-    rm -rf /tmp/picomatch-update
+# Keep the pinned npm repack on Alpine until the builder changes base.
+RUN set -eu; \
+    work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT; \
+    tree=/usr/local/lib/node_modules/npm/node_modules; \
+    for spec in brace-expansion@5.0.12 undici@6.29.1 http-cache-semantics@4.3.0 glob@11.1.0 tar@7.5.24 tinyglobby/node_modules/picomatch@4.0.4; do \
+      dest="${spec%@*}"; version="${spec##*@}"; package="${dest##*/}"; \
+      npm pack "$package@$version" --pack-destination "$work"; \
+      case "$package" in glob|tar|picomatch) test -d "$tree/$dest" || continue ;; esac; \
+      rm -rf "$tree/$dest"; mkdir "$tree/$dest"; \
+      tar -xzf "$work/$package-$version.tgz" --strip-components=1 -C "$tree/$dest"; \
+    done
 WORKDIR /workspace
 # Install only the api dependency closure (20 workspaces), lockfile-exact from
 # the pruned lock derived above: no ui, no chat-ui, no unrelated workspace deps.

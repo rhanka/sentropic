@@ -55,6 +55,7 @@
   - [x] Use Node for the API and IdP health probes, E2E seed and replica sync.
   - [x] Adapt the image checks to run with Node.
   - [x] Prepare the pinned toolbox binaries for the glibc build stage.
+  - [x] Group the pinned Alpine npm repacks ahead of the base transition.
   - [ ] Migrate the image stages and preserve the shared host and auth payloads.
   - [ ] Qualify the canonical image and toolbox in GitHub CI.
   - [ ] In preproduction, exercise Pages, Remote, OAuth, content and gateway routes.
