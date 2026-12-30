@@ -261,6 +261,11 @@ export function register(on, clock = Date.now) {
     const proofs = await Promise.all(batch.map(r => r.proof))
     if (!active()) return
     const proof = proofs[0]
+    // A busy workstation can miss the half second of a probe. The question is still open: look again, twice.
+    if (!proof && request.open && (request.missed = (request.missed ?? 0) + 1) < 3) {
+      request.grant = undefined
+      return
+    }
     if (!proof || proofs.some(p => !p || p.pid !== proof.pid || p.procStart !== proof.procStart ||
         p.transcriptPath !== proof.transcriptPath || p.fileKey !== proof.fileKey)) return retire(batch)
     const remote = count === 1 && request.remote

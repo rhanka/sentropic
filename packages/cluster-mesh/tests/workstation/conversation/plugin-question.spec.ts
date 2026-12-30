@@ -168,3 +168,20 @@ it('shows the question without an id once answers are stopped, and leaves it to 
   expect((await look()).asks[0].id).toBeUndefined();
   expect(await result).toEqual({});
 });
+
+it.each([2, 3])('looks again, twice, when the probe of the process misses its half second (%i misses)', async misses => {
+  const { h, result, look } = await question();
+  const { run } = h.engine.process;
+  h.engine.process.run = async (...args) => {
+    if (args[0][0] === '/usr/bin/env' && misses-- > 0) throw new Error('timed out');
+    return run(...args);
+  };
+  const recovers = misses === 2;
+  h.ask(true);
+  await h.advance(1000);
+  await h.advance(1000);
+  expect(existsSync(h.file('ask'))).toBe(false);
+  if (recovers) expect((await look()).asks[0].id).toBeTruthy();
+  else await h.advance(1000);
+  expect(await state(result)).toEqual(recovers ? 'open' : {});
+});
