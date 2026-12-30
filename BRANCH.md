@@ -4,7 +4,7 @@
 - [x] Implement S1 of SEAT.md sections 6 and 7 in the Remote pane.
 
 ## Scope / Guardrails
-- [x] Use `tmp/conductor-line` on `feat/remote-conductor-line` based on PR 1443.
+- [x] Use `tmp/conductor-line` on `feat/remote-conductor-line` based on PR 1443 at `1541373685`.
 - [x] Use synthetic fixtures, ES2022, and isolated Node checks locally.
 - [x] Keep GitHub verification pending until integration. No local container, browser, install, full suite, push or delegated agent.
 
@@ -35,7 +35,6 @@
 
 ## Feedback Loop
 - [x] BR3012s-EX1 permits `.github/workflows/ci.yml` to upload synthetic pane captures from the existing browser gate. Rollback removes the upload step.
-- [x] Register the inherited `src/ui/chat/delivery.ts` addition so the Remote relocation gate covers every source file.
 - [ ] The checkout candidate stays at chat-ui 1.5.0. The owner retains the npm release decision required by the generic PR version gate.
 
 ## AI Flaky tests
