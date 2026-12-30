@@ -315,6 +315,10 @@ export function openPagesComments<Actor>(
     });
   }
   void open().catch(() => undefined);
+  // Tails whose answer comes from the comments store: admitted reads and lifecycle chains, listings included.
+  // `/context` and `/labels` answer without it and are never gated; writes and the export return above.
+  const storeTail = (tail: string) => tail === '/threads/by-resource' || threadCommentsTail.test(tail) ||
+    readPath.test(tail) || lifecyclePath.test(tail);
   return { enabled: true, get opened() { return open(); }, close, listArtifactComments, listArtifactCommentsAsPrincipal, writeArtifactThread, route: async (request, actor) => {
     if (actor === null) return Response.json({ code: 'unauthorized' }, { status: 401 });
     const [, pageId, tail = '/'] = mountPath.exec(request.path) ?? [];
@@ -326,11 +330,6 @@ export function openPagesComments<Actor>(
     if (!page.consented) return Response.json({ code: 'forbidden' }, { status: 403 });
     return readerJson(await page.withContext(() => answer(request, tail, page, authority)));
   } };
-
-  // Tails whose answer comes from the comments store: admitted reads and lifecycle chains, listings included.
-  // `/context` and `/labels` answer without it and are never gated; writes and the export return above.
-  const storeTail = (tail: string) => tail === '/threads/by-resource' || threadCommentsTail.test(tail) ||
-    readPath.test(tail) || lifecyclePath.test(tail);
 
   // The download makes many reads: each of them comes back here.
   function answer(request: MountRequest, tail: string, page: CommentsPage, authority: CommentsAuthority<Actor>) {
