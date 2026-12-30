@@ -404,7 +404,12 @@ test('while the workstation takes no key a text stays and says what it waits for
   assert.deepEqual([typed().length, field.value], [1, 'Now the month']);
   main().click();
   await Promise.resolve();
-  assert.deepEqual([typed().slice(1), hint()], [[' \x1b'], ''], 'asked for again, it goes');
+  assert.deepEqual([typed().slice(1), hint()], [[' \x1b'], says('chat.connecting')], 'asked for again, it goes, and the conversation is still opened again');
+  // The page reads again, and the workstation speaks first.
+  await wait();
+  await site.say(readOnly);
+  await wait();
+  assert.deepEqual([typed().slice(1), hint()], [[' \x1b'], ''], 'nothing stays under the field, and nothing left twice');
 });
 
 test('while the whole screen comes after a cut a text stays and says what it waits for, a stop says that it did not leave, and nothing leaves by itself', async (t) => {

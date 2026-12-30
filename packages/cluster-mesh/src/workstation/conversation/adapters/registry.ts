@@ -6,16 +6,41 @@ import type { Adapter, Binding, Cli, Probe, Root } from './contract.js';
 export { cliHost } from './contract.js';
 export { readRoot } from '../claude-session.js';
 
+/** A lease of the launcher comes first. Without one, the reader of the live process is the proof, or says what is missing. */
+function leasedOrLive(leased: Adapter, live: Adapter): Adapter {
+  return {
+    cli: leased.cli,
+    ...(live.polled ? { polled: leasedOrLive(leased, live.polled) } : {}),
+    async probe(root, prior, signal) {
+      const first = await leased.probe(root, prior, signal);
+      if (first.state !== 'unsupported' && !(prior && first.state === 'changed')) return first;
+      return live.probe(root, prior, signal);
+    },
+    async open(binding, signal) {
+      try { return await leased.open(binding, signal); }
+      catch {
+        signal.throwIfAborted();
+        return live.open(binding, signal);
+      }
+    },
+  };
+}
+
+/** Without its reader, a tool keeps the launcher alone: its session stays a terminal. */
+async function withLive(cli: 'agy' | 'muse', load: () => Promise<unknown>) {
+  const leased = (await import('../../local/h2a/runtime/remote-agent/capture-launcher.js')).launcherAdapters[cli];
+  const { adapter: live } = await load().catch(() => ({})) as { adapter?: Adapter };
+  return { adapter: live?.cli === cli ? leasedOrLive(leased, live) : leased };
+}
+
 // The cast keeps independently shipped lanes optional in a TypeScript build.
 const loaders = {
   codex: () => import('./codex/index.js' as string),
   gemini: async () => ({ adapter: (await import(
     '../../local/h2a/runtime/remote-agent/capture-launcher.js')).launcherAdapters.gemini }),
-  agy: async () => ({ adapter: (await import(
-    '../../local/h2a/runtime/remote-agent/capture-launcher.js')).launcherAdapters.agy }),
+  agy: () => withLive('agy', () => import('./agy/native.js' as string)),
   vibe: () => import('./vibe/index.js' as string),
-  muse: async () => ({ adapter: (await import(
-    '../../local/h2a/runtime/remote-agent/capture-launcher.js')).launcherAdapters.muse }),
+  muse: () => withLive('muse', () => import('./muse/native.js' as string)),
   opencode: async () => ({ adapter: (await import(
     '../../local/h2a/runtime/remote-agent/capture-launcher.js')).launcherAdapters.opencode }),
 } satisfies Record<Exclude<Cli, 'claude'>, () => Promise<unknown>>;
@@ -65,6 +90,6 @@ export async function probeRoot(adapter: Adapter, root: Root, prior: Binding | n
   // Native ports may reuse their own metadata objects on a later probe.
   // Claude's adapter already owns its binding and uses it as a WeakMap key.
   return isClaudeAdapter(adapter) ? result : {
-    state: 'bound', binding: Object.freeze({ ...binding, root: Object.freeze({ ...binding.root }) }),
+    ...result, binding: Object.freeze({ ...binding, root: Object.freeze({ ...binding.root }) }),
   };
 }

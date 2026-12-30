@@ -7,7 +7,8 @@ interface Surface {
   thread: ThreadSurface;
   composer(parent: HTMLElement, commands: Commands): {
     focus(): void;
-    render(closed: boolean, hasStatus: boolean, live: boolean): void;
+    /** `partial`: its turns are here, and the next ones may not come. */
+    render(closed: boolean, hasStatus: boolean, live: boolean, partial: boolean): void;
   };
   answer(current: () => boolean, choose: () => void): void;
 }
@@ -31,10 +32,10 @@ export function attach(parent: HTMLElement, terminal: Terminal, view: Pick<Surfa
     detach: () => mounts.delete(parent),
     terminal: {
       ...terminal,
-      withControl(run, dropped, afterEpoch) {
+      withControl(run, dropped, afterEpoch, looked) {
         // The grant can arrive after the source changed its offer.
         const current = duringChoice;
-        terminal.withControl(() => current && !current() ? dropped() : run(), dropped, afterEpoch);
+        terminal.withControl(() => current && !current() ? dropped() : run(), dropped, afterEpoch, looked);
       },
     } satisfies Terminal,
   };

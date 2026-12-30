@@ -78,6 +78,8 @@
     if (!arg) return '';
     return 'text' in arg ? text(arg.text) : arg.lines.map(line => text(line.text)).join('\n');
   }
+  // Said once, where the request is read.
+  const elsewhere = $derived(messages['chat.ask.terminal'][locale]);
   function answer(value?: string) {
     if (!value || block.disabled || !offered || !block.expiresAt || block.expiresAt <= Date.now()) return;
     intent('st-permission-choice', { toolCallId: block.toolCallId, value });
@@ -91,8 +93,8 @@
     <div use:guardAnswers={block.disabled} use:inspect>
       {#if question}
         <ChatQuestion compact {locale} title={block.labels.title} questionId={block.id} offerRevision={block.id}
-          unavailableReason={offered ? undefined : labels.unavailable} disabled={block.disabled}
-          labels={{ answerOnDevice: messages['chat.ask.terminal'][locale], ...(pending ? { pending: block.status } : {}) }}
+          unavailableReason={offered ? undefined : elsewhere} disabled={block.disabled}
+          labels={{ answerOnDevice: offered ? elsewhere : '', ...(pending ? { pending: block.status } : {}) }}
           {pending} {error} expiresAt={block.expiresAt}
           fields={offered ? questionFields(groups, limits, labels.alternative) : undefined}
           actions={offered ? [{ actionId: 'submit', kind: 'submit', label: labels.answer, variant: 'primary' },
@@ -116,8 +118,8 @@
         <ChatPermissionRequest compact controlled title={block.labels.title}
           toolName={block.toolName === 'unknown' ? labels.unknown : block.toolName}
           approvalId={block.id} toolCallId={block.toolCallId} offerRevision={block.id}
-          labels={{ ...(locale === 'fr' ? PERMISSION_LABELS_FR : {}), fallbackAction: messages['chat.ask.terminal'][locale] }}
-          fallbackReason={offered ? undefined : labels.unavailable}
+          labels={{ ...(locale === 'fr' ? PERMISSION_LABELS_FR : {}), fallbackAction: offered ? elsewhere : '' }}
+          fallbackReason={offered ? undefined : elsewhere}
           {detail}
           reason={offered ? first?.name === 'command' ? undefined : text(first?.name) : block.detail}
           choices={offered ? [

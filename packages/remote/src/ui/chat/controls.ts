@@ -14,26 +14,43 @@ const SHARED: Readonly<Record<string, MessageKey>> = {
 /** The field has this many rows at most, where its browser cannot give it the height of its text: the sheet does it elsewhere. */
 const ROWS = 5;
 
+/** These keep a field closed for a while. It says so itself. */
+const CLOSED = ['approval', 'waiting', 'unstated', 'unsendable', 'busy', 'blocked', 'stuck', 'stalled'];
+
 /** Keep the visible button and the command's delivery status in sync, including after a reconnect. */
 export function controlState(doc: Document, commands: Commands, closed: boolean, hasStatus: boolean) {
   const label = (value: string) => {
-    const key = SHARED[value] ?? `chat.${value}`;
-    return Object.hasOwn(messages, key) ? t(doc, key as MessageKey) : '';
+    const own = `chat.unread.${value}`;
+    const key = value === 'unconfirmed' && !commands.doubt ? SHARED[value] : value === 'unconfirmed' && !commands.unread ? 'chat.unconfirmed'
+      : (commands.unread || (commands.says && value === 'connecting') || (value === 'kept' && commands.why)) && Object.hasOwn(messages, own) ? own : SHARED[value] ?? `chat.${value}`;
+    return Object.hasOwn(messages, key) ? t(doc, key as MessageKey, { sign: '', word: '', ...commands.misread }) : '';
   };
   const { draft, outcome, reach, running, stopping } = commands;
-  const reason = commands.blocked();
-  const reasonText = hasStatus ? '' : label(reason);
+  const held = commands.blocked();
+  // Without a thread, what was cut is the session itself.
+  const reason = commands.says && hasStatus && held === 'cut' ? 'connecting' : held;
+  // An empty thread says « no messages yet », and not why a text cannot leave.
+  const own = ['unsendable', 'unstated', 'busy', 'blocked', 'stuck', 'stalled', commands.misread?.key].includes(reason);
+  // Without a text, there is none to keep while the conversation comes: a line there would only come and go.
+  const reasonText = (reason === 'connecting' ? !draft : hasStatus && !own) ? '' : label(reason);
   // A receipt for an earlier message must not suggest a pending approval succeeded.
-  const hint = (outcome === 'applied' && reason === 'approval') ||
-    (outcome === 'kept' && (reasonText || (hasStatus && reason === 'waiting'))) ?
+  const hint = commands.why ? label(outcome) + ' ' + label('why.' + commands.why) : (outcome === 'applied' && reason === 'approval') ||
+    ((outcome === 'kept' || (outcome === 'unconfirmed' && !commands.doubt)) && (reasonText || (hasStatus && reason === 'waiting'))) ?
     reasonText : label(outcome) || reasonText;
   const actionKey: MessageKey = stopping ? 'chat.stopping' : running ? 'chat.stop' :
     reach === 'asking' ? 'chat.sending' : 'chat.send';
+  // Nothing can leave, and nothing is written yet: a draft would wait for nothing. While the agent works, it waits for the end.
+  const idle = commands.says && !draft && ['waiting', 'unstated', 'unsendable', 'blocked', 'stuck'].includes(reason);
+  const readOnly = closed || outcome === 'uncertain' || commands.locked || commands.shut || idle;
+  /** How a text that did not leave comes back to the person: in the field, or as a copy when nobody writes there any more. */
+  const back = !draft ? undefined : readOnly && (closed || commands.over) ? 'copy' : commands.held ? 'field' : undefined;
+  /** What stands in the empty field in place of its invitation. It is not said again under it. */
+  const why = readOnly && !draft && CLOSED.includes(reason) ? label(reason) : '';
   return {
-    draft, running, actionKey, hint, controlNotice: commands.controlNotice,
-    disabled: closed && !draft, readOnly: closed || outcome === 'uncertain',
-    blocked: closed || reach === 'off' || reach === 'over' ||
-      (running ? stopping : reach === 'asking' || !!reason || !draft.trim()),
+    draft, back, running, actionKey, why, hint: hint === why ? '' : hint, controlNotice: commands.controlNotice,
+    disabled: closed && !draft, readOnly,
+    blocked: closed || (reach === 'off' && !commands.seen) || reach === 'over' ||
+      (running ? stopping : commands.shut || reach === 'asking' || !!reason || !draft.trim()),
   };
 }
 
@@ -88,7 +105,7 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
 
   function render(closed = false, hasStatus = false) {
     // A text that can no longer leave can still be copied.
-    const { disabled, readOnly, running, actionKey: said, blocked, hint: status } = controlState(doc, commands, closed, hasStatus);
+    const { disabled, readOnly, running, actionKey: said, blocked, why, hint: status } = controlState(doc, commands, closed, hasStatus);
     input.disabled = disabled;
     const busy = commands.outcome === 'pending';
     input.readOnly = readOnly;
@@ -98,6 +115,7 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
     }
     const who = agent();
     for (const attribute of ['placeholder', 'aria-label']) setLabel(input, who ? 'chat.messageTo' : 'chat.message', attribute, { agent: who });
+    if (why) input.placeholder = why;
     const glyph = running ? 'stop' : 'send';
     if (main.dataset.icon !== glyph) {
       main.dataset.icon = glyph;

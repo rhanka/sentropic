@@ -156,6 +156,33 @@ describe('Admin users API (approval + disable/reactivate + delete)', () => {
     expect(t).toBeTruthy();
     expect(t.workspaceId).toBeNull();
   });
+
+  it('approves only an account that waits for approval', async () => {
+    const admin = await createAuthenticatedUser('admin_app');
+    const approve = (id: string) => authenticatedRequest(app, 'POST', `/api/v1/admin/users/${id}/approve`,
+      admin.sessionToken!, { role: 'guest' });
+    const activeAdmin = await createAuthenticatedUser('admin_app');
+    const activeEditor = await createAuthenticatedUser('editor');
+    const disabled = await createAuthenticatedUser('editor');
+    await updateCmUser(disabled.id, { accountStatus: 'disabled_by_admin', disabledAt: new Date(), disabledReason: 'test' });
+
+    for (const [user, accountStatus] of [
+      [activeAdmin, 'active'], [activeEditor, 'active'], [disabled, 'disabled_by_admin'],
+    ] as const) {
+      const refused = await approve(user.id);
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toEqual({ error: 'Account action refused' });
+      expect(await findCmUserById(user.id)).toMatchObject({ role: user.role, accountStatus });
+    }
+
+    const late = await createAuthenticatedUser('editor');
+    await updateCmUser(late.id, {
+      accountStatus: 'approval_expired_readonly', approvalDueAt: new Date(Date.now() - 60_000),
+    });
+    expect((await approve(late.id)).status).toBe(200);
+    expect(await findCmUserById(late.id)).toMatchObject({ role: 'guest', accountStatus: 'active' });
+    expect((await approve(late.id)).status).toBe(400);
+  });
 });
 
 

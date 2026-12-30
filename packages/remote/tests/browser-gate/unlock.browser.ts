@@ -88,7 +88,7 @@ test('lease loss asks for nothing and the next confirmed connection shows the se
   dropConnections();
   await back;
   await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
-  await page.getByRole('button', { name: 'Menu review', exact: true }).waitFor();
+  await page.getByRole('button', { name: /^Menu review · / }).waitFor();
   assert.equal(await card.isVisible(), false);
   assert.deepEqual(statuses, []);
   assert.deepEqual(popups, []);
@@ -130,7 +130,7 @@ for (const [latch, path] of [['killed', '/api/v1/reactivate'], ['quarantined', '
 }
 
 async function draft(page: Page, lang: 'en' | 'fr') {
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: 'Menu review', exact: true })).click();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: /^Menu review · / })).click();
   const conversation = page.locator('#conversation');
   await conversation.getByText('All three checks passed.').waitFor();
   const input = conversation.getByRole('textbox');

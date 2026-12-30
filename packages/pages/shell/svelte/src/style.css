@@ -134,7 +134,8 @@ p { margin: 0; }
 }
 /* In 0.75.1 controls="none" only covers popovers. Keep panel mode and its
    capture prompt, cancel and composer. Standalone documents have no bar. */
-.site-bar ~ .reader .reader-review .st-review-layer__flow > button:first-child { display: none; }
+.reader-with-header .reader-review .st-review-layer__flow > button:first-child { display: none; }
+.reader-header-detached .reader-review.marked iframe.published-page { width: 100%; }
 .reader-error, .header-feedback {
   position: absolute;
   inset-inline: var(--st-spacing-4);

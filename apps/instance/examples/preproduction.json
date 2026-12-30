@@ -54,7 +54,9 @@
       "port": 8081,
       "hosts": [
         "preprod.pages.sent-tech.ca",
-        "{uuid}.preprod.pages.sent-tech.ca"
+        "{uuid}.preprod.pages.sent-tech.ca",
+        "preprod.pages-sent-tech.ca",
+        "{uuid}.preprod.pages-sent-tech.ca"
       ],
       "mount": "/",
       "requests": {
@@ -71,7 +73,10 @@
       "options": {
         "OIDC_ISSUER": "https://identity.example.org",
         "S3_PREFIX": "preprod",
-        "PAGES_ARTIFACTS": "on"
+        "PAGES_ARTIFACTS": "on",
+        "PAGES_PUBLIC_BASE": "preprod.pages-sent-tech.ca",
+        "PAGES_REPORT_CONTACT": "reports@example.org",
+        "PAGES_UPLOAD_ATTEMPTS_PER_HOUR": "120"
       },
       "bindings": {
         "database": "pages-db",
@@ -86,6 +91,10 @@
     {
       "id": "control",
       "target": "remote-migration"
+    },
+    {
+      "id": "site",
+      "target": "pages-migration"
     }
   ]
 }

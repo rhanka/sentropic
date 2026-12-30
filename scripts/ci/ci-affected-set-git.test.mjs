@@ -60,6 +60,25 @@ test('computeLaneOutputs maps a real diff to lanes and passes guards through', (
   assert.equal(outputs.flow_publish, 'true');
 });
 
+test('an unparseable head lock selects every lane', (t) => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  chainFixture(root);
+  const run = (args) => execFileSync('git', ['-C', root, '-c', 'user.name=fixture',
+    '-c', 'user.email=fixture@example.test', ...args], { encoding: 'utf8' }).trim();
+  const commit = (lock) => {
+    fs.writeFileSync(path.join(root, 'package-lock.json'), lock);
+    run(['add', '-A']);
+    run(['commit', '-q', '-m', 'lock']);
+    return run(['rev-parse', 'HEAD']);
+  };
+  run(['init', '-q']);
+  const base = commit('{"packages":{}}');
+  const outputs = computeLaneOutputs({ rootDir: root, base, head: commit('{"packages":') });
+  assert.equal(outputs.global, 'true');
+  assert.equal(outputs.api, 'true');
+});
+
 test('M1: a rename reports both the old and the new path (--no-renames)', () => {
   // M1 (Helium review): `git diff --name-only` without --no-renames omits
   // the old path on a rename, so moving a file OUT of a workspace

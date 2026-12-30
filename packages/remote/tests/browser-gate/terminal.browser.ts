@@ -23,7 +23,7 @@ test('should keep the place of who reads above, and lead back to the last line',
   before.words('One file for each day of the year.\n'.repeat(60));
   before.done();
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, [...before.events, ...menuReview()]);
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + name + ' · ') })).click();
   const answer = page.locator('#conversation').getByText('All three checks passed.');
   await answer.waitFor();
   const log = '#conversation [role=log]';
@@ -64,7 +64,7 @@ test('should retry a refused opening, reclaim control and keep the guide readabl
   await page.reload();
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
   const bar = page.locator('[slot=header-actions]');
-  const row = page.getByRole('button', { name, exact: true });
+  const row = page.getByRole('button', { name: new RegExp('^' + name + ' · ') });
   const chat = page.locator('#conversation');
   desk.refuse('capacity');
   await row.click();
@@ -107,7 +107,7 @@ test('should retry a refused opening, reclaim control and keep the guide readabl
 test('should send a stop again to the next server before anything opens there, when the first one dies on it', async (t) => {
   const { live, page, dropConnections } = await liveBrowser(t, { controlStateStore: running() });
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + name + ' · ') })).click();
   await desk.opening();
   await page.getByRole('log').getByText('All three checks passed.').waitFor();
 
@@ -151,7 +151,7 @@ test('should end writing with the general stop, and open its session again once 
   const { live, page, confirmPasskey } = await liveBrowser(t, { controlStateStore: running() });
   const share = (sids: readonly string[], shareRevision: string) => workstation(t, live, sids, 'state.active', { workspaceId: 'ws-live', name, shareRevision }, menuReview());
   const press = (key: MessageKey) => page.getByRole('button', { name: fr(key), exact: true }).click();
-  const session = page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true }));
+  const session = page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + name + ' · ') }));
   const screen = page.getByRole('log').getByText('All three checks passed.');
   const desk = await share(['shell-1'], '1');
   await session.click();
@@ -189,7 +189,7 @@ test('should end writing with the general stop, and open its session again once 
 test('should keep the header in place and restore the send position after a cut', async t => {
   const { live, page, context, dropConnections } = await liveBrowser(t);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
-  await page.getByRole('button', { name, exact: true }).click();
+  await page.getByRole('button', { name: new RegExp('^' + name + ' · ') }).click();
   const chat = page.locator('#conversation');
   await chat.getByText('All three checks passed.').waitFor();
   const input = chat.getByRole('textbox');

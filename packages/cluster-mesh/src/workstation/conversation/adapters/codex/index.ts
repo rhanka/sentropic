@@ -1,29 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import type { FileHandle } from 'node:fs/promises';
 import type { Adapter, Binding, Probe, Root } from '../contract.js';
-import { fileKey, readRange, withFile } from '../../transcript-file.js';
+import { fileKey, withFile } from '../../transcript-file.js';
 import { discover, type Owner } from './process.js';
-import { digest, metadata } from './rollout.js';
+import { digest, header, metadata, VERSION } from './rollout.js';
 import { rolloutSource } from './source.js';
-
-const VERSION = '0.177.1';
-const HEADER_LIMIT = 64 * 1024;
 
 type Ports = {
   discover: typeof discover;
   withFile: typeof withFile;
   now: () => number;
 };
-
-async function header(fd: FileHandle, size: number, signal: AbortSignal) {
-  signal.throwIfAborted();
-  const head = await readRange(fd, 0, Math.min(size, HEADER_LIMIT));
-  signal.throwIfAborted();
-  const newline = head.indexOf(10);
-  if (newline < 0) return undefined;
-  return head.subarray(0, newline).toString('utf8');
-}
 
 function sourceKey(root: Root, owner: Owner, head: string) {
   return digest(JSON.stringify([root.sid, root.identity, root.pid, root.start, root.uid,
@@ -47,7 +34,7 @@ export function createCodexAdapter(ports: Ports = { discover, withFile, now: () 
     signal.throwIfAborted();
     const current = await ports.discover(root, signal);
     signal.throwIfAborted();
-    return current.state === 'found' && sameOwner(owner, current.owner);
+    return current.state === 'found' && sameOwner(owner, current.owner) ? current : undefined;
   }
 
   async function probe(root: Root, prior: Binding | null, signal: AbortSignal): Promise<Probe> {
@@ -55,18 +42,20 @@ export function createCodexAdapter(ports: Ports = { discover, withFile, now: () 
       signal.throwIfAborted();
       const found = await ports.discover(root, signal);
       if (found.state !== 'found') return found.state === 'absent' && prior ? { state: 'changed' } : found;
+      if (found.unsettled && !prior) return { state: 'ambiguous' };
       const { owner } = found;
       const head = await ports.withFile(owner.file, (fd, size) => header(fd, size, signal));
-      if (!await verify(root, owner, signal)) return { state: 'changed' };
+      const current = await verify(root, owner, signal);
+      if (!current) return { state: 'changed' };
       if (head === null) return { state: 'changed' };
       if (head === undefined) return { state: prior ? 'changed' : 'absent' };
-      const version = metadata(head, owner.nativeId, owner.cwd);
-      if (version === undefined) return { state: 'refused' };
-      if (version !== VERSION) return { state: 'unsupported' };
+      if (!metadata(head, owner.nativeId, owner.cwd)) return { state: 'refused' };
       const { pid, start, cwd, nativeId } = owner;
       const binding: Binding = { root: { ...root }, cli: 'codex', pid, start, cwd, nativeId,
-        sourceKey: sourceKey(root, owner, head), version };
-      return prior && !sameBinding(binding, prior) ? { state: 'changed' } : { state: 'bound', binding };
+        // discover() finds only a running program of this version.
+        sourceKey: sourceKey(root, owner, head), version: VERSION };
+      return prior && !sameBinding(binding, prior) ? { state: 'changed' } :
+        { state: 'bound', binding, alone: current.alone === true };
     } catch {
       signal.throwIfAborted();
       return { state: 'refused' };

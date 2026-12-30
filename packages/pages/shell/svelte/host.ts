@@ -20,14 +20,16 @@ export function createShell(siteOrigin: string, rawBase: string, mode: 'pg0' | '
   const rawOrigin = (id: string) => `https://${id}.${rawHost}`;
   const csp = (id?: string) => `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; frame-src ${id ? rawOrigin(id) : "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
 
-  function artifactId(host = ''): string | undefined {
-    const suffix = '.' + site.host;
+  function artifactId(host = '', base = site.host): string | undefined {
+    const suffix = '.' + base;
     const label = host.endsWith(suffix) ? host.slice(0, -suffix.length) : '';
     return pageIdPattern.test(label) ? label : undefined;
   }
 
-  async function render(path: string, id?: string): Promise<Response | undefined> {
+  async function render(path: string, id?: string, headerKey?: string): Promise<Response | undefined> {
     const page = id && pageIdPattern.test(id) ? id : undefined;
+    const storageKey = page && headerKey && /^[0-9a-f]{16}\.[0-9a-f-]{36}$/.test(headerKey)
+      ? ` data-header-key="${headerKey}"` : '';
     if (path === '/' || (mode === 'v0' && page && path === `/p/${page}`)) {
       const headers = {
         'Content-Type': 'text/html; charset=utf-8',
@@ -42,7 +44,7 @@ export function createShell(siteOrigin: string, rawBase: string, mode: 'pg0' | '
 <title>Sentropic Pages</title>
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/shell.css">
-<body data-mode="${page ? 'artifact' : 'site'}"${mode === 'v0' && page ? ` data-artifact-id="${page}"` : ''}>
+<body data-mode="${page ? 'artifact' : 'site'}"${mode === 'v0' && page ? ` data-artifact-id="${page}"` : ''}${storageKey}>
 <script type="module" src="/shell.js"></script>
 </body>
 </html>`, { headers });

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { CommentsContext } from '../shell/svelte/src/reader-comments.ts';
+import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_ATTRIBUTION, PAGE_ATTRIBUTION } from '../core/src/review/origin.ts';
 
 test('a confirmed comment is usable without rereading the page and a retry uses the same writes', async t=>{
   const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
-  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:(key:string)=>key==='locale'?'fr':null}});
   t.after(()=>{
     if(storage) Object.defineProperty(globalThis,'localStorage',storage);
     else Reflect.deleteProperty(globalThis,'localStorage');
@@ -132,9 +133,104 @@ test('a confirmed comment is usable without rereading the page and a retry uses 
   receiptMutator = null;
 });
 
+test('approval posts the displayed text and rejects a stale displayed revision', async t => {
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null } });
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (storage) Object.defineProperty(globalThis, 'localStorage', storage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  const { openReaderComments } = await import('../shell/svelte/src/reader-comments.ts');
+  const scope = { tenantId: 'tenant', workspaceId: 'workspace' };
+  const resource = { scope, kind: 'artifact', id: 'page', namespace: 'artifacts' };
+  const bodyCodec = { format: 'text', codecId: 'text', specDigest: 'digest', extensions: [] };
+  const client = openReaderComments('page', 'edition', { scope, resource, releaseId: 'edition',
+    principal: 'reader', bodyCodec, attribution: PAGE_ATTRIBUTION, canComment: true, lifecycle: true });
+  const listing = (records: object[]) => Response.json({ records, nextCursor: null });
+  const revision = { kind: 'comment-revision', commentId: 'message', threadId: 'thread', parentCommentId: null,
+    body: { text: 'The displayed text.', codec: bodyCodec }, hash: 'first',
+    provenance: { attribution: AI_ATTRIBUTION, registration: { principal: 'reader', registeredAt: 1000 } } };
+  let writes = 0;
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    if (init?.method === 'POST') {
+      writes++;
+      assert.ok(path.endsWith('/message/revisions'));
+      const request = JSON.parse(String(init.body));
+      assert.deepEqual(request.expected, { kind: 'revision', revisionHash: 'first' });
+      assert.deepEqual(request.content.body, { text: 'The displayed text.', codec: bodyCodec });
+      assert.deepEqual(request.content.provenance.attribution, PAGE_ATTRIBUTION);
+      return Response.json({ code: 'conflict' }, { status: 409 });
+    }
+    if (path.includes('/labels')) return Response.json({ reader: 'Maya' });
+    if (path.includes('/lifecycle')) return listing([]);
+    if (path.includes('by-resource')) return listing([
+      { kind: 'annotation-revision', annotationId: 'annotation', hash: 'anchor-hash', secondary: [],
+        visualAnchors: [{ anchor: { kind: 'ui', resource, surfaceKey: 'root' } }] },
+      { kind: 'thread-structure-revision', threadId: 'thread', annotationId: 'annotation', hash: 'structure-hash' },
+    ]);
+    return listing([revision]);
+  };
+  const [displayed] = await client.list();
+  assert.equal(displayed.origin, 'ai');
+  await assert.rejects(client.approve(displayed.id, displayed.revision!, displayed.body), { status: 409 });
+  revision.hash = 'second';
+  revision.body.text = 'The replacement text.';
+  const [current] = await client.list();
+  assert.equal(current.body, 'The replacement text.');
+  await assert.rejects(client.approve(displayed.id, displayed.revision!, displayed.body), { status: 409 });
+  assert.equal(writes, 1);
+});
+
+test('an AI edit receipt shows the approval even when the following listing fails', async t => {
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null } });
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (storage) Object.defineProperty(globalThis, 'localStorage', storage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  const { openReaderComments } = await import('../shell/svelte/src/reader-comments.ts');
+  const scope = { tenantId: 'tenant', workspaceId: 'workspace' };
+  const resource = { scope, kind: 'artifact', id: 'page', namespace: 'artifacts' };
+  const bodyCodec = { format: 'text', codecId: 'text', specDigest: 'digest', extensions: [] };
+  const client = openReaderComments('page', 'edition', { scope, resource, releaseId: 'edition',
+    principal: 'reader', bodyCodec, attribution: PAGE_ATTRIBUTION, canComment: true, lifecycle: true });
+  const listing = (records: object[]) => Response.json({ records, nextCursor: null });
+  let edited = false;
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    if (init?.method === 'POST') {
+      edited = true;
+      return Response.json({ hash: 'edited', provenance: { attribution: AI_APPROVED_NEW_TEXT_ATTRIBUTION,
+        registration: { principal: 'reader', registeredAt: 2000 } } });
+    }
+    if (edited) return Response.json({ code: 'unavailable' }, { status: 503 });
+    if (path.includes('/labels')) return Response.json({ reader: 'Maya' });
+    if (path.includes('/lifecycle')) return listing([]);
+    if (path.includes('by-resource')) return listing([
+      { kind: 'annotation-revision', annotationId: 'annotation', hash: 'anchor-hash', secondary: [],
+        visualAnchors: [{ anchor: { kind: 'ui', resource, surfaceKey: 'root' } }] },
+      { kind: 'thread-structure-revision', threadId: 'thread', annotationId: 'annotation', hash: 'structure-hash' },
+    ]);
+    return listing([{ kind: 'comment-revision', commentId: 'message', threadId: 'thread', parentCommentId: null,
+      body: { text: 'Original text.', codec: bodyCodec }, hash: 'original',
+      provenance: { attribution: AI_ATTRIBUTION, registration: { principal: 'reader', registeredAt: 1000 } } }]);
+  };
+  const [original] = await client.list();
+  assert.equal(original.origin, 'ai');
+  const row = await client.edit(original.id, 'Edited text.');
+  await assert.rejects(client.list(), { status: 503 });
+  assert.equal(row?.origin, 'ai_approved');
+  assert.deepEqual(row?.approval, { by: 'reader', at: new Date(2000).toISOString(), sameText: false });
+});
+
 test('a first comment by an unlabelled reader is shown at once under the reader name', async t=>{
   const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
-  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:(key:string)=>key==='locale'?'fr':null}});
   t.after(()=>{
     if(storage) Object.defineProperty(globalThis,'localStorage',storage);
     else Reflect.deleteProperty(globalThis,'localStorage');
@@ -173,7 +269,7 @@ test('a first comment by an unlabelled reader is shown at once under the reader 
 
 test('an edit returns the accepted text and pins the next edit to the new hash', async t=>{
   const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
-  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:(key:string)=>key==='locale'?'fr':null}});
   t.after(()=>{
     if(storage) Object.defineProperty(globalThis,'localStorage',storage);
     else Reflect.deleteProperty(globalThis,'localStorage');

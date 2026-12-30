@@ -31,15 +31,23 @@ export interface DraftStore {
   clear(key: string): void;
   clearAll(): void;
   has(key: string): boolean;
+  markKept(): void;
+  isKept(key: string): boolean;
+  resume(key: string): boolean;
 }
 
 export function createDraftStore(): DraftStore {
   const drafts = new Map<string, string>();
+  const kept = new Set<string>();
+  const clear = (key: string) => { drafts.delete(key); kept.delete(key); };
   return {
     body: (key) => drafts.get(key) ?? '',
-    save: (key, text) => { if (text) drafts.set(key, text); else drafts.delete(key); },
-    clear: (key) => { drafts.delete(key); },
-    clearAll: () => { drafts.clear(); },
+    save: (key, text) => { if (text) drafts.set(key, text); else clear(key); },
+    clear,
+    clearAll: () => { drafts.clear(); kept.clear(); },
     has: (key) => drafts.has(key),
+    markKept: () => { for (const key of drafts.keys()) kept.add(key); },
+    isKept: (key) => kept.has(key),
+    resume: (key) => kept.delete(key),
   };
 }

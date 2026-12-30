@@ -24,7 +24,7 @@ async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (pag
   const { live, page } = browser;
   await ready(page);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name, ...(shareRevision && { shareRevision }) }, events);
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).tap();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + name + ' · ') })).tap();
   const conversation = page.locator('#conversation');
   const thread = conversation.getByRole('log');
   const call = (tool: string) => conversation.locator('.st-collapsible').filter({ has: page.getByRole('button', { name: new RegExp(`^${tool} ·`) }) });
@@ -851,7 +851,7 @@ async function listed(t: TestContext, rows: Record<string, { readonly name: stri
   const { live, page } = await liveBrowser(t, {}, 'fr-CA', 'light', { ...PHONE, viewport: { width: 360, height: 800 } });
   await relay(page, rows);
   const desk = await workstation(t, live, Object.keys(rows).sort(), 'state.active', { workspaceId: 'ws-live' });
-  const row = (sid: string) => page.locator('[data-session-id]').and(page.getByRole('button', { name: rows[sid].name, exact: true }));
+  const row = (sid: string) => page.locator('[data-session-id]').and(page.getByRole('button', { name: new RegExp('^' + rows[sid].name + ' · ') }));
   await desk.next('term.open', frame => frame.sid === 'waiting' && frame.mode === 'observe');
   await page.getByRole('button', { name: fr('pane.navigation') }).tap();
   await row(Object.keys(rows)[0]).waitFor();
@@ -893,11 +893,14 @@ const sessions = {
   finished: { ...session('Corriger le total', 'finished'), operable: false, workStatus: 'done' },
 };
 
-/** What a screen reader says of a row after its name. */
+/** What a screen reader says of a row after its title: its state ends its name, then its description comes. */
 async function described(page: Page) {
   const { nodes } = await (await page.context().newCDPSession(page)).send('Accessibility.getFullAXTree');
-  return (sid: keyof typeof sessions) =>
-    String(nodes.find(({ role, name }) => role?.value === 'button' && name?.value === sessions[sid].name)!.description?.value).replaceAll('\u00a0', ' ');
+  return (sid: keyof typeof sessions) => {
+    const start = sessions[sid].name + ' · ';
+    const { name, description } = nodes.find(({ role, name }) => role?.value === 'button' && String(name?.value).startsWith(start))!;
+    return [String(name!.value).slice(start.length), description?.value].filter(Boolean).join(' ').replaceAll('\u00a0', ' ');
+  };
 }
 const heightOf = async (part: Locator) => { const { y, height } = (await part.boundingBox())!; return { height, end: y + height }; };
 
@@ -940,9 +943,27 @@ test('should keep one line per session while exposing all details on a phone and
   assert.equal(await row('idle').getAttribute('data-tool'), '0');
 
   const legend = page.locator('.st-chatSessionList__legend');
+  // The drawer becomes a column at 768 px, with new rows. The rows that a person sees, at each frame of each layout.
+  const frames = await page.evaluateHandle(() => {
+    const seen = { drawer: new Set<string>(), column: new Set<string>(), over: false };
+    (function see() {
+      if (seen.over) return;
+      const panes = [...document.querySelectorAll('.remote-pane')].filter((pane) => pane.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+      const rows = [...panes.at(-1)?.querySelectorAll('button[data-session-id]') ?? []].filter((row) => {
+        const { width, height, left, right } = row.getBoundingClientRect();
+        return width > 0 && height > 0 && left < innerWidth && right > 0 && row.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      });
+      seen[panes.at(-1)?.querySelector('dialog, [role="dialog"]') ? 'drawer' : 'column'].add(rows.map((row) => row.getAttribute('data-session-id')).sort().join(' '));
+      requestAnimationFrame(see);
+    })();
+    return seen;
+  });
+  t.after(() => frames.evaluate((seen) => { seen.over = true; }).catch(() => {}));
   for (const width of [360, 768]) {
     await page.setViewportSize({ width, height: 900 });
-    const drawn = await page.locator('button[data-session-id]').evaluateAll((items) => items.map((item) => {
+    if (width === 768) await column.getByRole('dialog').waitFor({ state: 'detached' });
+    // Found and measured in one step: a row that is replaced in between has no size.
+    const drawn = await page.evaluate(() => [...document.querySelectorAll('button[data-session-id]')].map((item) => {
       const edge = item.getBoundingClientRect();
       const parts = [...item.children].filter(node => node.checkVisibility() && getComputedStyle(node).position !== 'absolute').map(node => node.getBoundingClientRect());
       const sign = item.querySelector('.st-chatSessionList__sign')!.getBoundingClientRect();
@@ -952,6 +973,7 @@ test('should keep one line per session while exposing all details on a phone and
         splitLine: parts.some(box => Math.abs(box.top + box.height / 2 - (edge.top + edge.height / 2)) > 1),
       };
     }));
+    assert.equal(drawn.length, Object.keys(sessions).length);
     t.diagnostic(`${width} px: ${drawn.map(({ name, height }) => `${name.slice(0, 12)} ${Math.round(height)}`).join(', ')}`);
     for (const { name, height, sign, outside, splitLine } of drawn) {
       assert.deepEqual({ outside, splitLine, height, sign }, { outside: false, splitLine: false, height: 44, sign: drawn[0].sign }, name);
@@ -962,7 +984,11 @@ test('should keep one line per session while exposing all details on a phone and
     assert.equal(await inSight(legend), true, 'what these figures are is said under the last row');
     await page.screenshot({ path: `/shots/phone-status-${width}.png`, animations: 'disabled' });
   }
-  assert.equal(await legend.innerText(), (['sessions.sampled', 'sessions.overlap', 'sessions.seats'] as const).map(fr).join(' '));
+  const seen = await frames.evaluate((seen) => { seen.over = true; return [[...seen.drawer], [...seen.column]]; });
+  const ids = await page.evaluate(() => [...document.querySelectorAll('.remote-pane button[data-session-id]')].map((row) => row.getAttribute('data-session-id')).sort().join(' '));
+  assert.equal(ids.split(' ').length, Object.keys(sessions).length);
+  assert.deepEqual(seen, [[ids], [ids]], 'each layout was seen, and no frame of it without the list');
+  assert.equal(await legend.innerText(), (['sessions.sampled', 'sessions.overlap', 'sessions.seats'] as const).map(fr).join(' ') + '\n' + fr('sessions.sharedOnly'));
 });
 
 test('should move for a session at work alone, tell red without its colour, and open no session that is finished', async (t) => {
@@ -973,7 +999,7 @@ test('should move for a session at work alone, tell red without its colour, and 
     // The overflow shadow follows the finger. Only automatic motion should stop under reduced motion.
     .filter(animation => animation.timeline === document.timeline)
     .map(({ effect }) => (effect as KeyframeEffect).target!.closest('button')!.getAttribute('aria-label')));
-  assert.deepEqual(await moving(), [sessions.working.name]);
+  assert.deepEqual(await moving(), [sessions.working.name + ' · ' + fr('work.working')]);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.deepEqual(await moving(), [], 'a person who asks for less motion sees the sign at rest');
   await row('finished').tap({ force: true });

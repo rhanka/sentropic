@@ -20,7 +20,7 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 
 type IncomingMessage = { source: unknown; origin: string; data: unknown };
 
-function boundToFrame(event: IncomingMessage, binding: NavigationBinding): boolean {
+export function boundToFrame(event: IncomingMessage, binding: NavigationBinding): boolean {
   if (binding.reading !== true) return false;
   if (binding.frame === null || binding.frame === undefined) return false;
   if (event.source !== binding.frame) return false;
@@ -47,7 +47,7 @@ function ownField(data: object, name: string): unknown {
   return descriptor.value;
 }
 
-function readFields<Name extends string>(data: unknown, names: readonly Name[]): Record<Name, unknown> | undefined {
+export function readFields<Name extends string>(data: unknown, names: readonly Name[]): Record<Name, unknown> | undefined {
   if (!isPlainObject(data)) return;
   const keys = Reflect.ownKeys(data);
   if (keys.length !== names.length) return;

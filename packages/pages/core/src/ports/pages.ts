@@ -26,8 +26,11 @@ export type ReaderGate = {
   page?: { title: string; author: string; createdAt: string; canDelete: boolean };
 };
 export type SharePerson = { userRef: string; displayName: string; emailHint: string; requiresEmail?: true };
+/** `registered`, only for a complete address: Pages knows it, whatever the age of its last sign-in. */
+export type PeopleLookup = { people: SharePerson[]; registered?: boolean };
 export type ShareRole = Extract<Role, 'viewer' | 'commenter'>;
-export type PageAccessEntry = { grantId: string; displayName: string; emailHint: string; pending: boolean; role: ShareRole };
+export type PageAccessEntry = { grantId: string; displayName: string; emailHint: string; pending: boolean; role: ShareRole;
+  /** Only on an invitation: Pages knows this address. */ registered?: boolean };
 export type PageAccessChange =
   | (({ userRef: string } | { email: string }) & { role?: ShareRole })
   | { grantId: string; role: ShareRole }

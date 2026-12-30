@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createHash } from 'node:crypto';
+import type { FileHandle } from 'node:fs/promises';
 import type { Item } from '../contract.js';
 import { screened } from '../../masking.js';
+import { readRange } from '../../transcript-file.js';
+
+export const HEADER_LIMIT = 64 * 1024;
+/** The only Codex version whose files and records were tested with this reader. */
+export const VERSION = '0.177.1';
 
 export const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 
@@ -18,14 +24,49 @@ export function decode(text: string) {
   return { type: record.type, payload };
 }
 
-export function metadata(line: string, nativeId: string, cwd: string) {
+/** The first record. Undefined: it is unfinished or larger than the limit. */
+export async function header(fd: FileHandle, size: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const head = await readRange(fd, 0, Math.min(size, HEADER_LIMIT));
+  signal.throwIfAborted();
+  const newline = head.indexOf(10);
+  if (newline < 0) return undefined;
+  return head.subarray(0, newline).toString('utf8');
+}
+
+function isMain(payload: Record<string, unknown>, nativeId: string) {
+  return payload.id === nativeId && (payload.session_id === undefined || payload.session_id === nativeId) &&
+    (payload.source === 'cli' || payload.source === 'exec') &&
+    (payload.thread_source == null || payload.thread_source === 'user') &&
+    payload.parent_thread_id == null && payload.forked_from_id == null && payload.attached_thread !== true &&
+    payload.agent_role == null && payload.agent_nickname == null && payload.agent_path == null;
+}
+
+/** cli_version is not compared: it names the program that created the file, not the one that resumed it. */
+export function metadata(line: string, nativeId: string, cwd: string): boolean {
   const { type, payload } = decode(line);
-  if (type !== 'session_meta' || payload.id !== nativeId ||
-      (payload.session_id !== undefined && payload.session_id !== nativeId) || payload.cwd !== cwd ||
-      payload.source !== 'cli' || (payload.thread_source != null && payload.thread_source !== 'user') ||
-      payload.parent_thread_id != null || payload.forked_from_id != null || payload.attached_thread === true ||
-      payload.agent_role != null || payload.agent_nickname != null || payload.agent_path != null) return;
-  return typeof payload.cli_version === 'string' ? payload.cli_version : undefined;
+  return type === 'session_meta' && isMain(payload, nativeId) && payload.cwd === cwd;
+}
+
+/**
+ * What the first record proves about its file: the main conversation, or a sub-agent and its parent.
+ * session_id is no proof: a sub-agent carries the one of its root.
+ */
+export function thread(line: string, nativeId: string): 'main' | { parent: string } | undefined {
+  let record;
+  try {
+    record = decode(line);
+  } catch {
+    return;
+  }
+  const { type, payload } = record;
+  if (type !== 'session_meta' || payload.id !== nativeId) return;
+  if (payload.thread_source === 'user') return isMain(payload, nativeId) ? 'main' : undefined;
+  const agent = object(payload.source)?.subagent;
+  const parent = payload.parent_thread_id;
+  if (agent == null || typeof parent !== 'string') return;
+  const spawn = object(object(agent)?.thread_spawn);
+  return spawn && spawn.parent_thread_id !== parent ? undefined : { parent };
 }
 
 type Projection = { active?: string; state: 'busy' | 'idle' | 'unknown' };

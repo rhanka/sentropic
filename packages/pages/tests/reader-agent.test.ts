@@ -7,13 +7,16 @@ import { Socket } from 'node:net';
 import { test } from 'node:test';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { readerLinkScript } from '../server/reader-links.ts';
+import { readerHeaderScript } from '../server/reader-header-script.ts';
 import { createRawRouter } from '../server/router.ts';
 import { site } from './fixtures/v0/server-http.ts';
 
 const page = 'e3ac5ba5-8ee3-47a0-8f82-16ca40c85bbc';
 const path = '/_reader/agent.js';
 const links = readerLinkScript(site);
-const tag = links + '<script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>';
+const agents = links + '<script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>';
+const header = readerHeaderScript(site);
+const tag = agents + header;
 const digest = '6e6aecdcbb531c6fb2d65740f07a8e9b7877015ace60f681e8e4db6df7d0cdc5';
 const html = '<!doctype html>\r\n<head><script>const text = "</head>";</script></head><p>Bonjour</p>';
 const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
@@ -29,6 +32,7 @@ function raw(commentsEnabled: boolean) {
     artifactReader: {
       grantAge: 55,
       redeem: async () => undefined,
+      address: async () => undefined,
       async raw(_id, input, grant) {
         const file = files.get(input.path.slice(1));
         return grant === 'test-grant' && file ? {
@@ -78,7 +82,7 @@ test('the legacy raw route keeps its bare HTML type and falls back to the end of
     req.method = 'GET';
     const response = await route(input, page);
     assert.equal(response.headers.get('content-type'), 'text/html');
-    const expected = padding ? before + tag + tail : start + tag + before.slice(start.length) + tail;
+    const expected = padding ? before + tag + tail : start + agents + before.slice(start.length) + header + tail;
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(expected, 'latin1'));
     req.method = 'HEAD';
     const head = await route(input, page);
@@ -87,11 +91,11 @@ test('the legacy raw route keeps its bare HTML type and falls back to the end of
   }
 });
 
-test('preserves non-HTML bytes; without comments a page gets the script for its links alone, and the reserved route nothing', async () => {
+test('preserves non-HTML bytes and serves the link and header scripts when comments are off', async () => {
   const png = await raw(true)('/image.png');
   assert.deepEqual(Buffer.from(await png.arrayBuffer()), image);
   const get = raw(false);
-  assert.equal(await (await get('/index.html')).text(), html.replace('<head>', `<head>${links}`));
+  assert.equal(await (await get('/index.html')).text(), html.replace('<head>', `<head>${links}${header}`));
   assert.equal((await get(path, 'script')).status, 404);
   assert.equal((await get('/_reader/selection.js', 'script')).status, 404);
 });

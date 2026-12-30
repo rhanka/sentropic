@@ -46,11 +46,11 @@ test('a signed question needs no cookie; an unknown page and a bad signature ref
 });
 
 test('comments off: the address does not exist; read-only host: pages_read_only', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
-  const off = await startReaderStack(t, 'pages_follow_off', { commentsOff: true });
+  const off = await startReaderStack(t, 'pages_follow_off', { PAGES_COMMENTS: 'off' });
   const artifactId = randomUUID();
   const missing = await off.call(`/api/follow/${artifactId}`, { headers: questionHeaders(artifactId) });
   assert.deepEqual([missing.status, JSON.parse(missing.body)], [404, { code: 'not_found' }]);
-  const readOnly = await startReaderStack(t, 'pages_follow_readonly', { readOnly: true });
+  const readOnly = await startReaderStack(t, 'pages_follow_readonly', { PAGES_ARTIFACTS: 'readonly' });
   const refused = await readOnly.call(`/api/follow/${artifactId}`, { headers: questionHeaders(artifactId) });
   assert.deepEqual([refused.status, JSON.parse(refused.body)], [503, { code: 'pages_read_only' }]);
 });

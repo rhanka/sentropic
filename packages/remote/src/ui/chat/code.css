@@ -399,6 +399,8 @@ st-chat-thread > .st-chatThread {
 .st-chatPermission__reason { max-block-size: calc(.4 * var(--remote-ask)); overflow: auto; white-space: pre-wrap; }
 #main-panel .st-chatPermission__target { max-block-size: calc(.6 * var(--remote-ask)); overflow-wrap: anywhere; white-space: pre-wrap; }
 .st-chatPermission__fallbackAction { justify-self: start; min-block-size: 2.75rem; }
+/* Without an action, the box has the height of its sentence. */
+:is(.st-chatPermission__fallbackAction, .st-chatQuestion__stack > p):has(> strong:empty) { display: none; }
 @media (max-width: 47.999rem) { .st-chatPermission__fallbackAction { justify-self: stretch; } }
 
 /* A card that is answered here. The whole request scrolls in one frame: what became of the answer and the buttons stay in

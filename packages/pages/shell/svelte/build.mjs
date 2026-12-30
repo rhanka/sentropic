@@ -134,6 +134,18 @@ await build({
   }],
 });
 
+// Compile the inline frame script independently of the instance server bundle.
+await build({
+  absWorkingDir: app,
+  entryPoints: ['shell/svelte/src/reader-header-frame.ts'],
+  outfile: 'dist/reader-header.js',
+  charset: 'ascii',
+  minify: true,
+  bundle: true,
+  format: 'iife',
+  target: 'es2022',
+});
+
 // Served only on the raw host alongside the unchanged pinned review agent.
 await build({
   absWorkingDir: app,

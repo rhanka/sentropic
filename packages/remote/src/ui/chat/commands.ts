@@ -8,7 +8,16 @@ const qualified = 'installed-qualified';
 /** An answer that goes on this long after its stop, and says nothing: the stop is not confirmed. */
 export const STOP_MS = 10_000;
 
-export type Reach = Pick<ReturnType<typeof openTerminal>, 'snapshot' | 'withControl' | 'submit' | 'interrupt' | 'doubt'>;
+export type Reach = Pick<ReturnType<typeof openTerminal>, 'snapshot' | 'withControl' | 'submit' | 'interrupt' | 'doubt' | 'acquire'>;
+/** What the workstation can say when it refuses a text before it types it. */
+const REASONS = ['question-open', 'session-busy', 'state-unknown', 'text-not-plain', 'text-left'];
+/** These tools read such a first sign as a command, and after such a last word the return takes the first line of a list. */
+const SIGN = /^[/!@#$?]/;
+// An e-mail address opens no list: its sign follows a letter.
+const LIST = /(?:^|[^\p{L}\p{N}._+-])([@$]\S*)$/u;
+const LINE_BYTES = 4092;
+/** How long a text waits for the word of the site. */
+const WAIT_MS = 30_000;
 interface Context {
   readonly state: FeedState;
   /** What the workstation said that this session accepts. */
@@ -19,6 +28,16 @@ interface Context {
   readonly waiting: boolean;
   /** The turn that goes on. */
   readonly turn: Message | undefined;
+  /** Its workstation knows that this session waits for a text. Without its word, nothing says so. */
+  readonly sends?: boolean;
+  /** Whether its requests are answered here, when its workstation says it. */
+  readonly answers?: boolean;
+  /** Its tool takes one plain line and no stop from here. */
+  readonly plain?: boolean;
+  /** The reading of the conversation that goes on. */
+  readonly place?: object;
+  /** The sign of the session in the list. */
+  readonly doing?: string;
 }
 
 /** What the person writes, sends and stops in the conversation. */
@@ -26,48 +45,133 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   let request: AbortController | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   /** What was sent and has no answer yet. `key`: it left by the route of the messages. */
-  let current: { readonly key?: string; readonly content: string } | undefined;
+  let current: { readonly key?: string; readonly content: string; readonly place?: object } | undefined;
   let halt: { readonly turn: string; silent?: string; timer?: ReturnType<typeof setTimeout> } | undefined;
   let fencedEpoch: number | undefined;
   let outcome = '';
+  /** Why the workstation refused the last text. */
+  let why = '';
+  /** The text that was not confirmed is in the conversation, or it was cleared: nobody has to look at the terminal for it. */
+  let seen = false;
+  /** The tap whose text still waits. Without it, control that comes sends nothing. */
+  let tap: object | undefined;
+
+  /** A phone adds a line end after the last word: this one alone is not a line. */
+  const line = () => context().plain && !direct() ? draft.text.replace(/\n$/, '') : draft.text;
+  /** What a tool of one line would take for something else than a message, and the words that show it. */
+  function misread(): { key: string; sign?: string; word?: string } | undefined {
+    if (!context().plain || direct()) return undefined;
+    const text = line();
+    if (text.includes('\n')) return { key: 'oneLine' };
+    if (text.includes('\t')) return { key: 'noTab' };
+    const sign = SIGN.exec(text.trim())?.[0];
+    if (sign) return { key: 'firstSign', sign };
+    const word = LIST.exec(text.trim())?.[1];
+    return word === undefined ? undefined : { key: 'lastWord', word: word.length > 30 ? word.slice(0, 30) + '…' : word };
+  }
 
   /** The program takes this text by itself. Any other text is typed in its terminal, as from a keyboard. */
-  const direct = () => context().capabilities?.literalInput === qualified && !/[\t\n]/.test(draft.text);
+  const direct = () => context().state === 'live' && context().capabilities?.literalInput === qualified && !/[\t\n]/.test(draft.text);
 
   /** The turn that keeps the button for its stop. One that was stopped and says nothing more leaves it. */
   function running(): Message | undefined {
-    const { turn } = context();
-    return turn && !(halt?.turn === turn.key && halt.silent === turn.version) ? turn : undefined;
+    const { state, turn } = context();
+    return turn && state !== 'unavailable' && !(halt?.turn === turn.key && halt.silent === turn.version) ? turn : undefined;
   }
+
+  /** The conversation cannot be read, and its workstation says whether it takes a text all the same. */
+  const unread = () => context().state === 'unavailable' && context().sends !== undefined && !terminal.snapshot().refused;
+  /** Nobody sees here what this session asks: the list can know of a question before its workstation closes the field. */
+  function closedFor({ sends, doing = '' }: Context): string {
+    if (['waiting', 'blocked', 'stuck', 'stalled'].includes(doing)) return doing;
+    if (['working', 'waiting_background'].includes(doing)) return 'busy';
+    return sends ? '' : ['open', 'unknown'].includes(doing) ? 'unstated' : 'unsendable';
+  }
+
+  /** Its workstation says what this session takes, and Claude is not read here: one text at a time, until its end is known. */
+  const single = () => (!!context().plain || context().sends !== undefined) && !direct();
+  const doubt = () => draft.sent?.doubt === true && !current;
 
   /** What keeps a text here, whoever has control. */
   function blocked(): string {
-    const { state, capabilities: caps, requests, waiting } = context();
-    const { mapped, view, unsure, catchingUp } = terminal.snapshot();
-    if (state === 'offline') return 'cut';
-    if (state === 'connecting' || !mapped) return 'connecting';
-    if (state !== 'live' || !view) return 'unavailable';
+    if (away()) return away();
     if (current) return outcome;
     // A text of this field has its own sentence for it.
-    if (unsure) return outcome === 'unconfirmed' ? outcome : 'unsure';
+    if (doubt()) return 'unconfirmed';
+    if (terminal.snapshot().unsure && !seen) return outcome === 'unconfirmed' ? outcome : 'unsure';
+    return held();
+  }
+  function away(): string {
+    const { state } = context();
+    const { mapped, view } = terminal.snapshot();
+    if (state === 'offline') return 'cut';
+    if (state === 'connecting' || !mapped) return 'connecting';
+    // Without a conversation to read, only the word of the workstation opens the field.
+    return (state !== 'live' || !view) && !unread() ? 'unavailable' : '';
+  }
+  /** What keeps the text out of the session now, whether it is on its way there or not. */
+  function held(): string {
+    if (away()) return away();
+    const { capabilities: caps, requests, waiting, sends } = context();
     if (requests) return 'approval';
     if (waiting) return 'waiting';
-    if (running()) return 'working';
-    if (catchingUp) return 'late';
-    if (!direct()) return '';
+    if (running()) return context().plain ? 'busy' : 'working';
+    if (terminal.snapshot().catchingUp) return 'late';
+    // The list can know of it before the conversation does.
+    if (unread() || sends === false || context().plain) {
+      const closed = closedFor({ ...context(), sends: sends !== false });
+      if (closed) return closed;
+    }
+    if (!direct()) return misread()?.key ?? '';
     return caps!.readyForInput === true && Number.isSafeInteger(caps!.revision) ? '' : 'busy';
   }
 
-  function finish(value: string) {
+  /** The field is free again. */
+  function release(value: string) {
+    clearTimeout(deadline);
+    tap = draft.sent = undefined;
+    outcome = value;
+    if (value === 'applied') draft.unsure = undefined;
+  }
+  /** What became of the text that the field holds alone. */
+  function end(value: string) {
+    const sent = draft.sent!;
+    if (value === 'applied' || (sent.shown && (sent.doubt || value !== 'kept'))) {
+      draft.text = '';
+      seen = value !== 'applied' || !current;
+      release('applied');
+      return;
+    }
+    // A first text that did not arrive is a draft again. A retry that did not leaves the doubt of before.
+    if (value === 'kept' && !sent.doubt) { release(value); return; }
+    if (value === 'kept') sent.place = current!.place;
+    sent.why = value === 'kept' ? why : '';
+    sent.doubt = true;
+    tap = undefined;
+    outcome = '';
+  }
+  /** Without an answer for this long, the person has the field or its two buttons back. */
+  function wait() {
+    clearTimeout(deadline);
+    deadline = setTimeout(() => { if (current) terminal.doubt(); else kept(); }, WAIT_MS);
+  }
+
+  function finish(value: string, reason = '') {
     if (!current) return;
+    why = value === 'kept' && REASONS.includes(reason) ? reason : '';
     clearTimeout(deadline);
     request?.abort();
     request = undefined;
     outcome = value;
+    const alone = draft.sent;
+    if (alone) end(value);
     // Only what left goes: a text written meanwhile stays, and so does one that did not arrive.
-    if (value === 'applied' && draft.text.startsWith(current.content)) draft.text = draft.text.slice(current.content.length);
-    if (value !== 'uncertain') current = undefined;
-    else terminal.doubt();
+    else if (value === 'applied') {
+      if (draft.text.startsWith(current.content)) draft.text = draft.text.slice(current.content.length);
+      draft.unsure = undefined;
+    }
+    if (value !== 'uncertain' || alone) current = undefined;
+    if (value === 'uncertain') terminal.doubt();
     changed();
   }
 
@@ -76,8 +180,9 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     const key = epoch + ':' + crypto.randomUUID();
     current = { key, content: draft.text };
     outcome = 'pending';
+    clearTimeout(deadline);
     const operation = request = new AbortController();
-    deadline = setTimeout(() => finish('uncertain'), 30000);
+    deadline = setTimeout(() => finish('uncertain'), WAIT_MS);
     changed();
     try {
       const response = await fetcher(path, {
@@ -103,27 +208,51 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   }
 
   function leave(lines: object | undefined, content: string) {
+    const { sent } = draft;
     // Control can take a while: what was true at the tap is read again. A text that is typed there was for the lines of then.
-    if (blocked() || content !== draft.text || (!direct() && terminal.snapshot().lines !== lines)) {
-      outcome = 'kept';
-      changed();
-      return;
-    }
+    if (content !== draft.text || (sent ? held() : blocked()) || (!direct() && terminal.snapshot().lines !== lines)) { kept(); return; }
+    seen = false;
     // Who writes reads the answer.
     follow();
     if (direct()) {
       void post(sessionPath(sid) + '/messages', { content, clientCapabilities: { serverToolApproval: true } });
       return;
     }
-    current = { content };
+    current = { content, place: sent?.place };
+    if (sent) { sent.place = context().place; wait(); }
     outcome = 'pending';
-    const left = terminal.submit(content, (result) => finish(result === 'sent' ? 'applied' : result === 'refused' ? 'kept' : 'unconfirmed'));
+    const left = terminal.submit(line(), (result, reason) => finish(result === 'sent' ? 'applied' : result === 'refused' ? 'kept' : 'unconfirmed', reason),
+      // The session can close its field between a text and its return.
+      sent && (() => !held()));
     if (!left) finish('kept');
+    changed();
+  }
+  /** How the text of the field leaves now. */
+  const way = () => direct() ? 'message' : single() ? 'alone' : 'typed';
+  /** One tap, one text: it leaves with the control that this tap asks for, or not at all. */
+  function go(afterEpoch?: number, looked = seen) {
+    const content = draft.text;
+    const chosen = way();
+    const mine = draft.sent && (tap = {});
+    outcome = why = '';
+    if (mine) wait();
+    const { lines } = terminal.snapshot();
+    terminal.withControl(() => {
+      if (tap !== mine) changed();
+      // Another way has its own rules: the person taps again.
+      else if (way() !== chosen) kept();
+      else leave(lines, content);
+    }, kept, afterEpoch, looked);
     changed();
   }
 
   // A gesture whose control did not come. The view tells it once, by this same function.
-  const kept = () => { outcome = 'kept'; changed(); };
+  function kept() {
+    if (draft.sent?.doubt) { clearTimeout(deadline); tap = undefined; outcome = ''; }
+    else if (draft.sent) release('kept');
+    else if (outcome !== 'cleared') outcome = 'kept';
+    changed();
+  }
   const late = () => { outcome = 'unstopped'; changed(); };
   /** The stop never left: the terminal catches up, or control did not come for it. */
   const unsent = () => { outcome = terminal.snapshot().catchingUp ? 'stopLate' : 'stopUnsent'; changed(); };
@@ -135,41 +264,101 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
 
   return {
     blocked, reconcile,
+    get unread() { return unread(); },
+    /** Its workstation says what this session takes. */
+    get says() { return context().sends !== undefined; },
+    get why() { return doubt() ? draft.sent!.why : outcome === 'kept' ? why : ''; },
+    get misread() { return misread(); },
+    /** The field holds a text that left, or that is about to: nobody changes it. */
+    get locked() { return draft.sent !== undefined; },
+    /** This text may be in the session: the same one can leave again, or it goes from this field. */
+    get doubt() { return doubt(); },
+    /** The session and its control can take it now. */
+    get retries() {
+      const { send, unsure, canAcquire } = terminal.snapshot();
+      return doubt() && !held() && !tap && (unsure ? canAcquire : ['send', 'take'].includes(send));
+    },
+    /** A live message of the person: when it is the text of this field, it arrived. */
+    said(text: string) {
+      const { sent } = draft;
+      if (!sent?.place || sent.place !== context().place || text.trim() !== draft.text.trim()) return;
+      sent.shown = true;
+      if (!current) end('applied');
+    },
+    /** The next text opens the terminal again by itself. */
+    get seen() {
+      const { unsure, canAcquire } = terminal.snapshot();
+      return seen && unsure && canAcquire;
+    },
+    retry() {
+      if (this.retries) go(undefined, true);
+    },
+    /** Only this field forgets it. What the session holds stays there. */
+    clear() {
+      if (!doubt()) return;
+      draft.text = '';
+      release('cleared');
+      seen = true;
+      changed();
+    },
+    /** The field holds a text without an answer: `takeBack` opens it again. */
+    get held() { return doubt() || outcome === 'uncertain'; },
+    /** Its text is a draft again. It may be in the session: that stays said, and nothing leaves by itself. */
+    takeBack() {
+      if (!this.held) return;
+      current = undefined;
+      release('');
+      draft.unsure = seen = true;
+      changed();
+    },
+    /** The session takes no text any more, and not for a moment only. */
+    get over() { return !current && (away() === 'unavailable' || (this.shut && closedFor(context()) === 'unsendable')); },
+    /** No text leaves. A stop still does. */
+    get shut() {
+      const now = context();
+      return (now.answers === false && now.requests > 0) || (unread() && !current && closedFor(now) !== '');
+    },
     fenceRevision() {
       fencedEpoch = terminal.snapshot().epoch;
       if (current?.key) finish('uncertain');
     },
-    get outcome() { return outcome; },
+    get outcome() { return !outcome && (doubt() || (draft.unsure && draft.text)) ? 'unconfirmed' : outcome; },
     get controlNotice() {
       return outcome === 'kept' || outcome === 'stopUnsent' ? terminal.snapshot().controlNotice : undefined;
     },
     get draft() { return draft.text; },
     /** What a tap does now: it can take control first. */
     get reach() { return terminal.snapshot().send; },
-    get running() { return running() !== undefined; },
+    get running() { return !context().plain && running() !== undefined; },
     /** The stop left, and the answer has not ended yet. */
     get stopping() { return halt !== undefined && halt.silent === undefined && context().turn?.key === halt.turn; },
     edit(value: string) {
-      if (current && outcome === 'uncertain') return;
+      if ((current && outcome === 'uncertain') || draft.sent) return;
       draft.text = value;
+      if (!value) draft.unsure = undefined;
       if (!current) outcome = '';
     },
     send(message: string) {
-      if (blocked() || message !== draft.text || !message.trim()) { changed(); return; }
+      if (blocked() || draft.sent || message !== draft.text || !message.trim()) { changed(); return; }
       if (new TextEncoder().encode(message).length > 8192 || /[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u.test(message)) {
         outcome = 'invalid';
         changed();
         return;
       }
-      outcome = '';
-      const { lines } = terminal.snapshot();
-      terminal.withControl(() => leave(lines, message), kept, direct() ? fencedEpoch : undefined);
-      changed();
+      const size = context().plain && !direct() ? new TextEncoder().encode(line()).length : 2;
+      // One sign alone reads as a key.
+      if (size < 2 || size > LINE_BYTES) {
+        outcome = size < 2 ? 'short' : 'oversize';
+        changed();
+        return;
+      }
+      if (single()) draft.sent = {};
+      go(direct() ? fencedEpoch : undefined);
     },
     /** Stops the answer that goes on, and leaves the draft alone. */
     stop() {
       const turn = running();
-      if (!turn || this.stopping) return;
+      if (!turn || this.stopping || context().plain) return;
       forgetHalt();
       outcome = '';
       terminal.withControl(() => {
@@ -192,11 +381,16 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     freeze() { if (current?.key && outcome === 'pending') finish('uncertain'); },
     /** The person has looked at the terminal: the field opens again, and its text is theirs to send or to erase. */
     thaw() {
-      if (outcome !== 'uncertain' && outcome !== 'unconfirmed') return;
+      if (outcome !== 'uncertain' && outcome !== 'unconfirmed' && !seen) return;
+      seen = false;
+      if (outcome === 'cleared' || draft.sent) return;
       current = undefined;
       outcome = '';
     },
     dispose() {
+      if (!draft.sent && (current || outcome === 'unconfirmed')) draft.unsure = true;
+      if (draft.sent && !draft.sent.doubt) { if (current) draft.sent.doubt = true; else draft.sent = undefined; }
+      tap = undefined;
       clearTimeout(deadline);
       forgetHalt();
       request?.abort();

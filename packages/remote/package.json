@@ -14,7 +14,7 @@
     "chatUiCandidate": "1.5.0",
     "chatUiSha256": "c964432cdb3a7afe29bfa73375a23da072b5b81644f778715bab0f6df2ad84e7",
     "chatServerCandidate": "0.5.1",
-    "clusterMeshCandidate": "0.55.11"
+    "clusterMeshCandidate": "0.56.0"
   },
   "imports": {
     "#remote-composition": {

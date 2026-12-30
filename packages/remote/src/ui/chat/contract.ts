@@ -14,6 +14,22 @@ export interface ModelSettings {
   >;
 }
 
+/** What the workstation says that this session honours from here. Absent means unknown, never no. */
+export interface Abilities {
+  readonly read?: boolean;
+  readonly send?: boolean;
+  readonly answer?: boolean;
+  /** It is Claude: while its conversation is read, that conversation alone says what it takes. Absent: the list does not name its tool. */
+  readonly claude?: boolean;
+  /** Its tool takes one plain line and no stop from here: Codex, Vibe, Muse. */
+  readonly plain?: boolean;
+  /** Its portfolio and its repository, to find it on the workstation. */
+  readonly place?: string;
+  /** The sign of the session in the list, and its name. */
+  readonly state?: string;
+  readonly label?: string;
+}
+
 /** Public instance exported by chat/Conversation.svelte. Release subscriptions in onDestroy. */
 export interface ConversationHandle {
   focus(): void;
@@ -38,6 +54,7 @@ export interface ConversationProps {
   metadata?(): { title?: string; model?: string; settings?: ModelSettings };
   agent(): string;
   waiting(): boolean;
+  can?(): Abilities;
   panes(available: boolean, requests: number): void;
   /** Register synchronously on mount, before the terminal starts. */
   ready(handle: ConversationHandle): void;

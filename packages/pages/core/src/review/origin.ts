@@ -11,6 +11,10 @@ export const AI_ATTRIBUTION = { variant: 'ai', assertionClass: 'self-declared', 
 export const AI_APPROVED_SAME_TEXT_ATTRIBUTION = { variant: 'ai', assertionClass: 'human-approved', evidence: 'site-session-same-text' } as const;
 export const AI_APPROVED_NEW_TEXT_ATTRIBUTION = { variant: 'ai', assertionClass: 'human-approved', evidence: 'site-session-new-text' } as const;
 
+export function sameCommentText(first: string, second: string): boolean {
+  return first.replace(/\r\n?/g, '\n') === second.replace(/\r\n?/g, '\n');
+}
+
 function exact(attribution: unknown, value: Record<string, string>): boolean {
   if (typeof attribution !== 'object' || attribution === null || Array.isArray(attribution)) return false;
   const found = attribution as Record<string, unknown>;

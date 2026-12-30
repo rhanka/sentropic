@@ -84,7 +84,7 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
   t.signal.throwIfAborted();
   launching = chromium.launch({
     ...options,
-    args: ['--host-resolver-rules=MAP *.test 127.0.0.1', '--no-proxy-server'],
+    args: [...options.args ?? [], '--host-resolver-rules=MAP *.test 127.0.0.1', '--no-proxy-server'],
   });
   const browser = await launching;
   t.signal.throwIfAborted();
@@ -195,7 +195,7 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
       [['/_reader/bridge', sandbox, true], ['/index.html', sandbox, false]]);
       const artifact = page.frameLocator('iframe[title="Published page"]');
       await artifact.getByRole('heading', { level: 1, name: heading }).waitFor();
-      for (const width of [390, 430]) {
+      for (const width of [390, 360, 320, 430]) {
         await page.setViewportSize({ width, height: 844 });
         const frameWidth = await page.locator('iframe[title="Published page"]').evaluate((frame) => frame.clientWidth);
         assert.equal(await page.locator('html').evaluate((html) => html.scrollWidth), width);

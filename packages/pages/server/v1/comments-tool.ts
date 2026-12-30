@@ -22,7 +22,7 @@ export const COMMENTS_LIST_MAX_LIMIT = 100;
 // this far back, so items can repeat across polls. Callers dedupe by commentId (+ editedAt).
 export const COMMENTS_CURSOR_OVERLAP_MS = 120_000;
 
-const uuid = '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$';
+export const uuid = '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$';
 export const commentsListTool = {
   name: COMMENTS_LIST_TOOL_NAME,
   description: 'List the comments readers posted on an artifact page you own, oldest activity first. ' +
@@ -159,11 +159,11 @@ const notFound = () => ({ ok: false as const, body: projectArtifactHttpOutcome({
   new ArtifactOperationError('not_found'),
   { invocationId: randomUUID(), operation: 'comments_list', phase: 'admit', commitState: 'not_committed' }) }, true).body });
 
-function argumentsOf(raw: unknown, allowed: readonly string[]): Record<string, unknown> | null {
+export function argumentsOf(raw: unknown, allowed: readonly string[]): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   return Object.keys(raw).every((key) => allowed.includes(key)) ? raw as Record<string, unknown> : null;
 }
-const isUuid = (value: unknown): value is string => typeof value === 'string' && new RegExp(uuid).test(value);
+export const isUuid = (value: unknown): value is string => typeof value === 'string' && new RegExp(uuid).test(value);
 
 /** The refusal of a page the account may not write; null when it may. Same answer as an unknown page. */
 async function refusal(artifactId: string, deps: Pick<CommentsToolDeps, 'get'>): Promise<CommentsToolOutcome | null> {

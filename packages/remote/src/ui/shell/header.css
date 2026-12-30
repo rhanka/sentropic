@@ -75,6 +75,8 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 #remote-root .remote-pane { font-size: 1rem; }
 #remote-root .remote-pane .st-navShell__body { padding: 0; }
 #remote-root aside > .st-filterBar { padding: var(--st-spacing-3); align-items: center; }
+#remote-root .remote-text { flex: 1 0 100%; display: grid; justify-items: start; gap: var(--st-spacing-2); }
+#remote-root .remote-text p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 #remote-root aside > .st-filterBar:not(:has(button:not([hidden]), p:not(:empty))) { display: none; }
 @media (min-width: 768px) {
   #remote-root st-chat-code-workspace[data-rail=false] {
@@ -101,7 +103,9 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 /* Detail stays in the accessible description, independently of available row width. */
 .remote-pane [data-row] .leaf .st-agentRow__toggle,
 .remote-pane [data-row] .unknownRole .st-agentRow__role { display: none; }
-.remote-pane [data-row] .st-agentRow__role { font-size: .8125rem; font-weight: 620; color: inherit; }
+.remote-pane [data-row] .st-agentRow__role {
+  font-size: .8125rem; font-weight: 620; color: inherit; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .remote-pane [data-row] .st-agentRow__role::after { content: ' ·'; font-weight: 400; }
 /* Centre the guide on the conductor chevron, with room for either a role or a plain title. */
 .remote-pane { --remote-toggle: 24px; }
@@ -142,13 +146,44 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   height: 1px;
   clip-path: inset(50%);
 }
-.remote-pane [data-row] .st-chatSessionList__item .st-chatSessionList__sign { order: 3; }
+/* What a person has to know before a tap stands before the state, or in its place. */
+.remote-pane [data-row] .remote-mark { order: 3; flex: none; font-size: .75rem; color: var(--st-semantic-text-secondary); }
+.remote-pane [data-row] [data-marked]:not(:has([data-shown])) .st-chatSessionList__sign { display: none; }
+/* The title and the sign always win: a mark that has no room for them stays in the tooltip and in the spoken text. */
+.remote-pane [data-row] .st-agentRow button.st-chatSessionList__item { container: remote-row / inline-size; flex: 1 1 0; }
+.remote-pane [data-row] .remote-mark[data-shown] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@container remote-row (min-width: 240px) {
+  .remote-pane [data-row] .unknownRole .remote-mark[data-shown=wide] { position: static; width: auto; height: auto; clip-path: none; }
+  .remote-pane [data-row] .unknownRole [data-marked]:has([data-shown=wide]) .st-chatSessionList__sign { display: none; }
+}
+@container remote-row (min-width: 340px) {
+  .remote-pane [data-row] [data-marked]:has([data-shown=wide]) .st-chatSessionList__sign { display: none; }
+  .remote-pane [data-row] .remote-mark[data-shown=wide] { position: static; width: auto; height: auto; clip-path: none; }
+}
+.remote-pane [data-row] .st-chatSessionList__item .st-chatSessionList__sign { order: 4; }
 .remote-name[data-tool]::after, .remote-pane [data-row] [data-tool]::after {
   content: "";
   order: 2;
   flex: 0 0 14px;
   height: 14px;
   background: var(--tool-mark) center/contain no-repeat;
+}
+/* One state has one mark: a folded line has the red of the rows that wait or are stuck. */
+.remote-pane { --remote-needs-you: var(--st-pane-sign-red, #d83033); }
+[data-color-mode=dark] .remote-pane { --remote-needs-you: var(--st-pane-sign-red, #ff4b4b); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-mode=light]) .remote-pane { --remote-needs-you: var(--st-pane-sign-red, #ff4b4b); }
+}
+.remote-pane .groupLine { --st-pane-sign-yellow: var(--remote-needs-you); --st-pane-sign-orange: var(--remote-needs-you); }
+/* What the list holds has its own line, after the other notes. */
+.remote-pane .st-chatSessionList__legend { white-space: pre-line; }
+.remote-pane [data-row] [data-below]::before {
+  content: "";
+  order: 1;
+  flex: 0 0 .5rem;
+  block-size: .5rem;
+  border-radius: 50%;
+  background: var(--remote-needs-you);
 }
 :is(.remote-pane, #main-panel) [data-tool="0"] { --tool-mark: url("/assets/tool-0.svg"); }
 :is(.remote-pane, #main-panel) [data-tool="1"] { --tool-mark: url("/assets/tool-1.svg"); }
@@ -195,4 +230,5 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   text-align: start; background: transparent;
 }
 .remote-request > span:nth-child(2) { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-request small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: .75rem; color: var(--st-semantic-text-secondary); }
 .remote-request:hover { background: var(--st-component-selectableRow-hoverBackground); }

@@ -58,7 +58,7 @@ async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | '
   }])));
   await page.reload();
   const desk = await workstation(t, live, [...shares].sort(), 'state.active', { workspaceId: 'ws-live' }, turn.events);
-  const row = page.locator('[data-zone=tree]').getByRole('button', { name: names[lang][0], exact: true });
+  const row = page.locator('[data-zone=tree]').getByRole('button', { name: new RegExp('^' + names[lang][0] + ' · ') });
   await row.waitFor({ timeout: 5000 });
   return { page, row, desk };
 }
@@ -205,7 +205,7 @@ test('should render hostile share text literally under the site policy', async t
   }, workspace);
   await page.reload();
   await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });
-  await page.getByRole('button', { name, exact: true }).tap({ timeout: 5000 });
+  await page.getByRole('button', { name: new RegExp('^' + name + ' · ') }).tap({ timeout: 5000 });
   await page.getByRole('button', { name: messages['pane.navigation'].en, exact: true }).tap();
   const pane = page.locator('.remote-pane');
   assert.equal(await pane.getByText(workspace, { exact: true }).count(), 1);
@@ -230,7 +230,7 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
   await draft.fill('Still writing', { timeout: 5000 });
   await thread.evaluate(el => { el.scrollTop = 100; });
   const sessions = page.getByRole('button', { name: messages['pane.navigation'].en, exact: true });
-  const workspace = pane.getByRole('button', { name: 'sentropic', exact: true });
+  const workspace = pane.getByRole('button', { name: /^sentropic(, |$)/ });
   const activity = pane.locator('[data-zone=activity]');
   const decisions = pane.getByRole('button', { name: messages['pane.decisions'].en, exact: true });
   for (const returnBy of ['escape', 'same']) {
@@ -252,7 +252,7 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
     assert.equal(await sessions.evaluate(el => document.activeElement === el), true);
     if (returnBy === 'escape') {
       await sessions.tap();
-      assert.equal(await workspace.getAttribute('aria-current'), 'true');
+      assert.equal(await row.getAttribute('aria-current'), 'true');
       await row.press('Enter');
     }
   }
@@ -295,7 +295,7 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
         await page.screenshot({ path: `/shots/today-${device}-${state}-${lang}-${theme}.png`, animations: 'disabled' });
       };
       if (device === 'phone') await capture('list');
-      const open = page.getByRole('button', { name: names[lang][1], exact: true });
+      const open = page.getByRole('button', { name: new RegExp('^' + names[lang][1] + ' · ') });
       await open.click({ timeout: 2000 });
       assert.equal((await desk.next('term.open')).sid, shares[1]);
       await page.locator('#conversation').getByText(lang === 'fr' ? /La reprise garde le curseur/ : /Reconnect keeps the terminal cursor/).waitFor({ timeout: 5000 });
@@ -343,7 +343,7 @@ test('should keep one-sided accents off rounded controls', async t => {
 for (const theme of ['light', 'dark'] as const) for (const device of ['phone', 'desktop'] as const) {
   test(`should show the development portfolio hierarchy on ${device} in French, ${theme}`, async t => {
     const { page, desk } = await paneFixture(t, "fr", theme, device);
-    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole("button", { name: names.fr[1], exact: true })).click();
+    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + names.fr[1] + ' · ') })).click();
     assert.equal((await desk.next("term.open")).sid, shares[1]);
     await page.locator("#conversation").getByText(/La reprise garde le curseur/).waitFor({ timeout: 5000 });
     if (device === "phone") {
@@ -449,14 +449,14 @@ test('should show today’s workstation catalogue without enriching the received
   const name = 'Terminal non rouvert après reprise';
   await workstation(t, live, ['terminal'], 'state.active', { workspaceId: 'ws-live', name });
   const pane = page.locator('.remote-pane');
-  await pane.getByRole('button', { name, exact: true }).waitFor();
+  await pane.getByRole('button', { name: new RegExp('^' + name + ' · ') }).waitFor();
   assert.equal(await pane.getByRole('button', { name: messages['pane.decisions'].fr, exact: true }).count(), 0);
   assert.equal(await pane.getByRole('separator').count(), 0);
   assert.equal(await pane.locator('.st-agentRow__role:visible').count(), 0);
-  const row = pane.getByRole('button', { name, exact: true });
+  const row = pane.getByRole('button', { name: new RegExp('^' + name + ' · ') });
   assert.equal(await row.locator('[data-sign], .st-chatSessionList__sign').count(), 1);
   assert.equal(await row.getByRole('img', { name: messages['work.idle'].fr, exact: true }).count(), 1);
-  assert.ok(await row.getAttribute('aria-describedby'));
+  assert.equal(await row.getAttribute('aria-label'), name + ' · ' + messages['work.idle'].fr);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.screenshot({ path: '/shots/today-workstation-fr-light.png', animations: 'disabled' });
 });
@@ -464,7 +464,7 @@ test('should show today’s workstation catalogue without enriching the received
 for (const theme of ['light', 'dark'] as const) {
   test(`should show all development session signs in the French drawer, ${theme}`, async t => {
     const { page, desk } = await paneFixture(t, 'fr', theme, 'phone');
-    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: names.fr[1], exact: true })).tap();
+    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + names.fr[1] + ' · ') })).tap();
     assert.equal((await desk.next('term.open')).sid, shares[1]);
     await page.locator('#conversation').getByText(/La reprise garde le curseur/).waitFor();
     const back = page.getByRole('button', { name: messages['pane.navigation'].fr, exact: true });

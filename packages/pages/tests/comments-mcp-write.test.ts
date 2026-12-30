@@ -76,7 +76,9 @@ test('an agent signed in as the page owner reads all comments, answers, closes a
     assert.deepEqual([stale.status, JSON.parse(stale.body).code], [409, 'conflict'], 'an old revision approves nothing');
     const missing = await inPage0.edit({ ...question, commentId }, 'an answer', randomUUID(), 'approve-missing');
     assert.deepEqual([missing.status, JSON.parse(missing.body).code], [409, 'conflict'], 'an unknown revision approves nothing');
-    assert.equal((await inPage0.edit({ ...question, commentId }, 'bad\u202Etext', approvedItem.revision, 'approve-hidden')).status, 400);
+    const hidden = await inPage0.edit({ ...question, commentId }, 'bad\u202Etext', approvedItem.revision, 'approve-hidden');
+    assert.equal(hidden.status, 400);
+    assert.equal(JSON.parse(hidden.body).code, 'hidden_characters');
     const better = await inPage0.edit({ ...question, commentId }, 'a better answer', approvedItem.revision, 'approve-2');
     assert.equal(better.status, 200, better.body);
     const betterItem = await listed();
@@ -129,13 +131,13 @@ test('an agent signed in as the page owner reads all comments, answers, closes a
       since = nextCursor;
     }
     assert.equal(seen.size, 7);
-    // A reply and an approval keep Windows line endings; hidden characters stay refused, with their own code on the reply tool.
+    // Both CRLF and lone CR become LF without changing the approved words.
     assert.deepEqual(code(await mine('reply', { threadId, body: 'bad\u202Etext', idempotencyKey: 'hidden-1' })), [true, 'hidden_characters']);
-    const crlf = await mine('reply', { threadId, body: 'line 1\r\nline 2', idempotencyKey: 'crlf-1' });
+    const crlf = await mine('reply', { threadId, body: 'line 1\r\nline 2\rline 3', idempotencyKey: 'crlf-1' });
     assert.equal(crlf.isError, false, JSON.stringify(crlf));
     const crlfId = crlf.structuredContent.commentId;
     const crlfHead = JSON.parse((await inPage0.get(`/${crlfId}`)).body);
-    assert.equal((await inPage0.edit({ ...question, commentId: crlfId }, 'line 1\r\nline 2', crlfHead.hash, 'approve-crlf')).status, 200);
+    assert.equal((await inPage0.edit({ ...question, commentId: crlfId }, 'line 1\nline 2\nline 3', crlfHead.hash, 'approve-crlf')).status, 200);
     const crlfItem = (await mine('list')).structuredContent.items.find((item: any) => item.commentId === crlfId);
     assert.deepEqual([crlfItem.origin, crlfItem.approval?.sameText], ['ai_approved', true]);
   });

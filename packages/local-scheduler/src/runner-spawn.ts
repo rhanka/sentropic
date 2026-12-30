@@ -64,9 +64,36 @@ function waitForProcessGroupExit(pgid: number, stopStartedRealMs: number, killGr
   });
 }
 
+export interface StopListener {
+  readonly signal: 'SIGINT' | 'SIGTERM' | null;
+  /** Called at the first signal, at once when it has already arrived. */
+  onStop(act: () => void): void;
+  close(): void;
+}
+
+/**
+ * Listens for SIGTERM and SIGINT. It starts before the child exists: a signal that finds no listener ends the runner
+ * at once, with no witness and with its child still alive.
+ */
+export function listenForStop(): StopListener {
+  let signal: StopListener['signal'] = null;
+  let act: (() => void) | null = null;
+  const stop = (name: 'SIGINT' | 'SIGTERM'): void => { if (!signal) { signal = name; act?.(); } };
+  const onSigInt = (): void => stop('SIGINT');
+  const onSigTerm = (): void => stop('SIGTERM');
+  process.on('SIGINT', onSigInt);
+  process.on('SIGTERM', onSigTerm);
+  return {
+    get signal() { return signal; },
+    onStop(next) { act = next; if (signal) next(); },
+    close() { process.off('SIGINT', onSigInt); process.off('SIGTERM', onSigTerm); },
+  };
+}
+
 /** Supervises a detached child process group with hard timeout and SIGTERM/SIGINT forwarding. */
 export function awaitDetachedChild(
   child: ChildProcess,
+  stop: StopListener,
   timeoutMs: number,
   killGraceMs: number,
   perfNow: () => number = () => performance.now(),
@@ -86,7 +113,6 @@ export function awaitDetachedChild(
     child.stderr?.on('data', pushChunk);
 
     let timedOut = false;
-    let interruptedSignal: 'SIGINT' | 'SIGTERM' | null = null;
     let graceTimer: ReturnType<typeof setTimeout> | null = null;
     let terminating = false;
     let stopStartedRealMs = 0;
@@ -102,13 +128,10 @@ export function awaitDetachedChild(
       }, killGraceMs);
     };
     const timeoutTimer = setTimeout(() => {
-      if (!interruptedSignal) { timedOut = true; triggerStop(); }
+      if (!stop.signal) { timedOut = true; triggerStop(); }
     }, timeoutMs);
 
-    const onSigInt = (): void => { if (!interruptedSignal) { interruptedSignal = 'SIGINT'; triggerStop(); } };
-    const onSigTerm = (): void => { if (!interruptedSignal) { interruptedSignal = 'SIGTERM'; triggerStop(); } };
-    process.on('SIGINT', onSigInt);
-    process.on('SIGTERM', onSigTerm);
+    stop.onStop(triggerStop);
 
     let settled = false;
     const settle = async (code: number | null, signal: NodeJS.Signals | null, spawnErr?: string): Promise<void> => {
@@ -119,14 +142,12 @@ export function awaitDetachedChild(
       if (terminating && child.pid !== undefined) {
         await waitForProcessGroupExit(child.pid, stopStartedRealMs, killGraceMs);
       }
-      process.off('SIGINT', onSigInt);
-      process.off('SIGTERM', onSigTerm);
       const durationMs = Math.max(0, Math.round(perfNow() - startMono));
       const excerpt = spawnErr ? `${Buffer.concat(chunks).toString('utf8')}\n${spawnErr}`.trim() : Buffer.concat(chunks).toString('utf8');
 
-      if (interruptedSignal === 'SIGINT') {
+      if (stop.signal === 'SIGINT') {
         resolve({ outcome: 'interrupted', exitCode: null, signal: 'SIGINT', runnerExitCode: 130, durationMs, excerpt });
-      } else if (interruptedSignal === 'SIGTERM') {
+      } else if (stop.signal === 'SIGTERM') {
         resolve({ outcome: 'interrupted', exitCode: null, signal: 'SIGTERM', runnerExitCode: 143, durationMs, excerpt });
       } else if (timedOut) {
         resolve({ outcome: 'timed_out', exitCode: null, signal: signal ?? 'SIGTERM', runnerExitCode: 124, durationMs, excerpt });

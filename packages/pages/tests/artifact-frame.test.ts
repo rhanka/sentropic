@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer, type Socket } from 'node:net';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { encodeAnchor, FRAME_PROTOCOL } from '@sentropic/design-system-review-core';
 import { createAnnotationRevision, createCommentRevision, createThreadStructureRevision } from '@sentropic/comments';
@@ -12,6 +13,7 @@ import { createPagesServer } from '../server/app.ts';
 import { encodePin, readPin, type Point } from '../core/src/review/anchor.ts';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { readerLinkScript } from '../server/reader-links.ts';
+import { readerHeaderScript } from '../server/reader-header-script.ts';
 import { readerAgentTag } from '../server/reader-agent-payload.ts';
 import { rawCsp, readerAgentInsertion } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
@@ -377,10 +379,12 @@ async function openCommentsProbe(t: TestContext, options: {
   canComment?: boolean;
   selection?: boolean;
   hasTouch?: boolean;
+  isMobile?: boolean;
   tall?: boolean;
   viewport?: { width: number; height: number };
   pageTitle?: string;
   canShare?: boolean;
+  canDelete?: boolean;
   // Serve an artifacts account, so the reader header opens the Versions
   // dialog (ArtifactPublication) instead of the publish-only dialog.
   artifacts?: boolean;
@@ -395,6 +399,15 @@ async function openCommentsProbe(t: TestContext, options: {
   delayThreadsByResourceMs?: number;
   published?: Buffer;
   publishedType?: string;
+  header?: {
+    key?: string;
+    colorScheme?: 'light' | 'dark';
+    standalone?: boolean;
+    readOnly?: boolean;
+    consentRequired?: boolean;
+    gateError?: boolean;
+    setup?: (page: Page) => Promise<unknown>;
+  };
   failAgent?: 'abort' | '404';
   // Fail the comments context call, so no client is ever opened.
   contextFails?: boolean;
@@ -421,7 +434,9 @@ async function openCommentsProbe(t: TestContext, options: {
     // Each probe supersedes the last fixture in the same test.
     for (const context of browser.contexts()) await context.close();
   }
-  const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport, hasTouch: options.hasTouch });
+  const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport, hasTouch: options.hasTouch, isMobile: options.isMobile,
+    colorScheme: options.header?.colorScheme });
+  if (options.header) page.on('pageerror', error => t.diagnostic(error.message));
   if (options.viewport) await page.setViewportSize(options.viewport);
   page.setDefaultTimeout(8000);
   const shell = createShell(site, rawBase, 'v0');
@@ -492,13 +507,16 @@ async function openCommentsProbe(t: TestContext, options: {
     }
     if (pathname.endsWith('/labels')) return route.fulfill({ json: { camille: 'Camille' } });
     if (pathname === '/auth/me') return route.fulfill({ json: { displayName: 'Camille', approved: true,
+      ...(options.header?.readOnly ? { readOnly: true } : {}),
       ...(options.artifacts ? { artifacts: true } : {}) } });
     if (pathname === '/api/artifacts_list_versions') {
       return route.fulfill({ json: { output: { currentReleaseId: id, versions: [], nextCursor: null } } });
     }
     if (pathname === '/reader-gate') {
-      return route.fulfill({ json: { releaseId: id, targetOrigin: raw, consentRequired: false, commentsEnabled,
-        ...(options.pageTitle ? { page: { title: options.pageTitle, author: 'Camille', createdAt: '2026-01-01', canDelete: false } } : {}),
+      if (options.header?.gateError) return route.fulfill({ status: 404, json: { code: 'page_not_found' } });
+      return route.fulfill({ json: { releaseId: id, targetOrigin: raw, consentRequired: options.header?.consentRequired ?? false, commentsEnabled,
+        ...(options.pageTitle ? { page: { title: options.pageTitle, author: 'Camille', createdAt: '2026-01-01',
+          canDelete: options.canDelete ?? false } } : {}),
         // The server pairs owner with canShare (owner present exactly when
         // the manager may share); the share dialog requires it, so the probe
         // mirrors that contract instead of sending canShare alone.
@@ -525,8 +543,11 @@ async function openCommentsProbe(t: TestContext, options: {
             else post.call(this,data);
           };
           const idle = requestIdleCallback;
+          let released = false;
           window.requestIdleCallback = (...args) => {
-            window.measurePage = () => idle(...args);
+            // A survey yields between slices: once released, every slice must run.
+            if (released) return idle(...args);
+            window.measurePage = () => { released = true; idle(...args); };
             return 0;
           };
           ${script.body}
@@ -546,14 +567,548 @@ async function openCommentsProbe(t: TestContext, options: {
       (options.failAgent ? '' : '<script defer src="/_reader/agent.js"></script>'),
       headers: { 'Content-Security-Policy': rawCsp(site) } });
     }
-    const response = await shell.render(pathname, id);
+    const response = await shell.render(pathname, id, options.header?.key);
     return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: Object.fromEntries(response.headers) }) : route.abort();
   });
-  await page.goto(`${site}/p/${id}`);
+  await options.header?.setup?.(page);
+  await page.goto(`${site}/p/${id}${options.header?.standalone ? '?view=page' : ''}`,
+    options.header ? { waitUntil: 'domcontentloaded' } : undefined);
   return { page, listings: () => listings };
 }
 
 const loadFailure = 'Les commentaires n’ont pas pu être chargés.';
+
+
+const headerKey = `0123456789abcdef.${id}`;
+const headerChoice = 'pages.header.v1.' + headerKey;
+const saveDetachedHeader = (page: Page) => page.addInitScript(key => {
+  if (window === top) localStorage.setItem(key, 'detached');
+}, headerChoice);
+const preview = Buffer.from(`<!doctype html><html><head><meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  ${readerHeaderScript(site)}${readerAgentTag}
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.6 system-ui, sans-serif; }
+    body { margin: 0; min-height: 170vh; background: light-dark(#f7f6f1,#181b20); color: light-dark(#233239,#e4ebed); }
+    article { max-width: 55rem; margin: 0 auto; padding: clamp(24px,6vw,84px) 24px; padding-top: clamp(72px,10vw,140px); }
+    h1 { font: 500 clamp(2.3rem,5vw,4.5rem)/1.08 Georgia,serif; margin: .2em 0 .35em; }
+    section { margin-top: 2.5rem; border-top: 1px solid light-dark(#b5c9c1,#505c59); }
+    input { font: inherit; max-width: 100%; }
+    #blocked { position: absolute; right: 12px; top: 10px; }
+  </style>
+  </head><body><article>
+  <small>Field notes · 12 April</small>
+  <h1 data-anchor-id="heading">Paths along the shore</h1>
+  <p>The shoreline trail follows the inlet through cedar stands and open rock. These notes record the path conditions and places to stop along the way.</p>
+  <section><h2>From the trailhead</h2>
+  <p>The first stretch is sheltered. Follow the white markers past the creek until the trees open onto the water.</p>
+  <label>Search the notes <input></label></section></article>
+  <script>
+    window.headerMessages = [];
+    window.topClicks = 0;
+    addEventListener('click', (event) => { if (event.clientY < 85) window.topClicks += 1; });
+    addEventListener('message', (event) => {
+      if (event.data?.type === 'host.state') {
+        window.headerMessages.push(event.data);
+        document.documentElement.dataset.hostPinned = String(event.data.pinned);
+      }
+    });
+    window.hello = () => parent.postMessage({ ns: 'sentropic.host.v2', type: 'page.hello' }, '${site}');
+    window.hello();
+  </script></body></html>`);
+
+function headerLocators(page: Page) {
+  const frame = page.locator('iframe.published-page');
+  const pin = page.locator('button[data-header-pin]');
+  const storage = () => page.evaluate(key => localStorage.getItem(key), headerChoice);
+  const peek = page.getByRole('button', { name: /Accéder à l.en-tête/ });
+  return { frame, pin, storage, peek, content: frame.contentFrame() };
+}
+
+
+test('header pin uses the stored choice on the first paint, before the gate returns', async t => {
+  for (const choice of [null, 'pinned', 'detached'] as const) {
+    let answer!: () => void;
+    const pending = new Promise<void>(resolve => { answer = resolve; });
+    t.after(answer);
+    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false, published: preview,
+      header: { key: headerKey, setup: async p => {
+        await p.addInitScript(({ key, choice }) => {
+          if (window !== top) return;
+          if (choice) localStorage.setItem(key, choice);
+          const sample = () => {
+            const bar = document.querySelector('.site-bar');
+            if (!bar) return requestAnimationFrame(sample);
+            document.documentElement.dataset.headerFirstPaint = getComputedStyle(bar).visibility;
+          };
+          requestAnimationFrame(sample);
+        }, { key: headerChoice, choice });
+        await p.route('**/reader-gate?*', async route => { await pending; await route.fallback(); });
+      } } });
+    const first = page.locator('html[data-header-first-paint]');
+    await first.waitFor();
+    assert.equal(await first.getAttribute('data-header-first-paint'), choice === 'detached' ? 'hidden' : 'visible');
+    assert.equal(await page.locator('iframe.published-page').count(), 0);
+    answer();
+    await page.frameLocator('iframe.published-page').getByRole('heading', { level: 1 }).waitFor();
+  }
+});
+
+test('header pin stays usable during repeated page leave messages', async t => {
+  for (const input of ['keyboard', 'touch'] as const) await t.test(input, async t => {
+    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false,
+      hasTouch: input === 'touch', viewport: { width: 390, height: 844 }, published: preview,
+      header: { key: headerKey, setup: async page => {
+        await saveDetachedHeader(page);
+        await page.clock.install();
+      } } });
+    const { content, peek, pin, storage } = headerLocators(page);
+    await content.getByRole('heading', { level: 1 }).waitFor();
+    await page.evaluate(() => {
+      let leaves = 0;
+      addEventListener('message', event => {
+        if (event.data?.via === 'leave') document.body.dataset.leaves = String(++leaves);
+      });
+    });
+    await content.locator('html').evaluate((_, origin) => {
+      setInterval(() => parent.postMessage({ ns: 'sentropic.host.v2', type: 'page.peek-request', via: 'leave' }, origin), 20);
+    }, site);
+    if (input === 'keyboard') {
+      await peek.focus();
+      await page.keyboard.press('Enter');
+    } else await page.touchscreen.tap(200, 20);
+    await page.clock.runFor(100);
+    await page.locator('body[data-leaves]').waitFor({ state: 'attached' });
+    assert.equal(await pin.isVisible(), true);
+    if (input === 'keyboard') await page.keyboard.press('Enter');
+    else await pin.tap();
+    assert.equal(await storage(), 'pinned');
+  });
+});
+
+test('header pin can be revealed while the reader gate or consent is pending', async t => {
+  for (const pending of ['gate', 'consent'] as const) await t.test(pending, async t => {
+    const request = pending === 'gate' ? '**/reader-gate?*' : '**/reader-consents/grant';
+    let requested!: () => void;
+    const pendingRequest = new Promise<void>(resolve => { requested = resolve; });
+    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false,
+      header: { key: headerKey, consentRequired: pending === 'consent', setup: async page => {
+        await saveDetachedHeader(page);
+        await page.route(request, requested);
+      } } });
+    const { frame, peek, storage } = headerLocators(page);
+    await pendingRequest;
+    assert.equal(await frame.count(), 0);
+    assert.equal(await peek.count(), 1);
+    await peek.focus();
+    await page.keyboard.press('Enter');
+    const brand = page.getByRole('link', { name: 'Sentropic Pages' });
+    await brand.waitFor();
+    assert.equal(await brand.evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Escape');
+    await brand.waitFor({ state: 'hidden' });
+    await page.keyboard.press('Alt+KeyH');
+    await brand.waitFor();
+    assert.equal(await storage(), 'detached');
+  });
+});
+
+test('header pin closes touch peeks on Escape, page scroll or timeout and waits for modal menus', async t => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false, hasTouch: true,
+    viewport: { width: 390, height: 844 }, header: { key: headerKey, setup: async p => {
+      await p.addInitScript(key => { if (window === top) localStorage.setItem(key, 'detached'); }, headerChoice);
+      await p.clock.install();
+    } },
+    published: Buffer.from(preview.toString().replace('<body>', '<body><main tabindex="-1">').replace('</body>', `<button id="blocked">Action</button>
+      <span style="position:absolute;left:0;top:0;width:100px;height:40px" data-st-no-peek></span>
+      <script>addEventListener('click', e => { if (e.clientX < 170) e.preventDefault(); });</script></main></body>`)) });
+  const { content, frame, pin, storage } = headerLocators(page);
+  await content.getByRole('heading', { level: 1 }).waitFor();
+  await content.getByRole('button', { name: 'Action' }).tap();
+  await page.clock.runFor(50);
+  assert.equal(await pin.isVisible(), false);
+  await page.touchscreen.tap(50, 20);
+  await page.touchscreen.tap(150, 20);
+  assert.equal(await pin.isVisible(), false);
+  async function open() {
+    await page.clock.fastForward(1100);
+    await page.touchscreen.tap(200, 20);
+    await pin.waitFor();
+  }
+  await open();
+  await page.clock.fastForward(1100);
+  await page.keyboard.press('Escape');
+  await pin.waitFor({ state: 'hidden', timeout: 1000 });
+  await open();
+  await page.clock.fastForward(1100);
+  await content.locator('html').evaluate(() => window.scrollTo(0, 75));
+  await pin.waitFor({ state: 'hidden', timeout: 1000 });
+  await open();
+  await page.clock.fastForward(1100);
+  await page.touchscreen.tap(200, 130);
+  await pin.waitFor({ state: 'hidden', timeout: 1000 });
+  await open();
+  await pin.focus();
+  await page.clock.fastForward(5100);
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await frame.evaluate(node => document.activeElement === node), true);
+  await open();
+  await page.getByRole('button', { name: 'Menu', exact: true }).tap();
+  const drawer = page.getByRole('dialog', { name: 'Menu du site' });
+  await drawer.waitFor();
+  await page.clock.fastForward(5100);
+  assert.equal(await pin.isVisible(), true);
+  await drawer.getByRole('button', { name: 'Fermer', exact: true }).tap();
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await storage(), 'detached');
+});
+
+test('header pin times out while the phone comments panel stays open', async t => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', hasTouch: true,
+    viewport: { width: 390, height: 844 }, published: preview, header: { key: headerKey, setup: async page => {
+      await saveDetachedHeader(page);
+      await page.clock.install();
+    } } });
+  const { content, pin } = headerLocators(page);
+  await content.getByRole('heading', { level: 1 }).waitFor();
+  await page.touchscreen.tap(200, 20);
+  await page.getByRole('button', { name: /Commentaires/ }).tap();
+  const panel = page.locator('.st-review-panel');
+  await panel.waitFor();
+  await page.clock.fastForward(5100);
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await panel.isVisible(), true);
+});
+
+
+test('header pin distinguishes shell shortcuts, page shortcuts and authored fields', async t => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false, published: preview,
+    header: { key: headerKey, setup: p => p.clock.install() } });
+  const { content, frame, peek, pin, storage } = headerLocators(page);
+  const heading = content.getByRole('heading', { level: 1 });
+  const field = content.getByRole('textbox', { name: 'Search the notes' });
+  await heading.click();
+  await page.keyboard.press('h');
+  assert.equal(await pin.getAttribute('aria-pressed'), 'true');
+  await field.focus();
+  await field.evaluate(node => node.addEventListener('keydown', event => {
+    queueMicrotask(() => { node.dataset.cancelled = String(event.defaultPrevented); });
+  }));
+  await page.keyboard.press('Alt+KeyH');
+  assert.equal(await field.getAttribute('data-cancelled'), 'false');
+  await heading.evaluate(node => {
+    const claim = (event: KeyboardEvent) => {
+      if (event.code === 'KeyH' && event.altKey) {
+        event.preventDefault();
+        node.dataset.claimed = 'yes';
+        window.removeEventListener('keydown', claim);
+      }
+    };
+    window.addEventListener('keydown', claim);
+  });
+  await heading.click();
+  await page.keyboard.press('Alt+KeyH');
+  assert.equal(await heading.getAttribute('data-claimed'), 'yes');
+  assert.equal(await pin.getAttribute('aria-pressed'), 'true');
+  await page.keyboard.press('Alt+KeyH');
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await storage(), null);
+  assert.equal(await page.evaluate(() => localStorage.getItem('pages.header-tip.v1.0123456789abcdef')), null);
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await pin.waitFor();
+  await heading.waitFor();
+  await page.getByRole('link', { name: 'Sentropic Pages' }).focus();
+  await page.keyboard.press('Alt+KeyH');
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await storage(), 'detached');
+  assert.equal(await frame.evaluate(node => document.activeElement === node), true);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await heading.waitFor();
+  assert.equal(await pin.isVisible(), false);
+  await page.keyboard.press('Tab');
+  assert.equal(await peek.evaluate(node => document.activeElement === node), true);
+  await page.keyboard.press('Enter');
+  await pin.waitFor();
+  assert.equal(await pin.evaluate(node => document.activeElement === node), true);
+  await page.keyboard.press('Alt+KeyH');
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await frame.evaluate(node => document.activeElement === node), true);
+  await page.keyboard.press('Alt+KeyH');
+  await pin.waitFor();
+  assert.equal(await pin.evaluate(node => document.activeElement === node), true);
+  await page.keyboard.press('Escape');
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await frame.evaluate(node => document.activeElement === node), true);
+  await peek.focus();
+  await page.keyboard.press('Enter');
+  await pin.waitFor();
+  await frame.focus();
+  await pin.waitFor({ state: 'hidden' });
+  await peek.focus();
+  await page.keyboard.press('Enter');
+  await pin.waitFor();
+  await page.clock.fastForward(1100);
+  await page.mouse.move(250, 300);
+  await page.mouse.wheel(0, 120);
+  await pin.waitFor({ state: 'hidden' });
+});
+
+test('header pin preserves draft focus, selection, and storage under page requests', async t => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', selection: true, published: preview,
+    header: { key: headerKey } });
+  const { content, pin, storage, peek } = headerLocators(page);
+  const heading = content.getByRole('heading', { level: 1 });
+  await heading.evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    getSelection()?.addRange(range);
+  });
+  await pin.focus();
+  await page.keyboard.press('Alt+KeyH');
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await heading.evaluate(() => getSelection()?.toString()), 'Paths along the shore');
+  await peek.focus();
+  await page.keyboard.press('Enter');
+  await addFromBar(page);
+  await heading.click();
+  const draft = page.getByRole('dialog', { name: 'Nouveau commentaire' }).getByRole('textbox');
+  await draft.fill('A draft survives header requests');
+  await draft.evaluate(node => node.addEventListener('keydown', event => {
+    queueMicrotask(() => { node.dataset.cancelled = String(event.defaultPrevented); });
+  }));
+  await page.keyboard.press('Alt+KeyH');
+  assert.equal(await draft.getAttribute('data-cancelled'), 'false');
+  await content.locator('html').evaluate((_, siteOrigin) => {
+    for (let i = 0; i < 40; i++) {
+      for (const via of ['tap', 'shortcut', 'leave', 'pin']) {
+        parent.postMessage({ ns: 'sentropic.host.v2', type: 'page.peek-request', via }, siteOrigin);
+      }
+    }
+    parent.postMessage({ ns: 'sentropic.host.v2', type: 'page.hello' }, siteOrigin);
+  }, site);
+  assert.equal(await draft.evaluate(node => document.activeElement === node), true);
+  assert.equal(await draft.inputValue(), 'A draft survives header requests');
+  assert.equal(await storage(), 'detached');
+});
+
+test('header pin answers an early hello before the page has finished loading', async t => {
+  let releaseImage!: () => void;
+  const imagePending = new Promise<void>(resolve => { releaseImage = resolve; });
+  t.after(releaseImage);
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false,
+    published: Buffer.from(preview.toString().replace('</body>', '<img src="/slow.svg"></body>')),
+    header: { key: headerKey, setup: p => p.route('**/slow.svg', async route => {
+      await imagePending;
+      await route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
+    }) } });
+  const { content, pin } = headerLocators(page);
+  await content.locator('html[data-host-pinned=true]').waitFor();
+  assert.equal(await content.locator('html').evaluate(() => document.readyState), 'interactive');
+  await pin.click();
+  await content.locator('html[data-host-pinned=false]').waitFor();
+  await page.getByRole('button', { name: /Accéder à l.en-tête/ }).focus();
+  await page.keyboard.press('Enter');
+  await pin.click();
+  await content.locator('html[data-host-pinned=true]').waitFor();
+  releaseImage();
+  await content.locator('img').evaluate(image => (image as HTMLImageElement).decode());
+  const replies = await content.locator('html').evaluate(() => (window as Window & { headerMessages?: unknown[] }).headerMessages);
+  assert.deepEqual(replies, [true, false, true].map(pinned => ({ ns: 'sentropic.host.v2', type: 'host.state', pinned })));
+});
+
+test('header pin answers a replacement frame with the current detached state', async t => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', failAgent: '404', published: preview,
+    header: { key: headerKey, setup: p => p.clock.install() } });
+  const { content, frame, pin } = headerLocators(page);
+  await content.locator('html[data-host-pinned=true]').waitFor();
+  const original = await frame.elementHandle();
+  await pin.click();
+  await content.locator('html[data-host-pinned=false]').waitFor();
+  await page.clock.fastForward(4100);
+  await page.getByRole('button', { name: 'Recharger' }).click();
+  await content.locator('html[data-host-pinned=false]').waitFor();
+  assert.equal(await original?.evaluate(node => node.isConnected), false);
+});
+
+test('header pin stays out of standalone and yields to load errors and consent', async t => {
+  for (const mode of ['standalone', 'gateError', 'consentRequired', 'storageBlocked'] as const) {
+    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false, published: preview,
+      header: { key: headerKey, [mode]: true, readOnly: true, setup: p => p.addInitScript(({ choice, mode }) => {
+        if (mode === 'storageBlocked') {
+          Object.defineProperty(window, 'localStorage', { get() { throw new Error('unavailable'); } });
+        } else if (window === window.top) localStorage.setItem(choice, 'detached');
+      }, { choice: headerChoice, mode }) } });
+    const { content, pin, storage } = headerLocators(page);
+    const brand = page.getByRole('link', { name: 'Sentropic Pages' });
+    if (mode === 'standalone') {
+      await content.locator('html[data-host-pinned=false]').waitFor();
+      const document = content.locator('html');
+      await document.evaluate(node => window.addEventListener('keydown', event => {
+        if (event.code === 'KeyH') setTimeout(() => { node.dataset.cancelled = String(event.defaultPrevented); }, 0);
+      }));
+      await content.getByRole('heading', { level: 1 }).click();
+      await page.keyboard.press('Alt+KeyH');
+      await content.locator('html[data-cancelled]').waitFor();
+      assert.equal(await document.getAttribute('data-cancelled'), 'false');
+      assert.equal(await brand.count(), 0);
+      assert.equal(await storage(), 'detached');
+    } else {
+      await brand.waitFor();
+      if (mode === 'storageBlocked') await pin.waitFor();
+      else assert.equal(await pin.count(), 0);
+    }
+  }
+});
+
+test('the signed-in owner header fits phones and keeps all page actions available', { timeout: 120_000 }, async t => {
+  const labels = {
+    fr: {
+      pin: "Détacher l'en-tête", comments: 'Commentaires, 12 fils ouverts', menu: 'Menu du site', close: 'Fermer',
+      actions: ['Partager', 'Copier le lien', 'Ouvrir seule', 'Versions', 'Supprimer', 'Compte de Camille', 'Se déconnecter',
+        'Clair', 'Sombre', 'Automatique', 'Langue du navigateur', 'Français', 'English'],
+      exports: ['Télécharger les commentaires (Markdown)', 'Télécharger les commentaires (JSON)'],
+    },
+    en: {
+      pin: 'Unpin the header', comments: 'Comments, 12 open threads', menu: 'Site menu', close: 'Close',
+      actions: ['Share', 'Copy link', 'Open on its own', 'Versions', 'Delete', 'Account for Camille', 'Sign out',
+        'Light', 'Dark', 'Automatic', 'Browser language', 'Français', 'English'],
+      exports: ['Download the comments (Markdown)', 'Download the comments (JSON)'],
+    },
+  };
+  for (const locale of ['fr', 'en'] as const) {
+    const names = labels[locale];
+    for (const commentsEnabled of [true, false]) {
+      for (const colorScheme of ['light', 'dark'] as const) {
+        const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', pageTitle: 'Paths along the shore',
+          canShare: true, canDelete: true, artifacts: true, commentsEnabled, openThreads: 12, published: preview, hasTouch: true, isMobile: true,
+          viewport: { width: 390, height: 844 }, header: { key: headerKey, colorScheme,
+            setup: page => page.addInitScript(locale => localStorage.setItem('locale', locale), locale) } });
+        const bar = page.getByRole('banner');
+        const brand = bar.getByRole('link', { name: 'Sentropic Pages', exact: true });
+        const pin = bar.getByRole('button', { name: names.pin, exact: true });
+        const menu = bar.getByRole('button', { name: 'Menu', exact: true });
+        const comments = bar.getByRole('button', { name: names.comments, exact: true });
+        await headerLocators(page).content.getByRole('heading', { level: 1 }).waitFor();
+        if (commentsEnabled) await comments.waitFor();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        for (const width of [390, 360, 320]) {
+          const configuration = `${locale} ${colorScheme} ${commentsEnabled ? 'comments' : 'no comments'} ${width}px`;
+          await page.setViewportSize({ width, height: 844 });
+          assert.equal(await bar.getByRole('button').count(), commentsEnabled ? 3 : 2, configuration);
+          const boxes = await Promise.all([brand, pin, ...(commentsEnabled ? [comments] : []), menu].map(control => control.boundingBox()));
+          for (const [index, box] of boxes.entries()) {
+            assert.ok(box && box.x >= 0 && box.x + box.width <= width, configuration);
+            if (index > 0) {
+              assert.equal(box.width, 36, configuration);
+              assert.equal(box.height, 36, configuration);
+              const previous = boxes[index - 1]!;
+              assert.ok(previous.x + previous.width <= box.x, configuration);
+            }
+          }
+          assert.equal(await page.locator('html').evaluate(html => html.scrollWidth), width, configuration);
+          assert.equal((await headerLocators(page).frame.boundingBox())?.width, width, configuration);
+          const dir = process.env.PAGES_FULL_HEADER_CAPTURE_DIR;
+          if (dir && width !== 360) await page.screenshot({
+            path: join(dir, `${width}-${locale}-${colorScheme}-${commentsEnabled ? 'comments' : 'no-comments'}.png`), animations: 'disabled',
+          });
+          await pin.focus();
+          const tip = await bar.getByRole('tooltip').boundingBox();
+          assert.ok(tip && tip.x >= 0 && tip.x + tip.width <= width, configuration);
+          assert.equal(await page.locator('html').evaluate(html => html.scrollWidth), width, configuration);
+          await menu.click();
+          const drawer = page.getByRole('dialog', { name: names.menu, exact: true });
+          for (const name of names.actions) await drawer.getByRole('button', { name, exact: true }).waitFor();
+          for (const name of names.exports) {
+            assert.equal(await drawer.getByRole('button', { name, exact: true }).count(), commentsEnabled ? 1 : 0, configuration);
+          }
+          await drawer.getByRole('button', { name: names.close, exact: true }).click();
+          await drawer.waitFor({ state: 'hidden' });
+        }
+      }
+    }
+  }
+});
+
+test('header pin geometry and temporary reveal at desktop, tablet and touch widths', { timeout: 120_000 }, async t => {
+  for (const [width, height, hasTouch] of [[1440, 900, false], [768, 1024, false], [390, 844, true]] as const) {
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await t.test(`${width} ${colorScheme}`, async () => {
+        const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', selection: true,
+          pageTitle: 'Paths along the shore', published: preview, viewport: { width, height }, hasTouch,
+          header: { key: headerKey, colorScheme } });
+        const { frame, pin, content, storage } = headerLocators(page);
+        const comment = page.locator('.st-review-pin');
+        const heading = content.getByRole('heading', { level: 1 });
+        const shot = async (state: string) => {
+          const dir = process.env.PAGES_HEADER_CAPTURE_DIR;
+          if (dir && width !== 768) await page.screenshot({ path: join(dir, `${width}-${colorScheme}-${state}.png`), animations: 'disabled' });
+        };
+        await heading.waitFor();
+        await comment.waitFor();
+        assert.equal(await pin.getAttribute('aria-pressed'), 'true');
+        assert.equal(await pin.getAttribute('aria-keyshortcuts'), 'Alt+H');
+        const pinnedFrame = (await frame.boundingBox())!;
+        const pinnedPin = (await pin.boundingBox())!;
+        assert.equal(pinnedPin.height, 36);
+        assert.equal(pinnedPin.width, 36);
+        assert.ok(pinnedFrame.y > 0);
+        assert.equal(pinnedFrame.width, width >= 768 ? width - 38 : width);
+        const initialOffset = (await comment.boundingBox())!.y - (await heading.boundingBox())!.y;
+        await shot('pinned');
+        await pin[hasTouch ? 'tap' : 'dblclick']();
+        await pin.waitFor({ state: 'hidden' });
+        assert.equal(await storage(), 'detached');
+        assert.equal(await content.locator('html').evaluate(() => (window as Window & { topClicks?: number }).topClicks), 0);
+        const tip = page.getByRole('status').filter({ hasText: 'Pour revoir l’en-tête' });
+        await tip.waitFor();
+        await tip.getByRole('button').click();
+        const full = { x: 0, y: 0, width, height };
+        assert.deepEqual(await frame.boundingBox(), full);
+        await page.waitForFunction(({ offset }) => {
+          const commentPin = document.querySelector('.st-review-pin');
+          const docFrame = document.querySelector('.published-page');
+          return !!commentPin && !!docFrame && Math.abs(commentPin.getBoundingClientRect().top -
+            docFrame.getBoundingClientRect().top - offset) <= 2;
+        }, { offset: initialOffset + (await heading.boundingBox())!.y });
+        assert.deepEqual(await page.locator('.folding-header').evaluate(node => ({
+          height: node.getBoundingClientRect().height, inert: (node as HTMLElement).inert, visibility: getComputedStyle(node).visibility,
+        })), { height: 0, inert: true, visibility: 'hidden' });
+        await shot('detached');
+        // Wait out the same shield whose double click protection was checked above.
+        await page.locator('.header-shield').waitFor({ state: 'detached' });
+        if (hasTouch) {
+          await page.touchscreen.tap(width / 2, 20);
+        } else {
+          await page.mouse.move(width / 2, 1);
+        }
+        await pin.waitFor();
+        assert.equal(await pin.getAttribute('aria-pressed'), 'false');
+        assert.deepEqual(await frame.boundingBox(), full);
+        assert.equal(await content.locator('html').evaluate(() => scrollY), 0);
+        await shot('temporary');
+        if (hasTouch) await pin.focus();
+        else await pin.hover();
+        const tooltip = page.getByRole('tooltip');
+        assert.match(await tooltip.textContent() ?? '', /Alt\+H pour masquer/);
+        await page.waitForFunction(() => getComputedStyle(document.querySelector('[role=tooltip]')!).opacity === '1');
+        await shot('tooltip');
+        if (hasTouch) await page.keyboard.press('Escape');
+        else await page.mouse.move(width / 2, height - 30);
+        await pin.waitFor({ state: 'hidden' });
+        if (width === 390) {
+          await page.setViewportSize({ width: 320, height });
+          await page.touchscreen.tap(160, 20);
+          await pin.waitFor();
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+          await pin.tap();
+          assert.equal(await pin.getAttribute('aria-pressed'), 'true');
+          assert.equal((await frame.boundingBox())!.width, 320);
+        }
+      });
+    }
+  }
+});
 
 test('a failed reading of the comments is made again once by itself, and nobody sees an error', { timeout: 60_000 }, async (t) => {
   const { page, listings } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', failedListings: 1 });
@@ -1968,7 +2523,8 @@ const rewrite = `<script type="module" nonce="own">/*${filler}*/
   ${allowed}</script>`;
 const meta = (policy: string) => `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
 function publishedWithReader(stored: Buffer, legacy = false) {
-  const { offset, bytes } = readerAgentInsertion(stored, readerLinkScript(site) + readerAgentTag, legacy);
+  const scripts = readerLinkScript(site) + readerAgentTag + readerHeaderScript(site);
+  const { offset, bytes } = readerAgentInsertion(stored, scripts, legacy);
   return Buffer.concat([stored.subarray(0, offset), bytes, stored.subarray(offset)]);
 }
 
