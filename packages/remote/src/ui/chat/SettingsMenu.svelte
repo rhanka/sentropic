@@ -68,7 +68,7 @@
     </div>
   </MenuPopover>
 {:else}
-  <span class="setting" role="group" aria-label={label} title={label}>{@render caption()}<ChevronDown size={12} aria-hidden="true"/></span>
+  <span class="setting" role="group" aria-label={label} title={label}>{@render caption()}</span>
 {/if}
 
 <style>
@@ -78,7 +78,7 @@
   }
   button { background: transparent; border: 0; cursor: pointer; }
   button, .setting { height: 2rem; }
-  button :global(svg:last-child), .setting :global(svg:last-child) { margin-inline-start: auto; }
+  button :global(svg:last-child) { margin-inline-start: auto; }
   span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   button :global(svg), .setting :global(svg) { flex: none; }
   strong { padding: .25rem .75rem; }
