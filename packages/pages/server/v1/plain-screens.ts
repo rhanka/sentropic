@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { openingNotes, publicAccessCopy as copy, publicReasonLabels, publicRetryNote } from '../../core/src/public-access-copy.ts';
+import { openingNotes, publicAccessCopy as copy, publicLimitNote, publicReasonLabels, publicRetryNote } from '../../core/src/public-access-copy.ts';
 import type { Reason } from './public-rules.ts';
 
 const style = `/* Plain pages of Sentropic Pages: open, close, block, delete, refusals. No script, no outside file.
@@ -40,6 +40,7 @@ h1 { margin-bottom: .25rem; font-size: 1.375rem; line-height: 1.25; }
   background: var(--page); border: 1px solid var(--line); border-radius: .375rem;
   font-family: ui-monospace, monospace;
 }
+.plain-address { overflow: visible; white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .plain-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; margin-top: .25rem; }
 form { margin: 0; }
 a { display: inline-block; color: var(--link); text-underline-offset: .15em; }
@@ -172,8 +173,8 @@ const attribute = (text: string) => escaped(text).replaceAll('&#38;', '&amp;');
 const plainLine = (text: string) => text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
   .replace(/[\s\p{Cc}]+/gu, ' ').trim();
 const paragraph = (text: string) => `<p>${text}</p>`;
-const codeBox = (text: string) =>
-  `<code class="plain-value" tabindex="0" title="${attribute(text)}">${escaped(text)}</code>`;
+const codeBox = (text: string, address = false) =>
+  `<code class="plain-value${address ? ' plain-address' : ''}" tabindex="0" title="${attribute(text)}">${escaped(text)}</code>`;
 
 function locale(acceptLanguage: string | null | undefined) {
   for (const language of (acceptLanguage ?? '').toLowerCase().split(',')) {
@@ -195,10 +196,9 @@ function screenText(say: Say, screen: PlainScreen, values: Values) {
     case 'checking': return [say('Quelques secondes.', 'A few seconds.')];
     case 'suspended': return values.retryAfterSeconds == null ? [] : [publicRetryNote(say, values.retryAfterSeconds)];
     case 'rate_limited': return [publicRetryNote(say, values.retryAfterSeconds ?? 0)];
-    case 'provider_unavailable': return [say('Réessayez plus tard.', 'Try again later.')];
-    case 'email_not_verified': return [say('Votre adresse e-mail n’est pas vérifiée.', 'Your email address is unverified.')];
-    case 'limit_exceeded': return [say(`Vous avez atteint la limite de ${values.maxOpenPages} pages publiques.`,
-      `You’ve reached the limit of ${values.maxOpenPages} public pages.`)];
+    case 'provider_unavailable': return [say('Réessaie plus tard.', 'Try again later.')];
+    case 'email_not_verified': return [say('Ton adresse e-mail n’est pas vérifiée.', 'Your email address is unverified.')];
+    case 'limit_exceeded': return [publicLimitNote(say, values.maxOpenPages)];
     case 'pages_read_only': return [say('Les pages sont en lecture seule.', 'Pages are read-only.')];
     case 'not_confirmed': return [say('Le changement reste à confirmer.', 'The change is unconfirmed.')];
     case 'not_published': return [say('Cette page n’a aucune version publiée.', 'This page has no published version.')];
@@ -256,7 +256,7 @@ export function plainScreen(language: string | null | undefined, screen: PlainSc
     (values.administratorRequired ? paragraph(say(...copy.administrator)) : '') +
     (reason?.path === undefined ? '' : codeBox(plainLine(reason.path) + (reason.line === undefined ? '' : `:${reason.line}`))) +
     (values.previous ? paragraph(say(...copy.previous)) : '') +
-    (values.address ? codeBox(values.address) : '') +
+    (values.address ? codeBox(values.address, true) : '') +
     (screen === 'public_root' ? rootText(say, values.contact ?? '') : '') +
     (values.actions?.length ? `<div class="plain-actions">${values.actions.map((action) => renderAction(say, action)).join('')}</div>` : '');
   return new Response(

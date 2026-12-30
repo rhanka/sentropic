@@ -205,6 +205,7 @@ main.reader .reader-error a {
 }
 .share-owner-role { grid-column: 3 / -1; justify-self: end; }
 .access-list .st-button { min-width: 2.75rem; padding-inline: var(--st-spacing-2); }
+.access-list .share-remove { min-width: 44px; min-height: 44px; }
 .share-footer {
   display: flex;
   flex-wrap: wrap;
@@ -259,7 +260,7 @@ main.reader .reader-error a {
   .share-form .share-search { position: relative; grid-column: 1 / -1; }
   .access-list > li:has(> .st-field) { grid-template-columns: auto minmax(0, 1fr) auto; }
   .access-list > li > .st-field { grid-area: 2 / 2; justify-self: start; }
-  .access-list > li:has(> .st-field) > .st-button { grid-area: 1 / 3; }
+  .access-list > li:has(> .st-field) > .share-remove { grid-area: 1 / 3; }
   .access-list > .access-general { grid-template-areas: "icon label select"; }
   .access-list > .access-general[data-state] { grid-template-areas: "icon label select" ". state state"; }
   .access-choice .st-select { padding-inline-end: .75rem; }
@@ -291,6 +292,7 @@ main.reader .reader-error a {
   border-radius: var(--st-radius-sm);
   font: .875rem/1.5 ui-monospace, monospace;
 }
+.public-access-address { overflow: visible; white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .public-access-dialog .st-modal__footer { display: grid; grid-template-columns: 1fr 1fr; }
 .public-access-dialog .st-modal__footer .st-button { padding-inline: .375rem; white-space: nowrap; }
 .public-access-dialog .st-modal__footer:has(> :only-child) { grid-template-columns: minmax(auto, 50%); justify-content: center; }

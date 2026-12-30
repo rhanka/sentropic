@@ -28,19 +28,21 @@ test('the owner can open and close a page from sharing and the list, and the nam
   await select.selectOption({ label: 'Everyone' });
   const cancel = opening.getByRole('button', { name: 'Cancel' });
   await cancel.waitFor();
+  assert.deepEqual((await opening.getByRole('button').allTextContents()).map((text) => text.trim()), ['Confirm', 'Cancel']);
   assert.equal(await cancel.evaluate((el) => el === document.activeElement), true);
   await page.keyboard.press('Shift+Tab');
-  assert.equal(await opening.getByRole('button', { name: 'Make public' }).evaluate((el) => el === document.activeElement), true);
+  assert.equal(await opening.getByRole('button', { name: 'Confirm' }).evaluate((el) => el === document.activeElement), true);
   await page.keyboard.press('Tab');
   assert.equal(await cancel.evaluate((el) => el === document.activeElement), true);
   await page.keyboard.press('Escape');
+  await opening.waitFor({ state: 'detached' });
   await select.waitFor();
   assert.equal(await select.evaluate((el) => el === document.activeElement), true);
   assert.equal(await select.inputValue(), 'private');
   assert.equal(writes, 0);
 
   await select.selectOption({ label: 'Everyone' });
-  await opening.getByRole('button', { name: 'Make public' }).click();
+  await opening.getByRole('button', { name: 'Confirm' }).click();
   await select.waitFor();
   assert.equal((await fixture.read(id)).publicState, 'open');
   assert.equal(await select.inputValue(), 'neutral');
@@ -48,12 +50,14 @@ test('the owner can open and close a page from sharing and the list, and the nam
   await share.getByRole('img', { name: 'Public' }).waitFor();
 
   await select.selectOption({ label: 'Private' });
+  await closing.getByRole('button', { name: 'Cancel' }).waitFor();
+  assert.deepEqual((await closing.getByRole('button').allTextContents()).map((text) => text.trim()), ['Confirm', 'Cancel']);
   await closing.getByRole('button', { name: 'Cancel' }).click();
   await select.waitFor();
   assert.equal(await select.inputValue(), 'neutral');
   assert.equal(writes, 1);
   await select.selectOption({ label: 'Private' });
-  await closing.getByRole('button', { name: 'Make private' }).click();
+  await closing.getByRole('button', { name: 'Confirm' }).click();
   await hint.waitFor();
   assert.equal(await select.inputValue(), 'private');
   assert.equal((await fixture.read(id)).visibility, 'private');
@@ -63,12 +67,12 @@ test('the owner can open and close a page from sharing and the list, and the nam
   const globe = page.getByRole('img', { name: 'Public' });
   await menu.click();
   await page.getByRole('menuitem', { name: 'Make public' }).click();
-  await opening.getByRole('button', { name: 'Make public' }).click();
+  await opening.getByRole('button', { name: 'Confirm' }).click();
   await globe.waitFor();
   assert.equal((await fixture.read(id)).visibility, 'neutral');
   await menu.click();
   await page.getByRole('menuitem', { name: 'Make private' }).click();
-  await closing.getByRole('button', { name: 'Make private' }).click();
+  await closing.getByRole('button', { name: 'Confirm' }).click();
   await globe.waitFor({ state: 'detached' });
   assert.equal((await fixture.read(id)).visibility, 'private');
   assert.equal(writes, 4);

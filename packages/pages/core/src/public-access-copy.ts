@@ -2,11 +2,13 @@ export const publicAccessCopy = {
   openTitle: ['Rendre publique ?', 'Make public?'],
   open: ['Rendre publique', 'Make public'],
   close: ['Rendre privée', 'Make private'],
+  confirm: ['Valider', 'Confirm'],
   cancel: ['Annuler', 'Cancel'],
+  dismiss: ['Fermer', 'Close'],
   refused: ['Page refusée', 'Page refused'],
   suspended: ['Publication suspendue', 'Publishing suspended'],
   previous: ['L’ancienne version reste visible.', 'The previous version stays visible.'],
-  administrator: ['Contactez un administrateur.', 'Contact an administrator.'],
+  administrator: ['Contacte un administrateur.', 'Contact an administrator.'],
   retry: ['Réessayer', 'Try again'],
   refresh: ['Actualiser', 'Refresh'],
 } as const;
@@ -35,5 +37,11 @@ type Say = (fr: string, en: string) => string;
 export function publicRetryNote(say: Say, seconds: number) {
   const wait = seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.ceil(seconds / 60)} min`
     : seconds < 86400 ? `${Math.ceil(seconds / 3600)} h` : say(`${Math.ceil(seconds / 86400)} j`, `${Math.ceil(seconds / 86400)} d`);
-  return say(`Réessayez dans ${wait}.`, `Try again in ${wait}.`);
+  return say(`Réessaie dans ${wait}.`, `Try again in ${wait}.`);
+}
+
+export function publicLimitNote(say: Say, maximum?: number) {
+  return maximum === undefined
+    ? say('Tu as atteint la limite de pages publiques.', 'You’ve reached the public page limit.')
+    : say(`Tu as atteint la limite de ${maximum} pages publiques.`, `You’ve reached the limit of ${maximum} public pages.`);
 }

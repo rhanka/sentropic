@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount, type Component, type ComponentProps, type Snippet } from 'svelte';
-  import { CircleAlert, Clock, Globe, Lock, RotateCcw, X } from '@lucide/svelte';
-  import { Alert, Button, Modal } from '@sentropic/design-system-svelte';
-  import { openingNotes, publicAccessCopy as copy, publicReasonLabels, publicRetryNote } from '../../../core/src/public-access-copy.ts';
+  import { CircleAlert, Clock, Globe, Lock } from '@lucide/svelte';
+  import { Alert, Modal } from '@sentropic/design-system-svelte';
+  import { openingNotes, publicAccessCopy as copy, publicLimitNote, publicReasonLabels, publicRetryNote } from '../../../core/src/public-access-copy.ts';
   import { pageError, pageVisibility, requestCode } from './api.ts';
+  import DialogActions from './DialogActions.svelte';
   import { locale, translate } from './locale.ts';
   import { accessChoice, accessScreen, ownerAccess, type AccessChoice, type AccessRequest, type VisibilityData } from './public-access.ts';
 
-  const Confirmation = Modal as Component<ComponentProps<typeof Modal> & { headingIcon: Snippet }>;
+  const Confirmation = Modal as Component<ComponentProps<typeof Modal> & { headingIcon: Snippet; restoreFocus: boolean }>;
   let { pageId, title, request, onupdate, onclose }: {
     pageId: string;
     title: string;
@@ -34,8 +35,7 @@
     : screen === 'limit' ? $translate('Limite atteinte', 'Limit reached') : screen === 'loading' ? $translate('Chargement…', 'Loading…')
     : $translate('Accès général', 'General access'));
   const Icon = $derived(opening ? Globe : closing ? Lock : suspended ? Clock : CircleAlert);
-  const action = $derived(opening ? $translate(...copy.open) : closing ? $translate(...copy.close)
-    : canRetry ? $translate(...copy.retry) : refused && !closed ? $translate(...copy.refresh) : undefined);
+  const mode = $derived(opening || closing ? 'confirm' : refused && !closed ? 'retry' : 'message');
 
   function fail(cause: unknown) {
     error = pageError(cause, $translate('Le changement reste à confirmer.', 'The change is unconfirmed.'), {}, $locale);
@@ -89,13 +89,13 @@
 </script>
 
 <Confirmation open class="public-access-dialog" role="alertdialog" title={heading} aria-describedby={detailsId}
-  dismissible={!busy} onclose={() => { if (!busy) onclose(); }}>
+  restoreFocus={false} dismissible={!busy} onclose={() => { if (!busy) onclose(); }}>
   {#snippet headingIcon()}<Icon size={20} aria-hidden="true" />{/snippet}
   <div class="public-access-details" id={detailsId} aria-busy={busy}>
     {#if opening || closing || refused}<strong>{title}</strong>{/if}
     {#if opening}
       {#each openingNotes as [fr, en]}<p>{$translate(fr, en)}</p>{/each}
-      <code class="public-access-value">{access?.publicUrl}</code>
+      <code class="public-access-value public-access-address">{access?.publicUrl}</code>
     {:else if closing}
       <p>{$translate('Seules les personnes invitées auront accès.', 'Only invited people will have access.')}</p>
     {:else if suspended || refused}
@@ -109,21 +109,13 @@
       {:else if suspended || closed}<p>{$translate(...copy.administrator)}</p>{/if}
       {#if refused && access?.olderVersionVisible}<p>{$translate(...copy.previous)}</p>{/if}
     {:else if screen === 'limit'}
-      <p>{access?.maxOpenPages ? $translate(`Vous avez atteint la limite de ${access.maxOpenPages} pages publiques.`, `You’ve reached the limit of ${access.maxOpenPages} public pages.`)
-        : $translate('Vous avez atteint la limite de pages publiques.', 'You’ve reached the public page limit.')}</p>
+      <p>{publicLimitNote($translate, access?.maxOpenPages)}</p>
     {:else if screen === 'unavailable' && !error}
       <p>{$translate('État indisponible', 'Status unavailable')}</p>
     {/if}
     {#if error}<Alert tone="error" title={error} />{/if}
   </div>
   {#snippet footer()}
-    <Button variant="secondary" data-modal-initial-focus aria-disabled={busy} onclick={() => { if (!busy) onclose(); }}>
-      <X size={16} aria-hidden="true" />{opening || closing ? $translate(...copy.cancel) : $translate('Fermer', 'Close')}
-    </Button>
-    {#if action}
-      <Button aria-disabled={busy} onclick={confirm}>
-        {#if refused}<RotateCcw size={16} aria-hidden="true" />{:else}<Icon size={16} aria-hidden="true" />{/if}{action}
-      </Button>
-    {/if}
+    <DialogActions {mode} {busy} onaccept={confirm} ondismiss={onclose} />
   {/snippet}
 </Confirmation>

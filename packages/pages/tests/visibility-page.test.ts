@@ -210,7 +210,7 @@ test('an open page tells when its present version waits or is refused, and what 
   assert.match(refused, /<\/svg>Page refusée<\/h1>.*>app\.js:3<\/code>/);
   assert.ok(refused.includes(link) && older.test(refused), refused);
   state.seen = { publicState: 'refused', reasons: [{ code: 'administrator' }] };
-  assert.match(await show(), /<p>Refus par un administrateur<\/p><p>Contactez un administrateur\.<\/p>/);
+  assert.match(await show(), /<p>Refus par un administrateur<\/p><p>Contacte un administrateur\.<\/p>/);
   for (const code of ['check_refused', 'provider_unavailable']) {
     state.refusal = code;
     const { body } = await call(path('neutral'), { method: 'POST', headers: { ...sameOrigin(site), Cookie: owner } });
@@ -353,12 +353,12 @@ test('only the signed-in owner, from the site itself, makes the change', async (
   assert.match(String(seen.headers['content-security-policy']), /^default-src 'none'; form-action 'self'; frame-ancestors 'none'/);
   for (const to of ['public', 'other', 'block', 'unblock', '', 'neutral&to=private']) assert.equal((await call(path(to), { headers: { Cookie: owner } })).status, 400, to);
   for (const [refusal, status, title, text] of [
-    ['email_not_verified', 403, 'Publication impossible', 'Votre adresse e-mail n’est pas vérifiée.'],
+    ['email_not_verified', 403, 'Publication impossible', 'Ton adresse e-mail n’est pas vérifiée.'],
     ['not_published', 409, 'Publication impossible', 'Cette page n’a aucune version publiée.'],
-    ['limit_exceeded', 409, 'Publication impossible', 'Vous avez atteint la limite de 10 pages publiques.'],
+    ['limit_exceeded', 409, 'Publication impossible', 'Tu as atteint la limite de 10 pages publiques.'],
     ['check_refused', 409, 'Page refusée',
       '<p>Champ de mot de passe</p><code class="plain-value" tabindex="0" title="&#60;a&#62;.html:42">&#60;a&#62;.html:42</code>'],
-    ['provider_unavailable', 503, 'Vérification indisponible', 'Réessayez plus tard.'],
+    ['provider_unavailable', 503, 'Vérification indisponible', 'Réessaie plus tard.'],
     ['own_account', 409, 'Action impossible', 'Un autre administrateur doit agir.'],
     ['lost', 503, 'État indisponible', 'Le changement reste à confirmer.']] as const) {
     state.refusal = refusal;
@@ -436,7 +436,7 @@ test('a suspension retains the visible release and reports the next step without
   const blocked = await call(path('private'), { headers: { Cookie: owner } });
   assert.match(blocked.body, /Publication suspendue/);
   assert.match(blocked.body, /Données sensibles envoyées ailleurs/);
-  assert.match(blocked.body, /Réessayez dans 1 min\./);
+  assert.match(blocked.body, /Réessaie dans 1 min\./);
   const timed = await call(path('private'), { headers: { Cookie: admin } });
   assert.match(timed.body, /<form method="post" action="\?to=lift">/);
   state.account = { next: { administrator: true }, suspension: { code: 'administrator_required', retryAt: null, retryAfterSeconds: null, reasons: [] } };
