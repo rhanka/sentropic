@@ -22,7 +22,7 @@
     'File type is outside pages-site.v2.': 'Ce type de fichier n’est pas accepté.',
     'A file can be up to 32 MiB.': 'Un fichier peut peser jusqu’à 32 Mo.',
     'A release can be up to 64 MiB.': 'Une version peut peser jusqu’à 64 Mo.',
-    'Add index.html before publishing.': 'Ajoutez un fichier index.html avant de publier.',
+    'Add index.html before publishing.': 'Ajoute un fichier index.html avant de publier.',
   };
   let title = $state('');
   let binding = '';
@@ -40,7 +40,7 @@
     try {
       await action();
     } catch (cause) {
-      const conflict = $translate('La version courante a changé. Rouvrez la liste des versions.', 'The current version changed. Reopen version history.');
+      const conflict = $translate('La version courante a changé. Rouvre la liste des versions.', 'The current version changed. Reopen version history.');
       error = pageError(cause, $translate('Impossible de terminer cette opération.', 'Could not complete this operation.'), {
         pointer_conflict: conflict, conflict,
       }, $locale);
@@ -119,7 +119,7 @@
     </div>
     {#if assets}
       <ul>{#each assets as asset (asset.uploadId)}<li>{asset.path}</li>{/each}</ul>
-      {#if validation}<Alert title={$locale === 'fr' ? bundleErrorsFrench[validation] ?? 'Vérifiez les fichiers avant de publier.' : validation} />{/if}
+      {#if validation}<Alert title={$locale === 'fr' ? bundleErrorsFrench[validation] ?? 'Vérifie les fichiers avant de publier.' : validation} />{/if}
       <Button onclick={publish} disabled={busy || !!validation}>{$translate('Publier', 'Publish')}</Button>
     {/if}
   {:else}

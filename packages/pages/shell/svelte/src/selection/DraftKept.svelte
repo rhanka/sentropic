@@ -6,7 +6,7 @@
 </script>
 
 <div class="kept">
-  <span role="status">{#key draftKey}<span>{$translate('Votre brouillon est conservé', 'Your draft is kept')}</span>{/key}</span>
+  <span role="status">{#key draftKey}<span>{$translate('Ton brouillon est conservé', 'Your draft is kept')}</span>{/key}</span>
   <Button size="sm" variant="secondary" {disabled} onclick={open}>
     {$translate('Reprendre le brouillon', 'Return to draft')}
   </Button>

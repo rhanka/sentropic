@@ -1457,6 +1457,28 @@ for (const locale of ['fr', 'en'] as const) for (const width of [390, 1440]) tes
   const { page, conversation, request, sent, next } = await answering(t, asking(four[0]), questionIn(locale), undefined, undefined, locale);
   const labels = words(locale);
   const picture = (name: string, height?: number) => pictured(page, request, locale === 'fr' ? name : `${name}-en`, width, height);
+  const checkChoices = (header: string, hintGaps: number[]) => request.evaluate(node => {
+    const find = (selector: string) => node.querySelector(selector)!;
+    const rect = (selector: string) => find(selector).getBoundingClientRect();
+    const title = rect('legend');
+    const hint = node.querySelector('fieldset > p.st-chatQuestion__meta')?.getBoundingClientRect();
+    const first = rect('[data-option-id="0"]');
+    const last = rect('[data-option-id="2"]');
+    const free = rect('[data-field-id="words-0"] > label');
+    const header = find('legend > .st-chatQuestion__meta:first-child');
+    const prompt = rect('legend > span:not(.st-chatQuestion__meta)');
+    const alignment = Array.from(node.querySelectorAll('label[data-option-id]')).map(choice => {
+      const input = choice.querySelector('input')!.getBoundingClientRect();
+      const text = choice.querySelector('.st-chatQuestion__stack > span:first-child')!;
+      return Math.abs(input.top + input.height / 2 - text.getBoundingClientRect().top - parseFloat(getComputedStyle(text).lineHeight) / 2);
+    });
+    return { gaps: hint ? [hint.top - title.bottom, first.top - hint.bottom] : [first.top - title.bottom],
+      freeGap: free.top - last.bottom, header: header.textContent, above: header.getBoundingClientRect().bottom <= prompt.top,
+      centered: alignment.every(offset => offset < 1),
+      sizes: ['legend', '[data-option-id="0"] .st-chatQuestion__stack > span:first-child', '[data-option-id="0"] .st-chatQuestion__meta']
+        .map(selector => getComputedStyle(find(selector)).fontSize) };
+  }).then(layout => assert.deepEqual(layout, { gaps: hintGaps, freeGap: 16, header, above: true, centered: true,
+    sizes: ['15px', '15px', width === 390 ? '14px' : '13px'] }));
   const composer = conversation.locator('.compose');
   const field = composer.getByRole('textbox', { name: labels.write });
   assert.equal(await field.getAttribute('placeholder'), messages['chat.question'][locale]);
@@ -1464,6 +1486,12 @@ for (const locale of ['fr', 'en'] as const) for (const width of [390, 1440]) tes
   assert.equal(await composer.locator('.setting').count(), 0);
   assert.deepEqual([await request.getByRole('radio').count(), await request.getByRole('checkbox').count()], [3, 0]);
   await picture('one');
+  await checkChoices('Base', [12]);
+  const waiting = page.locator('.remote-name').getByRole('img', { name: messages['work.waiting'][locale], exact: true });
+  assert.deepEqual(await waiting.evaluate(mark => {
+    const dot = getComputedStyle(mark, '::before');
+    return [dot.width, dot.height, dot.borderRadius];
+  }), ['8px', '8px', '50%']);
   const sqlite = request.getByRole('radio', { name: /SQLite/ });
   const alternative = request.getByRole('textbox', { name: labels.alternative });
   await sqlite.tap();
@@ -1480,27 +1508,32 @@ for (const locale of ['fr', 'en'] as const) for (const width of [390, 1440]) tes
   assert.deepEqual((await buttons.allTextContents()).map(text => text.trim()),
     [messages['confirmation.confirm'][locale], messages['confirmation.cancel'][locale]]);
   assert.equal(await request.getByRole('button', { name: messages['chat.answer.cancelLabel'][locale], exact: true }).count(), 1);
-  assert.deepEqual(await request.evaluate(node => {
-    const find = (selector: string) => node.querySelector(selector)!;
-    const rect = (selector: string) => find(selector).getBoundingClientRect();
-    const size = (selector: string) => getComputedStyle(find(selector)).fontSize;
-    const title = rect('legend');
-    const hint = rect('fieldset > p');
-    const first = rect('[data-option-id="0"]');
-    const last = rect('[data-option-id="2"]');
-    const free = rect('[data-field-id="words-0"] > label');
-    return [hint.top - title.bottom, first.top - hint.bottom, free.top - last.bottom, size('legend'),
-      size('[data-option-id="0"] .st-chatQuestion__stack > span:first-child'), size('[data-option-id="0"] .st-chatQuestion__meta')];
-  }), [8, 8, 12, '15px', '15px', width === 390 ? '14px' : '13px']);
+  await checkChoices('Tests', [8, 8]);
   const layout = await buttons.evaluateAll(nodes => {
     const [first, last] = nodes.map(node => node.getBoundingClientRect());
+    const row = nodes[0].parentElement!.getBoundingClientRect();
+    const [before, after] = [first.left - row.left, row.right - last.right];
     return { sizes: nodes.map(node => getComputedStyle(node).fontSize),
       oneRow: first.top === last.top && first.right < last.left,
-      equal: Math.abs(first.width - last.width) < 1,
-      touch: nodes.every(node => node.getBoundingClientRect().height >= 44),
+      centered: Math.abs(before - after) < 1,
+      halves: Math.abs(first.width - last.width) < 1 && before < 1 && after < 1,
+      natural: nodes.every(button => {
+        const text = document.createRange();
+        text.selectNodeContents(button);
+        const style = getComputedStyle(button);
+        const paddingAndBorder = [style.paddingLeft, style.paddingRight, style.borderLeftWidth, style.borderRightWidth]
+          .reduce((total, size) => total + parseFloat(size), 0);
+        const natural = Math.max(parseFloat(style.minWidth), text.getBoundingClientRect().width + paddingAndBorder);
+        return Math.abs(button.getBoundingClientRect().width - natural) < 1;
+      }),
+      touch: nodes.every(node => {
+        const { width, height } = node.getBoundingClientRect();
+        return width >= 44 && height >= 44;
+      }),
       textOnly: nodes.every(node => node.children.length === 0) };
   });
-  assert.deepEqual(layout, { sizes: ['13px', '13px'], oneRow: true, equal: true, touch: true, textOnly: true });
+  assert.deepEqual(layout, { sizes: ['13px', '13px'], oneRow: true, centered: true, halves: width === 390,
+    natural: width === 1440, touch: true, textOnly: true });
   await next('four', four[3].question, asking(...four));
   await picture('four', 1_600);
   assert.deepEqual(await request.locator('form fieldset:not(:first-child)').evaluateAll(fields => fields.map(field => {

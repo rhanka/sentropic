@@ -108,7 +108,7 @@ test('a failed renewal recovers by itself instead of leaving a dead error screen
   });
 
 for (const [status, body, message] of [
-  [401, { code: 'unauthorized' }, 'Votre session a expiré. Reconnectez-vous.'],
+  [401, { code: 'unauthorized' }, 'Ta session a expiré. Reconnecte-toi.'],
   [403, { code: 'forbidden' }, renewalMessage],
   [404, { code: 'page_not_found' }, 'Cette page est introuvable ou n’est plus partagée.'],
 ] as const) {

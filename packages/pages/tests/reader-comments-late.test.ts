@@ -238,7 +238,8 @@ for (const kind of ['edit', 'approval'] as const) for (const late of [false, tru
     assert.equal(await message(), 0);
     await open(3);
     await open(1);
-    await page.getByText(kind === 'edit' ? 'Note 1 edited' : /^Écrit par une IA, validé/).first().waitFor();
+    if (kind === 'edit') await page.getByText('Note 1 edited').waitFor();
+    else await page.locator('[title^="Écrit par une IA, validé"]').first().waitFor();
   });
 }
 

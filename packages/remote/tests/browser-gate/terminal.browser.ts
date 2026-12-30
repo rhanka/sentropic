@@ -198,6 +198,12 @@ test('should keep the header in place and restore the send position after a cut'
   const send = chat.getByRole('button', { name: fr('chat.send'), exact: true });
   const ready = send.and(page.locator(':enabled'));
   const title = page.locator('.remote-name');
+  // The state sign at the end of the line changes its width with the state: the name and the line must stay.
+  const headerPlace = async () => {
+    const [line, sessionName] = [await title.boundingBox(), await title.locator('strong').boundingBox()];
+    assert.ok(line && sessionName);
+    return { x: line.x, y: line.y, height: line.height, sessionName };
+  };
   await input.fill('Local through reconnect');
   await page.evaluate(() => document.fonts.ready.then(() => {}));
   for (const width of [412, 768, 1440]) {
@@ -206,14 +212,14 @@ test('should keep the header in place and restore the send position after a cut'
     await page.locator('st-chat-code-workspace > aside.st-appShell__navigationPanel')
       .waitFor({ state: width >= 768 ? 'visible' : 'hidden' });
     await ready.waitFor();
-    const header = await title.boundingBox();
+    const header = await headerPlace();
     const before = await send.boundingBox();
-    assert.ok(header && before);
+    assert.ok(before);
     await context.setOffline(true);
     dropConnections();
     await chat.getByText(fr('chat.feed.offline')).waitFor();
     assert.equal(await send.isDisabled(), true);
-    assert.deepEqual(await title.boundingBox(), header);
+    assert.deepEqual(await headerPlace(), header);
     assert.equal(await input.getAttribute('placeholder'), fr('chat.cut'));
     assert.equal(await chat.locator('.compose [role=status]').count(), 0);
     assert.deepEqual(await send.boundingBox(), before);
@@ -222,7 +228,7 @@ test('should keep the header in place and restore the send position after a cut'
     await told;
     await ready.waitFor();
     assert.equal(await input.inputValue(), 'Local through reconnect');
-    assert.deepEqual(await title.boundingBox(), header);
+    assert.deepEqual(await headerPlace(), header);
     assert.deepEqual(await send.boundingBox(), before);
     assert.equal(desk.typed(), '');
     assert.equal(desk.all('term.ctl').length, 0);
