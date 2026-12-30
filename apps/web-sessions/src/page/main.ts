@@ -1,6 +1,7 @@
 import type { SendRequest } from '../../../../packages/llm-mesh/src/sessions/index.js';
 import { browser, type MessageSender } from '../browser.js';
 import { siteByHost, sitePattern } from '../sites/addresses.js';
+import { teachingPath } from '../sites/presets.js';
 import { matchesRecipePath, noticeReason, parseRecipe } from '../sites/recipe.js';
 import { mdOf } from './markdown.js';
 import { readPage, readTurns } from './reader.js';
@@ -72,7 +73,9 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
     }
     if (command.action === 'teach') {
       const { address, requestId, expiresAt, labels } = command;
-      const bound = () => Date.now() < expiresAt && document.URL === address && providerOf(address) === 'copilot-web';
+      const provider = providerOf(address);
+      const bound = () => Date.now() < expiresAt && document.URL === address
+        && !!provider && !!teachingPath(provider, new URL(address).pathname);
       if (!bound()) return { reason: 'wrong_session' };
       teachAbort.abort();
       teachAbort = new AbortController();
@@ -86,13 +89,14 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
     const recipe = parseRecipe(command.binding.recipe, document);
     const markers = recipe.selectors;
     const chatgpt = recipe.provider === 'chatgpt-web';
+    const addressless = !recipe.path.includes('<id>');
     const firstUser = () => {
       const first = visibleControls(document, `${markers.user},${markers.assistant}`)[0];
       return first?.matches(markers.user) && !first.matches(markers.assistant) ? mdOf(first) || undefined : undefined;
     };
     const bound = () => document.URL === address && providerOf(address) === recipe.provider
-      && (taught || matchesRecipePath(recipe, new URL(address).pathname))
-      && (firstQuestion === undefined ? (!taught && recipe.path.includes('<id>')) || command.action === 'identify'
+      && ((taught && addressless && recipe.provider === 'copilot-web') || matchesRecipePath(recipe, new URL(address).pathname))
+      && (firstQuestion === undefined ? !addressless || command.action === 'identify'
         : firstUser() === firstQuestion);
     const checkNotice = () => noticeReason(recipe, markers.notice
       ? visibleControls(document, markers.notice).map((notice) => notice.textContent ?? '') : []);

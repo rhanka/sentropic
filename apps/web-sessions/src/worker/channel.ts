@@ -40,7 +40,7 @@ export function createPageChannel() {
     const tabs = (await browser.tabs.query({})).filter(tab => {
       if (tab.id === undefined || !tab.url) return false;
       if (tab.url === address) return true;
-      if (provider !== 'chatgpt-web' && provider !== 'gemini-web') return false;
+      if (provider === 'copilot-web') return false;
       const other = new URL(tab.url);
       return other.origin === parsed.origin && other.pathname === parsed.pathname;
     });

@@ -33,3 +33,12 @@ export function presetRecipe(provider: Recipe['provider'], pathname: string): Re
   if (provider !== 'gemini-web' || !/^\/(?:u\/\d+\/)?app\/[0-9a-f]{8,}$/.test(pathname)) return;
   return pathname.startsWith('/u/') ? { ...gemini, path: '/u/<n>/app/<id>' } : gemini;
 }
+
+export function teachingPath(provider: Recipe['provider'], pathname: string) {
+  if (provider === 'copilot-web') return '/';
+  if (provider === 'claude-web' || provider === 'vibe-web') {
+    const path = '/chat/<id>';
+    return matchesRecipePath({ path }, pathname) ? path : undefined;
+  }
+  return presetRecipe(provider, pathname)?.path;
+}

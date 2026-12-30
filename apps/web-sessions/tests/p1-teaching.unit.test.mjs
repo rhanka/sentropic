@@ -8,7 +8,7 @@ const esbuild = require(process.env.ESBUILD_MODULE || 'esbuild');
 
 test('teaching accepts only the pending document and the five validated markers', async () => {
   const { outputFiles } = await esbuild.build({ stdin: { resolveDir: process.cwd(), contents: `
-    import { createTeaching, readCopilotRecipe } from './src/worker/recipes.ts';
+    import { createTeaching, readRecipe } from './src/worker/recipes.ts';
     globalThis.run = async () => {
       const { createState } = globalThis;
       const target = { tabId: 5, address: 'https://copilot.cloud.microsoft/', documentId: 'original' };
@@ -28,7 +28,7 @@ test('teaching accepts only the pending document and the five validated markers'
       const invalid = await teaching.receive({ ...message(), selectors: { ...selectors, notice: 'img[src]' } }, target);
       await teaching.start(target, {});
       const accepted = await teaching.receive(message(), target);
-      const saved = await readCopilotRecipe(pattern);
+      const saved = await readRecipe(pattern);
       const repeat = await teaching.receive(message(), target);
       return JSON.stringify({ wrongDocument, wrongRequest, invalid, accepted, repeat, taught: saved.taught,
         selectors: JSON.parse(saved.source).selectors });

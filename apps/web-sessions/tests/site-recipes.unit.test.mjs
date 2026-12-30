@@ -40,3 +40,12 @@ test('Gemini reads the model response and binds both observed conversation paths
   assert.equal(plain, true);
   assert.equal(invalid, false);
 });
+
+test('Claude and Vibe have no bundled selectors and only teach on conversation paths', async () => {
+  const result = await onPage('', ['sites/presets'], () => JSON.stringify(['claude-web', 'vibe-web'].map(site => ({
+    preset: !!fixture.presetRecipe(site, '/chat/synthetic'),
+    taught: fixture.teachingPath(site, '/chat/synthetic'),
+    code: fixture.teachingPath(site, '/code'),
+  }))));
+  assert.deepEqual(JSON.parse(result), Array.from({ length: 2 }, () => ({ preset: false, taught: '/chat/<id>' })));
+});

@@ -2,11 +2,11 @@ import type { SessionRecord } from '../../../../packages/llm-mesh/src/sessions/c
 import { browser } from '../browser.js';
 import { providerFor, sessionPattern } from '../sites/addresses.js';
 import { enabledSite } from '../sites/grants.js';
-import { presetRecipe } from '../sites/presets.js';
+import { presetRecipe, teachingPath } from '../sites/presets.js';
 import { matchesRecipePath, parseRecipe } from '../sites/recipe.js';
 import type { createSessionStore } from '../store/db.js';
 import type { createPageChannel } from './channel.js';
-import { readCopilotRecipe } from './recipes.js';
+import { readRecipe } from './recipes.js';
 import { samePage, type PageTarget } from './sites.js';
 
 export type ConversationApproval = PageTarget & { firstQuestion?: string; addressless: boolean };
@@ -27,16 +27,22 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
     if (!pattern || !await enabledSite(pattern)) throw Error('site_off');
     const provider = providerFor(address)!;
     const { pathname } = new URL(address);
+    if (!teachingPath(provider, pathname)) throw Error('wrong_session');
+    const saved = await readRecipe(pattern);
+    if (saved) {
+      const recipe = parseRecipe(saved.source);
+      if (recipe.provider === provider && (matchesRecipePath(recipe, pathname)
+        || (saved.taught && provider === 'copilot-web' && recipe.path === '/'))) {
+        return { address, sessionId, recipe: saved.source, taught: saved.taught };
+      }
+    }
     const preset = presetRecipe(provider, pathname);
     if (preset) return { address, sessionId, recipe: JSON.stringify(preset), taught: false };
-    if (provider !== 'copilot-web') throw Error('wrong_session');
-    const { source, taught } = await readCopilotRecipe(pattern);
-    if (!taught && !matchesRecipePath(parseRecipe(source), pathname)) throw Error('wrong_session');
-    return { address, sessionId, recipe: source, taught };
+    throw Error('site_changed');
   }
   async function identify(target: PageTarget): Promise<ConversationApproval> {
     const binding = await recipeBinding(target.address, '');
-    const addressless = binding.taught || !parseRecipe(binding.recipe).path.includes('<id>');
+    const addressless = !parseRecipe(binding.recipe).path.includes('<id>');
     const reply = await channel.command<{ firstQuestion?: string; reason?: string }>(
       target, { type: 'web-sessions:page', action: 'identify', binding });
     if (reply.reason) throw Error(reply.reason);

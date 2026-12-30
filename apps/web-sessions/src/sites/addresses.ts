@@ -14,7 +14,7 @@ export const siteNames = {
   'claude-web': 'Claude', 'vibe-web': 'Vibe',
 } as const;
 export type WebProvider = keyof typeof siteNames;
-export const sessionSites: readonly WebProvider[] = ['copilot-web', 'chatgpt-web', 'gemini-web'];
+export const sessionSites = Object.keys(siteNames) as WebProvider[];
 
 export function providerFor(address?: string) {
   if (address && sitePattern(address)) return siteByHost[new URL(address).hostname as keyof typeof siteByHost];

@@ -4,7 +4,7 @@ import type { TeachLabels } from '../page/teach.js';
 import { followPort, panelMessage, type FollowRequest, type PanelAction } from '../panel/protocol.js';
 import type { createSessionStore } from '../store/db.js';
 import type { webSessions } from './sessions.js';
-import { installCopilotRecipe, type createTeaching } from './recipes.js';
+import { installRecipe, type createTeaching } from './recipes.js';
 
 export function authorizedPanel(sender: MessageSender | undefined, id: string) {
   return sender?.id === id && sender.url === `chrome-extension://${id}/panel.html`
@@ -31,7 +31,7 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
       case 'teach': return teaching.start(await sessions.target(request.tabId), labels());
       case 'identify': return sessions.identify(await sessions.target(request.tabId));
       case 'add': return sessions.add(request.approval, request.fields);
-      case 'recipe': return installCopilotRecipe(request.pattern, request.source);
+      case 'recipe': return installRecipe(request.pattern, request.source);
       case 'cached': return (await store.get(request.id))?.page;
       case 'read': return provider.read(request.id);
       case 'resume': return provider.resume(request.id, new AbortController().signal);
