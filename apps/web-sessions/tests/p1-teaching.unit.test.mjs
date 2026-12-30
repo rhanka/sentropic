@@ -46,3 +46,43 @@ test('teaching accepts only the pending document and the five validated markers'
     selectors: { composer: 'textarea', send: '.send', user: '.question', assistant: '.answer', stop: '.stop' },
   });
 });
+
+test('adding an addressless chat rechecks the approved question and refuses a credential URL', async () => {
+  const { outputFiles } = await esbuild.build({ stdin: { resolveDir: process.cwd(), contents: `
+    import { copilotSessions } from './src/worker/copilot.ts';
+    import { authorizedPanel } from './src/worker/panel.ts';
+    globalThis.run = async () => {
+      const target = { tabId: 5, address: 'https://copilot.cloud.microsoft/', documentId: 'original' };
+      const pattern = target.address + '*';
+      const source = JSON.stringify({ v: 1, provider: 'copilot-web', revision: 1, path: '/', quietMs: 45_000,
+        maxChars: 30_000, labels: {}, selectors: { composer: 'textarea', send: '.send', user: '.q', assistant: '.a', stop: '.stop' } });
+      const data = { p0: { origin: pattern, expiresAt: Date.now() + 60_000 }, recipes: { [pattern]: { source, taught: true } } };
+      chrome.storage.local = { get: async key => ({ [key]: data[key] }) };
+      chrome.tabs = { get: async () => ({ active: true, url: target.address + '#access_token=dummy' }) };
+      const stored = [];
+      let question = 'Approved question';
+      const channel = { targetForTab: async () => target, locate: async () => target,
+        command: async () => ({ firstQuestion: question }) };
+      const sessions = copilotSessions(channel, { list: async () => [], add: async (record, firstQuestion) => {
+        stored.push({ address: record.address, firstQuestion });
+      } });
+      const approval = await sessions.identify(target);
+      const fields = { account: 'Owner', accountKind: 'work', name: 'Chat' };
+      question = 'Different question';
+      const moved = await sessions.add(approval, fields).catch(error => error.message);
+      question = approval.firstQuestion;
+      await sessions.add(approval, fields);
+      const credential = await sessions.target(5).catch(error => error.message);
+      const forgedPanel = authorizedPanel({ id: 'ours', url: target.address, frameId: 0 }, 'ours');
+      const actualPanel = authorizedPanel({ id: 'ours', url: 'chrome-extension://ours/panel.html' }, 'ours');
+      return JSON.stringify({ moved, stored, credential, forgedPanel, actualPanel });
+    };` }, bundle: true, format: 'iife', write: false });
+  const result = await runInNewContext(`${outputFiles[0].text}\nglobalThis.run()`, {
+    TextEncoder, URL, URLSearchParams, chrome: { storage: {}, permissions: { contains: async () => true } },
+    crypto: { randomUUID: () => 'saved' }, navigator: { locks: { request: (_name, run) => run() } },
+  });
+  assert.deepEqual(JSON.parse(result), {
+    moved: 'wrong_session', stored: [{ address: 'https://copilot.cloud.microsoft/', firstQuestion: 'Approved question' }],
+    credential: 'site_off', forgedPanel: false, actualPanel: true,
+  });
+});

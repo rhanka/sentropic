@@ -85,6 +85,7 @@ export function teachPage(document: Document, labels: TeachLabels, bound: () => 
       const next = STEPS[step];
       shield.hidden = true;
       outline.hidden = true;
+      panel.hidden = false;
       prompt.textContent = next ? labels.prompts[next] : labels.review;
       pick.textContent = next ? labels.pick : labels.confirm;
       pick.disabled = false;
@@ -128,7 +129,7 @@ export function teachPage(document: Document, labels: TeachLabels, bound: () => 
       if (!bound()) return cleanup();
       if (step === STEPS.length) return cleanup(selections as Recipe['selectors']);
       shield.hidden = false;
-      pick.disabled = true;
+      panel.hidden = true;
     });
     cancel.addEventListener('click', (event) => { if (event.isTrusted) cleanup(); });
     signal.addEventListener('abort', abort, { once: true });

@@ -15,9 +15,18 @@ export const copilot: SessionProvider['descriptor'] = {
 export type ConversationApproval = PageTarget & { firstQuestion?: string; addressless: boolean };
 export type SessionName = Pick<SessionRecord, 'name' | 'account' | 'accountKind'>;
 
+function conversationPattern(address: string) {
+  const pattern = copilotPattern(address);
+  if (!pattern) return;
+  const { searchParams, hash } = new URL(address);
+  const credentials = /^(?:access[-_]?token|id[-_]?token|refresh[-_]?token|token|code|client[-_]?secret|password|assertion|api[-_]?key|sig|signature)$/i;
+  const fragment = new URLSearchParams(hash.slice(1).split('?').at(-1));
+  if (![...searchParams.keys(), ...fragment.keys()].some(key => credentials.test(key))) return pattern;
+}
+
 export function copilotSessions(channel: ReturnType<typeof createPageChannel>, store: ReturnType<typeof createSessionStore>) {
   async function recipeBinding(address: string, sessionId: string) {
-    const pattern = copilotPattern(address);
+    const pattern = conversationPattern(address);
     if (!pattern || pattern !== await enabledSite()) throw Error('site_off');
     const { source, taught } = await readCopilotRecipe(pattern);
     return { address, sessionId, recipe: source, taught };
@@ -36,6 +45,7 @@ export function copilotSessions(channel: ReturnType<typeof createPageChannel>, s
     async target(tabId: number) {
       const tab = await browser.tabs.get(tabId);
       if (!tab.active || !tab.url) throw Error('not_open');
+      if (!conversationPattern(tab.url)) throw Error('site_off');
       return channel.targetForTab(tabId, tab.url);
     },
     identify,
@@ -53,8 +63,9 @@ export function copilotSessions(channel: ReturnType<typeof createPageChannel>, s
         if (!samePage(target, current) || fresh.addressless !== approval.addressless
           || fresh.firstQuestion !== approval.firstQuestion) throw Error('wrong_session');
         for (const saved of await store.list()) {
-          if (saved.address === target.address && saved.provider === copilot.id
-            && (await store.get(saved.id))?.firstQuestion === fresh.firstQuestion) return saved;
+          if (saved.address !== target.address || saved.provider !== copilot.id) continue;
+          const row = await store.get(saved.id);
+          if (row && row.firstQuestion === fresh.firstQuestion) return row.record;
         }
         const record: SessionRecord = { id: crypto.randomUUID(), provider: copilot.id, address: target.address,
           title: name, name, account, accountKind: fields.accountKind, presence: 'bound', activity: 'unknown',
