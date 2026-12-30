@@ -11,9 +11,17 @@
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
+  - [x] `package-lock.json`
+  - [x] `ui/package-lock.json`
+  - [x] `packages/chat-ui/CHANGELOG.md`
+  - [x] `packages/chat-ui/package.json`
   - [x] `packages/chat-ui/src/pane/PaneTree.svelte`
   - [x] `packages/chat-ui/src/pane/props.ts`
+  - [x] `packages/chat-ui/tests/chat-conversation.spec.ts`
+  - [x] `packages/chat-ui/tests/documents-module.spec.ts`
   - [x] `packages/chat-ui/tests/pane-tree.dom.spec.ts`
+  - [x] `packages/remote/Dockerfile`
+  - [x] `packages/remote/README.md`
   - [x] `packages/remote/src/ui/catalogue/below.ts`
   - [x] `packages/remote/src/ui/catalogue/pane.ts`
   - [x] `packages/remote/src/ui/shell/header.css`
@@ -22,6 +30,7 @@
   - [x] `packages/remote/equivalence.json`
   - [x] `packages/remote/package.json`
   - [x] `packages/remote/tests/image-contract.test.ts`
+  - [x] `scripts/ci/chat-ui-image.test.mjs`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -35,7 +44,7 @@
 
 ## Feedback Loop
 - [x] BR3012s-EX1 permits `.github/workflows/ci.yml` to upload synthetic pane captures from the existing browser gate. Rollback removes the upload step.
-- [ ] The checkout candidate stays at chat-ui 1.5.0. The owner retains the npm release decision required by the generic PR version gate.
+- [x] The owner approved chat-ui 1.6.0 for the conductor line. Its release metadata and Remote page archive pin are in scope.
 
 ## AI Flaky tests
 - [x] Use synthetic fixtures with no AI provider.
@@ -58,6 +67,7 @@
   - [x] Update `fleet-ui.test.ts` for structure, labels, search, inactive sessions and seat changes.
   - [x] Update `pane-tree.dom.spec.ts` for disclosure, keyboard focus, activation and keyed updates.
   - [x] Extend `pane.browser.ts` for 44 px touch targets and the four pane states in both sizes and themes.
+  - [x] Check the S1 design details in `pane.browser.ts`, including repository alignment, visible signs and a whole 12-character name.
   - [ ] Run the Remote and chat-ui DOM tests and verify the pane screenshot artifact in GitHub Actions.
 - [x] **Lot 3 — Local validation and handoff**
   - [x] Verify the scope, equivalence manifest and candidate archive pin.

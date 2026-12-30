@@ -173,6 +173,8 @@
           <button class="disclose" type="button" aria-expanded={open(node.key)}
             aria-label={(open(node.key) ? words?.collapse ?? 'Collapse' : words?.expand ?? 'Expand') + ' ' + node.label}
             onclick={() => toggle(node.key)}><ChevronRight size={12} aria-hidden="true" /></button>
+        {:else if node.lead}
+          <span class="discloseSpace" aria-hidden="true"></span>
         {/if}
         {#key node.lead?.key}
         <button type="button" class="group" data-lead={node.lead ? '' : undefined} aria-label={node.label}
@@ -218,7 +220,8 @@
     padding: 0; border-radius: 0; display: inline-flex; align-items: center;
   }
   .groupLine button:focus-visible { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: -2px; }
-  .groupLine .disclose { color: var(--st-semantic-text-secondary); justify-content: center; flex: none; width: 24px; }
+  .groupLine :is(.disclose, .discloseSpace) { flex: 0 0 var(--st-pane-disclose-width, 24px); }
+  .groupLine .disclose { color: var(--st-semantic-text-secondary); justify-content: center; }
   .disclose :global(svg) { opacity: .62; }
   .disclose[aria-expanded=true] :global(svg) { transform: rotate(90deg); }
   .groupLine .group { min-width: 0; flex: 1; gap: 5px; font-size: .90625rem; font-weight: 660; }

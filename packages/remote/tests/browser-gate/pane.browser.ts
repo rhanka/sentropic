@@ -15,12 +15,17 @@ for (const width of [390, 1440]) {
   for (const theme of ['light', 'dark'] as const) {
     test(`shows the conductor on its repository at ${width}px in ${theme}`, async t => {
       const { page, live } = await liveBrowser(t, {}, 'fr', theme, width === 390 ? phoneCapture : undefined);
-      const repository = 'Atelier des lucioles';
+      const repository = 'Lucioles ABC';
+      const soloRepository = 'Nuage Quartz';
       const lead = 'Vérifier les capteurs';
       const child = 'Confirmer le seuil';
       const rows = {
         'fixture-lead': { name: lead, role: 'conductor', cliHost: 'codex', workStatus: 'working' },
         'fixture-child': { name: child, parentSid: 'fixture-lead', workStatus: 'waiting' },
+        'fixture-solo': {
+          name: 'Observer les nuages', role: 'conductor', cliHost: 'codex', workStatus: 'working',
+          workspaceId: 'ws-fixture-cloud', workspaceName: soloRepository,
+        },
       };
       await page.addInitScript(({ rows, repository }) => {
         const parse = JSON.parse;
@@ -33,25 +38,44 @@ for (const width of [390, 1440]) {
         };
       }, { rows, repository });
       await page.reload();
-      const desk = await workstation(t, live, ['fixture-child', 'fixture-lead'], 'state.active', { workspaceId: 'ws-fixture-lantern' });
+      const desk = await workstation(t, live, ['fixture-child', 'fixture-lead', 'fixture-solo'], 'state.active', { workspaceId: 'ws-fixture-lantern' });
       const tree = page.locator('[data-zone=tree]');
       const line = tree.locator('.repo').filter({ hasText: repository });
       const name = line.locator('.group');
       const arrow = line.locator('.disclose');
+      const solo = tree.locator('.repo').filter({ hasText: soloRepository });
+      const sign = name.locator('.st-chatSessionList__sign');
+      const alignment = (row: Locator) => row.locator('.group > svg, .st-agentRow__name').evaluateAll(parts =>
+        parts.map(part => part.getBoundingClientRect().left));
       const childRow = tree.getByRole('button', { name: `${child} · attend ta réponse`, exact: true });
       const shot = (state: string) => page.screenshot({
         path: `/shots/remote-pane-${width}-${theme}-${state}.png`, animations: 'disabled',
       });
 
       await childRow.waitFor();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
       assert.equal(await name.getAttribute('aria-label'), `${repository} · ${lead} · session ouverte`);
       assert.equal(await name.getAttribute('data-tool'), '1');
-      assert.equal(await name.locator('.st-chatSessionList__sign').count(), 1);
+      await sign.waitFor();
+      const glyph = await sign.getAttribute('data-glyph');
+      assert.ok(glyph);
       assert.equal(await tree.getByText(lead, { exact: true }).count(), 0);
-      if (width === 390) for (const target of [name, arrow]) {
-        const box = await target.boundingBox();
-        assert.ok(box && box.width >= 44 && box.height >= 44);
+      await solo.locator('.group[data-lead]').waitFor();
+      assert.equal(await solo.locator('.disclose').count(), 0);
+      const columns = await alignment(line);
+      assert.equal(columns.length, 2);
+      assert.deepEqual(await alignment(solo), columns, 'folders and names share the same columns');
+      if (width === 390) {
+        const [nameBox, arrowBox] = await Promise.all([name.boundingBox(), arrow.boundingBox()]);
+        assert.ok(nameBox && arrowBox);
+        assert.deepEqual([arrowBox.width, arrowBox.height, nameBox.height], [44, 44, 44]);
+        assert.ok(nameBox.width >= 44);
+        assert.equal(nameBox.x, arrowBox.x + arrowBox.width);
+        const contentRight = await line.evaluate(row =>
+          row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight));
+        assert.equal(nameBox.x + nameBox.width, contentRight, 'name button fills the rest of the row');
       }
+      const waitingColor = await childRow.locator('.st-chatSessionList__sign').evaluate(node => getComputedStyle(node).color);
       await shot('with-sessions');
 
       await arrow.click();
@@ -64,6 +88,30 @@ for (const width of [390, 1440]) {
         getComputedStyle(node.querySelector('.st-chatSessionList__sign')!).order,
       ]);
       assert.deepEqual(order, ['1', '2', '4']);
+      if (width === 390) {
+        assert.equal(repository.length, 12);
+        assert.equal(await sign.evaluate(node => getComputedStyle(node, '::before').content), JSON.stringify(glyph));
+        const label = name.getByText(repository, { exact: true });
+        assert.ok(await label.evaluate(node => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return range.getBoundingClientRect().right <= node.getBoundingClientRect().right;
+        }), 'the whole repository name is visible');
+        const [nameBox, labelBox, signBox] = await Promise.all([name.boundingBox(), label.boundingBox(), sign.boundingBox()]);
+        assert.ok(nameBox && labelBox && signBox && signBox.width > 0 && signBox.height > 0);
+        const marks = await name.evaluate(node => {
+          const dot = getComputedStyle(node, '::before');
+          const tool = getComputedStyle(node, '::after');
+          return { dot: parseFloat(dot.width), tool: parseFloat(tool.width), color: dot.backgroundColor, content: dot.content };
+        });
+        assert.equal(marks.content, '""');
+        assert.ok(marks.dot > 0 && marks.tool > 0);
+        assert.equal(marks.color, waitingColor);
+        assert.notEqual(marks.color, await sign.evaluate(node => getComputedStyle(node).color));
+        assert.ok(labelBox.x + labelBox.width + marks.dot + marks.tool <= signBox.x,
+          'the waiting dot and tool have room before the conductor sign');
+        assert.ok(signBox.x + signBox.width <= nameBox.x + nameBox.width, 'the conductor sign fits inside the button');
+      }
       await shot('folded-waiting');
 
       await arrow.click();
