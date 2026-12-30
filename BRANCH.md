@@ -104,3 +104,4 @@
 - [ ] **Lot 9 — PR 1443 final holds**
   - [x] Preserve a replacement draft and active composition when a delivery receipt arrives.
   - [x] Add a browser gate case for a single paste over the pending text.
+  - [x] Attach the transcript echo to an identical resend when its own receipt confirms delivery.
