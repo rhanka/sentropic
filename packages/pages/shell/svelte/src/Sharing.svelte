@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, type Component, type ComponentProps, type Snippet } from 'svelte';
-  import { Alert, Avatar, Button, Combobox, Modal, Select, Tag, type ComboboxOption } from '@sentropic/design-system-svelte';
+  import { Trash2 } from '@lucide/svelte';
+  import { Alert, Avatar, Button, Combobox, IconButton, Modal, Select, Tag, type ComboboxOption } from '@sentropic/design-system-svelte';
   import { normalizeEmail } from '../../../core/src/email.ts';
   import type { PageAccessChange, PageAccessEntry, SharePerson, ShareRole } from '../../../core/src/ports/pages.ts';
   import { pageError, sharing } from './api.ts';
@@ -238,8 +239,13 @@
                 {@render roles()}
               </Select>
             {/if}
-            <Button size="sm" variant="ghost" disabled={busy} onclick={() => change({ revoke: entry.grantId })}
-              aria-label={$translate(`Retirer ${identity}`, `Remove ${identity}`)}><span aria-hidden="true">✕</span></Button>
+            {#if moderation}
+              <IconButton class="pages-access-remove" variant="secondary" disabled={busy} onclick={() => change({ revoke: entry.grantId })}
+                aria-label={$translate(`Retirer ${identity}`, `Remove ${identity}`)}><Trash2 size={16} aria-hidden="true" /></IconButton>
+            {:else}
+              <Button size="sm" variant="ghost" disabled={busy} onclick={() => change({ revoke: entry.grantId })}
+                aria-label={$translate(`Retirer ${identity}`, `Remove ${identity}`)}><span aria-hidden="true">✕</span></Button>
+            {/if}
           </li>
         {/each}
       </ul>

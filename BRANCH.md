@@ -43,9 +43,9 @@
 - [ ] **Lot 1 — Compact page list**
   - [x] Render linked title and publication date, with an unpublished state.
   - [x] Style the compact rows, action targets, confirmation, and narrow-screen text.
-  - [ ] Add responsive row actions, copy feedback, deletion confirmation, and admin tabs.
+  - [x] Add responsive row actions, copy feedback, deletion confirmation, and admin tabs.
   - [x] Localize publishing and managed-access errors and dates in French and English.
-  - [ ] Move the existing publishing form into a dialog and keep all upload paths.
+  - [x] Move the existing publishing form into a dialog and keep all upload paths.
 - [ ] **Lot 2 — Final validation**
   - [ ] Update `tests/page-list.test.ts`, `tests/artifact-frame.test.ts`, `tests/artifact-routes.test.ts`, and `tests/shell-font.test.ts`.
   - [ ] Run svelte-check, Pages tests and the shell build in sequence.
