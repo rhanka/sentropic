@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
+import { userKeyFor } from '../server/adapters/s3.ts';
 import type { SiteActor } from '../server/ports.ts';
 import { pagesMcpPath } from '../server/v1/artifact-routes.ts';
 import type { PublicationHooks } from '../server/v1/artifacts.ts';
@@ -242,7 +243,7 @@ test('after the refusal of an administrator the same files stay closed, until an
   await pages.hooks.after(id);
   await pages.hooks.everyMinute();
   assert.equal(await shown(id), undefined);
-  assert.deepEqual((await pages.openAmong([id])).get(id), { visibility: 'neutral', publicState: 'refused', publicReleaseId: null, reasons: [{ code: 'administrator' }] });
+  assert.deepEqual((await pages.openAmong([id])).get(id), { visibility: 'neutral', publicState: 'refused', publicReleaseId: null, reasons: [{ code: 'administrator' }], ownerId: userKeyFor(owner.iss, owner.sub) });
   await pages.setVisibility(id, owner, 'private', 'site');
   await assert.rejects(pages.setVisibility(id, owner, 'neutral', 'site'), { code: 'check_refused' });
   await pages.setAccepted(id, third, admin, true);
