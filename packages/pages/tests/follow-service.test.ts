@@ -5,7 +5,7 @@ import type { ArtifactCommentRow, ArtifactCommentsRead } from '../server/comment
 import { createPageWrites } from '../server/comments/page-writes.ts';
 import { createFollowService } from '../server/v1/follow-service.ts';
 import type { FollowRows } from '../server/v1/follow-rows.ts';
-import { PAGE_ATTRIBUTION } from '../core/src/review/origin.ts';
+import { AI_ATTRIBUTION, PAGE_ATTRIBUTION } from '../core/src/review/origin.ts';
 
 const pageId = randomUUID();
 const keyA = 'a'.repeat(43);
@@ -286,4 +286,98 @@ test('stopped: a right lost is seen at the ten-minute check, not before', async 
   now += 10 * 60_000;
   assert.deepEqual(await ask(), { ok: false, code: 'follow_unknown' });
   assert.equal(calls, 0, 'stopped reads no comment');
+});
+
+test('two comments in one millisecond get two numbers; a reopening and a deleted answer renumber', async () => {
+  now = FIRST;
+  const threadId = randomUUID();
+  const a = { ...waitingRow('a'), threadId };
+  const b = { ...waitingRow('b'), threadId };
+  const answer = { ...waitingRow('answer'), threadId, attribution: AI_ATTRIBUTION, createdAt: now + 30_000 };
+  let current: ArtifactCommentRow[] = [a, b];
+  const { ask, writes } = setup(async () => ({ rows: current, truncated: false }));
+  const first = await ask();
+  assert.deepEqual(first.ok && [first.body.waiting, first.body.latest], [2, FIRST + 1],
+    'two waiting comments in one millisecond, two distinct numbers');
+  current = [{ ...a, archived: true }, { ...b, archived: true }];
+  writes.note(pageId, threadId);
+  assert.equal((await ask()).ok && (await ask()).ok, true);
+  const closed = await ask();
+  assert.deepEqual(closed.ok && [closed.body.waiting, closed.body.latest], [0, 0], 'closed between two questions');
+  current = [a, b];
+  writes.note(pageId, threadId);
+  const reopened = await ask();
+  assert.ok(reopened.ok && reopened.body.latest > FIRST + 1, 'a reopening gives new numbers');
+  const afterReopen = reopened.ok ? reopened.body.latest : 0;
+  current = [a, b, answer];
+  writes.note(pageId, threadId);
+  assert.deepEqual((await ask()).ok && (await ask()).ok, true);
+  const answered = await ask();
+  assert.deepEqual(answered.ok && answered.body.waiting, 0, 'the answer covers the thread');
+  current = [a, b];
+  writes.note(pageId, threadId);
+  const undeleted = await ask();
+  assert.ok(undeleted.ok && undeleted.body.latest > afterReopen, 'a deleted answer waits again with a new number');
+});
+
+test('a reopening with no question in between still renumbers, through the named thread', async () => {
+  now = FIRST;
+  const threadId = randomUUID();
+  const a = { ...waitingRow('a'), threadId };
+  let current: ArtifactCommentRow[] = [a];
+  const { ask, writes } = setup(async () => ({ rows: current, truncated: false }));
+  const first = await ask();
+  assert.ok(first.ok && first.body.latest === FIRST);
+  current = [{ ...a, archived: true }];
+  writes.note(pageId, threadId);
+  current = [a];
+  writes.note(pageId, threadId);
+  const again = await ask();
+  assert.ok(again.ok && again.body.latest > FIRST, 'no reading saw the closed thread, yet the number is new');
+});
+
+test('a clock set back still rises; a value never given receipts nothing; a new listener clears receipts', async () => {
+  now = FIRST;
+  const keyB = 'b'.repeat(43);
+  const row = waitingRow();
+  let current: ArtifactCommentRow[] = [row];
+  const flags = { keys: new Set([keyA, keyB]) };
+  const { ask, service, writes } = setup(async () => ({ rows: current, truncated: false }), flags);
+  const first = await ask();
+  assert.ok(first.ok && first.body.latest === FIRST);
+  now = FIRST - 100_000;
+  current = [{ ...row, revision: 'r2', editedAt: FIRST - 50_000 }];
+  writes.note(pageId);
+  const edited = await ask();
+  assert.ok(edited.ok && edited.body.latest === FIRST + 1, 'the number rises past the last given, clock set back or not');
+  const latest = edited.ok ? edited.body.latest : 0;
+  await ask(999_999_999_999);
+  assert.equal((await service.stateForDisplay(pageId))?.receivedAt, null, 'a value Pages never gave counts as 0');
+  await ask(latest);
+  assert.equal((await service.stateForDisplay(pageId))?.receivedAt, now, 'the given value receipts the comment');
+  await ask(0, keyB);
+  assert.equal((await service.stateForDisplay(pageId))?.receivedAt, null, 'a new listener starts with no receipts');
+  assert.equal((await service.stateForDisplay(pageId))?.waiting, 1);
+});
+
+test('restart: nobody without an accepted session, quiet with one; quiet after 45 seconds; the switch stops all', async () => {
+  now = FIRST;
+  const flags = { accepted: false, stopped: false };
+  const row = waitingRow();
+  const restarted = setup(async () => ({ rows: [row], truncated: false }), flags).service;
+  assert.equal((await restarted.stateForDisplay(pageId))?.state, 'nobody');
+  flags.accepted = true;
+  const quiet = await restarted.stateForDisplay(pageId);
+  assert.deepEqual([quiet?.state, quiet?.instance, quiet?.askedAt, quiet?.waiting], ['quiet', null, null, 'unknown']);
+  const { ask, service } = setup(async () => ({ rows: [row], truncated: false }), flags);
+  await ask();
+  assert.equal((await service.stateForDisplay(pageId))?.state, 'on');
+  now += 45_001;
+  assert.equal((await service.stateForDisplay(pageId))?.state, 'quiet', 'no question for 45 seconds');
+  let calls = 0;
+  const off = setup(async () => { calls += 1; return { rows: [row], truncated: false }; }, flags,
+    { settings: { sending: false } });
+  assert.deepEqual(await off.ask(), { ok: true, body: { state: 'stopped', waiting: 0, latest: 0, stored: 0 } });
+  assert.equal((await off.service.stateForDisplay(pageId))?.state, 'stopped');
+  assert.equal(calls, 0, 'the switch off reads no comment and announces nothing');
 });
