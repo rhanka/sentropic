@@ -128,7 +128,7 @@
     },
     get pageOnly() { return pageOnly; },
     get follow() { return follow; },
-    setFollowStopped,
+    setFollowStopped: (stopped: boolean) => setFollowStopped(stopped),
     get canWrite() { return canWrite; },
     submitPage: async (body: string) => {
       if (!canWrite || !source) throw new Error('Disconnected');
