@@ -173,6 +173,55 @@ test('one tap sends one answer, as the examples write it, and it keeps its line 
   });
 });
 
+/** One call with a question of each kind. */
+const several = JSON.stringify({ questions: [['Base', 'PostgreSQL', 'SQLite'], ['Suites', 'Unité', 'Écran', 'Site'], ['Nom', 'rouge', 'bleu']].map(([header, ...labels]) =>
+  ({ question: header + ' ?', header, multiSelect: header === 'Suites', options: labels.map((label) => ({ label, description: 'Choix ' + label })) })) });
+
+test('several questions leave together, once each of them has an answer of its own', async (t) => {
+  const f = await reading(t, but(cards.question, { target: several }));
+  f.take();
+  const pick = async (label: string) => {
+    [...f.root.querySelectorAll('label')].find((row) => row.textContent!.includes('Choix ' + label))!.querySelector('input')!.click();
+    await f.wait();
+  };
+  const write = async (at: number, words: string) => {
+    const field = f.root.querySelectorAll<HTMLTextAreaElement>('.st-chatQuestion textarea')[at];
+    field.value = words;
+    field.dispatchEvent(new f.window.Event('input', { bubbles: true }) as unknown as Event);
+    await f.wait();
+  };
+  const lacks = (name: string) => `${name} : choisis dans la liste ou écris ta réponse, pas les deux.`;
+  assert.deepEqual([f.text('.st-chatQuestion legend > span:nth-child(2)'), f.text('.st-chatQuestion fieldset > p')], [['Base ?', 'Suites ?', 'Nom ?'], ['Plusieurs choix possibles.']]);
+  await pick('SQLite');
+  for (const label of ['Site', 'Unité']) await pick(label);
+  for (const tap of [1, 2]) { await f.tap('Répondre'); assert.deepEqual([f.said(), f.posts()], [lacks('Nom'), []], 'tap ' + tap); }
+  await write(2, 'Ni rouge,\nni bleu');
+  await write(0, 'MariaDB');
+  await f.tap('Répondre');
+  assert.deepEqual([f.said(), f.posts()], [lacks('Base'), []], 'a choice and a text');
+  await write(0, ' ');
+  await f.tap('Répondre');
+  assert.deepEqual(f.posts().map(({ body }) => [body.decision, body.answers]),
+    [['allow-once', [{ options: [1] }, { options: [0, 2] }, { options: [], words: 'Ni rouge,\nni bleu' }]]]);
+  assert.equal(f.said(), SENT);
+  await f.tell(told(examples.answers.find(({ card }: any) => card === 'question').receipt.page));
+  assert.deepEqual([f.said(), f.text('.st-chatQuestion dd')], [APPLIED, ['SQLite', 'Unité, Site', 'Ni rouge,\nni bleu']]);
+});
+
+test('a question that the workstation does not name is read whole from its call, with one line that says where to answer', async (t) => {
+  for (const detail of ['input needed', 'permission prompt']) await t.test(detail, async (t) => {
+    const f = await reading(t, but(cards.subAgent, { detail }));
+    const { streamId } = cards.subAgent.page.data;
+    assert.match(f.root.textContent!, /Le détail est sur ton poste\./);
+    await f.tell({ type: 'tool_call_start', streamId, sequence: 3, data: { tool_call_id: 'call', name: 'AskUserQuestion', args: several } } as ChatEvent);
+    assert.deepEqual([f.text('.argument strong'), f.text('.argument code')], [['Base', 'Suites', 'Nom'], JSON.parse(several).questions.flatMap(
+      ({ question, options }: any) => [question, ...options.map(({ label, description }: any) => `• ${label} — ${description}`)])]);
+    const said = f.root.querySelector('#conversation')!.textContent!;
+    assert.deepEqual([' te pose une question', 'Réponds sur ton poste.', 'Le détail est sur ton poste.'].map((words) => said.split(words).length - 1), [1, 1, 0]);
+    assert.deepEqual([f.buttons(), f.root.querySelectorAll('.st-chatQuestion input, .st-chatQuestion textarea').length], [[], 0]);
+  });
+});
+
 const orders = <T>(all: readonly T[]): T[][] => all.length < 2 ? [[...all]] : all.flatMap((one, at) => orders(all.toSpliced(at, 1)).map((rest) => [one, ...rest]));
 
 test('each reply and receipt, in any order, ends on the same words', async (t) => {
