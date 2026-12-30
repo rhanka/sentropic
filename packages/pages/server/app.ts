@@ -119,6 +119,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
       // service shows the follow state: each reaches the other later.
       const commentsRef: { current?: PagesComments<SiteActor> } = {};
       const followService = createFollowService({ rows: createFollowRows(registryPool!, scope), pageWrites,
+        settings: { sending: options.followSending },
         readWaiting: (principal, pageId, signal) => commentsRef.current!.listArtifactCommentsAsPrincipal(principal, pageId, signal),
         openAsPrincipal: (principal, pageId) => authority.openAsPrincipal(principal, pageId) });
       const comments = openPagesComments(options.comments, { capabilities: authority.capabilities, resolver: authority.resolver,
