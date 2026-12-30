@@ -48,11 +48,22 @@ only the terminal gives no answer cards. The site must bind the grant to
 this phone and session, and the host must confirm the current control lease.
 
 Check the full request, including any flags. For Bash, Edit, Write and
-WebFetch, choose **Yes, this time** or **No**. For one single-choice
-question, pick one option or **Do not answer**. A choice applies to that
-request only. It sends no keystrokes and saves no permission. Use the
-terminal for plans, other tools, masked or incomplete requests and any
-card without choices. A decision already made in the terminal stands.
+WebFetch, choose **Yes, this time** or **No**. When Claude asks one to four
+questions, answer each of them with one option, with several where Claude
+allows it, or with your own words, and send them together. Or choose
+**Do not answer**. An answer applies to that request only. It sends no
+keystrokes and saves no permission. Use the terminal for plans, other tools,
+masked or incomplete requests and any card without choices. A decision
+already made in the terminal stands.
+
+A question can be asked before anyone opens the conversation. It can be
+answered for as long as it is open in the terminal. Every other request
+needs the conversation open on the phone when it is made.
+
+A question stays at the workstation when an option has a preview, when an
+option of a multiple choice contains a comma, when two questions have the same
+text or when another request waits beside it. The phone then shows the
+questions and their options, and says to answer on the workstation.
 
 **Sent…** means the phone is waiting. **Answer handed to Claude** means
 the plugin took the answer. Check the terminal for the tool result. If
@@ -106,6 +117,12 @@ and transcript path plus the Claude PID. Its sandboxed metadata probe needs
 Linux procfs and Node on the system path (`/usr/local/bin:/usr/bin:/bin`).
 If the process, file or share cannot be verified, the reader waits for the
 verified transcript and leaves approvals in the terminal.
+
+Questions need no new reader: the module of 0.56.1 also works with a reader of
+0.55.12 or 0.56.0. A plugin that carries it, such as h2a, copies `hooks/register.js`
+unchanged and names it under `modules` in a hooks file that only Claude loads
+(`hooks/claude.json` in h2a). A session that is already open takes the module after
+`/reload-plugins`. A question that is open at that moment is answered in the terminal.
 
 Gemini, Antigravity, Muse and OpenCode depend on h2a's trusted capture handoff.
 Use the [launcher contract](assets/remote-capture/README.md) to wire launch, consent and serving.
