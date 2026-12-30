@@ -12,6 +12,7 @@
   - `BRANCH.md`
   - `api/Dockerfile`
   - `apps/artifact-content/src/index.ts`
+  - `deploy/ci/idp-identity-sync/bundle-checks.mjs`
   - `deploy/ci/idp-identity-sync/import-job.tmpl.yaml`
   - `deploy/k8s/overlays/preprod/idp-identity-sync/cronjob.yaml`
   - `scripts/ci/base-images-allowlist.json`
@@ -32,7 +33,7 @@
   - [x] Record the reason, impact and rollback for each exception here before editing.
 
 ## Feedback Loop
-- [x] BRIMG-EX1 covers the Makefile runtime and seed commands plus API and IdP Compose probes. These commands must work in the shell-free runtime. Revert them with the API compatibility changes if needed.
+- [x] BR3012-EX1 covers the Makefile runtime and seed commands plus API and IdP Compose probes. These commands must work in the shell-free runtime. Revert them with the API compatibility changes if needed.
 
 ## AI Flaky tests
 - [ ] Record any GitHub CI failures after handoff.
@@ -52,7 +53,8 @@
   - [x] Pin both Dockerfile stages and retire the superseded exception.
   - [ ] In GitHub CI, run the Compose-backed E2E mail flow through MailDev.
 - [ ] **Lot 2 — Shared API and toolbox**
-  - [ ] Adapt shell-dependent consumers and image checks.
+  - [x] Use Node for the API and IdP health probes, E2E seed and replica sync.
+  - [ ] Adapt the image checks to run with Node.
   - [ ] Migrate the image stages and preserve the shared host and auth payloads.
   - [ ] Qualify the canonical image and toolbox in GitHub CI.
   - [ ] In preproduction, exercise Pages, Remote, OAuth, content and gateway routes.

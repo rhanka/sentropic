@@ -112,7 +112,14 @@ export async function startContentServer(options: {
       // The cleartext listener is internal-only. Never use X-Forwarded-Host/Proto as routing authority.
       url.protocol = 'https:';
       // The socket address is the only authority for a replica-relayed live push (never a forwarded header).
-      const internal = withRemoteAddress(new Request(url, request), bindings.incoming.socket.remoteAddress);
+      const body = request.body;
+      const init: RequestInit & { duplex?: 'half' } = {
+        method: request.method,
+        headers: request.headers,
+        signal: request.signal,
+        ...(body ? { body, duplex: 'half' } : {}),
+      };
+      const internal = withRemoteAddress(new Request(url, init), bindings.incoming.socket.remoteAddress);
       return supervisor(internal) ?? handle(internal);
     } }) as Server;
     if (live && env.APP_ARTIFACT_CONTENT_BASE_DOMAIN) {

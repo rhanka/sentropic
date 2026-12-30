@@ -4303,7 +4303,7 @@ db-seed:
 
 .PHONY: db-seed-test
 db-seed-test: ## Seed database with test data for E2E tests
-	$(DOCKER_COMPOSE) exec api sh -lc 'if [ -f dist/tests/utils/seed-test-data.js ]; then node dist/tests/utils/seed-test-data.js; else npx --no-install tsx tests/utils/seed-test-data.ts; fi'
+	$(DOCKER_COMPOSE) exec -T api node dist/tests/utils/seed-test-data.js
 
 .PHONY: db-migrate-data
 db-migrate-data: ## Migrate initiatives data to JSONB data field
