@@ -322,6 +322,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       const [echo] = matches;
       if (echo?.place !== place || (matches.length > 1 && echo.status !== 'applied')) return;
       echo.echo = key;
+      if (echo.checked) echo.status = 'applied';
       const { sent } = draft;
       if (echo !== delivery || sent?.place !== place) return;
       sent.shown = true;
@@ -435,6 +436,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       if (outcome !== 'uncertain' && outcome !== 'unconfirmed' && !seen) return;
       seen = false;
       if (outcome === 'cleared' || draft.sent) return;
+      if (delivery?.status === 'uncertain' || delivery?.status === 'unconfirmed') delivery.checked = true;
       current = undefined;
       outcome = '';
     },

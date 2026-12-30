@@ -62,7 +62,7 @@
 - [ ] **Lot 4 — PR 1443 review**
   - [x] Keep identical sends independent when their echoes arrive late.
   - [x] Reconcile acknowledged messages after reconnect.
-  - [ ] Clear the workstation instruction after recovery.
+  - [x] Clear the workstation instruction after recovery.
   - [ ] Keep an in-flight answer disabled until resolution.
   - [ ] Show questions in mixed turns.
   - [ ] Keep matched deliveries within the transcript.

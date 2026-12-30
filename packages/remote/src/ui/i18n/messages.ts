@@ -548,6 +548,7 @@ export const messages = {
   'chat.oversize': { en: 'Message too large for the connection. Shorten it and retry.', fr: 'Message trop long pour la connexion. Raccourcis-le puis réessaie.' },
   'chat.refused': { en: 'Request refused. Check control and try again.', fr: 'Demande refusée. Vérifie le contrôle et réessaie.' },
   'chat.uncertain': { en: 'Delivery unknown. Check the workstation before continuing.', fr: 'Résultat inconnu. Vérifie le poste avant de continuer.' },
+  'chat.delivery.unconfirmed': { en: 'Unconfirmed', fr: 'Non confirmé' },
   'chat.applied': { en: 'Confirmed by the workstation.', fr: 'Confirmation reçue du poste.' },
   'chat.invalid': { en: 'Use plain text up to 8 KiB.', fr: 'Utilise du texte simple, de 8 Kio au plus.' },
 

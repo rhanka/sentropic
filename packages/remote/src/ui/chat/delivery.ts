@@ -13,6 +13,7 @@ export interface Delivery {
   notice?: MessageKey;
   unread?: boolean;
   doubt?: boolean;
+  checked?: boolean;
   inputId?: string;
   place?: object;
   echo?: string;
@@ -48,13 +49,14 @@ export function reconcileEchoes(deliveries: readonly Delivery[], messages: reado
   }
 }
 
-export function deliveryWords(doc: Document, { id, status, reason, notice, unread, doubt }: Delivery) {
+export function deliveryWords(doc: Document, { id, status, reason, notice, unread, doubt, checked }: Delivery) {
   if (status === 'pending' || status === 'applied') {
     return { id, label: t(doc, status === 'pending' ? 'chat.sending' : 'chat.received'), refused: false };
   }
   const why = reason ? t(doc, `chat.why.${reason}` as MessageKey) : undefined;
   const control = notice ? t(doc, notice) : undefined;
   if (status === 'uncertain' || status === 'unconfirmed') {
+    if (checked) return { id, label: t(doc, 'chat.delivery.unconfirmed'), refused: false };
     const key = status === 'uncertain' ? 'chat.uncertain' :
       doubt ? unread ? 'chat.unread.unconfirmed' : 'chat.unconfirmed' : 'terminal.send.uncertain';
     return { id, label: t(doc, key), reason: why, notice: control, refused: false };

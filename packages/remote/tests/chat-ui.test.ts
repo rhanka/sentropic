@@ -310,6 +310,22 @@ test('a lost response freezes the draft without reissuing the action', async t =
   assert.equal(f.posts.length, 1, 'the text waits for the person');
 });
 
+test('checking the workstation leaves neutral history until this attempt has a receipt', async t => {
+  const f = await fixture(t, 502);
+  f.grant();
+  f.edit('check this send');
+  button(f.root, 'Send message').click();
+  await f.paint();
+  button(f.root, 'I checked on my workstation, resume').click();
+  await f.paint();
+  const label = () => f.root.querySelector('.delivery-label')?.textContent?.trim();
+  assert.equal(label(), 'Unconfirmed');
+  f.edit('next draft');
+  f.emit({ state: 'delivery', disposition: 'applied', inputId: f.posts[0].headers.get('idempotency-key') });
+  await f.paint();
+  assert.deepEqual([label(), f.input.value, f.posts.length], ['Received', 'next draft', 1]);
+});
+
 test('pane and session intents preserve the selection and Escape never answers a request', async t => {
   const f = await fixture(t);
   const workspace = f.root.querySelector('st-chat-code-workspace')!;
