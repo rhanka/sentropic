@@ -1,4 +1,4 @@
-# Feature: Remote chat attachments
+# Feature: Remote chat attachments, with the limits and suspension of cluster-mesh 0.57.0
 
 ## Objective
 - [x] Deliver the workstation, site and conversation page attachment contract.
@@ -11,6 +11,7 @@
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
+  - [x] `packages/cluster-mesh/**`, `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (0.57.0)
   - [x] `packages/cluster-mesh/src/trunk/index.ts`
   - [x] `packages/cluster-mesh/src/trunk/session-*.ts`
   - [x] `packages/cluster-mesh/src/workstation/conversation/claude-turns.ts`
@@ -66,6 +67,7 @@
 - [x] `BR1414-EX8`: `packages/remote/src/ui/chat/**`, `packages/remote/tests/browser-gate/**`; reason: the Design System points on the Remote question card ship in the same image; impact: spacing, alignment and button width only; rollback: revert the merge of `fix/remote-bar-look`.
 - [x] `BR1414-EX9`: `.github/workflows/ci.yml`; reason: `ci-capacity-receipts` waited for a runner in a cancelled run and held the next one; impact: no receipt for a cancelled run; rollback: remove the `!cancelled()` condition.
 - [x] `BR1414-EX10`: `apps/instance/deploy/OPERATOR.md`; reason: the operator must know the exact value and the rollback of `PAGES_FOLLOW_SENDING`; impact: text only; rollback: revert.
+- [x] BR057-EX1: the PostgreSQL lane of the CI also runs `tests/security-`. Reason: the limits and strikes must be proved on real PostgreSQL. Impact: one more scope in an existing lane. Rollback: remove the line.
 
 ## AI Flaky tests
 
@@ -80,6 +82,7 @@
 - [ ] Qualify a picture and a PDF from the phone in Claude and Codex after the site and page lots land.
 
 ## Plan / Todo (lot-based)
+- [ ] **0.57.0**: publish limits, suspension, publish client and attachments together (`feat/cluster-mesh-security` merged; its lots are done).
 
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Read repository rules, the attachment contract and the branch template. Verify the branch with harness.
