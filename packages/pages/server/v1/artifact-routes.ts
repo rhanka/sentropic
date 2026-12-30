@@ -242,7 +242,10 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
             return error(403, 'insufficient_scope');
           }
           if (readOnly && scope === writeScope) return error(503, 'pages_read_only');
-          const get = (artifactId: string) => host.invoke('artifacts_get', { artifactId }, actor);
+          // The tool above already passed its own scope gate; artifacts_get alone would refuse
+          // a write-only token before its write permission can be read.
+          const get = (artifactId: string) => host.invoke('artifacts_get', { artifactId },
+            actor.scopes.includes(readScope) ? actor : { ...actor, scopes: [...actor.scopes, readScope] });
           const deps = { get, comments, follow, signal: request.signal };
           const site = new URL(request.url).origin;
           const outcome = await (isInviteTool(args.name)
