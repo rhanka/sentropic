@@ -32,3 +32,17 @@ test('recipe-extra-key-refused at every level and a recipe cannot contain an add
   assert.deepEqual(checks, { refused: Array(8).fill(true), matches: true, crossed: false, nested: false, notice: 'signin' });
   assert.equal(fingerprint, createHash('sha256').update(source).digest('hex').slice(0, 16));
 });
+
+test('recipes refuse selectors shared by two controls, including optional selectors', async () => {
+  const rejected = await onPage('', ['sites/recipe'], () => {
+    const recipe = { v: 1, provider: 'copilot-web', revision: 1, path: '/', labels: {}, quietMs: 45_000, maxChars: 30_000,
+      selectors: { composer: 'textarea', send: '.send', stop: '.stop', user: '.user', assistant: '.answer' } };
+    return [{ stop: '.send' }, { final: ' .answer ' }].map(duplicate => {
+      try {
+        fixture.parseRecipe(JSON.stringify({ ...recipe, selectors: { ...recipe.selectors, ...duplicate } }), document);
+        return false;
+      } catch (error) { return error.message === 'invalid_recipe'; }
+    }).every(Boolean);
+  });
+  assert.equal(rejected, true);
+});

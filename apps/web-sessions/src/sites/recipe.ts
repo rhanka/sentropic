@@ -73,11 +73,15 @@ export function parseRecipe(source: string, document?: Document): Recipe {
     || !pathParts(recipe.path).every((part) => part === '<id>' || part === '<n>' || SEGMENT.test(part))) return invalid();
 
   const selectors = objectWith(recipe.selectors, REQUIRED_SELECTORS, OPTIONAL_SELECTORS);
+  const seen = new Set<string>();
   for (const selector of Object.values(selectors)) {
     if (typeof selector !== 'string' || !selector.trim() || selector.length > 320 || !balancedSelector(selector)
       || ADDRESS.test(selector) || /[\\{};\u0000-\u001f]|\/\*|\[\s*(?:href|src|action|srcdoc|formaction)\b/i.test(selector)) {
       return invalid();
     }
+    const key = selector.trim();
+    if (seen.has(key)) return invalid();
+    seen.add(key);
     try { document?.createDocumentFragment().querySelector(selector); } catch { return invalid(); }
   }
   const labels = objectWith(recipe.labels, [], NOTICES);
