@@ -18,6 +18,7 @@ await mkdir(output, { recursive: true });
 await build({
   entryPoints: { panel: p1 ? 'src/panel/app.ts' : 'src/panel/p0.ts', worker: p1 ? 'src/worker/main.ts' : 'src/worker/p0.ts' },
   define: { __WEB_SESSIONS_P1__: String(p1) },
+  loader: { '.html': 'text' },
   outdir: output, bundle: true, format: 'esm', platform: 'browser', target: 'chrome116',
 });
 await build({ entryPoints: { structure: 'src/page/structure-entry.ts', ...(p1 ? { page: 'src/page/main.ts' } : {}) },
