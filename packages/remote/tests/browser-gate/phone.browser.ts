@@ -464,6 +464,25 @@ for (const reconnect of [false, true]) test('should show one echo of a double ta
   assert.equal(await received(page, text).count(), 1);
 });
 
+test('should keep a single paste over the sent text when its Return is acknowledged', async t => {
+  const { desk, page, context, input, send, text } = await drafted(t);
+  const acknowledge = desk.holdReturn();
+  await send.tap();
+  await desk.next('term.in', frame => frame.dataB64 === 'DQ==');
+  assert.equal(await received(page, text).count(), 0);
+
+  const replacement = text + ' and the year';
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
+  await page.evaluate(value => navigator.clipboard.writeText(value), replacement);
+  await input.evaluate((field: HTMLTextAreaElement) => { field.focus(); field.select(); });
+  await input.press('Control+V');
+  assert.equal(await input.inputValue(), replacement);
+
+  acknowledge();
+  await received(page, text).waitFor();
+  assert.equal(await input.inputValue(), replacement);
+});
+
 test('should require a workstation check after uncertain input and never replay it', async t => {
   const { desk, page, input, send, text } = await drafted(t);
   desk.says.key = 'uncertain';

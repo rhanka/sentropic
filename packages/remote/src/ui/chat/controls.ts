@@ -4,6 +4,7 @@ import type { MessageKey } from '../i18n/messages.ts';
 import { setLabel, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 import type { Commands } from './commands.ts';
+import { draftInput } from './drafts.ts';
 import { surfaceOf } from './surface.ts';
 
 // What keeps a text says the same here and in the terminal.
@@ -92,17 +93,23 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
   // The keyboard of a phone has one key for a new line: it does not send. A physical one has two.
   const touch = win.matchMedia?.('(hover: none) and (pointer: coarse)');
   let composing = false;
-  input.addEventListener('compositionstart', () => { composing = true; });
+  const edits = draftInput();
+  input.addEventListener('compositionstart', () => { composing = true; commands.protectDraft(); });
   input.addEventListener('compositionend', () => { composing = false; });
   input.addEventListener('keydown', event => {
     if (event.key !== 'Enter' || composing || event.isComposing || event.shiftKey || touch?.matches) return;
     event.preventDefault();
     if (!event.repeat) submit('keyboard');
   });
-  input.addEventListener('input', () => { fit(); emit(composer, 'st-draft-change', { value: input.value }); });
+  input.addEventListener('beforeinput', event => edits.before(input, event as InputEvent));
+  input.addEventListener('input', event => {
+    fit();
+    emit(composer, 'st-draft-change', { value: input.value, appended: edits.after(input, event as InputEvent) });
+  });
   composer.addEventListener('st-draft-change', event => {
     if (input.disabled || input.readOnly) return;
-    commands.edit((event as CustomEvent).detail.value);
+    const { value, appended } = (event as CustomEvent).detail;
+    commands.edit(value, appended);
     render();
   });
   composer.addEventListener('st-submit', event => commands.send((event as CustomEvent).detail.message));

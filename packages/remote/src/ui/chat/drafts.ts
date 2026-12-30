@@ -26,6 +26,27 @@ export interface Drafts { readonly conversation: Draft; readonly terminal: Draft
 /** The session of these texts: its last row, and the last one that gave it a title. */
 interface Kept extends Drafts { readonly nodeId: string; row: SessionRow; named: SessionRow }
 
+/** A matching value alone cannot distinguish an append from a replacement with the same opening words. */
+export function draftInput() {
+  let append: { type: string; value: string } | undefined;
+  return {
+    before(input: HTMLTextAreaElement, { inputType, data, dataTransfer, isComposing }: InputEvent) {
+      append = undefined;
+      const end = input.value.length;
+      if (isComposing || input.selectionStart !== end || input.selectionEnd !== end) return;
+      const added = inputType === 'insertText' ? data
+        : inputType === 'insertFromPaste' ? data ?? dataTransfer?.getData('text/plain')
+        : inputType === 'insertLineBreak' || inputType === 'insertParagraph' ? '\n' : undefined;
+      if (added) append = { type: inputType, value: input.value + added.replace(/\r\n?/g, '\n') };
+    },
+    after(input: HTMLTextAreaElement, event: InputEvent): boolean {
+      const expected = append;
+      append = undefined;
+      return !event.isComposing && expected?.type === event.inputType && expected?.value === input.value;
+    },
+  };
+}
+
 /**
  * `lose` receives a text whose session closed: it is for no other one, and it stays with the person.
  * The texts that were not sent, for each session: leaving one for another, or for the list, loses none.

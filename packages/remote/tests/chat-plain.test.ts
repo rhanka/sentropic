@@ -363,7 +363,6 @@ test('Claude, read here, keeps a field to write the next text in', async (t) => 
 });
 
 for (const [edits, remaining] of [
-  [['Run tests'], ' tests'],
   [['', 'Run tests'], 'Run tests'],
   [['', 'Run'], 'Run'],
 ] as const) test(`a Claude receipt preserves the next draft after edits ${JSON.stringify(edits)}`, async (t) => {
@@ -374,6 +373,39 @@ for (const [edits, remaining] of [
   for (const text of edits) f.write(text);
   await f.applied(2);
   assert.deepEqual([f.field.value, f.delivery('Run')], [remaining, says('chat.received')]);
+});
+
+for (const [kind, type, start, data, remaining] of [
+  ['append', 'insertText', 3, ' tests', ' tests'],
+  ['paste at the end', 'insertFromPaste', 3, ' tests', ' tests'],
+  ['paste over all', 'insertFromPaste', 0, 'Run tests', 'Run tests'],
+  ['paste over part', 'insertFromPaste', 1, 'un tests', 'Run tests'],
+  ['autocorrect', 'insertReplacementText', 3, 'Run tests', 'Run tests'],
+  ['dictation without beforeinput', 'insertText', 3, 'Run tests', 'Run tests'],
+] as const) test(`a Claude receipt preserves the next draft after ${kind}`, async (t) => {
+  const f = await session(t, { cliHost: 'claude' });
+  await f.send('Run');
+  await f.applied(1);
+  f.field.setSelectionRange(start, 3);
+  const event = { bubbles: true, inputType: type, data };
+  if (kind !== 'dictation without beforeinput') f.field.dispatchEvent(new f.window.InputEvent('beforeinput', event) as unknown as Event);
+  f.field.value = 'Run tests';
+  f.field.dispatchEvent(new f.window.InputEvent('input', event) as unknown as Event);
+  await f.applied(2);
+  assert.deepEqual([f.field.value, f.delivery('Run')], [remaining, says('chat.received')]);
+});
+
+test('a Claude receipt keeps the text under an active composition', async (t) => {
+  const f = await session(t, { cliHost: 'claude' });
+  await f.send('Run');
+  await f.applied(1);
+  f.field.select();
+  f.field.dispatchEvent(new f.window.Event('compositionstart', { bubbles: true }) as unknown as Event);
+  await f.applied(2);
+  assert.deepEqual([f.field.value, f.delivery('Run')], ['Run', says('chat.received')]);
+  f.write('Run 検索');
+  f.field.dispatchEvent(new f.window.Event('compositionend', { bubbles: true }) as unknown as Event);
+  assert.equal(f.field.value, 'Run 検索');
 });
 
 test('a return does not leave in a session that has begun something else, whatever it says that it takes', async (t) => {

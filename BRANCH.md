@@ -101,3 +101,6 @@
   - [x] Match message typography and spacing in answerable questions, and stack the actions on phones.
   - [x] Give workstation question labels, prompts and descriptions their own typography and divide successive questions.
   - [x] Update the 390 and 1440 px browser checks and capture cases in French and English.
+- [ ] **Lot 9 — PR 1443 final holds**
+  - [x] Preserve a replacement draft and active composition when a delivery receipt arrives.
+  - [x] Add a browser gate case for a single paste over the pending text.
