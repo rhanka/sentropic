@@ -3,3 +3,8 @@ body { margin: 1rem; }
 button { font: inherit; padding: .25rem .65rem; margin: .25rem .25rem .25rem 0; }
 textarea { display: block; box-sizing: border-box; width: 100%; margin-block: .5rem; }
 #address { overflow-wrap: anywhere; }
+.stop-bar { position: sticky; top: 0; z-index: 1; background: Canvas; }
+section { margin-block: 1rem; }
+label { display: block; }
+label > :is(input:not([type=checkbox]), select) { display: block; max-width: 100%; margin-block: .25rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .25rem 0 1rem; }

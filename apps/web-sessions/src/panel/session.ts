@@ -1,0 +1,116 @@
+import type { SessionEvent, SessionPage, SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
+import { browser, type RuntimePort } from '../browser.js';
+import { button, call, element, reasonText } from './client.js';
+import { followPort } from './protocol.js';
+import { text } from './text.js';
+
+export function sessionPanel(root: HTMLElement, bar: HTMLElement) {
+  const words = text.p1;
+  const status = element('p');
+  status.setAttribute('role', 'status');
+  const detail = element('div');
+  let selected: SessionRecord | undefined;
+  let connection: RuntimePort | undefined;
+  let stopping = false;
+  function disconnect() {
+    const port = connection;
+    connection = undefined;
+    port?.disconnect();
+  }
+  async function stopSession(all: boolean) {
+    const id = selected?.id;
+    if (stopping || (!all && !id)) return;
+    stopping = stop.disabled = stopAll.disabled = true;
+    try {
+      const result = await call<string>(all ? { action: 'stop-all' } : { action: 'stop', id: id! });
+      if (all || selected?.id === id) {
+        status.textContent = result === 'stopped' ? words.stopped : result === 'nothing_running' ? words.idle : words.stopUncertain;
+      }
+    } catch (error) { status.textContent = reasonText(error); }
+    finally { stopping = stopAll.disabled = false; stop.disabled = !selected; }
+  }
+  const stop = button(words.stop, () => { void stopSession(false); });
+  const stopAll = button(words.stopAll, () => { void stopSession(true); });
+  stop.disabled = true;
+  bar.className = 'stop-bar';
+  bar.append(stop, stopAll);
+  root.append(status, detail);
+
+  return (record?: SessionRecord) => {
+    disconnect();
+    selected = record;
+    stop.disabled = !record || stopping;
+    status.textContent = '';
+    detail.replaceChildren();
+    if (!record) return;
+    const id = record.id;
+    const view = element('div');
+    const history = element('div');
+    const stream = element('pre');
+    stream.hidden = true;
+    let page: SessionPage | undefined;
+    let loading = false;
+    const current = () => detail.contains(view);
+    const report = (error: unknown) => { if (current()) status.textContent = reasonText(error); };
+    function render(next: SessionPage) {
+      if (!current()) return;
+      page = next;
+      const turns = next.turns.map(turn => {
+        const item = element('article');
+        item.append(element('strong', turn.role === 'user' ? words.question : words.answer), element('pre', turn.text));
+        return item;
+      });
+      history.replaceChildren(...(next.partial ? [element('p', words.partial)] : []), ...turns);
+    }
+    function follow(cursor: string) {
+      if (!current()) return;
+      if (!cursor) { report('first_question'); return; }
+      disconnect();
+      const port = browser.runtime.connect({ name: followPort });
+      connection = port;
+      stream.textContent = '';
+      stream.hidden = true;
+      status.textContent = words.following;
+      port.onMessage.addListener(message => {
+        if (connection !== port) return;
+        const event = message as SessionEvent;
+        if (event.type === 'content_delta' || event.type === 'content_replace') {
+          stream.textContent = event.type === 'content_delta' ? (stream.textContent ?? '') + event.data.delta : event.data.text;
+          stream.hidden = false;
+        }
+        if (event.type === 'refused') { disconnect(); report(event.data.reason); }
+        if (event.type === 'done') {
+          disconnect();
+          status.textContent = event.data.metadata?.state === 'complete' ? words.finished : words.doubtful;
+          void call<SessionPage | undefined>({ action: 'cached', id }).then(saved => {
+            if (saved && current() && !connection) { render(saved); stream.hidden = true; }
+          }).catch(() => undefined);
+        }
+      });
+      port.onDisconnect.addListener(() => {
+        if (connection !== port) return;
+        connection = undefined;
+        status.textContent = words.doubtful;
+      });
+      port.postMessage({ id, cursor });
+    }
+    async function read(action: 'read' | 'resume', watch = false) {
+      if (loading) return;
+      loading = true;
+      disconnect();
+      stream.hidden = true;
+      status.textContent = '';
+      try {
+        const next = await call<SessionPage>({ action, id });
+        if (!current()) return;
+        render(next);
+        if (watch) follow(next.cursor);
+      } catch (error) { report(error); }
+      finally { loading = false; }
+    }
+    view.append(button(words.read, () => { void read('read'); }), button(words.resume, () => { void read('resume', true); }),
+      button(words.follow, () => { if (!loading) void read('read', true); }), history, stream);
+    detail.append(view);
+    void call<SessionPage | undefined>({ action: 'cached', id }).then(saved => { if (saved && !page) render(saved); }, report);
+  };
+}
