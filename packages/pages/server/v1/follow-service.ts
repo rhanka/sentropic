@@ -52,7 +52,9 @@ export function createFollowService(deps: FollowServiceDeps) {
   const sendingOff = deps.settings?.sending === false;
   const entries = new Map<string, Entry>();
   const numbersByPage = new Map<string, PageNumbers>();
-  let foreignFinds = 0;
+  // Reads in flight for a key that is not the current one: questions asked together under
+  // one key wait for the same read.
+  const foreignReads = new Map<string, ReturnType<FollowRows['find']>>();
 
 
   async function refresh(entry: Entry, artifactId: string): Promise<void> {
@@ -121,16 +123,23 @@ export function createFollowService(deps: FollowServiceDeps) {
 
   async function answer(input: { artifactId: string; instance: string; key: string; stored: number }): Promise<FollowAnswer> {
     // A key that is not the page's current one costs one read by primary key
-    // and creates nothing: at most two at a time, so invented keys cannot
+    // and creates nothing: at most two reads at a time, so invented keys cannot
     // flood the sign-in pool the readers share. Above, the question is
     // turned away with 503, which the command takes for a passing failure.
+    // Questions asked together under one key share its read.
     const known = entries.get(input.artifactId);
     const foreign = !known || known.key !== input.key;
-    if (foreign && foreignFinds >= MAX_FOREIGN_FINDS) return { ok: false, code: 'follow_busy' };
-    if (foreign) foreignFinds += 1;
     let row: Awaited<ReturnType<FollowRows['find']>>;
-    try { row = await deps.rows.find(input.artifactId, input.key); }
-    finally { if (foreign) foreignFinds -= 1; }
+    if (foreign) {
+      const probe = input.artifactId + '\0' + input.key;
+      let read = foreignReads.get(probe);
+      if (!read) {
+        if (foreignReads.size >= MAX_FOREIGN_FINDS) return { ok: false, code: 'follow_busy' };
+        read = deps.rows.find(input.artifactId, input.key).finally(() => { foreignReads.delete(probe); });
+        foreignReads.set(probe, read);
+      }
+      row = await read;
+    } else row = await deps.rows.find(input.artifactId, input.key);
     if (!row) return { ok: false, code: 'follow_unknown' };
     const now = clock.now();
     let entry = entries.get(input.artifactId);

@@ -388,3 +388,17 @@ test('restart: nobody without an accepted session, quiet with one; quiet after 4
   assert.equal((await off.service.stateForDisplay(pageId))?.state, 'stopped');
   assert.equal(calls, 0, 'the switch off reads no comment and announces nothing');
 });
+
+test('one invented key asked many times costs one read', async () => {
+  now = 1_800_000_000_000;
+  let finds = 0;
+  let release = () => {};
+  const { ask } = setup(async () => ({ rows: [], truncated: false }), {}, {
+    find: () => new Promise<null>((resolve) => { finds += 1; release = () => resolve(null); }),
+  });
+  const pending = Array.from({ length: 20 }, () => ask(0, 'x'.repeat(43)));
+  await tick();
+  assert.equal(finds, 1);
+  release();
+  for (const answer of await Promise.all(pending)) assert.deepEqual(answer, { ok: false, code: 'follow_unknown' });
+});
