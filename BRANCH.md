@@ -42,4 +42,5 @@
   - [x] Add PostgreSQL retention for reports and their suspension history.
   - [x] Purge expired reports while preserving remembered steps.
   - [x] Ship a checksummed PostgreSQL manifest for hosts.
+  - [x] Require validated settings when creating the module.
 - [ ] **Lot 2**: CI green, review, publication on npm.

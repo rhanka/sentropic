@@ -2,6 +2,7 @@ import type {
   ActionLimits, AdmissionResult, Permit, ProtectionUnavailable, PurgeResult, Reason, Refusal,
   SecurityAccount, SecuritySettings, SecurityState, SecurityStore, UsedUp,
 } from './contract.js';
+import { assertResolvedSecuritySettings } from './settings.js';
 import { activeSuspension } from './suspension.js';
 
 const MINUTE = 60_000;
@@ -93,6 +94,7 @@ const required = (value: string, name: string): string => {
 
 export const createSecurity = ({ app, settings, store }: SecurityOptions): Security => {
   required(app, 'app');
+  assertResolvedSecuritySettings(settings);
   const of = (account: string) => ({ app, account: required(account, 'account') });
   const look = (target: SecurityAccount) => store.readSuspension(target, settings.suspension);
   const state = async (account: string): Promise<SecurityState> => {

@@ -26,6 +26,11 @@ const DEFAULT_STEPS = [5, 15, 60, 240, 1440];
 const MAX_STEPS = 10;
 const STEP: NumberRule = { default: 5, min: 1, max: 10_080 };
 const REMEMBER: NumberRule = { default: 24, min: 24, max: 720 };
+const resolved = new WeakSet<SecuritySettings>();
+
+export const assertResolvedSecuritySettings = (settings: SecuritySettings): void => {
+  if (!resolved.has(settings)) throw new SecuritySettingsError('', 'must come from resolveSecuritySettings');
+};
 
 const inside = (field: string, name: string): string => (field ? `${field}.${name}` : name);
 
@@ -42,12 +47,18 @@ const block = (value: unknown, field: string, names: readonly string[]): Readonl
 };
 
 const whole = (value: unknown, field: string, rule: NumberRule): number => {
+  if (!Number.isSafeInteger(rule.min) || !Number.isSafeInteger(rule.max) || rule.min > rule.max) {
+    throw new SecuritySettingsError(field, 'has invalid bounds');
+  }
   const number = value === undefined ? rule.default : value;
   if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < rule.min || number > rule.max) {
     throw new SecuritySettingsError(field, `must be a whole number from ${rule.min} to ${rule.max}`);
   }
   return number;
 };
+
+const quota = (value: unknown, field: string, rule: NumberRule): number =>
+  whole(value, field, { ...rule, min: Math.max(1, rule.min) });
 
 const steps = (value: unknown, field: string): readonly number[] => {
   const list = value === undefined ? DEFAULT_STEPS : value;
@@ -65,14 +76,14 @@ export const resolveSecuritySettings = (input: unknown, actions: ActionRules): S
   const root = block(input, '', ['limits', 'suspension']);
   const limits = block(root.limits, 'limits', Object.keys(actions));
   const suspension = block(root.suspension, 'suspension', ['stepsMinutes', 'rememberHours']);
-  return Object.freeze({
+  const settings = Object.freeze({
     limits: Object.freeze(Object.fromEntries(Object.entries(actions).map(([action, rules]) => {
       const field = `limits.${action}`;
       const names = ['perDay', ...(rules.perMinute ? ['perMinute'] : []), ...(rules.perHour ? ['perHour'] : [])];
       const given = block(Object.hasOwn(limits, action) ? limits[action] : undefined, field, names);
-      const perMinute = rules.perMinute && whole(given.perMinute, `${field}.perMinute`, rules.perMinute);
-      const perHour = rules.perHour && whole(given.perHour, `${field}.perHour`, rules.perHour);
-      const perDay = whole(given.perDay, `${field}.perDay`, rules.perDay);
+      const perMinute = rules.perMinute && quota(given.perMinute, `${field}.perMinute`, rules.perMinute);
+      const perHour = rules.perHour && quota(given.perHour, `${field}.perHour`, rules.perHour);
+      const perDay = quota(given.perDay, `${field}.perDay`, rules.perDay);
       if (perMinute !== undefined && perMinute > perDay) throw new SecuritySettingsError(`${field}.perMinute`, 'must not exceed perDay');
       if (perHour !== undefined && perHour > perDay) throw new SecuritySettingsError(`${field}.perHour`, 'must not exceed perDay');
       if (perMinute !== undefined && perHour !== undefined && perMinute > perHour) {
@@ -86,5 +97,7 @@ export const resolveSecuritySettings = (input: unknown, actions: ActionRules): S
       stepsMinutes: steps(suspension.stepsMinutes, 'suspension.stepsMinutes'),
       rememberHours: whole(suspension.rememberHours, 'suspension.rememberHours', REMEMBER),
     }),
-  });
+  }) as SecuritySettings;
+  resolved.add(settings);
+  return settings;
 };

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AdmissionResult } from '../src/security/contract.js';
 import { createSecurity } from '../src/security/security.js';
+import { resolveSecuritySettings } from '../src/security/settings.js';
 import { HOUR, memoryWorld, MINUTE, onEachStore, securityOn } from './fixtures/security-stores.js';
 
 const times = async (count: number, act: () => Promise<AdmissionResult>): Promise<number> =>
@@ -102,7 +103,7 @@ describe('security limits', () => {
     const security = securityOn(world);
     await expect(security.admit('toString', 'alice')).rejects.toThrow('no limit is set for the action toString');
     await expect(security.admit('open', ' ')).rejects.toThrow('account is required');
-    expect(() => createSecurity({ app: '', store: world.store, settings: { limits: {}, suspension: { stepsMinutes: [5], rememberHours: 24 } } }))
+    expect(() => createSecurity({ app: '', store: world.store, settings: resolveSecuritySettings(undefined, {}) }))
       .toThrow('app is required');
   });
 });

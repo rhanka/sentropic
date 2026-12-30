@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { SecuritySettings } from '../src/security/contract.js';
+import { createMemorySecurityStore } from '../src/security/memory.js';
+import { createSecurity } from '../src/security/security.js';
 import { resolveSecuritySettings, SecuritySettingsError, type ActionRules } from '../src/security/settings.js';
 
 const actions: ActionRules = {
@@ -69,6 +72,21 @@ describe('security settings', () => {
 
   it('also refuses a default outside the bounds of the application', () => {
     expect(fieldOf({}, { open: { ...actions.open!, perDay: { default: 0, min: 1, max: 9 } } })).toBe('limits.open.perDay');
+  });
+
+  it('requires resolved settings even when called with raw JavaScript values', () => {
+    const store = createMemorySecurityStore();
+    const settings = {
+      limits: { open: { perHour: 0, perDay: 20 } },
+      suspension: { stepsMinutes: [5, 5], rememberHours: 0 },
+    } as unknown as SecuritySettings;
+    expect(() => createSecurity({ app: 'pages', settings, store })).toThrow(SecuritySettingsError);
+    expect(() => createSecurity({ app: 'pages', settings: resolveSecuritySettings(undefined, actions), store })).not.toThrow();
+  });
+
+  it('keeps a positive floor even if a host declares zero as a limit', () => {
+    const rules = { open: { perDay: { default: 0, min: 0, max: 100 } } };
+    expect(fieldOf(undefined, rules)).toBe('limits.open.perDay');
   });
 
   it('accepts a plain object with no prototype and equal limits', () => {

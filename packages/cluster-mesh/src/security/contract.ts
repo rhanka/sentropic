@@ -38,7 +38,11 @@ export interface SuspensionSettings {
   readonly rememberHours: number;
 }
 
+declare const resolvedSettings: unique symbol;
+
+/** Settings produced by resolveSecuritySettings. */
 export interface SecuritySettings {
+  readonly [resolvedSettings]: true;
   readonly limits: Readonly<Record<string, ActionLimits>>;
   readonly suspension: SuspensionSettings;
 }
