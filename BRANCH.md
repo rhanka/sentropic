@@ -36,4 +36,5 @@
   - [x] Verify delayed, retried and concurrent reports.
   - [x] Reopen immediately when cancelling a closing report.
   - [x] Bound database waits and return a retryable refusal.
+  - [x] Add the hourly quota window to PostgreSQL.
 - [ ] **Lot 2**: CI green, review, publication on npm.

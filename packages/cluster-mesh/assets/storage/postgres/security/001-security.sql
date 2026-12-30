@@ -15,10 +15,11 @@ CREATE TABLE "__SECURITY_SCHEMA__".security_counts (
   account text NOT NULL,
   action text NOT NULL,
   minute_start timestamptz NOT NULL,
-  minute_used integer NOT NULL,
+  minute_used bigint NOT NULL,
+  hour_start timestamptz NOT NULL,
+  hour_used bigint NOT NULL,
   day_start timestamptz NOT NULL,
-  day_used integer NOT NULL,
-  admitted boolean NOT NULL,
+  day_used bigint NOT NULL,
   PRIMARY KEY (app, account, action)
 );
 
@@ -107,11 +108,11 @@ $$;
 
 -- The account lock covers both the suspension lookup and the quota decision.
 CREATE FUNCTION "__SECURITY_SCHEMA__".security_count(
-  app_name text, account_key text, action_name text, per_minute integer, per_day integer,
-  steps integer[], remember_hours integer
+  app_name text, account_key text, action_name text, per_minute bigint, per_day bigint,
+  steps integer[], remember_hours integer, per_hour bigint DEFAULT NULL
 ) RETURNS TABLE (
   now_at timestamptz, admitted boolean, ends_at timestamptz, reasons jsonb,
-  minute_start timestamptz, minute_used integer, day_start timestamptz, day_used integer
+  minute_start timestamptz, minute_used bigint, hour_start timestamptz, hour_used bigint, day_start timestamptz, day_used bigint
 ) LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
   current_count "__SECURITY_SCHEMA__".security_counts%ROWTYPE;
@@ -133,23 +134,31 @@ BEGIN
   WHERE c.app = app_name AND c.account = account_key AND c.action = action_name;
   minute_start := current_count.minute_start;
   minute_used := current_count.minute_used;
+  hour_start := current_count.hour_start;
+  hour_used := current_count.hour_used;
   day_start := current_count.day_start;
   day_used := current_count.day_used;
   IF minute_start IS NULL OR now_at >= minute_start + interval '1 minute' THEN
     minute_start := now_at;
     minute_used := 0;
   END IF;
+  IF hour_start IS NULL OR now_at >= hour_start + interval '1 hour' THEN
+    hour_start := now_at;
+    hour_used := 0;
+  END IF;
   IF day_start IS NULL OR now_at >= day_start + interval '24 hours' THEN
     day_start := now_at;
     day_used := 0;
   END IF;
-  admitted := minute_used < per_minute AND day_used < per_day;
+  admitted := (per_minute IS NULL OR minute_used < per_minute)
+    AND (per_hour IS NULL OR hour_used < per_hour) AND day_used < per_day;
   IF admitted THEN
     INSERT INTO "__SECURITY_SCHEMA__".security_counts AS c
-      (app, account, action, minute_start, minute_used, day_start, day_used, admitted)
-    VALUES (app_name, account_key, action_name, minute_start, minute_used + 1, day_start, day_used + 1, true)
+      (app, account, action, minute_start, minute_used, hour_start, hour_used, day_start, day_used)
+    VALUES (app_name, account_key, action_name, minute_start, minute_used + 1, hour_start, hour_used + 1, day_start, day_used + 1)
     ON CONFLICT (app, account, action) DO UPDATE SET
       minute_start = EXCLUDED.minute_start, minute_used = EXCLUDED.minute_used,
+      hour_start = EXCLUDED.hour_start, hour_used = EXCLUDED.hour_used,
       day_start = EXCLUDED.day_start, day_used = EXCLUDED.day_used;
   END IF;
   RETURN NEXT;
