@@ -2,12 +2,13 @@
   import { getContext, tick, untrack } from 'svelte';
   import { Button, CommentComposer, IconButton, Tabs, type ThreadPanelProps } from '@sentropic/design-system-svelte';
   import type { ReviewThread } from '@sentropic/design-system-review-core';
-  import { MessageSquare, X } from '@lucide/svelte';
-  import { translate } from '../locale.ts';
+  import { CircleOff, Clock, MessageSquare, Pause, Play, Radio, Send, X } from '@lucide/svelte';
+  import { locale, translate } from '../locale.ts';
   import Byline from './Byline.svelte';
   import DraftKept from './DraftKept.svelte';
   import Origin from './Origin.svelte';
-  import { commentOriginContext, type CommentOriginView } from '../comment-labels.ts';
+  import { commentOriginContext, followActionFailed, followLine, followListenText, type CommentOriginView, type FollowActionKind } from '../comment-labels.ts';
+  import type { ReaderFollowState } from '../reader-follow.ts';
   import ReviewThreadView from './ThreadDetail.svelte';
 
   let props: ThreadPanelProps = $props();
@@ -32,6 +33,8 @@
     orphanedDrafts: { key: string; text: string; label: string }[];
     moveOrphanToPage: (key: string) => boolean;
     writing: boolean;
+    follow?: ReaderFollowState | null;
+    setFollowStopped?: (stopped: boolean) => Promise<void>;
     focusKey?: string;
     clearFocus: () => void;
   }>('pages-panel');
@@ -68,6 +71,22 @@
     return () => cancelAnimationFrame(frame);
   });
   let panel = $state<HTMLElement>();
+  const follow = $derived(followLine(review.follow ?? null, $locale));
+  const followIcons = { radio: Radio, clock: Clock, pause: Pause, off: CircleOff };
+  const actionIcons = { stop: Pause, resume: Play, listen: Send };
+  const pageUrl = location.href.split('#')[0];
+  let followBusy = $state(false);
+  let followError = $state(false);
+  let showListen = $state(false);
+  async function followAction(kind: FollowActionKind) {
+    if (kind === 'listen') { showListen = !showListen; return; }
+    if (!review.setFollowStopped || followBusy) return;
+    followBusy = true;
+    followError = false;
+    try { await review.setFollowStopped(kind === 'stop'); }
+    catch { followError = true; }
+    finally { followBusy = false; }
+  }
   const pageTarget = (row: ReviewThread) => row.anchor?.t === 'element' && row.anchor.sel === ':scope' &&
     !row.anchor.aid && !review.label(row.threadId);
   const missing = $derived(new Set(props.orphaned?.filter(row => !pageTarget(row)).map(row => row.threadId)));
@@ -135,6 +154,27 @@
       <h2>{active ? $translate('Fil nº ','Thread ')+review.number(active.threadId) : props.labels?.panelTitle}</h2>
       <IconButton size="sm" disabled={review.writing} aria-label={props.labels?.panelClose ?? $translate('Fermer','Close')} onclick={props.onClose}><X size={17}/></IconButton>
     </header>
+    {#if follow}
+      {@const LineIcon = followIcons[follow.icon]}
+      <p class="follow" title={follow.title}>
+        <LineIcon size={13}/>
+        <span>{follow.text}</span>
+        {#each follow.actions as action (action.kind)}
+          {@const ActionIcon = actionIcons[action.kind]}
+          <Button size="sm" variant="secondary" disabled={review.writing || followBusy} title={action.title}
+            aria-pressed={action.kind === 'listen' ? showListen : undefined}
+            onclick={() => void followAction(action.kind)}>
+            <ActionIcon size={13}/> {action.label}
+          </Button>
+        {/each}
+      </p>
+      {#if showListen}
+        <p class="follow-note">{followListenText($locale, pageUrl)}</p>
+      {/if}
+      {#if followError}
+        <p class="follow-note" role="alert">{followActionFailed[$locale]}</p>
+      {/if}
+    {/if}
     {#if review.canWrite && keptKey}
       {@const key = keptKey}
       <DraftKept draftKey={key} open={() => openKeptDraft(key)} disabled={review.writing}/>
@@ -205,6 +245,9 @@
     color:var(--st-semantic-text-primary); background:var(--st-semantic-surface-raised)}
   header {display:flex; align-items:center; justify-content:space-between; padding:5px 10px 5px 14px; min-height:42px}
   h2 {font:600 14px/1.3 var(--st-font-display)}
+  .follow {display:flex; align-items:center; justify-content:center; gap:6px; flex-wrap:wrap; color:var(--muted);
+    padding:3px 12px 8px; font-size:12px; text-align:center}
+  .follow-note {padding:0 14px 8px; color:var(--muted); text-align:center; overflow-wrap:anywhere}
   button.summary {font-family:inherit}
   .tabs {display:flex; align-items:center; justify-content:space-between; padding-inline:10px;
     --st-component-tabs-tabPaddingBlock:10px; --st-component-tabs-tabPaddingInline:5px; --st-spacing-4:0px}

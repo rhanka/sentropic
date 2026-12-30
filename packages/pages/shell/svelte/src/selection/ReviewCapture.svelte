@@ -6,6 +6,7 @@
   import { resolveItem } from './blocks.js';
   import { createRetryKey, type ReaderRow, type ReaderPost } from '../reader-comments.ts';
   import { locale, translate } from '../locale.ts';
+  import type { ReaderFollowState } from '../reader-follow.ts';
   import { commentOriginContext, type CommentOriginView } from '../comment-labels.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
   import { geometrySource, locate, tableIndex } from './geometry.ts';
@@ -18,7 +19,7 @@
 
   // `drafts`, `parked`, `orphans` and `focusKey` belong to the Reader: this
   // component is unmounted by every republication, the Reader is not.
-  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, drafts, keptDraftVersion, retries, parked = $bindable(), orphans = $bindable([] as OrphanDraft[]), focusKey = $bindable(), writing, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
+  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, drafts, keptDraftVersion, retries, parked = $bindable(), orphans = $bindable([] as OrphanDraft[]), focusKey = $bindable(), writing, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture, follow, setFollowStopped }: {
     onReady: () => void;
     pageOnly: boolean;
     rememberPin: (pin: HTMLElement) => void;
@@ -27,6 +28,8 @@
     pageId: string; post: (payload: ReaderPost) => Promise<void>; panelOpen: boolean;
     drafts: DraftStore; keptDraftVersion: number; retries: Map<string, object>; parked?: ParkedDraft; orphans?: OrphanDraft[]; focusKey?: string; writing: number;
     activeId: string | null;
+    follow: ReaderFollowState | null;
+    setFollowStopped: (stopped: boolean) => Promise<void>;
     closePanel: () => void; startLegacyCapture: () => void;
     children: Snippet<[CommentLayerFrameSource | null, Snippet]>;
   } = $props();
@@ -124,6 +127,8 @@
       return () => { openPage = undefined; };
     },
     get pageOnly() { return pageOnly; },
+    get follow() { return follow; },
+    setFollowStopped,
     get canWrite() { return canWrite; },
     submitPage: async (body: string) => {
       if (!canWrite || !source) throw new Error('Disconnected');
