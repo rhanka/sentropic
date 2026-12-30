@@ -4,7 +4,7 @@
   import { normalizeEmail } from '../../../core/src/email.ts';
   import type { PageAccessChange, PageAccessEntry, SharePerson, ShareRole } from '../../../core/src/ports/pages.ts';
   import { pageError, sharing } from './api.ts';
-  import { translate } from './locale.ts';
+  import { locale, translate } from './locale.ts';
 
   // These props extend the pinned Combobox at build time.
   const DirectoryCombobox = Combobox as Component<ComponentProps<typeof Combobox> & {
@@ -70,7 +70,7 @@
       invalid_email: $translate('Saisissez une adresse e-mail valide.', 'Enter a valid email address.'),
       person_not_shareable: $translate('Impossible d’identifier ce compte. Saisissez son adresse e-mail exacte.', 'Could not identify this account. Enter its exact email address.'),
       rate_limited: $translate('Trop de recherches. Réessayez plus tard.', 'Too many searches. Try again later.'),
-    });
+    }, $locale);
   }
 
   $effect(() => {
@@ -165,7 +165,7 @@
   <option value="commenter">{$translate('Commentateur', 'Commenter')}</option>
 {/snippet}
 
-<Modal open class="share-dialog" title={moderation ? $translate(`Gérer les accès à « ${title} »`, `Manage access to “${title}”`) :
+<Modal open class={moderation ? "share-dialog pages-modal pages-access" : "share-dialog"} title={moderation ? $translate(`Gérer les accès à « ${title} »`, `Manage access to “${title}”`) :
   $translate(`Partager « ${title} »`, `Share “${title}”`)}
   closeLabel={$translate('Fermer', 'Close')} {onclose}>
   <div class="share-body">
