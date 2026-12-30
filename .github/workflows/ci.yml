@@ -2026,6 +2026,13 @@ jobs:
           name: remote-composer-screenshots
           overwrite: true
           path: tmp/remote-login-shots/remote-composer-*.png
+      - name: Upload Remote Markdown screenshots
+        if: ${{ !cancelled() && matrix.suite == 'remote-browser' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: remote-markdown-screenshots
+          overwrite: true
+          path: tmp/remote-login-shots/remote-markdown-*.png
       - name: Test Pages from source
         if: matrix.suite == 'pages-joint'
         run: make test-pages ENV=test-ci-pages
@@ -2034,7 +2041,7 @@ jobs:
         run: |
           make -f packages/pages/Makefile test-pages-db \
             SCOPE='$(filter-out packages/pages/tests/artifact-frame.test.ts,$(wildcard packages/pages/tests/*.test.ts))' \
-            PAGES_DB_EXPECTED_SKIPS=2 PAGES_FOLLOW_SCREENSHOTS=1 ENV=test-ci-pages
+            PAGES_FOLLOW_SCREENSHOTS=1 PAGES_DB_EXPECTED_SKIPS=2 ENV=test-ci-pages
       - name: Upload comment follow browser screenshots
         if: ${{ !cancelled() && matrix.suite == 'pages-postgres' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

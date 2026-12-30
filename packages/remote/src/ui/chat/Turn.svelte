@@ -11,6 +11,7 @@
   import type { scrollSurface } from './scroll.ts';
   import { words } from './words.ts';
   import Arguments from './Arguments.svelte';
+  import AssistantMarkdown from './AssistantMarkdown.svelte';
   import RequestCard from './RequestCard.svelte';
 
   let { turn, locale, surface, reuse, recovery, deliveryText, retryFile }: {
@@ -98,10 +99,12 @@
       downloadLabel={messages['chat.files.download'][locale]}/>
   {/if}
 {:else}
-  {#each turn.blocks as block (block.id)}
+  {#each turn.blocks as block, index (block.id)}
     {#if block.type === 'text'}
       <ChatMessage role="assistant" aria-label={turn.authorLabel}>
-        <span data-message={turn.id} data-part={block.id}><span class="st-chatMessage__text">{block.text}</span></span>
+        <div data-message={turn.id} data-part={block.id}>
+          <AssistantMarkdown text={block.text} streaming={turn.status === 'processing' && index === turn.blocks.length - 1}/>
+        </div>
         {#if block.notice}<small>{block.notice}</small>{/if}
       </ChatMessage>
     {:else if block.type === 'tool-call'}

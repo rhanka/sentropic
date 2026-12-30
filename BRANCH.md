@@ -12,6 +12,7 @@
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
   - [x] `packages/cluster-mesh/**`, `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (0.57.0)
+  - [x] `packages/remote/equivalence.json`, `packages/remote/package*.json`, `packages/remote/src/ui/ds/{contract,reading}.ts`, `packages/remote/tests/**` (Markdown)
   - [x] `packages/cluster-mesh/src/trunk/index.ts`
   - [x] `packages/cluster-mesh/src/trunk/session-*.ts`
   - [x] `packages/cluster-mesh/src/workstation/conversation/claude-turns.ts`
@@ -83,6 +84,7 @@
 
 ## Plan / Todo (lot-based)
 - [ ] **0.57.0**: publish limits, suspension, publish client and attachments together (`feat/cluster-mesh-security` merged; its lots are done).
+- [x] Markdown of the assistant shown in the Remote conversation, bounded and plain text when a section costs too much.
 
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Read repository rules, the attachment contract and the branch template. Verify the branch with harness.
