@@ -102,7 +102,7 @@
       {#if question}
         <ChatQuestion compact {locale} title={block.labels.title} questionId={block.id} offerRevision={block.id}
           unavailableReason={offered ? undefined : elsewhere} disabled={block.disabled}
-          labels={{ answerOnDevice: offered ? elsewhere : '', optional: '', ...(pending ? { pending: block.status } : {}) }}
+          labels={{ answerOnDevice: offered && !pending && !applied ? elsewhere : '', optional: '', ...(pending ? { pending: block.status } : {}) }}
           {pending} {error} expiresAt={block.expiresAt}
           fields={offered ? questionFields(groups, limits, labels.alternative, labels.several) : undefined}
           actions={offered ? [{ actionId: 'submit', kind: 'submit', label: labels.answer, variant: 'primary' },

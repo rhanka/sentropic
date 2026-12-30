@@ -157,16 +157,17 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     // Told again, a request has another card: it is a new one, also under the finger.
     const id = number(JSON.stringify([message.key, block.key, block.card?.approvalId, block.card?.argsDigest,
       block.expiresAt, reading!.revision]));
-    const { value: chosen, said = [], open = true, lost = false, refused } = reading!.given?.(block) ?? {};
+    const { value: chosen, said = [], open = true, lost = false, refused, submitted } = reading!.given?.(block) ?? {};
+    const submittedQuestion = block.tool === QUESTION && !block.outcome && !message.end ? submitted : undefined;
     const who = agent || t(doc, 'chat.agent');
     const shown = {
       type: 'permission', id, toolCallId: id, toolName: block.tool, choices: [], controlled: true, cancelValue: null, disabled: true,
       detail: '', target: '', expiresAt: block.expiresAt,
       ...(said.length ? { status: t(doc, said), delivery: said[0] } : {}),
     } as const;
-    if (!waits) return { ...shown, labels: { title: '', fallbackAction: '' } };
+    if (!waits && !submittedQuestion) return { ...shown, labels: { title: '', fallbackAction: '' } };
     const answerable = reading!.answerable?.includes(block);
-    const raw = refused?.request ?? (answerable ? block.card?.request : undefined);
+    const raw = refused?.request ?? submittedQuestion?.request ?? (answerable ? block.card?.request : undefined);
     const asked = raw ? askedOf(block.tool, raw, t(doc, 'chat.file'), unseen) : undefined;
     const read = asked ? undefined : questionsOf(message, block);
     const tool = read ? QUESTION : block.tool;
@@ -174,8 +175,8 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const known = tool !== 'unknown';
     const asks = ASKS.get(tool);
     const title = t(doc, asks ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer'), { agent: who });
-    if (asked && !refused && answerable) {
-      cards.set(id, { request: block, revision: revisionOf(block) });
+    if (asked && !refused && (answerable || submittedQuestion)) {
+      if (answerable && open) cards.set(id, { request: block, revision: revisionOf(block) });
       const choices = asked.questions ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
         : [{ value: 'allow-once', label: t(doc, 'chat.answer.once') }, { value: 'deny', label: t(doc, 'chat.answer.no') }];
       return { ...shown, ...asked, choices, disabled: !open, ...(open ? {} : { chosen }),

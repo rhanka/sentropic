@@ -208,6 +208,27 @@ test('several questions leave together, once each of them has an answer of its o
   assert.deepEqual([f.said(), f.text('.st-chatQuestion dd')], [APPLIED, ['SQLite', 'Unité, Site', 'Ni rouge,\nni bleu']]);
 });
 
+test('the submitted question stays disabled when the site withdraws its offer', async (t) => {
+  const f = await reading(t, cards.question);
+  f.take();
+  await f.tap('SQLite');
+  const assertSent = () => {
+    assert.equal(f.said(), SENT);
+    assert.deepEqual(f.buttons(), ['(Répondre)', '(Ne pas répondre)']);
+    assert.doesNotMatch(f.root.querySelector('.st-chatQuestion')!.textContent!, /Réponds sur ton poste\./);
+    assert.equal(f.posts().length, 1);
+  };
+  await f.say({ state: 'approval_offers', approvalIds: [] });
+  assertSent();
+  await f.back([], [but(cards.question, { approvalId: undefined })]);
+  assertSent();
+  const answer = examples.answers.find(({ card }: any) => card === 'question');
+  await f.tell(told(answer.receipt.page));
+  assert.deepEqual(f.text('.st-chatQuestion dd'), ['SQLite']);
+  await f.tell(told(answer.resolved.page));
+  assert.deepEqual([f.text('.st-chatQuestion'), f.posts().length], [[], 1]);
+});
+
 test('a question that the workstation does not name is read whole from its call, with one line that says where to answer', async (t) => {
   for (const detail of ['input needed', 'permission prompt']) await t.test(detail, async (t) => {
     const f = await reading(t, but(cards.subAgent, { detail }));

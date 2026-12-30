@@ -38,6 +38,7 @@ export interface Given {
   /** `open`: another tap is allowed. `lost`: the reader should check the workstation. */
   readonly open: boolean; readonly lost: boolean;
   readonly refused?: { readonly request: string };
+  readonly submitted?: { readonly request: string };
 }
 
 /** `allow-once` and `deny` are the words of the site. Any other value is the list of the answers to the questions, as the site takes it. */
@@ -131,13 +132,15 @@ export function sessionAnswers(sid: string, fetcher: typeof fetch, terminal: Pic
       }
       return false;
     },
-    /** The refusal remains readable if the same event is reread while its handle is withdrawn. */
-    of({ card, source }: Permission): Given | undefined {
+    /** A submitted answer or a refusal remains readable when the same event is reread without its handle. */
+    of({ card, source, tool }: Permission): Given | undefined {
       const answer = card ? cards.get(card.approvalId) : source && [...cards.values()].find(answer =>
-        answer.step === 'refused' && answer.source === source);
+        answer.source === source && (answer.step === 'refused' ||
+          (tool === 'AskUserQuestion' && (answer.step === 'sent' || answer.step === 'applied'))));
       if (!answer) return undefined;
       const { value, step, why } = answer;
       return { value, said: [SAID[step], ...why], open: canAnswer(step), lost: step === 'refused' || step === 'uncertain',
+        ...(step === 'sent' || step === 'applied' ? { submitted: { request: answer.card.request } } : {}),
         ...(step === 'refused' ? { refused: { request: answer.card.request } } : {}) };
     },
     dispose() {
