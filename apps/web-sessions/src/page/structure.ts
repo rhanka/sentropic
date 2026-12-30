@@ -43,6 +43,9 @@ export function pageStructure(origin: string, publicOrigins: string[]) {
     && !Array.from(identifierWords(name).toLowerCase().matchAll(/[a-z]{2,}/g))
       .some(([word]) => privateWords.has(word) && !plainWords.has(word))
     ? name.replace(/\d/g, '#') : name.length;
+  // HTML writes attribute names in lower case, so joined words can no longer be told apart.
+  const attributeName = (name: string) => Array.from(privateWords)
+    .some(word => word.length > 3 && !plainWords.has(word) && name.includes(word)) ? name.length : identifier(name);
   const closedValues: Record<string, readonly string[]> = {
     contenteditable: ['', 'true', 'false', 'plaintext-only'],
     'aria-live': ['off', 'polite', 'assertive'],
@@ -73,7 +76,7 @@ export function pageStructure(origin: string, publicOrigins: string[]) {
     }
     const known = attrs.flatMap<string | number>(name => {
       if (attributes.includes(name)) return [name];
-      return /^(data|aria)-/.test(name) ? [identifier(name)] : [];
+      return /^(data|aria)-/.test(name) ? [attributeName(name)] : [];
     });
     const values = Object.fromEntries(Object.entries({
       ...closedValues, type: tag === 'input' ? inputTypes : tag === 'button' ? ['button', 'submit', 'reset'] : [],

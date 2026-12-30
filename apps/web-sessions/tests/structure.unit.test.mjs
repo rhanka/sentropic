@@ -17,7 +17,7 @@ test('structure preserves useful identifiers while redacting words found in page
   });
   const body = element('main');
   const nodes = [body, element('button', { type: 'submit' }, 'Arrêter la génération', ['send-button'], body),
-    element('button', { 'aria-label': 'Send PrivateName', 'data-testid': 'chat-Alice', 'data-alice': '',
+    element('button', { 'aria-label': 'Send PrivateName', 'data-testid': 'chat-Alice', 'data-alice': '', 'data-alicecard': '',
       'aria-live': 'polite', 'aria-busy': 'PrivateName', 'data-variant2': 'PrivateValue',
       'data-message-author-role': 'assistant', legacy: 'PrivateValue' },
     'Alice 456789', ['fai-ChatInput__editor', 'ds-markdown', 'item456789', 'VendorClass', 'siteLinkword',
@@ -45,6 +45,7 @@ test('structure preserves useful identifiers while redacting words found in page
   assert.equal(page.elements[2].testId, 'chat-Alice'.length);
   assert.equal(page.elements[2].unknownAttributes, 1);
   assert.ok(page.elements[2].attributes.includes('data-alice'.length));
+  assert.ok(page.elements[2].attributes.includes('data-alicecard'.length));
   assert.ok(page.elements[2].attributes.includes('data-variant#'));
   assert.equal(page.elements[2].values['aria-live'], 'polite');
   assert.equal(page.elements[2].values['aria-busy'], undefined);
