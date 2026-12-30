@@ -17,8 +17,9 @@ export interface ChatSession {
   readonly repoOrder?: number;
   /** The person did not share it. */
   readonly unshared?: boolean;
-  /** What the person has to know before a tap, in sight at the end of the row. `alone`: it stands for the sign. */
-  readonly mark?: { readonly text: string; readonly alone: boolean };
+  /** What the person has to know before a tap, in sight at the end of the row. `alone`: it stands for the sign.
+   * `shown`: only where the title has room next to it, or never. It is always in the tooltip and in the spoken text. */
+  readonly mark?: { readonly text: string; readonly alone: boolean; readonly shown?: 'wide' | 'never' };
   /** Its place in the list of the workstation. A new state does not change it. */
   readonly received?: number;
   readonly parentId?: string;

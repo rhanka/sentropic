@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/artifacts",
-  "version": "0.2.37",
+  "version": "0.2.38",
   "description": "Generic configurable artifacts MCP and artifact service: StorageScope/Artifact/Binding/Release model, canonical manifests, object authorization, idempotent intents (spec-v8 §9).",
   "type": "module",
   "license": "Apache-2.0",
@@ -44,6 +44,10 @@
     "./adapters/s3-uploads": {
       "types": "./dist/adapters/s3-uploads.d.ts",
       "import": "./dist/adapters/s3-uploads.js"
+    },
+    "./adapters/s3-downloads": {
+      "types": "./dist/adapters/s3-downloads.d.ts",
+      "import": "./dist/adapters/s3-downloads.js"
     },
     "./adapters/postgres": {
       "types": "./dist/adapters/postgres.d.ts",
@@ -223,6 +227,10 @@
       "types": "./dist/content/routing.d.ts",
       "import": "./dist/content/routing.js"
     },
+    "./content/proxy-answer": {
+      "types": "./dist/content/proxy-answer.d.ts",
+      "import": "./dist/content/proxy-answer.js"
+    },
     "./content/headers": {
       "types": "./dist/content/headers.d.ts",
       "import": "./dist/content/headers.js"
@@ -263,7 +271,12 @@
     "examples/radar-commit-setup.ts",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "nginx/nginx.conf",
+    "nginx/private-files.conf",
+    "nginx/installation.example.conf",
+    "nginx/contract-vectors.json",
+    "nginx/README.md"
   ],
   "publishConfig": {
     "provenance": true,

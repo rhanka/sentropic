@@ -194,6 +194,15 @@ test('should classify CI scripts as toolchain and docs as benign', () => {
   assert.equal(docs.kind, 'documentation-only');
 });
 
+test('should classify the three files of a decision dossier as documentation, and nothing else', () => {
+  const files = ['dossier.json', 'dossier.html', 'decision.yaml'].map((name) => `spec/decision/ontology/${name}`);
+  assert.equal(classifyCompatibility({ files, packages: [] }).kind, 'documentation-only');
+  for (const file of ['spec/decision/dossier.json', 'spec/decision/ontology/run.mjs', 'spec/decision/ontology/sub/dossier.html',
+    'spec/decision/q1-2026-10-29/fixture.json']) {
+    assert.equal(classifyFileArea(file), 'unknown', file);
+  }
+});
+
 test('should classify Track ledger files as unrelated metadata with no consumer integration', () => {
   for (const file of ['.track/events.jsonl', '.track/head.json']) {
     assert.equal(classifyFileArea(file), 'unrelated', file);

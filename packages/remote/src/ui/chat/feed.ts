@@ -111,6 +111,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     if (!incoming) return;
     const shown = messages();
     const told = incoming.messages;
+    // The end of the conversation is still on its way: its turns would scroll by.
+    if (owed && (!forced || !told.length)) return;
     // An empty reading never erases a conversation. It is one once the source had the time to speak.
     if (!told.length && (shown.length || !incoming.capabilities || !forced)) return;
     // It has not come back yet to the last words on screen: drawn without them, a person would lose the line that they read.
@@ -128,7 +130,9 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
   function settle() {
     clearTimeout(quiet);
     quiet = setTimeout(() => replace(false), QUIET_MS);
-    limit ??= setTimeout(() => { limit = undefined; replace(true); }, messages().length ? LONGEST_MS : FIRST_MS);
+    if (limit !== undefined) return;
+    limit = setTimeout(() => { limit = undefined; replace(true); changed(); }, owed || messages().length ? LONGEST_MS : FIRST_MS);
+    changed();
   }
 
   /** Without one more of them for a while, nobody waits for the others. A live event looks like one of them: it never moves the limit. */
@@ -140,7 +144,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
       owedLimit = undefined;
       return;
     }
-    const giveUp = () => { owe(0); changed(); };
+    const giveUp = () => { owe(0); replace(true); changed(); };
     overdue = setTimeout(giveUp, LONGEST_MS);
     owedLimit ??= setTimeout(giveUp, OWED_MS);
   }
@@ -165,6 +169,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     if (state === 'capabilities') {
       owe(begun ? 0 : Math.max(0, Number(event.data.liveBoundary ?? 1) - 1));
       begun = true;
+      // The time to wait counts from this word.
+      if (owed) { clearTimeout(limit); limit = undefined; }
     } else if (!event.streamId.startsWith('view:')) {
       begun = true;
       if (owed) owe(owed - 1);
@@ -231,11 +237,13 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
     receipt,
   };
 
+  /** A reading that told no turn in its time stays ready for the first one. Nobody waits for it. */
+  const awaited = () => incoming !== undefined && (incoming.messages.length > 0 || limit !== undefined || owed > 0);
   const older = (): OlderState => {
     const [top] = messages();
     if (!top || top.key === first) return 'none';
     if (answer === 'refused') return 'refused';
-    if (state !== 'live' || incoming || before === null) return 'none';
+    if (state !== 'live' || awaited() || before === null) return 'none';
     if (asking && shown) return 'loading';
     return answer ?? (before === undefined ? 'unknown' : 'offered');
   };
@@ -288,8 +296,10 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
           break;
         }
         before = page.before;
-        if (!page.messages.length) continue;
-        pages = [page.messages, ...pages];
+        // Beside a reading without a turn, the site does not know what is on screen: its page can hold a part of it.
+        const turns = incoming ? page.messages.filter(({ key }) => !live.messages.some((message) => message.key === key)) : page.messages;
+        if (!turns.length) continue;
+        pages = [turns, ...pages];
         if (earlier.messages.length) earlier = above(earlier.shown, joined([...pages, live.messages]));
         if (!earlier.messages.length && (!covered || messages()[0].key !== top.key)) break;
       }

@@ -21,7 +21,7 @@ const CLOSED = ['approval', 'waiting', 'unstated', 'unsendable', 'busy', 'blocke
 export function controlState(doc: Document, commands: Commands, closed: boolean, hasStatus: boolean) {
   const label = (value: string) => {
     const own = `chat.unread.${value}`;
-    const key = value === 'unconfirmed' && commands.doubt && !commands.unread ? 'chat.unconfirmed'
+    const key = value === 'unconfirmed' && !commands.doubt ? SHARED[value] : value === 'unconfirmed' && !commands.unread ? 'chat.unconfirmed'
       : (commands.unread || (commands.says && value === 'connecting') || (value === 'kept' && commands.why)) && Object.hasOwn(messages, own) ? own : SHARED[value] ?? `chat.${value}`;
     return Object.hasOwn(messages, key) ? t(doc, key as MessageKey, { sign: '', word: '', ...commands.misread }) : '';
   };
@@ -30,21 +30,24 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
   // Without a thread, what was cut is the session itself.
   const reason = commands.says && hasStatus && held === 'cut' ? 'connecting' : held;
   // An empty thread says « no messages yet », and not why a text cannot leave.
-  const own = ['unsendable', 'unstated', 'busy', 'blocked', 'stuck', 'stalled', commands.misread?.key].includes(reason) || (commands.says && reason === 'connecting');
-  const reasonText = hasStatus && !own ? '' : label(reason);
+  const own = ['unsendable', 'unstated', 'busy', 'blocked', 'stuck', 'stalled', commands.misread?.key].includes(reason);
+  // Without a text, there is none to keep while the conversation comes: a line there would only come and go.
+  const reasonText = (reason === 'connecting' ? !draft : hasStatus && !own) ? '' : label(reason);
   // A receipt for an earlier message must not suggest a pending approval succeeded.
   const hint = commands.why ? label(outcome) + ' ' + label('why.' + commands.why) : (outcome === 'applied' && reason === 'approval') ||
-    (outcome === 'kept' && (reasonText || (hasStatus && reason === 'waiting'))) ?
+    ((outcome === 'kept' || (outcome === 'unconfirmed' && !commands.doubt)) && (reasonText || (hasStatus && reason === 'waiting'))) ?
     reasonText : label(outcome) || reasonText;
   const actionKey: MessageKey = stopping ? 'chat.stopping' : running ? 'chat.stop' :
     reach === 'asking' ? 'chat.sending' : 'chat.send';
   // Nothing can leave, and nothing is written yet: a draft would wait for nothing. While the agent works, it waits for the end.
   const idle = commands.says && !draft && ['waiting', 'unstated', 'unsendable', 'blocked', 'stuck'].includes(reason);
   const readOnly = closed || outcome === 'uncertain' || commands.locked || commands.shut || idle;
+  /** How a text that did not leave comes back to the person: in the field, or as a copy when nobody writes there any more. */
+  const back = !draft ? undefined : readOnly && (closed || commands.over) ? 'copy' : commands.held ? 'field' : undefined;
   /** What stands in the empty field in place of its invitation. It is not said again under it. */
   const why = readOnly && !draft && CLOSED.includes(reason) ? label(reason) : '';
   return {
-    draft, running, actionKey, why, hint: hint === why ? '' : hint, controlNotice: commands.controlNotice,
+    draft, back, running, actionKey, why, hint: hint === why ? '' : hint, controlNotice: commands.controlNotice,
     disabled: closed && !draft, readOnly,
     blocked: closed || (reach === 'off' && !commands.seen) || reach === 'over' ||
       (running ? stopping : commands.shut || reach === 'asking' || !!reason || !draft.trim()),

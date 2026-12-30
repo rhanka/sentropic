@@ -13,8 +13,19 @@ test('docs-only change selects no lane', () => {
 
 test('global report selects every lane', () => {
   const lanes = computeLanes(report({ all: true, workspaces: Object.values(LANE_WORKSPACES) }));
-  for (const key of ['global', 'api', 'ui', 'ai', ...Object.keys(LANE_WORKSPACES)]) {
+  for (const key of ['global', 'api', 'ui', 'ai', 'private_files', ...Object.keys(LANE_WORKSPACES)]) {
     assert.equal(lanes[key], 'true', key);
+  }
+});
+
+test('private-files lane is selected by the nginx tree and its contract modules only', () => {
+  for (const file of ['packages/artifacts/nginx/nginx.conf', 'packages/artifacts/nginx/bench/run.sh',
+    'packages/artifacts/src/adapters/s3-downloads.ts', 'packages/artifacts/src/content/proxy-answer.ts',
+    'packages/pages/server/insertion-mark.ts']) {
+    assert.equal(computeLanes(report({ files: [file] })).private_files, 'true', file);
+  }
+  for (const file of ['packages/artifacts/src/index.ts', 'packages/artifacts/package.json', 'packages/pages/server/router.ts']) {
+    assert.equal(computeLanes(report({ files: [file] })).private_files, 'false', file);
   }
 });
 

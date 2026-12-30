@@ -128,7 +128,7 @@ export const messages = {
   // Nothing tells this page that control became free: it has to ask again.
   'control.refused-held': { en: 'Another connection holds control. Try again in a moment.', fr: 'Une autre connexion a le contrôle. Réessaie dans un moment.' },
   'control.refused-kept': { en: 'The site still keeps the control you had before the cut. Try again in a moment.', fr: 'Le site garde encore le contrôle que tu avais avant la coupure. Réessaie dans un moment.' },
-  'control.refused-recent-human': { en: 'Someone recently used this terminal locally. Try again in a moment.', fr: 'Quelqu’un vient d’utiliser ce terminal sur place. Réessaie dans un moment.' },
+  'control.refused-recent-human': { en: 'Someone recently used this session locally. Try again in a moment.', fr: 'Quelqu’un vient d’utiliser cette session sur place. Réessaie dans un moment.' },
 
   // Session list and panes
   'pane.search': { en: 'Search', fr: 'Rechercher' },
@@ -209,6 +209,7 @@ export const messages = {
   'sessions.requests': { en: '{count} requests', fr: '{count} demandes' },
   'sessions.sharingOff': { en: 'Not shared', fr: 'Non partagée' },
   'sessions.unreadable': { en: 'Not readable', fr: 'Non lisible' },
+  'sessions.unconfirmed': { en: 'Reading not confirmed', fr: 'Lecture non confirmée' },
   'sessions.unreadableOne': {
     en: '1 conversation cannot be read here: open it on your workstation.',
     fr: '1 conversation ne se lit pas ici : ouvre-la sur ton poste.',
@@ -270,6 +271,8 @@ export const messages = {
   },
   'empty.copy': { en: 'Copy', fr: 'Copier' },
   'empty.copied': { en: 'Commands copied', fr: 'Commandes copiées' },
+  'empty.textOf': { en: 'Text written for “{name}”', fr: 'Texte écrit pour «\u00a0{name}\u00a0»' },
+  'empty.textKept': { en: 'Could not copy the text written for “{name}”.', fr: 'Impossible de copier le texte écrit pour «\u00a0{name}\u00a0».' },
   'empty.copyFailed': { en: 'Select the commands and copy them manually.', fr: 'Sélectionne les commandes et copie-les manuellement.' },
   'empty.select': { en: 'Select a session', fr: 'Sélectionner une session' },
   'empty.open': { en: 'Select a shared session to open its conversation.', fr: 'Sélectionne une session partagée pour ouvrir sa conversation.' },
@@ -289,7 +292,7 @@ export const messages = {
     en: 'These lines are old: the screen as it is now is not there yet ({percent}%). Typing is closed until then.',
     fr: 'Ces lignes sont anciennes\u00a0: l’écran de maintenant n’est pas encore là ({percent}\u00a0%). Frappe fermée d’ici là.',
   },
-  'terminal.noAnswer': { en: 'The workstation did not open this terminal.', fr: 'Le poste n’a pas ouvert ce terminal.' },
+  'terminal.noAnswer': { en: 'The workstation did not open this session.', fr: 'Le poste n’a pas ouvert cette session.' },
   'terminal.retry': { en: 'Try again', fr: 'Réessayer' },
   'terminal.output': { en: 'Terminal output', fr: 'Sortie du terminal' },
   'terminal.toEnd': { en: 'Back to the bottom', fr: 'Revenir en bas' },
@@ -361,7 +364,7 @@ export const messages = {
     en: 'This page cannot use the size that the workstation gives for this terminal: its lines can be mixed up here. Resize its window on the workstation, then open the session again.',
     fr: 'Cette page ne peut pas utiliser la taille que le poste donne pour ce terminal : ses lignes peuvent être mélangées ici. Change la taille de sa fenêtre sur le poste, puis rouvre la session.',
   },
-  'terminal.interrupted': { en: 'Terminal recovery interrupted. Reopen this session.', fr: 'Reprise du terminal interrompue. Rouvre cette session.' },
+  'terminal.interrupted': { en: 'Recovery interrupted. Reopen this session.', fr: 'Reprise interrompue. Rouvre cette session.' },
   // How long the link of this page, or its site, has been away.
   'terminal.seconds': { en: 'for {count} s', fr: 'depuis {count} s' },
   'terminal.minutes': { en: 'for {count} min', fr: 'depuis {count} min' },
@@ -378,9 +381,9 @@ export const messages = {
   },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
   // Once what closed the terminal has passed: the button next to them opens the session again.
-  'terminal.closedByStop': { en: 'The general stop closed this terminal.', fr: 'L’arrêt général a fermé ce terminal.' },
-  'terminal.closedByQuarantine': { en: 'The quarantine closed this terminal.', fr: 'La quarantaine a fermé ce terminal.' },
-  'terminal.closedBySite': { en: 'The site closed this terminal.', fr: 'Le site a fermé ce terminal.' },
+  'terminal.closedByStop': { en: 'The general stop closed this session.', fr: 'L’arrêt général a fermé cette session.' },
+  'terminal.closedByQuarantine': { en: 'The quarantine closed this session.', fr: 'La quarantaine a fermé cette session.' },
+  'terminal.closedBySite': { en: 'The site closed this session.', fr: 'Le site a fermé cette session.' },
   'terminal.reopen': { en: 'Open again', fr: 'Rouvrir' },
   'terminal.keyRevoked': { en: 'The workstation key was revoked.', fr: 'La clé du poste a été révoquée.' },
   'terminal.restrictionPending': { en: 'Remote access is blocked while the site saves a restriction.', fr: 'L’accès distant est bloqué pendant que le site enregistre une restriction.' },
@@ -477,11 +480,23 @@ export const messages = {
     en: '{state} · Conversation not readable here. Open it on your workstation.{place}',
     fr: '{state} · Conversation non lisible ici. Ouvre-la sur ton poste.{place}',
   },
+  // The workstation has not said yet whether it gives this conversation.
+  'chat.unreadYet': {
+    en: 'Not readable here yet. This may change once the session is recognised.{place}',
+    fr: 'Pas encore lisible ici. Cela peut changer dès que la session sera reconnue.{place}',
+  },
+  // It was read here, and then the workstation refused it. It does not say why.
+  'chat.shareAgain': {
+    en: 'This conversation can no longer be read here. If a new conversation has started on the workstation, share it again.',
+    fr: 'Cette conversation n’est plus lisible ici. Si une nouvelle conversation a commencé sur le poste, partage-la de nouveau.',
+  },
+  // The same while its former turns are on screen: its field stays open.
+  'chat.partial': { en: 'The next messages may not show here.', fr: 'Les prochains messages peuvent ne pas s’afficher ici.' },
   'chat.unread.connecting': { en: 'Connecting to the session… Your text stays here.', fr: 'Liaison avec la session… Ton texte reste ici.' },
   'chat.unread.kept': { en: 'Not sent. Your text stays here.', fr: 'Non envoyé. Ton texte reste ici.' },
   'chat.unread.unconfirmed': {
     en: 'It is not known whether your text arrived. Check on your workstation: "Try again" can send it twice, "Clear here" frees the field.',
-    fr: 'On ne sait pas si ton texte est arrivé. Regarde sur ton poste : « Réessayer » peut l’envoyer deux fois, « Effacer ici » libère le champ.',
+    fr: 'On ne sait pas si ton texte est arrivé. Regarde sur ton poste : «\u00a0Réessayer\u00a0» peut l’envoyer deux fois, «\u00a0Effacer ici\u00a0» libère le champ.',
   },
   'chat.unread.applied': { en: 'Sent to the session.', fr: 'Envoyé à la session.' },
   'chat.unstated': { en: 'The state of this session is unknown. Write on your workstation.', fr: 'L’état de cette session est inconnu. Écris sur ton poste.' },
@@ -492,14 +507,15 @@ export const messages = {
   // Codex, Vibe and Muse take one plain line.
   'chat.oneLine': { en: 'Put your text on one line: the session would send each line separately.', fr: 'Mets ton texte sur une seule ligne : la session enverrait chaque ligne à part.' },
   'chat.noTab': { en: 'Remove the tab: the session would take it as a key.', fr: 'Enlève la tabulation : la session la prendrait pour une touche.' },
-  'chat.firstSign': { en: 'Start with a word: the session would take "{sign}" as a command.', fr: 'Commence par un mot : la session prendrait « {sign} » pour une commande.' },
-  'chat.lastWord': { en: 'Add a word after "{word}": otherwise the session would open a list.', fr: 'Ajoute un mot après « {word} » : sinon la session ouvrirait une liste.' },
+  'chat.firstSign': { en: 'Start with a word: the session would take "{sign}" as a command.', fr: 'Commence par un mot : la session prendrait «\u00a0{sign}\u00a0» pour une commande.' },
+  'chat.lastWord': { en: 'Add a word after "{word}": otherwise the session would open a list.', fr: 'Ajoute un mot après «\u00a0{word}\u00a0» : sinon la session ouvrirait une liste.' },
   'chat.short': { en: 'Write at least two characters.', fr: 'Écris au moins deux caractères.' },
   'chat.unconfirmed': {
     en: 'It is not known whether your text arrived. Check the conversation: "Try again" can send it twice, "Clear here" frees the field.',
-    fr: 'On ne sait pas si ton texte est arrivé. Regarde la conversation : « Réessayer » peut l’envoyer deux fois, « Effacer ici » libère le champ.',
+    fr: 'On ne sait pas si ton texte est arrivé. Regarde la conversation : «\u00a0Réessayer\u00a0» peut l’envoyer deux fois, «\u00a0Effacer ici\u00a0» libère le champ.',
   },
   'chat.retry': { en: 'Try again', fr: 'Réessayer' },
+  'chat.takeBack': { en: 'Take my text back', fr: 'Reprendre mon texte' },
   'chat.clear': { en: 'Clear here', fr: 'Effacer ici' },
   'chat.cleared': {
     en: 'Cleared here. If it was already written in the session, it stays there.',

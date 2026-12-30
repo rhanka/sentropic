@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { SessionRow } from '../src/ui/catalogue/naming.ts';
-import { UNREADABLE_MS } from '../src/ui/chat/session.ts';
+import { LONGEST_MS } from '../src/ui/chat/feed.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
-import { address, work } from './fixtures/ui/browser.ts';
+import { address, openConversation, work } from './fixtures/ui/browser.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
 import { capabilities } from './fixtures/ui/site.ts';
+import { tape } from './fixtures/ui/tape.ts';
 
 const says = (key: keyof typeof messages) => messages[key].fr;
 const session = (t: TestContext, row: Partial<SessionRow>) =>
@@ -17,7 +18,7 @@ const saysWhy = ({ field, hint }: Awaited<ReturnType<typeof conversation>>, key:
 
 test('a session whose conversation cannot be read takes a text when it waits for one, and says that it left', async (t) => {
   const f = await session(t, { canSend: true, summary: { activity: 'idle' } });
-  assert.ok(f.root.textContent!.includes('Au repos · Conversation non lisible ici. Ouvre-la sur ton poste.'));
+  assert.ok(f.root.textContent!.includes('Pas encore lisible ici. Cela peut changer dès que la session sera reconnue.'), 'nobody refused it');
   assert.equal(f.field.readOnly, false);
   f.write('Bonjour');
   f.main().click();
@@ -65,6 +66,39 @@ test('a conversation that cannot be read says its state and what to do, and offe
   assert.deepEqual([...f.root.querySelectorAll<HTMLButtonElement>('#conversation button')].filter((node) => !node.disabled), []);
 });
 
+test('a session that is not recognised yet is marked in the list until its conversation was read here', async (t) => {
+  const row = { cliHost: 'claude', canSend: true, summary: { activity: 'idle' } } as const;
+  const mark = ({ root }: Awaited<ReturnType<typeof session>>) => root.querySelector('.remote-mark')?.textContent;
+  await t.test('not readable yet', async (t) => {
+    const f = await session(t, row);
+    assert.deepEqual([mark(f), f.root.textContent!.includes('Pas encore lisible ici.')], ['Lecture non confirmée', true]);
+    const node = f.root.querySelector<HTMLElement>('.remote-mark')!;
+    const line = node.closest('button')!;
+    assert.deepEqual([node.dataset.shown, line.hasAttribute('data-marked')], ['never', false], 'the title and the sign keep their place');
+    assert.ok(line.getAttribute('aria-describedby')!.split(' ').includes(node.id), 'it is spoken');
+    assert.ok(line.title.split('\n').includes('Lecture non confirmée'), 'and in the tooltip');
+    assert.doesNotMatch(f.root.textContent!, /ne se lit pas ici/, 'and it is not counted');
+  });
+  await t.test('a tool that is never read here', async (t) => {
+    assert.equal(mark(await session(t, { ...row, cliHost: 'gemini' })), undefined);
+  });
+  await t.test('its conversation comes', async (t) => {
+    const f = await conversation(t, { says: capabilities, locale: 'fr', row });
+    assert.equal(mark(f), undefined);
+    f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, sid: 'session-2', name: 'Weekly report' }] });
+    openConversation(f.root, 'Weekly report').click();
+    await f.wait();
+    assert.equal(mark(f), undefined, 'also once another one is open');
+    f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 4, nodeId: 'desk', removes: [], upserts: [{ ...work, ...row, canRead: false } as unknown as typeof work] });
+    await f.wait();
+    assert.equal(mark(f), 'Non lisible', 'the word of the workstation holds');
+  });
+  await t.test('a workstation that says nothing of its sessions', async (t) => {
+    const f = await conversation(t, { says: capabilities, locale: 'fr', row: { cliHost: 'claude', canAnswer: undefined } });
+    assert.equal(mark(f), undefined);
+  });
+});
+
 test('nobody types blindly into a question, a turn that goes on or an unknown state', async (t) => {
   for (const [activity, reason] of [['waiting_human', 'chat.waiting'], ['stuck', 'chat.stuck'], ['stalled', 'chat.stalled'], ['working', 'chat.busy'], ['unknown', 'chat.unstated'], ['idle', 'chat.unsendable']] as const) {
     await t.test(activity, async (t) => {
@@ -88,35 +122,107 @@ test('the list tells of a question before the workstation closes the field', asy
   assert.deepEqual([f.field.value, f.main().disabled, f.hint()], ['Oui', true, says('chat.waiting')]);
 });
 
-test('the conversation of Claude closes when the list goes on saying that it cannot be read, and not for one failed check', async (t) => {
-  const row = { cliHost: 'claude', canRead: true, workStatus: 'unknown', summary: { activity: 'idle' } } as const;
-  const f = await conversation(t, { says: capabilities, locale: 'fr', row });
-  const list = async (catSeq: number, canRead: boolean) => {
-    f.socket.emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', removes: [], upserts: [{ ...work, ...row, canAnswer: false, canRead } as unknown as typeof work] });
-    await f.wait();
-  };
-  await list(3, false);
-  await f.wait(UNREADABLE_MS - 1);
-  assert.equal(f.field.readOnly, false, 'one failed check can pass');
-  await list(4, true);
-  await f.wait(UNREADABLE_MS);
-  assert.equal(f.field.readOnly, false);
-  await list(5, false);
-  await f.wait(UNREADABLE_MS);
+/** Claude, whose workstation says at each list whether its conversation can be read. */
+async function refused(t: TestContext, more: Parameters<typeof conversation>[1] = {}, canRead = false, activity: 'waiting_human' | 'idle' = 'waiting_human') {
+  const row = { cliHost: 'claude', canRead, canSend: true, canAnswer: false, workStatus: 'unknown', summary: { activity } } as const;
+  const f = await conversation(t, { says: capabilities, locale: 'fr', row, ...more });
+  let catSeq = 2;
+  return { ...f,
+    /** Whether the page says that it cannot be read, and closes the field that it shows now. */
+    gone: () => [f.root.textContent!.includes(says('chat.shareAgain')), f.root.querySelector<HTMLTextAreaElement>('st-chat-composer textarea, #conversation .compose textarea')!.readOnly],
+    async list(canRead: boolean) {
+      f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId: 'desk', removes: [], upserts: [{ ...work, ...row, canRead } as unknown as typeof work] });
+      await f.wait();
+    } };
+}
+const turnOf = (id: string) => { const turn = tape(id); turn.user('Question ' + id); turn.words('un deux trois'); turn.done(); return turn.events; };
+
+test('a refused conversation of Claude is said unreadable once it has settled empty, and as long as the list says so', async (t) => {
+  const f = await refused(t);
+  assert.deepEqual(f.gone(), [false, false], 'it can still come');
+  await f.wait(1000);
+  assert.deepEqual(f.gone(), [true, true]);
   saysWhy(f, 'chat.unsendable');
-  assert.ok(f.root.textContent!.includes('Conversation non lisible ici. Ouvre-la sur ton poste.'));
+  await f.list(true);
+  assert.deepEqual(f.gone(), [false, false]);
+  await f.list(false);
+  assert.deepEqual(f.gone(), [true, true]);
+  await f.site.tell(turnOf('un'));
+  await f.wait();
+  assert.deepEqual(f.gone(), [false, false], 'its turns are there');
 });
 
-test('a cut of the link is no refusal: the last word of the list is old, and the conversation of Claude keeps its field', async (t) => {
-  const row = { cliHost: 'claude', canRead: true, workStatus: 'unknown', summary: { activity: 'idle' } } as const;
-  const f = await conversation(t, { says: capabilities, locale: 'fr', row });
-  f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, ...row, canAnswer: false, canRead: false } as unknown as typeof work] });
-  await f.wait();
-  await f.wait(UNREADABLE_MS - 1000);
+test('a cut after a refusal says that the page connects again, and nothing of the refusal', async (t) => {
+  const f = await refused(t);
+  await f.wait(10_000);
+  assert.deepEqual(f.gone(), [true, true]);
+  const again = () => f.root.textContent!.includes(says('chat.feed.offline'));
+  assert.equal(again(), false);
   await f.site.cut();
-  await f.wait(UNREADABLE_MS - 1000);
-  assert.equal(f.field.readOnly, false);
-  assert.ok(!f.root.textContent!.includes('Conversation non lisible ici.'));
+  await f.wait();
+  assert.deepEqual([...f.gone(), again()], [false, false, true]);
+});
+
+test('turns on screen stay, with their field, whatever the list says and also when a new reading brings nothing', async (t) => {
+  const f = await refused(t, { story: turnOf('un') }, true, 'idle');
+  await f.list(false);
+  const note = () => f.root.querySelector('.note')!.textContent;
+  f.site.next.bootstrap = { continued: false, events: [{ eventType: 'status', streamId: 'view:again', sequence: 1, data: capabilities }] };
+  await f.site.signal('stream_ready', { data: { resync: true } });
+  await f.wait(250);
+  assert.equal(f.site.asked('bootstrap').length, 2);
+  assert.equal(note(), '', 'its turns can still come');
+  await f.wait(LONGEST_MS);
+  assert.equal(note(), says('chat.partial'));
+  assert.deepEqual([...f.gone(), f.root.textContent!.includes('Question un')], [false, false, true]);
+  await f.site.tell(turnOf('deux').slice(0, 1));
+  await f.wait();
+  assert.equal(note(), '', 'a new wait');
+  await f.wait(LONGEST_MS);
+  assert.deepEqual([note(), f.root.textContent!.includes('Question deux')], [says('chat.partial'), true]);
+  await f.site.tell(turnOf('deux').slice(1));
+  await f.wait();
+  f.write('La suite');
+  assert.equal(f.main().disabled, false);
+  f.main().click();
+  f.grant();
+  await f.wait();
+  assert.equal(f.site.asked('messages').length, 1);
+});
+
+test('a conversation refused with its turns on screen says above its open field that the next ones may not show, and only then', async (t) => {
+  const f = await refused(t, { story: turnOf('un') }, true);
+  const note = () => f.root.querySelector('.note')!;
+  f.write('La suite');
+  const open = () => [f.field.value, f.field.readOnly, f.main().disabled];
+  const before = open();
+  assert.equal(note().textContent, '');
+  await f.list(false);
+  assert.equal(note().textContent, says('chat.partial'));
+  assert.equal(note().getAttribute('role'), 'status');
+  assert.equal(note().nextElementSibling!.className.split(' ')[0], 'compose');
+  const said = note().firstChild;
+  await f.list(false);
+  assert.ok(note().firstChild === said, 'said once, and not at each list');
+  assert.deepEqual(open().slice(0, 2), ['La suite', false]);
+  await f.list(true);
+  assert.deepEqual([note().textContent, open()], ['', before]);
+  await f.list(false);
+  await f.site.cut();
+  await f.wait();
+  assert.deepEqual([note().textContent, f.field.value], ['', 'La suite']);
+});
+
+test('a history that comes in pieces is never called unreadable, on its way or once it is there', async (t) => {
+  const events = turnOf('un');
+  const f = await refused(t, { says: { ...capabilities, liveBoundary: 1 + events.length } });
+  for (const event of events) {
+    await f.wait(LONGEST_MS - 1000);
+    assert.equal(f.gone()[0], false, event.type);
+    await f.site.tell([event]);
+  }
+  await f.wait(10_000);
+  assert.deepEqual([...f.gone(), f.root.textContent!.includes('Question un')], [false, false, true]);
 });
 
 test('without the word of the workstation there is no field, and a readable conversation keeps the one of today', async (t) => {

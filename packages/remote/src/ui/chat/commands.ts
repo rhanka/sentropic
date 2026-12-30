@@ -131,6 +131,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     clearTimeout(deadline);
     tap = draft.sent = undefined;
     outcome = value;
+    if (value === 'applied') draft.unsure = undefined;
   }
   /** What became of the text that the field holds alone. */
   function end(value: string) {
@@ -165,7 +166,10 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     const alone = draft.sent;
     if (alone) end(value);
     // Only what left goes: a text written meanwhile stays, and so does one that did not arrive.
-    else if (value === 'applied' && draft.text.startsWith(current.content)) draft.text = draft.text.slice(current.content.length);
+    else if (value === 'applied') {
+      if (draft.text.startsWith(current.content)) draft.text = draft.text.slice(current.content.length);
+      draft.unsure = undefined;
+    }
     if (value !== 'uncertain' || alone) current = undefined;
     if (value === 'uncertain') terminal.doubt();
     changed();
@@ -297,6 +301,18 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       seen = true;
       changed();
     },
+    /** The field holds a text without an answer: `takeBack` opens it again. */
+    get held() { return doubt() || outcome === 'uncertain'; },
+    /** Its text is a draft again. It may be in the session: that stays said, and nothing leaves by itself. */
+    takeBack() {
+      if (!this.held) return;
+      current = undefined;
+      release('');
+      draft.unsure = seen = true;
+      changed();
+    },
+    /** The session takes no text any more, and not for a moment only. */
+    get over() { return !current && (away() === 'unavailable' || (this.shut && closedFor(context()) === 'unsendable')); },
     /** No text leaves. A stop still does. */
     get shut() {
       const now = context();
@@ -306,7 +322,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       fencedEpoch = terminal.snapshot().epoch;
       if (current?.key) finish('uncertain');
     },
-    get outcome() { return doubt() && !outcome ? 'unconfirmed' : outcome; },
+    get outcome() { return !outcome && (doubt() || (draft.unsure && draft.text)) ? 'unconfirmed' : outcome; },
     get controlNotice() {
       return outcome === 'kept' || outcome === 'stopUnsent' ? terminal.snapshot().controlNotice : undefined;
     },
@@ -319,6 +335,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     edit(value: string) {
       if ((current && outcome === 'uncertain') || draft.sent) return;
       draft.text = value;
+      if (!value) draft.unsure = undefined;
       if (!current) outcome = '';
     },
     send(message: string) {
@@ -371,6 +388,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       outcome = '';
     },
     dispose() {
+      if (!draft.sent && (current || outcome === 'unconfirmed')) draft.unsure = true;
       if (draft.sent && !draft.sent.doubt) { if (current) draft.sent.doubt = true; else draft.sent = undefined; }
       tap = undefined;
       clearTimeout(deadline);

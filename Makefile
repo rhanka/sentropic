@@ -1330,6 +1330,7 @@ test-instance test-instance-render: ci-test-env $(if $(CI),,build-api-tool-image
 		-v "$(CURDIR)/apps/instance:/source:ro" --tmpfs /workspace/apps/instance:mode=1777 \
 		-v "$(CURDIR)/packages/pages:/workspace/packages/pages:ro" \
 		-v "$(CURDIR)/packages/remote:/workspace/packages/remote:ro" \
+		-v "$(CURDIR)/packages/artifacts/nginx:/workspace/packages/artifacts/nginx:ro" \
 		$(API_TOOL_IMAGE) sh -ec 'cp -R /source/* apps/instance/; node --import ./apps/instance/preload.mjs --test $(if $(filter test-instance,$@),apps/instance/*.test.ts) apps/instance/deploy/*.test.mjs'
 
 test-instance-image: ci-test-env

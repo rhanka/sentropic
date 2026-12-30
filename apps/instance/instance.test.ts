@@ -18,6 +18,7 @@ import { serve } from './host.ts';
 import { probePath } from './relay.ts';
 import { onSigterm } from './shutdown.ts';
 import type { Entry } from './registry.ts';
+import { pages } from './uses/pages.ts';
 
 const port = randomInt(20000, 25998);
 const host = { health: port + 1, cpuMilli: 100, memoryMi: 128 };
@@ -61,6 +62,24 @@ const fake: Entry = {
 };
 const registry = new Map([['fake', fake], ['unused', { ...fake, load: async () => { throw Error('disabled'); } }]]);
 const parse = (data: unknown) => parseConfig(JSON.stringify(data), registry);
+
+test('Pages claims just the site pair or both configured host pairs', () => {
+  const siteHost = 'preprod.pages.sent-tech.ca';
+  const publicBase = 'preprod.pages-sent-tech.ca';
+  const siteHosts = [siteHost, '{uuid}.' + siteHost];
+  const hosts = [...siteHosts, publicBase, '{uuid}.' + publicBase];
+  const baseOptions = { OIDC_ISSUER: 'https://idp.example.test', PAGES_ARTIFACTS: 'on' };
+  const options = { ...baseOptions, PAGES_PUBLIC_BASE: publicBase, PAGES_REPORT_CONTACT: 'reports@example.test' };
+  const derived = { PUBLIC_URL: 'https://' + siteHost, PAGES_RAW_BASE: siteHost, PAGES_COMMENTS: 'on' };
+  assert.deepEqual(pages.parse({ ...baseOptions, PAGES_PUBLIC_BASE: siteHost }, siteHosts, '/'),
+    { ...baseOptions, PAGES_PUBLIC_BASE: siteHost, ...derived });
+  assert.deepEqual(pages.parse(options, hosts, '/'), { ...options, ...derived });
+  assert.throws(() => pages.parse(baseOptions, hosts, '/'));
+  assert.throws(() => pages.parse(options, siteHosts, '/'));
+  assert.throws(() => pages.parse(options, [...siteHosts, publicBase, 'other.example.test'], '/'));
+  assert.throws(() => pages.parse({ ...options, PAGES_REPORT_CONTACT: '' }, hosts, '/'));
+});
+
 test('closed config, redaction, duplicate keys and references before loading', () => {
   for (const patch of [{ version: 2 }, { secret: true }, { modules: [] }, { host: { ...host, health: port } },
   { migrations: [{ id: 'missing', target: 'secret' }] }]) assert.throws(() => parse({ ...file, ...patch }));

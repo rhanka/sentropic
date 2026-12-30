@@ -12,15 +12,19 @@ import { createReaderConsentService } from '@sentropic/artifacts/server/consent-
 import { decideGateB, type ReaderConsentRecord } from '@sentropic/artifacts/server/consent';
 import { maskEmailHint } from '@sentropic/artifacts/server/ports';
 import type { ReaderActivation, ReaderGate } from '../../core/src/ports/pages.ts';
+import type { FilesReport } from '../app.ts';
+import type { InsertionMark } from '../insertion-mark.ts';
 import type { SiteActor, SiteSession } from '../ports.ts';
 import { noncePattern } from '../reader-grant.ts';
 import { pageIdPattern } from '../../shell/svelte/host.ts';
 import { createIconCache, maxIconBytes, publishedIcon } from '../favicon.ts';
-import { RequestError } from '../router.ts';
+import { RequestError } from '../request-error.ts';
 import { type Body, createByteBudget, createDownloadPlaces, type DownloadLimits, pacedBody, permittedBody, readBody,
   releasingBody, SMALL_FILE_BYTES, wholeBody } from '../stream.ts';
-import { GRANT_COOKIE_NAME } from '@sentropic/artifacts/content/headers';
+import { GRANT_COOKIE_NAME, isPageType } from '@sentropic/artifacts/content/headers';
 import { approvedImportQuery, type ImportApproval } from './cutover.ts';
+import { createFileCheck } from './file-check.ts';
+import type { PublicPage } from './public-pages.ts';
 import { finalizeClient, principalOf, type PagesSharingOptions } from './sharing.ts';
 
 export const readerScope = 'pages.read';
@@ -33,11 +37,21 @@ export const readerScopeVersion = '1';
 /** Machine-readable outcome of a consent grant, mapped to status+code by the router. */
 export type ReaderGrantResult = 'granted' | 'page_not_found' | 'release_not_visible' | 'release_mismatch';
 
+/** Signs the address of one stored file, or of one range of it, for 60 seconds. Only the door of nginx has it. */
+export type SignGet = (input: { key: string; range?: string; versionId?: string }) => Promise<string>;
+
+/** What the door of nginx sends for one file: see `address`. */
+export type FileAddress = { status: number; headers: Record<string, string>; body?: unknown;
+  /** The streaming handler can answer this request. */ useHandle?: true;
+  /** A page without a byte: the caller sends the scripts alone. */ empty?: boolean;
+  /** A page whose scripts have no place: the caller refuses it. */ noPlace?: boolean;
+  file?: { object: string; account: string; range?: string; mark?: InsertionMark } };
+
 /** The object does not exist for this reader: 404, where a storage failure is 503. */
 export class MissingBlobError extends Error {}
 
 // The package's S3 adapter tells a missing object from a failure by this message alone.
-const isMissing = (error: unknown) => error instanceof MissingBlobError ||
+export const isMissing = (error: unknown) => error instanceof MissingBlobError ||
   (error instanceof Error && / is missing for a compatibility read$/.test(error.message));
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -61,8 +75,11 @@ export type PagesReaderOptions = PagesSharingOptions & {
     blobs: Required<Pick<ContentHandlerDeps['blobs'], 'openBlobBody'>>;
   };
   profileDigest: string;
+  report?: (event: FilesReport) => void;
   /** Lowers the limits of the open downloads in tests. */
   downloads?: DownloadLimits;
+  /** Says whether a page is open to everyone. Absent: no page is. */
+  publicPage?: (artifactId: string) => Promise<PublicPage | undefined>;
 };
 
 export function createPagesReader(options: PagesReaderOptions, site: string, secret: Uint8Array, sessionPool = options.pool) {
@@ -185,14 +202,9 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
 
   const denied = async () => { throw new Error('The Pages reader only streams published files'); };
 
-  /**
-   * One request through the package's content handler, which checks the grant and the live rights,
-   * finds the file and opens S3 without reading it. The handler answers 404 to every S3 failure, so
-   * the failure is kept aside: the caller answers 503 after its own last access check.
-   */
-  async function open(request: ContentRequest) {
-    let failure: unknown;
-    const handler = createContentHandler({ ...content, baseDomain, grants, tickets, isApprovedAccount: approved,
+  /** The package's content handler, which checks the grant and the live rights and finds the file. */
+  const contentHandler = (onFailure: (error: unknown) => void = () => undefined) =>
+    createContentHandler({ ...content, baseDomain, grants, tickets, isApprovedAccount: approved,
       // Pages publishes no pinned release: every read is the package's bounded streamed read. A pinned
       // release would answer 404 without a request to S3.
       versions: { openVersionStream() { throw new Error('Pages has no pinned release'); } },
@@ -205,18 +217,140 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
             // A range cannot be checked against the digest of the whole file, only its length can.
             return pacedBody(opened, range ? undefined : key.slice(key.lastIndexOf('/') + 1));
           } catch (error) {
-            if (!isMissing(error)) failure = error;
+            if (!isMissing(error)) onFailure(error);
             throw error;
           }
         } } });
+
+  /**
+   * One request through the content handler, which opens S3 without reading it. The handler answers 404 to
+   * every S3 failure, so the failure is kept aside: the caller answers 503 after its own last access check.
+   */
+  async function open(request: ContentRequest) {
+    let failure: unknown;
+    const handler = contentHandler((error) => { failure = error; });
     return { ...await handler.handle(request), failed: failure !== undefined };
   }
   // Every S3 read of this reader takes a place first: files, HEAD and icons.
   const takePlace = createDownloadPlaces(options.downloads);
   const holdBytes = createByteBudget(options.downloads?.heldBytes);
   const iconCache = createIconCache();
+  const { check: checkFile } = createFileCheck({ open: (key) => content.blobs.openBlobBody(key), takePlace, report: options.report });
+  /** The pages already reported without a place for the scripts, by content. */
+  const placeless = new Set<string>();
+
+  /** The shared access checks for a reader grant on both delivery paths. */
+  function readingOf(selector: string, token: string) {
+    const claims = claimsOf(token);
+    if (!claims) return;
+    const { artifactId, releaseId = '', subjectId } = claims;
+    const consented = async () => (await evaluateGate(artifactId, subjectId)).allowed;
+    return { artifactId, releaseId, subjectId,
+      async permitted() {
+        const page = await select(selector, subjectId);
+        return page?.artifactId === artifactId && page.releaseId === releaseId && await consented();
+      },
+      // During a download: the live right of the claims verified above. The grant, valid for 55 s, and the
+      // session are not checked again; a new release does not cut the download of this one. All as before.
+      entitled: async () => await content.lifecycle.getReleaseState(releaseId) === 'ready' &&
+        !!await readable(artifactId, subjectId) && await consented(),
+    };
+  }
+
+  /**
+   * The common end of every read of a file: a place, S3, then the rights again. `permitted` is asked before
+   * the answer has a status, `entitled` during a long download.
+   */
+  async function deliver(request: ContentRequest, { account, takePlace, holdBytes, permitted, entitled }: {
+    account: string; takePlace: ReturnType<typeof createDownloadPlaces>; holdBytes: ReturnType<typeof createByteBudget>;
+    permitted: () => Promise<boolean>; entitled: () => Promise<boolean>;
+  }, signal?: AbortSignal) {
+    const place = await takePlace(account, signal);
+    if (!place) {
+      if (signal?.aborted) return;
+      throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
+    }
+    let body: Body | undefined;
+    let handedOver = false;
+    try {
+      if (place.waited && !await permitted()) return;
+      const result = await open(request);
+      body = result.stream && releasingBody(result.stream, place.release);
+      let failure: unknown;
+      let whole = false;
+      const length = Number(result.headers['content-length']);
+      if (body && length <= SMALL_FILE_BYTES) {
+        // Read whole and verified: S3 is closed and the place is free. The bytes count until they are sent.
+        const free = holdBytes(length);
+        try {
+          if (!free) throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
+          body = releasingBody(wholeBody(await readBody(body, SMALL_FILE_BYTES, signal)), free);
+          whole = true;
+        } catch (error) {
+          free?.();
+          failure = error;
+        }
+        if (signal?.aborted) return;
+      }
+      // A file read whole has its first chunk ready: the check of the caller follows at once.
+      if (!whole && !await permitted()) return;
+      if (result.failed) throw new RequestError(503, 'storage_unavailable');
+      if (failure) throw failure;
+      handedOver = body !== undefined;
+      return { ...result, stream: body && permittedBody(body, entitled), permitted };
+    } finally {
+      if (!handedOver) {
+        await body?.cancel?.();
+        place.release();
+      }
+    }
+  }
+
+  // Visitors without an account never use the places above. 48 answers at once hold 12 MiB of small files at most.
+  const takeVisitorPlace = createDownloadPlaces({ max: 20, perAccount: 5 });
+  // One page takes 36 of them at most: some are always left for the other pages.
+  const takeAnswer = createDownloadPlaces({ max: 48, perAccount: 36, queue: 0 });
+  const holdVisitorBytes = createByteBudget(48 * SMALL_FILE_BYTES);
+
+  /** The decision for a visitor without an account. An error means that the page is not open. */
+  async function publicPage(artifactId: string) {
+    try { return await options.publicPage?.(artifactId); } catch { return; }
+  }
+
+  /**
+   * Opens one file of the version that `publicPage` returned, by the address of this version: it may not be the
+   * present one. The grant is made here for the owner and never leaves. Empty when the page has closed or changed its version meanwhile.
+   */
+  async function rawPublic({ artifactId, releaseId, ownerId, visibility }: PublicPage,
+    request: Omit<ContentRequest, 'host' | 'cookie' | 'actorId' | 'ticket'>, signal?: AbortSignal) {
+    const answer = await takeAnswer(artifactId, signal);
+    if (!answer) {
+      if (signal?.aborted) return;
+      throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
+    }
+    let stream: Body | undefined;
+    try {
+      const grant = grants.issue({ subjectId: ownerId, artifactId, releaseId });
+      // Visitors only get the accepted version, under the setting it was opened with: a long download ends with either.
+      const permitted = async () => {
+        const page = await publicPage(artifactId);
+        return page?.releaseId === releaseId && page.visibility === visibility;
+      };
+      const result = await deliver({ ...request, host: new URL(originFor(releaseId)).host, cookie: `${GRANT_COOKIE_NAME}=${grant}` }, {
+        account: artifactId, takePlace: takeVisitorPlace, holdBytes: holdVisitorBytes,
+        permitted, entitled: permitted }, signal);
+      stream = result?.stream && releasingBody(result.stream, answer.release);
+      return result && { ...result, stream };
+    } finally {
+      if (!stream) answer.release();
+    }
+  }
+
+  const claimsOf = (token: string) => { try { return grants.verify(token); } catch { return; } };
 
   return {
+    /** Absent when no page can be open to everyone. */
+    visitors: options.publicPage && { publicPage, rawPublic, holdsGrant: (token: string) => !!claimsOf(token) },
     resolve, select, evaluateGate, issue, redeem, grantAge: CONTENT_GRANT_TTL_SECONDS,
     sessions: {
       async issue(id: string, session: SiteSession) {
@@ -329,58 +463,45 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
      * asks `permitted`, and only then gives the answer a status: S3 may have taken long to send it.
      */
     async raw(selector: string, request: ContentRequest, token: string, signal?: AbortSignal) {
-      let claims;
-      try { claims = grants.verify(token); } catch { return; }
-      const permitted = async () => {
-        const page = await select(selector, claims.subjectId);
-        return page?.artifactId === claims.artifactId && page.releaseId === claims.releaseId &&
-          (await evaluateGate(page.artifactId, claims.subjectId)).allowed;
-      };
-      // During a download: the live right of the claims verified above. The grant, valid for 55 s, and the
-      // session are not checked again; a new release does not cut the download of this one. All as before.
-      const { artifactId, releaseId = '', subjectId } = claims;
-      const entitled = async () => await content.lifecycle.getReleaseState(releaseId) === 'ready' &&
-        !!await readable(artifactId, subjectId) && (await evaluateGate(artifactId, subjectId)).allowed;
+      const reading = readingOf(selector, token);
+      if (!reading) return;
+      const { subjectId, permitted, entitled } = reading;
       if (!await permitted()) return;
-      const place = await takePlace(subjectId, signal);
-      if (!place) {
-        if (signal?.aborted) return;
-        throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
+      return deliver(request, { account: subjectId, takePlace, holdBytes, permitted, entitled }, signal);
+    },
+    /**
+     * One published file for the door of nginx: its headers and a signed address, never its bytes. The right
+     * is checked before the file and again after the wait, just before the address is signed.
+     */
+    async address(selector: string, request: ContentRequest, token: string, signGet: SignGet,
+      signal?: AbortSignal): Promise<FileAddress | undefined> {
+      const reading = readingOf(selector, token);
+      if (!reading || !await reading.permitted()) return;
+      const file = await contentHandler().describe(request);
+      const { status, headers, body, key, digest: sha256, size, range, versionId } = file;
+      const described = { status, headers, body };
+      if (file.useHandle) return { ...described, useHandle: true };
+      if (request.method === 'HEAD' || (status !== 200 && status !== 206)) return described;
+      if (!key || !sha256 || size === undefined) throw new Error('Pages cannot describe a published file');
+      const page = isPageType(file.mimeType ?? '');
+      if (page && !size) return { ...described, empty: true };
+      const account = digest(reading.subjectId);
+      const checked = await checkFile({ key, digest: sha256, size, account, html: page, signal });
+      if (signal?.aborted || !await reading.permitted()) return;
+      if (!checked.ok) {
+        if (checked.reason === 'busy') throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
+        throw new RequestError(503, 'storage_unavailable');
       }
-      let body: Body | undefined;
-      let handedOver = false;
-      try {
-        if (place.waited && !await permitted()) return;
-        const result = await open(request);
-        body = result.stream && releasingBody(result.stream, place.release);
-        let failure: unknown;
-        let whole = false;
-        const length = Number(result.headers['content-length']);
-        if (body && length <= SMALL_FILE_BYTES) {
-          // Read whole and verified: S3 is closed and the place is free. The bytes count until they are sent.
-          const free = holdBytes(length);
-          try {
-            if (!free) throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
-            body = releasingBody(wholeBody(await readBody(body, SMALL_FILE_BYTES, signal)), free);
-            whole = true;
-          } catch (error) {
-            free?.();
-            failure = error;
-          }
-          if (signal?.aborted) return;
+      if (checked.noPlace) {
+        if (!placeless.has(sha256)) {
+          placeless.add(sha256);
+          const { artifactId, releaseId } = reading;
+          options.report?.({ kind: 'no-place', pageId: artifactId, reason: checked.noPlace,
+            current: (await content.publication.getCurrent(artifactId))?.releaseId === releaseId });
         }
-        // A file read whole has its first chunk ready: the check of the caller follows at once.
-        if (!whole && !await permitted()) return;
-        if (result.failed) throw new RequestError(503, 'storage_unavailable');
-        if (failure) throw failure;
-        handedOver = body !== undefined;
-        return { ...result, stream: body && permittedBody(body, entitled), permitted };
-      } finally {
-        if (!handedOver) {
-          await body?.cancel?.();
-          place.release();
-        }
+        return { ...described, noPlace: true };
       }
+      return { ...described, file: { object: await signGet({ key, range, versionId }), account, range, mark: checked.mark } };
     },
   };
 }
