@@ -16,7 +16,7 @@ import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
 import { startStorage } from './fixtures/v0/storage-http.ts';
 import { client, publishAndRead, readPublishedPage, signIn, site } from './fixtures/v0/server-http.ts';
-import { followLine, followListenText, followSessionName } from '../shell/svelte/src/comment-labels.ts';
+import { followView } from '../shell/svelte/src/comment-labels.ts';
 import type { ReaderFollowState } from '../shell/svelte/src/reader-follow.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -428,56 +428,54 @@ const followOf = (state: ReaderFollowState['state'], extra: Partial<ReaderFollow
   receivedAt: null, refreshedAt: null, ...extra,
 });
 
-test('the follow line names each listener state in both languages', () => {
-  const onLine = followOf('on', { waiting: 2, receivedAt: at(29, 9, 24) });
-  assert.equal(followLine(onLine, 'fr', followNow)?.text,
-    'desk écoute cette page · 2 commentaires sans réponse · reçu à 09:24');
-  assert.equal(followLine(onLine, 'en', followNow)?.text,
-    'desk is listening to this page · 2 unanswered comments · received at 9:24 AM');
-  assert.equal(followLine(onLine, 'en', followNow)?.title, 'claude:desk:0123456789ab');
-  assert.deepEqual(followLine(onLine, 'fr', followNow)?.actions.map(action => action.kind), ['stop']);
-  assert.equal(followLine(followOf('quiet'), 'fr', followNow)?.text, 'desk n’écoute plus depuis 09:12');
-  assert.equal(followLine(followOf('quiet'), 'en', followNow)?.text, 'desk stopped listening at 9:12 AM');
-  assert.match(followLine(followOf('quiet', { lastSeen: at(28, 9, 12) }), 'fr', followNow)?.text ?? '', /depuis le 28 .* à 09:12/);
-  assert.match(followLine(followOf('quiet', { lastSeen: at(28, 9, 12) }), 'en', followNow)?.text ?? '', /stopped listening on \w+ 28 at 9:12 AM/);
-  assert.equal(followLine(followOf('quiet', { lastSeen: null }), 'fr', followNow)?.text,
-    'desk : aucun contact depuis le redémarrage');
-  assert.equal(followLine(followOf('quiet', { session: null, lastSeen: null }), 'en', followNow)?.text,
-    'No contact since the site restarted');
-  assert.deepEqual(followLine(followOf('quiet'), 'fr', followNow)?.actions.map(action => action.kind), ['listen', 'stop']);
-  assert.equal(followLine(followOf('nobody', { session: null, lastSeen: null }), 'fr', followNow)?.text,
-    'Aucune session n’écoute cette page');
-  assert.equal(followLine(followOf('nobody', { session: null, lastSeen: null }), 'en', followNow)?.text,
-    'No session is listening to this page');
-  assert.equal(followLine(followOf('nobody', { session: null, lastSeen: null }), 'fr', followNow)?.actions[0].label,
-    'Dire à une session');
+test('the agent icon status is short, in tu form, in both languages', () => {
+  const url = 'https://example.test/p/1';
+  const view = (state: ReaderFollowState, language: 'fr' | 'en') => followView(state, language, url, followNow);
+  const on = followOf('on', { waiting: 2, receivedAt: at(29, 9, 24) });
+  assert.equal(view(on, 'fr')?.status, '\u00c0 l\u2019\u00e9coute \u00b7 2 en attente');
+  assert.equal(view(on, 'en')?.status, 'Listening \u00b7 2 waiting');
+  assert.equal(view(on, 'fr')?.title, 'Re\u00e7u \u00e0 09:24');
+  assert.equal(view(on, 'en')?.title, 'Received at 9:24 AM');
+  assert.equal(view(on, 'fr')?.icon, 'agent');
+  assert.deepEqual(view(on, 'fr')?.action, { kind: 'stop', label: 'Suspendre' });
+  assert.deepEqual(view(on, 'en')?.action, { kind: 'stop', label: 'Pause' });
+  assert.equal(view(followOf('quiet'), 'fr')?.status, 'Absent depuis 09:12');
+  assert.equal(view(followOf('quiet'), 'en')?.status, 'Away since 9:12 AM');
+  assert.equal(view(followOf('quiet'), 'fr')?.icon, 'clock');
+  assert.equal(view(followOf('quiet', { lastSeen: null }), 'fr')?.status, 'Absent');
+  assert.equal(view(followOf('quiet', { lastSeen: null }), 'en')?.status, 'Away');
+  assert.equal(view(followOf('quiet', { lastSeen: null }), 'fr')?.title,
+    `Dis \u00e0 ta session : \u00ab \u00c9coute cette page \u00bb ${url}`);
+  assert.equal(view(followOf('nobody', { session: null, lastSeen: null }), 'fr')?.status, 'Aucun agent');
+  assert.equal(view(followOf('nobody', { session: null, lastSeen: null }), 'en')?.status, 'No agent');
+  assert.equal(view(followOf('nobody', { session: null, lastSeen: null }), 'fr')?.action, undefined);
+  assert.equal(view(followOf('quiet', { lastSeen: null, waiting: 3 }), 'fr')?.status, 'Absent \u00b7 3 en attente');
+  for (const state of [on, followOf('quiet'), followOf('quiet', { lastSeen: null }),
+    followOf('stopped', { waiting: 1 }), followOf('nobody', { session: null, lastSeen: null, waiting: 3 })]) {
+    for (const language of ['fr', 'en'] as const) {
+      const shown = view(state, language);
+      assert.ok((shown?.status.length ?? 99) <= 30, `status of 30 characters at most: ${shown?.status}`);
+      assert.ok(!/vous/i.test(`${shown?.status} ${shown?.title ?? ''}`), 'never vous');
+    }
+  }
 });
 
-test('the follow line stops and resumes sending, with its help text', () => {
+test('the agent icon resumes a stopped sending, with its short status', () => {
   const stopped = followOf('stopped', { waiting: 1 });
-  assert.equal(followLine(stopped, 'fr', followNow)?.text, 'Envoi arrêté · 1 commentaire sans réponse');
-  assert.equal(followLine(stopped, 'en', followNow)?.text, 'Sending stopped · 1 unanswered comment');
-  assert.deepEqual(followLine(stopped, 'fr', followNow)?.actions, [{ kind: 'resume', label: 'Reprendre l’envoi',
-    title: 'Les commentaires en attente seront envoyés.' }]);
-  assert.deepEqual(followLine(stopped, 'en', followNow)?.actions, [{ kind: 'resume', label: 'Resume sending',
-    title: 'Comments that are waiting will be sent.' }]);
-  assert.equal(followLine(followOf('on'), 'fr', followNow)?.actions[0].label, 'Arrêter l’envoi');
-  assert.equal(followLine(followOf('on'), 'en', followNow)?.actions[0].label, 'Stop sending');
+  assert.equal(followView(stopped, 'fr', '', followNow)?.status, 'Suspendu \u00b7 1 en attente');
+  assert.equal(followView(stopped, 'en', '', followNow)?.status, 'Paused \u00b7 1 waiting');
+  assert.equal(followView(stopped, 'fr', '', followNow)?.icon, 'pause');
+  assert.deepEqual(followView(stopped, 'fr', '', followNow)?.action, { kind: 'resume', label: 'Reprendre' });
+  assert.deepEqual(followView(stopped, 'en', '', followNow)?.action, { kind: 'resume', label: 'Resume' });
 });
 
-test('the follow line leaves the number out when it is not known, and shows nothing to another reader', () => {
-  assert.equal(followLine(followOf('on', { waiting: 'unknown' }), 'fr', followNow)?.text, 'desk écoute cette page');
-  assert.equal(followLine(followOf('on', { waiting: 0 }), 'en', followNow)?.text, 'desk is listening to this page');
-  assert.equal(followLine(followOf('on', { waiting: 'partial' }), 'fr', followNow)?.text,
-    'desk écoute cette page · des commentaires sans réponse');
-  assert.equal(followLine(followOf('on', { waiting: 'partial' }), 'en', followNow)?.text,
-    'desk is listening to this page · some comments are still unanswered');
-  assert.equal(followLine(null, 'fr', followNow), null, 'no follow for another reader, no line');
-  assert.equal(followLine(null, 'en', followNow), null);
-  assert.equal(followSessionName('claude:desk:0123456789ab'), 'desk');
-  assert.equal(followSessionName('desk'), 'desk');
-  assert.equal(followListenText('fr', 'https://example.test/p/1'), 'Dites à votre session : « Écoute cette page » https://example.test/p/1');
-  assert.equal(followListenText('en', 'https://example.test/p/1'), 'Tell your session: “Listen to this page” https://example.test/p/1');
+test('the agent icon leaves the number out when unknown, and shows nothing to another reader', () => {
+  assert.equal(followView(followOf('on', { waiting: 'unknown' }), 'fr', '', followNow)?.status, '\u00c0 l\u2019\u00e9coute');
+  assert.equal(followView(followOf('on', { waiting: 0 }), 'en', '', followNow)?.status, 'Listening');
+  assert.equal(followView(followOf('on', { waiting: 'partial' }), 'fr', '', followNow)?.status, '\u00c0 l\u2019\u00e9coute \u00b7 \u2026 en attente');
+  assert.equal(followView(followOf('on', { waiting: 'partial' }), 'en', '', followNow)?.status, 'Listening \u00b7 \u2026 waiting');
+  assert.equal(followView(null, 'fr', '', followNow), null, 'no follow for another reader, no icon');
+  assert.equal(followView(null, 'en', '', followNow), null);
 });
 
 test('the open page asks the context again when its panel opens after loading', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
@@ -501,7 +499,7 @@ test('the open page asks the context again when its panel opens after loading', 
   const frame = page.frameLocator('iframe.published-page');
   await frame.getByRole('heading', { name: 'Published page' }).waitFor({ timeout: 30_000 });
   await page.getByRole('button', { name: /Comments/ }).click();
-  await page.getByText('No session is listening to this page').waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: /No agent/ }).waitFor({ timeout: 30_000 });
   await page.waitForFunction(() => (window as unknown as { __contexts?: number }).__contexts !== undefined
     && (window as unknown as { __contexts?: number }).__contexts! >= 2, undefined, { timeout: 30_000 });
 });
