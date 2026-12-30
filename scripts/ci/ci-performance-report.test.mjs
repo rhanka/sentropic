@@ -94,7 +94,7 @@ test('should retain every API shard and all artifact lanes in the actual workflo
   // CI10-S4 wave: every member starts at t0, longest measured shards first.
   assert.equal(workflow.jobs['test-api-unit-integration'].strategy['max-parallel'], matrix.length);
   assert.deepEqual(matrix.map(row => [row.suite, row.app_shard ?? row.endpoints_shard ?? row.unit_shard].filter(v => v !== undefined).join(':')), [
-    'remote-browser', 'remote-migration', 'remote-heartbeat', 'remote-locks', 'remote-packed', 'pages-postgres', 'pages-joint',
+    'remote-browser', 'remote-migration', 'remote-heartbeat', 'remote-locks', 'remote-packed', 'pages-postgres-frame', 'pages-postgres', 'pages-joint',
     'app-cluster-mesh:1', 'app-cluster-mesh:2',
     'endpoints:8', 'endpoints:2', 'endpoints:3', 'endpoints:4', 'endpoints:6', 'endpoints:5', 'endpoints:1', 'endpoints:7',
     'unit:1', 'unit:2', 'unit:3', 'unit:4',

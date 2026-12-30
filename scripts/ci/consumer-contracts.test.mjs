@@ -416,7 +416,7 @@ test('should require every covering validation for a private zero-edge package',
   const verdict = selectConsumers({ kind: 'internal-fix', slugs: ['remote'], boundaries });
   assert.equal(verdict.selection, 'boundary');
   assert.equal(verdict.fastPath, false);
-  const members = ["api-static (remote)","test-api-unit-integration (remote-locks)","test-api-unit-integration (remote-packed)","test-api-unit-integration (remote-migration)","test-api-unit-integration (remote-heartbeat)","test-api-unit-integration (remote-browser)","api-static (pages)","test-api-unit-integration (pages-joint)","test-api-unit-integration (pages-postgres)"];
+  const members = ["api-static (remote)","test-api-unit-integration (remote-locks)","test-api-unit-integration (remote-packed)","test-api-unit-integration (remote-migration)","test-api-unit-integration (remote-heartbeat)","test-api-unit-integration (remote-browser)","api-static (pages)","test-api-unit-integration (pages-joint)","test-api-unit-integration (pages-postgres)","test-api-unit-integration (pages-postgres-frame)"];
   assert.deepEqual(jobs(verdict), members);
   // Mixing with an unowned or non-standalone package stays fail-closed (full).
   for (const extra of ['mcp-connector-slack', 'mcp-broker']) {
