@@ -29,25 +29,26 @@ test('origin labels distinguish people, unknown origin and approvals in both lan
   });
   const { commentOriginLabel: label, commentApprovalLabels } = await import('../shell/svelte/src/comment-labels.ts');
   const approval = { by: 'author', at: new Date(2026, 11, 28, 17, 41).toISOString(), sameText: true };
-  assert.equal(label('page', null, '', '', 'fr', false), undefined);
-  assert.deepEqual(label(undefined, null, '', '', 'fr', false), { text: 'Origine inconnue' });
-  assert.deepEqual(label('unknown', null, '', '', 'en', false), { text: 'Unknown origin' });
-  assert.deepEqual(label('ai', null, '', '', 'fr', true), { text: 'Écrit par une IA, pas encore validé' });
-  assert.deepEqual(label('ai', null, '', '', 'en', false), { text: 'Written by an AI, not approved yet' });
-  assert.deepEqual(label('ai_approved', approval, 'Maya', 'author', 'fr', false), {
-    text: 'Écrit par une IA, validé par vous', date: 'le 28 déc. à 17:41',
+  assert.equal(label('page', null, '', '', 'fr'), undefined);
+  assert.deepEqual(label(undefined, null, '', '', 'fr'), { text: 'Origine inconnue' });
+  assert.deepEqual(label('unknown', null, '', '', 'en'), { text: 'Unknown origin' });
+  assert.deepEqual(label('ai', null, 'Maya', '', 'fr'),
+    { text: 'Agent de Maya', title: 'Écrit par une IA, pas encore validé' });
+  assert.deepEqual(label('ai', null, 'Maya', '', 'en'),
+    { text: 'Maya\u2019s agent', title: 'Written by an AI, not approved yet' });
+  assert.deepEqual(label('ai_approved', approval, 'Maya', 'author', 'fr'), {
+    text: 'Agent de Maya', title: 'Écrit par une IA, validé par toi le 28 déc. à 17:41',
   });
-  assert.deepEqual(label('ai_approved', { ...approval, sameText: false }, 'Maya', 'guest', 'en', false), {
-    text: 'Written by an AI, edited and approved by Maya', date: 'on Dec 28 at 5:41 PM',
-  });
-  assert.deepEqual(label('ai_approved', approval, 'Maya', 'guest', 'en', true), {
-    text: 'Written by an AI, approved',
+  assert.deepEqual(label('ai_approved', { ...approval, sameText: false }, 'Maya', 'guest', 'en'), {
+    text: 'Maya\u2019s agent',
+    title: 'Written by an AI, edited and approved by Maya on Dec 28 at 5:41 PM',
   });
   const morning = new Date(2026, 11, 28, 9, 14, 27).toISOString();
   const fr = commentApprovalLabels('fr', morning);
   const en = commentApprovalLabels('en', morning);
   assert.equal(fr.name, 'Valider le commentaire du 28 déc. à 09:14:27');
   assert.equal(en.name, 'Approve the comment of Dec 28 at 9:14:27 AM');
-  assert.equal(fr.hiddenCharacters, 'Ce texte contient des caractères invisibles. Réécrivez-le pour le valider.');
+  assert.equal(fr.hiddenCharacters, 'Ce texte contient des caractères invisibles. Réécris-le pour le valider.');
+  assert.equal('help' in fr, false, 'the opposed buttons carry no sentence of their own');
   assert.equal(en.hiddenCharacters, 'This text contains invisible characters. Rewrite it to approve it.');
 });
