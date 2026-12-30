@@ -10,11 +10,12 @@ import { publishAndRead, site, testHtml } from './fixtures/v0/server-http.ts';
 const databaseUrl = process.env.DATABASE_URL;
 const { privateKey } = generateKeyPairSync('ed25519');
 const key = createPublicKey(privateKey).export({ format: 'jwk' }).x as string;
+const expectedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
 
 test('the owner accepts a key for seven days; a writer who is not the owner gets not_found and no row', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
   const { call, sign, idp, db } = await startReaderStack(t, 'pages_follow_tool');
   const owner = await sign('owner', 'Ada Owner');
-  const { artifactId } = await publishAndRead(call, owner, testHtml);
+  const { artifactId } = await publishAndRead(call, owner, testHtml, expectedHtml);
   const rows = createFollowRows(db, 'pages-preprod');
   const agent = async (sub: string, scope = 'pages:artifacts:read pages:artifacts:write') => {
     const token = await idp.accessToken({ sub, aud: site + '/api/v1/mcp/apps/pages', scope, client_id: 'pages-mcp' });
@@ -39,7 +40,7 @@ test('the owner accepts a key for seven days; a writer who is not the owner gets
   const ownerPrincipal = principalOf({ iss: idp.issuer, sub: 'owner' } as SiteActor);
   assert.equal((await rows.find(artifactId, key))?.principal, ownerPrincipal);
   // A writer on their own page is not the owner of this one.
-  await publishAndRead(call, await sign('guest', 'Bob Guest'), testHtml);
+  await publishAndRead(call, await sign('guest', 'Bob Guest'), testHtml, expectedHtml);
   const guest = await agent('guest');
   const refused = await guest('follow', { key });
   assert.equal(code(refused), 'not_found');
