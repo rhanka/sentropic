@@ -53,4 +53,5 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
 - [ ] **Final gates**: `validate-web-sessions`, `validate-llm-mesh`, review by another model family, owner's trial.
   - [x] Apply the P1 follow-up corrections with synthetic regressions.
   - [x] Add the five-site Chromium trial to the candidate workflow.
+  - [x] Package 0.9.1 with the installation guide, permissions and checksums.
   - [ ] Pass the GitHub Chromium trial.
