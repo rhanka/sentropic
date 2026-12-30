@@ -1,6 +1,7 @@
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import { titled } from '../catalogue/naming.ts';
 import type { SessionRow } from '../catalogue/naming.ts';
+import type { Delivery } from './delivery.ts';
 
 /** A text that left, or that waits for control: until its end is known the field holds it alone, and nobody changes it. */
 export interface Sent {
@@ -14,7 +15,13 @@ export interface Sent {
   shown?: boolean;
 }
 /** What a person wrote in a field and has not sent, or what left it without an answer. */
-export interface Draft { text: string; sent?: Sent; /** The person took back a text that may have arrived: it is said until a text arrives. */ unsure?: boolean }
+export interface Draft {
+  text: string;
+  sent?: Sent;
+  /** The person took back a text that may have arrived: it is said until a text arrives. */
+  unsure?: boolean;
+  deliveries?: Delivery[];
+}
 export interface Drafts { readonly conversation: Draft; readonly terminal: Draft }
 /** The session of these texts: its last row, and the last one that gave it a title. */
 interface Kept extends Drafts { readonly nodeId: string; row: SessionRow; named: SessionRow }
@@ -48,7 +55,7 @@ export function draftBook(lose: (text: string, from: Kept) => void = () => {}) {
       if (found) {
         if (found.conversation.text) lose(found.conversation.text, found);
         found.conversation.text = found.terminal.text = '';
-        found.conversation.sent = found.conversation.unsure = undefined;
+        found.conversation.sent = found.conversation.unsure = found.conversation.deliveries = undefined;
       }
       kept.delete(key(nodeId, sid));
     },
