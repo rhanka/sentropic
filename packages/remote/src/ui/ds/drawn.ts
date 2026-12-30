@@ -5,15 +5,25 @@ import type { ChatText } from './contract.ts';
 
 export type Win = Window & typeof globalThis;
 
+function clearLogFocus(this: HTMLElement): void {
+  this.removeEventListener('blur', onLogBlur);
+  this.removeEventListener('keydown', clearLogFocus, true);
+  this.removeAttribute('data-programmatic-focus');
+}
+
+function onLogBlur(this: HTMLElement): void {
+  if (this.ownerDocument.activeElement !== this) clearLogFocus.call(this);
+}
+
 /** Keep the log in keyboard reach when the page moves focus to it. */
 export function focusLog(log: HTMLElement): void {
   const doc = log.ownerDocument;
   if (doc.activeElement === log) return;
   log.setAttribute('data-programmatic-focus', '');
+  log.addEventListener('blur', onLogBlur);
+  log.addEventListener('keydown', clearLogFocus, true);
   log.focus({ preventScroll: true });
-  const clear = () => log.removeAttribute('data-programmatic-focus');
-  if (doc.activeElement === log) log.addEventListener('blur', clear, { once: true });
-  else clear();
+  if (doc.activeElement !== log) clearLogFocus.call(log);
 }
 
 /** A node with its class and its text. Never markup: the texts of a session come from outside. */

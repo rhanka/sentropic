@@ -37,6 +37,7 @@
 - [x] **Lot 1 — Conversation focus**
   - [x] Preserve history control focus through loading and suppress the outline during programmatic focus transfers.
   - [x] Cover loading, focus restoration and keyboard entry in `packages/remote/tests/browser-gate/phone.browser.ts`.
+  - [x] Retain the focus mark on window blur and restore the outline on keydown, with coverage in `packages/remote/tests/browser-gate/pane.browser.ts`.
 - [ ] **Lot 2 — Responsive typography**
   - [x] Apply the desktop and phone font metrics while retaining touch target minimums.
   - [x] Cover computed styles, keyboard scrolling and narrow layouts in `packages/remote/tests/browser-gate/pane.browser.ts`.
