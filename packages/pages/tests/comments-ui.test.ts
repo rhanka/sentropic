@@ -10,6 +10,8 @@ import { createCommentsPgDriver } from '../server/comments/driver.ts';
 import { applyCommentsMigrations } from '../server/comments/migrate.ts';
 import { buildInstallScript } from '../server/v1/migrations/runner.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
+import { commentsClient } from './fixtures/v0/comments-client.ts';
+import { startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
 import { startStorage } from './fixtures/v0/storage-http.ts';
@@ -476,4 +478,30 @@ test('the follow line leaves the number out when it is not known, and shows noth
   assert.equal(followSessionName('desk'), 'desk');
   assert.equal(followListenText('fr', 'https://example.test/p/1'), 'Dites à votre session : « Écoute cette page » https://example.test/p/1');
   assert.equal(followListenText('en', 'https://example.test/p/1'), 'Tell your session: “Listen to this page” https://example.test/p/1');
+});
+
+test('the open page asks the context again when its panel opens after loading', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+  const { call, sign, port } = await startReaderStack(t, 'pages_follow_panel');
+  const owner = await sign('owner', 'Ada Owner');
+  const html = '<!doctype html><title>Follow panel</title><h1 data-anchor-id="heading">Published page</h1>';
+  const expectedHtml = html.replace('<!doctype html>', '<!doctype html>' + agentTag);
+  const { artifactId } = await publishAndRead(call, owner, html, expectedHtml);
+  await (await commentsClient(call, owner, artifactId)).create('a question');
+  const page = await openPagesBrowser(t, port, owner);
+  await page.addInitScript(() => {
+    const counted = window as unknown as { __contexts?: number };
+    counted.__contexts = 0;
+    const original = window.fetch.bind(window);
+    window.fetch = async (...args: Parameters<typeof fetch>) => {
+      if (String(args[0]).includes('/context')) counted.__contexts = (counted.__contexts ?? 0) + 1;
+      return original(...args);
+    };
+  });
+  await page.goto(`${site}/p/${artifactId}`);
+  const frame = page.frameLocator('iframe.published-page');
+  await frame.getByRole('heading', { name: 'Published page' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: /Comments/ }).click();
+  await page.getByText('No session is listening to this page').waitFor({ timeout: 30_000 });
+  await page.waitForFunction(() => (window as unknown as { __contexts?: number }).__contexts !== undefined
+    && (window as unknown as { __contexts?: number }).__contexts! >= 2, undefined, { timeout: 30_000 });
 });
