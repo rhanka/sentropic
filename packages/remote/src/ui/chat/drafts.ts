@@ -6,6 +6,8 @@ import type { DraftFile, FileReason } from './files.ts';
 
 /** A text that left, or that waits for control: until its end is known the field holds it alone, and nobody changes it. */
 export interface Sent {
+  /** Control epoch under which the attachment text may have left. */
+  fileEpoch?: number;
   /** It may have arrived. Without this, it is on its way. */
   doubt?: boolean;
   /** Why the workstation refused the last retry. */

@@ -56,7 +56,7 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
     draft, back, running, actionKey, why, fieldWhy, stopNotice, hint: hint === why ? '' : hint, controlNotice: commands.controlNotice,
     disabled: closed && !draft, readOnly,
     blocked: closed || (reach === 'off' && !commands.seen) || reach === 'over' ||
-      (running ? stopping : commands.shut || reach === 'asking' || !!reason || !draft.trim()),
+      (running ? stopping : commands.shut || reach === 'asking' || !!reason || (!draft.trim() && !commands.hasFiles)),
   };
 }
 

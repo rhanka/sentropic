@@ -1,6 +1,7 @@
 import type { MessageKey } from '../i18n/messages.ts';
 import { t } from '../i18n/text.ts';
 import type { Message } from './model.ts';
+import type { FileLabel } from './files.ts';
 
 export type DeliveryStatus = 'pending' | 'applied' | 'refused' | 'kept' | 'uncertain' | 'unconfirmed' | 'oversize' | 'invalid' | 'short';
 
@@ -8,6 +9,8 @@ export interface Delivery {
   readonly id: number;
   readonly content: string;
   readonly after?: string;
+  files?: FileLabel[];
+  expected?: string;
   status: DeliveryStatus;
   reason?: string;
   notice?: MessageKey;
@@ -32,7 +35,7 @@ export function reconcileEchoes(deliveries: readonly Delivery[], messages: reado
     if (after === undefined) continue;
     const next = deliveries.slice(index + 1).find(other => positions.has(other.echo ?? ''));
     const end = positions.get(next?.echo ?? '') ?? messages.length;
-    const content = entry.content.trim();
+    const content = (entry.expected ?? entry.content).trim();
     for (let at = Math.max(previous, after) + 1; at < end; at++) {
       const message = messages[at];
       if (message.gap) break;
