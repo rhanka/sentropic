@@ -138,6 +138,8 @@ test('the receipt shows in the display state; waiting is unknown after a write; 
   writes.note(pageId);
   assert.equal((await service.stateForDisplay(pageId))?.waiting, 'unknown',
     'written since the reading: the number is unknown');
+  assert.equal((await service.stateForDisplay(pageId))?.receivedAt, null,
+    'written since the reading: no receipt is claimed for the new text');
   const restarted = setup(async () => ({ rows: [], truncated: false }), flags).service;
   assert.deepEqual(await restarted.stateForDisplay(pageId),
     { state: 'nobody', session: null, lastSeen: null, waiting: 'unknown', receivedAt: null, refreshedAt: now });
@@ -351,10 +353,15 @@ test('a clock set back still rises; a value never given receipts nothing; a new 
   const edited = await ask();
   assert.ok(edited.ok && edited.body.latest === FIRST + 1, 'the number rises past the last given, clock set back or not');
   const latest = edited.ok ? edited.body.latest : 0;
-  await ask(999_999_999_999);
+  await ask(9_999_999_999_999);
   assert.equal((await service.stateForDisplay(pageId))?.receivedAt, null, 'a value Pages never gave counts as 0');
   await ask(latest);
   assert.equal((await service.stateForDisplay(pageId))?.receivedAt, now, 'the given value receipts the comment');
+  current = [{ ...row, revision: 'r3', editedAt: FIRST - 40_000 }];
+  writes.note(pageId);
+  await ask(latest);
+  assert.equal((await service.stateForDisplay(pageId))?.receivedAt, null,
+    'an edit renumbers: the old receipt does not count for the new number');
   await ask(0, keyB);
   assert.equal((await service.stateForDisplay(pageId))?.receivedAt, null, 'a new listener starts with no receipts');
   assert.equal((await service.stateForDisplay(pageId))?.waiting, 1);

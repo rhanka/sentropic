@@ -43,7 +43,7 @@ interface WaitingEntry { commentId: string; threadId: string; number: number }
 interface Entry { key: string; session: string; lastSeen: number; principal: string; stored: number;
   hasRead: boolean; seenWrites: number; lastGoodAt: number; lastRightCheck: number;
   reading: Promise<void> | null; denied: boolean;
-  waitingList: WaitingEntry[]; partial: boolean; receipts: Map<string, number> }
+  waitingList: WaitingEntry[]; partial: boolean; receipts: Map<string, { number: number; at: number }> }
 interface PageNumbers { byComment: Map<string, { number: number; fingerprint: string }>; last: number; issued: Set<number> }
 
 export function createFollowService(deps: FollowServiceDeps) {
@@ -85,6 +85,13 @@ export function createFollowService(deps: FollowServiceDeps) {
             return { commentId: row.commentId, threadId: row.threadId, number };
           });
           for (const id of [...pages.byComment.keys()]) if (!present.has(id)) pages.byComment.delete(id);
+          // Numbers below the lowest still waiting received nothing and are forgotten;
+          // receipts of comments gone or renumbered are dropped with them.
+          const lowest = entry.waitingList.length ? Math.min(...entry.waitingList.map((w) => w.number))
+            : Number.POSITIVE_INFINITY;
+          for (const given of [...pages.issued]) if (given < lowest) pages.issued.delete(given);
+          const current = new Map(entry.waitingList.map((w) => [w.commentId, w.number]));
+          for (const [id, receipt] of [...entry.receipts]) if (current.get(id) !== receipt.number) entry.receipts.delete(id);
           numbersByPage.set(artifactId, pages);
           entry.partial = read.partial === true;
           entry.hasRead = true; entry.seenWrites = noted; entry.lastGoodAt = clock.now(); entry.denied = false;
@@ -151,8 +158,8 @@ export function createFollowService(deps: FollowServiceDeps) {
       const presented = pages?.issued.has(input.stored) ? input.stored : 0;
       const at = clock.now();
       for (const waiting of entry.waitingList) {
-        if (waiting.number <= presented && !entry.receipts.has(waiting.commentId)) {
-          entry.receipts.set(waiting.commentId, at);
+        if (waiting.number <= presented && entry.receipts.get(waiting.commentId)?.number !== waiting.number) {
+          entry.receipts.set(waiting.commentId, { number: waiting.number, at });
         }
       }
     }
@@ -188,11 +195,12 @@ export function createFollowService(deps: FollowServiceDeps) {
     if (!entry) return pageState.accepted
       ? { ...head, state: 'quiet', waiting: 'unknown', receivedAt: null }
       : { ...head, state: 'nobody', waiting: 'unknown', receivedAt: null };
-    const receivedAt = entry.waitingList.length &&
-      entry.waitingList.every((w) => entry.receipts.has(w.commentId))
-      ? Math.max(...entry.waitingList.map((w) => entry.receipts.get(w.commentId)!)) : null;
+    const waiting = waitingForDisplay(entry, artifactId);
+    const receivedAt = typeof waiting === 'number' && entry.waitingList.length > 0 &&
+      entry.waitingList.every((w) => entry.receipts.get(w.commentId)?.number === w.number)
+      ? Math.max(...entry.waitingList.map((w) => entry.receipts.get(w.commentId)!.at)) : null;
     return { ...head, state: now - entry.lastSeen <= settings.quietAfterMs ? 'on' : 'quiet',
-      waiting: waitingForDisplay(entry, artifactId), receivedAt };
+      waiting, receivedAt };
   }
 
   // The follow tool: only the page owner accepts a key, checked through the
