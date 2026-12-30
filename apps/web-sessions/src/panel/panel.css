@@ -8,3 +8,4 @@ section { margin-block: 1rem; }
 label { display: block; }
 label > :is(input:not([type=checkbox]), select) { display: block; max-width: 100%; margin-block: .25rem; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .25rem 0 1rem; }
+iframe { box-sizing: border-box; width: 100%; min-height: 22rem; background: white; }

@@ -1,11 +1,12 @@
 import type { SessionEvent, SessionPage, SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
 import { browser, type RuntimePort } from '../browser.js';
+import { pageInAnswer } from '../viewer/viewer.js';
 import { button, call, element, reasonText } from './client.js';
 import { followPort } from './protocol.js';
 import { sendPanel } from './send.js';
 import { text } from './text.js';
 
-export function sessionPanel(root: HTMLElement, bar: HTMLElement) {
+export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (html: string) => void) {
   const words = text.p1;
   const status = element('p');
   status.setAttribute('role', 'status');
@@ -59,6 +60,8 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement) {
       const turns = next.turns.map(turn => {
         const item = element('article');
         item.append(element('strong', turn.role === 'user' ? words.question : words.answer), element('pre', turn.text));
+        const html = turn.role === 'assistant' ? pageInAnswer(turn.text) : undefined;
+        if (html) item.append(button(words.viewPage, () => openPage(html)));
         return item;
       });
       history.replaceChildren(...(next.partial ? [element('p', words.partial)] : []), ...turns);

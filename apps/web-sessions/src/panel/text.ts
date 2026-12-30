@@ -21,6 +21,7 @@ const messages = {
       yes: 'Yes', no: 'No', stopped: 'Stopped.', idle: 'Nothing running.', stopUncertain: 'Could not confirm the stop.',
       sending: 'Sending…', following: 'Following…', finished: 'Finished.', doubtful: 'Perhaps unfinished.',
       pages: 'Pages', htmlFile: 'HTML file', viewPage: 'Open page', preview: 'Page preview', noPage: 'No HTML page found.',
+      pageTooLarge: 'The HTML file must be at most 1 MiB.',
       refusals: {
         site_off: 'Enable Copilot first.', not_open: 'Open the conversation in Copilot.',
         wrong_session: 'The conversation changed.', site_changed: 'Copilot has changed. Show the controls again.',
@@ -60,6 +61,7 @@ const messages = {
       yes: 'Oui', no: 'Non', stopped: 'Arrêté.', idle: 'Aucune réponse en cours.', stopUncertain: 'Arrêt incertain.',
       sending: 'Envoi…', following: 'Suivi…', finished: 'Terminée.', doubtful: 'Peut-être inachevée.',
       pages: 'Pages', htmlFile: 'Fichier HTML', viewPage: 'Ouvrir page', preview: 'Aperçu de la page', noPage: 'Aucune page HTML trouvée.',
+      pageTooLarge: 'Le fichier HTML doit faire au plus 1 Mio.',
       refusals: {
         site_off: 'Activez Copilot.', not_open: 'Ouvrez la conversation dans Copilot.',
         wrong_session: 'La conversation a changé.', site_changed: 'Copilot a changé. Montrez de nouveau les commandes.',
