@@ -82,3 +82,4 @@
   - [x] Record direct echo matches before their transcript turns can be evicted.
 - [ ] **Lot 6 — PR 1443 final review**
   - [x] Exclude delayed history from typed receipts after the composer opens.
+  - [x] Preserve a replacement draft when a send receives its acknowledgement.

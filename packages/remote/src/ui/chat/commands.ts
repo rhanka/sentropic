@@ -47,7 +47,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   let request: AbortController | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   /** What was sent and has no answer yet. `key`: it left by the route of the messages. */
-  let current: { readonly key?: string; readonly content: string; readonly place?: object; readonly retryOf?: Delivery; retryEcho?: string } | undefined;
+  let current: { readonly key?: string; readonly content: string; readonly place?: object; readonly retryOf?: Delivery; retryEcho?: string; prefixChanged?: boolean } | undefined;
   let halt: { readonly turn: string; silent?: string; timer?: ReturnType<typeof setTimeout> } | undefined;
   let fencedEpoch: number | undefined;
   let outcome = '';
@@ -186,7 +186,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     if (alone) end(value);
     // Only what left goes: a text written meanwhile stays, and so does one that did not arrive.
     else if (value === 'applied') {
-      if (draft.text.startsWith(current.content)) draft.text = draft.text.slice(current.content.length);
+      if (!current.prefixChanged && draft.text.startsWith(current.content)) draft.text = draft.text.slice(current.content.length);
       draft.unsure = undefined;
     }
     if (value !== 'uncertain' || alone) current = undefined;
@@ -386,6 +386,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     get stopping() { return halt !== undefined && halt.silent === undefined && context().turn?.key === halt.turn; },
     edit(value: string) {
       if ((current && outcome === 'uncertain') || draft.sent) return;
+      if (current && !value.startsWith(current.content)) current.prefixChanged = true;
       draft.text = value;
       if (!value) draft.unsure = undefined;
       if (!current) outcome = '';

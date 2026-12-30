@@ -361,6 +361,20 @@ test('Claude, read here, keeps a field to write the next text in', async (t) => 
   assert.deepEqual([f.field.value, f.typed()], ['La suite', ['Bonjour', '\r']]);
 });
 
+for (const [edits, remaining] of [
+  [['Run tests'], ' tests'],
+  [['', 'Run tests'], 'Run tests'],
+  [['', 'Run'], 'Run'],
+] as const) test(`a Claude receipt preserves the next draft after edits ${JSON.stringify(edits)}`, async (t) => {
+  const f = await session(t, { cliHost: 'claude' });
+  await f.send('Run');
+  await f.applied(1);
+  assert.deepEqual(f.typed(), ['Run', '\r']);
+  for (const text of edits) f.write(text);
+  await f.applied(2);
+  assert.deepEqual([f.field.value, f.delivery('Run')], [remaining, says('chat.received')]);
+});
+
 test('a return does not leave in a session that has begun something else, whatever it says that it takes', async (t) => {
   for (const canRead of [false, true]) for (const activity of ['working', 'stuck', 'stalled', 'waiting_human']) {
     await t.test(`${activity}, ${canRead ? 'readable' : 'unread'}`, async (t) => {
