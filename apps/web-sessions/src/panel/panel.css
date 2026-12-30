@@ -1,0 +1,5 @@
+:root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
+body { margin: 1rem; }
+button { font: inherit; padding: .25rem .65rem; margin: .25rem .25rem .25rem 0; }
+textarea { display: block; box-sizing: border-box; width: 100%; margin-block: .5rem; }
+#address { overflow-wrap: anywhere; }

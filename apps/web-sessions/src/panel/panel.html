@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sessions IA</title><link rel="stylesheet" href="panel.css"></head>
+<body><main>
+  <h1>Sessions IA</h1><p id="version"></p><p id="status" role="status"></p>
+  <p id="address"></p><button id="toggle" type="button" hidden></button>
+  <button id="capture" type="button" hidden></button><p id="help"></p>
+  <section id="review" hidden><label for="preview" id="previewLabel"></label>
+    <textarea id="preview" readonly rows="16"></textarea>
+    <label><input id="confirmed" type="checkbox"><span id="confirmedLabel"></span></label>
+    <button id="save" type="button" disabled></button>
+  </section>
+</main><script type="module" src="panel.js"></script></body></html>
