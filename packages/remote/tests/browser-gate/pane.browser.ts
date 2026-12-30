@@ -11,6 +11,77 @@ import { engineeringPane, signPane } from './pane-fixture.ts';
 
 const screen = { ...PHONE, viewport: { width: 360, height: 640 } };
 const phoneCapture = { ...PHONE, viewport: { width: 390, height: 844 } };
+for (const width of [390, 1440]) {
+  for (const theme of ['light', 'dark'] as const) {
+    test(`shows the conductor on its repository at ${width}px in ${theme}`, async t => {
+      const { page, live } = await liveBrowser(t, {}, 'fr', theme, width === 390 ? phoneCapture : undefined);
+      const repository = 'Atelier des lucioles';
+      const lead = 'Vérifier les capteurs';
+      const child = 'Confirmer le seuil';
+      const rows = {
+        'fixture-lead': { name: lead, role: 'conductor', cliHost: 'codex', workStatus: 'working' },
+        'fixture-child': { name: child, parentSid: 'fixture-lead', workStatus: 'waiting' },
+      };
+      await page.addInitScript(({ rows, repository }) => {
+        const parse = JSON.parse;
+        JSON.parse = (text, reviver) => {
+          const frame = parse(text, reviver);
+          if (frame?.t === 'cat.snapshot.part') for (const row of frame.rows) Object.assign(row, {
+            workspaceName: repository, ...rows[row.sid as keyof typeof rows],
+          });
+          return frame;
+        };
+      }, { rows, repository });
+      await page.reload();
+      const desk = await workstation(t, live, ['fixture-child', 'fixture-lead'], 'state.active', { workspaceId: 'ws-fixture-lantern' });
+      const tree = page.locator('[data-zone=tree]');
+      const line = tree.locator('.repo').filter({ hasText: repository });
+      const name = line.locator('.group');
+      const arrow = line.locator('.disclose');
+      const childRow = tree.getByRole('button', { name: `${child} · attend ta réponse`, exact: true });
+      const shot = (state: string) => page.screenshot({
+        path: `/shots/remote-pane-${width}-${theme}-${state}.png`, animations: 'disabled',
+      });
+
+      await childRow.waitFor();
+      assert.equal(await name.getAttribute('aria-label'), `${repository} · ${lead} · session ouverte`);
+      assert.equal(await name.getAttribute('data-tool'), '1');
+      assert.equal(await name.locator('.st-chatSessionList__sign').count(), 1);
+      assert.equal(await tree.getByText(lead, { exact: true }).count(), 0);
+      if (width === 390) for (const target of [name, arrow]) {
+        const box = await target.boundingBox();
+        assert.ok(box && box.width >= 44 && box.height >= 44);
+      }
+      await shot('with-sessions');
+
+      await arrow.click();
+      await childRow.waitFor({ state: 'detached' });
+      assert.equal(await name.getAttribute('data-below'), 'awaiting');
+      assert.equal(await name.getAttribute('aria-label'), `${repository} · ${lead} · session ouverte, une session attend ta réponse`);
+      const order = await name.evaluate(node => [
+        getComputedStyle(node, '::before').order,
+        getComputedStyle(node, '::after').order,
+        getComputedStyle(node.querySelector('.st-chatSessionList__sign')!).order,
+      ]);
+      assert.deepEqual(order, ['1', '2', '4']);
+      await shot('folded-waiting');
+
+      await arrow.click();
+      await childRow.waitFor();
+      desk.withdraw('fixture-child');
+      await arrow.waitFor({ state: 'detached' });
+      assert.equal(await name.getAttribute('data-below'), null);
+      await shot('alone');
+
+      desk.list(['fixture-child']);
+      await childRow.waitFor();
+      assert.equal(await name.getAttribute('data-lead'), null);
+      assert.equal(await name.getAttribute('aria-label'), repository);
+      await shot('no-conductor');
+    });
+  }
+}
+
 const storage = 'sentropic.remote.pane.split';
 const metrics = (element: Locator) => element.evaluate(node => {
   const { fontSize, lineHeight } = getComputedStyle(node);

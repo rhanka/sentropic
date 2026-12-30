@@ -57,9 +57,9 @@
   - [x] Preserve repository typography, hover and guide alignment in `header.css`.
 - [ ] **Lot 2 — Tests and browser evidence**
   - [x] Update `fleet-ui.test.ts` for structure, labels, search, inactive sessions and seat changes.
-  - [ ] Update `pane-tree.dom.spec.ts` for disclosure, keyboard focus, activation and keyed updates.
-  - [ ] Extend `pane.browser.ts` for 44 px targets and the four pane states in both sizes and themes.
+  - [x] Update `pane-tree.dom.spec.ts` for disclosure, keyboard focus, activation and keyed updates.
+  - [x] Extend `pane.browser.ts` for 44 px touch targets and the four pane states in both sizes and themes.
   - [ ] Run the Remote and chat-ui DOM tests and verify the pane screenshot artifact in GitHub Actions.
-- [ ] **Lot 3 — Final validation**
-  - [ ] Verify the scope, equivalence manifest and candidate archive pin.
-  - [ ] Report files, checks, differences from SEAT.md and pending verification.
+- [x] **Lot 3 — Local validation and handoff**
+  - [x] Verify the scope, equivalence manifest and candidate archive pin.
+  - [x] Verify the production pane and its focus behavior with an isolated Node DOM check.
