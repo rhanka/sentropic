@@ -135,6 +135,7 @@
     "src/ui/chat/gesture.ts",
     "src/ui/chat/history.ts",
     "src/ui/chat/line.ts",
+    "src/ui/chat/markdown.ts",
     "src/ui/chat/model.ts",
     "src/ui/chat/questions.ts",
     "src/ui/chat/reader.ts",
