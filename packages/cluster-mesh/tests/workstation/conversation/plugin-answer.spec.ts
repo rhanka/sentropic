@@ -5,7 +5,7 @@ import * as control from '../../../src/workstation/local/h2a/runtime/remote-agen
 import * as delivery from '../../../src/workstation/conversation/answers.js';
 import { WaitNotices } from '../../../src/workstation/conversation/wait-notices.js';
 import { shared, until } from './broker.js';
-import { temporaryFolder, user } from './fixtures.js';
+import { temporaryFolder, toolUse, user } from './fixtures.js';
 import { host } from './plugin-host.js';
 import { digestOf, examples, terminalHost, trial } from './plugin-terminal.js';
 
@@ -547,6 +547,44 @@ it.each(['current', 'replaced', 'stale', 'expires during validation', 'wrong epo
       expect(write).not.toHaveBeenCalled();
     } finally { attempt.mockRestore(); }
   });
+
+it.each(examples.questionForms)('carries $name from a reader that comes after the question', async ({ card, multiSelect, answers, expected }) => {
+  const { input } = structuredClone(examples.cards[card].ask.asks[0]);
+  if (multiSelect) input.questions[0].multiSelect = true;
+  const create = control.createTerminalInput;
+  const factory = vi.spyOn(control, 'createTerminalInput').mockImplementationOnce(options => ({ ...create(options),
+    async withChatLease(_ch, _record, dispatch) {
+      if (typeof dispatch === 'function') dispatch({} as control.TerminalControlLease, 60_000);
+      return true;
+    } }));
+  const { broker, watch, sid, claude } = await shared(true);
+  claude.append(user('u2', 'go', { promptId: 'prompt-1' }), toolUse('a2', 'toolu_1', input, 'AskUserQuestion'));
+  const { h, ask } = await terminalHost(card, 'off', {}, claude, input);
+  ask();
+  const result = h.reply();
+  claude.setSession({ status: 'waiting', statusUpdatedAt: h.now(), waitingFor: 'input needed' });
+  h.state();
+  await h.advance(0);
+  expect(readdirSync(h.dir)).toEqual([]);
+  // A request never comes from the future: here the clock of Claude goes on as the one of its reader.
+  const pace = setInterval(() => void h.advance(Math.max(0, Date.now() - h.now())), 25);
+  try {
+    watch();
+    const events = () => broker.of('sx.event').map(e => e.payload.data);
+    await until(() => !!events().at(-1)?.metadata?.requestId);
+    const { status, metadata: { requestId, argsDigest, target } } = events().at(-1)!;
+    expect([status, JSON.parse(target)]).toEqual(['approval_required', input]);
+    const { record } = examples.answers.find((a: any) => a.record.answers);
+    broker.say({ ...record, sid, requestId, argsDigest, grantExpiresAtMs: Date.now() + 60_000, answers });
+    expect(await result).toEqual({ decision: { behavior: 'allow', updatedInput: { ...input,
+      answers: Object.fromEntries(input.questions.map(({ question }: { question: string }, i: number) => [question, expected[i]])),
+    } } });
+    claude.setSession({ status: 'busy', statusUpdatedAt: h.now() });
+    h.state('busy');
+    await until(() => events().at(-1)?.status === 'delivery');
+    expect(events().at(-1)!.metadata).toEqual({ disposition: 'applied', reason: 'taken', requestId });
+  } finally { clearInterval(pace); factory.mockRestore(); }
+});
 
 it.each([
   { outcome: 'applies the option', superseded: false, expired: false },
