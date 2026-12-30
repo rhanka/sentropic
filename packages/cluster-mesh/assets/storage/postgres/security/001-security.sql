@@ -4,6 +4,11 @@
 --
 -- `account` is for the host only and is never shown.
 
+CREATE FUNCTION "__SECURITY_SCHEMA__".security_now()
+RETURNS timestamptz LANGUAGE sql VOLATILE AS $$
+  SELECT date_trunc('milliseconds', clock_timestamp());
+$$;
+
 -- One row per account and action, written again at each use: nothing to clean.
 CREATE TABLE "__SECURITY_SCHEMA__".security_counts (
   app text NOT NULL,
@@ -22,7 +27,7 @@ CREATE TABLE "__SECURITY_SCHEMA__".security_strikes (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   app text NOT NULL,
   account text NOT NULL,
-  at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  at timestamptz NOT NULL DEFAULT "__SECURITY_SCHEMA__".security_now(),
   ref text NOT NULL,
   reasons jsonb NOT NULL,
   lifted_at timestamptz,
@@ -88,7 +93,7 @@ DECLARE
   current_count "__SECURITY_SCHEMA__".security_counts%ROWTYPE;
 BEGIN
   PERFORM "__SECURITY_SCHEMA__".security_lock(app_name, account_key);
-  now_at := date_trunc('milliseconds', clock_timestamp());
+  now_at := "__SECURITY_SCHEMA__".security_now();
   SELECT NULLIF(state.ends_at, 'infinity'), s.reasons
   INTO ends_at, reasons
   FROM "__SECURITY_SCHEMA__".security_last_strike(app_name, account_key, steps, remember_hours, now_at) AS state
@@ -136,7 +141,7 @@ DECLARE
   promoted record;
 BEGIN
   PERFORM "__SECURITY_SCHEMA__".security_lock(app_name, account_key);
-  observed_at := date_trunc('milliseconds', clock_timestamp());
+  observed_at := "__SECURITY_SCHEMA__".security_now();
   SELECT previous.ends_at INTO previous_end FROM "__SECURITY_SCHEMA__".security_last_strike(
     app_name, account_key, steps, remember_hours, observed_at
   ) AS previous;

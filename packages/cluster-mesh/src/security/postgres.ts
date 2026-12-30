@@ -30,6 +30,7 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
   if (!/^[a-z_][a-z0-9_]{0,62}$/.test(schema)) throw new Error('security: invalid schema');
   const strikes = `"${schema}".security_strikes`;
   const lock = `"${schema}".security_lock`;
+  const clock = `"${schema}".security_now()`;
   const run = async (text: string, values: readonly Value[]): Promise<readonly Row[]> =>
     (await executor.execute({ text, values })).rows;
 
@@ -51,14 +52,14 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
     async addStrike({ app, account }, { ref, reasons }) {
       await run(`WITH request AS (SELECT $1::text AS app, $2::text AS account)
         INSERT INTO ${strikes} (app, account, ref, reasons, at)
-        SELECT request.app, request.account, $3, $4::jsonb, date_trunc('milliseconds', clock_timestamp()) FROM request
+        SELECT request.app, request.account, $3, $4::jsonb, ${clock} FROM request
         CROSS JOIN LATERAL ${lock}(request.app, request.account)`,
         [app, account, ref, JSON.stringify(reasons)]);
     },
     // The time comes even when the account has no strike.
     async strikes({ app, account }) {
       const rows = await run(
-        `SELECT clock.now, s.* FROM (SELECT clock_timestamp() AS now) clock LEFT JOIN ${strikes} s` +
+        `SELECT clock.now, s.* FROM (SELECT ${clock} AS now) clock LEFT JOIN ${strikes} s` +
         ' ON s.app = $1 AND s.account = $2 ORDER BY s.at, s.id', [app, account]);
       return { now: time(rows[0]!.now), strikes: rows.filter((row) => row.id != null).map(strikeOf) };
     },
@@ -66,7 +67,7 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
       const [row] = await run(`
         WITH request AS MATERIALIZED (
           SELECT $1::text AS app, $2::text AS account, $3::integer[] AS steps, $4::integer AS remember,
-                 date_trunc('milliseconds', clock_timestamp()) AS now
+                 ${clock} AS now
         )
         SELECT request.now, state.step, NULLIF(state.ends_at, 'infinity') AS ends_at, s.*,
           CASE WHEN s.id IS NOT NULL THEN (
@@ -92,7 +93,7 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
       await run(`WITH request AS MATERIALIZED (
         SELECT $1::text AS app, $2::text AS account, $3::bigint AS from_id, $4::bigint AS through_id, $5::text AS operated_by
       ), guarded AS MATERIALIZED (
-        SELECT request.*, date_trunc('milliseconds', clock_timestamp()) AS now
+        SELECT request.*, ${clock} AS now
         FROM request CROSS JOIN LATERAL ${lock}(request.app, request.account)
       )
       UPDATE ${strikes} AS s SET lifted_at = guarded.now, lifted_by = guarded.operated_by

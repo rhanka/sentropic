@@ -29,4 +29,5 @@
 - [ ] **Lot 3**: complete the 0.57.0 module follow-up checks.
   - [x] Add the PostgreSQL quota decision.
   - [x] Apply the suspension gate to admission.
+  - [x] Use one store clock for admission and reporting.
 - [ ] **Lot 2**: CI green, review, publication on npm.
