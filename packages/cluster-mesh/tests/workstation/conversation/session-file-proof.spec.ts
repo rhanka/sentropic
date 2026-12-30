@@ -15,6 +15,12 @@ const photo = join(root, 'a'.repeat(22), 'photo.jpg');
 const report = join(root, 'b'.repeat(22), 'report.pdf');
 const offer = { types: SESSION_FILE_TYPES, maxFiles: SESSION_FILE_MAX_COUNT, maxBytes: SESSION_FILE_MAX_BYTES };
 
+it('keeps the tool announcements independently editable', () => {
+  const claude = sessionAttachmentTypes('claude');
+  const codex = sessionAttachmentTypes('codex');
+  if (claude && codex) expect(claude).not.toBe(codex);
+});
+
 it('formats both supported tools with and without text and puts Claude references after multiline paste', () => {
   const claude = '(attached: @' + photo + ' @' + report + ' )';
   const codex = '(attached: ' + photo + ' ' + report + ' )';

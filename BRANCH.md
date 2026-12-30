@@ -119,3 +119,4 @@
   - [x] Scope the upload deadline to outstanding pieces and preserve a settled receipt.
   - [x] Return a retryable refusal for unexpected storage errors.
   - [x] Verify that replay carries the same text for a real file send and a matching typed suffix, preserving reload labels.
+  - [x] Keep independently editable type lists in one tool table and exercise the composer without an offer.

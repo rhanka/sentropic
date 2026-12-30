@@ -1,14 +1,15 @@
 import { join, resolve } from 'node:path';
-import { SESSION_FILE_TEXT_BYTES, SESSION_FILE_TYPES, type SessionFileRefusal, type SessionFileType } from '../../trunk/session-files.js';
+import { SESSION_FILE_TEXT_BYTES, type SessionFileRefusal, type SessionFileType } from '../../trunk/session-files.js';
 import { TRUNK_TERM_IN_MAX_RAW_BYTES } from '../../trunk/wire.js';
 import type { Cli } from './adapters/contract.js';
 
 const prefix = '(attached: ';
 const pasteStart = '\x1b[200~';
 const pasteEnd = '\x1b[201~';
+// Provisional until live qualification. An empty list disables the offer for that tool.
 const tools: Partial<Record<Cli, { at: string; types: readonly SessionFileType[] }>> = {
-  claude: { at: '@', types: SESSION_FILE_TYPES },
-  codex: { at: '', types: SESSION_FILE_TYPES },
+  claude: { at: '@', types: ['image', 'pdf', 'text', 'office'] },
+  codex: { at: '', types: ['image', 'pdf', 'text', 'office'] },
 };
 
 export function sessionAttachmentRoot(runtime?: string): string | undefined {
@@ -18,7 +19,8 @@ export function sessionAttachmentRoot(runtime?: string): string | undefined {
 }
 
 export function sessionAttachmentTypes(tool?: Cli | null): readonly SessionFileType[] | undefined {
-  return tool ? tools[tool]?.types : undefined;
+  const types = tool ? tools[tool]?.types : undefined;
+  return types?.length ? types : undefined;
 }
 
 export function attachmentLine(text: string, paths: readonly string[], tool: Cli):

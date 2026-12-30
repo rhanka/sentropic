@@ -3,6 +3,12 @@ import { shared, until } from '../conversation/broker.js';
 import type { TerminalControlPort } from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js';
 import { pdf, pieces } from './session-files-fixture.js';
 
+const announcedTypes = vi.hoisted(() => ['pdf', 'text'] as const);
+vi.mock('../../../src/workstation/conversation/session-file-text.js', async load => ({
+  ...await load<typeof import('../../../src/workstation/conversation/session-file-text.js')>(),
+  sessionAttachmentTypes: () => announcedTypes,
+}));
+
 vi.mock('node:fs', async load => {
   const fs = await load<typeof import('node:fs')>();
   return { ...fs, statfsSync: () => ({ type: 0x01021994, blocks: 100, bavail: 100 }) };
@@ -27,7 +33,7 @@ it('announces and receives files over the production wire with a synthetic nativ
   broker.say({ t: 'x-sx-options', ch, kind: 'query' });
   await until(() => broker.of('x-sx-options').length > 0);
   expect(broker.of('x-sx-options').at(-1)).toMatchObject({
-    ch, kind: 'state', revision: 1, files: { types: ['image', 'pdf', 'text', 'office'], maxFiles: 4, maxBytes: 10485760 },
+    ch, kind: 'state', revision: 1, files: { types: announcedTypes, maxFiles: 4, maxBytes: 10485760 },
   });
   broker.say({ t: 'term.ctl', ch, sid, generation: host.generation, incarnation: host.incarnation,
     shareRevision: revision, action: 'acquire', leaseExpiresAtMs: Date.now() + 60_000 });

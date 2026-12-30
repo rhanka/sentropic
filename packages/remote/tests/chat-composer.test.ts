@@ -38,6 +38,9 @@ test('the composer offers files only while the workstation advertises them', asy
   await wait();
   assert.equal(add(), null);
   assert.equal(root.querySelector('input[type=file]'), null);
+  await site.say({ state: 'session_options', revision: 3, files: { types: [], maxFiles: 4, maxBytes: 10485760 } });
+  await wait();
+  assert.equal(add(), null);
 });
 
 /** Hold the browser frame until all the events have reached the session. No timer or second paint can repair Send. */
