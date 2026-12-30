@@ -1,6 +1,7 @@
+import { decodeHTMLStrict } from 'entities/decode';
 import { lex, type StreamdownToken } from 'svelte-streamdown';
 
-type TextRun = { readonly text: string; readonly offset?: number };
+type TextRun = { readonly text: string; readonly offset?: number; readonly sourceLength?: number };
 export type MarkdownPart = {
   readonly token: StreamdownToken;
   readonly children: MarkdownPart[];
@@ -10,6 +11,23 @@ export type MarkdownPart = {
 const MAX_MARKDOWN_LENGTH = 16 * 1024;
 const MAX_MARKDOWN_DEPTH = 32;
 const deepMarkup = /(?:^[ \t]{64}|(?:>[ \t]*){33}|[*_~`]{65}|\[{33})/mu;
+
+function textRuns(text: string, offset: number | undefined, decode: boolean): TextRun[] {
+  const runs: TextRun[] = [];
+  const at = (index: number) => offset === undefined ? undefined : offset + index;
+  let start = 0;
+  if (decode) {
+    for (const match of text.matchAll(/&(?:#[0-9]+|#[xX][\da-fA-F]+|[a-zA-Z][\da-zA-Z]*);/gu)) {
+      const value = decodeHTMLStrict(match[0]);
+      if (value === match[0]) continue;
+      if (match.index > start) runs.push({ text: text.slice(start, match.index), offset: at(start) });
+      runs.push({ text: value, offset: at(match.index), sourceLength: match[0].length });
+      start = match.index + match[0].length;
+    }
+  }
+  if (start < text.length) runs.push({ text: text.slice(start), offset: at(start) });
+  return runs;
+}
 
 // Marked normalizes newlines before producing tokens. Keep offsets in the wire text.
 export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
@@ -74,12 +92,13 @@ export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
 
       // Dedented code and quoted lines may no longer be contiguous in the source.
       let scan = body;
-      const runs = text.split(/(?<=\n)/u).map(line => {
+      const decode = token.type !== 'code' && token.type !== 'codespan' && token.type !== 'math';
+      const runs = text.split(/(?<=\n)/u).flatMap(line => {
         const words = line.replace(/\n$/u, '');
         const offset = find(words, scan, to);
-        if (offset < 0) return { text: line };
+        if (offset < 0) return textRuns(line, undefined, decode);
         scan = offset + line.length;
-        return { text: line, offset: rawOffset(offset) };
+        return textRuns(line, rawOffset(offset), decode);
       });
       if (at < 0) cursor = scan;
       return { token, children: [], runs };
@@ -96,8 +115,14 @@ export function markdownParts(raw: string, tokenize = lex): MarkdownPart[] {
 
 export function markdownUrl(value: string, base: string): string | undefined {
   try {
-    const url = new URL(value, base);
-    if (url.protocol === 'https:' || url.protocol === 'http:') return url.href;
+    const address = decodeHTMLStrict(value);
+    // Validate a scheme hidden by leading percent-encoded whitespace as well.
+    const candidate = address.replace(/^(?:[\x00-\x20]|%[01][\da-f]|%20)+/iu, '');
+    const url = new URL(address, base);
+    const protocols = ['http:', 'https:'];
+    if (!protocols.includes(url.protocol)) return undefined;
+    if (candidate !== address && !protocols.includes(new URL(candidate, base).protocol)) return undefined;
+    return url.href;
   } catch {
     return undefined;
   }

@@ -15,7 +15,7 @@
   {#if part.children.length}
     {@render renderParts(part.children, linked)}
   {:else}
-    {#each part.runs as run}<span data-source-offset={run.offset}>{run.text}</span>{/each}
+    {#each part.runs as run}<span data-source-offset={run.offset} data-source-length={run.sourceLength}>{run.text}</span>{/each}
   {/if}
 {/snippet}
 
