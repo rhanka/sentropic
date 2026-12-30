@@ -47,7 +47,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   let request: AbortController | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   /** What was sent and has no answer yet. `key`: it left by the route of the messages. */
-  let current: { readonly key?: string; readonly content: string; readonly place?: object; readonly retryOf?: Delivery } | undefined;
+  let current: { readonly key?: string; readonly content: string; readonly place?: object; readonly retryOf?: Delivery; retryEcho?: string } | undefined;
   let halt: { readonly turn: string; silent?: string; timer?: ReturnType<typeof setTimeout> } | undefined;
   let fencedEpoch: number | undefined;
   let outcome = '';
@@ -175,7 +175,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
 
   function finish(value: DeliveryStatus, reason = '') {
     if (!current) return;
-    const { retryOf } = current;
+    const { retryOf, retryEcho } = current;
+    if (value === 'applied' && retryEcho && delivery) delivery.echo = retryEcho;
     why = value === 'kept' && REASONS.includes(reason) ? reason : '';
     clearTimeout(deadline);
     request?.abort();
@@ -320,11 +321,14 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       const matches = deliveries.filter(entry => !entry.inputId && !entry.echo && entry.place &&
         (entry.status === 'pending' || entry.status === 'applied' || entry.status === 'unconfirmed') &&
         entry.content.trim() === text.trim());
-      const [echo] = matches;
-      if (echo?.place !== place || (matches.length > 1 && echo.status !== 'applied')) return;
-      echo.echo = key;
+      const echo = matches.find(entry => entry.status === 'applied') ?? (matches.length === 1 ? matches[0] : undefined);
+      // An ambiguous echo can place a retry after its receipt. It cannot settle the draft.
+      if (!echo && current?.retryOf && delivery?.place === place && matches.includes(delivery)) current.retryEcho ??= key;
+      if (echo?.place !== place) return;
+      if (echo.status === 'applied') { echo.echo = key; return; }
       const { sent } = draft;
       if (echo !== delivery || sent?.place !== place) return;
+      echo.echo = key;
       sent.shown = true;
       if (!current) { end('applied'); report('applied'); }
     },

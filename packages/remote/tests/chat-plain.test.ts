@@ -318,6 +318,24 @@ test('a single echo cannot identify which of two uncertain tries reached the wor
   assert.doesNotMatch(f.root.textContent!, /Reçu/);
 });
 
+for (const echoFirst of [false, true]) test(`a confirmed retry appears once when its echo comes ${echoFirst ? 'before' : 'after'} the receipt`, async (t) => {
+  const f = await doubted(t);
+  button(f.root, says('chat.retry')).click();
+  await f.wait();
+  await f.applied(3);
+  const echo = async () => { await f.site.tell(told('Bonjour', true)); await f.wait(1000); };
+  if (echoFirst) {
+    await echo();
+    assert.equal(f.field.value, 'Bonjour');
+    assert.doesNotMatch(f.root.textContent!, /Reçu/);
+  }
+  await f.applied(4);
+  if (!echoFirst) await echo();
+  const prompts = [...f.root.querySelectorAll('article[data-role="user"] .st-chatMessage__text')].map(node => node.textContent);
+  const labels = [...f.root.querySelectorAll('.delivery-label')].map(node => node.textContent);
+  assert.deepEqual([prompts, labels, f.field.value], [['Bonjour', 'Bonjour'], [says('chat.unconfirmed'), says('chat.received')], '']);
+});
+
 test('from the tap to its end, the field holds the text that leaves, and nothing else', async (t) => {
   const f = await session(t);
   const locked = () => [f.field.value, f.field.readOnly];

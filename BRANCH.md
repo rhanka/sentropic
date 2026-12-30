@@ -74,3 +74,4 @@
   - [x] Read composer field descriptions, stop notices and per-message delivery labels from their rendered locations.
   - [x] Select the send and stop actions independently of the model and effort settings.
   - [x] Keep checked attempts unconfirmed when matching text appears without a receipt.
+  - [x] Place confirmed retries once in the transcript while retaining older unconfirmed attempts.

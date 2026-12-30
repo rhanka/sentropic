@@ -114,14 +114,14 @@ test('replayed echoes match confirmed sends once and in order after their anchor
     ...event, data: { ...event.data, message: { content: 'OK' } },
   } : event));
   const place = {};
-  const deliveries: Delivery[] = (['applied', 'applied', 'unconfirmed'] as const).map((status, id) => ({
+  const deliveries: Delivery[] = (['unconfirmed', 'applied', 'applied', 'unconfirmed'] as const).map((status, id) => ({
     id, content: 'OK', after: 'assistant:anchor', place, status,
   }));
   const resumed = {};
   reconcileEchoes(deliveries, messages, resumed);
   reconcileEchoes(deliveries, messages, resumed);
   assert.deepEqual(deliveries.map(({ echo, status }) => [echo, status]), [
-    ['user:one', 'applied'], ['user:two', 'applied'], [undefined, 'unconfirmed'],
+    [undefined, 'unconfirmed'], ['user:one', 'applied'], ['user:two', 'applied'], [undefined, 'unconfirmed'],
   ]);
 });
 

@@ -38,10 +38,6 @@ export function reconcileEchoes(deliveries: readonly Delivery[], messages: reado
       if (message.gap) break;
       const [block] = message.blocks;
       if (message.role !== 'user' || message.inputId || block?.type !== 'text' || block.cut || block.text.trim() !== content) continue;
-      const ambiguous = deliveries.slice(0, index).some(other => !other.echo && other.place && !other.inputId &&
-        (other.status === 'pending' || other.status === 'unconfirmed') && other.content.trim() === content &&
-        (anchor(other) ?? -1) < at);
-      if (ambiguous) break;
       entry.echo = message.key;
       previous = at;
       break;
