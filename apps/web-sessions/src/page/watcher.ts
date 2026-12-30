@@ -9,6 +9,7 @@ export function watchSession(options: {
   cursor: string;
   quietMs: number;
   bound: () => boolean;
+  check?: () => Refusal | undefined;
   signal: AbortSignal;
   emit: (event: SessionEvent) => void;
   now?: () => number;
@@ -39,8 +40,12 @@ export function watchSession(options: {
   function refresh() {
     if (closed) return;
     if (signal.aborted) return abort();
-    if (!bound()) return refuse('wrong_session');
-    try { sample(); } catch { refuse('site_changed'); }
+    try {
+      if (!bound()) return refuse('wrong_session');
+      const reason = options.check?.();
+      if (reason) return refuse(reason);
+      sample();
+    } catch { refuse('site_changed'); }
   }
 
   function sample() {
