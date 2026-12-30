@@ -61,12 +61,13 @@
 - [x] **Lot 0 — Baseline and design**
   - [x] Verify the isolated branch using the host harness and read the requirements.
   - [x] Write the one-page public access design.
-- [ ] **Lot 1 — Server data**
+- [x] **Lot 1 — Server data**
   - [x] Read visibility with owned and admin list rows and preserve list membership.
   - [x] Include public state for named shares in the Artifacts list.
   - [x] Add owner-only opening eligibility to the existing visibility data.
-  - [ ] Cover page states and named sharing in `packages/pages/tests/public-access-data.test.ts`.
+  - [x] Cover page states, named sharing and opening quota in `packages/pages/tests/public-access-data.test.ts`.
   - [x] Cover suspension in `packages/pages/tests/public-versions.test.ts` and the visibility JSON response in `packages/pages/tests/visibility-page.test.ts`.
 - [ ] **Lot 2 — Validation**
-  - [ ] Run the branch scope and diff checks and write the handoff report.
+  - [x] Verify the branch scope and patch whitespace locally.
+  - [x] Record the response contract and open validation in the handoff report.
   - [ ] Run the Pages typecheck and PostgreSQL suite in GitHub Actions.
