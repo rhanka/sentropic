@@ -73,11 +73,11 @@
   - [x] Recheck attachment availability at dispatch and clean ended shares across agent restarts.
   - [x] Settle completed uploads once and discard pieces already in flight on an idempotent replay.
   - [x] Require memory-backed storage and recheck available space before keeping a file.
-- [ ] **Lot 3 — Focused verification and handoff**
+- [x] **Lot 3 — Focused verification and handoff**
   - [x] Verify ordering, digests, private storage, quotas and attachment identity in `session-files-store.spec.ts`.
   - [x] Verify file headers, expiry, interrupted uploads and restart cleanup in `session-files-cleanup.spec.ts`.
   - [x] Verify typed lines, retries and control loss in `session-files-input.spec.ts`.
   - [x] Verify conversation options and transcript projection in `session-file-proof.spec.ts`.
   - [x] Verify the production encoder path, idempotent replay and lost control in `session-files-link.spec.ts`.
   - [x] Pass the five attachment specs and the existing `link.spec.ts`, `terminal-gate.spec.ts` and `masking-wire.spec.ts` regressions.
-  - [ ] Record the site handoff, evidence and live checks in the requested report.
+  - [x] Record the site handoff, evidence and live checks in `ATTACH-B1.md`.
