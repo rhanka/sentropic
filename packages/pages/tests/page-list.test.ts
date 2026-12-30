@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
-import { chromium } from 'playwright-core';
+import { chromium, type Page } from 'playwright-core';
 import { createShell } from '../shell/svelte/host.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
 import { userKeyFor } from '../server/adapters/s3.ts';
@@ -93,6 +93,18 @@ const draft = { id: 'draft', title: 'Private draft', createdAt: '2025-01-01T12:3
 
 type AccountOptions = { artifacts?: true; approved?: boolean; admin?: boolean; readOnly?: boolean; browserUpload?: boolean };
 
+async function watchAnnouncements(page: Page) {
+  const status = page.getByRole('status');
+  await status.evaluate(region => {
+    const messages: string[] = [];
+    new MutationObserver(() => {
+      if (region.textContent) messages.push(region.textContent);
+      region.dataset.messages = JSON.stringify(messages);
+    }).observe(region, { childList: true, characterData: true, subtree: true });
+  });
+  return async () => JSON.parse(await status.getAttribute('data-messages') ?? '[]');
+}
+
 async function compactList(t: TestContext, account: AccountOptions, width: number, locale = 'en') {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
@@ -118,7 +130,7 @@ async function compactList(t: TestContext, account: AccountOptions, width: numbe
       case '/api/artifacts_list_access': return route.fulfill({ json: [] });
       case '/upload/publish':
         if (rejectUpload) return route.fulfill({ status: 422, json: { code: 'invalid_bundle' } });
-        rows = [...rows, fresh];
+        if (!new URL(route.request().url()).searchParams.has('pageId')) rows = [...rows, fresh];
         return route.fulfill({ json: { artifactId: fresh.id, url: site + '/p/' + fresh.id } });
       case '/api/artifacts_delete':
       case '/admin/pages/delete': {
@@ -202,14 +214,17 @@ test('the responsive actions preserve clipboard position, confirm deletion and r
   await actions.click();
   assert.equal(await menu.getByRole('menuitem', { name: 'Delete' }).count(), 0);
   await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1440, height: 844 });
   const deleteButton = row.getByRole('button', { name: 'Delete, Plan du potager' });
   await deleteButton.click();
   rejectDelete(true);
-  await confirmation.getByRole('button', { name: 'Delete' }).click();
+  const confirm = confirmation.getByRole('button', { name: 'Delete' });
+  await confirm.press('Enter');
   await confirmation.getByText('Could not delete the page.').waitFor();
+  assert.equal(await confirm.evaluate(node => node === document.activeElement), true);
   assert.ok(requests.includes('/api/artifacts_delete'));
   rejectDelete(false);
-  await confirmation.getByRole('button', { name: 'Delete' }).click();
+  await page.keyboard.press('Enter');
   await confirmation.waitFor({ state: 'hidden' });
   assert.deepEqual(await page.locator('.page-row').evaluateAll(rows => rows.map(row => row.getAttribute('data-page-id'))), [draft.id]);
   assert.equal(await page.getByRole('button', { name: 'Actions, Private draft' }).evaluate(node => node === document.activeElement), true);
@@ -229,15 +244,86 @@ test('publishing keeps errors and limits in the dialog and puts the new page fir
   await dialog.getByText('Choose a .html or .zip file.').waitFor();
   assert.equal(await dialog.getByRole('button', { name: 'Publish', exact: true }).isDisabled(), true);
   await files.setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Fresh page</h1>') });
-  await dialog.getByRole('button', { name: 'Publish', exact: true }).click();
+  const submit = dialog.getByRole('button', { name: 'Publish', exact: true });
+  await submit.press('Enter');
   await dialog.getByText(/Invalid file. ZIPs need an index.html/).waitFor();
+  assert.equal(await submit.evaluate(node => node === document.activeElement), true);
   assert.equal(await title.inputValue(), 'Fresh page');
   allowUpload();
-  await dialog.getByRole('button', { name: 'Publish', exact: true }).click();
+  await page.keyboard.press('Enter');
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await row.getByRole('link').getAttribute('href'), '/p/fresh');
   assert.equal(await page.getByRole('link', { name: 'Open page' }).getAttribute('href'), site + '/p/fresh');
   assert.equal(await publish.evaluate(node => node === document.activeElement), true);
+});
+
+test('switching upload methods clears the failed single-file attempt', async t => {
+  const { page } = await compactList(t, { browserUpload: true }, 1440);
+  await page.getByRole('button', { name: 'Publish', exact: true }).press('Enter');
+  const form = page.getByRole('dialog', { name: 'Publish a page' });
+  const separate = form.getByRole('button', { name: 'Upload individual files' });
+  await form.getByRole('textbox', { name: 'Title' }).fill('Fresh page');
+  await form.locator('input[type=file]').setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Fresh page</h1>') });
+  await form.getByRole('button', { name: 'Publish', exact: true }).press('Enter');
+  const error = form.getByText(/Invalid file. ZIPs need an index.html/);
+  await error.waitFor();
+  await separate.press('Enter');
+  await form.getByRole('button', { name: 'Prepare upload' }).waitFor();
+  await page.keyboard.press('Escape');
+  await separate.waitFor();
+  assert.equal(await error.count(), 0);
+});
+
+for (const [width, tryPublish] of [[390, false], [1440, true]] as const) {
+  test(`version refresh at ${width}px ${tryPublish ? 'blocks Publish while loading' : 'restores focus after the opener disappears'}`, async t => {
+    const { page, row, allowUpload } = await compactList(t, { artifacts: undefined }, width);
+    allowUpload();
+    let resume = () => {};
+    const refresh = new Promise<void>(resolve => { resume = resolve; });
+    await page.route('**/api/artifacts_list', async route => {
+      await refresh;
+      await route.fulfill({ json: [draft] });
+    });
+    await row.getByRole('button', { name: 'New version, Plan du potager' }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Publish a new version' });
+    await dialog.locator('input[type=file]').setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Updated</h1>') });
+    await Promise.all([
+      page.waitForRequest('**/api/artifacts_list'),
+      dialog.getByRole('button', { name: 'Publish version' }).press('Enter'),
+    ]);
+    const publish = page.getByRole('button', { name: 'Publish', exact: true });
+    try {
+      await dialog.waitFor({ state: 'hidden' });
+      if (tryPublish) {
+        await publish.press('Enter');
+        assert.equal(await page.getByRole('dialog', { name: 'Publish a page' }).count(), 0);
+      } else await row.getByRole('link').focus();
+    } finally {
+      resume();
+    }
+    await page.getByRole('button', { name: 'New version, Plan du potager' }).waitFor({ state: 'detached' });
+    assert.equal(await publish.evaluate(node => node.isConnected && node === document.activeElement), true);
+  });
+}
+
+test('the live region announces repeated deletions and version publications', async t => {
+  const { page, allowUpload } = await compactList(t, { artifacts: undefined }, 1440);
+  allowUpload();
+  const messages = await watchAnnouncements(page);
+  for (const title of ['Plan du potager', 'Private draft']) {
+    await page.getByRole('button', { name: 'New version, ' + title }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Publish a new version' });
+    await dialog.locator('input[type=file]').setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Updated</h1>') });
+    await dialog.getByRole('button', { name: 'Publish version' }).press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  for (const title of ['Plan du potager', 'Private draft']) {
+    await page.getByRole('button', { name: 'Delete, ' + title }).press('Enter');
+    const dialog = page.getByRole('alertdialog', { name: 'Delete this page?' });
+    await dialog.getByRole('button', { name: 'Delete' }).press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  assert.deepEqual(await messages(), ['New version published.', 'New version published.', 'Page deleted', 'Page deleted']);
 });
 
 test('permissions control the heading, publish form and first icon', async t => {

@@ -57,10 +57,12 @@
   async function restoreDialogFocus(preferred = dialogReturnFocus) {
     dialogReturnFocus = null;
     await tick();
-    const focused = preferred?.isConnected && preferred.getClientRects().length ? preferred
-      : preferred?.closest('.page-row')?.querySelector<HTMLElement>('button[aria-expanded]')
+    const connected = preferred?.isConnected ? preferred : null;
+    const focused = connected?.getClientRects().length ? connected
+      : connected?.closest('.page-row')?.querySelector<HTMLElement>('button[aria-expanded]')
         ?? workspace?.querySelector<HTMLElement>('.pages-publish, [aria-selected="true"], #pages-heading[tabindex]');
     focused?.focus({ preventScroll: true });
+    return focused;
   }
 
   function openPrimary(entry: PageSummary, opener: HTMLElement) {
@@ -72,8 +74,16 @@
   async function closeVersions(refresh = false, url?: string) {
     versionPage = undefined;
     if (url) publishedUrl = url;
-    if (refresh) await loadList(adminView);
-    await restoreDialogFocus();
+    if (!refresh) {
+      await restoreDialogFocus();
+      return;
+    }
+    const opener = dialogReturnFocus;
+    const loading = loadList(adminView);
+    const listFocus = await restoreDialogFocus(null);
+    await loading;
+    await tick();
+    if (document.activeElement === listFocus || document.activeElement === document.body) await restoreDialogFocus(opener);
   }
 
   function closeSeparateFiles() {
@@ -174,6 +184,8 @@
     } catch (cause) {
       uploadError = cause instanceof Error ? cause.message : $translate('Impossible de publier la page.', 'Could not publish the page.');
       busy = false;
+      await tick();
+      event.submitter?.focus({ preventScroll: true });
     }
   }
 
@@ -189,7 +201,7 @@
     void restoreDialogFocus();
   }
 
-  async function remove(entry: PageSummary) {
+  async function remove(entry: PageSummary, retry: HTMLButtonElement) {
     if (busy) return;
     busy = true;
     deleteError = '';
@@ -205,13 +217,17 @@
       entries = entries?.filter(({ id }) => id !== entry.id);
       if (publishedUrl && new URL(publishedUrl, location.origin).pathname === '/p/' + entry.id) publishedUrl = '';
       deleting = undefined;
-      announcement = $translate('Page supprimée', 'Page deleted');
+      void announce($translate('Page supprimée', 'Page deleted'));
     } catch (cause) {
       deleteError = pageError(cause, $translate('Impossible de supprimer la page.', 'Could not delete the page.'), {}, $locale);
     } finally {
       busy = false;
     }
     if (!deleting) void restoreDialogFocus(next);
+    else {
+      await tick();
+      retry.focus({ preventScroll: true });
+    }
   }
 
   // Modal 0.75.1 always focuses its close button and always uses role="dialog".
@@ -257,7 +273,8 @@
 
 <main class="workspace" class:can-publish={canPublish} bind:this={workspace} inert={modalOpen}>
   {#if canPublish}
-    <Button class="pages-publish" aria-haspopup="dialog" onclick={(event) => {
+    <Button class="pages-publish" aria-haspopup="dialog" aria-disabled={busy} onclick={(event) => {
+      if (busy) return;
       dialogReturnFocus = event.currentTarget;
       publishing = true;
     }}>{publishLabel}</Button>
@@ -286,6 +303,7 @@
     </form>
     {#if account.artifacts && account.browserUpload}
       <Button class="publish-separate" variant="secondary" onclick={() => {
+        uploadError = '';
         publishing = false;
         creatingArtifact = true;
       }} disabled={busy}>{$translate('Envoyer des fichiers séparés', 'Upload individual files')}</Button>
@@ -306,7 +324,7 @@
     {#if deleteError}<Alert tone="error" title={deleteError} />{/if}
     {#snippet footer()}
       <div use:focusCancel><Button variant="secondary" onclick={closeDelete} disabled={busy}>{cancel}</Button></div>
-      <Button variant="danger" onclick={() => remove(entry)} disabled={busy}>{$translate('Supprimer', 'Delete')}</Button>
+      <Button variant="danger" onclick={(event) => remove(entry, event.currentTarget)} disabled={busy}>{$translate('Supprimer', 'Delete')}</Button>
     {/snippet}
   </Modal>
 {/if}
@@ -324,7 +342,7 @@
     <PublishVersion pageId={versionPage.id} pageTitle={versionPage.title} bind:busy={versionBusy}
       onpublished={() => {
         versionBusy = false;
-        announcement = $translate('Nouvelle version publiée.', 'New version published.');
+        void announce($translate('Nouvelle version publiée.', 'New version published.'));
         void closeVersions(true);
       }} />
   </Modal>

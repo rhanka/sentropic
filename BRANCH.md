@@ -52,3 +52,4 @@
   - [x] Run svelte-check, Pages tests and the shell build in sequence.
   - [x] Exercise the built shell in Chromium at 360, 390 and 1440 px in both languages and themes.
   - [x] Compare captures with the frozen mockup and record results in the lane report.
+  - [x] Resolve the review findings and verify keyboard focus at 390 and 1440 px and the separate-files upload journey on PostgreSQL.
