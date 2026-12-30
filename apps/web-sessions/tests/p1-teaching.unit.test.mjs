@@ -61,28 +61,33 @@ test('adding an addressless chat rechecks the approved question and refuses a cr
       chrome.tabs = { get: async () => ({ active: true, url: target.address + '#access_token=dummy' }) };
       const stored = [];
       let question = 'Approved question';
+      let key = 'original-question';
       const channel = { targetForTab: async () => target, locate: async () => target,
-        command: async () => ({ firstQuestion: question }) };
-      const sessions = webSessions(channel, { list: async () => [], add: async (record, firstQuestion) => {
-        stored.push({ address: record.address, firstQuestion });
+        command: async () => ({ firstQuestion: question, firstQuestionKey: key }) };
+      const sessions = webSessions(channel, { list: async () => [], add: async (record, firstQuestion, firstQuestionKey) => {
+        stored.push({ address: record.address, firstQuestion, firstQuestionKey });
       } });
       const approval = await sessions.identify(target);
       const fields = { account: 'Owner', accountKind: 'work', name: 'Chat' };
       question = 'Different question';
       const moved = await sessions.add(approval, fields).catch(error => error.message);
       question = approval.firstQuestion;
+      key = 'another-question';
+      const replaced = await sessions.add(approval, fields).catch(error => error.message);
+      key = approval.firstQuestionKey;
       await sessions.add(approval, fields);
       const credential = await sessions.target(5).catch(error => error.message);
       const forgedPanel = authorizedPanel({ id: 'ours', url: target.address, frameId: 0 }, 'ours');
       const actualPanel = authorizedPanel({ id: 'ours', url: 'chrome-extension://ours/panel.html' }, 'ours');
-      return JSON.stringify({ moved, stored, credential, forgedPanel, actualPanel });
+      return JSON.stringify({ moved, replaced, stored, credential, forgedPanel, actualPanel });
     };` }, bundle: true, format: 'iife', write: false });
   const result = await runInNewContext(`${outputFiles[0].text}\nglobalThis.run()`, {
     TextEncoder, URL, URLSearchParams, chrome: { storage: {}, permissions: { contains: async () => true } },
     crypto: { randomUUID: () => 'saved' }, navigator: { locks: { request: (_name, run) => run() } },
   });
   assert.deepEqual(JSON.parse(result), {
-    moved: 'wrong_session', stored: [{ address: 'https://copilot.cloud.microsoft/', firstQuestion: 'Approved question' }],
+    moved: 'wrong_session', replaced: 'wrong_session',
+    stored: [{ address: 'https://copilot.cloud.microsoft/', firstQuestion: 'Approved question', firstQuestionKey: 'original-question' }],
     credential: 'site_off', forgedPanel: false, actualPanel: true,
   });
 });
