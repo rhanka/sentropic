@@ -38,6 +38,7 @@
   - Declare a BRxx-EXn exception in the feedback loop with reason, impact and rollback before changing scope.
 
 ## Feedback Loop
+- [x] BR3012q-EX1 allows `.github/workflows/ci.yml` to upload the synthetic question captures from the existing Remote browser job. Rollback removes only the upload step.
 
 ## AI Flaky tests
 - [x] No AI tests in the change.
@@ -56,10 +57,10 @@
 - [x] **Lot 2 — Page server**
   - [x] Accept one to four answers, with several options or own words.
   - [x] Cover each accepted and refused form, and keep their content out of the audit.
-- [ ] **Lot 3 — Page**
+- [x] **Lot 3 — Page**
   - [x] Read one to four questions, with single and multiple choice and own words, and send them together.
   - [x] Show the questions whole, with one line, when they are answered on the workstation.
-  - [ ] Cover the reader of the request, the card, the answer sent and the phone gate at 390 and 1440 px.
+  - [x] Cover the reader of the request, the card, the answer sent and the phone gate at 390 and 1440 px.
 - [ ] **Lot 4 — Documents and versions**
   - [ ] Amend section 7.6 of the spec, the README and the changelog.
   - [ ] Prepare the next version of cluster-mesh.

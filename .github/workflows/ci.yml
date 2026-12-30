@@ -2031,6 +2031,13 @@ jobs:
         run: |
           make -f apps/joint/Makefile test-joint \
             SCOPE='$(filter-out apps/joint/tests/remote-real.test.ts,$(wildcard apps/joint/tests/*.test.ts apps/joint/tests/*.spec.ts))' ENV=test-ci-joint
+      - name: Upload Remote question screenshots
+        if: ${{ !cancelled() && matrix.suite == 'remote-browser' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: remote-question-screenshots
+          overwrite: true
+          path: tmp/remote-login-shots/remote-question-*.png
 
   # Only these suites qualify the shipped production image. Source suites may
   # start as soon as their independently built toolbox is available.
