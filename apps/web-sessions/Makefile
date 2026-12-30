@@ -1,15 +1,17 @@
 APP := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 NODE ?= node --max-old-space-size=1500
 TSC ?= node_modules/typescript/bin/tsc
-UNIT_TESTS ?= tests/*.unit.test.mjs
+UNIT_TESTS ?= tests/manifest.unit.test.mjs tests/structure.unit.test.mjs tests/store.unit.test.mjs tests/worker.unit.test.mjs tests/provider.unit.test.mjs
 
-.PHONY: typecheck-web-sessions lint-web-sessions test-web-sessions test-web-sessions-unit build-web-sessions package-web-sessions
+.PHONY: typecheck-web-sessions lint-web-sessions test-web-sessions test-web-sessions-unit build-web-sessions build-web-sessions-p1 package-web-sessions
 typecheck-web-sessions:
 	cd $(APP) && $(NODE) $(TSC) --project tsconfig.json
 lint-web-sessions:
 	cd $(APP) && for script in build.mjs tests/*.mjs; do $(NODE) --check "$$script" || exit; done
 build-web-sessions:
 	cd $(APP) && $(NODE) build.mjs
+build-web-sessions-p1:
+	cd $(APP) && WEB_SESSIONS_PHASE=p1 $(NODE) build.mjs
 test-web-sessions-unit: build-web-sessions
 	cd $(APP) && $(NODE) --test --test-concurrency=1 $(UNIT_TESTS)
 test-web-sessions: test-web-sessions-unit

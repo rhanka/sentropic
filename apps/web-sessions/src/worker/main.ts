@@ -1,20 +1,30 @@
 import './p0.js';
 import { browser } from '../browser.js';
-import { createSessionStore, retentionMs } from '../store/db.js';
+import { createSessionStore } from '../store/db.js';
+import { createPageChannel, type PagePortOptions } from './channel.js';
+import { createBrowserProvider } from './provider.js';
 import { authorizedPage, enabledSite, synchronizeSite } from './sites.js';
 
 const retentionAlarm = 'session-retention';
 const store = createSessionStore();
-const sync = () => { void synchronizeSite().catch(() => { /* Missing grants leave the page disabled. */ }); };
+const channel = createPageChannel();
+const sync = () => {
+  void enabledSite().then(channel.revokeOutside, () => channel.revokeOutside());
+  void synchronizeSite().catch(() => { /* Missing grants leave the page disabled. */ });
+};
 const purge = () => { void store.purge().catch(() => { /* The next alarm retries. */ }); };
+
+export function createWorkerProvider(descriptor: Parameters<typeof createBrowserProvider>[0]['descriptor'], options: PagePortOptions) {
+  return createBrowserProvider({ descriptor, store, port: channel.port(options) });
+}
 
 browser.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== browser.runtime.id || sender.frameId !== 0 || typeof message !== 'object' || !message
-    || !('type' in message) || message.type !== 'web-sessions:page-ready' || Object.keys(message).length !== 1) return;
+    || !('type' in message) || !['web-sessions:page-ready', 'web-sessions:pressing', 'web-sessions:session-event'].includes(String(message.type))) return;
   void (async () => {
     const target = authorizedPage(sender, browser.runtime.id, await enabledSite());
-    if (!target) return false;
-    return (await browser.tabs.get(target.tabId)).url === target.address;
+    if (!target || (await browser.tabs.get(target.tabId)).url !== target.address) return false;
+    return channel.receive(message as Record<string, unknown>, target);
   })().then(allowed => reply({ allowed }), () => reply({ allowed: false }));
   return true;
 });
@@ -22,7 +32,7 @@ browser.runtime.onMessage.addListener((message, sender, reply) => {
 function restore() {
   sync();
   purge();
-  void browser.alarms.create(retentionAlarm, { periodInMinutes: retentionMs / (30 * 60_000) });
+  void browser.alarms.create(retentionAlarm, { periodInMinutes: 24 * 60 });
 }
 
 browser.runtime.onInstalled.addListener(restore);

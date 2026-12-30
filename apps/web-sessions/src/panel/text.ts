@@ -1,5 +1,6 @@
 const messages = {
   en: {
+    strip: { session: 'Sessions IA is following this conversation', stop: 'Stop' },
     off: 'No site turned on', on: 'Site turned on', enable: 'Turn on this site', disable: 'Turn off',
     open: 'Open a supported site, then click the extension icon.', denied: 'The browser did not grant access.',
     unavailable: 'The site is unavailable. Open its tab and start again.', start: 'Save the page structure',
@@ -9,6 +10,7 @@ const messages = {
     reviewed: 'I reviewed the preview', save: 'Save JSON',
   },
   fr: {
+    strip: { session: 'Sessions IA suit cette conversation', stop: 'Arrêter' },
     off: 'Aucun site activé', on: 'Site activé', enable: 'Activer ce site', disable: 'Désactiver',
     open: 'Ouvrez un site pris en charge, puis cliquez sur l’icône de l’extension.', denied: 'Le navigateur n’a pas accordé l’accès.',
     unavailable: 'Le site est inaccessible. Ouvrez son onglet et recommencez.', start: 'Enregistrer la structure de la page',

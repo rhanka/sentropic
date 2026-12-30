@@ -129,6 +129,7 @@ export function createBrowserProvider({ descriptor, store, port, maxChars = 30_0
           if (combined.aborted) { yield refused('stopped'); return; }
           if (typeof current === 'string') { yield refused(current); return; }
           if (!samePage(target, current)) { yield refused('wrong_session'); return; }
+          if (event.type === 'done') await readBound(record);
           yield event;
           if (event.type === 'done' || event.type === 'refused') return;
         }

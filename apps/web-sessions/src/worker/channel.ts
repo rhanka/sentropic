@@ -47,6 +47,16 @@ export function createPageChannel() {
   }
 
   return {
+    revokeOutside(pattern?: string) {
+      for (const operation of sending.values()) {
+        if (sitePattern(operation.target.address) !== pattern) cancel(operation.target);
+      }
+      for (const operation of following.values()) {
+        if (sitePattern(operation.target.address) === pattern) continue;
+        cancel(operation.target);
+        operation.handle({ type: 'refused', data: { reason: 'site_off' } });
+      }
+    },
     async receive(message: Record<string, unknown>, target: PageTarget): Promise<boolean> {
       if (message.type === 'web-sessions:page-ready') return Object.keys(message).length === 1;
       if (message.address !== target.address) return false;
