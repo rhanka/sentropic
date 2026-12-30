@@ -7,7 +7,7 @@ UNIT_TESTS ?= tests/*.unit.test.mjs
 typecheck-web-sessions:
 	cd $(APP) && $(NODE) $(TSC) --project tsconfig.json
 lint-web-sessions:
-	cd $(APP) && for script in build.mjs tests/*.mjs; do $(NODE) --check "$$script" || exit; done
+	cd $(APP) && for script in build.mjs tests/*.mjs tests/pages/*.mjs; do $(NODE) --check "$$script" || exit; done
 build-web-sessions:
 	cd $(APP) && WEB_SESSIONS_PHASE=candidate $(NODE) build.mjs
 build-web-sessions-p1:
@@ -15,7 +15,8 @@ build-web-sessions-p1:
 test-web-sessions-unit: build-web-sessions
 	cd $(APP) && $(NODE) --test --test-concurrency=1 $(UNIT_TESTS)
 test-web-sessions: test-web-sessions-unit
-	cd $(APP) && CHROMIUM_PATH=/usr/bin/chromium $(NODE) --test tests/candidate-browser.test.mjs
+	cd $(APP) && CHROMIUM_PATH=/usr/bin/chromium $(NODE) --test --test-concurrency=1 \
+		tests/candidate-browser.test.mjs tests/candidate-flow.test.mjs
 package-web-sessions: build-web-sessions
 	cd $(APP)/artifacts-candidate && version=$$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' sessions-ia/manifest.json) && \
 	archive="sessions-ia-$$version.zip" && rm -f "$$archive" && zip -qr "$$archive" sessions-ia && \
