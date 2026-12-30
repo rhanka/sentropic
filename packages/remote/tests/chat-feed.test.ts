@@ -42,7 +42,9 @@ async function opened(t: TestContext, ...ids: string[]) {
   let changes = 0;
   const receipts: unknown[] = [];
   const said: string[] = [];
-  const feed = conversationFeed({ sid: 's', fetcher: site.fetch, changed: () => { changes++; }, receipt: (data) => { receipts.push(data); }, said: (text) => { said.push(text); } });
+  let sent = false;
+  const feed = conversationFeed({ sid: 's', fetcher: site.fetch, changed: () => { changes++; }, receipt: (data) => { receipts.push(data); },
+    said: (text) => { said.push(text); }, trackEarlyEcho: () => sent });
   t.after(() => feed.dispose());
   const wait = async (ms: number) => { t.mock.timers.tick(ms); await flow(); };
   /** The answers on screen, « ? » where something is missing before one. */
@@ -54,7 +56,7 @@ async function opened(t: TestContext, ...ids: string[]) {
     await site.tell(turns(...ids));
     await wait(QUIET_MS);
   }
-  return { site, feed, wait, shown, receipts, said, changes: () => changes };
+  return { site, feed, wait, shown, receipts, said, sent() { sent = true; }, changes: () => changes };
 }
 
 test('the first reading shows at once and whole, before the source stops talking', async (t) => {
@@ -134,6 +136,20 @@ test('a replayed prompt is neither a live echo nor a receipt for uncertain input
   await flow();
   assert.deepEqual([shown(), said], ['a b', []]);
   assert.equal(receipts.some(data => (data as { inputId?: string }).inputId === 'uncertain'), false);
+});
+
+test('live input reaches its send while the first reading is still buffered', async (t) => {
+  const { site, feed, wait, shown, said, receipts, sent } = await opened(t);
+  await site.say(capabilities);
+  sent();
+  const [event, ...answer] = turn('direct');
+  await site.tell([{ ...event, data: { ...event.data, inputId: 'first-send' } }, ...answer, ...turn('typed')]);
+  assert.equal(feed.reading, true);
+  assert.equal(shown(), '');
+  assert.deepEqual(receipts.flatMap(data => (data as { inputId?: string }).inputId ?? []), ['first-send']);
+  assert.deepEqual(said, ['Ask typed']);
+  await wait(QUIET_MS);
+  assert.equal(shown(), 'direct typed');
 });
 
 test('after a long absence the last turns take their place under the older ones, in one drawing', async (t) => {

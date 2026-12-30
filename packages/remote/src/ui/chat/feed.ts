@@ -31,6 +31,8 @@ interface Options {
   receipt(data: Fields): void;
   /** A new message of the person has just come, live: no older page and no reading that is told again. */
   said?(text: string, key: string): void;
+  /** A typed send left while the first reading was still buffered. */
+  trackEarlyEcho?(): boolean;
 }
 
 /**
@@ -38,7 +40,7 @@ interface Options {
  * or a long absence the site tells the last turns again, and they take the place of the former ones at
  * once, under the older turns that are already read.
  */
-export function conversationFeed({ sid, fetcher, changed, receipt, said }: Options) {
+export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEarlyEcho }: Options) {
   let state: FeedState = 'connecting';
   let view: string | undefined;
   // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
@@ -231,10 +233,12 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said }: Optio
       if (incoming) settle();
     },
     apply(event: ChatEvent, live: boolean) {
-      const fresh = live && event.type === 'status' && event.data.state === 'user_message' && event.data.truncated !== true && !incoming && !owed &&
-        !messages().some(({ key }) => key === 'user:' + event.streamId);
-      if (apply(event, fresh) && fresh && typeof event.data.inputId !== 'string') {
-        said?.(String((event.data.message as Fields).content), 'user:' + event.streamId);
+      const key = 'user:' + event.streamId;
+      const fresh = live && !owed && event.type === 'status' && event.data.state === 'user_message' && event.data.truncated !== true &&
+        !messages().some(message => message.key === key) && !incoming?.messages.some(message => message.key === key);
+      const identified = typeof event.data.inputId === 'string';
+      if (apply(event, fresh && identified) && fresh && !identified && (!incoming || trackEarlyEcho?.())) {
+        said?.(String((event.data.message as Fields).content), key);
       }
     },
     receipt,

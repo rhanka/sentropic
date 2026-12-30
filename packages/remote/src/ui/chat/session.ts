@@ -56,9 +56,9 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   // Many events of one moment make one drawing.
   const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, said: (text, key) => {
-    reconcileEchoes(actions.deliveries, feed.messages, feed.place);
+    if (!feed.reading) reconcileEchoes(actions.deliveries, feed.messages, feed.place);
     actions.said(text, key);
-  } });
+  }, trackEarlyEcho: () => actions.deliveries.some(entry => entry.place === feed.place) });
   /** The workstation refuses this conversation of Claude. The other tools say it for a moment, and take a text all the same. */
   const refusedHere = () => can().read === false && can().claude !== false;
   /** The same now, with nothing more on its way. A cut proves nothing. */

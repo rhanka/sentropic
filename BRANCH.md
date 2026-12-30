@@ -77,3 +77,4 @@
   - [x] Place confirmed retries once in the transcript while retaining older unconfirmed attempts.
   - [x] Suppress duplicate instructions when a question call has a card.
   - [x] Keep only the receipt when a submitted question expires or a newer turn starts.
+  - [x] Keep live first-message receipts and typed echoes during the initial reading.
