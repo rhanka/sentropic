@@ -924,10 +924,15 @@
                 const writes = normalizeWrites(next.writes);
                 const follow = normalizeFollow(next.follow);
                 // A follow dropped while the writes mark stands is a failed question, not a state.
+                // With the sending off the server sends neither: the state is null and the icon goes.
                 if (follow === null && writes !== null) throw new CommentsRequestError(503);
                 return { follow, writes };
               },
-              onFollow: (next) => { if (awaited()) followState = next; },
+              onFollow: (next) => {
+                if (!awaited()) return;
+                followState = next;
+                if (next === null) followPoll?.stop();
+              },
               onWrites: () => { if (awaited()) void reloadComments(); },
             }, { follow: followState, writes: normalizeWrites(context.writes) });
             followPoll.setOpen(panelOpen);

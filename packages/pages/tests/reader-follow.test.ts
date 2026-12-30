@@ -101,6 +101,20 @@ test('a failed question changes nothing and the rhythm carries on', async (t) =>
   follow.stop();
 });
 
+test('a null follow with no writes mark clears the state: the sending is off', async (t) => {
+  const { follow, follows, loads, forward } = start(t, [
+    { follow: on, writes: '1' },
+    { follow: null, writes: null },
+  ], { follow: on, writes: '1' });
+  follow.setOpen(true);
+  await settle();
+  assert.deepEqual(follows, [], 'the same state is not repeated');
+  await forward(FOLLOW_INTERVAL_MS);
+  assert.deepEqual(follows, [null], 'the icon state is cleared, not kept');
+  assert.equal(loads(), 0);
+  follow.stop();
+});
+
 test('the context shapes are read without keeping a wrong form', () => {
   assert.deepEqual(normalizeFollow({ state: 'quiet', session: 'claude:desk:0123456789ab',
     lastSeen: 42, waiting: 'partial', receivedAt: null, refreshedAt: 50 }),

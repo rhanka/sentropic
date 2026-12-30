@@ -671,14 +671,20 @@ export function openPagesComments<Actor>(
     const query = target.slice(path.length);
     const { scope, resource, principal, canComment, releaseId } = page;
     const isOwner = principal === scope.workspaceId.replace(/^personal:/, '');
-    if (req.method === 'GET' && tail === '/context') return query ? invalid() :
+    if (req.method === 'GET' && tail === '/context') {
+      if (query) return invalid();
       // The follow state comes from memory and the stop row, never from a reading;
       // a stop row that cannot be read leaves the line out instead of failing here.
-      Response.json({ scope, resource, principal, canComment: canComment && !readOnly,
+      // With the sending off the state is null, and no writes mark is sent either:
+      // there is nothing to poll.
+      const followDisplay = artifactAuthority && isOwner && follow
+        ? await follow.stateForDisplay(page.pageId, principal).catch(() => null) : null;
+      return Response.json({ scope, resource, principal, canComment: canComment && !readOnly,
         ...(artifactAuthority && { canModerate: page.canModerate === true && !readOnly }),
-        ...(artifactAuthority && { follow: isOwner && follow ? await follow.stateForDisplay(page.pageId, principal).catch(() => null) : null }),
-        ...(isOwner && pageWrites ? { writes: pageWrites.mark(page.pageId) } : {}),
+        ...(artifactAuthority && { follow: followDisplay }),
+        ...(isOwner && followDisplay && pageWrites ? { writes: pageWrites.mark(page.pageId) } : {}),
         releaseId, bodyCodec: BODY_CODEC, attribution: ATTRIBUTION, lifecycle: artifactAuthority });
+    }
     if (artifactAuthority && req.method === 'POST' && tail === '/follow') {
       if (query) return invalid();
       if (!isOwner) return Response.json({ code: 'forbidden' }, { status: 403 });

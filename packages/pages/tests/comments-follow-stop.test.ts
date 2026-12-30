@@ -82,3 +82,13 @@ test('the owner sees the follow state and stops it; another reader sees nothing 
     headers: { ...sameOrigin(site), Cookie: owner, 'Content-Type': 'application/json' }, body: JSON.stringify({ stopped: 'yes' }) });
   assert.equal(invalid.status, 400);
 });
+
+test('with the sending off, the owner context carries no follow and no writes mark', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+  const { call, sign: signIn } = await startReaderStack(t, 'pages_follow_off', { PAGES_FOLLOW_SENDING: 'off' });
+  const owner = await signIn('owner', 'Ada Owner');
+  const { artifactId } = await publishAndRead(call, owner, testHtml, expectedHtml);
+  const shown = JSON.parse((await call(`/api/comments/${artifactId}/context`,
+    { headers: { ...sameOrigin(site), Cookie: owner } })).body);
+  assert.equal(shown.follow, null, 'no follow state to show');
+  assert.equal(shown.writes, undefined, 'no writes mark to poll');
+});
