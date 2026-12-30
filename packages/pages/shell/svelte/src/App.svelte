@@ -215,7 +215,7 @@
   });
 </script>
 
-<div class="app-surface" inert={deleting} class:reader-surface={reader} class:reader-with-header={reader && !standalone}
+<div class="app-surface" inert={deleting && !!page} class:reader-surface={reader} class:reader-with-header={reader && !standalone}
   class:reader-header-detached={reader && !standalone && !pinned}>
   {#snippet header()}
     <SharedHeader product="Pages" logoSrc="/SENT-logo-squared.svg" title={page?.title}

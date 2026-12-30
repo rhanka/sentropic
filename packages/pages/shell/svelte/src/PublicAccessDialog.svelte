@@ -38,7 +38,8 @@
   const mode = $derived(opening || closing ? 'confirm' : refused && !closed ? 'retry' : 'message');
 
   function fail(cause: unknown) {
-    error = pageError(cause, $translate('Le changement reste à confirmer.', 'The change is unconfirmed.'), {}, $locale);
+    error = pageError(cause, $translate('Le changement reste à confirmer.', 'The change is unconfirmed.'),
+      { unauthorized: $translate(...copy.sessionExpired) }, $locale);
   }
 
   function show(data: VisibilityData, wanted: AccessRequest) {

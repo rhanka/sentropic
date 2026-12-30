@@ -11,6 +11,7 @@ export const publicAccessCopy = {
   administrator: ['Contacte un administrateur.', 'Contact an administrator.'],
   retry: ['Réessayer', 'Try again'],
   refresh: ['Actualiser', 'Refresh'],
+  sessionExpired: ['Ta session a expiré. Reconnecte-toi.', 'Your session has expired. Sign in again.'],
 } as const;
 
 export const openingNotes = [

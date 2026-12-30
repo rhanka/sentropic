@@ -25,6 +25,8 @@ test('the owner can open and close a page from sharing and the list, and the nam
   const closing = page.getByRole('alertdialog', { name: 'Make private?' });
   assert.equal(await select.inputValue(), 'private');
   await hint.waitFor();
+  // selectOption dispatches a change without moving focus from the share dialog’s close button.
+  await share.getByRole('button', { name: 'Close', exact: true }).focus();
   await select.selectOption({ label: 'Everyone' });
   const cancel = opening.getByRole('button', { name: 'Cancel' });
   await cancel.waitFor();

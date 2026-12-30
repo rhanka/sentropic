@@ -86,7 +86,8 @@ const readerCodeMessagesEnglish: Record<string, string> = {
 
 export function pageError(cause: unknown, fallback: string, messages: Record<string, string> = {}, language = 'fr') {
   if (!(cause instanceof RequestError)) return fallback;
-  if (cause.status === 401) return language === 'en' ? 'Your session has expired. Sign in again.' : 'Votre session a expiré. Reconnectez-vous.';
+  if (cause.status === 401) return messages.unauthorized ??
+    (language === 'en' ? 'Your session has expired. Sign in again.' : 'Votre session a expiré. Reconnectez-vous.');
   const readerMessages = language === 'en' ? readerCodeMessagesEnglish : readerCodeMessages;
   return (cause.code && (messages[cause.code] ?? readerMessages[cause.code])) || fallback;
 }

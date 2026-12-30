@@ -3,6 +3,7 @@
   import { Trash2, X } from '@lucide/svelte';
   import { Alert, Avatar, Button, Combobox, IconButton, Modal, Select, Tag, type ComboboxOption } from '@sentropic/design-system-svelte';
   import { normalizeEmail } from '../../../core/src/email.ts';
+  import { publicAccessCopy as copy } from '../../../core/src/public-access-copy.ts';
   import type { PageAccessChange, PageAccessEntry, SharePerson, ShareRole } from '../../../core/src/ports/pages.ts';
   import { pageError, pageVisibility, sharing } from './api.ts';
   import { locale, translate } from './locale.ts';
@@ -75,6 +76,7 @@
 
   function lookupMessage(cause: unknown, fallback: string) {
     return pageError(cause, fallback, {
+      unauthorized: $translate(...copy.sessionExpired),
       invalid_email: $translate('Saisis une adresse e-mail valide.', 'Enter a valid email address.'),
       person_not_shareable: $translate('Impossible d’identifier ce compte. Saisis son adresse e-mail exacte.', 'Could not identify this account. Enter its exact email address.'),
       rate_limited: $translate('Trop de recherches. Réessaie plus tard.', 'Too many searches. Try again later.'),

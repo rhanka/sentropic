@@ -79,6 +79,7 @@
 - [x] Owner approved the Design System mockup on December 30.
 - [x] BRPA-EX1 allows the named shell, tests and CI paths for the approved screen and screenshot artifact. The existing Pages PostgreSQL lane runs the browser tests. Roll back the screen and artifact commits independently of the data handoff.
 - [x] Keep screenshot capture and upload on the main PostgreSQL shard and check both shard invocations.
+- [x] Correct the API and shell types, keep select focus after Escape, and apply the December 30 confirmation and copy decisions.
 
 ## AI Flaky tests
 
