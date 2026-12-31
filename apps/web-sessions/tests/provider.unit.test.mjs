@@ -44,29 +44,6 @@ test('the provider never presses twice and refuses a tab that moves before the p
   assert.equal(clicks, 1);
 });
 
-test('follow reports done before storage is attempted and keeps it when re-reading fails', async () => {
-  const { outputFiles } = await esbuild.build({ entryPoints: ['src/worker/provider.ts'], bundle: true, write: false, format: 'esm' });
-  const { createBrowserProvider } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`);
-  const address = 'https://copilot.cloud.microsoft/chat/synthetic';
-  const record = { id: 'one', provider: 'copilot-web', address };
-  const done = { type: 'done', data: { metadata: { state: 'complete', turnKey: 'answer' } } };
-  let reads = 0;
-  const provider = createBrowserProvider({
-    descriptor: { id: record.provider, origins: [new URL(address).origin] },
-    store: { get: async () => ({ record }), savePage: async () => assert.fail('No page was read') },
-    port: {
-      locate: async () => ({ tabId: 7, address, documentId: 'test' }),
-      async *follow() { yield done; },
-      async read() { reads++; throw Error('The page moved'); },
-    },
-  });
-  const follow = provider.follow(record.id, 'question', new AbortController().signal);
-  assert.deepEqual(await follow.next(), { value: done, done: false });
-  assert.equal(reads, 0);
-  assert.equal((await follow.return()).done, true);
-  assert.equal(reads, 1);
-});
-
 test('press authorization cannot be reused from another frame document or session', async () => {
   const { outputFiles } = await esbuild.build({ stdin: { resolveDir: process.cwd(), contents: `
     import { createPageChannel } from './src/worker/channel.ts';
@@ -102,35 +79,4 @@ test('press authorization cannot be reused from another frame document or sessio
     navigator: { language: 'en-US', locks: { request: (_name, run) => run() } },
   });
   assert.deepEqual(JSON.parse(reported), { outcomes: [false, false, false, false, true], presses: 1 });
-});
-
-test('follow ignores a stale watch and ends when its tab moves without another page event', async () => {
-  const { outputFiles } = await esbuild.build({ stdin: { resolveDir: process.cwd(), contents: `
-    import { createPageChannel } from './src/worker/channel.ts';
-    globalThis.run = async () => {
-      const address = 'https://copilot.cloud.microsoft/chat/synthetic';
-      const target = { tabId: 42, address, documentId: 'one' };
-      const channel = createPageChannel();
-      const port = channel.port({ binding: async () => ({ sessionId: 'one', address, recipe: '{}' }) });
-      chrome.tabs.sendMessage = async () => ({ ok: true });
-      chrome.tabs.get = async () => ({ url: address + '-moved' });
-      const watch = port.follow(target, { id: 'one' }, 'cursor', new AbortController().signal);
-      const next = watch.next();
-      await ready;
-      const accepted = await channel.receive({ type: 'web-sessions:session-event', address, sessionId: 'one',
-        watchId: 'old', event: { type: 'content_delta', data: { delta: 'stale' } } }, target);
-      heartbeat();
-      const event = await next;
-      await watch.next();
-      return JSON.stringify({ accepted, event });
-    };` }, bundle: true, format: 'iife', write: false });
-  const result = await runInNewContext(`let heartbeat;
-    const ready = new Promise(resolve => { globalThis.setInterval = callback => { heartbeat = callback; resolve(); }; });
-    ${outputFiles[0].text}\nglobalThis.run()`, {
-    AbortController, chrome: { tabs: {} }, crypto: { randomUUID: () => 'current' }, clearInterval() {},
-    navigator: { language: 'en-US', locks: { request: (_name, run) => run() } },
-  });
-  assert.deepEqual(JSON.parse(result), {
-    accepted: false, event: { done: false, value: { type: 'refused', data: { reason: 'wrong_session' } } },
-  });
 });

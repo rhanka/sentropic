@@ -90,21 +90,14 @@ test('a work rule refuses automatic mode and even a stored automatic rule needs 
     const list = async () => records;
     const deliveries = [];
     let answer;
-    let saved;
     let unchanged = false;
     const checked = [];
     const send = async (target, request) => {
       deliveries.push([target.id, request.origin, await drive.maySend(target, request), request.text.includes('safe message')]);
       return { inputId: request.inputId, disposition: 'applied' };
     };
-    const mesh = { async *follow() {
-      yield { type: 'content_delta', data: { delta: answer.text } };
-      yield { type: 'done', data: { metadata: { state: 'complete', turnKey: 'answer', watchId: 'test-watch' } } };
-      await new Promise(resolve => setTimeout(resolve, 0));
-      saved = { cursor: 'question', turns: [answer] };
-    } };
-    const drive = fixture.createDrive({ list, get: async () => ({ page: saved }),
-      unconfirmed: async () => undefined }, mesh, send, async (_record, watchId) => {
+    const drive = fixture.createDrive({ list, get: async () => ({ page: { cursor: 'question', turns: [answer] } }),
+      unconfirmed: async () => undefined }, async () => {}, send, async (_record, watchId) => {
       checked.push(watchId);
       return unchanged;
     });
@@ -113,16 +106,12 @@ test('a work rule refuses automatic mode and even a stored automatic rule needs 
     if (change !== 'rule') return [rule.mode, change];
     await fixture.createDriveStore().change(state => { state.rules[0].mode = 'send'; });
     answer = { key: 'answer', role: 'assistant', state: 'complete', text: `[[h2a:v1:question ref=${rule.ref}]] safe message [[/h2a]]` };
-    for await (const _event of drive.follow('a', 'question', new AbortController().signal)) { /* Drain. */ }
-    for (let i = 0; i < 60 && !checked.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    const follow = { id: 'a', cursor: 'question', watchId: 'test-watch', rules: [rule.id] };
+    await drive.complete(follow, 'answer', answer.text, new AbortController().signal);
     const staleProposals = (await drive.snapshot()).proposals.length;
     unchanged = true;
-    for await (const _event of drive.follow('a', 'question', new AbortController().signal)) { /* Drain. */ }
-    let proposal;
-    for (let i = 0; i < 60 && proposal?.phase !== 'ask'; i++) {
-      await new Promise(resolve => setTimeout(resolve, 5));
-      proposal = (await drive.snapshot()).proposals[0];
-    }
+    await drive.complete(follow, 'answer', answer.text, new AbortController().signal);
+    const proposal = (await drive.snapshot()).proposals[0];
     const before = deliveries.length;
     await drive.approve(proposal.id);
     await drive.approve(proposal.id);
@@ -130,7 +119,7 @@ test('a work rule refuses automatic mode and even a stored automatic rule needs 
       deliveries[0][1].from, ...deliveries[0].slice(2)];
   }, () => {
     let saved = JSON.stringify({ grants: { 'https://chatgpt.com/*': Date.now() + 60_000, 'https://gemini.google.com/*': Date.now() + 60_000 } });
-    window.chrome = { permissions: { contains: async () => true }, storage: { local: {
+    window.chrome = { permissions: { contains: async () => true }, storage: { session: { set: async () => {} }, local: {
       get: async () => JSON.parse(saved), set: async value => { saved = JSON.stringify({ ...JSON.parse(saved), ...value }); },
     } } };
     Object.defineProperty(navigator, 'locks', { value: { request: (_name, run) => run() } });
@@ -140,14 +129,15 @@ test('a work rule refuses automatic mode and even a stored automatic rule needs 
 
 test('removing a conversation through the panel removes its rules and proposals in both directions', async () => {
   const result = await onPage('', ['worker/drive', 'worker/panel', 'store/drive'], async () => {
-    const drive = fixture.createDrive({}, {}, async () => {}, async () => false);
+    const drive = fixture.createDrive({}, async () => {}, async () => {}, async () => false);
     const store = fixture.createDriveStore();
     await store.change(state => {
       state.rules = [{ id: 'out', from: 'a', to: 'b' }, { id: 'in', from: 'c', to: 'a' }, { id: 'keep', from: 'b', to: 'c' }];
       state.proposals = state.rules.map(({ id }) => ({ id, ruleId: id, observedAt: Date.now(), phase: 'ask' }));
     });
     const removed = [];
-    fixture.attachPanel({}, { remove: async id => removed.push(id) }, {}, {}, drive, () => ({}));
+    fixture.attachPanel({}, { remove: async id => removed.push(id) }, {}, {}, drive, () => ({}),
+      { stop: (_id, action) => action() });
     const reply = await new Promise(resolve => window.receive({ type: 'web-sessions:panel', action: 'remove', id: 'a' },
       { id: 'fixture', url: 'chrome-extension://fixture/panel.html' }, resolve));
     const state = await drive.snapshot();
@@ -159,4 +149,42 @@ test('removing a conversation through the panel removes its rules and proposals 
     Object.defineProperty(navigator, 'locks', { value: { request: (_name, run) => run() } });
   });
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [true, ['a'], ['keep'], ['keep']]);
+});
+
+test('reading rules sweeps removed conversations and a full store reports a refused forward', async () => {
+  const result = await onPage('', ['worker/drive', 'store/drive', 'panel/client'], async () => {
+    const records = [{ id: 'a', name: 'Source' }, { id: 'b', name: 'Destination', accountKind: 'personal' }];
+    const list = async () => records;
+    let page;
+    const drive = fixture.createDrive({ list, get: async () => ({ page }) }, async () => {}, async () => {}, async () => true);
+    await fixture.createDriveStore().change(state => {
+      state.rules.push({ id: 'orphan', from: 'removed', to: 'b' });
+      state.proposals.push({ id: 'old', ruleId: 'orphan', observedAt: Date.now(), phase: 'ask' });
+    });
+    const swept = await drive.snapshot();
+    const persisted = await fixture.createDriveStore().read();
+    const rule = await drive.add({ from: 'a', to: 'b', kinds: ['question'], mode: 'ask', returnAnswer: false });
+    const answer = `[[h2a:v1:question ref=${rule.ref}]] A message. [[/h2a]]`;
+    page = { cursor: 'question', turns: [{ key: 'answer', role: 'assistant', state: 'complete', text: answer }] };
+    const watch = { id: 'a', cursor: 'question', watchId: 'watch', rules: [rule.id] };
+    const signal = new AbortController().signal;
+    await drive.failed(watch, 'wrong_session');
+    const refused = fixture.reasonText(window.notice);
+    window.full = true;
+    await drive.complete(watch, 'answer', answer, signal);
+    return [swept.rules.length, swept.proposals.length, persisted.rules.length, refused, fixture.reasonText(window.notice)];
+  }, () => {
+    let drive;
+    Object.defineProperty(navigator, 'language', { value: 'fr-FR' });
+    Object.defineProperty(navigator, 'locks', { value: { request: (_name, run) => run() } });
+    window.chrome = { storage: { local: {
+      get: async () => ({ drive: drive && JSON.parse(drive) }),
+      set: async value => {
+        if (window.full) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+        drive = JSON.stringify(value.drive);
+      },
+    }, session: { set: async value => { window.notice = value.ruleNotice; } } } };
+  });
+  assert.deepEqual(Array.from(result), [0, 0, 0,
+    'Une règle n’a pas pu transmettre la réponse.', 'Le stockage de votre extension est plein.']);
 });
