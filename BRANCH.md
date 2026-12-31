@@ -14,6 +14,9 @@
   - `BRANCH.md`
   - `packages/cluster-mesh/src/workstation/seat-usage/**`
   - `packages/cluster-mesh/src/workstation/local/cli.ts`
+  - `packages/cluster-mesh/src/workstation/local/h2a/mcp.ts`
+  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/**`
+  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp-central-descriptor.js`
   - `packages/cluster-mesh/tests/workstation/seat-*.spec.ts`
   - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
   - `packages/cluster-mesh/package.json`
@@ -55,6 +58,11 @@
 - [ ] Qualify the exact candidate with declared accounts on the workstation.
 
 ## Plan / Todo (lot-based)
+- [ ] **Independent review corrections**
+  - [ ] Resolve guarded readings and support manual observations across tools.
+  - [x] Harden native collectors against unrecognized, partial and unreadable reports.
+  - [ ] Show readability failures and expose the read grant in h2a MCP.
+  - [ ] Cover review sequences with synthetic fixtures and verify draft PR CI.
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify the branch mechanically and confirm 0.58.0 is available.
 - [x] **Lots 1 and 2 — Inventory, collectors and attribution**

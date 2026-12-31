@@ -42,8 +42,8 @@ Resets: 2026-12-31T21:00:00Z`;
 
   it('anchors Muse countdowns and leaves the short period duration unspecified', () => {
     expect(parseUsage('muse', 'Tier: subscription\nWindow: 55% used, resets in 2h 15m\nWeekly: 49% used, resets in 3d 2h', time))
-      .toMatchObject([{ period: 'window', reading: { rounding: 60_000, reset: time + 8_100_000 } },
-        { period: '7d', reading: { usedPct: 49, hint: '3d 2h', rounding: 3_600_000 } }]);
+      .toMatchObject([{ period: 'window', reading: { rounding: 60_000, reset: null } },
+        { period: '7d', reading: { usedPct: 49, hint: '3d 2h', rounding: 3_600_000, reset: null } }]);
   });
 
   it('requires an unambiguous instant for a Claude reset in a named zone', () => {
@@ -55,18 +55,27 @@ Resets: 2026-12-31T21:00:00Z`;
   });
 
   it('uses only the exact Claude command and retries only a timeout, once', async () => {
-    const run = vi.fn().mockResolvedValueOnce({ text: '2.1.358 (Claude Code)' })
+    const run = vi.fn().mockResolvedValueOnce({ text: 'Options:\n  --no-session-persistence   Do not save the session' })
       .mockResolvedValueOnce({ failure: 'timeout' })
       .mockResolvedValueOnce({ text: 'Current week (all models): 92% used · resets Jan 4 at 1:30pm' });
     expect(await collectNative('claude', run, () => time)).toMatchObject({
       cells: [{ period: '7d', reading: { usedPct: 92, reset: null, hint: 'Jan 4 1:30PM' } }],
     });
-    const expected = [['-p', '/usage', '--strict-mcp-config'], 90_000];
-    expect(run.mock.calls).toEqual([[['--version'], 15_000], expected, expected]);
-    for (const result of [{ failure: 'failed' }, { text: 'Unexpected report' }]) {
-      const once = vi.fn().mockResolvedValueOnce({ text: '2.1.358' }).mockResolvedValueOnce(result);
+    const expected = [['-p', '/usage', '--strict-mcp-config', '--no-session-persistence'], 90_000];
+    expect(run.mock.calls).toEqual([[['--help'], 15_000], expected, expected]);
+    for (const result of [{ failure: 'failed' }, { text: 'Unexpected report' },
+      { text: 'Current week (all models): 92% used · resets unknown' }]) {
+      const once = vi.fn().mockResolvedValueOnce({ text: 'Options:' }).mockResolvedValueOnce(result);
       expect(await collectNative('claude', once, () => time)).toEqual({ issue: 'unavailable' });
-      expect(once).toHaveBeenCalledTimes(2);
+      expect(once.mock.calls).toEqual([[['--help'], 15_000], [['-p', '/usage', '--strict-mcp-config'], 90_000]]);
     }
+    const timeout = vi.fn().mockResolvedValueOnce({ text: 'Options:' }).mockResolvedValue({ failure: 'timeout' });
+    expect(await collectNative('claude', timeout, () => time)).toEqual({ issue: 'unavailable' });
+    expect(timeout).toHaveBeenCalledTimes(3);
+  });
+
+  it('refuses incomplete agy and Muse reports', () => {
+    expect(parseUsage('agy', 'Gemini Models\nWeekly Limit Remaining: 30%\nResets: 2027-01-05T19:30:00Z', time)).toEqual([]);
+    expect(parseUsage('muse', 'Weekly: 50% used, resets in 1d', time)).toEqual([]);
   });
 });

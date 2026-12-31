@@ -1,6 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
-import { day, type Cell, type Report } from './model.js';
+import type { Cell, Report } from './model.js';
 import { parseInstant, sample } from './reports.js';
 
 const tailSize = 256 * 1024;
@@ -12,7 +12,7 @@ function event(line: string, now: number): Event | null {
     if (row?.type !== 'event_msg' || row.payload?.type !== 'token_count' || typeof row.timestamp !== 'string') return null;
     const time = parseInstant(row.timestamp.replace(/(\.\d{3})\d+(?=Z|[+-])/, '$1'));
     const limits = row.payload.rate_limits;
-    if (time === null || time > now || !limits || (limits.limit_id != null && limits.limit_id !== 'codex')) return null;
+    if (time === null || time > now || limits?.limit_id !== 'codex') return null;
     const cells = [limits.primary, limits.secondary].flatMap((slot) => {
       const period = slot?.window_minutes === 10080 ? '7d' : slot?.window_minutes === 300 ? '5h' : null;
       if (!period) return [];
@@ -21,32 +21,46 @@ function event(line: string, now: number): Event | null {
       const cell = sample('all', period, slot.used_percent, time, reset, 'rollout');
       return cell ? [cell] : [];
     }).sort((a, b) => a.period.localeCompare(b.period));
-    return { time, cells, ambiguous: cells.length === 0 || new Set(cells.map((cell) => cell.period)).size !== cells.length };
+    return { time, cells, ambiguous: cells.length === 0 || cells.length !== [limits.primary, limits.secondary].filter(Boolean).length ||
+      cells.some((cell) => cell.reading.reset === null) || new Set(cells.map((cell) => cell.period)).size !== cells.length };
   } catch {
     return null;
   }
 }
 
-export function parseRollouts(tails: Iterable<string>, now: number, since: number, cursor: number): Report {
-  let latest: Event | null = null;
-  for (const tail of tails) {
-    for (const line of tail.split('\n').slice(0, -1)) {
-      const next = event(line, now);
-      if (!next) continue;
-      if (!latest || next.time > latest.time) latest = next;
-      else if (next.time === latest.time && (next.ambiguous || JSON.stringify(next.cells) !== JSON.stringify(latest.cells))) latest.ambiguous = true;
-    }
+function newerEvent(latest: Event | null, next: Event): Event {
+  if (!latest || next.time > latest.time) return next;
+  if (next.time === latest.time && (next.ambiguous || JSON.stringify(next.cells) !== JSON.stringify(latest.cells))) {
+    latest.ambiguous = true;
   }
+  return latest;
+}
+
+function latestEvent(text: string, now: number, latest: Event | null = null): Event | null {
+  for (const line of text.split('\n').slice(0, -1)) {
+    const next = event(line, now);
+    if (next) latest = newerEvent(latest, next);
+  }
+  return latest;
+}
+
+function report(latest: Event | null, since: number, cursor: number): Report {
   if (!latest) return { idle: true };
   if (latest.time < since || latest.ambiguous) return { issue: 'unavailable' };
   return latest.time <= cursor ? { idle: true } : { cells: latest.cells };
+}
+
+export function parseRollouts(tails: Iterable<string>, now: number, since: number, cursor: number): Report {
+  let latest: Event | null = null;
+  for (const text of tails) latest = latestEvent(text, now, latest);
+  return report(latest, since, cursor);
 }
 
 function tail(path: string, uid: number): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.uid !== uid) return '';
+    if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o002) !== 0) throw new Error('Unsafe rollout');
     const start = Math.max(0, stat.size - tailSize);
     const buffer = Buffer.alloc(stat.size - start);
     const text = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, start)).toString('utf8');
@@ -59,32 +73,42 @@ function tail(path: string, uid: number): string {
 function directory(path: string, uid: number): boolean {
   try {
     const stat = lstatSync(path);
-    return stat.isDirectory() && stat.uid === uid && (stat.mode & 0o022) === 0;
+    if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o002) !== 0) throw new Error('Unsafe rollout directory');
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
 }
 
-function* rolloutTails(home: string, uid: number, now: number): Iterable<string> {
-  const root = join(home, '.codex', 'sessions');
-  if (!directory(join(home, '.codex'), uid) || !directory(root, uid)) return;
-  let files = 0;
-  for (let offset = -1; offset <= 31; offset++) {
-    const [year, month, date] = new Date(now - offset * day).toISOString().slice(0, 10).split('-');
-    const folder = join(root, year, month, date);
-    if (!directory(join(root, year), uid) || !directory(join(root, year, month), uid) || !directory(folder, uid)) continue;
-    for (const entry of readdirSync(folder, { withFileTypes: true })) {
-      if (!entry.isFile() || !/^rollout-.*\.jsonl$/.test(entry.name)) continue;
-      if (++files > 128) throw new Error('Rollout scan limit');
-      yield tail(join(folder, entry.name), uid);
+function* rolloutFiles(folder: string, uid: number, depth = 0): Iterable<{ path: string; modified: number }> {
+  if (!directory(folder, uid)) return;
+  for (const name of readdirSync(folder)) {
+    const path = join(folder, name);
+    if (depth < 3) {
+      if ((depth === 0 ? /^\d{4}$/ : /^\d{2}$/).test(name)) yield* rolloutFiles(path, uid, depth + 1);
+    } else if (/^rollout-.*\.jsonl$/.test(name)) {
+      yield { path, modified: lstatSync(path).mtimeMs };
     }
   }
 }
 
 export function collectCodex(home: string, uid: number, now: number, since: number, cursor: number): Report {
   try {
-    return parseRollouts(rolloutTails(home, uid, now), now, since, cursor);
+    const base = join(home, '.codex');
+    if (!directory(base, uid)) return { idle: true };
+    const files = [...rolloutFiles(join(base, 'sessions'), uid)].sort((a, b) => b.modified - a.modified);
+    let latest: Event | null = null;
+    let unknownModified = -Infinity;
+    for (const file of files) {
+      // An older, unmodified journal cannot contain a later event or a tied event.
+      if (latest && file.modified < latest.time) break;
+      const next = latestEvent(tail(file.path, uid), now);
+      if (!next) unknownModified = Math.max(unknownModified, file.modified);
+      else latest = newerEvent(latest, next);
+    }
+    if (unknownModified > Math.max(cursor, latest?.time ?? 0)) return { issue: 'unavailable' };
+    return report(latest, since, cursor);
   } catch {
     return { issue: 'unavailable' };
   }

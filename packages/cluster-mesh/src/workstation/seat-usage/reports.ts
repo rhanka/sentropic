@@ -20,7 +20,7 @@ export function sample(pool: Pool, period: Period, usedPct: number, measured: nu
   return { pool, period, reading: { usedPct, measured, reset, source, hint, rounding } };
 }
 
-function countdown(value: string): { ms: number; rounding: number; hint: string } | null {
+export function countdown(value: string): { ms: number; rounding: number; hint: string } | null {
   const match = /^(?:(\d{1,3})d\s*)?(?:(\d{1,3})h\s*)?(?:(\d{1,3})m)?$/i.exec(value);
   if (!match || !match.slice(1).some(Boolean)) return null;
   const ms = Number(match[1] ?? 0) * day + Number(match[2] ?? 0) * hour + Number(match[3] ?? 0) * minute;
@@ -48,7 +48,8 @@ function agy(text: string, now: number): Cell[] {
         ? sample(pool, period, 100 - Number(remaining[1]), now, reset, 'usage') : null);
     }
   }
-  return [...cells.values()].filter((cell): cell is Cell => cell !== null);
+  const complete = [...cells.values()].filter((cell): cell is Cell => cell !== null);
+  return complete.length === 4 ? complete : [];
 }
 
 function zonedInstant(local: string, zone: string): number | null {
@@ -94,17 +95,18 @@ export function parseUsage(tool: Exclude<Tool, 'codex' | 'vibe'>, raw: string, n
     ? [['Window', 'window'], ['Weekly', '7d']] as const
     : [['Current session', '5h'], ['Current week \\(all models\\)', '7d']] as const;
   const cells = labels.flatMap(([label, period]) => {
-    const matches = [...text.matchAll(new RegExp(`^[ \\t]*${label}[ \\t]*:?[ \\t]*(?:\\r?\\n[ \\t]*)?${pct}\\s*% used(?:[ \\t]*[,·–—-]?[ \\t]*(?:\\r?\\n[ \\t]*)?resets?[ \\t]+([^\\r\\n]+))?`, 'gim'))];
+    const matches = [...text.matchAll(new RegExp(`^[ \\t]*${label}[ \\t]*:?[ \\t]*(?:\\r?\\n[ \\t]*)?${pct}[ \\t]*% used[ \\t]*[,·–—-]?[ \\t]*(?:\\r?\\n[ \\t]*)?resets?[ \\t]+([^\\r\\n]+)\\r?$`, 'gim'))];
     if (matches.length !== 1) return [];
     const [, used, resetText] = matches[0];
     if (tool === 'muse') {
       const left = resetText && countdown(resetText.trim().replace(/^in\s+/i, ''));
-      const cell = left ? sample('all', period, Number(used), now, now + left.ms, 'usage', left.hint, left.rounding) : null;
+      const cell = left ? sample('all', period, Number(used), now, null, 'usage', left.hint, left.rounding) : null;
       return cell ? [cell] : [];
     }
     const { reset, hint, rounding } = claudeReset(resetText?.trim().replace(/^on\s+/i, '') ?? '');
-    const cell = sample('all', period, Number(used), now, reset, 'usage', hint, rounding);
+    const cell = reset !== null || hint ? sample('all', period, Number(used), now, reset, 'usage', hint, rounding) : null;
     return cell ? [cell] : [];
   });
-  return tool === 'claude' && !cells.some((cell) => cell.period === '7d') ? [] : cells;
+  const expected = tool === 'muse' || /^[ \t]*Current session\b/im.test(text) ? 2 : 1;
+  return cells.length === expected && cells.some((cell) => cell.period === '7d') ? cells : [];
 }
