@@ -20,6 +20,11 @@ for (const width of [390, 1440]) {
       const lead = 'Vérifier les capteurs';
       const child = 'Confirmer le seuil';
       const rival = 'Vérifier le redémarrage';
+      const reply = 'Tous les capteurs répondent.';
+      const turn = tape('sensors');
+      turn.user('Les capteurs sont-ils en ligne ?');
+      turn.words(reply);
+      turn.done();
       const rows = {
         'fixture-lead': { name: lead, role: 'conductor', cliHost: 'codex', workStatus: 'working' },
         'fixture-child': { name: child, parentSid: 'fixture-lead', workStatus: 'waiting' },
@@ -41,7 +46,7 @@ for (const width of [390, 1440]) {
         };
       }, { rows, repository });
       await page.reload();
-      const desk = await workstation(t, live, ['fixture-child', 'fixture-lead', 'fixture-solo'], 'state.active', { workspaceId: 'ws-live' });
+      const desk = await workstation(t, live, ['fixture-child', 'fixture-lead', 'fixture-solo'], 'state.active', { workspaceId: 'ws-live' }, turn.events);
       const tree = page.locator('[data-zone=tree]');
       const line = tree.locator('.repo').filter({ hasText: repository });
       const name = line.locator('.group');
@@ -122,7 +127,7 @@ for (const width of [390, 1440]) {
       assert.equal(desk.all('term.open').length, 0);
       await name.press('Enter');
       assert.equal((await desk.opening()).sid, 'fixture-lead');
-      await page.locator('#conversation:visible').waitFor();
+      await page.locator('#conversation').getByRole('log').getByText(reply, { exact: true }).waitFor();
       await shot('conductor-open');
 
       desk.list(['fixture-child', 'fixture-solo']);
@@ -154,9 +159,12 @@ for (const width of [390, 1440]) {
       assert.equal(desk.all('term.open').length, 1);
       await shot('two-conductors');
 
+      const color = () => name.locator('.st-chatSessionList__title').evaluate(node => getComputedStyle(node).color);
+      const presentColor = await color();
       desk.drop();
       await panel.getByText(messages['repository.away'].fr, { exact: true }).waitFor();
       assert.equal(await panel.getByRole('button').count(), 0);
+      assert.notEqual(await color(), presentColor);
       await shot('workstation-away');
     });
   }
