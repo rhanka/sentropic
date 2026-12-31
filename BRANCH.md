@@ -56,6 +56,7 @@
   - [x] Cover default, reload, account, consent, release change, language and message validation in `artifact-frame.test.ts`.
   - [x] Exercise the legacy greeting explicitly in the page-only compatibility case.
   - [x] Configure the Pages reader-frame CI job to upload `header-language-screenshots`.
+  - [x] Verify the shared CI graph and Remote workflow contract.
   - [x] Document the declaration and locale messages in `packages/pages/README.md`.
 - [ ] **Lot 4 — Final validation**
   - [ ] Check scope and run the Pages gates in draft PR CI.
