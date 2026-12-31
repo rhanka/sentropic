@@ -18,6 +18,10 @@ const bare = `${raw}/index.html`;
 type Gate = { releaseId: string; targetOrigin: string; consentRequired: boolean; commentsEnabled: boolean };
 const gateOf = (overrides: Partial<Gate> = {}): Gate => ({ releaseId: id, targetOrigin: raw, consentRequired: false, commentsEnabled: false, ...overrides });
 
+// The browser does not send a redirect of a fulfilled route back through the routes.
+const follow = (path: string) => ({ contentType: 'text/html',
+  body: `<meta http-equiv="refresh" content="0;url=${path.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}">` });
+
 async function openReader(t: TestContext, hash: string, gate: (visit: number) => Gate, clock = false,
   onGrant: () => Promise<void> = async () => {}, signIn?: 'before' | 'expired' | 'no-script' | 'no-fetch-headers') {
   const browser = await chromium.launch(await browserOptions(t));
@@ -42,15 +46,14 @@ async function openReader(t: TestContext, hash: string, gate: (visit: number) =>
       assert.equal(searchParams.get('name'), 'Reader');
       assert.ok(returnTo?.startsWith(`/p/${id}`));
       signedIn = true;
-      // The browser does not send a redirect of a fulfilled route back through the routes.
-      const next = returnTo!.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
-      return route.fulfill({ contentType: 'text/html', body: `<meta http-equiv="refresh" content="0;url=${next}">` });
+      return route.fulfill(follow(returnTo!));
     }
     if (pathname === `/p/${id}` && signIn !== 'expired' && !signedIn) {
       const req = new IncomingMessage(new Socket());
       req.method = 'GET';
       if (signIn !== 'no-fetch-headers') req.headersDistinct = { 'sec-fetch-mode': ['navigate'], 'sec-fetch-dest': ['document'] };
       const response = await anonymous({ req, path: pathname, target: pathname + new URL(route.request().url()).search, origin });
+      if (response.status === 302) return route.fulfill(follow(response.headers.get('location')!));
       return route.fulfill({ body: await response.text(), status: response.status, headers: Object.fromEntries(response.headers) });
     }
     if (pathname === '/auth/me') return signedIn
@@ -145,7 +148,10 @@ for (const stage of ['no-script', 'no-fetch-headers'] as const) {
   test(`sign-in can continue without the passage (${stage})`, { timeout: 60_000 }, async (t) => {
     const { page } = await openReader(t, '?view=page#x', () => gateOf(), false, undefined, stage);
     if (stage === 'no-script') {
-      await page.getByText('Sans JavaScript, la lecture reprend en haut de la page.').waitFor();
+      // Playwright finds no text inside a noscript element, even when the reader sees it.
+      const hint = page.locator('noscript p');
+      await hint.waitFor();
+      assert.equal(await hint.textContent(), 'Sans JavaScript, la lecture reprend en haut de la page.');
       await page.getByRole('link', { name: 'Sign in' }).click();
     }
     await page.getByRole('textbox', { name: 'Name' }).fill('Reader');
