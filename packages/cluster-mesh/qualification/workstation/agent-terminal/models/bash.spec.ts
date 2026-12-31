@@ -6,6 +6,8 @@ import { expect, it, vi } from 'vitest';
 import { createGatewayControlClient } from '@sentropic/llm-gateway/node/control-client';
 import { createAgentSession } from '../../../../../chat-core/src/agent.js';
 import { runStp } from '../../../../src/workstation/agent-terminal/index.js';
+import { createHands } from '../../../../src/workstation/agent-terminal/hands/index.js';
+import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pilot/policy.js';
 import { createModels } from '../../../../src/workstation/agent-terminal/models/index.js';
 import { launchContract, OWNER } from '../../../../src/workstation/agent-terminal/models/policy.js';
 import { startStpModelService } from '../../../../src/workstation/agent-terminal/models/service.js';
@@ -62,6 +64,29 @@ it('runs two offline bash tool rounds through the real stp and the private servi
     await expect(readFile(join(folder, 'note'))).rejects.toMatchObject({ code: 'ENOENT' });
   } finally {
     await service?.stop();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+it('reads the workspace file after the real shell writes an overlay copy', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'stp-file-tool-'));
+  const folder = join(base, 'work');
+  try {
+    await mkdir(join(folder, '.git'), { recursive: true });
+    await writeFile(join(folder, 'note'), 'original café\n');
+    const { hands } = createHands({ folder, canAct: false,
+      closedSpace: { home: base, policy: DEFAULT_WORKSTATION_POLICY } });
+    const bash = hands.find(({ name }) => name === 'bash')!;
+    const read = hands.find(({ name }) => name === 'read')!;
+    const allowed = { allow: true as const, space: 'closed' as const, network: false, gitWrite: false };
+    const signal = new AbortController().signal;
+
+    const changed = await bash.run({ command: "printf 'café in memory\\n' > note; cat note" }, allowed, signal);
+    expect(changed).toMatchObject({ status: 'ok', text: expect.stringContaining('café in memory') });
+    const file = await read.run({ path: 'note' }, allowed, signal);
+    expect(file).toMatchObject({ status: 'ok', text: expect.stringContaining('1\toriginal café') });
+    expect(await readFile(join(folder, 'note'), 'utf8')).toBe('original café\n');
+  } finally {
     await rm(base, { recursive: true, force: true });
   }
 });

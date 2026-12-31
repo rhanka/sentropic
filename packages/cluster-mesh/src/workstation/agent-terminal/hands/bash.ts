@@ -196,8 +196,7 @@ function guardedFs(volume: Volume, folder: Folder,
     readFile: async (path, opts) => {
       const bytes = Buffer.from(await read(path));
       if (encodingOf(opts) === 'latin1') return bytes.toString('latin1');
-      try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
-      catch { return bytes.toString('latin1'); }
+      return new TextDecoder().decode(bytes);
     },
     readFileBytes: async (path) => Buffer.from(await read(path)).toString('latin1'),
     readFileBuffer: read,
@@ -291,7 +290,7 @@ export function createBashHand(folder: Folder, options: ClosedSpaceOptions = {},
         combined.throwIfAborted();
         const fs = guardedFs(current, folder, loaded.policy.dlpMasks, combined, deadline);
         const shell = new pkg.Bash({ fs, cwd: MOUNT, env: { HOME: MOUNT },
-          executionLimitProfile: 'contain', executionLimits: { maxOutputSize: RESULT_BYTES } });
+          executionLimitProfile: 'contain', executionLimits: { maxOutputSize: RESULT_BYTES }, python: false, javascript: false });
         const aborted = new Promise<never>((_, reject) => {
           onAbort = () => reject(combined.reason);
           combined.addEventListener('abort', onAbort, { once: true });
@@ -302,7 +301,8 @@ export function createBashHand(folder: Folder, options: ClosedSpaceOptions = {},
         if (performance.now() >= deadline || (end.exitCode === 124 && end.stderr === 'bash: execution aborted\n')) {
           return result('error', 'The bash time limit expired.');
         }
-        const output = [end.stdout, end.stderr]
+        const stdout = end.stdoutKind === 'bytes' ? Buffer.from(end.stdout, 'latin1').toString('utf8') : end.stdout;
+        const output = [stdout, end.stderr]
           .map(maskTerminalOutput)
           .filter(Boolean).reduce((text, stream) => text + (text && !text.endsWith('\n') ? '\n' : '') + stream, '');
         return result(end.exitCode === 0 ? 'ok' : 'error',
