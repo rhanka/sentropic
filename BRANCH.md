@@ -57,6 +57,7 @@
 - [x] Return structured invalid-bundle errors and localize them on the three screens.
 - [x] Keep the legacy staging copy and the ZIP adapter's diagnostic wording for existing consumers.
 - [x] Merge the Artifacts gzip changes into the Pages branch.
+- [x] Preserve the door's Vary values and apply one gzip admission check to HEAD and GET.
 - [ ] Compare a compressed private page and the size boundary through both real file doors.
 - [ ] Check v0-ports, v0-server, page-list, static-page and plain-screens.
 - [x] Open the merge-train draft before remote qualification.

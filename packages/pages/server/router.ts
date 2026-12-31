@@ -62,6 +62,7 @@ export function publishBodyLimit(path: string) {
 }
 
 export const permissionsPolicy = 'publickey-credentials-get=(), publickey-credentials-create=()';
+export const rawDoorVary = 'Service-Worker, Sec-Fetch-Dest';
 export const rawCsp = (site: string, popups = '') => `sandbox allow-scripts allow-same-origin${popups}; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; media-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${site}`;
 
 /** A neutral page has no parent page to open its links in a new tab. */
@@ -449,9 +450,11 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
 
   function varyFileEncoding(headers: Headers, size: number | undefined): boolean {
     if (size === undefined || !Number.isSafeInteger(size) || size < 1024 || !isGzipFileType(headers.get('Content-Type') ?? '')) return false;
-    const vary = headers.get('Vary');
-    if (!vary?.split(',').some(value => ['*', 'accept-encoding'].includes(value.trim().toLowerCase()))) {
-      headers.set('Vary', vary ? vary + ', Accept-Encoding' : 'Accept-Encoding');
+    const vary = headers.get('Vary')?.split(',').map(value => value.trim()).filter(Boolean) ?? [];
+    const names = new Set(vary.map(value => value.toLowerCase()));
+    if (!names.has('*')) {
+      const missing = (rawDoorVary + ', Accept-Encoding').split(', ').filter(value => !names.has(value.toLowerCase()));
+      headers.set('Vary', [...vary, ...missing].join(', '));
     }
     return true;
   }
@@ -497,7 +500,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       const size = Number(result.headers['content-range']?.split('/').at(-1) ?? result.headers['content-length']);
       const eligible = (result.status === 200 || result.status === 206) && varyFileEncoding(headers, size);
       const gzip = eligible && result.status === 200 && request.range === undefined && acceptsGzip(request['accept-encoding']);
-      if (method === 'HEAD' && gzip && gzipBudget.available(size)) gzipFileHeaders(headers);
+      const head = method === 'HEAD';
       if (!neutral && page && result.status === 200 && stream)
         stream = insertedBody(stream, start => readerAgentInsertion(start, scripts));
       if (stream) {
@@ -509,14 +512,14 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
           await stream.cancel?.();
           return;
         }
-        const release = gzip ? gzipBudget.take(size) : undefined;
-        if (release) {
-          stream = releasingBody(gzipBody(stream), release);
-          gzipFileHeaders(headers);
-        }
-        return new StreamedResponse(webBody(stream), { status: result.status, headers });
       }
-      if (method === 'HEAD') return new Response(null, { status: result.status, headers });
+      const release = gzip && (stream || head) ? gzipBudget.take(size, head) : undefined;
+      if (release) {
+        gzipFileHeaders(headers);
+        if (stream) stream = releasingBody(gzipBody(stream), release);
+      }
+      if (stream) return new StreamedResponse(webBody(stream), { status: result.status, headers });
+      if (head) return new Response(null, { status: result.status, headers });
       return Response.json(result.body, { status: result.status, headers });
     } catch (error) {
       await stream?.cancel?.();

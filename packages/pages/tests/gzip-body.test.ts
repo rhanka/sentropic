@@ -27,19 +27,20 @@ test('gzip admission caps concurrency and source bytes without charging a HEAD c
   const jobs = Array.from({ length: 16 }, () => budget.take(1024));
   assert.ok(jobs.every(Boolean));
   assert.equal(budget.take(1024), undefined);
+  assert.equal(budget.take(1024, true), undefined);
   jobs[0]?.();
   jobs[0]?.();
   assert.ok(budget.take(1024));
-  assert.equal(budget.available(1024), false);
 
   const maximum = 8 * 1024 * 1024;
   const bytes = createGzipBudget(() => now);
-  assert.equal(bytes.available(maximum), true);
+  assert.ok(bytes.take(maximum, true));
   const release = bytes.take(maximum);
   assert.ok(release);
   release();
   now = 999;
   assert.equal(bytes.take(1024), undefined);
+  assert.equal(bytes.take(1024, true), undefined);
   now = 1000;
   assert.equal(bytes.take(maximum + 1), undefined);
   assert.ok(bytes.take(maximum));

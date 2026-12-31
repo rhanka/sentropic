@@ -291,15 +291,17 @@ test('gzip follows insertion and keeps HEAD, ranges and q=0 consistent', async (
   const res = await server.open('/index.html', encoding);
   assert.equal(res.headers['content-encoding'], 'gzip');
   assert.equal(res.headers['content-length'], undefined);
-  assert.match(res.headers.vary ?? '', /(?:^|, )Accept-Encoding(?:,|$)/i);
+  assert.equal(res.headers.vary, 'Service-Worker, Sec-Fetch-Dest, Accept-Encoding');
   assert.equal(sha256(gunzipSync(Buffer.concat(await res.toArray()))), tagged(page.bytes));
 
   const head = await server.open('/data.json', encoding, 'HEAD');
   assert.deepEqual([head.headers['content-encoding'], head.headers['content-length'], await head.toArray()], ['gzip', undefined, []]);
+  assert.equal(head.headers.vary, res.headers.vary);
   const range = await server.open('/data.json', { ...encoding, Range: 'bytes=0-3' });
   assert.deepEqual([range.statusCode, range.headers['content-encoding'], Buffer.concat(await range.toArray())],
     [206, undefined, json.bytes.subarray(0, 4)]);
   const plain = await server.open('/data.json', { 'Accept-Encoding': 'gzip;q=0, *;q=1' });
   assert.equal(plain.headers['content-encoding'], undefined);
+  assert.equal(plain.headers.vary, res.headers.vary);
   assert.deepEqual(Buffer.concat(await plain.toArray()), json.bytes);
 });

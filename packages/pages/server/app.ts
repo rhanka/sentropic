@@ -14,7 +14,7 @@ import type { PageMetadata, SiteActor } from './ports.ts';
 import { isReaderScript } from './reader-agent-payload.ts';
 import { createReaderGrant } from './reader-grant.ts';
 import { createBodyAdmission } from './body-admission.ts';
-import { consentKey, createRawRouter, createSiteRouter, drainBody, errorFor, neutralCsp, permissionsPolicy, publishBodyLimit, rawCsp, RequestError, whileConnected } from './router.ts';
+import { consentKey, createRawRouter, createSiteRouter, drainBody, errorFor, neutralCsp, permissionsPolicy, publishBodyLimit, rawCsp, rawDoorVary, RequestError, whileConnected } from './router.ts';
 import { createPagesArtifacts, policyRevision } from './v1/artifacts.ts';
 import { createArtifactCommentsAuthority } from './v1/comments-authority.ts';
 import { constructPages, createPagesDrain, type OnClose, type PagesLifecycle } from './handler.ts';
@@ -214,7 +214,7 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
     res.setHeader('Permissions-Policy', permissionsPolicy);
     // An ordinary cached script must never satisfy a service worker script request.
     if (rawId) res.setHeader('Vary', readerScript
-      ? 'Service-Worker, Sec-Fetch-Dest, Accept-Encoding' : 'Service-Worker, Sec-Fetch-Dest');
+      ? rawDoorVary + ', Accept-Encoding' : rawDoorVary);
     if (rawId) res.setHeader('Content-Security-Policy', separateId ? neutralCsp(site, true) : rawCsp(site));
     if (isSite) res.setHeader('Content-Security-Policy', shell.csp(isPage ? path.slice(3) : undefined));
 

@@ -345,9 +345,10 @@ export function createGzipBudget(now = () => performance.now()) {
   }
 
   return {
-    available,
-    take(size: number) {
+    take(size: number, head = false) {
       if (!available(size)) return;
+      // HEAD uses the same admission decision without spending a body budget.
+      if (head) return () => {};
       history.push({ size, time: now() });
       bytes += size;
       active++;
