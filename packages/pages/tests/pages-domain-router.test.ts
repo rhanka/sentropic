@@ -168,7 +168,8 @@ test('the version header leaves only the ordinary door of a service that asks fo
     deadlines.clear();
   }
 
-  const service = createPagesService(parsePagesOptions({ ...env, PAGES_OWN_DOMAINS: 'pages-domains-preprod' }, true), { log() {} });
+  const policy = { refusedDomains: [], accepts: () => true };
+  const service = createPagesService(parsePagesOptions({ ...env, PAGES_OWN_DOMAINS: 'pages-domains-preprod' }, policy), { log() {} });
   t.after(() => service.close());
   const port = await listen(t, service.handler);
   const visit = async (name: string, path = '/app.js') => {

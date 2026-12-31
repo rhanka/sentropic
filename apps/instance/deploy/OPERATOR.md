@@ -13,8 +13,9 @@ Keep the existing entries first. In `sentropic-apps`, update the tier's hosts in
 
 For own domains, set `PAGES_OWN_DOMAINS=pages-domains-preprod` in the preproduction render values. Use
 `pages-domains-prod` in production after the preproduction trial. The renderer adds `{domain}` to the existing
-Pages host array. The slot must have `PAGES_PUBLIC_BASE` with its tier's value above. Update the deployment
-validator to accept this option and host together. Omit the option to keep own domains disabled.
+Pages host array and sets `refusedDomains` to `["sent-tech.ca"]` in both tiers. The slot must have
+`PAGES_PUBLIC_BASE` with its tier's value above. Update the deployment validator to accept these fields
+together. Omit the option to keep own domains disabled.
 The renderer adds the domain register to the Pages database migration and projects a one-hour token and the
 Kubernetes CA into the Pages worker. The deployment validator must accept this exact volume and mount for the
 worker when own domains are enabled. Keep automatic service account token mounting disabled.

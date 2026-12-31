@@ -90,7 +90,7 @@ function bundle(options) {
   if (ownDomains) {
     site.options[domainsField] = ownDomains;
     site.hosts.push(anyDomain);
-    site.refusedDomains = ['sent-tech.ca', 'pages-sent-tech.ca'];
+    site.refusedDomains = ['sent-tech.ca'];
   }
   const text = JSON.stringify(data);
   const config = parseConfig(text);

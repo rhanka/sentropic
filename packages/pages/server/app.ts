@@ -120,8 +120,8 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
       const publicPages = options.publicBase === undefined ? undefined : createPublicPages({ ...host, site,
         base: options.publicBase, lookupTimeoutMs: options.publicReadTimeoutMs, protection: { ...defaultProtection, contact: reportContact } });
       const readOnly = mode === 'readonly';
-      const ownDomains = options.ownDomainsNamespace && publicPages
-        ? createPagesDomains(host, siteHost, options.ownDomainsNamespace, console.error) : undefined;
+      const ownDomains = options.ownDomainsNamespace && options.ownDomainPolicy && publicPages
+        ? createPagesDomains(host, siteHost, options.ownDomainsNamespace, options.ownDomainPolicy, console.error) : undefined;
       if (ownDomains) stopDomains = startOwnDomainLoop(ownDomains, console.error, readOnly);
       const reader = createPagesReader({ ...host, publicPage: publicPages?.publicPage }, site, readerKey, registryPool);
       const sharing = createPagesSharing(host);

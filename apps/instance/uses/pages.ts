@@ -1,5 +1,5 @@
 import { readBindings, strings } from '../bindings.ts';
-import { anyDomain, decode } from '../config.ts';
+import { anyDomain, decode, isOwnDomain } from '../config.ts';
 import type { Entry } from '../registry.ts';
 import { parseReadPolicy } from '../../../packages/cluster-mesh/src/security/read-policy.ts';
 import type { FilesReport } from '../../../packages/pages/server/app.ts';
@@ -75,9 +75,12 @@ export const pages: Entry = {
     const { parsePagesOptions, createPagesService } = await import('../../../packages/pages/server/app.ts');
     const env = slot.options as Record<string, string>;
     const policy = readPolicyOption(env.PAGES_PUBLIC_READS_JSON);
+    const ownDomains = slot.hosts.includes(anyDomain) ? {
+      refusedDomains: slot.refusedDomains, accepts: (name: string) => isOwnDomain(name, slot),
+    } : undefined;
     const options = {
       ...parsePagesOptions({ ...env, ...Object.fromEntries(values),
-        PAGES_SESSION_DATABASE_URL: values.get('DATABASE_URL') }, slot.hosts.includes(anyDomain)),
+        PAGES_SESSION_DATABASE_URL: values.get('DATABASE_URL') }, ownDomains),
       ...(policy && { publicReadTimeoutMs: policy.lookupTimeoutMs, reportRead: true }),
     };
     return createPagesService(options, { assets, log() {}, report });

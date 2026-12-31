@@ -36,6 +36,7 @@
 - [x] **Lot 2 — Reuse the public decision and test host isolation in pages-domain-router.test.ts**
 - [x] **Lot 3 — Install the register and test tools, owners and claims in own-domain-tools.test.ts**
 - [x] **Lot 4 — Reconcile routes and test withdrawal in own-domains.test.ts and render.test.mjs**
+  - [x] Use the instance domain policy for both routing and registration. Cover both tiers in render.test.mjs.
 - [ ] **Lot 5 — Publish a draft and check the GitHub Pages and PostgreSQL jobs**
   - [x] Run the focused Pages router, options, MCP, reconciliation, instance host and renderer tests.
   - [ ] Verify the Pages PostgreSQL lane exercises the packaged register through the Pages runtime role in public-pages-migration.test.ts.

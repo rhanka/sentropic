@@ -1,12 +1,12 @@
 import {
   createDomainRegister, createDomainsDns, createIngressRoutes, createPostgresDomainsStore, domainLines,
-  readCertificateEnd, type Domain, type DomainRegister,
+  DomainError, readCertificateEnd, requireDomainName, type Domain, type DomainRegister,
 } from '@sentropic/cluster-mesh/domains';
 import { pageIdPattern } from '../../shell/svelte/host.ts';
+import type { OwnDomainPolicy } from '../options.ts';
 import type { PagesArtifactsReaderHost } from './artifacts.ts';
 
 const proofPrefix = '_sentropic-pages';
-const platformDomains = ['sent-tech.ca', 'pages-sent-tech.ca'];
 const uri = { host: 'traefik.traefik.svc.cluster.local', port: 443 };
 export const domainTarget = (id: string) => 'page:' + id;
 export const domainPage = (target: string) => target.startsWith('page:') && pageIdPattern.test(target.slice(5))
@@ -39,12 +39,17 @@ export function createDomainDirectory(register: Pick<DomainRegister, 'held'>) {
 }
 
 export function createPagesDomains({ pool, storageScopeId: scope }: Pick<PagesArtifactsReaderHost, 'pool' | 'storageScopeId'>,
-  entryHost: string, namespace: string, log: (message: string) => void) {
+  entryHost: string, namespace: string, policy: OwnDomainPolicy, log: (message: string) => void) {
   const store = createPostgresDomainsStore({ schema: 'pages_app', executor: {
     execute: ({ text, values }) => pool.query(text, [...values]),
   } });
   const dns = createDomainsDns({ entryHost, proofPrefix, certificateAuthority: 'letsencrypt.org' });
-  const register = createDomainRegister({ store, dns, scope, refused: platformDomains });
+  const core = createDomainRegister({ store, dns, scope, refused: policy.refusedDomains });
+  const register: DomainRegister = { ...core, async ask(input) {
+    const name = requireDomainName(input.name);
+    if (!policy.accepts(name)) throw new DomainError('domain_not_allowed');
+    return core.ask({ ...input, name });
+  } };
   const directory = createDomainDirectory(register);
   const routes = createIngressRoutes({ namespace, issuer: 'own-domains', service: 'pages', port: 8081 });
   const refresh = () => directory.refresh().catch(() => log('Pages could not read the domain register'));

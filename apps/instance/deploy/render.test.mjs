@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseReadPolicy } from '../../../packages/cluster-mesh/src/security/read-policy.ts';
-import { parseConfig } from '../config.ts';
+import { isOwnDomain, parseConfig } from '../config.ts';
 import { filesPart, readNginxFiles } from './files.mjs';
 import { rollout } from './rollout.mjs';
 
@@ -184,6 +184,29 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   for (const [name, text] of Object.entries(sql.data)) assert.equal(text, source('sql/' + name));
   assert.equal(render(values, tier).stderr.trim(), 'out');
   assert.equal(readFileSync(join(out, 'rollout.yaml'), 'utf8'), rollout);
+});
+
+test('both tiers reserve platform names while permitting direct names below the public base', t => {
+  const base = 'pages-sent-tech.ca';
+  for (const tier of ['preprod', 'prod']) {
+    const { out, render } = fixture(t);
+    const result = render({ ...values, PAGES_OWN_DOMAINS: 'pages-domains-' + tier,
+      REMOTE_UTC_ERROR_BOUND_MS: tier === 'preprod' ? '100' : '200' }, tier);
+    assert.equal(result.status, 0, result.stderr);
+    const rollout = readFileSync(join(out, 'rollout.yaml'), 'utf8').split('\n---\n').map(JSON.parse);
+    const config = rollout.find(d => d.data?.['config.json']).data['config.json'];
+    const slot = parseConfig(config).modules[1];
+    assert.deepEqual(slot.refusedDomains, ['sent-tech.ca']);
+    assert.ok(isOwnDomain('essai.' + base, slot));
+    for (const host of [base, '01234567-1234-1234-1234-123456789abc.' + base, 'preprod.' + base,
+      'x.preprod.' + base, 'x.essai.' + base, 'sent-tech.ca', 'x.sent-tech.ca']) {
+      assert.equal(isOwnDomain(host, slot), false, `${tier} ${host}`);
+    }
+    const shadow = JSON.parse(config);
+    // A fixed host must remain reserved even if it is on another port.
+    shadow.modules[0].hosts = ['essai.' + base];
+    assert.throws(() => parseConfig(JSON.stringify(shadow)), /invalid refusedDomains/);
+  }
 });
 
 test('own domains install their register and mount the short-lived token only in Pages', t => {
