@@ -38,6 +38,7 @@
 - [x] **Lot 4 — Reconcile routes and test withdrawal in own-domains.test.ts and render.test.mjs**
   - [x] Use the instance domain policy for both routing and registration. Cover both tiers in render.test.mjs.
   - [x] Isolate failed checks and bound reconciliation work in own-domains.test.ts.
+  - [x] Require consecutive empty reads and evidence of ended claims before removing the last routes.
 - [ ] **Lot 5 — Publish a draft and check the GitHub Pages and PostgreSQL jobs**
   - [x] Run the focused Pages router, options, MCP, reconciliation, instance host and renderer tests.
   - [ ] Verify the Pages PostgreSQL lane exercises the packaged register through the Pages runtime role in public-pages-migration.test.ts.

@@ -72,9 +72,16 @@ export function createPagesDomains({ pool, storageScopeId: scope }: Pick<PagesAr
     return rows.map(({ target }) => target);
   }
 
+  async function endedRoutes(names: string[]) {
+    const { rows } = await pool.query<{ name: string }>(`
+      SELECT DISTINCT name FROM pages_app.domains
+      WHERE scope = $1 AND name = ANY($2::text[]) AND proved_at IS NOT NULL AND ended_at IS NOT NULL`, [scope, names]);
+    return rows.map(({ name }) => name);
+  }
+
   void refresh();
   return {
-    page: directory.page, refresh, routes, register, certificate, deletedTargets,
+    page: directory.page, refresh, routes, register, certificate, endedRoutes, deletedTargets,
     entryAddress: dns.entryAddress,
     lines(domain: Domain, address: string | null) {
       return domainLines({ name: domain.name, label: domain.label, entryHost, address: address ?? '', proofPrefix })

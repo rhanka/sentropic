@@ -7,14 +7,14 @@ const retained = 'moved.example.com', orphan = 'removed.example.com', denied = '
 const live = { id: 'live', name: retained, state: 'active' } as Domain;
 const pending = (name: string) => ({ id: name, name, state: 'waiting_certificate' } as Domain);
 
-function fixture(failure?: 'routes' | 'table' | 'records' | 'due' | 'targets') {
+function fixture(failure?: 'routes' | 'table' | 'records' | 'due' | 'targets', heldReads?: Domain[][], ended: string[] = []) {
   const trace: string[] = [];
   const logs: string[] = [];
   const register = {
     async held() {
       trace.push('held');
       if (failure === 'table') throw Error('unavailable');
-      return [live, pending(denied), pending(waiting)];
+      return heldReads ? heldReads.shift() ?? [] : [live, pending(denied), pending(waiting)];
     },
     async due() {
       trace.push('due');
@@ -47,6 +47,7 @@ function fixture(failure?: 'routes' | 'table' | 'records' | 'due' | 'targets') {
       if (failure === 'records' && domain.name === waiting) throw Error('unavailable');
       return { ...domain, state: 'active' };
     },
+    endedRoutes: async (names) => { trace.push('ended routes'); return names.filter(name => ended.includes(name)); },
     deletedTargets: async () => {
       trace.push('deleted pages');
       if (failure === 'targets') throw Error('unavailable');
@@ -63,6 +64,25 @@ test('reconciliation keeps a moved name, continues past a refused route, and end
   assert.deepEqual(trace, ['routes', 'held', 'create ' + denied, 'create ' + waiting, 'delete ' + orphan,
     'certificate ' + waiting, 'refresh', 'due', 'check live', 'certificate ' + retained, 'deleted pages', 'end page:deleted', 'refresh']);
   assert.deepEqual(logs, [`Pages could not create domain route for ${denied} (403)`]);
+});
+
+test('empty reads remove only routes backed by an ended claim in the same scope', async () => {
+  for (const [second, ended, deleted] of [
+    [[live], [orphan], []], [[], [], []], [[], [orphan], ['delete ' + orphan]],
+  ] as const) {
+    const { trace, logs, run } = fixture(undefined, [[], [...second]], [...ended]);
+    await run();
+    assert.deepEqual(trace.slice(0, 4), ['routes', 'held', 'ended routes', 'held']);
+    assert.deepEqual(trace.filter(step => step.startsWith('delete ')), deleted);
+    assert.deepEqual(logs, ['Pages found routes with no held domains']);
+  }
+});
+
+test('a spent work budget skips further work and refreshes the directory', async (t) => {
+  const { trace, run } = fixture();
+  t.mock.method(performance, 'now', () => trace.includes('held') ? 50_000 : 0);
+  await run();
+  assert.deepEqual(trace, ['routes', 'held', 'refresh']);
 });
 
 test('reconciliation makes no changes if routes or the register cannot be read', async () => {

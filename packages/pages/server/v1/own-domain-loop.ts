@@ -1,11 +1,11 @@
 import { DomainRouteError } from '@sentropic/cluster-mesh/domains';
 import type { PagesDomains } from './own-domains.ts';
 
-type ReconcileDomains = Pick<PagesDomains, 'routes' | 'certificate' | 'deletedTargets' | 'refresh'> & {
+type ReconcileDomains = Pick<PagesDomains, 'routes' | 'certificate' | 'endedRoutes' | 'deletedTargets' | 'refresh'> & {
   register: Pick<PagesDomains['register'], 'held' | 'due' | 'check' | 'endTarget'>;
 };
 
-export async function reconcileOwnDomains({ routes, register, certificate, deletedTargets, refresh }: ReconcileDomains,
+export async function reconcileOwnDomains({ routes, register, certificate, endedRoutes, deletedTargets, refresh }: ReconcileDomains,
   log: (message: string) => void, signal?: AbortSignal) {
   const deadline = performance.now() + 50_000;
   const expired = () => signal?.aborted || performance.now() >= deadline;
@@ -32,9 +32,23 @@ export async function reconcileOwnDomains({ routes, register, certificate, delet
         log(`Pages could not create domain route for ${name}${status ? ` (${status})` : ''}`);
       }
     }
-    for (const name of existing) {
+    let removed = [...existing].filter(name => !wanted.has(name));
+    if (!wanted.size && removed.length) {
+      log('Pages found routes with no held domains');
+      const candidates = removed;
+      removed = [];
+      try {
+        if (expired()) return;
+        const ended = await endedRoutes(candidates);
+        if (expired()) return;
+        if (!(await register.held()).length) removed = ended;
+      } catch {
+        log('Pages could not confirm routes of ended domains');
+      }
+    }
+    for (const name of removed) {
       if (expired()) return;
-      if (!wanted.has(name)) await routes.delete(name).catch(() => log(`Pages could not delete domain route for ${name}`));
+      await routes.delete(name).catch(() => log(`Pages could not delete domain route for ${name}`));
     }
     for (const domain of held) {
       if (expired()) return;
