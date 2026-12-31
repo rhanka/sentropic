@@ -58,6 +58,7 @@ test('a draft is kept until it is cleared or emptied', () => {
   store.save(thread, 'Unsent reply');
   store.save(place, 'Unsent note');
   store.save('other', 'Untouched');
+  assert.equal(store.hasText(), true);
   assert.equal(store.body(thread), 'Unsent reply');
   store.save(thread, '');
   assert.equal(store.body(thread), '');
@@ -69,6 +70,8 @@ test('a draft is kept until it is cleared or emptied', () => {
   store.clearAll();
   assert.equal(store.body(place), '');
   assert.equal(store.body('other'), '');
+  store.save(place, '  ');
+  assert.equal(store.hasText(), false, 'spaces are not a text to lose');
 });
 
 test('only drafts that already exist when comments change are announced as kept', () => {
