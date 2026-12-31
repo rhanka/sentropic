@@ -21,6 +21,7 @@
   - [x] `packages/chat-ui/tests/chat-conversation.spec.ts`
   - [x] `packages/chat-ui/tests/documents-module.spec.ts`
   - [x] `packages/chat-ui/tests/pane-tree.dom.spec.ts`
+  - [x] `packages/chat-ui/tests/theme-css.spec.ts`
   - [x] `packages/remote/Dockerfile`
   - [x] `packages/remote/README.md`
   - [x] `packages/remote/src/ui/catalogue/below.ts`
@@ -85,6 +86,7 @@
   - [ ] Run the Remote and chat-ui DOM tests and verify the pane screenshot artifact in GitHub Actions.
   - [x] Cover the guidance, conflicts, offline behavior and keyboard focus in the Remote tests.
   - [x] Verify the published role opens the repository lead in the portfolio integration fixture.
+  - [x] Register the scoped disclosure spacer and design-system name hook with the theme drift guard.
 - [x] **Lot 3 — Local validation and handoff**
   - [x] Verify the scope, equivalence manifest and candidate archive pin.
   - [x] Verify the production pane and its focus behavior with an isolated Node DOM check.
