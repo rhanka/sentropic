@@ -23,6 +23,7 @@ import { createPagesMcpAuth } from './v1/mcp-auth.ts';
 import { createPagesModeration } from './v1/moderation.ts';
 import { createFollowRows } from './v1/follow-rows.ts';
 import { createFollowAddress, createFollowService } from './v1/follow-service.ts';
+import { startOwnDomainLoop } from './v1/own-domain-loop.ts';
 import { createPagesDomains } from './v1/own-domains.ts';
 import { defaultProtection } from './v1/public-checks.ts';
 import { createPublicPages } from './v1/public-pages.ts';
@@ -95,7 +96,11 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
   function adapters() {
     const zip = createZipReader();
     const artifacts = options.artifacts && createPagesArtifacts(options.artifacts, log, report);
-    if (artifacts) onClose(() => artifacts.close().catch(() => log('Pages Artifacts shutdown failed')));
+    let stopDomains: (() => Promise<void>) | undefined;
+    if (artifacts) onClose(async () => {
+      await stopDomains?.();
+      await artifacts.close().catch(() => log('Pages Artifacts shutdown failed'));
+    });
     const contentPool = artifacts?.readerHost.pool;
     const sessionPool = sessionRegistry && importApproval && (!contentPool || sessionRegistry !== options.artifacts?.connectionString)
       ? new pg.Pool({ connectionString: sessionRegistry, max: 2, connectionTimeoutMillis: 2000 }) : undefined;
@@ -114,11 +119,12 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
       // Not given `log`: the instance drops the lines of Pages, and the operator must see this one.
       const publicPages = options.publicBase === undefined ? undefined : createPublicPages({ ...host, site,
         base: options.publicBase, lookupTimeoutMs: options.publicReadTimeoutMs, protection: { ...defaultProtection, contact: reportContact } });
+      const readOnly = mode === 'readonly';
       const ownDomains = options.ownDomainsNamespace && publicPages
         ? createPagesDomains(host, siteHost, options.ownDomainsNamespace, console.error) : undefined;
+      if (ownDomains) stopDomains = startOwnDomainLoop(ownDomains, console.error, readOnly);
       const reader = createPagesReader({ ...host, publicPage: publicPages?.publicPage }, site, readerKey, registryPool);
       const sharing = createPagesSharing(host);
-      const readOnly = mode === 'readonly';
       const auth = createOidcSession({
         ...sessionOptions, revokeSession, sessions: reader.sessions, sessionAudience: readOnly ? 'v1-readonly' : 'v1',
         recordSignIn: readOnly ? undefined : async (session) => {
