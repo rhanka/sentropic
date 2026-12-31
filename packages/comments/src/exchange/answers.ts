@@ -1,4 +1,4 @@
-import type { DocumentQuestion, ExchangeChoice, ExchangeMessage, Passage } from './types.js';
+import { EXCHANGE_LIMITS, type DocumentQuestion, type ExchangeChoice, type ExchangeMessage, type Passage } from './types.js';
 import { bytes, fail, once, stableId, string } from './validation.js';
 import { compareText } from './yaml-writer.js';
 
@@ -7,7 +7,7 @@ export interface GivenAnswer {
   choice?: ExchangeChoice[];
 }
 export interface ReadAnswer {
-  id: string; current: boolean; counts: boolean;
+  id: string; person: string; current: boolean; counts: boolean;
   choice: (ExchangeChoice & { status: 'same' | 'words' | 'gone' })[];
 }
 type Body = Pick<ExchangeMessage, 'choice' | 'text'>;
@@ -19,8 +19,9 @@ export function answerBody({ choice, text }: Body): string {
 }
 
 export function readAnswerBody(body: string, ids: string[]): Body {
-  if (!ids.length) return body ? { text: body } : {};
-  if (ids.length > 12 || bytes(body) > 8192) fail('text');
+  const limit = EXCHANGE_LIMITS.textBytes;
+  if (ids.length > 12 || bytes(body) > limit) fail('text');
+  if (!ids.length) return body ? { text: string(body, 'text', limit, false, false) } : {};
   const separator = body.indexOf('\n\n');
   const words = (separator < 0 ? body : body.slice(0, separator)).split('\n');
   if (words.length !== ids.length) fail('choice');
@@ -31,7 +32,7 @@ export function readAnswerBody(body: string, ids: string[]): Body {
     return { id, words: string(words[index], path + '.words', 300, true) };
   });
   const text = separator < 0 ? '' : body.slice(separator + 2);
-  return text ? { choice, text: string(text, 'text', 8192, false, false) } : { choice };
+  return text ? { choice, text: string(text, 'text', limit, false, false) } : { choice };
 }
 
 export function choiceFits(passage: Passage | null | undefined, choice: ExchangeChoice[]): boolean {
@@ -54,8 +55,9 @@ export function readAnswers(question: DocumentQuestion, version: string | null, 
     }));
     const sameQuestion = compactWords(answer.quote) === compactWords(question.text);
     return {
-      id: answer.id, current: answer.version === version, choice,
+      id: answer.id, person: answer.person, current: answer.version === version, choice,
       counts: primary && sameQuestion && (question.several === true || choice.length <= 1) &&
+        (!options.size || choice.length > 0) &&
         choice.every(item => item.status === 'same'),
     };
   });

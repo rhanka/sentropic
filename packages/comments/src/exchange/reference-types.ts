@@ -33,6 +33,7 @@ export interface ReadReferenceEntry extends Omit<Localized<ReferenceEntry>,
   source?: Localized<ReferenceSource>; characteristics?: Localized<ReferenceCharacteristic>[];
   links?: { word?: string; to: ReadReferenceEntry[] }[];
 }
+/** A shared and potentially cyclic graph. Use structuredClone to copy it and writeReferences on the original block to serialize it. */
 export interface ReadReferences {
   version?: string; language?: ReferenceLanguage;
   documents: ReadReferenceDocument[]; places: ReadReferencePlace[]; references: ReadReferenceEntry[];
@@ -41,7 +42,6 @@ export interface ReadReferences {
 export interface DocumentSetEntry extends ReferenceDocument { entries?: Record<string, string> }
 export interface DocumentSet { format: 'document-set/1'; documents: DocumentSetEntry[] }
 export interface DocumentSetOptions {
-  languages?: ReferenceLanguage[];
   documentId?: string;
   anchors?: ReadonlyMap<string, ReadonlySet<string>>;
 }

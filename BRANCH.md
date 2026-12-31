@@ -62,6 +62,6 @@
   - [x] Require consent for existing thread state changes and use the target document identity.
   - [x] Restore damaged copies and handle erasure before the storage event.
   - [x] Require browser provenance for structured decisions and preserve historical markers.
-  - [ ] Align exchange validation, answer history, and document-set localization.
+  - [x] Align exchange validation, answer history, and document-set localization.
   - [ ] Reuse the UTF-8 encoder.
   - [ ] Qualify exchange examples and the selected consumer tuple for comments 0.6.0.

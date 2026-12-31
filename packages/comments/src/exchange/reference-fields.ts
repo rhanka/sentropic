@@ -57,8 +57,23 @@ export function documentAddress(value: unknown, path: string): URL {
   return address;
 }
 
-export function validateDocuments(value: unknown, languages: number, withEntries = false): void {
+export function validateDocuments(value: unknown, languages: number | undefined, withEntries = false): void {
   const documents = list(value, 'documents', 1, 12);
+  if (languages === undefined) {
+    languages = 0;
+    for (const [index, item] of documents.entries()) {
+      const at = 'documents[' + index + ']';
+      const document = fields(item, at, ['id', 'name', 'title', 'address', 'file', 'entries']);
+      if (Array.isArray(document.name)) {
+        languages = list(document.name, at + '.name', 1, 2).length;
+        break;
+      }
+      if (Array.isArray(document.title)) {
+        languages = list(document.title, at + '.title', 1, 2).length;
+        break;
+      }
+    }
+  }
   const ids = new Set<string>();
   const names = new Map<number, Set<string>>();
   const addresses = new Set<string>();

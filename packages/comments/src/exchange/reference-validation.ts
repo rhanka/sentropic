@@ -124,9 +124,8 @@ function validateGraph(root: ReferencesBlock): void {
       if (entry[key] !== undefined) fail(at + '.' + key, 'unknown-field');
     }
   }
-  root.places.forEach((place, index) => {
+  root.places.forEach(place => {
     if (place.in !== undefined) labelled.add(place.in);
-    if (place.in !== undefined && !place.label) fail('places[' + index + '].label');
   });
   root.places.forEach((place, index) => {
     if (!place.label && (!conceptTargets.has(index) || labelled.has(index))) fail('places[' + index + '].label');

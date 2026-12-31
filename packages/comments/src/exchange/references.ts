@@ -1,5 +1,5 @@
 import { blockFields, readBlock, writeBlock } from './document-json.js';
-import { validateDocuments, validateLanguages } from './reference-fields.js';
+import { validateDocuments } from './reference-fields.js';
 import type {
   DocumentSet, DocumentSetOptions, ReadReferenceEntry, ReadReferencePlace, ReadReferences,
   ReferencesBlock, ReferenceText,
@@ -61,8 +61,7 @@ export function writeReferences(block: ReferencesBlock): string {
 
 function validateSet(value: unknown, options: DocumentSetOptions): DocumentSet {
   const root = blockFields(value, setFormat, ['documents']);
-  const languages = options.languages ? validateLanguages(options.languages).length : 0;
-  validateDocuments(root.documents, languages, true);
+  validateDocuments(root.documents, undefined, true);
   const set = root as unknown as DocumentSet;
   if (options.documentId !== undefined && !set.documents.some(document => document.id === options.documentId))
     fail('documents', 'no-document');
