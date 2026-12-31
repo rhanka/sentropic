@@ -48,6 +48,7 @@
 ## Plan / Todo (lot-based)
 - [ ] **Lot JOIN — Comments and conductor**
   - [x] Add qualification coverage for the packed Comments and Mesh pair.
+  - [x] Check the installed root exports and archive integrity in `comments-tuple.spec.ts` and `lock-integrity.spec.ts`.
   - [ ] Validate API image pruning in Actions.
   - [x] Cover the comments import and damaged-storage review findings.
   - [x] Open the conductor in a new conversation from its repository line.
