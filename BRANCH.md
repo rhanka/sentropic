@@ -1,7 +1,7 @@
 # Feature: Follow the workstation conductor seat
 
 ## Objective
-- [ ] Project the read-only conductor seat onto the shared terminal catalogue.
+- [x] Project the read-only conductor seat onto the shared terminal catalogue.
 
 ## Scope / Guardrails
 - [x] Work in `tmp/claude-questions` from `origin/main`.
@@ -43,7 +43,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Muse fixture**. Synchronize process lifetime in `muse-process.spec.ts`.
-- [ ] **Lot R — Workstation**
+- [x] **Lot R — Workstation**
   - [x] Batch read-only elections with one journal, registry and presence snapshot.
   - [x] Retain the proven holder after grant expiry for catalogue display.
   - [x] Read seats off the catalogue thread.
@@ -52,6 +52,6 @@
   - [x] Verify consent, reader failure, grouping and wire projection in `portfolio-names.spec.ts`, `portfolio-facts.spec.ts`, `portfolio-placement.spec.ts`, `catalogue-placement.spec.ts` and `placement-wire.spec.ts`.
   - [x] Record new sources in the trunk ownership coverage.
 - [ ] **Version and final validation**
-  - [ ] Align published package metadata, pins and packaging fixture locks.
-  - [ ] Run targeted workstation checks.
+  - [x] Align published package metadata, pins and packaging fixture locks.
+  - [x] Run targeted workstation checks.
   - [ ] Check Actions for the draft pull request.

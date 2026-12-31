@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.57.1
+
+- Shared conductor terminals carry the role from the workstation seat in the Remote catalogue, including across conversation changes.
+
 ## 0.57.0
 
 - The new `./security` entry offers per-account rate limits and suspensions. `admit` returns a permit or a refusal. Hosts can save the permit and report a bad result with `strike`. Database unavailability is retryable after five seconds.
