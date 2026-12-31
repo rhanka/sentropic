@@ -4,6 +4,8 @@ import type { TeachLabels } from '../page/teach.js';
 import { followPort, panelMessage, type FollowRequest, type PanelAction } from '../panel/protocol.js';
 import type { createSessionStore } from '../store/db.js';
 import type { createDrive } from './drive.js';
+import type { createFollowWorker } from './follow.js';
+import { failureCode } from './follow-errors.js';
 import type { webSessions } from './sessions.js';
 import { installRecipe, type createTeaching } from './recipes.js';
 
@@ -14,8 +16,13 @@ export function authorizedPanel(sender: MessageSender | undefined, id: string) {
 
 export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof webSessions>,
   store: ReturnType<typeof createSessionStore>, teaching: ReturnType<typeof createTeaching>,
-  drive: ReturnType<typeof createDrive>, labels: () => TeachLabels) {
+  drive: ReturnType<typeof createDrive>, labels: () => TeachLabels, watches: ReturnType<typeof createFollowWorker>) {
   const sending = new Map<string, AbortController>();
+  const following = new Map<AbortController, string>();
+  function abortFollows(id?: string) {
+    for (const [controller, sessionId] of following) if (!id || sessionId === id) controller.abort();
+    drive.stopDeliveries(id);
+  }
   async function send(request: Extract<PanelAction, { action: 'send' | 'send-comments' }>) {
     const { id, inputId, text } = request;
     if (sending.has(id)) throw Error('busy');
@@ -40,7 +47,9 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
       case 'binding-lost': return sessions.bindingLost(request.id);
       case 'preview-relink': return sessions.previewRelink(request.id, request.tabId);
       case 'rebind': return sessions.rebind(request.id, request.approval);
-      case 'remove': return drive.removeSession(request.id, () => sessions.remove(request.id));
+      case 'remove':
+        abortFollows(request.id);
+        return watches.stop(request.id, () => drive.removeSession(request.id, () => sessions.remove(request.id)));
       case 'recipe': return installRecipe(request.pattern, request.source);
       case 'cached': return (await store.get(request.id))?.page;
       case 'read': return provider.read(request.id);
@@ -61,12 +70,16 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
         return store.resolveUnconfirmed(request.id, request.inputId, request.sent);
       case 'stop':
         sending.get(request.id)?.abort();
-        return provider.stop(request.id);
+        abortFollows(request.id);
+        return watches.stop(request.id, () => provider.stop(request.id));
       case 'stop-all': {
         for (const controller of sending.values()) controller.abort();
+        abortFollows();
         const paused = drive.pause().then(() => true, () => false);
-        const results = await Promise.all((await provider.list()).map(({ id }) => provider.stop(id)));
-        return !await paused || results.includes('uncertain') ? 'uncertain' : results.includes('stopped') ? 'stopped' : 'nothing_running';
+        return watches.stop(undefined, async () => {
+          const results = await Promise.all((await provider.list()).map(({ id }) => provider.stop(id)));
+          return !await paused || results.includes('uncertain') ? 'uncertain' : results.includes('stopped') ? 'stopped' : 'nothing_running';
+        });
       }
       default: throw Error('unsupported');
     }
@@ -76,7 +89,7 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
     if (!authorizedPanel(sender, browser.runtime.id) || typeof message !== 'object' || !message
       || !('type' in message) || message.type !== panelMessage || !('action' in message)) return;
     void run(message as PanelAction).then(value => respond({ ok: true, value }),
-      error => respond({ ok: false, reason: error instanceof Error ? error.message : 'site_changed' }));
+      error => respond({ ok: false, reason: failureCode(error) }));
     return true;
   });
 
@@ -86,7 +99,7 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
     port.onDisconnect.addListener(() => controller.abort());
     let started = false;
     async function follow({ id, cursor }: FollowRequest) {
-      for await (const event of drive.follow(id, cursor, controller.signal)) {
+      for await (const event of provider.follow(id, cursor, controller.signal)) {
         if (controller.signal.aborted) return;
         port.postMessage(event);
       }
@@ -95,7 +108,9 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
       if (started || typeof message !== 'object' || !message || !('id' in message) || typeof message.id !== 'string'
         || !('cursor' in message) || typeof message.cursor !== 'string') return;
       started = true;
+      following.set(controller, message.id);
       void follow({ id: message.id, cursor: message.cursor }).catch(() => {}).finally(() => {
+        following.delete(controller);
         if (!controller.signal.aborted) port.disconnect();
         controller.abort();
       });
