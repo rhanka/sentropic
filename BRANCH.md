@@ -27,6 +27,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - `packages/cluster-mesh/src/shared/**`, `packages/cluster-mesh/src/workstation/host-profiles/**`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/**`
   - `packages/cluster-mesh/tests/workstation/host-profiles.spec.ts`
   - `packages/llm-mesh/src/**`, `packages/llm-mesh/tests/**`, `packages/llm-gateway/src/**`, `packages/llm-gateway/tests/**`
+  - `scripts/ci/ci-dag.test.mjs`, `scripts/ci/ci-expected-results.test.mjs`, `scripts/ci/package-qualification-dag.test.mjs` (BR1340-EX5)
   - `Makefile`, `.github/workflows/ci.yml`, `scripts/ci/package-candidate.mjs`, `scripts/ci/package-candidate.test.mjs`, `scripts/ci/tested-tree.test.mjs`, `scripts/ci/publishable-ci-wiring.test.mjs` (BR1340-EX1)
   - `api/package-lock.json`, `ui/package-lock.json`, `packages/chat-core/package.json`, `packages/chat-core/CHANGELOG.md`, `packages/remote/package.json` (BR1340-EX1)
   - `packages/llm-mesh/package.json`, `packages/llm-mesh/CHANGELOG.md`, `packages/llm-gateway/package.json`, `packages/llm-gateway/CHANGELOG.md` (BR1340-EX1)

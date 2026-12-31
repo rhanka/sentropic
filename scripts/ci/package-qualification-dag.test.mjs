@@ -14,10 +14,10 @@ const makefile = fs.readFileSync('Makefile', 'utf8');
 const storage = fs.readFileSync('packages/cluster-mesh/tests/storage/postgres.mk', 'utf8');
 const packaging = fs.readFileSync('packages/cluster-mesh/packaging.mk', 'utf8');
 const prepare = fs.readFileSync('packages/cluster-mesh/tests/packaging/prepare.sh', 'utf8');
-const lanes = ['unit-1', 'unit-2', 'source', 'postgres', 'comments', 'crash', 'installed', 'major', 'stateful', 'lazy', 'install'];
-const groups = ['unit-1', 'unit-2', 'lazy', 'stateful crash', 'comments installed', 'install', 'postgres', 'source major'];
+const lanes = ['unit-1', 'unit-2', 'bash-release', 'source', 'postgres', 'comments', 'crash', 'installed', 'major', 'stateful', 'lazy', 'install'];
+const groups = ['unit-1', 'unit-2', 'bash-release', 'lazy', 'stateful crash', 'comments installed', 'install', 'postgres', 'source major'];
 // GitHub names a matrix member from its values; only the install leg carries the memory MCP key.
-const members = ['node22', 'node24', 'unit-1', 'unit-2', 'lazy', 'stateful crash', 'comments installed', 'install, memory-mcp', 'postgres', 'source major']
+const members = ['node22', 'node24', 'unit-1', 'unit-2', 'bash-release', 'lazy', 'stateful crash', 'comments installed', 'install, memory-mcp', 'postgres', 'source major']
   .map(suffix => `validate-cluster-mesh (${suffix})`);
 
 test('should require the immutable producer before every selected package qualification', () => {
@@ -29,8 +29,8 @@ test('should require the immutable producer before every selected package qualif
   assert.ok(jobs['ci-gate'].needs.includes('package-candidates'));
   assert.ok(jobs['ci-gate'].needs.includes('validate-cluster-mesh'));
   assert.equal(jobs['validate-cluster-mesh'].strategy['fail-fast'], false);
-  assert.equal(jobs['validate-cluster-mesh'].strategy['max-parallel'], 10);
-  assert.equal(jobs['validate-cluster-mesh'].strategy.matrix.include.length, 10, 'every leg starts at once');
+  assert.equal(jobs['validate-cluster-mesh'].strategy['max-parallel'], 11);
+  assert.equal(jobs['validate-cluster-mesh'].strategy.matrix.include.length, 11, 'every leg starts at once');
   assert.deepEqual(jobs['validate-cluster-mesh'].strategy.matrix.include.map(row => row.lane), ['node22', 'node24', ...groups]);
   assert.deepEqual(groups.flatMap(group => group.split(' ')).sort(), [...lanes].sort());
 });
