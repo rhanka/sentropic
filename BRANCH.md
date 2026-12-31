@@ -2,7 +2,7 @@
 
 ## Objective
 - [x] Keeps the passage of a link through the sign-in.
-- [ ] Links between pages.
+- [x] Links between pages.
 
 ## Scope / Guardrails
 - [x] Use the isolated `tmp/comment-follow` worktree and leave local screenshots unstaged.
@@ -46,7 +46,9 @@
   - [x] Check pull request 1454 and confirm the main base.
   - [x] Add the reader destination lookup on the site host.
   - [x] Update the reader navigation flow.
-  - [ ] Cover `reader-cross-bundle`, `reader-navigation`, `reader-links` and `v0-sharing`.
+  - [x] Cover `reader-cross-bundle`, `reader-navigation`, `reader-links` and `artifact-sharing-reader`.
+  - [ ] Run the unchanged `v0-sharing` coverage on GitHub.
   - [x] Wire screenshots of the bar at 390 and 1440 pixels to CI.
   - [ ] Verify the screenshot artifact.
-- [ ] **Final validation** Syntax and scoped checks, then the Pages CI lanes.
+- [x] Check syntax and run the local navigation and draft tests.
+- [ ] **Final validation** Pages CI lanes.

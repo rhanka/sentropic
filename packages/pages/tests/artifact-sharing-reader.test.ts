@@ -302,6 +302,31 @@ test('invitation redemption, package ACL lifetime, comments authority and audite
     assert.equal((await f.pool.query('SELECT lifecycle_state FROM artifacts.artifacts WHERE id=$1', [id])).rows[0].lifecycle_state, 'deleted');
   });
 
+test('links between pages list the destinations the reader can open', { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
+  const f = await fixture(t);
+  const ownerSession = await f.login(f.owner);
+  const viewerSession = await f.login(f.viewer);
+  const path = (from: string, to: string[]) => '/reader-destinations?' + new URLSearchParams({ from, to: to.join(',') });
+  const read = async (from: string, to: string[], session: string) => {
+    const reply = await f.call(path(from, to), { headers: { Cookie: session } });
+    assert.equal(reply.status, 200);
+    assert.equal(reply.headers['cache-control'], 'no-store');
+    return JSON.parse(reply.body);
+  };
+  assert.equal((await f.call(path(id, [sibling]))).status, 401);
+  assert.equal((await f.call(path(id, Array(13).fill(sibling)), { headers: { Cookie: ownerSession } })).status, 400);
+  assert.deepEqual(await read(id, [sibling, other, randomUUID()], ownerSession), {
+    [sibling]: { title: 'Sibling', sameOwner: true }, [other]: { title: 'Sibling', sameOwner: true },
+  });
+  await f.pool.query('UPDATE artifacts.artifacts SET owner_id=$2 WHERE id=$1', [sibling, principalOf(f.viewer)]);
+  assert.deepEqual(await read(id, [sibling], viewerSession), {});
+  assert.deepEqual(await read(sibling, [id, randomUUID()], viewerSession), {});
+  assert.equal(await f.setAccess(f.owner, principalOf(f.viewer), 'grant'), false);
+  assert.deepEqual(await read(sibling, [id], viewerSession), {
+    [id]: { title: 'Page', sameOwner: false, author: f.owner.name },
+  });
+});
+
 test('stable and pinned readers share atomic activation across servers and enforce release consent on GET and HEAD',
   { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
     const f = await fixture(t);
