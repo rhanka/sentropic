@@ -135,3 +135,18 @@ function form({ v, titles, places, words, list, names }, shown) {
 }
 
 const weigh = (blocks) => blocks.reduce((sum, block) => sum + Buffer.byteLength(block), 0);
+if (process.argv[2] === '--write') {
+  process.stdout.write(form(content(volumes[process.argv[3]]), process.argv[4] === '2' ? [0, 1] : [0]));
+} else for (const [name, v] of Object.entries(volumes)) {
+  const c = content(v);
+  if (v.real) console.log(`\n${name}: as measured ${show(weigh([measuredForm(c)]))} bytes, real ${show(v.real)}: ${((weigh([measuredForm(c)]) / v.real - 1) * 100).toFixed(1)} %`);
+  else console.log(`\n${name}: assumed, nothing real to compare`);
+  const one = form(c, [0]);
+  for (const [label, blocks] of [['one language', [one]], ['two languages, one block', [form(c, [0, 1])]], ['two languages, two blocks', [one, form(c, [1])]]]) {
+    const [first] = blocks;
+    const { time, held, peak, entries } = JSON.parse(spawnSync(process.execPath, ['--max-old-space-size=600', '--max-semi-space-size=64', '--expose-gc', fileURLToPath(import.meta.url), '--read'], { input: first, maxBuffer: 2 ** 26 }).stdout);
+    const packed = blocks.reduce((sum, block) => sum + gzipSync(block, { level: 5 }).length, 0);
+    console.log(`  ${label.padEnd(26)}${show(weigh(blocks)).padStart(10)} bytes, largest block ${mib(Math.max(...blocks.map((block) => weigh([block]))))} MiB, gzip 5: ${show(packed).padStart(7)} | the pane reads ${show(first.length).padStart(9)} characters in ${Math.ceil(first.length / part)} parts, ` +
+      `${time.toFixed(0)} ms here, ${mib(peak)} MiB at most, ${mib(held)} MiB after, ${show(entries)} entries`);
+  }
+}
