@@ -397,10 +397,11 @@ async function openCommentsProbe(t: TestContext, options: {
   // Extra delay before the by-resource listing answers, so a test can
   // observe the header while the first listing is still in flight.
   delayThreadsByResourceMs?: number;
-  published?: Buffer;
+  published?: Buffer | (() => Buffer);
   publishedType?: string;
   header?: {
-    key?: string;
+    key?: string | (() => string);
+    releaseId?: () => string;
     colorScheme?: 'light' | 'dark';
     standalone?: boolean;
     readOnly?: boolean;
@@ -514,7 +515,8 @@ async function openCommentsProbe(t: TestContext, options: {
     }
     if (pathname === '/reader-gate') {
       if (options.header?.gateError) return route.fulfill({ status: 404, json: { code: 'page_not_found' } });
-      return route.fulfill({ json: { releaseId: id, targetOrigin: raw, consentRequired: options.header?.consentRequired ?? false, commentsEnabled,
+      return route.fulfill({ json: { releaseId: options.header?.releaseId?.() ?? id, targetOrigin: raw,
+        consentRequired: options.header?.consentRequired ?? false, commentsEnabled,
         ...(options.pageTitle ? { page: { title: options.pageTitle, author: 'Camille', createdAt: '2026-01-01',
           canDelete: options.canDelete ?? false } } : {}),
         // The server pairs owner with canShare (owner present exactly when
@@ -562,12 +564,14 @@ async function openCommentsProbe(t: TestContext, options: {
       return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: agent });
     }
     if (origin === raw && pathname === '/index.html') {
-      return route.fulfill({ contentType: options.publishedType ?? 'text/html', body: options.published ??
+      const published = typeof options.published === 'function' ? options.published() : options.published;
+      return route.fulfill({ contentType: options.publishedType ?? 'text/html', body: published ??
       `<head>${options.failAgent ? readerAgentTag : ''}</head>${options.tall ? '<div style="height:3000px">Spacer</div>' : ''}<h1 data-anchor-id="heading">Published page</h1><p>Intro paragraph</p>${options.selection ? selectionTable : ""}` +
       (options.failAgent ? '' : '<script defer src="/_reader/agent.js"></script>'),
       headers: { 'Content-Security-Policy': rawCsp(site) } });
     }
-    const response = await shell.render(pathname, id, options.header?.key);
+    const key = options.header?.key;
+    const response = await shell.render(pathname, id, typeof key === 'function' ? key() : key);
     return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: Object.fromEntries(response.headers) }) : route.abort();
   });
   await options.header?.setup?.(page);
@@ -622,6 +626,92 @@ function headerLocators(page: Page) {
   const peek = page.getByRole('button', { name: /Accéder à l.en-tête/ });
   return { frame, pin, storage, peek, content: frame.contentFrame() };
 }
+
+const declaration = '<meta name="pages-header" content="detached">';
+const headerLanguageWidths = [{ width: 390, height: 844 }, { width: 1440, height: 900 }];
+const headerLanguageLocales = ['fr', 'en'] as const;
+
+async function captureHeaderLanguage(page: Page, name: string) {
+  const dir = process.env.PAGES_HEADER_LANGUAGE_CAPTURE_DIR;
+  if (dir) await page.screenshot({ path: join(dir, name + '.png'), animations: 'disabled' });
+}
+
+async function startInLanguage(page: Page, initial: 'fr' | 'en') {
+  await page.addInitScript(locale => {
+    if (window === top && !localStorage.getItem('locale')) localStorage.setItem('locale', locale);
+  }, initial);
+}
+
+test('a page can default to detached while the reader choice, release and consent still apply', async t => {
+  for (const viewport of headerLanguageWidths) for (const initial of headerLanguageLocales) {
+    await t.test(`${viewport.width} ${initial}`, async t => {
+      let release = id;
+      let meta = declaration;
+      let key = headerKey;
+      const cached = () => page.evaluate(key => localStorage.getItem('pages.header-declaration.v1.' + key), key);
+      const choice = () => page.evaluate(key => localStorage.getItem('pages.header.v1.' + key), key);
+      const header = {
+        key: () => key, releaseId: () => release, colorScheme: 'light' as const, readOnly: false, consentRequired: false,
+        setup: (page: Page) => startInLanguage(page, initial),
+      };
+      const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', viewport, commentsEnabled: false,
+        hasTouch: viewport.width === 390, header, published: () => Buffer.from(preview.toString().replace('</head>', meta + '</head>')) });
+      const { content, frame, pin } = headerLocators(page);
+      const shortcut = page.getByRole('button', { name: initial === 'fr' ? 'Accéder à l’en-tête' : 'Go to the header' });
+      const tip = page.locator('.header-tip');
+      const expectPinned = (pinned: boolean) => content.locator(`html[data-host-pinned=${pinned}]`).waitFor({ state: 'attached' });
+      const reload = () => page.reload({ waitUntil: 'domcontentloaded' });
+      await expectPinned(false);
+      await tip.waitFor();
+      assert.equal(await pin.isVisible(), false);
+      assert.equal(await choice(), null);
+      assert.equal(await cached(), release);
+      await captureHeaderLanguage(page, `${viewport.width}-${initial}-detached`);
+
+      let resumeGate!: () => void;
+      const paused = new Promise<void>(resolve => { resumeGate = resolve; });
+      const holdGate = '**/reader-gate?*';
+      t.after(resumeGate);
+      await page.route(holdGate, async route => { await paused; await route.fallback(); }, { times: 1 });
+      await reload();
+      await shortcut.waitFor({ state: 'attached' });
+      assert.equal(await frame.count(), 0);
+      assert.equal(await tip.count(), 0);
+      resumeGate();
+      await expectPinned(false);
+      await shortcut.focus();
+      await page.keyboard.press('Enter');
+      await pin.click();
+      assert.equal(await choice(), 'pinned');
+      await reload();
+      await expectPinned(true);
+      await pin.waitFor();
+      assert.equal(await tip.count(), 0);
+      await captureHeaderLanguage(page, `${viewport.width}-${initial}-repinned`);
+
+      key = 'fedcba9876543210.' + id;
+      await reload();
+      await expectPinned(false);
+      assert.equal(await choice(), null);
+      assert.equal(await cached(), release);
+
+      header.consentRequired = header.readOnly = true;
+      await reload();
+      await page.locator('.reader-consent').waitFor();
+      await page.getByRole('link', { name: 'Sentropic Pages', exact: true }).waitFor();
+      assert.equal(await frame.count(), 0);
+      assert.equal(await pin.count(), 0);
+
+      header.consentRequired = header.readOnly = false;
+      release = 'b0000000-0000-4000-8000-000000000002';
+      meta = '';
+      await reload();
+      await expectPinned(true);
+      assert.equal(await cached(), null);
+      assert.equal(await choice(), null);
+    });
+  }
+});
 
 
 test('header pin uses the stored choice on the first paint, before the gate returns', async t => {
