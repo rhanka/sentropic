@@ -252,24 +252,76 @@ export type ResolveOAuthClientDocumentHost = (hostname: string) => Promise<strin
 const resolveHostAddresses: ResolveOAuthClientDocumentHost = async (hostname) =>
   (await lookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address);
 
-/** True only for a globally routable unicast address (the fetch target check). */
+/** Strict dotted quad: four decimal octets, each 0-255, no leading zeros. */
+const parseIpv4Octets = (value: string): number[] | null => {
+  const parts = value.split('.');
+  if (parts.length !== 4) return null;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^(0|[1-9]\d{0,2})$/u.test(part)) return null;
+    const octet = Number(part);
+    if (octet > 255) return null;
+    octets.push(octet);
+  }
+  return octets;
+};
+
+/** Expand an IPv6 literal (embedded dotted IPv4 allowed) to its eight hextets. */
+const parseIpv6Hextets = (value: string): number[] | null => {
+  if (!value.includes(':') || value.includes('%')) return null;
+  let address = value;
+  if (address.includes('.')) {
+    const separator = address.lastIndexOf(':');
+    const tail = separator >= 0 ? parseIpv4Octets(address.slice(separator + 1)) : null;
+    if (!tail) return null;
+    const hi = ((tail[0] ?? 0) << 8) | (tail[1] ?? 0);
+    const lo = ((tail[2] ?? 0) << 8) | (tail[3] ?? 0);
+    address = `${address.slice(0, separator + 1)}${hi.toString(16)}:${lo.toString(16)}`;
+  }
+  const halves = address.split('::');
+  if (halves.length > 2) return null;
+  const parseGroup = (group: string): number[] | null => {
+    if (group === '') return [];
+    const hextets: number[] = [];
+    for (const part of group.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/iu.test(part)) return null;
+      hextets.push(Number.parseInt(part, 16));
+    }
+    return hextets;
+  };
+  const head = parseGroup(halves[0] ?? '');
+  if (!head) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const tail = parseGroup(halves[1] ?? '');
+  if (!tail || head.length + tail.length > 7) return null;
+  return [...head, ...new Array<number>(8 - head.length - tail.length).fill(0), ...tail];
+};
+
+/**
+ * True only for a globally routable unicast address (the fetch target check).
+ * IPv4: every octet bounded, all special ranges denied. IPv6: default-deny
+ * outside `2000::/3`, with the special ranges inside it (6to4, `2001::/23`,
+ * documentation) denied too — transition forms (NAT64, Teredo, 6to4) never
+ * reach an embedded address because their prefix itself is denied.
+ */
 export const isPublicOAuthClientDocumentAddress = (raw: string): boolean => {
-  const address = raw.trim().toLowerCase();
-  if (/^\d{1,3}(\.\d{1,3}){3}$/u.test(address)) {
-    const [a, b, c] = address.split('.').map(Number) as [number, number, number, number];
-    if ([a, b, c].some((octet) => octet > 255)) return false;
+  const address = raw.trim().toLowerCase().replace(/^\[|\]$/gu, '');
+  const ipv4 = parseIpv4Octets(address);
+  if (ipv4) {
+    const [a, b, c] = ipv4 as [number, number, number, number];
     return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
       (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) || (a === 192 && (b === 0 || b === 168)) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && (b === 0 || b === 168 || b === 88)) ||
       (a === 198 && (b === 18 || b === 19 || b === 51)) || (a === 203 && b === 0 && c === 113));
   }
-  if (!address.includes(':')) return false;
-  const embedded = address.split(':').pop() ?? '';
-  if (/^\d{1,3}(\.\d{1,3}){3}$/u.test(embedded)) return isPublicOAuthClientDocumentAddress(embedded);
-  const first = Number.parseInt(address.split(':')[0] || '0', 16);
-  return !(first === 0 || (first >= 0xfe80 && first <= 0xfebf) ||
-    (first >= 0xfc00 && first <= 0xfdff) || first >= 0xff00 ||
-    address.startsWith('2001:db8:') || address.startsWith('2001:0db8:'));
+  const hextets = parseIpv6Hextets(address);
+  if (!hextets) return false;
+  const [first, second] = hextets as [number, number, ...number[]];
+  if (first < 0x2000 || first > 0x3fff) return false;
+  if (first === 0x2002) return false;
+  if (first === 0x2001 && (second < 0x0200 || second === 0x0db8)) return false;
+  if (first === 0x3fff) return false;
+  return true;
 };
 
 const readBoundedText = async (response: OAuthClientDocumentFetchResponse, maxBytes: number): Promise<string> => {
