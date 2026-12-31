@@ -102,7 +102,13 @@ jobs:
           DOCKER_PASSWORD: ${{ github.token }}
         run: |
           set -euo pipefail
-          make publish-api-image ENV=test-hotfix
+          # A second run finds its own image under the immutable label: same manifest digest, nothing to push again.
+          REF="$(jq -r .ref api-image.json)"
+          if [[ "$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$REF" 2>/dev/null || true)" == "$(cat .tmp/ci-prod-image/api-image-id)" ]]; then
+            make docker-login ENV=test-hotfix
+          else
+            make publish-api-image ENV=test-hotfix
+          fi
       - name: Tag, push and verify digests
         run: |
           set -euo pipefail
