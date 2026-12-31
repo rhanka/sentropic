@@ -73,7 +73,8 @@ function tail(path: string, uid: number): string {
 function directory(path: string, uid: number): boolean {
   try {
     const stat = lstatSync(path);
-    if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o002) !== 0) throw new Error('Unsafe rollout directory');
+    if (!stat.isDirectory()) return false;
+    if (stat.uid !== uid || (stat.mode & 0o002) !== 0) throw new Error('Unsafe rollout directory');
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -88,7 +89,8 @@ function* rolloutFiles(folder: string, uid: number, depth = 0): Iterable<{ path:
     if (depth < 3) {
       if ((depth === 0 ? /^\d{4}$/ : /^\d{2}$/).test(name)) yield* rolloutFiles(path, uid, depth + 1);
     } else if (/^rollout-.*\.jsonl$/.test(name)) {
-      yield { path, modified: lstatSync(path).mtimeMs };
+      const stat = lstatSync(path);
+      if (stat.isFile()) yield { path, modified: stat.mtimeMs };
     }
   }
 }

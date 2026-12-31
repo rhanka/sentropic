@@ -64,14 +64,18 @@ it('reads the newest Codex journal in a 200-file tree and detects a newer unknow
   chmodSync(codex, 0o775);
   chmodSync(folder, 0o775);
   const old = new Date(observed - 60_000);
-  for (let index = 0; index < 198; index++) {
+  for (let index = 0; index < 197; index++) {
     const path = join(folder, `rollout-old-${index}.jsonl`);
     writeFileSync(path, 'old journal\n');
     utimesSync(path, old, old);
   }
-  const unreadableOld = join(folder, 'rollout-old-link.jsonl');
-  symlinkSync(join(home, 'missing'), unreadableOld);
-  lutimesSync(unreadableOld, old, old);
+  const unsafeOld = join(folder, 'rollout-old-unsafe.jsonl');
+  writeFileSync(unsafeOld, 'old journal\n');
+  chmodSync(unsafeOld, 0o666);
+  utimesSync(unsafeOld, old, old);
+  const link = join(folder, 'rollout-link.jsonl');
+  symlinkSync(join(home, 'missing'), link);
+  lutimesSync(link, new Date(observed + 1000), new Date(observed + 1000));
   const write = (name: string, type: string, modified: number) => {
     const path = join(folder, name);
     writeFileSync(path, JSON.stringify({ type: 'event_msg', timestamp: new Date(modified).toISOString(),
