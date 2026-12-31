@@ -64,6 +64,8 @@
   - [x] Include the seat worker in Remote's compiled workstation entry point.
   - [x] Document reconnect behavior after an agent restart.
   - [x] Use a journal seat in `portfolio-path.test.ts` and `portfolio-path-limits.test.ts` while preserving the placement and frame assertions.
+- [x] **Lot R4 — Remote catalogue limits**
+  - [x] Check the fully placed page snapshot and the workstation updates that supplied it.
 - [ ] **Version and final validation**
   - [x] Align published package metadata, pins and packaging fixture locks.
   - [x] Run targeted workstation checks.

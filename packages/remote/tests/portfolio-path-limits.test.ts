@@ -87,21 +87,39 @@ test('two hundred rows with every field at its limit cross the link and reach th
   const full = { generation: long, incarnation: long, canSend: false, canAnswer: false, canRead: false, parentSid: 'p-' + 'a'.repeat(32) };
   desk.says.row = row => ({ ...row, ...full });
   desk.start();
+  const checkpoint = { sent: 0, shown: 0 };
   await desk.until('the places are known', () => {
     const rows = desk.rows();
-    return rows.length === 200 && rows.filter(row => row.role === 'mandataire').length === 199 &&
-      rows.some(row => row.sid === sids[0] && row.role === 'conductor') && desk.shows(portfolioName);
+    const ready = rows.length === 200 && rows.every(row => row.portfolioId === orchard && row.repoId === repoId &&
+      row.role === (row.sid === sids[0] ? 'conductor' : 'mandataire')) && desk.shows(portfolioName);
+    if (ready) {
+      checkpoint.sent = desk.sent.length;
+      checkpoint.shown = desk.shown.length;
+    }
+    return ready;
   });
 
-  for (const frames of [desk.sent, desk.shown] as Record<string, unknown>[][]) {
-    const end = frames.findLast(({ t: type }) => type === 'cat.snapshot.end')!;
-    const parts = frames.filter(({ t: type, snapId }) => type === 'cat.snapshot.part' && snapId === end.snapId);
+  const sent = desk.sent.slice(0, checkpoint.sent);
+  const shown = desk.shown.slice(0, checkpoint.shown);
+  for (const frames of [sent, shown] as Record<string, unknown>[][]) {
+    const endAt = frames.findLastIndex(({ t: type }) => type === 'cat.snapshot.end');
+    assert.ok(endAt >= 0);
+    const end = frames[endAt]!;
+    const parts = frames.slice(0, endAt).filter(({ t: type, snapId }) => type === 'cat.snapshot.part' && snapId === end.snapId);
+    const deltas = frames.slice(endAt + 1).filter(({ t: type }) => type === 'cat.delta');
     assert.deepEqual([end.totalRows, end.truncatedRows, end.partCount], [200, 0, parts.length]);
     assert.ok(parts.length <= 32, `${parts.length} parts`);
-    assert.ok(parts.every(part => Buffer.byteLength(JSON.stringify(part)) <= 8192));
-    const rows = parts.flatMap(part => part.rows as Record<string, unknown>[]);
-    assert.deepEqual(rows.map(({ sid }) => sid).sort(), [...sids].sort());
-    for (const row of rows) {
+    assert.ok([...parts, end, ...deltas].every(frame => Buffer.byteLength(JSON.stringify(frame)) <= 8192));
+    const snapshotRows = parts.flatMap(part => part.rows as Record<string, unknown>[]);
+    assert.deepEqual(snapshotRows.map(({ sid }) => sid).sort(), [...sids].sort());
+    // The broker republishes deltas as snapshots. Include them when checking what the workstation sent.
+    const rows = new Map(snapshotRows.map(row => [row.sid, row]));
+    for (const delta of deltas) {
+      for (const sid of delta.removes as string[]) rows.delete(sid);
+      for (const row of delta.upserts as Record<string, unknown>[]) rows.set(row.sid, row);
+    }
+    assert.deepEqual([...rows.keys()].sort(), [...sids].sort());
+    for (const row of rows.values()) {
       assert.partialDeepStrictEqual(row, { ...full, name: names[sids.indexOf(row.sid as string)], portfolioId: orchard, portfolioName,
         portfolioOrder: 999, repoId, repoOrder: 999, workspaceLabel: label, role: row.sid === sids[0] ? 'conductor' : 'mandataire' });
     }
