@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { chooseStart, keepModel, usable } from '../models/config.js';
-import type { Models } from '../models/index.js';
+import { KeyRefused, ModelProblem, type Models } from '../models/index.js';
 import type { ModelRow, SessionStore } from '../types.js';
 import type { Keyboard } from './keyboard.js';
 import type { PlainScreen } from './screen.js';
@@ -31,24 +31,38 @@ export async function pick(keyboard: Keyboard, screen: PlainScreen, prompt: stri
 
 export async function enterKey({ keyboard, screen, models }: ChoosingParts): Promise<boolean> {
   if (!keyboard?.readSecret) return false;
-  const typed = await keyboard.readSecret(TEXTS.keyPrompt);
-  if (typed.kind !== 'line' || !typed.text.trim()) return false;
-  try {
-    await models.importKey(typed.text);
-    screen.line('notice', TEXTS.keySaved);
-    return true;
-  } catch {
-    screen.line('warning', TEXTS.keyRejected);
-    return false;
+  for (;;) {
+    const typed = await keyboard.readSecret(TEXTS.keyPrompt);
+    if (typed.kind !== 'line' || !typed.text.trim()) return false;
+    try {
+      await models.importKey(typed.text);
+      screen.line('notice', TEXTS.keySaved);
+      return true;
+    } catch (error) {
+      screen.line('warning', error instanceof ModelProblem ? error.message : TEXTS.keyRejected);
+      if (!(error instanceof KeyRefused) && await pick(keyboard, screen, TEXTS.retryInventory, 0, ['r']) !== 'r') return false;
+    }
   }
 }
 
-export async function modelMenu(parts: ChoosingParts, offerToKeep: boolean): Promise<ModelRow | null> {
+export async function modelInventory<T>({ keyboard, screen }: ChoosingParts, read: () => Promise<T>): Promise<T | null> {
+  for (;;) {
+    try { return await read(); }
+    catch (error) {
+      screen.line('error', error instanceof Error ? error.message : TEXTS.modelsUnreadable);
+      if (!keyboard || await pick(keyboard, screen, TEXTS.retryInventory, 0, ['r']) !== 'r') return null;
+    }
+  }
+}
+
+export async function modelMenu(parts: ChoosingParts, offerToKeep: boolean, initial?: readonly ModelRow[]): Promise<ModelRow | null> {
   const { keyboard, screen, models, env } = parts;
   if (!keyboard) return null;
   for (;;) {
     // The models with tools first.
-    const offered = await models.models();
+    const offered = initial ?? await modelInventory(parts, () => models.models());
+    initial = undefined;
+    if (!offered) return null;
     const rows = offered.filter(usable).sort((a, b) => Number(a.state === 'answers') - Number(b.state === 'answers'));
     if (rows.length === 0) {
       screen.line('warning', TEXTS.noModel);
@@ -74,9 +88,14 @@ export async function modelMenu(parts: ChoosingParts, offerToKeep: boolean): Pro
 /** The model of the start. Null when the owner leaves, or when nobody is there to choose. */
 export async function startModel(parts: ChoosingParts, wanted: string | null, configured: boolean): Promise<ModelRow | null> {
   const { screen, models, keyboard } = parts;
-  const rows = await models.models();
-  const found = wanted === null ? rows.find(({ id }) => id === DEFAULT_MODEL) ?? null
-    : rows.find(({ id }) => id === wanted) ?? await models.find(wanted);
+  const initial = await modelInventory(parts, async () => {
+    const rows = await models.models();
+    const found = wanted === null ? rows.find(({ id }) => id === DEFAULT_MODEL) ?? null
+      : rows.find(({ id }) => id === wanted) ?? await models.find(wanted);
+    return { rows, found };
+  });
+  if (!initial) return null;
+  const { rows, found } = initial;
   const choice = chooseStart(wanted, found, rows);
   if (choice.kind === 'use') return choice.row;
   if (choice.refused) screen.line('warning', TEXTS.modelRefused(choice.refused.id, choice.refused.why));
@@ -85,15 +104,17 @@ export async function startModel(parts: ChoosingParts, wanted: string | null, co
     return null;
   }
   // A model that cannot serve today stays the configured one, unless the owner says otherwise.
-  return modelMenu(parts, !configured);
+  return modelMenu(parts, !configured, rows);
 }
 
 /** `/model <name>`: the exact name, or the only one that contains the word. */
-export async function namedModel({ screen, models }: ChoosingParts, words: string): Promise<ModelRow | null> {
+export async function namedModel(parts: ChoosingParts, words: string): Promise<ModelRow | null> {
+  const { screen, models } = parts;
   const [name = ''] = words.trim().split(/\s+/);
-  const rows = await models.models();
+  const rows = await modelInventory(parts, () => models.models());
+  if (!rows) return null;
   const near = rows.filter(({ id }) => id.includes(name));
-  const row = rows.find(({ id }) => id === name) ?? (near.length === 1 ? near[0]! : await models.find(name));
+  const row = rows.find(({ id }) => id === name) ?? (near.length === 1 ? near[0]! : await modelInventory(parts, () => models.find(name)));
   if (!row) {
     screen.line('warning', near.length > 1 ? TEXTS.severalModels(near.map(({ id }) => id)) : TEXTS.modelRefused(name, TEXTS.unknownModel));
     return null;

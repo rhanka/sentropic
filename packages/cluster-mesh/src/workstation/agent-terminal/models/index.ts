@@ -12,27 +12,47 @@ export interface ModelsOptions extends GatewayOptions {
   readonly gateway?: Gateway;
 }
 
+export class KeyRefused extends ModelProblem {}
+
+async function inventoryAt(url: string, headers: Record<string, string>, source: string) {
+  const response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(10_000) })
+    .catch(() => { throw new ModelProblem(`${TEXTS.modelsUnreadable} Could not reach ${source}.`); });
+  if (response.status === 401 || response.status === 403) {
+    throw new KeyRefused(`${source} refused the credentials (HTTP ${response.status}).`);
+  }
+  if (!response.ok) throw new ModelProblem(`${TEXTS.modelsUnreadable} ${source} returned HTTP ${response.status}.`);
+  const body = await response.json().catch(() => null) as { data?: unknown } | null;
+  if (!Array.isArray(body?.data)) throw new ModelProblem(`${TEXTS.modelsUnreadable} Invalid response from ${source}.`);
+  return body.data;
+}
+
 export function createModels(options: ModelsOptions): Models {
   const gateway = options.gateway ?? createGateway(options);
   const models: Models = {
     ensure: () => gateway.ensure(),
     stop: () => gateway.stop(),
-    importKey: (apiKey) => gateway.importKey(apiKey),
+    async importKey(apiKey) {
+      const key = apiKey.trim();
+      if (!/^[!-~]{1,4096}$/.test(key)) throw new KeyRefused('Invalid Mistral API key.');
+      // The gateway catalog reflects routing policy, so verify the key with Mistral before saving it.
+      await inventoryAt('https://api.mistral.ai/v1/models', { authorization: `Bearer ${key}` }, 'Mistral');
+      await gateway.importKey(key);
+    },
     async models() {
       const { directModels, MISTRAL_TRANSPORT, directToolCalls } = await import('./policy.js');
       const accounts = await gateway.accounts();
       const account = accounts.find(({ providerId }) => providerId === MISTRAL_TRANSPORT);
-      const needsKey = !account || account.status === 'reauth_required';
+      let needsKey = !account || account.status === 'reauth_required';
       const inventory = new Set<string>();
-      if (account) {
+      if (account && !needsKey) {
         const { endpoint, token } = await gateway.ensure();
-        const response = await fetch(`${endpoint}/v1/models`, { headers: { 'x-api-key': token },
-          redirect: 'error', signal: AbortSignal.timeout(10_000) });
-        if (!response.ok) throw new ModelProblem(TEXTS.modelsUnreadable);
-        const body = await response.json().catch(() => null) as { data?: unknown } | null;
-        if (!Array.isArray(body?.data)) throw new ModelProblem(TEXTS.modelsUnreadable);
-        for (const model of body.data) {
-          if (model?.owned_by === 'mistral' && typeof model.id === 'string') inventory.add(model.id);
+        try {
+          for (const model of await inventoryAt(`${endpoint}/v1/models`, { 'x-api-key': token }, 'the gateway')) {
+            if (model?.owned_by === 'mistral' && typeof model.id === 'string') inventory.add(model.id);
+          }
+        } catch (error) {
+          if (!(error instanceof KeyRefused)) throw error;
+          needsKey = true;
         }
       }
       return directModels.map(({ modelId, providerId, capabilities }): ModelRow => ({
@@ -40,7 +60,7 @@ export function createModels(options: ModelsOptions): Models {
         maxOutput: capabilities.maxOutputTokens ?? null,
         ...(inventory.has(modelId) ? { state: directToolCalls(capabilities.tools.support) ? 'ready' : 'answers' }
           : needsKey ? { state: 'login', note: TEXTS.keyNeeded } : { state: 'down',
-            note: account.status === 'cooldown' ? TEXTS.keyCooldown : TEXTS.notOffered }),
+            note: account?.status === 'cooldown' ? TEXTS.keyCooldown : TEXTS.notOffered }),
       }));
     },
     async find(id) { return (await models.models()).find((row) => row.id === id) ?? null; },

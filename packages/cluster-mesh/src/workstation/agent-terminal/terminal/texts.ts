@@ -89,6 +89,7 @@ export const TEXTS = {
   repositoryModel: (id: string) => `Model chosen by this repository: ${id}`,
 
   modelsUnreadable: 'The model gateway did not give its list of models.',
+  retryInventory: '[r] Retry or Enter to leave > ',
 
   memoryPrefix: 'memory:',
   memoryNone: 'No memory in this session.',

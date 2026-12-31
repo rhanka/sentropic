@@ -9,7 +9,7 @@ import { loopText } from '../repeat/text.js';
 import type { Loop, ModelRow, Session, TurnEnd } from '../types.js';
 import { saysNothing } from '../session/loop.js';
 import { readArguments } from './arguments.js';
-import { chosenSession, enterKey, startModel, type ChoosingParts } from './choosing.js';
+import { chosenSession, enterKey, modelInventory, startModel, type ChoosingParts } from './choosing.js';
 import { createCommands, IN_CONDUCTOR, NEED_MESSAGES } from './commands.js';
 import type { TerminalParts } from './parts.js';
 import { TEXTS } from './texts.js';
@@ -177,7 +177,12 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       case 'help': screen.text(`${TEXTS.usage}\n\n${TEXTS.commandHelp}\n  ${loopText(env).usage}`); return 0;
       case 'version': screen.text(parts.version); return 0;
       case 'key': if (!keyboard) { screen.line('error', TEXTS.needsTerminal(parts.absent ?? '')); return 1; } return await enterKey(choosing) ? 0 : 1;
-      case 'models': screen.text(TEXTS.modelsPage(await models.models())); return 0;
+      case 'models': {
+        const rows = await modelInventory({ ...choosing, keyboard }, () => models.models());
+        if (!rows) return 1;
+        screen.text(TEXTS.modelsPage(rows));
+        return 0;
+      }
       case 'talk': if (request.conductor && !messages) { screen.line('error', TEXTS.conductorNeedsMessages); return 1; }
         if (!keyboard) { screen.line('error', TEXTS.needsTerminal(parts.absent ?? '')); return 1; } break;
       case 'answer': break;

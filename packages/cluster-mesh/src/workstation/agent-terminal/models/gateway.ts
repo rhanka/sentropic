@@ -167,12 +167,15 @@ export function createGateway(options: GatewayOptions): Gateway {
       return { endpoint, token, expires };
     },
     accounts: async () => (await connection()).accounts,
-    async importKey(apiKey) { await (await connection()).control.importMistralKey(apiKey); },
+    async importKey(apiKey) {
+      await (await connection()).control.importMistralKey(apiKey);
+      issued = undefined;
+    },
     stop() {
       return stopping ??= (async () => {
         try {
           await Promise.allSettled([attaching, acquiring]);
-          if (issued) {
+          if (sessions.size > 0) {
             const link = await connect(500);
             if (link) await Promise.all([...sessions.values()].map((session) => revoke(session, link.control)));
           }

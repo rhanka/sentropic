@@ -44,6 +44,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - **Exception process**: `STPA-EXn`, declared in `## Feedback Loop` with reason, impact and rollback before use.
 
 ## Feedback Loop
+- [x] Validate Mistral keys before saving and recover from inventory failures at the terminal.
 - [x] Probe the optional Bash peer once per conversation startup and omit its tool when it cannot load.
 - [x] `BR1340-EX5` — Qualify the pinned Bash release in GitHub Actions with offline command and file-tool tests. Rollback: revert the release lane and its interface changes together.
 - [x] `BR1340-EX4` — Reserve Cluster Mesh 0.59.0 after PRs #1457 and #1474 and align its consumer metadata. Rollback: revert the release metadata together before publication.
