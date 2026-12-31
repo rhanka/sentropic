@@ -131,6 +131,11 @@ describe('validateOAuthClientDocument', () => {
       .toThrow(/none/);
   });
 
+  it('accepts a declared key-based method next to a supported none, as ChatGPT publishes', () => {
+    expect(validateOAuthClientDocument(document({ token_endpoint_auth_method: 'private_key_jwt' }), entry()))
+      .toMatchObject({ tokenEndpointAuthMethod: 'none' });
+  });
+
   it('refuses documents without an approved redirect or without object shape', () => {
     expect(() => validateOAuthClientDocument(document({ redirect_uris: ['https://extra.example/cb'] }), entry()))
       .toThrow(/none of the approved/);
@@ -172,7 +177,7 @@ describe('validateOAuthClientDocument', () => {
       token_endpoint_auth_method: 'none', token_endpoint_auth_methods_supported: ['none'],
     }), entry());
     const changed = validateOAuthClientDocument(document({
-      token_endpoint_auth_method: 'client_secret_basic', token_endpoint_auth_methods_supported: ['none'],
+      token_endpoint_auth_method: 'private_key_jwt', token_endpoint_auth_methods_supported: ['none'],
     }), entry());
     expect(changed.digest).not.toBe(base.digest);
   });

@@ -200,8 +200,9 @@ export const validateOAuthClientDocument = (
   const authMethodsField = documentFieldList(record, 'token_endpoint_auth_methods_supported', false);
   const authMethodField = documentFieldList(record, 'token_endpoint_auth_method', true);
   const authMethods = [...new Set([...(authMethodsField ?? []), ...(authMethodField ?? [])])].sort();
-  // A declared singular method is what the client will use: the supported list cannot override it.
-  if (!authMethods.includes('none') || (authMethodField !== null && authMethodField[0] !== 'none')) {
+  // A declared shared-secret method is refused even when the supported list also names `none`.
+  // `private_key_jwt` next to a supported `none` stays accepted: ChatGPT publishes that pair.
+  if (!authMethods.includes('none') || authMethodField?.[0]?.startsWith('client_secret')) {
     throw new Error('Client metadata document does not support public token authentication (none).');
   }
   const redirectUrisField = documentFieldList(record, 'redirect_uris', false);
