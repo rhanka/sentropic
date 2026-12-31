@@ -30,7 +30,6 @@
   const original = $derived(deliveryText ?? content);
   const labels = $derived(words(locale));
   const editLabel = $derived(turn.delivery?.refused ? messages['chat.takeBack'][locale] : labels.edit);
-  // Apart from each other: two texts can have a tool call between them.
   const answer = $derived(turn.blocks.flatMap(block => block.type === 'text' ? block.text : []).join('\n\n'));
   const lastText = $derived(read && turn.role === 'assistant' && turn.status === 'completed' && !turn.outcome &&
     spoken(answer, locale).length ? turn.blocks.findLast(block => block.type === 'text')?.id : undefined);

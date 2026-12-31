@@ -4,6 +4,8 @@
   import Square from '@lucide/svelte/icons/square';
   import Plus from '@lucide/svelte/icons/plus';
   import Paperclip from '@lucide/svelte/icons/paperclip';
+  import Headphones from '@lucide/svelte/icons/headphones';
+  import { IconButton } from '@sentropic/design-system-svelte';
   import ChatComposer from '@sentropic/chat-ui/components/ChatComposer.svelte';
   import ChatComposerActions from '@sentropic/chat-ui/components/ChatComposerActions.svelte';
   import AttachmentBand from '@sentropic/chat-ui/documents/AttachmentBand.svelte';
@@ -25,9 +27,11 @@
     refresh(): void;
     info?: ReturnType<NonNullable<ConversationProps['metadata']>>;
     /** The person writes: nothing speaks over it. */
-    write?(): void;
+    write?(active: boolean): void;
+    /** Absent in a browser without speech. */
+    handsFree?: { on: boolean; toggle(): void };
   };
-  let { locale, state: controls, commands, height, refresh, info, write }: Props = $props();
+  let { locale, state: controls, commands, height, refresh, info, write, handsFree }: Props = $props();
   const fieldReasonId = $props.id();
   let input: HTMLTextAreaElement;
   let picker = $state<HTMLInputElement>();
@@ -79,6 +83,7 @@
   function send() {
     if (composing || controls.running || controls.blocked || commands.blocked()) return;
     commands.send(input.value);
+    write?.(false);
     if (!touch()) focus();
   }
   function key(event: KeyboardEvent) {
@@ -114,9 +119,9 @@
         placeholder={controls.fieldWhy || writing} aria-label={writing} aria-describedby={controls.fieldWhy ? fieldReasonId : undefined}
         title={controls.fieldWhy || undefined} readonly={controls.readOnly} disabled={controls.disabled}
         oncompositionstart={() => { composing = true; commands.protectDraft(); }} oncompositionend={() => composing = false}
-        onbeforeinput={(event) => edits.before(input, event)} onpaste={paste} onpointerdown={() => write?.()}
+        onbeforeinput={(event) => edits.before(input, event)} onpaste={paste} onpointerdown={() => write?.(true)} onblur={() => write?.(false)}
         oninput={(event) => {
-          write?.();
+          write?.(true);
           const appended = edits.after(input, event as InputEvent);
           if (controls.readOnly || controls.disabled) return;
           commands.edit(input.value, appended);
@@ -134,6 +139,10 @@
             {#snippet triggerIcon()}<Plus size={16} aria-hidden="true"/>{/snippet}
             {#snippet itemIcon()}<Paperclip size={16} aria-hidden="true"/>{/snippet}
           </SettingsMenu>
+        {/if}
+        {#if handsFree}
+          <IconButton size="sm" aria-label={labels.handsFree} aria-pressed={handsFree.on} variant={handsFree.on ? 'secondary' : 'ghost'}
+            onclick={handsFree.toggle}><Headphones size={16}/></IconButton>
         {/if}
         <div class="settings">
           {#if info?.settings}

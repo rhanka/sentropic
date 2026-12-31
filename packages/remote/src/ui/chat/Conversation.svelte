@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { flushSync, onMount, tick } from 'svelte';
+  import { flushSync, onMount, tick, untrack } from 'svelte';
   import { Button, ChatThread } from '@sentropic/design-system-svelte';
   import ChatTimeline from '@sentropic/chat-ui/components/ChatTimeline.svelte';
   import type { ChatTimelineItem } from '@sentropic/chat-ui/components/ChatTimeline.svelte';
@@ -40,6 +40,7 @@
 
   let reader = $state.raw<ReturnType<typeof speaker>>();
   let speech = $state.raw<Speaking>({ missing: false });
+  let writing = false;
   let copied = $state('');
   let partial = $state(false);
   let clearReview = $state<{ id: number | undefined }>();
@@ -91,7 +92,7 @@
         return {
           focus: () => composer?.focus(),
           render(closed, hasStatus, live, incomplete, approval) {
-            if (closed) reader?.stop();
+            if (closed) reader?.close();
             const metadata = props.metadata?.();
             const state = props.terminal.snapshot();
             info = live && !state.refused ? metadata : { ...metadata, model: undefined };
@@ -119,8 +120,10 @@
     };
   });
   $effect(() => { props.locale; session?.changed(); });
-  // What is no longer on screen is no longer read.
-  $effect(() => { if (!thread?.messages.length) reader?.stop(); });
+  $effect(() => {
+    const to = reader, next = thread?.messages ?? [];
+    untrack(() => to?.follow(next, writing || !!controls?.draft.trim()));
+  });
 </script>
 
 {#snippet reclaim()}
@@ -187,7 +190,8 @@
     {:else if controls?.back === 'copy'}{copied}{:else if partial}{messages['chat.partial'][props.locale]}{/if}</p>
   {#if controls && actions && refresh && (!unavailable || controls.draft)}
     <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} locale={props.locale}
-      write={() => reader?.stop()}/>
+      handsFree={reader && { on: !!speech.handsFree, toggle: reader.toggleHandsFree }}
+      write={active => { writing = active; if (active) reader?.stop(); }}/>
   {/if}
 </div>
 

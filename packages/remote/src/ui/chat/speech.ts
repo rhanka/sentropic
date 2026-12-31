@@ -1,5 +1,7 @@
+import type { ChatMessage } from '../ds/contract.ts';
 import type { Locale } from '../i18n/text.ts';
 import { markdownParts, type MarkdownPart } from './markdown.ts';
+import { words } from './words.ts';
 
 interface Line { readonly text: string; readonly lang: Locale }
 export interface Speaking {
@@ -7,12 +9,11 @@ export interface Speaking {
   readonly reading?: string;
   /** A part was left out: the device has no voice of its own for it. */
   readonly missing: boolean;
+  readonly handsFree?: boolean;
 }
 
-const LONGEST = 240;
 const SILENT = new Set<string>(['code', 'table', 'math', 'image', 'html', 'mdx', 'def', 'hr']);
 const BLOCKS = new Set<string>(['paragraph', 'heading', 'list', 'list_item', 'blockquote', 'alert', 'descriptionTerm', 'descriptionDetail']);
-// Words that the other language does not have.
 const COMMON: Readonly<Record<Locale, ReadonlySet<string>>> = {
   fr: new Set('le la les l des du de et est un une dans pour que qui qu pas ne je tu il elle nous sur avec ce cette ces sont au aux ou tes ton ta c d j n'.split(' ')),
   en: new Set('the of and to is in that it for with are this was be not you have has by from will can an at your we they were i'.split(' ')),
@@ -47,18 +48,9 @@ export function spoken(text: string, page: Locale): Line[] {
   const whole = languageOf(paragraphs.join(' ')) ?? page;
   return paragraphs.flatMap(paragraph => {
     const lang = languageOf(paragraph) ?? whole;
-    const lines: Line[] = [];
-    for (const { segment } of new Intl.Segmenter(lang, { granularity: 'sentence' }).segment(paragraph)) {
-      let rest = segment.trim();
-      while (rest.length > LONGEST) {
-        const space = rest.lastIndexOf(' ', LONGEST);
-        const end = space > 0 ? space : LONGEST;
-        lines.push({ text: rest.slice(0, end), lang });
-        rest = rest.slice(end).trim();
-      }
-      if (rest) lines.push({ text: rest, lang });
-    }
-    return lines;
+    // At most 240 characters at a time, cut between two words.
+    return [...new Intl.Segmenter(lang, { granularity: 'sentence' }).segment(paragraph)]
+      .flatMap(({ segment }) => segment.match(/\S.{0,239}(?!\S)|\S{1,240}/gu) ?? []).map(part => ({ text: part.trim(), lang }));
   });
 }
 
@@ -75,8 +67,14 @@ export function speaker(win: Window & typeof globalThis, page: () => Locale, cha
   let missing = false;
   let turn = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const tell = () => changed({ reading: current?.id, missing });
-
+  let handsFree = false;
+  let screen: WakeLockSentinel | undefined;
+  let shown: readonly ChatMessage[] = [];
+  let waited = false;
+  const over = new Set<string>();
+  const tell = () => changed({ reading: current?.id, missing, handsFree });
+  const waits = () => shown.some(({ blocks }) => blocks.some(block =>
+    block.type === 'permission' ? block.labels.title : block.type === 'tool-call' && block.question));
   function voiceFor(lang: Locale) {
     const tag = (value: string) => value.replace('_', '-').toLowerCase();
     const mine = win.navigator.languages.map(tag);
@@ -94,9 +92,8 @@ export function speaker(win: Window & typeof globalThis, page: () => Locale, cha
     const { text, voice } = current;
     utterance = Object.assign(new win.SpeechSynthesisUtterance(text), { voice, lang: voice.lang });
     utterance.onend = () => { if (own === turn) next(); };
-    utterance.onerror = ({ error }) => {
-      if (own === turn) { if (['not-allowed', 'interrupted', 'canceled'].includes(error)) stop(); else next(); }
-    };
+    utterance.onerror = ({ error }) => own !== turn ? undefined
+      : ['not-allowed', 'interrupted', 'canceled'].includes(error) ? stop() : next();
     // iPhone can lose the end of a sentence: the next ones then wait for `cancel`.
     timer = setTimeout(() => { turn++; synth.cancel(); next(); }, 4000 + text.length * 150);
     synth.speak(utterance);
@@ -105,26 +102,66 @@ export function speaker(win: Window & typeof globalThis, page: () => Locale, cha
     if (!current && !missing) return;
     clearTimeout(timer);
     turn++;
-    queue = [];
-    current = undefined;
-    missing = false;
+    [queue, current, missing] = [[], undefined, false];
     synth.cancel();
     tell();
   }
   /** Call it in the tap itself: a phone refuses the first sound otherwise. */
-  function say(id: string, text: string) {
+  function say(id: string, text: string, after = false) {
     const lines = spoken(text, page()).map(line => ({ ...line, id, voice: voiceFor(line.lang) }));
     const ready = lines.filter((line): line is Spoken => !!line.voice);
+    if (after && current) { queue.push(...ready); return; }
     turn++;
     synth.cancel();
     missing = ready.length < lines.length;
     queue = ready;
     next();
   }
-  win.addEventListener('pagehide', stop);
+  /** A phone that locks stops the voice. */
+  async function keepAwake() {
+    if (!handsFree || win.document.visibilityState !== 'visible') return;
+    try {
+      const held = await win.navigator.wakeLock.request('screen');
+      if (handsFree) screen = held; else void held.release();
+    } catch { /* The screen may turn off. */ }
+  }
+  function close() {
+    handsFree = false;
+    void screen?.release();
+    screen = undefined;
+    stop();
+    tell();
+  }
+  win.addEventListener('pagehide', close);
+  win.document.addEventListener('visibilitychange', keepAwake);
   return {
-    stop,
+    stop, close,
+    toggleHandsFree() {
+      if (handsFree) return close();
+      say('', words(page()).handsFreeOn);
+      handsFree = !!current;
+      void keepAwake();
+      tell();
+    },
+    /** What came before, what failed and what ends while the person writes is never read. */
+    follow(next: readonly ChatMessage[], writing: boolean) {
+      const first = shown[0]?.id;
+      shown = next;
+      if (!next.length) stop();
+      if (handsFree && first !== undefined && !writing) {
+        const answer = next.slice(Math.max(0, next.findIndex(({ id }) => id === first))).filter(({ role }) => role === 'assistant').at(-1);
+        const text = answer?.blocks.flatMap(block => block.type === 'text' ? block.text : []).at(-1);
+        if (!waited && waits()) say('', words(page()).asks, true);
+        else if (answer && text && answer.status === 'completed' && !answer.outcome && !over.has(answer.id)) say(answer.id, text, true);
+      }
+      waited = waits();
+      for (const { id, status } of next) if (status !== 'processing') over.add(id);
+    },
     toggle(id: string, text: string) { if (current?.id === id) stop(); else say(id, text); },
-    dispose() { stop(); win.removeEventListener('pagehide', stop); },
+    dispose() {
+      close();
+      win.removeEventListener('pagehide', close);
+      win.document.removeEventListener('visibilitychange', keepAwake);
+    },
   };
 }
