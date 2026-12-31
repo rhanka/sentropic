@@ -2,16 +2,16 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { loadReaderAgent } from './reader-agent-pin.ts';
 import { readerAgentPath, readerAgentTag, readerSelectionPath } from './reader-agent-payload.ts';
-import { prepareReaderScript } from './reader-script-response.ts';
+import { acceptsGzip, prepareReaderScript } from './reader-script-response.ts';
 import type { IncomingMessage } from 'node:http';
 import { maskEmailHint, type KeyMutex } from '@sentropic/artifacts/server/ports';
 import { isPageType } from '@sentropic/artifacts/content/headers';
-import { ProxyYesTooLargeError, proxyAnswerHeaders } from '@sentropic/artifacts/content/proxy-answer';
+import { isGzipFileType, ProxyYesTooLargeError, proxyAnswerHeaders } from '@sentropic/artifacts/content/proxy-answer';
 import { projectArtifactHttpOutcome } from '@sentropic/artifacts/http';
 import { validateFileBytes } from '@sentropic/artifacts/server/mime';
 import { defaultTreeAdapter } from 'parse5';
 import type { PageAccessChange } from '../core/src/ports/pages.ts';
-import { assetMime, bundleError, maxReleaseBytes } from '../core/src/ports/profile.ts';
+import { assetMime, bundleError, bundleIssue, InvalidBundle, maxReleaseBytes } from '../core/src/ports/profile.ts';
 import { pageIdPattern, type createShell } from '../shell/svelte/host.ts';
 import { selectionDigest } from '../core/src/review/selection-pin.ts';
 import { noncePattern, readerCookieAge, type ReaderGrantVerifier } from './reader-grant.ts';
@@ -23,7 +23,7 @@ import {
 import { assertSafeId, pagePrefix, userKeyFor } from './adapters/s3.ts';
 import { createIconCache, publishedIcon } from './favicon.ts';
 import { MAX_PREFIX, parseHeadPrefix } from './head-prefix.ts';
-import { type Body, DownloadError, type Insertion, insertedBody, primedBody, StreamedResponse, webBody } from './stream.ts';
+import { type Body, createGzipBudget, DownloadError, gzipBody, type Insertion, insertedBody, primedBody, releasingBody, StreamedResponse, webBody } from './stream.ts';
 import { ZIP_LIMITS } from './adapters/zip.ts';
 import { createBodyAdmission, type BodyAdmission, jsonExcess, largeBodyBytes, maxInlineBytes, maxJsonValues, maxTextBytes } from './body-admission.ts';
 import type { PagesComments } from './comments/comments.ts';
@@ -62,6 +62,7 @@ export function publishBodyLimit(path: string) {
 }
 
 export const permissionsPolicy = 'publickey-credentials-get=(), publickey-credentials-create=()';
+export const rawDoorVary = 'Service-Worker, Sec-Fetch-Dest';
 export const rawCsp = (site: string, popups = '') => `sandbox allow-scripts allow-same-origin${popups}; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; media-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${site}`;
 
 /** A neutral page has no parent page to open its links in a new tab. */
@@ -378,6 +379,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     }));
   };
   const { commentsEnabled } = options;
+  const gzipBudget = createGzipBudget();
   const agent = commentsEnabled ? loadReaderAgent(readerAgentDigest, options.assets).bytes : undefined;
   const selection = agent ? readFileSync(options.assets ? options.assets + '/selection.js' : new URL('../dist/selection.js', import.meta.url)) : undefined;
   if (selection && createHash('sha256').update(selection).digest('hex') !== selectionDigest) {
@@ -446,10 +448,31 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     return { headers, page };
   }
 
+  function varyFileEncoding(headers: Headers, size: number | undefined): boolean {
+    if (size === undefined || !Number.isSafeInteger(size) || size < 1024 || !isGzipFileType(headers.get('Content-Type') ?? '')) return false;
+    const vary = headers.get('Vary')?.split(',').map(value => value.trim()).filter(Boolean) ?? [];
+    const names = new Set(vary.map(value => value.toLowerCase()));
+    if (!names.has('*')) {
+      const missing = (rawDoorVary + ', Accept-Encoding').split(', ').filter(value => !names.has(value.toLowerCase()));
+      headers.set('Vary', [...vary, ...missing].join(', '));
+    }
+    return true;
+  }
+
+  function gzipFileHeaders(headers: Headers) {
+    headers.set('Content-Encoding', 'gzip');
+    headers.delete('Content-Length');
+    headers.delete('Accept-Ranges');
+  }
+
   /** The answer to nginx for one file (contract private-files/1): a yes without a body, or a complete no. */
-  function fileAddress(result: FileAddress | undefined, method: string) {
+  function fileAddress(result: FileAddress | undefined, { headers: request, method }: IncomingMessage) {
     if (!result) return notFound();
     const { headers } = fileHeaders(result);
+    const eligible = varyFileEncoding(headers, result.size);
+    const gzip = result.status === 200 && eligible &&
+      request.range === undefined && acceptsGzip(request['accept-encoding'], false);
+    if (method === 'HEAD' && gzip) gzipFileHeaders(headers);
     if (method === 'HEAD') return new Response(null, { status: result.status, headers });
     if (result.empty) return new Response(scripts, { status: result.status, headers });
     // The scripts are never left out: this door uses 422 for nothing else.
@@ -458,7 +481,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     const { object, account, range, mark } = result.file;
     // Header values are bytes: the text of the page goes as latin1.
     const find = mark?.find.toString('latin1');
-    return new Response(null, { headers: proxyAnswerHeaders({ headers: Object.fromEntries(headers), object, account, range,
+    return new Response(null, { headers: proxyAnswerHeaders({ headers: Object.fromEntries(headers), object, account, range, gzip,
       csp: headers.get('Content-Security-Policy') ?? rawCsp(site), find,
       replace: find && (mark?.after ? scripts + find : find + scripts) }) });
   }
@@ -467,13 +490,17 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
    * The answer for an opened file, or nothing when the right to read it has gone. `neutral`: the published
    * bytes alone, for a visitor without an account.
    */
-  async function fileAnswer(method: string, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal,
+  async function fileAnswer({ method, headers: request }: IncomingMessage, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal,
     view: 'reader' | 'neutral' | 'separate' = 'reader') {
     if (!result) return;
     const neutral = view !== 'reader';
     let { stream } = result;
     try {
       const { headers, page } = fileHeaders(result, view);
+      const size = Number(result.headers['content-range']?.split('/').at(-1) ?? result.headers['content-length']);
+      const eligible = (result.status === 200 || result.status === 206) && varyFileEncoding(headers, size);
+      const gzip = eligible && result.status === 200 && request.range === undefined && acceptsGzip(request['accept-encoding']);
+      const head = method === 'HEAD';
       if (!neutral && page && result.status === 200 && stream)
         stream = insertedBody(stream, start => readerAgentInsertion(start, scripts));
       if (stream) {
@@ -485,9 +512,14 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
           await stream.cancel?.();
           return;
         }
-        return new StreamedResponse(webBody(stream), { status: result.status, headers });
       }
-      if (method === 'HEAD') return new Response(null, { status: result.status, headers });
+      const release = gzip && (stream || head) ? gzipBudget.take(size, head) : undefined;
+      if (release) {
+        gzipFileHeaders(headers);
+        if (stream) stream = releasingBody(gzipBody(stream), release);
+      }
+      if (stream) return new StreamedResponse(webBody(stream), { status: result.status, headers });
+      if (head) return new Response(null, { status: result.status, headers });
       return Response.json(result.body, { status: result.status, headers });
     } catch (error) {
       await stream?.cancel?.();
@@ -505,7 +537,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
         if (page?.visibility !== 'neutral') return;
         const result = await rawPublic(page, { method, path: route.path,
           range: route.req.headers.range, accept: route.req.headers.accept }, signal);
-        const answer = await fileAnswer(method, result, signal, separate ? 'separate' : 'neutral');
+        const answer = await fileAnswer(route.req, result, signal, separate ? 'separate' : 'neutral');
         if (separate && (answer?.status === 200 || answer?.status === 206)) route.served?.(page.releaseId);
         if (answer || last || signal.aborted) return answer ?? notFound();
       }
@@ -541,7 +573,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
           const result = await artifactReader.address(id, request, token, route.signGet, signal);
           if (!result?.useHandle) {
             try {
-              return fileAddress(result, method);
+              return fileAddress(result, route.req);
             } catch (error) {
               if (!(error instanceof ProxyYesTooLargeError)) throw error;
               // The proxy would have sent HTML whole so the scripts could be inserted.
@@ -549,7 +581,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
             }
           }
         }
-        return await fileAnswer(method, await artifactReader.raw(id, request, token, signal), signal) ?? notFound();
+        return await fileAnswer(route.req, await artifactReader.raw(id, request, token, signal), signal) ?? notFound();
       });
     }
     if (!legacy || (!legacy.readOnly && method !== 'GET')) return notFound();
@@ -839,6 +871,27 @@ export function createSiteRouter(options: SiteOptions) {
     return pageWrites.runSerialized(id, () => write(id));
   }
 
+  async function readUploadBundle(bytes: Uint8Array, format: string, checkContents: boolean) {
+    const files: ReleaseFile[] = format === 'application/zip'
+      ? await zip.read(bytes)
+      : [{ path: 'index.html', mime: 'text/html', size: bytes.length, bytes }];
+    const issue = bundleIssue(files, true);
+    if (issue) throw new InvalidBundle(issue);
+    const outside = files.find(({ path }) => !releaseMime(path.split('/')));
+    if (outside) throw new InvalidBundle({ reason: 'file-path', path: outside.path, message: 'File path is outside pages-site.v2.' });
+    if (checkContents) for (const { path, mime, bytes } of files) {
+      try { validateFileBytes(mime, bytes); } catch {
+        throw new InvalidBundle({ reason: 'file-content', path, message: 'File content does not match its type.' });
+      }
+    }
+    return files;
+  }
+
+  function refusedBundle(error: unknown) {
+    const issue = error instanceof InvalidBundle ? error.issue : { reason: 'zip', path: null, message: 'ZIP archive is unreadable.' };
+    return Response.json({ code: 'invalid_bundle', ...issue }, { status: 400 });
+  }
+
   async function uploadLegacy(route: Route, actor: SiteActor, store: LegacySite) {
     const { pages } = store;
     if (!actor.emailVerified) return forbidden();
@@ -856,14 +909,9 @@ export function createSiteRouter(options: SiteOptions) {
     const bytes = await body(route.req, ZIP_LIMITS.maxRequestBytes, claimFor(route.req));
     let files: ReleaseFile[];
     try {
-      files = format === 'application/zip'
-        ? await zip.read(bytes)
-        : [{ path: 'index.html', mime: 'text/html', size: bytes.length, bytes }];
-    } catch {
-      return errorResponse(400, 'invalid_bundle');
-    }
-    if (bundleError(files, true) || files.some(({ path }) => !releaseMime(path.split('/')))) {
-      return errorResponse(400, 'invalid_bundle');
+      files = await readUploadBundle(bytes, format, false);
+    } catch (error) {
+      return refusedBundle(error);
     }
     const release = {
       releaseId: randomUUID(), lastPublishedAt: new Date().toISOString(),
@@ -907,15 +955,9 @@ export function createSiteRouter(options: SiteOptions) {
     const bytes = await body(route.req, ZIP_LIMITS.maxRequestBytes, claimFor(route.req));
     let files: ReleaseFile[];
     try {
-      files = format === 'application/zip'
-        ? await zip.read(bytes)
-        : [{ path: 'index.html', mime: 'text/html', size: bytes.length, bytes }];
-      if (bundleError(files, true) || files.some(({ path }) => !releaseMime(path.split('/')))) {
-        return errorResponse(400, 'invalid_bundle');
-      }
-      for (const file of files) validateFileBytes(file.mime, file.bytes);
-    } catch {
-      return errorResponse(400, 'invalid_bundle');
+      files = await readUploadBundle(bytes, format, true);
+    } catch (error) {
+      return refusedBundle(error);
     }
     let artifactId = existingId;
     if (artifactId === null) {

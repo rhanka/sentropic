@@ -78,6 +78,25 @@ async function doors(t: TestContext, files = [page, data]) {
 
 const isYes = ({ headers }: Answer) => Object.keys(headers).some((name) => /^x-(?:accel|object)/.test(name));
 
+test('the signed-file door selects gzip only for accepted whole text files', async (t) => {
+  const asset = { ...data, bytes: Buffer.alloc(2 * KiB, '[]') };
+  const { files } = await doors(t, [page, asset]);
+  const gzip = { 'accept-encoding': 'gzip' };
+  for (const path of ['/data.json', '/index.html']) {
+    const compressed = await files({ path, headers: gzip });
+    assert.equal(compressed.headers['x-accel-redirect'], '@private_text_1');
+    assert.match(compressed.headers.vary ?? '', /(?:^|, )Accept-Encoding(?:,|$)/);
+    const head = await files({ path, headers: gzip, method: 'HEAD' });
+    assert.deepEqual([head.headers['content-encoding'], head.headers['content-length'], head.body], ['gzip', undefined, '']);
+    const identity = await files({ path, headers: { 'accept-encoding': 'gzip;q=0' } });
+    assert.equal(identity.headers['x-accel-redirect'], '@private_file_1');
+    assert.equal(identity.headers.vary, compressed.headers.vary);
+  }
+  const range = await files({ headers: { ...gzip, range: 'bytes=0-3' } });
+  assert.equal(range.headers['x-accel-redirect'], '@private_file_1');
+  assert.equal(range.headers['x-object-range'], 'bytes=0-3');
+});
+
 test('one table of requests through both doors: an address only for a file one may read, at the door of nginx', async (t) => {
   const { http, files } = await doors(t);
   const forged = { 'X-Accel-Redirect': '@private_file_1', 'X-Object': '/pages/x?y=1', 'X-Object-Contract': '1',

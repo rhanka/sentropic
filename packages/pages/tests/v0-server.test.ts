@@ -111,6 +111,10 @@ test('the default rollout preserves legacy publishing, versions, consent and inv
   const publish = (path: string, body: string) => call('/upload/publish?' + path, {
     method: 'POST', headers: { ...sameOrigin(site), Cookie: owner, 'Content-Type': 'text/html' }, body,
   });
+  const unreadable = await call('/upload/publish?title=Broken', { method: 'POST',
+    headers: { ...sameOrigin(site), Cookie: owner, 'Content-Type': 'application/zip' }, body: 'not an archive' });
+  assert.deepEqual([unreadable.status, JSON.parse(unreadable.body)],
+    [400, { code: 'invalid_bundle', reason: 'zip', path: null, message: 'ZIP archive is unreadable.' }]);
   const first = await publish('title=Legacy', testHtml);
   assert.equal(first.status, 201, first.body);
   const { artifactId } = JSON.parse(first.body);

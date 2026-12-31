@@ -2,11 +2,13 @@
 import assert from 'node:assert/strict';
 import { access, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import { gunzipSync } from 'node:zlib';
 import { ask, contentHost, cookieOf, leaver, open, siteHost, start } from './fixture.mjs';
 
 const text = (path, mimeType, body, stored) => ({ path, mimeType, bytes: Buffer.from(body), stored: stored && Buffer.from(stored) });
 const page = text('index.html', 'text/html', `<!doctype html><html><head><title>été</title></head><body>${'<p>text</p>\n'.repeat(5000)}</body></html>`);
 const data = text('data.json', 'application/json', '[1,2,3]');
+const belowMinimum = text('below-minimum.json', 'application/json', JSON.stringify('x'.repeat(1021)));
 const big = text('big.json', 'application/json', JSON.stringify('b'.repeat(8 * 1024 * 1024)));
 const damaged = text('damaged.json', 'application/json', '["good"]', '["evil"]');
 const assets = Array.from({ length: 120 }, (_, i) => text(`asset-${i}.js`, 'text/javascript', `// ${i}\n`.padEnd(50_000, `${i} `)));
@@ -28,7 +30,7 @@ async function all(port, together) {
 }
 
 test('private files through Pages, the relay and nginx', async (t) => {
-  const pages = await start(t, [page, data, big, damaged, ...assets]);
+  const pages = await start(t, [page, data, belowMinimum, big, damaged, ...assets]);
   const forged = { 'X-Accel-Redirect': '@private_file_1', 'X-Object': '/pages/x?y=1', 'X-Object-Contract': '1',
     'X-Forwarded-Host': contentHost, Forwarded: `host=${contentHost}` };
 
@@ -50,6 +52,36 @@ test('private files through Pages, the relay and nginx', async (t) => {
     }
     const { body } = await ask(8082, { path: '/index.html' });
     assert.ok(body.length > page.bytes.length && body.includes('<script>'), 'the scripts are in the page');
+  });
+
+  await t.test('a private page keeps its inserted reader script through gzip on both doors', async () => {
+    const path = '/index.html', headers = { 'Accept-Encoding': 'gzip' };
+    const plain = await ask(8081, { path });
+    assert.equal(plain.status, 200);
+    assert.equal(plain.headers['content-encoding'], undefined);
+    assert.ok(plain.body.length > page.bytes.length && plain.body.includes('<script>'));
+    for (const port of [8081, 8082]) {
+      const compressed = await ask(port, { path, headers });
+      assert.equal(compressed.status, 200);
+      assert.equal(compressed.headers['content-encoding'], 'gzip');
+      assert.equal(compressed.headers['content-length'], undefined);
+      assert.equal(compressed.headers.vary, 'Service-Worker, Sec-Fetch-Dest, Accept-Encoding');
+      assert.deepEqual(seen({ ...compressed, body: gunzipSync(compressed.body) }), seen(plain));
+      const head = await ask(port, { path, headers, method: 'HEAD' });
+      assert.deepEqual([head.status, head.headers['content-encoding'], head.headers['content-length'], head.headers.vary, head.body.length],
+        [compressed.status, 'gzip', undefined, compressed.headers.vary, 0]);
+    }
+  });
+
+  await t.test('a 1023-byte JSON file stays plain on both doors', async () => {
+    assert.equal(belowMinimum.bytes.length, 1023);
+    for (const port of [8081, 8082]) {
+      const answer = await ask(port, { path: '/' + belowMinimum.path, headers: { 'Accept-Encoding': 'gzip' } });
+      assert.equal(answer.status, 200);
+      assert.equal(answer.headers['content-encoding'], undefined);
+      assert.equal(answer.headers.vary, 'Service-Worker, Sec-Fetch-Dest');
+      assert.deepEqual(answer.body, belowMinimum.bytes);
+    }
   });
 
   await t.test('refusals are the same through 8081 and 8082', async () => {

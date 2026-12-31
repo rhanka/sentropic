@@ -27,21 +27,36 @@ export function assetMime(path: string): string {
   }
 }
 
+export type BundleReason = 'file-type' | 'file-content' | 'file-path' | 'file-twice' |
+  'file-size' | 'total-size' | 'too-many' | 'no-index' | 'zip';
+export type BundleIssue = { reason: BundleReason; path: string | null; message: string };
+
+export class InvalidBundle extends Error {
+  readonly issue: BundleIssue;
+  constructor(issue: BundleIssue) {
+    super(issue.message);
+    this.issue = issue;
+  }
+}
+
 export function bundleError(assets: readonly Asset[], requireEntry: boolean): string {
-  if (assets.length > maxFiles) return 'A release can contain up to 120 files.';
+  return bundleIssue(assets, requireEntry)?.message ?? '';
+}
+
+export function bundleIssue(assets: readonly Asset[], requireEntry: boolean): BundleIssue | undefined {
+  if (assets.length > maxFiles) return { reason: 'too-many', path: null, message: 'A release can contain up to 120 files.' };
   let bytes = 0;
   const paths = new Set<string>();
   for (const { path, size, mime } of assets) {
-    if (!isAssetPath(path)) return 'File path is outside pages-site.v2.';
-    if (paths.has(path)) return 'File paths must be unique.';
+    if (!isAssetPath(path)) return { reason: 'file-path', path, message: 'File path is outside pages-site.v2.' };
+    if (paths.has(path)) return { reason: 'file-twice', path, message: 'File paths must be unique.' };
     paths.add(path);
-    if (!mime || assetMime(path) !== mime) return 'File type is outside pages-site.v2.';
-    if (!Number.isSafeInteger(size) || size < 0 || size > maxFileBytes) return 'A file can be up to 32 MiB.';
+    if (!mime || assetMime(path) !== mime) return { reason: 'file-type', path, message: 'File type is outside pages-site.v2.' };
+    if (!Number.isSafeInteger(size) || size < 0 || size > maxFileBytes) return { reason: 'file-size', path, message: 'A file can be up to 32 MiB.' };
     bytes += size;
   }
-  if (bytes > maxReleaseBytes) return 'A release can be up to 64 MiB.';
-  if (requireEntry && !paths.has('index.html')) return 'Add index.html before publishing.';
-  return '';
+  if (bytes > maxReleaseBytes) return { reason: 'total-size', path: null, message: 'A release can be up to 64 MiB.' };
+  if (requireEntry && !paths.has('index.html')) return { reason: 'no-index', path: null, message: 'Add index.html before publishing.' };
 }
 
 export type ZipEntry = {
@@ -55,32 +70,36 @@ export type ZipEntry = {
 
 /** Validate decoded ZIP entry metadata before inflating file data. */
 export function zipEntriesError(entries: readonly ZipEntry[]): string {
+  return zipEntriesIssue(entries)?.message ?? '';
+}
+
+export function zipEntriesIssue(entries: readonly ZipEntry[]): BundleIssue | undefined {
   const assets: Asset[] = [];
   const paths = new Map<string, 'file' | 'directory'>();
   for (const { path, size, unixMode = 0, encrypted } of entries) {
-    if (encrypted) return 'Encrypted ZIP entries are not supported.';
+    if (encrypted) return { reason: 'zip', path, message: 'Encrypted ZIP entries are not supported.' };
     const fileType = unixMode & 0o170000;
     if (fileType !== 0 && fileType !== 0o100000 && fileType !== 0o040000) {
-      return 'ZIP entries must be regular files and directories.';
+      return { reason: 'file-type', path, message: 'ZIP entries must be regular files and directories.' };
     }
     const trailingSlash = path.endsWith('/');
     const directory = fileType === 0o040000 || trailingSlash;
     const name = trailingSlash ? path.slice(0, -1) : path;
-    if (!isAssetPath(name) || name.includes(':')) return 'File path is outside pages-site.v2.';
-    if (paths.has(name)) return 'File paths must be unique.';
+    if (!isAssetPath(name) || name.includes(':')) return { reason: 'file-path', path, message: 'File path is outside pages-site.v2.' };
+    if (paths.has(name)) return { reason: 'file-twice', path, message: 'File paths must be unique.' };
     paths.set(name, directory ? 'directory' : 'file');
     if (directory) {
-      if (fileType === 0o100000 || size !== 0) return 'Directory entries must have no file data.';
+      if (fileType === 0o100000 || size !== 0) return { reason: 'file-content', path, message: 'Directory entries must have no file data.' };
     } else {
       const basename = name.slice(name.lastIndexOf('/') + 1);
       assets.push({ path: name, size, mime: basename.includes('.') ? assetMime(basename) : '' });
-      if (assets.length > maxFiles) return 'A release can contain up to 120 files.';
+      if (assets.length > maxFiles) return { reason: 'too-many', path: null, message: 'A release can contain up to 120 files.' };
     }
   }
   for (const name of paths.keys()) {
     for (let slash = name.lastIndexOf('/'); slash >= 0; slash = name.lastIndexOf('/', slash - 1)) {
-      if (paths.get(name.slice(0, slash)) === 'file') return 'A ZIP entry cannot be inside a file.';
+      if (paths.get(name.slice(0, slash)) === 'file') return { reason: 'file-path', path: name, message: 'A ZIP entry cannot be inside a file.' };
     }
   }
-  return bundleError(assets, true);
+  return bundleIssue(assets, true);
 }

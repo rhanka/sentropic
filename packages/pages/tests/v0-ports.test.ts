@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { maxFileBytes, zipEntriesError, type ZipEntry } from '../core/src/ports/profile.ts';
+import { maxFileBytes, zipEntriesError, zipEntriesIssue, type ZipEntry } from '../core/src/ports/profile.ts';
 import { OAUTH_CALLBACK_PATH, LOGOUT_DONE_PATH } from '../server/ports.ts';
 
 const index = { path: 'index.html', size: 1 };
@@ -70,4 +70,16 @@ test('zip entries enforce the inclusive file count and unpacked byte caps', () =
     assert.match(zipEntriesError([{ ...index, size }]), /32 MiB/);
   }
   assert.match(zipEntriesError([index, { path: 'assets/', size: 1 }]), /Directory entries/);
+});
+
+test('bundle refusals retain the reason and original path', () => {
+  for (const [entry, reason] of [
+    [{ path: 'report.docx', size: 1 }, 'file-type'],
+    [{ path: 'bad%.png', size: 1 }, 'file-path'],
+    [{ path: 'large.png', size: maxFileBytes + 1 }, 'file-size'],
+    [index, 'file-twice'],
+  ] as const) {
+    assert.deepEqual([zipEntriesIssue([index, entry])?.reason, zipEntriesIssue([index, entry])?.path], [reason, entry.path]);
+  }
+  assert.equal(zipEntriesIssue([])?.reason, 'no-index');
 });

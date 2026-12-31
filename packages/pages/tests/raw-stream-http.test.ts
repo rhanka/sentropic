@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
+import { gunzipSync } from 'node:zlib';
 import { S3Client } from '@aws-sdk/client-s3';
 import { createS3BlobStore } from '@sentropic/artifacts/adapters/s3';
 import { failureLine, send } from '../server/app.ts';
@@ -26,13 +27,13 @@ async function listen(t: TestContext, f: Fixture, { idleMs, sourceMs }: { idleMs
   t.after(() => { server.close(); server.closeAllConnections(); });
   await once(server.listen(0, '127.0.0.1'), 'listening');
   const { port } = server.address() as AddressInfo;
-  const call = (path = '/index.html') => {
-    const req = request({ port, path, agent: false, headers: { cookie: f.cookie, 'sec-fetch-dest': 'iframe' } });
+  const call = (path = '/index.html', headers: Record<string, string> = {}, method = 'GET') => {
+    const req = request({ port, path, method, agent: false, headers: { cookie: f.cookie, 'sec-fetch-dest': 'iframe', ...headers } });
     req.on('error', () => undefined).end();
     return req;
   };
-  const open = async (path?: string) => {
-    const [res] = await once(call(path), 'response') as [IncomingMessage];
+  const open = async (path?: string, headers?: Record<string, string>, method?: string) => {
+    const [res] = await once(call(path, headers, method), 'response') as [IncomingMessage];
     return res.on('error', () => undefined);
   };
   return { call, open, lines, left: () => left };
@@ -135,6 +136,19 @@ test('a damaged file cuts the connection and leaves one line, without address or
   res.resume();
   await closed;
   assert.equal(res.complete, false);
+  assert.deepEqual(server.lines, ['Pages download cut: a stored file does not match its digest']);
+});
+
+test('a digest mismatch cuts gzip before the trailer', async (t) => {
+  const page = html(MiB, bytes => Buffer.concat([bytes.subarray(1), bytes.subarray(0, 1)]));
+  const server = await listen(t, rawFixture([page]));
+  const res = await server.open('/index.html', { 'Accept-Encoding': 'gzip' });
+  assert.equal(res.headers['content-encoding'], 'gzip');
+  const received: Buffer[] = [];
+  res.on('data', chunk => received.push(chunk));
+  await new Promise(resolve => res.once('close', resolve));
+  assert.equal(res.complete, false);
+  assert.throws(() => gunzipSync(Buffer.concat(received)));
   assert.deepEqual(server.lines, ['Pages download cut: a stored file does not match its digest']);
 });
 
@@ -267,4 +281,27 @@ test('30 pictures of 1 MiB for one account are served although nobody reads them
   assert.ok(answers.every(({ statusCode }) => statusCode === 200));
   answers.forEach((res) => res.destroy());
   await until(() => f.counts.open === 0, 'S3 stays open');
+});
+
+test('gzip follows insertion and keeps HEAD, ranges and q=0 consistent', async (t) => {
+  const page = html(64 * KiB);
+  const json: StoredFile = { path: 'data.json', mimeType: 'application/json', bytes: Buffer.alloc(64 * KiB, '[]') };
+  const server = await listen(t, rawFixture([page, json]));
+  const encoding = { 'Accept-Encoding': 'gzip' };
+  const res = await server.open('/index.html', encoding);
+  assert.equal(res.headers['content-encoding'], 'gzip');
+  assert.equal(res.headers['content-length'], undefined);
+  assert.equal(res.headers.vary, 'Service-Worker, Sec-Fetch-Dest, Accept-Encoding');
+  assert.equal(sha256(gunzipSync(Buffer.concat(await res.toArray()))), tagged(page.bytes));
+
+  const head = await server.open('/data.json', encoding, 'HEAD');
+  assert.deepEqual([head.headers['content-encoding'], head.headers['content-length'], await head.toArray()], ['gzip', undefined, []]);
+  assert.equal(head.headers.vary, res.headers.vary);
+  const range = await server.open('/data.json', { ...encoding, Range: 'bytes=0-3' });
+  assert.deepEqual([range.statusCode, range.headers['content-encoding'], Buffer.concat(await range.toArray())],
+    [206, undefined, json.bytes.subarray(0, 4)]);
+  const plain = await server.open('/data.json', { 'Accept-Encoding': 'gzip;q=0, *;q=1' });
+  assert.equal(plain.headers['content-encoding'], undefined);
+  assert.equal(plain.headers.vary, res.headers.vary);
+  assert.deepEqual(Buffer.concat(await plain.toArray()), json.bytes);
 });

@@ -787,6 +787,9 @@ jobs:
       - name: Typecheck, lint and build Remote
         if: matrix.lane == 'remote'
         run: make -f packages/remote/Makefile typecheck-remote lint-remote build-remote ENV=test-ci-remote
+      - name: Qualify Pages with the Artifacts package from this revision
+        if: matrix.lane == 'pages' && needs.changes.outputs.artifacts == 'true'
+        run: bash packages/pages/scripts/use-artifacts-candidate.sh
       - name: Typecheck and lint Pages and Joint
         if: matrix.lane == 'pages'
         run: |
@@ -2041,6 +2044,12 @@ jobs:
           name: remote-markdown-screenshots
           overwrite: true
           path: tmp/remote-login-shots/remote-markdown-*.png
+      - name: Qualify Pages with the Artifacts package from this revision
+        if: startsWith(matrix.suite, 'pages-') && needs.changes.outputs.artifacts == 'true'
+        run: bash packages/pages/scripts/use-artifacts-candidate.sh
+      - name: Test private Pages through nginx
+        if: matrix.suite == 'pages-joint'
+        run: make -f packages/pages/Makefile test-pages-nginx ENV=test-ci-pages-nginx
       - name: Test Pages from source
         if: matrix.suite == 'pages-joint'
         run: make test-pages ENV=test-ci-pages

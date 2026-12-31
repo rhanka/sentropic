@@ -1,5 +1,5 @@
 import { inflateRawSync } from 'node:zlib';
-import { assetMime, maxFileBytes, maxFiles, maxReleaseBytes, zipEntriesError, type ZipEntry } from '../../core/src/ports/profile.ts';
+import { assetMime, InvalidBundle, maxFileBytes, maxFiles, maxReleaseBytes, zipEntriesIssue, type ZipEntry } from '../../core/src/ports/profile.ts';
 import type { ReleaseFile, ZipReaderPort } from '../ports.ts';
 
 // Hardened ZIP unpack for release uploads. Every archive is reconciled
@@ -9,7 +9,7 @@ import type { ReleaseFile, ZipReaderPort } from '../ports.ts';
 // - each central directory entry is reconciled with its local file header
 //   (name bytes, flags, method, sizes, CRC and byte ranges, including any
 //   data descriptor);
-// - entry metadata goes through the V0-1 validator (`zipEntriesError` in
+// - entry metadata goes through the V0-1 validator (`zipEntriesIssue` in
 //   core), which enforces root index.html, the allowlist, size caps, path
 //   safety, symlink/encryption rejection and duplicate detection;
 // - file data is inflated with `zlib` maxOutputLength against the remaining
@@ -246,8 +246,8 @@ export function createZipReader(): ZipReaderPort {
         unixMode: entry.unixMode,
         encrypted: (entry.flags & 0x01) !== 0,
       }));
-      const profileError = zipEntriesError(metadata);
-      if (profileError) fail(profileError);
+      const profileError = zipEntriesIssue(metadata);
+      if (profileError) throw new InvalidBundle(profileError);
       for (const entry of entries) {
         if (entry.isDirectory) {
           if (entry.compSize !== 0 || entry.uncompSize !== 0 || entry.method !== 0) {
@@ -271,14 +271,20 @@ export function createZipReader(): ZipReaderPort {
         } else {
           try {
             data = inflateRawSync(raw, { maxOutputLength: cap });
-          } catch {
-            return fail(`ZIP entry ${entry.name} exceeds its unpacked budget.`);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
+              const message = `ZIP entry ${entry.name} exceeds its unpacked budget.`;
+              throw new InvalidBundle(cap === maxFileBytes
+                ? { reason: 'file-size', path: entry.name, message }
+                : { reason: 'total-size', path: null, message });
+            }
+            throw new InvalidBundle({ reason: 'file-content', path: entry.name, message: 'ZIP file data could not be inflated.' });
           }
           if (data.length !== entry.uncompSize) {
             fail(`ZIP deflated entry ${entry.name} has a corrupt size.`);
           }
         }
-        if (crc32(data) !== entry.crc) fail(`ZIP entry ${entry.name} failed its CRC-32 check.`);
+        if (crc32(data) !== entry.crc) throw new InvalidBundle({ reason: 'file-content', path: entry.name, message: `ZIP entry ${entry.name} failed its CRC-32 check.` });
         remaining -= data.length;
         if (remaining < 0) fail('Release exceeds its 64 MiB unpacked budget.');
         const basename = entry.name.slice(entry.name.lastIndexOf('/') + 1);

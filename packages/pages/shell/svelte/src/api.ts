@@ -1,4 +1,5 @@
 import type { Account, ArtifactSession, PageAccessChange, PageAccessEntry, PageSummary, PagesApiPort, PeopleLookup, SiteLoginPort } from '../../../core/src/ports/pages.ts';
+import type { BundleReason } from '../../../core/src/ports/profile.ts';
 import type { AccessChoice, VisibilityData } from './public-access.ts';
 
 export type SiteAccount = Account & { admin?: boolean; artifacts?: true; readOnly?: boolean; browserUpload?: boolean };
@@ -6,15 +7,24 @@ export const artifactId = typeof document === 'undefined' ? undefined : document
 const pageQuery = artifactId ? '?' + new URLSearchParams({ pageId: artifactId }) : '';
 
 class RequestError extends Error {
-  constructor(readonly status: number, readonly code?: string) {
+  readonly status: number;
+  readonly code?: string;
+  readonly bundle?: { reason: string; path: string | null };
+  constructor(status: number, code?: string, bundle?: RequestError['bundle']) {
     super(`Pages request failed (${status}).`);
+    this.status = status;
+    this.code = code;
+    this.bundle = bundle;
   }
 }
 
 async function check(response: Response) {
   if (response.ok) return;
   const error = await response.json().catch(() => null);
-  throw new RequestError(response.status, error?.code ?? error?.error?.code);
+  const code = error?.code ?? error?.error?.code;
+  const bundle = code === 'invalid_bundle' && typeof error.reason === 'string'
+    ? { reason: error.reason, path: typeof error.path === 'string' ? error.path : null } : undefined;
+  throw new RequestError(response.status, code, bundle);
 }
 
 export function requestCode(cause: unknown): string | undefined {
@@ -84,10 +94,32 @@ const readerCodeMessagesEnglish: Record<string, string> = {
   release_mismatch: 'This version of the page is out of date. Reload the page.',
 };
 
+const bundleMessages: Record<BundleReason, readonly [string, string]> = {
+  'file-type': ['Type de fichier refusé', 'File type refused'],
+  'file-content': ['Fichier abîmé ou mal nommé', 'File is damaged or misnamed'],
+  'file-path': ['Nom de fichier refusé', 'File name refused'],
+  'file-twice': ['Fichier en double', 'Duplicate file'],
+  'file-size': ['Fichier trop lourd', 'File too large'],
+  'total-size': ['Trop lourd une fois ouvert : 64 Mo au plus', 'Unpacked files are too large: 64 MB maximum'],
+  'too-many': ['Trop de fichiers : 120 au plus', 'Too many files: 120 maximum'],
+  'no-index': ['Il manque index.html à la racine du ZIP', 'ZIP is missing index.html at its root'],
+  zip: ['ZIP illisible', 'Unreadable ZIP'],
+};
+
+export function bundleMessage({ reason, path }: { reason: string; path: string | null }, language: string) {
+  if (!Object.hasOwn(bundleMessages, reason)) return undefined;
+  const en = language === 'en';
+  const label = bundleMessages[reason as BundleReason][en ? 1 : 0];
+  const named = path && reason.startsWith('file-') ? label + (en ? ': ' : ' : ') + path : label;
+  return reason === 'file-size' ? named + (en ? ' (32 MB maximum)' : ' (32 Mo au plus)') : named;
+}
+
 export function pageError(cause: unknown, fallback: string, messages: Record<string, string> = {}, language = 'fr') {
   if (!(cause instanceof RequestError)) return fallback;
   if (cause.status === 401) return messages.unauthorized ??
     (language === 'en' ? 'Your session has expired. Sign in again.' : 'Ta session a expiré. Reconnecte-toi.');
+  const refused = cause.bundle && bundleMessage(cause.bundle, language);
+  if (refused) return refused;
   const readerMessages = language === 'en' ? readerCodeMessagesEnglish : readerCodeMessages;
   return (cause.code && (messages[cause.code] ?? readerMessages[cause.code])) || fallback;
 }
