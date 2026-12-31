@@ -264,7 +264,9 @@ async function stopWorker(
   async function confirmOriginalExit(): Promise<StopDetachedRunnerResult> {
     if (worker && !response.ok && UNANSWERED_STOP_REASONS.has(response.reason) &&
         await endedWithin(worker, REMOTE_RUNNER_DEATH_WAIT_MS)) {
-      return { stopped: true, via: "socket", response };
+      // A replacement may be serving: its presence never confirms a stop.
+      const latest = readRemoteRunnerRecord(options);
+      if (!latest || latest.runnerId === originalRunnerId) return { stopped: true, via: "socket", response };
     }
     return { stopped: false, via: "none", response };
   }

@@ -94,7 +94,7 @@ it('confirms kill when the worker leaves between the identity check and signal d
   expect(outcome).toMatchObject(confirmed);
 });
 
-it.each([false, true])('leaves a replacement alone when original exit is %s', async originalExited => {
+it.each([false, true])('leaves a replacement alone and confirms no stop when original exit is %s', async originalExited => {
   const original = await worker('original');
   const signal = vi.spyOn(control, 'killRunnerWorkerProcessGroup').mockReturnValue(false);
   vi.spyOn(control, 'sendRemoteRunnerControl').mockImplementationOnce(async () => {
@@ -102,7 +102,7 @@ it.each([false, true])('leaves a replacement alone when original exit is %s', as
     await worker('replacement');
     return lostReply;
   });
-  expect(await stop('kill')).toMatchObject(originalExited ? confirmed : unconfirmed);
+  expect(await stop('kill')).toMatchObject(unconfirmed);
   expect(signal).not.toHaveBeenCalled();
   expect(control.readRemoteRunnerRecord(sandbox)?.runnerId).toBe('replacement');
 });
