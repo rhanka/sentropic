@@ -13,6 +13,7 @@
   - [x] `package-lock.json`, `api/package-lock.json`
   - [x] `packages/llm-mesh/**`
   - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
+  - [x] `packages/cluster-mesh/tests/fixtures/train.ts`
   - [x] `scripts/llm-model-equivalences/council.source.json`
   - [x] `api/tests/unit/decision-runtime-selection.test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
