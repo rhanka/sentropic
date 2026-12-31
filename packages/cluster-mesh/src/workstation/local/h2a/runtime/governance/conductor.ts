@@ -1,12 +1,13 @@
 import { canonicalAddress, listPresence } from "../local-files/index.js";
-import { hasLivePresenceOwner, hostParent, readProcFrame } from "../local-files/presence.js";
+import { hasLivePresenceOwner, hostParent, readKernelBootId, readProcFrame } from "../local-files/presence.js";
 import { observeProcess } from "../handover/admission.js";
 import { createLocalStore, type LocalStore } from "../local-files/store.js";
 import { legacyPathWorkspaceId } from "../identity/workspace-id.js";
 import { keeperTerminal } from "../identity/keeper-terminal.js";
 import { readTrustMachineId, resolveLocalRepoBinding, safeRealpath, type LocalRepoBinding } from "../onboarding-core.js";
-import { claimJournal, foldActiveClaims, isPreCutoffRow, isQualifiedLegacyClaim, LEGACY_CLAIM_ASSURANCE, normalizeGitCommonDir, rowMatchesGitCommonDir, type ConductorSeatAssurance } from "./claims.js";
+import { claimJournal, foldActiveClaims, isPreCutoffRow, isQualifiedLegacyClaim, LEGACY_CLAIM_ASSURANCE, normalizeGitCommonDir, rowMatchesGitCommonDir, type ConductorClaimEvent, type ConductorSeatAssurance } from "./claims.js";
 import { isLegacyClaimSupersededByGrant, resolveActiveOperatorGrant } from "./operator-seat-grant.js";
+import { proveClaimHolderDeath } from "./reconcile.js";
 import type { H2ASession } from "../../session.js";
 
 /** One live in-workspace agent. */
@@ -72,8 +73,14 @@ export interface ConductorView extends Pick<ConductorResolution, "conductor" | "
   readonly terminal?: string;
 }
 
-type ConductorElection = ConductorResolution & { readonly holder?: H2ASession };
-const CATALOGUE_PRESENCE_AGE_MS = 5 * 60_000;
+type ConductorElection = ConductorResolution & { readonly holder?: H2ASession; readonly event?: ConductorClaimEvent };
+
+export interface CatalogueSeatProof {
+  readonly seat: string;
+  readonly instance: string;
+  readonly terminal: string;
+  readonly tool: { readonly pid: number; readonly startTime: number; readonly ppid: number };
+}
 
 /** A candidate needs an owner that still exists: a stopped session whose dead
  * presence lingers inside its TTL must never keep the election (#936). Pid-less
@@ -137,7 +144,7 @@ function inferConductorPath(sessions: readonly H2ASession[], resolveRoot: (path:
 }
 
 export function conductorFor(opts: ConductorForOptions): ConductorResolution {
-  const { holder: _holder, ...resolution } = readConductor(opts, { sweep: true });
+  const { holder: _holder, event: _event, ...resolution } = readConductor(opts, { sweep: true });
   return resolution;
 }
 
@@ -160,14 +167,29 @@ export function conductorViews(root: string, repositories: readonly Pick<Conduct
   resolveBinding = conductorBindings(), now = Date.now()): ConductorView[] {
   if (repositories.length === 0) return [];
   try {
-    const sessions = presenceSnapshot({ root, now, expiryMs: CATALOGUE_PRESENCE_AGE_MS }, false);
-    const journal = claimJournal(root);
-    const context = { resolveBinding, getStore: registrySnapshot(root), readJournal: () => journal };
+    const snapshot = conductorSnapshot(root, now);
     return repositories.map(({ workspaceId, workspacePath }) =>
-      toView(electConductor({ root, workspaceId, workspacePath, now }, sessions, true, context, true)));
+      snapshot.view({ workspaceId, workspacePath }, resolveBinding).view);
   } catch {
     return repositories.map(() => ({ conductor: null, claimedBy: null, live: false, reason: "claim-journal-reconciliation-required" }));
   }
+}
+
+/** Share the journal and presence snapshot across independent catalogue reads. */
+export function conductorSnapshot(root: string, now = Date.now()) {
+  const sessions = presenceSnapshot({ root, now }, false);
+  const journal = claimJournal(root);
+  const getStore = registrySnapshot(root);
+  return {
+    view(repository: Pick<ConductorForOptions, "workspaceId" | "workspacePath">,
+      resolveBinding: ReturnType<typeof conductorBindings>, previous?: CatalogueSeatProof) {
+      const election = electConductor({ root, ...repository, now }, sessions, true,
+        { resolveBinding, getStore, readJournal: () => journal }, { previous });
+      const view = toView(election);
+      const proof = election.holder && election.event && catalogueProof(election.holder, election.event, view.terminal);
+      return { view, proof };
+    },
+  };
 }
 
 function readConductor(opts: ConductorForOptions, { sweep }: { sweep: boolean }) {
@@ -206,7 +228,7 @@ function registrySnapshot(root: string) {
 
 function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession[], readOnly: boolean,
   context = { resolveBinding: conductorBindings(), getStore: registrySnapshot(opts.root), readJournal: () => claimJournal(opts.root) },
-  catalogue = false): ConductorElection {
+  catalogue?: { readonly previous?: CatalogueSeatProof }): ConductorElection {
   const { root, now, bootId, bootTimeMs } = opts;
   const { resolveBinding, getStore, readJournal } = context;
   const targetId = canonicalAddress(opts.workspaceId);
@@ -305,6 +327,7 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
       ...snapshot,
       conductor: grantEval.grant!.grantee.instance,
       holder: grantEval.holder,
+      event: grantEval.grant,
       claimedBy: null,
       assurance: "operator-grant" as const,
       providerVerified: false,
@@ -314,6 +337,18 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
     });
     if (standing.length > 1) {
       if (grantEval.grant && allStandingLegacy && standing.every(c => grantEval.grant!.at > c.at)) return grantResult();
+      if (catalogue && !grantEval.grant && !grantEval.bindingMismatch) {
+        const active = standing.filter(c => {
+          const event = events[findClaimIndex(c)];
+          return inWorkspace.some(s => canonicalAddress(s.instance) === canonicalAddress(c.instance)) ||
+            !isProvenDead(event);
+        });
+        if (active.length === 1) {
+          const event = events[findClaimIndex(active[0]!)];
+          const holder = recoverClaim(event, inWorkspace, catalogue.previous);
+          if (holder) return { ...snapshot, conductor: holder.instance, holder, event };
+        }
+      }
       return { ...snapshot, reason: "multiple-claims-reconciliation-required" };
     }
     if (claim && grantEval.grant) {
@@ -322,6 +357,11 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
     }
     if (!claim) {
       if (grantEval.grant) return grantResult();
+      if (catalogue && grantEval.reconnectGrant) {
+        const event = grantEval.reconnectGrant;
+        const holder = sameSeatedTool(event, event.grantee!.instance, inWorkspace, catalogue.previous);
+        if (holder) return { ...snapshot, conductor: holder.instance, holder, event };
+      }
       if (catalogue && !grantEval.bindingMismatch) {
         let last: (typeof events)[number] | undefined;
         for (let index = events.length - 1; index >= 0; --index) {
@@ -336,7 +376,11 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
           const previous = resolveActiveOperatorGrant({ ...grantInput, now: expiry - 1 });
           const holder = previous.holder;
           if (previous.grant?.decisionId === last?.decisionId && holder && Date.parse(holder.startedAt) < expiry &&
-              runningTool(holder)) return { ...snapshot, conductor: holder.instance, holder };
+              toolProcess(holder)) return { ...snapshot, conductor: holder.instance, holder, event: last };
+          if (last && previous.reconnectGrant?.decisionId === last.decisionId) {
+            const holder = sameSeatedTool(last, last.grantee!.instance, inWorkspace, catalogue.previous);
+            if (holder) return { ...snapshot, conductor: holder.instance, holder, event: last };
+          }
         }
       }
       return grantEval.bindingMismatch ? { ...snapshot, reason: "operator-grant-binding-mismatch" } : snapshot;
@@ -345,12 +389,16 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
     const event = eventIndex >= 0 ? events[eventIndex] : undefined;
     const isLegacy = event !== undefined && isQualifiedLegacyClaim(event, eventIndex, cutoff);
     const matches = inWorkspace.filter(s => canonicalAddress(s.instance) === canonicalAddress(claim.instance));
+    if (catalogue && event && !isLegacy) {
+      const holder = sameSeatedTool(event, claim.instance, inWorkspace, catalogue.previous);
+      if (holder) return { ...snapshot, conductor: claim.instance, claimedBy: claim.instance, holder, event };
+    }
     if (matches.length !== 1 || (event?.sessionId && event.sessionId !== matches[0].sessionId)) return { ...snapshot, reason: "claim-dormant" };
     if (isLegacy) {
       return {
         ...snapshot,
         conductor: claim.instance,
-        holder: matches[0],
+        holder: matches[0], event,
         claimedBy: null,
         assurance: LEGACY_CLAIM_ASSURANCE,
         providerVerified: false
@@ -361,15 +409,55 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
         holder.providerTransport !== "stdio" ||
         JSON.stringify(holder.providerEvidence) !== JSON.stringify(event.providerEvidence))
       return { ...snapshot, reason: "attachment-provider-unverified" };
-    return { ...snapshot, conductor: claim.instance, claimedBy: claim.instance, holder };
+    return { ...snapshot, conductor: claim.instance, claimedBy: claim.instance, holder, event };
   } catch { return { ...result, reason: "claim-journal-reconciliation-required" }; }
 }
 
-function runningTool(holder: H2ASession): boolean {
-  if (!holder.pid) return false;
+function toolProcess(holder: H2ASession) {
+  if (!holder.pid || holder.bootId !== readKernelBootId()) return;
   const pid = holder.launchContext?.nativePty?.cliPid ?? hostParent(holder.pid)?.pid;
-  if (!pid || pid <= 1 || pid === holder.pid) return false;
+  if (!pid || pid <= 1 || pid === holder.pid) return;
   const owner = readProcFrame(holder.pid, true);
   const tool = readProcFrame(pid, true);
-  return owner !== undefined && tool !== undefined && tool.startTime <= owner.startTime;
+  if (owner && tool && (holder.startTime === undefined || holder.startTime === owner.startTime) &&
+      tool.startTime <= owner.startTime) return { pid, startTime: tool.startTime, ppid: tool.ppid };
+}
+
+function catalogueProof(holder: H2ASession, event: ConductorClaimEvent, terminal?: string): CatalogueSeatProof | undefined {
+  const tool = toolProcess(holder);
+  if (!terminal || !tool) return;
+  const toolTerminal = keeperTerminal({ ...holder, pid: tool.pid, startTime: tool.startTime });
+  if ("terminal" in toolTerminal && toolTerminal.terminal === terminal)
+    return { seat: JSON.stringify(event), instance: canonicalAddress(holder.instance), terminal, tool };
+}
+
+function sameSeatedTool(event: ConductorClaimEvent, instance: string, sessions: readonly H2ASession[], previous?: CatalogueSeatProof) {
+  if (!previous || previous.seat !== JSON.stringify(event) || previous.instance !== canonicalAddress(instance)) return;
+  const matches = sessions.filter(s => canonicalAddress(s.instance) === previous.instance);
+  if (matches.length !== 1) return;
+  const holder = matches[0]!;
+  const terminal = keeperTerminal(holder);
+  const proof = "terminal" in terminal && catalogueProof(holder, event, terminal.terminal);
+  if (proof && proof.terminal === previous.terminal && proof.tool.pid === previous.tool.pid &&
+      proof.tool.startTime === previous.tool.startTime) return holder;
+}
+
+type ClaimEvidence = { agentProcessIdentity?: Record<string, unknown> };
+function isProvenDead(event?: ConductorClaimEvent): boolean {
+  const proof = proveClaimHolderDeath(event?.providerEvidence as ClaimEvidence | undefined);
+  return proof !== "unknown" && proof !== "alive";
+}
+
+function recoverClaim(event: ConductorClaimEvent | undefined, sessions: readonly H2ASession[], previous?: CatalogueSeatProof) {
+  if (!event?.instance || !event.providerEvidence) return;
+  const recovered = sameSeatedTool(event, event.instance, sessions, previous);
+  if (recovered) return recovered;
+  const matches = sessions.filter(s => canonicalAddress(s.instance) === canonicalAddress(event.instance!));
+  if (matches.length !== 1) return;
+  const holder = matches[0]!;
+  if (holder.sessionId !== event.sessionId || holder.providerTransport !== "stdio" ||
+      JSON.stringify(holder.providerEvidence) !== JSON.stringify(event.providerEvidence)) return;
+  const tool = toolProcess(holder);
+  const recorded = (event.providerEvidence as ClaimEvidence).agentProcessIdentity;
+  if (tool && recorded?.bootId === holder.bootId && recorded.pid === tool.pid && recorded.startTime === tool.startTime) return holder;
 }
