@@ -1,0 +1,27 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the output shareable is asked where the document is not open.
+# Expected: refused, code no-document. No file is made.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 6c8d4742-33d0-46f3-ae53-28a75fe419c7
+    created: 2027-03-15T09:50:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-ll4ocx"
+      quote: "paper bags"
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: 5a826de5-fa06-4aeb-aa25-72991ad026ad
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-15T09:50:00.000Z
+        rev: 1
+        text: "Brown ones, please."
