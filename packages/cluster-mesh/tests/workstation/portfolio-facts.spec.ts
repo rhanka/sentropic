@@ -67,10 +67,11 @@ function seatSandbox() {
   const row = { sid: 'n-1', nativeId: 'h2a-main', pid: 111, identity: 'fixture', folder: '/fixture/atlas', labelled: true };
   const rows = [row, { ...row, sid: 'n-2', nativeId: 'h2a-other' }, { ...row, sid: 'n-3', folder: '/fixture/maps' }];
   const read = vi.fn(async (rows: readonly SeatRow[]) => new Map(rows.map(row =>
-    [row.sid, { repository: row.folder, conducts: row.sid === 'n-1' }])));
+    [row.sid, { repository: row.folder, conducts: row.sid === 'n-1', live: true }])));
   let time = 0;
-  return { journal, row, rows, read, later: () => { time += 30_000; },
-    reader: () => new SeatReader(root, {}, () => time, read) };
+  const alive = vi.fn(() => true);
+  return { root, journal, row, rows, read, alive, later: (ms = 30_000) => { time += ms; },
+    reader: () => new SeatReader(root, {}, () => time, read, alive) };
 }
 
 it('assigns a shared private repository identifier for the lifetime of the reader', async () => {
@@ -78,7 +79,7 @@ it('assigns a shared private repository identifier for the lifetime of the reade
   const first = reader();
   expect(first.collect([]).size).toBe(0);
   expect(read).not.toHaveBeenCalled();
-  expect(first.collect(rows).size).toBe(0);
+  expect(first.collect(rows).get('n-1')).toEqual({ conducts: false, unread: true });
   const repoId = (source: SeatReader, sid: string) => source.collect(rows).get(sid)?.repoId;
   await vi.waitFor(() => expect(repoId(first, 'n-1')).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/));
   expect(repoId(first, 'n-2')).toBe(repoId(first, 'n-1'));
@@ -88,24 +89,74 @@ it('assigns a shared private repository identifier for the lifetime of the reade
   expect(repoId(second, 'n-1')).not.toBe(repoId(first, 'n-1'));
 });
 
-it('keeps a proven reading through an ordinary refresh and discards it when the worker fails', async () => {
-  const { journal, row, read, reader, later } = seatSandbox();
+it('keeps an unchanged proven seat through timeouts and reports a failure once', async () => {
+  const { row, read, reader, later, alive } = seatSandbox();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const seats = reader();
   const result = () => seats.collect([row]).get(row.sid)?.conducts;
   await vi.waitFor(() => expect(result()).toBe(true));
   later();
+  read.mockRejectedValue(new Error('fixture worker timed out'));
   expect(result()).toBe(true);
-  expect(read).toHaveBeenCalledTimes(2);
-  let reject!: (reason: Error) => void;
-  read.mockImplementationOnce(() => new Promise<Map<string, SeatReading>>((_resolve, fail) => { reject = fail; }));
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+  later();
+  await vi.waitFor(() => { expect(result()).toBe(true); expect(read).toHaveBeenCalledTimes(3); });
+  expect(warn).toHaveBeenCalledOnce();
+  expect(seats.collect([{ ...row, pid: 222 }]).get(row.sid)?.conducts).toBe(false);
+  alive.mockReturnValue(false);
+  expect(result()).toBe(false);
+  alive.mockReturnValue(true);
+  later(239_999);
+  expect(result()).toBe(true);
+  later(1);
+  expect(result()).toBe(false);
+});
+
+it('keeps placement while the journal changes and withholds identifiers while it is unavailable', async () => {
+  const { journal, row, read, reader } = seatSandbox();
+  const seats = reader();
+  const result = () => seats.collect([row]).get(row.sid);
+  await vi.waitFor(() => expect(result()?.conducts).toBe(true));
+  const repoId = result()?.repoId;
+  let reply!: (batch: Map<string, SeatReading>) => void;
+  read.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
   writeFileSync(journal, 'a different journal stamp');
-  await vi.waitFor(() => { expect(result()).toBe(true); expect(reject).toBeDefined(); });
-  expect(seats.collect([{ ...row, pid: 222 }]).size).toBe(0);
-  reject(new Error('fixture worker stopped'));
-  await vi.waitFor(() => expect(result()).toBeUndefined());
+  await vi.waitFor(() => expect(result()).toEqual({ conducts: false, repoId }));
+  reply(new Map([[row.sid, { repository: row.folder, conducts: true }]]));
+  await vi.waitFor(() => expect(result()).toEqual({ conducts: true, repoId }));
   rmSync(journal);
+  expect(result()).toEqual({ conducts: false, unread: true });
+  const seated: PortfolioRecord = { ...record, workspaces: [{ id: 'garden', portfolioId: 'tools', label: 'garden', order: 0,
+    active: true, folder: row.folder, seats: [{ role: 'CONTROL', conversationId: 'fixture-chat' }] }] };
+  expect(placeSessions(seated, [{ sid: row.sid, folder: row.folder, conversationId: 'fixture-chat' }], seats.collect([row]))
+    .get(row.sid)).toEqual({ workspaceLabel: 'garden', repoOrder: 0, role: 'control' });
   mkdirSync(journal);
-  expect(seats.collect([row]).size).toBe(0);
+  expect(result()).toEqual({ conducts: false, unread: true });
+});
+
+it('retains a last proof only for the repository with no fresh presence', async () => {
+  const { rows, read, reader, later } = seatSandbox();
+  const seats = reader();
+  const first = rows[0]!;
+  const holder = () => seats.collect(rows).get(first.sid)?.conducts;
+  await vi.waitFor(() => expect(holder()).toBe(true));
+  read.mockResolvedValueOnce(new Map([[first.sid, { repository: first.folder, conducts: false, live: false }]]));
+  later();
+  await vi.waitFor(() => { expect(holder()).toBe(true); expect(read).toHaveBeenCalledTimes(2); });
+  expect(holder()).toBe(true);
+  read.mockResolvedValueOnce(new Map([[first.sid, { repository: first.folder, conducts: false, live: true }]]));
+  later();
+  await vi.waitFor(() => expect(holder()).toBe(false));
+});
+
+it('reports clearly when direct source execution lacks the built worker', async () => {
+  const { root, row } = seatSandbox();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const reader = new SeatReader(root, {});
+  expect(reader.collect([row]).get(row.sid)).toEqual({ conducts: false, unread: true });
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('Conductor seat reading failed:',
+    'Conductor seats require the built cluster-mesh package (dist)'));
+  reader.clear();
 });
 
 it('reads nothing before the yes or above 200 rows', () => {
