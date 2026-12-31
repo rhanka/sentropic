@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
+import { get as httpsGet } from 'node:https';
 import { isIP } from 'node:net';
 
 /**
@@ -349,9 +350,64 @@ const readBoundedText = async (response: OAuthClientDocumentFetchResponse, maxBy
 };
 
 /**
- * Fetch one approved document URL under fixed bounds: https only, the host must
- * resolve only to public addresses, redirects are refused, and the read is
- * time- and size-bounded with a JSON content type required. The caller passes
+ * The production transport: connect to the one validated address directly
+ * (no second DNS lookup), with TLS verified against the document hostname.
+ * Same refusals and bounds as the injected-fetch path.
+ */
+const fetchPinnedDocumentText = async (
+  url: URL,
+  hostname: string,
+  address: string,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<string> => new Promise<string>((resolvePromise, rejectPromise) => {
+  const request = httpsGet({
+    family: address.includes(':') ? 6 : 4,
+    headers: { accept: 'application/json', host: url.host },
+    hostname: address,
+    path: `${url.pathname}${url.search}`,
+    port: 443,
+    servername: hostname,
+    signal,
+  }, (response) => {
+    const status = response.statusCode ?? 0;
+    if (status >= 300 && status < 400) {
+      response.destroy();
+      rejectPromise(new Error('Client metadata document redirects are refused.'));
+      return;
+    }
+    if (status !== 200) {
+      response.destroy();
+      rejectPromise(new Error(`Client metadata document fetch failed with status ${status}.`));
+      return;
+    }
+    const contentType = String(response.headers['content-type'] ?? '');
+    if (!/^application\/json\b/iu.test(contentType.trim())) {
+      response.destroy();
+      rejectPromise(new Error('Client metadata document must be served as application/json.'));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    response.on('data', (chunk: Buffer) => {
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        request.destroy(new Error('Client metadata document exceeds the size limit.'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    response.on('end', () => resolvePromise(Buffer.concat(chunks).toString('utf8')));
+    response.on('error', rejectPromise);
+  });
+  request.on('error', rejectPromise);
+});
+
+/**
+ * Fetch one approved document URL under fixed bounds: https on port 443 only,
+ * the host must resolve only to public addresses, and the connection uses a
+ * validated address directly. Redirects are refused, and the read is time-
+ * and size-bounded with a JSON content type required. The caller passes
  * allowlist URLs only; nothing here follows a document-supplied URL.
  */
 export const fetchOAuthClientDocument = async (
@@ -372,27 +428,33 @@ export const fetchOAuthClientDocument = async (
   if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.hash) {
     throw new Error('Client metadata document URL must be absolute https without credentials or fragment.');
   }
+  if (url.port) {
+    throw new Error('Client metadata document URL must use the default https port 443.');
+  }
   const hostname = url.hostname.replace(/^\[|\]$/gu, '');
   const addresses = isIP(hostname) ? [hostname] : await (options.resolveHost ?? resolveHostAddresses)(hostname);
   if (addresses.length === 0 || addresses.some((address) => !isPublicOAuthClientDocumentAddress(address))) {
     throw new Error(`Refusing to fetch ${urlValue}: its host does not resolve only to public addresses.`);
   }
+  const maxBytes = options.maxBytes ?? 16384;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 5000);
   timer.unref?.();
   try {
-    const response = await (options.fetchImpl ?? (fetch as unknown as FetchOAuthClientDocument))(urlValue, {
-      redirect: 'manual',
-      signal: controller.signal,
-    });
-    if (response.redirected) throw new Error('Client metadata document fetch was redirected.');
-    if (response.status >= 300 && response.status < 400) throw new Error('Client metadata document redirects are refused.');
-    if (response.status !== 200) throw new Error(`Client metadata document fetch failed with status ${response.status}.`);
-    const contentType = response.headers.get('content-type') ?? '';
-    if (!/^application\/json\b/iu.test(contentType.trim())) {
-      throw new Error('Client metadata document must be served as application/json.');
+    let text: string;
+    if (options.fetchImpl) {
+      const response = await options.fetchImpl(urlValue, { redirect: 'manual', signal: controller.signal });
+      if (response.redirected) throw new Error('Client metadata document fetch was redirected.');
+      if (response.status >= 300 && response.status < 400) throw new Error('Client metadata document redirects are refused.');
+      if (response.status !== 200) throw new Error(`Client metadata document fetch failed with status ${response.status}.`);
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!/^application\/json\b/iu.test(contentType.trim())) {
+        throw new Error('Client metadata document must be served as application/json.');
+      }
+      text = await readBoundedText(response, maxBytes);
+    } else {
+      text = await fetchPinnedDocumentText(url, hostname, addresses[0]!, controller.signal, maxBytes);
     }
-    const text = await readBoundedText(response, options.maxBytes ?? 16384);
     try {
       return JSON.parse(text) as unknown;
     } catch {
