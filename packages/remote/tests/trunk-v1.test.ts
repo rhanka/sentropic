@@ -497,6 +497,28 @@ function chatPeer() {
   return { peer, socket: admissions[0]!.socket, received };
 }
 
+test('attachment extensions retain their channel, direction and encoded size limit', () => {
+  const { peer, socket, received } = chatPeer();
+  assert.ok(socket.write({ t: 'x-sx-options', ch: 2, kind: 'query' }));
+  assert.equal(peer.last('x-sx-options').kind, 'query');
+  assert.ok(socket.write({ t: 'x-sx-file', ch: 2, kind: 'piece', upload: 'one', n: 0, of: 1,
+    dataB64: 'eA==', name: 'notes.txt', size: 1, sha256: 'a'.repeat(64), epoch: 1, grantExpiresAtMs: 10 }));
+  assert.equal(peer.last('x-sx-file').ch, 2);
+  const offer = { v: 1, t: 'x-sx-options', ch: 2, s: 3, kind: 'state', revision: 1,
+    files: { types: ['text'], maxFiles: 4, maxBytes: 10485760 } };
+  const got = { v: 1, t: 'x-sx-file', ch: 2, s: 4, kind: 'got', upload: 'one', next: 1 };
+  peer.send(offer);
+  peer.send(got);
+  assert.deepEqual(received.map(({ record }) => record), [offer, got]);
+  peer.send({ ...got, s: 5, padding: 'x'.repeat(8192) });
+  assert.equal(peer.closes, 1);
+  assert.equal(received.length, 2);
+  const wrong = chatPeer();
+  wrong.peer.send({ v: 1, t: 'x-sx-options', ch: 2, s: 3, kind: 'query' });
+  assert.equal(wrong.peer.closes, 1);
+  assert.equal(wrong.received.length, 0);
+});
+
 test('the trunk forwards a filled terminal gap to the broker unchanged', () => {
   const { peer, received } = chatPeer();
   const gap = { v: 1, t: 'term.gap', ch: 2, s: 3, fromSeq: 1, toSeq: 8, filled: true };

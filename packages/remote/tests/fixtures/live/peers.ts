@@ -66,6 +66,13 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   const teller = () => storyteller(told, (record) => send({ ...record }));
   let story = events && teller();
   let watch: Wire | undefined;
+  let offeredFiles: object | undefined;
+  let fileRevision = 0;
+  let fileRefusal: string | undefined;
+  const tellFiles = () => {
+    if (watch && fileRevision) send({ t: 'x-sx-options', ch: watch.ch, kind: 'state', revision: fileRevision,
+      ...(offeredFiles && { files: offeredFiles }) });
+  };
   const tell = () => { if (watch) story?.read(watch as unknown as Parameters<typeof story.read>[0]); };
   /** `coming`: how many records it has that are still to leave. */
   const open = (gap: boolean | { fromSeq: number; toSeq: number }, coming = 0) => {
@@ -127,6 +134,16 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       else acknowledge();
     } else if (frame.t === 'term.in.sync') send({ t: 'term.in.synced', ch, sid, epoch: frame.epoch, syncedThroughInSeq: frame.lastAckedInSeq, evicted: false });
     else if (frame.t === 'x-sx-watch') { watch = frame; tell(); }
+    else if (frame.t === 'x-sx-options') tellFiles();
+    else if (frame.t === 'x-sx-file' && frame.kind === 'piece') {
+      const { upload } = frame;
+      if (fileRefusal) send({ t: 'x-sx-file', ch, upload, kind: 'refused', reason: fileRefusal });
+      else {
+        const next = Number(frame.n) + 1;
+        send({ t: 'x-sx-file', ch, upload, kind: 'got', next });
+        if (next === frame.of) send({ t: 'x-sx-file', ch, upload, kind: 'kept', file: 'A'.repeat(22), name: 'notes.txt' });
+      }
+    }
   };
   socket.on('message', (data) => {
     for (const frame of decoder.push(new Uint8Array(data as Buffer))) { received.push(frame); answer(frame); }
@@ -153,6 +170,12 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     onResume(hint: typeof resumeHint) { resumeHint = hint; },
     recheck() { send({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId, upserts: [], removes: [] }); },
     says,
+    files(offer: boolean) {
+      offeredFiles = offer ? { types: ['image', 'pdf', 'text', 'office'], maxFiles: 4, maxBytes: 10 * 1024 * 1024 } : undefined;
+      fileRevision++;
+      tellFiles();
+    },
+    refuseUpload(reason?: string) { fileRefusal = reason; },
     grant: () => replyToAcquire('granted'),
     replyToAcquire: (state: 'granted' | 'refused-held') => replyToAcquire(state),
     /** Everything that was typed in its terminals, also what `next` went past. */
