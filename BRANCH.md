@@ -12,6 +12,7 @@
   - [x] `BRANCH.md`
   - [x] `packages/artifacts/**`
   - [x] `packages/pages/**`
+  - [x] `packages/remote/tests/repository/ci-workflow.repo-test.ts`
   - [x] `apps/instance/deploy/files.mjs`
   - [x] `apps/instance/deploy/render.test.mjs`
   - [x] `packages/cluster-mesh/tests/packaging/**`
@@ -60,6 +61,8 @@
 - [x] Align the Pages consumer lock with the revised Artifacts archive built by GitHub Actions.
 - [x] Preserve the door's Vary values and apply one gzip admission check to HEAD and GET.
 - [x] Add a compressed private page and the size boundary to the real file-door tests in CI.
+- [x] Fix the real file-door fixture to revoke by grant ID and supply the local public-check result.
+- [x] Verify the nginx qualification step in the Remote workflow contract.
 - [ ] Check v0-ports, v0-server, page-list, static-page and plain-screens.
 - [x] Open the merge-train draft before remote qualification.
 - [ ] Record CI evidence.

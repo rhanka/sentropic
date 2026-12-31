@@ -13,6 +13,7 @@ import { openPagesArtifacts } from '../../server/v1/artifacts.ts';
 import { deployEntries } from '../../server/v1/migrations/deploy.ts';
 import { buildInstallScript } from '../../server/v1/migrations/runner.ts';
 import { createPublicPages } from '../../server/v1/public-pages.ts';
+import { rulesRevision } from '../../server/v1/public-rules.ts';
 import { createPagesReader } from '../../server/v1/reader.ts';
 import { createPagesSharing, principalOf } from '../../server/v1/sharing.ts';
 import { importEmptyPreprod } from '../fixtures/v0/empty-import.ts';
@@ -42,10 +43,10 @@ export async function start(t, files) {
     PAGES_V1_S3_WRITER_ACCESS_KEY: minio.accessKeyId, PAGES_V1_S3_WRITER_SECRET_KEY: minio.secretAccessKey,
     PAGES_V1_S3_READER_ACCESS_KEY: minio.accessKeyId, PAGES_V1_S3_READER_SECRET_KEY: minio.secretAccessKey };
   await db.query(buildInstallScript('pages_app', deployEntries));
-  const publicPages = createPublicPages({ pool: db, storageScopeId: scope, site, base: siteHost });
   const host = openPagesArtifacts(env);
   t.after(() => host.close());
   await host.ready();
+  const publicPages = createPublicPages({ pool: db, storageScopeId: scope, site, base: siteHost, content: host.readerHost.content });
   for (const { bytes, stored = bytes } of files)
     await s3.send(new PutObjectCommand({ Bucket: 'pages', Key: `artifacts/${scope}/blobs/sha256/${sha256(bytes)}`, Body: stored }));
   const manifest = JSON.stringify({ files: files.map(({ path, mimeType, bytes }) => ({ path, mimeType, digest: sha256(bytes), size: bytes.length })) });
@@ -54,11 +55,18 @@ export async function start(t, files) {
   await db.query('INSERT INTO artifacts.releases (id,artifact_id,manifest,manifest_digest) VALUES ($1,$2,$3,$4)',
     [releaseId, artifactId, manifest, sha256(manifest)]);
   await db.query('INSERT INTO artifacts.artifact_current (artifact_id,release_id) VALUES ($1,$2)', [artifactId, releaseId]);
+  // Stand in for a completed public check. The files below exercise delivery, including damaged and oversized blobs.
+  await db.query(`INSERT INTO pages_app.public_checks (release_id, artifact_id, verdict, rules) VALUES ($1,$2,'ok',$3)`,
+    [releaseId, artifactId, rulesRevision]);
   const sharing = createPagesSharing(host.readerHost), reader = createPagesReader(host.readerHost, site, secret);
+  const grants = new Map();
   await host.recordSignIn(owner);
   for (const one of [viewer, leaver]) {
     await host.recordSignIn(one);
-    await sharing.change(artifactId, owner, { email: one.email, role: 'viewer' });
+    const { status, grantId } = await sharing.invite(artifactId, owner, { email: one.email, role: 'viewer' }, 'site');
+    assert.equal(status, 'access_given');
+    assert.ok(grantId);
+    grants.set(principalOf(one), grantId);
     assert.equal(await reader.grant(artifactId, releaseId, one), 'granted');
   }
 
@@ -72,8 +80,9 @@ export async function start(t, files) {
   t.after(async () => { await relay.close(); server.close(); server.closeAllConnections(); });
   await once(server.listen(8081, '127.0.0.1'), 'listening');
   return { reports, setVisibility: (visibility) => publicPages.setVisibility(artifactId, owner, visibility, 'site'), async withdraw(one) {
-    const hint = (await sharing.list(artifactId, owner)).find(({ displayName }) => displayName === one.name);
-    await sharing.change(artifactId, owner, { revoke: hint.grantId });
+    const grantId = grants.get(principalOf(one));
+    assert.ok(grantId, 'the fixture granted access to this reader');
+    await sharing.change(artifactId, owner, { revoke: grantId });
   } };
 }
 
