@@ -1,7 +1,7 @@
 import type { Refusal, SessionEvent } from '../../../../packages/llm-mesh/src/sessions/index.js';
 import { answerState, type StopMarker } from './finish.js';
 import { isVisible } from './markdown.js';
-import { readTurns, type TurnMarkers } from './reader.js';
+import { readTurnEntries, type TurnMarkers } from './reader.js';
 
 export function watchSession(options: {
   document: Document;
@@ -22,12 +22,19 @@ export function watchSession(options: {
   let previousStop: StopMarker = 'unknown';
   let text = '';
   let answerKey: string | undefined;
+  let answerElement: Element | undefined;
   let closed = false;
+  let sealed = false;
 
-  const observer = new MutationObserver(refresh);
+  const observation = { childList: true, subtree: true, attributes: true, characterData: true };
+  const observer = new MutationObserver(records => {
+    if (closed) sealed = false;
+    else refresh(records);
+  });
   const timer = setInterval(refresh, 2_000);
   function close() {
     closed = true;
+    sealed = false;
     observer.disconnect();
     clearInterval(timer);
     signal.removeEventListener('abort', abort);
@@ -38,25 +45,25 @@ export function watchSession(options: {
   }
   function abort() { refuse('stopped'); }
 
-  function refresh() {
+  function refresh(records: readonly MutationRecord[] = []) {
     if (closed) return;
     if (signal.aborted) return abort();
     try {
       if (!bound()) return refuse('wrong_session');
       const reason = options.check?.();
       if (reason) return refuse(reason);
-      sample();
+      sample([...records, ...observer.takeRecords()]);
     } catch { refuse('site_changed'); }
   }
 
-  function sample() {
-    const turns = readTurns(document, markers);
-    const anchor = turns.findIndex((turn) => turn.role === 'user' && turn.key === cursor);
+  function sample(records: readonly MutationRecord[]) {
+    const entries = readTurnEntries(document, markers);
+    const anchor = entries.findIndex(({ turn }) => turn.role === 'user' && turn.key === cursor);
     if (anchor < 0) return refuse('site_changed');
-    const replies = turns.slice(anchor + 1);
-    if (replies.some((turn) => turn.role === 'user')) return refuse('wrong_session');
+    const replies = entries.slice(anchor + 1);
+    if (replies.some(({ turn }) => turn.role === 'user')) return refuse('wrong_session');
     if (replies.length > 1) return refuse('ambiguous');
-    const answer = replies[0];
+    const { turn: answer, element } = replies[0] ?? {};
     if (answerKey && answerKey !== answer?.key) return refuse('site_changed');
 
     const controls = markers.stop ? Array.from(document.querySelectorAll(markers.stop)).filter(isVisible) : [];
@@ -65,8 +72,10 @@ export function watchSession(options: {
     const final = answer?.state === 'complete';
     const stop = controls.length || (options.requireFinal && !final) ? 'running' : seenStop || final ? 'gone' : 'unknown';
     const time = now();
-    if (stop !== previousStop) changedAt = time;
+    if (stop !== previousStop || element !== answerElement || (element && records.some(({ target, removedNodes }) =>
+      element.contains(target) || Array.from(removedNodes).some(node => node.contains(element))))) changedAt = time;
     previousStop = stop;
+    answerElement = element;
 
     if (answer && answer.text !== text) {
       const next = answer.text;
@@ -81,12 +90,25 @@ export function watchSession(options: {
     const state = answerState({ text, stop, startedAt, changedAt, now: time, quietMs });
     if (state !== 'running' && !closed) {
       close();
+      if (state === 'complete' && element) {
+        sealed = true;
+        observer.observe(element, observation);
+      }
       emit({ type: 'done', data: { metadata: { state, turnKey: answer?.key } } });
     }
   }
 
-  observer.observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
+  function unchanged() {
+    if (observer.takeRecords().length) sealed = false;
+    if (!sealed || signal.aborted || !bound() || options.check?.()) return false;
+    const entries = readTurnEntries(document, markers);
+    const tail = entries.at(-1);
+    return tail?.element === answerElement && tail?.turn.key === answerKey && tail?.turn.text === text
+      && entries.at(-2)?.turn.key === cursor;
+  }
+
+  observer.observe(document, observation);
   signal.addEventListener('abort', abort, { once: true });
   refresh();
-  return { refresh, close };
+  return { refresh, close, unchanged };
 }

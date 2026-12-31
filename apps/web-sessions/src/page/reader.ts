@@ -3,7 +3,7 @@ import { isVisible, mdOf } from './markdown.js';
 
 export interface TurnMarkers { user: string; assistant: string; final?: string }
 
-export function readTurns(document: Document, markers: TurnMarkers): SessionTurn[] {
+export function readTurnEntries(document: Document, markers: TurnMarkers): { element: Element; turn: SessionTurn }[] {
   let question = 'unbound';
   let position = 0;
   let reply = 0;
@@ -18,15 +18,19 @@ export function readTurns(document: Document, markers: TurnMarkers): SessionTurn
         position++;
         question = native ? `user:id:${native}` : `user:text:${position}:${text}`;
         reply = 0;
-        return { key: question, role: 'user', text, state: 'complete' };
+        return { element, turn: { key: question, role: 'user', text, state: 'complete' } };
       }
       const final = markers.final && (element.matches(markers.final)
         || Array.from(element.querySelectorAll(markers.final)).some(isVisible));
-      return {
+      return { element, turn: {
         key: native ? `assistant:id:${native}` : `assistant:${++reply}:${question}`,
         role: 'assistant', text, state: final ? 'complete' : 'doubtful',
-      };
+      } };
     });
+}
+
+export function readTurns(document: Document, markers: TurnMarkers): SessionTurn[] {
+  return readTurnEntries(document, markers).map(({ turn }) => turn);
 }
 
 export function readPage(document: Document, markers: TurnMarkers, before?: string, historyComplete = false): SessionPage {

@@ -22,6 +22,7 @@ export type PageCommand = { type: 'web-sessions:page' } & (
     | { action: 'identify' | 'read'; before?: string }
     | { action: 'send'; request: SendRequest; labels?: StripLabels }
     | { action: 'follow'; cursor: string; watchId?: string; labels?: StripLabels }
+    | { action: 'verify-completion'; watchId: string }
     | { action: 'stop' }
   ))
 );
@@ -44,7 +45,7 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
   let sendAbort = new AbortController();
   let watchAbort = new AbortController();
   let teachAbort = new AbortController();
-  let refresh: (() => void) | undefined;
+  let activeWatch: { sessionId: string; id?: string; watcher: ReturnType<typeof watchSession> } | undefined;
   let strip: { kind: 'send' | 'follow'; clear: () => void } | undefined;
   const questionKeys = new WeakMap<Element, { native: string; key: string }>();
 
@@ -65,13 +66,17 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
       sendAbort.abort();
       sendAbort = new AbortController();
     }
-    if (operation !== 'send') watchAbort.abort();
+    if (operation !== 'send') {
+      watchAbort.abort();
+      activeWatch?.watcher.close();
+      activeWatch = undefined;
+    }
     if (!operation) teachAbort.abort();
     clearStrip(operation);
   }
 
   async function run(command: PageCommand) {
-    if (command.action === 'ping') { refresh?.(); return { ok: true }; }
+    if (command.action === 'ping') { activeWatch?.watcher.refresh(); return { ok: true }; }
     if (command.action === 'cancel') {
       cancel(command.operation);
       return { ok: true };
@@ -128,6 +133,9 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
     const notice = checkNotice();
     if (notice) return { reason: notice };
     if (command.action === 'identify') return addressless ? firstUser() ?? {} : {};
+    if (command.action === 'verify-completion') return {
+      unchanged: activeWatch?.sessionId === sessionId && activeWatch.id === command.watchId && activeWatch.watcher.unchanged(),
+    };
 
     if (command.action === 'read') {
       const page = readPage(document, markers, command.before);
@@ -162,6 +170,7 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
     }
     if (command.action !== 'follow') return;
     watchAbort.abort();
+    activeWatch?.watcher.close();
     watchAbort = new AbortController();
     const watch = watchAbort;
     if (command.labels) showStrip('follow', command.labels, () => {
@@ -169,13 +178,18 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
         if (result === 'stopped') watch.abort();
       }).catch(() => {});
     });
-    refresh = watchSession({ document, markers, cursor: command.cursor, quietMs: recipe.quietMs, bound, requireFinal: chatgpt,
+    const watcher = watchSession({ document, markers, cursor: command.cursor, quietMs: recipe.quietMs, bound, requireFinal: chatgpt,
       check: checkNotice, signal: watch.signal, emit: (event) => {
-        if (event.type === 'done' || event.type === 'refused') clearStrip('follow');
+        if (event.type === 'done') {
+          event.data.metadata = { ...event.data.metadata, watchId: command.watchId };
+          clearStrip('follow');
+        }
+        if (event.type === 'refused') clearStrip('follow');
         void runtime.sendMessage({ type: 'web-sessions:session-event', sessionId, address,
           watchId: command.watchId, event }).then(({ allowed }) => { if (!allowed) watch.abort(); }, () => watch.abort());
       },
-    }).refresh;
+    });
+    activeWatch = { sessionId, id: command.watchId, watcher };
     return { ok: true };
   }
 

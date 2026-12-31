@@ -9,7 +9,8 @@ import { digestText } from '../store/id.js';
 import { driveCandidate, safeDriveText } from './drive-message.js';
 
 export function createDrive(sessions: ReturnType<typeof createSessionStore>, mesh: SessionMesh,
-  send: (target: SessionRecord, request: SendRequest) => Promise<Delivery>) {
+  send: (target: SessionRecord, request: SendRequest) => Promise<Delivery>,
+  unchanged: (id: string, watchId: string) => Promise<boolean>) {
   const store = createDriveStore();
   const key = (...parts: string[]) => digestText(JSON.stringify(parts));
   let stopped = false;
@@ -69,7 +70,7 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
     });
   }
 
-  async function complete(id: string, cursor: string, turnKey: string, observed: string) {
+  async function complete(id: string, cursor: string, turnKey: string, observed: string, watchId: string) {
     const state = await store.read();
     if (!state.rules.some(rule => rule.from === id && Date.parse(rule.until) > Date.now())) return;
     const page = (await sessions.get(id))?.page;
@@ -78,6 +79,7 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
     const candidate = driveCandidate(state, turn, id, await key(id, cursor), Date.now());
     if (!candidate?.text.trim()) return;
     const proposalId = await key(id, cursor, turnKey);
+    if (!await unchanged(id, watchId)) return;
     if (await store.enqueue({ id: proposalId, ruleId: candidate.rule.id, text: candidate.text, phase: 'queued', observedAt: Date.now() })) {
       await deliver(proposalId, false);
     }
@@ -85,17 +87,18 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
 
   async function* follow(id: string, cursor: string, signal: AbortSignal) {
     let observed = '';
-    let finishedTurn: string | undefined;
+    let completion: { turnKey: string; watchId: string } | undefined;
     for await (const event of mesh.follow(id, cursor, signal)) {
       if (event.type === 'content_delta') observed += event.data.delta;
       if (event.type === 'content_replace') observed = event.data.text;
-      if (event.type === 'done' && event.data.metadata?.state === 'complete' && typeof event.data.metadata.turnKey === 'string') {
-        finishedTurn = event.data.metadata.turnKey;
+      if (event.type === 'done') {
+        const { state, turnKey, watchId } = event.data.metadata ?? {};
+        if (state === 'complete' && typeof turnKey === 'string' && typeof watchId === 'string') completion = { turnKey, watchId };
       }
       if (event.type === 'refused' && event.data.reason === 'site_changed') void pauseSite(id).catch(() => {});
       yield event;
     }
-    if (finishedTurn) void complete(id, cursor, finishedTurn, observed).catch(() => {});
+    if (completion) void complete(id, cursor, completion.turnKey, observed, completion.watchId).catch(() => {});
   }
 
   return {

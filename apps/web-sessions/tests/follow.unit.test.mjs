@@ -21,7 +21,7 @@ test('crossed-answer-stops before reading turns after the conversation moves', a
   ]);
 });
 
-test('watcher follows the question cursor, reports replacement, and waits after Stop disappears', async () => {
+test('watcher resets quiet time for a change inside the answer even when the text stays the same', async () => {
   const result = await onPage(`<p class="user">Older</p><p class="assistant">Earlier answer</p>
     <p class="user">Question</p><p class="assistant">Answer</p><button class="stop">Stop</button>`,
   ['page/reader', 'page/watcher'], () => {
@@ -36,11 +36,22 @@ test('watcher follows the question cursor, reports replacement, and waits after 
     document.querySelector('.stop').remove();
     now = 10;
     watch.refresh();
+    now = 90;
+    document.querySelector('.assistant:last-of-type').setAttribute('data-status', 'updated');
+    watch.refresh();
     now = 110;
     watch.refresh();
-    return JSON.stringify({ page, events });
+    const doneTooSoon = events.some(event => event.type === 'done');
+    now = 190;
+    watch.refresh();
+    const unchanged = watch.unchanged();
+    document.querySelector('.assistant:last-of-type').removeAttribute('data-status');
+    const changed = !watch.unchanged();
+    watch.close();
+    return JSON.stringify({ page, events, doneTooSoon, unchanged, changed });
   });
-  const { page, events } = JSON.parse(result);
+  const { page, events, doneTooSoon, unchanged, changed } = JSON.parse(result);
+  assert.deepEqual([doneTooSoon, unchanged, changed], [false, true, true]);
   assert.equal(page.partial, true);
   assert.deepEqual(page.turns.map((turn) => turn.text), ['Older', 'Earlier answer', 'Question', 'Answer']);
   assert.deepEqual(events, [

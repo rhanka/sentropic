@@ -45,6 +45,15 @@ const drive = createDrive(store, mesh, async (target, request) => {
   const provider = providers.find(candidate => candidate.descriptor.id === target.provider);
   if (!provider) return { inputId: request.inputId, disposition: 'refused', reason: 'not_open' };
   return provider.send(target.id, request, new AbortController().signal);
+}, async (id, watchId) => {
+  const row = await store.get(id);
+  if (!row) return false;
+  const target = await channel.locate(row.record);
+  if (typeof target === 'string') return false;
+  const binding = await sessions.options.binding(row.record);
+  const reply = await channel.command<{ unchanged?: boolean }>(target,
+    { type: 'web-sessions:page', action: 'verify-completion', binding, watchId });
+  return reply.unchanged === true;
 });
 attachPanel(mesh, sessions, store, teaching, drive, () => text.p1.teachingLabels);
 

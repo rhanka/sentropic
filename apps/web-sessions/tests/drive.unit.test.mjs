@@ -91,23 +91,32 @@ test('a work rule refuses automatic mode and even a stored automatic rule needs 
     const deliveries = [];
     let answer;
     let saved;
+    let unchanged = false;
+    const checked = [];
     const send = async (target, request) => {
       deliveries.push([target.id, request.origin, await drive.maySend(target, request), request.text.includes('safe message')]);
       return { inputId: request.inputId, disposition: 'applied' };
     };
     const mesh = { async *follow() {
       yield { type: 'content_delta', data: { delta: answer.text } };
-      yield { type: 'done', data: { metadata: { state: 'complete', turnKey: 'answer' } } };
+      yield { type: 'done', data: { metadata: { state: 'complete', turnKey: 'answer', watchId: 'test-watch' } } };
       await new Promise(resolve => setTimeout(resolve, 0));
       saved = { cursor: 'question', turns: [answer] };
     } };
     const drive = fixture.createDrive({ list, get: async () => ({ page: saved }),
-      unconfirmed: async () => undefined }, mesh, send);
+      unconfirmed: async () => undefined }, mesh, send, async (_record, watchId) => {
+      checked.push(watchId);
+      return unchanged;
+    });
     const rule = await drive.add({ from: 'a', to: 'b', kinds: ['question'], mode: 'send', returnAnswer: false });
     const change = await drive.mode(rule.id, 'send').then(() => 'changed', error => error.message);
     if (change !== 'rule') return [rule.mode, change];
     await fixture.createDriveStore().change(state => { state.rules[0].mode = 'send'; });
     answer = { key: 'answer', role: 'assistant', state: 'complete', text: `[[h2a:v1:question ref=${rule.ref}]] safe message [[/h2a]]` };
+    for await (const _event of drive.follow('a', 'question', new AbortController().signal)) { /* Drain. */ }
+    for (let i = 0; i < 60 && !checked.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    const staleProposals = (await drive.snapshot()).proposals.length;
+    unchanged = true;
     for await (const _event of drive.follow('a', 'question', new AbortController().signal)) { /* Drain. */ }
     let proposal;
     for (let i = 0; i < 60 && proposal?.phase !== 'ask'; i++) {
@@ -117,7 +126,7 @@ test('a work rule refuses automatic mode and even a stored automatic rule needs 
     const before = deliveries.length;
     await drive.approve(proposal.id);
     await drive.approve(proposal.id);
-    return [rule.mode, change, proposal.phase, before, deliveries.length, ...deliveries[0].slice(0, 1),
+    return [rule.mode, change, checked, staleProposals, proposal.phase, before, deliveries.length, ...deliveries[0].slice(0, 1),
       deliveries[0][1].from, ...deliveries[0].slice(2)];
   }, () => {
     let saved = JSON.stringify({ grants: { 'https://chatgpt.com/*': Date.now() + 60_000, 'https://gemini.google.com/*': Date.now() + 60_000 } });
@@ -126,5 +135,5 @@ test('a work rule refuses automatic mode and even a stored automatic rule needs 
     } } };
     Object.defineProperty(navigator, 'locks', { value: { request: (_name, run) => run() } });
   });
-  assert.deepEqual(Array.from(result), ['ask', 'rule', 'ask', 0, 1, 'b', 'a', true, true]);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['ask', 'rule', ['test-watch', 'test-watch'], 0, 'ask', 0, 1, 'b', 'a', true, true]);
 });
