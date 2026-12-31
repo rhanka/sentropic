@@ -13,8 +13,12 @@ import { COMMENTS_FOLLOW_TOOL_NAME, COMMENTS_LIST_TOOL_NAME, commentsFollowTool,
   runCommentsFollow, runCommentsList, runCommentsWrite,
   type ArtifactComments, type CommentsFollowPort, type CommentsWriteToolName } from './comments-tool.ts';
 import { deletePage } from './delete-page.ts';
+import { domainLanguage } from './domain-messages.ts';
+import { domainTools, getDomainTool, isDomainTool } from './domain-tool-definitions.ts';
+import { runDomainTool } from './domain-tools.ts';
 import { inviteTools, isInviteTool, runInviteTool, type PageInvitations } from './invite-tool.ts';
 import { verifyPagesMcpActor } from './mcp-auth.ts';
+import type { PagesDomains } from './own-domains.ts';
 import type { PublicPages } from './public-pages.ts';
 import { runVisibilityTool, visibilityTool, withVisibility } from './visibility-tool.ts';
 
@@ -118,7 +122,7 @@ export async function withListening(tool: string, outcome: Awaited<ReturnType<Ar
 export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false,
   mcpAuth: McpAuth | null = null, comments: ArtifactComments | null = null,
   invitations: PageInvitations | null = null, publicPages: PublicPages | null = null,
-  follow: CommentsFollowPort | null = null) {
+  follow: CommentsFollowPort | null = null, domains: PagesDomains | null = null) {
   const uploadPageEnabled = (name: ArtifactsToolName) => browserUpload || name !== 'artifacts_create_upload_page';
   const allowedDuringCutover = (name: ArtifactsToolName) =>
     scopeFor(name) === readScope && name !== 'artifacts_lookup_people';
@@ -150,7 +154,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   // Pages-local tools. The list is read-only, so it stays available during the read-only cutover; the others do not.
   const localTools = new Map<string, { name: string }>([commentsListTool, commentsFollowTool, ...commentsWriteTools,
     ...inviteTools, ...(publicPages ? [visibilityTool] : [])].map((tool) => [tool.name, tool]));
-  const localScope = (name: string) => name === COMMENTS_LIST_TOOL_NAME ? readScope : writeScope;
+  const localScope = (name: string) => name === COMMENTS_LIST_TOOL_NAME || name === getDomainTool ? readScope : writeScope;
 
   // The place for large bodies also covers bytes read from the storage. A call whose files are known to
   // be small does without it, so that it never waits: a small staged file, a revert to a small release or
@@ -221,18 +225,22 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     const reply = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
     const version = request.headers.get('mcp-protocol-version');
     if (version && !protocolVersions.includes(version)) return error(400, 'invalid_protocol_version');
+    const language = domainLanguage(request.headers.get('accept-language'));
+    const availableDomains = domains && publicPages ? domainTools(language) : [];
     switch (message.method) {
       case 'initialize': return reply({ protocolVersion: typeof args.protocolVersion === 'string' &&
         protocolVersions.includes(args.protocolVersion) ? args.protocolVersion : protocolVersions[0],
       capabilities: { tools: {} }, instructions: simpleCycleInstructions,
       serverInfo: { name: 'pages', version: manifest.version } });
       case 'ping': return reply({});
-      case 'tools/list': return reply({ tools: [...tools.values(), ...localTools.values()].filter(({ name }) => localTools.has(name) ?
-        actor.scopes.includes(localScope(name)) && (!readOnly || localScope(name) === readScope) :
-        actor.scopes.includes(scopeFor(name as ArtifactsToolName)) && (!readOnly || allowedDuringCutover(name as ArtifactsToolName)) &&
-        uploadPageEnabled(name as ArtifactsToolName)) });
+      case 'tools/list': return reply({ tools: [
+        ...[...tools.values()].filter(({ name }) => actor.scopes.includes(scopeFor(name)) &&
+          (!readOnly || allowedDuringCutover(name)) && uploadPageEnabled(name)),
+        ...[...localTools.values(), ...availableDomains].filter(({ name }) =>
+          actor.scopes.includes(localScope(name)) && (!readOnly || localScope(name) === readScope)),
+      ] });
       case 'tools/call': {
-        if (typeof args.name === 'string' && localTools.has(args.name)) {
+        if (typeof args.name === 'string' && (localTools.has(args.name) || availableDomains.some(({ name }) => name === args.name))) {
           const scope = localScope(args.name);
           if (!actor.scopes.includes(scope)) {
             if (mcpAuth) {
@@ -244,12 +252,15 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
           if (readOnly && scope === writeScope) return error(503, 'pages_read_only');
           // The tool above already passed its own scope gate; artifacts_get alone would refuse
           // a write-only token before its write permission can be read.
-          const get = (artifactId: string) => host.invoke('artifacts_get', { artifactId },
-            actor.scopes.includes(readScope) ? actor : { ...actor, scopes: [...actor.scopes, readScope] });
+          const readingActor = actor.scopes.includes(readScope) ? actor : { ...actor, scopes: [...actor.scopes, readScope] };
+          const get = (artifactId: string) => host.invoke('artifacts_get', { artifactId }, readingActor);
           const deps = { get, comments, follow, signal: request.signal };
           const site = new URL(request.url).origin;
           const outcome = await (isInviteTool(args.name)
             ? runInviteTool(args.name, args.arguments ?? {}, actor, { get, invitations, site })
+            : domains && publicPages && isDomainTool(args.name) ? runDomainTool(args.name, args.arguments ?? {}, actor, {
+              get, checkAccount: () => host.invoke('artifacts_list', { limit: 1 }, readingActor), domains, publicPages, language,
+            })
             : publicPages && args.name === visibilityTool.name ? runVisibilityTool(args.arguments ?? {}, actor, publicPages, site)
             : args.name === COMMENTS_LIST_TOOL_NAME ? runCommentsList(args.arguments ?? {}, actor, deps)
             : args.name === COMMENTS_FOLLOW_TOOL_NAME ? runCommentsFollow(args.arguments ?? {}, actor, deps)

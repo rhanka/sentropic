@@ -40,6 +40,7 @@ import type { createPagesModeration } from './v1/moderation.ts';
 import type { FollowAddressInput, FollowService } from './v1/follow-service.ts';
 import type { PublicPages } from './v1/public-pages.ts';
 import { publicNotFound } from './v1/public-root.ts';
+import type { PagesDomains } from './v1/own-domains.ts';
 import { visibilityError, visibilityPage, visibilityPath, wantsVisibilityJson } from './v1/visibility-page.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
@@ -668,6 +669,7 @@ type ArtifactSite = {
   /** The follow address handler and service; absent on the legacy mount. */
   follow?: (input: FollowAddressInput) => Promise<Response>;
   followService?: FollowService;
+  ownDomains?: PagesDomains;
 };
 
 type SiteOptions = {
@@ -742,7 +744,7 @@ export function createSiteRouter(options: SiteOptions) {
   const countLegacyLookup = hourlyBudget(legacy?.lookupAttemptsPerHour ?? 0);
   const iconCache = createIconCache();
   const artifactsRoute = v1 && createPagesArtifactRoutes(v1.artifacts, readOnly, v1.browserUpload, v1.mcpAuth ?? null, comments, v1.sharing,
-    v1.publicPages, v1.followService ?? null);
+    v1.publicPages, v1.followService ?? null, v1.ownDomains ?? null);
   const readOnlyResponse = () => errorResponse(503, 'pages_read_only');
 
   // One large body at a time, whatever the route. Every caller is signed in before it claims the place.
