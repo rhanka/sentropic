@@ -70,16 +70,20 @@ test('identical questions each have a cursor that follows their own answer', asy
         const events = [];
         const watch = fixture.watchSession({ document, markers, cursor, quietMs: 100, bound: () => true,
           signal: new AbortController().signal, emit: event => events.push(event) });
-        watch.close();
-        return { cursor, events };
+        return { cursor, events, watch };
       }
       const first = follow();
-      document.body.insertAdjacentHTML('beforeend', '<p class="user">Repeat</p><p class="assistant">Second answer</p>');
-      return [first, follow()];
+      document.body.insertAdjacentHTML('beforeend', '<p class="user">Repeat</p>');
+      first.watch.refresh();
+      const second = follow();
+      document.body.insertAdjacentHTML('beforeend', '<p class="assistant">Second answer</p>');
+      second.watch.refresh();
+      second.watch.close();
+      return [first, second].map(({ cursor, events }) => ({ cursor, events }));
     });
   assert.notEqual(answers[0].cursor, answers[1].cursor);
   assert.deepEqual(JSON.parse(JSON.stringify(answers.map(answer => answer.events))), [
-    [{ type: 'content_delta', data: { delta: 'First answer' } }],
+    [{ type: 'content_delta', data: { delta: 'First answer' } }, { type: 'refused', data: { reason: 'wrong_session' } }],
     [{ type: 'content_delta', data: { delta: 'Second answer' } }],
   ]);
 });
