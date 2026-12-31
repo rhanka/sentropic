@@ -34,13 +34,20 @@ it('records nothing and recalls nothing before the owner joined it', async () =>
 it('sends the four moments under the name of the present provider', async () => {
   ownerAccepts('stp-mistral');
   const memory = make();
-  expect(memory.state()).toEqual({ on: true, cli: 'stp-mistral' });
+  expect(memory.state()).toMatchObject({ on: false, cli: 'stp-mistral' });
   expect(await memory.start('s1')).toContain('Data recalled.');
   expect(memory.recalled()).toContain('Data recalled.');
   await memory.said('s1', 'owner', 'hello');
+  expect(memory.state()).toEqual({ on: true, cli: 'stp-mistral' });
+  const answer = station.answer;
+  station.answer = async () => { throw new Error('service unavailable'); };
+  await memory.said('s1', 'final', 'not recorded');
+  expect(memory.state()).toMatchObject({ on: false, why: 'recording has not been confirmed' });
+  station.answer = answer;
   await memory.said('s1', 'final', 'done');
+  expect(memory.state()).toMatchObject({ on: true });
   await memory.end('s1');
-  expect(station.moments()).toEqual(['start', 'owner-text', 'final-answer', 'end']);
+  expect(station.moments()).toEqual(['start', 'owner-text', 'final-answer', 'final-answer', 'end']);
   expect(new Set(station.sent.map(({ token }) => token))).toEqual(new Set(['token-of-stp-mistral']));
 });
 

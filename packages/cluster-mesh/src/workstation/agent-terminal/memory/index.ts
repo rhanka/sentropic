@@ -45,7 +45,8 @@ const quoted = (path: string): string => (/^[\w./-]+$/.test(path) ? path : `'${p
 export function createMemory(options: MemoryOptions): Memory {
   const { folder, env = process.env } = options;
   const host = options.host ?? { stateDir: localServicePaths(env, process.getuid?.() ?? -1).memoryStateDir, call: callLocal };
-  let recalled: string | null = null, lastNotice = '', down: string | null = null;
+  let recalled: string | null = null, lastNotice = '';
+  const recording = new Map<string, string | null>();
   const name = () => NAMES[options.provider()];
 
   /** What the owner accepted, whether or not the service answers. */
@@ -63,15 +64,22 @@ export function createMemory(options: MemoryOptions): Memory {
     // Without the word of the owner nothing leaves, and the status line already says that the memory is off.
     const access = accepted();
     if (!access.on) return null;
+    let recorded = false;
     const answer = JSON.parse(await answerHook(
-      { cli: access.cli, env, input: JSON.stringify({ moment, sessionId, startFolder: folder, ...(text === undefined ? {} : { text }) }) }, host)) as { block?: string; notice?: string };
+      { cli: access.cli, env, input: JSON.stringify({ moment, sessionId, startFolder: folder, ...(text === undefined ? {} : { text }) }) },
+      { ...host, async call(socket, request, options) {
+        const reply = await host.call(socket, request, options) as { schemaVersion?: string; state?: string; reason?: string } | null;
+        if (text !== undefined && request.message?.moment === moment) {
+          recorded = reply?.schemaVersion === 'sentropic.memory-hook-reply/v1'
+            && (reply.state === 'recorded' || (reply.state === 'duplicate' && reply.reason !== 'memory-nothing-to-record'));
+        }
+        return reply;
+      } }).catch(() => '{}')) as { block?: string; notice?: string };
     if (answer.notice && answer.notice !== lastNotice) options.notice(answer.notice);
     lastNotice = answer.notice ?? '';
-    // Without memory, the block only tells the model not to conclude anything. An empty answer proves nothing.
-    if (answer.block) {
-      down = /^Memory off: (.+)$/.exec(answer.notice ?? '')?.[1] ?? null;
-      if (!answer.notice) recalled = answer.block;
-    }
+    const problem = /^Memory off: (.+)$/.exec(answer.notice ?? '')?.[1];
+    if (problem || text !== undefined) recording.set(access.cli, problem ?? (recorded ? null : TEXTS.memoryUnconfirmed));
+    if (answer.block && !answer.notice) recalled = answer.block;
     return answer.block ?? null;
   }
 
@@ -81,7 +89,9 @@ export function createMemory(options: MemoryOptions): Memory {
     end: async (id) => { await tell('end', id); },
     state() {
       const state = accepted();
-      return state.on && down ? { on: false, cli: state.cli, why: down } : state;
+      if (!state.on) return state;
+      const why = recording.has(state.cli) ? recording.get(state.cli) : TEXTS.memoryUnconfirmed;
+      return why ? { on: false, cli: state.cli, why } : state;
     },
     recalled: () => recalled,
     joinCommand: () => {

@@ -99,6 +99,7 @@ export const TEXTS = {
   memoryFolderAbsent: 'this folder is not recorded',
   memoryNameAbsent: (name: string) => `${name} has not joined it`,
   memoryUnreadable: 'its files cannot be read',
+  memoryUnconfirmed: 'recording has not been confirmed',
   memoryJoin: (command: string) => `To join, type this in your own terminal, then the code that it shows:\n  ${command}\nOne name per provider. With --share-text, that provider receives texts recorded by your other CLIs.`,
   memoryRecalled: 'Recalled in this session, not written by you now:',
   memoryNothing: 'Nothing was recalled in this session yet.',
