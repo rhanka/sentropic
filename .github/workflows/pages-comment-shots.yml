@@ -1,0 +1,34 @@
+name: pages-comment-shots
+
+# Real Pages comment screenshots, on push to this shots branch only (never merged).
+# Runs the capture test the way ci.yml runs the Pages browser tests on PostgreSQL;
+# PAGES_FOLLOW_SCREENSHOTS=1 is the existing make channel that forwards a writable
+# screenshots folder into the test container and back to this path on the host.
+on:
+  push:
+    branches: [shots/pages-comments]
+
+permissions:
+  contents: read
+
+jobs:
+  comment-shots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Capture Pages comment screenshots
+        run: |
+          make -f packages/pages/Makefile test-pages-db \
+            SCOPE=packages/pages/tests/comment-shots.test.ts \
+            PAGES_DB_EXPECTED_SKIPS=0 PAGES_FOLLOW_SCREENSHOTS=1 ENV=test-ci-pages
+      - name: Upload comment screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pages-comment-shots
+          overwrite: true
+          if-no-files-found: error
+          path: tmp/pages-db/test-ci-pages-comment-follow-screenshots/
