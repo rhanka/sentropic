@@ -1,4 +1,4 @@
-import { chmodSync, lutimesSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -11,11 +11,19 @@ let home: string;
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'seat-collector-')); });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
-it('runs fake CLI programs on the user PATH with the required environment and a stable empty Claude cwd', async () => {
+it('allows only the required environment and gives every Claude invocation a fresh empty directory', async () => {
   const bin = join(home, 'bin');
   const state = join(home, 'mesh');
-  const cwd = join(state, 'seat-usage-claude');
+  const parent = join(state, 'seat-usage-claude');
   mkdirSync(bin);
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const stale = join(parent, 'attempt-a1b2c3');
+  mkdirSync(stale);
+  writeFileSync(join(stale, 'artifact'), '');
+  const outside = join(home, 'outside');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'keep'), '');
+  symlinkSync(outside, join(parent, 'attempt-d4e5f6'));
   symlinkSync(process.execPath, join(bin, 'node'));
   const common = `#!/usr/bin/env node
 if (process.env.HOME !== ${JSON.stringify(home)} ||
@@ -23,19 +31,22 @@ if (process.env.HOME !== ${JSON.stringify(home)} ||
     process.env.XDG_RUNTIME_DIR !== ${JSON.stringify(home)} ||
     process.env.DBUS_SESSION_BUS_ADDRESS !== 'unix:path=/tmp/fake-bus' ||
     process.env.LANG !== 'fr_CA.UTF-8' || process.env.LC_MESSAGES !== 'en_CA.UTF-8' ||
-    ['API_KEY', 'AUTH_TOKEN', 'LC_SECRET', 'DB_PASSWORD'].some(name => name in process.env) ||
+    Object.keys(process.env).sort().join(' ') !==
+      'DBUS_SESSION_BUS_ADDRESS DISABLE_AUTOUPDATER HOME LANG LC_MESSAGES MUSE_NO_AUTO_UPDATE NO_COLOR PATH XDG_RUNTIME_DIR' ||
     require('node:fs').readFileSync(0).length) process.exit(1);
 `;
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, XDG_RUNTIME_DIR: home,
     DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/fake-bus', LANG: 'fr_CA.UTF-8', LC_MESSAGES: 'en_CA.UTF-8',
-    API_KEY: 'fake', AUTH_TOKEN: 'fake', LC_SECRET: 'fake', DB_PASSWORD: 'fake' };
+    API_KEY: 'fake', AUTH_TOKEN: 'fake', LC_SECRET: 'fake', DB_PASSWORD: 'fake', GITHUB_TOKEN: 'fake', EXTRA_SETTING: 'fake' };
   const install = (name: string, script: string) => {
     const file = join(bin, name);
     writeFileSync(file, common + script);
     chmodSync(file, 0o775);
   };
   install('claude', `
-    if (process.cwd() !== ${JSON.stringify(cwd)} || require('node:fs').readdirSync('.').length) process.exit(1);
+    const fs = require('node:fs');
+    if (require('node:path').dirname(process.cwd()) !== ${JSON.stringify(parent)} || fs.readdirSync('.').length) process.exit(1);
+    fs.writeFileSync('artifact', '');
     const args = process.argv.slice(2).join(' ');
     if (args === '--help') console.log('Options:\\n  --no-session-persistence');
     else if (args === '-p /usage --strict-mcp-config --no-session-persistence')
@@ -52,6 +63,8 @@ if (process.env.HOME !== ${JSON.stringify(home)} ||
     expect(result).toMatchObject({ cells: expect.arrayContaining([
       expect.objectContaining({ period: '7d', reading: expect.objectContaining({ usedPct: tool === 'claude' ? 65 : 9 }) }),
     ]) });
+    expect(readdirSync(parent)).toEqual(['attempt-d4e5f6']);
+    expect(readdirSync(outside)).toEqual(['keep']);
   }
   install('muse', 'process.exit(1);');
   expect(await collect('muse', binding, 0, home, uid, () => observed, env, state)).toEqual({ issue: 'unavailable' });
@@ -89,6 +102,13 @@ it('reads the newest Codex journal in a 200-file tree and detects a newer unknow
   expect(read()).toMatchObject({ cells: [{ reading: { usedPct: 42, measured: observed } }] });
   expect(read(observed)).toEqual({ idle: true });
   write('rollout-new.jsonl', 'changed_form', observed + 1000);
+  expect(read(observed)).toEqual({ issue: 'unavailable' });
+  rmSync(join(folder, 'rollout-new.jsonl'));
+  const current = join(folder, 'rollout-current.jsonl');
+  const changed = new Date(observed + 1000);
+  appendFileSync(current, JSON.stringify({ type: 'event_msg', timestamp: changed.toISOString(),
+    payload: { type: 'token_count', usage_limits: {} } }) + '\n');
+  utimesSync(current, changed, changed);
   expect(read(observed)).toEqual({ issue: 'unavailable' });
   chmodSync(folder, 0o777);
   expect(read()).toEqual({ issue: 'unavailable' });

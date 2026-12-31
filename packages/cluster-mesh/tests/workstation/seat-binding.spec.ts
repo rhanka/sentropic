@@ -112,6 +112,9 @@ describe('account attribution', () => {
     }
     expect(await command('refresh')).toBe(0);
     expect(read().accounts[0].pools[0].windows[0].last?.usedPct).toBe(10);
+    now += hour;
+    expect(await command('refresh')).toBe(3);
+    expect(read().accounts[0].pools[0].windows[0]).toMatchObject({ status: 'stale', last: { usedPct: 10 } });
   });
 
   it('records an agy pool and displays one decimal without inventing other window readings', async () => {
@@ -135,17 +138,21 @@ describe('account attribution', () => {
     expect(await command('refresh')).toBe(0);
     used = 90.1;
     expect(await command('refresh')).toBe(0);
-    used = 12;
+    used = 88.1;
     expect(await command('refresh')).toBe(3);
     expect(week(0).last).toMatchObject({ usedPct: 90.1, resetHint: 'Jan 4 1:30PM', resetsAt: null });
     expect(output.at(-1)).toContain('(en place)');
     expect(output.join('\n')).not.toContain('5h');
+    used = 12;
     await command('use', 'claude', 'account 2');
     expect(await command('refresh')).toBe(0);
     expect(week(1).last?.usedPct).toBe(12);
     expect(read().accounts[0].reason).toBe('inactive');
     await command('use', 'claude', 'account 1');
     expect(await command('refresh')).toBe(3);
+    expect(await command('record', 'claude', 'account 1', '7d', '13', new Date(now - minute).toISOString())).toBe(0);
+    expect(week(0).last?.usedPct).toBe(90.1);
+    expect(readStore(stateDir, uid).seats[0]).toMatchObject({ issue: null });
     expect(await command('record', 'claude', 'account 1', '7d', '13', new Date(now).toISOString())).toBe(0);
     expect(week(0).last?.usedPct).toBe(13);
   });

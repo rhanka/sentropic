@@ -68,6 +68,7 @@
   - [x] Add fake-program coverage and a 200-file Codex tree.
   - [x] Keep new Codex events fenced by each declaration while accepting the held event explicitly.
   - [x] Ignore symlinked Codex journals and avoid opening older unrelated files.
+  - [x] Address the second review's five corrections and strengthen its four regression cases.
   - [ ] Verify draft PR CI.
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify the branch mechanically and confirm 0.58.0 is available.

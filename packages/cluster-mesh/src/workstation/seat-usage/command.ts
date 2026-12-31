@@ -2,7 +2,7 @@ import { localServicePaths } from '../local/paths.js';
 import { clearDoubt, declareSeat, distinctName, findSeat, saveCells } from './binding.js';
 import { formatAccounts, formatError } from './format.js';
 import { observation } from './manual.js';
-import { isTool, safeName } from './model.js';
+import { isTool, key, safeName } from './model.js';
 import { readAccounts } from './read.js';
 import { SeatError, updateStore } from './store.js';
 import type { collect } from './collect.js';
@@ -74,9 +74,13 @@ export async function runAccounts(argv: readonly string[], deps: Deps): Promise<
           if (binding?.alias === row.alias) binding.revision = ++data.serial;
           row.checked = row.started = now();
           if (cell) {
-            const latest = row.latest;
-            saveCells(row, [cell]);
-            row.latest = [...new Set([...latest, ...row.latest])];
+            if (row.cells.some((old) => key(old) === key(cell) && old.reading.measured > cell.reading.measured)) {
+              clearDoubt(row);
+            } else {
+              const latest = row.latest;
+              saveCells(row, [cell]);
+              row.latest = [...new Set([...latest, ...row.latest])];
+            }
           } else if (observed.issue) {
             delete row.unreadableSince;
             clearDoubt(row);

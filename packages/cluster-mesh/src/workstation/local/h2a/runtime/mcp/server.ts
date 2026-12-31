@@ -886,6 +886,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     if (isBrowserTool(name)) return { error: "browser_disabled: Browser tools require an authenticated central attachment." };
     const guard = guardIdentity(name, args);
     if (guard) return guard;
+    if (name === accountsTool.name) return callAccountsTool(args);
     // L3: the ui:// render tools compose behind the same dispatch; the
     // module returns undefined for names it does not own.
     const uiToolResult = options.uiRender?.tools.callTool(name, args, context);
@@ -1127,7 +1128,6 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   }
 
   function callTool(name: string, args: Record<string, unknown> | undefined, context?: McpCallContext): ReturnType<McpServer['callTool']> {
-    if (name === accountsTool.name) return callAccountsTool(args);
     // RULING H2A-RA §2.3/§6: the three remote tools reach the LIVE runner over
     // its control socket, so they are async AWAITED whatever the participant is.
     // Dispatched here rather than inside `invoke` so both branches -- participant

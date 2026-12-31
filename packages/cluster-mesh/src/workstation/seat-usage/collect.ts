@@ -55,6 +55,17 @@ function runNative(file: string, cwd: string, env: NodeJS.ProcessEnv): Run {
   });
 }
 
+function runInFreshDirectory(file: string, prefix: string, env: NodeJS.ProcessEnv): Run {
+  return async (args, timeout) => {
+    const cwd = mkdtempSync(prefix);
+    try {
+      return await runNative(file, cwd, env)(args, timeout);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  };
+}
+
 export async function collect(tool: Exclude<Tool, 'vibe'>, binding: Binding, cursor: number,
   home: string, uid: number, now: () => number, env: NodeJS.ProcessEnv, stateDir: string): Promise<Report> {
   if (tool === 'codex') return collectCodex(home, uid, now(), binding.since, cursor);
@@ -68,17 +79,17 @@ export async function collect(tool: Exclude<Tool, 'vibe'>, binding: Binding, cur
   if (!file) return { issue: 'unavailable' };
   try {
     if (tool === 'claude') {
-      const cwd = join(stateDir, 'seat-usage-claude');
-      ensurePrivateDirectory(cwd, uid);
-      if (readdirSync(cwd).length) return { issue: 'unavailable' };
-      return await collectNative(tool, runNative(file, cwd, childEnv), now);
+      const parent = join(stateDir, 'seat-usage-claude');
+      ensurePrivateDirectory(parent, uid);
+      // Refresh holds the per-tool lock while collecting, including cleanup.
+      for (const entry of readdirSync(parent, { withFileTypes: true })) {
+        if (entry.isDirectory() && /^attempt-[a-zA-Z0-9]{6}$/.test(entry.name)) {
+          rmSync(join(parent, entry.name), { recursive: true, force: true });
+        }
+      }
+      return await collectNative(tool, runInFreshDirectory(file, join(parent, 'attempt-'), childEnv), now);
     }
-    const cwd = mkdtempSync(join(tmpdir(), 'mesh-usage-'));
-    try {
-      return await collectNative(tool, runNative(file, cwd, childEnv), now);
-    } finally {
-      rmSync(cwd, { recursive: true, force: true });
-    }
+    return await collectNative(tool, runInFreshDirectory(file, join(tmpdir(), 'mesh-usage-'), childEnv), now);
   } catch {
     return { issue: 'unavailable' };
   }

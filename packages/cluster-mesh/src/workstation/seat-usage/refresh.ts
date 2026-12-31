@@ -4,7 +4,7 @@ import { ensurePrivateDirectory } from '../local/paths.js';
 import { LockTimeoutError, withLock } from '../shared/locks.js';
 import { fileRefresh } from './binding.js';
 import { collect } from './collect.js';
-import { tools } from './model.js';
+import { hour, tools } from './model.js';
 import { readStore, updateStore } from './store.js';
 
 export async function refreshAccounts(stateDir: string, uid: number, env: NodeJS.ProcessEnv,
@@ -20,8 +20,11 @@ export async function refreshAccounts(stateDir: string, uid: number, env: NodeJS
         const binding = data.active[tool];
         if (!binding) return false;
         const row = data.seats.find((seat) => seat.alias === binding.alias)!;
-        if (tool === 'vibe') return row.issue === null && row.cells.some(({ reading }) => reading.measured <= now() &&
-          (reading.reset === null || reading.reset > now()));
+        if (tool === 'vibe') {
+          const checked = now();
+          return row.issue === null && row.cells.some(({ reading }) => reading.measured <= checked &&
+            reading.measured + hour > checked && (reading.reset === null || reading.reset > checked));
+        }
         if (row.issue === 'to-confirm') return false;
         const started = now();
         const report = await probe(tool, binding, data.codexEvent, home, uid, now, env, stateDir);

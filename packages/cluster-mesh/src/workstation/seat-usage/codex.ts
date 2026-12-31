@@ -5,14 +5,16 @@ import { parseInstant, sample } from './reports.js';
 
 const tailSize = 256 * 1024;
 interface Event { time: number; cells: Cell[]; ambiguous: boolean }
+const unrecognizedTokenCount = Symbol('unrecognized token count');
 
-function event(line: string, now: number): Event | null {
+function event(line: string, now: number): Event | typeof unrecognizedTokenCount | null {
   try {
     const row = JSON.parse(line);
-    if (row?.type !== 'event_msg' || row.payload?.type !== 'token_count' || typeof row.timestamp !== 'string') return null;
+    if (row?.type !== 'event_msg' || row.payload?.type !== 'token_count') return null;
+    if (typeof row.timestamp !== 'string') return unrecognizedTokenCount;
     const time = parseInstant(row.timestamp.replace(/(\.\d{3})\d+(?=Z|[+-])/, '$1'));
     const limits = row.payload.rate_limits;
-    if (time === null || time > now || limits?.limit_id !== 'codex') return null;
+    if (time === null || time > now || limits?.limit_id !== 'codex') return unrecognizedTokenCount;
     const cells = [limits.primary, limits.secondary].flatMap((slot) => {
       const period = slot?.window_minutes === 10080 ? '7d' : slot?.window_minutes === 300 ? '5h' : null;
       if (!period) return [];
@@ -36,12 +38,14 @@ function newerEvent(latest: Event | null, next: Event): Event {
   return latest;
 }
 
-function latestEvent(text: string, now: number, latest: Event | null = null): Event | null {
+function scanTail(text: string, now: number, latest: Event | null = null) {
+  let unrecognized = false;
   for (const line of text.split('\n').slice(0, -1)) {
     const next = event(line, now);
-    if (next) latest = newerEvent(latest, next);
+    if (next === unrecognizedTokenCount) unrecognized = true;
+    else if (next) latest = newerEvent(latest, next);
   }
-  return latest;
+  return { latest, unrecognized };
 }
 
 function report(latest: Event | null, since: number, cursor: number): Report {
@@ -52,7 +56,7 @@ function report(latest: Event | null, since: number, cursor: number): Report {
 
 export function parseRollouts(tails: Iterable<string>, now: number, since: number, cursor: number): Report {
   let latest: Event | null = null;
-  for (const text of tails) latest = latestEvent(text, now, latest);
+  for (const text of tails) latest = scanTail(text, now, latest).latest;
   return report(latest, since, cursor);
 }
 
@@ -105,9 +109,9 @@ export function collectCodex(home: string, uid: number, now: number, since: numb
     for (const file of files) {
       // An older, unmodified journal cannot contain a later event or a tied event.
       if (latest && file.modified < latest.time) break;
-      const next = latestEvent(tail(file.path, uid), now);
-      if (!next) unknownModified = Math.max(unknownModified, file.modified);
-      else latest = newerEvent(latest, next);
+      const scanned = scanTail(tail(file.path, uid), now);
+      if (!scanned.latest || scanned.unrecognized) unknownModified = Math.max(unknownModified, file.modified);
+      if (scanned.latest) latest = newerEvent(latest, scanned.latest);
     }
     if (unknownModified > Math.max(cursor, latest?.time ?? 0)) return { issue: 'unavailable' };
     return report(latest, since, cursor);
