@@ -7,6 +7,7 @@ import type { CmRegistrationPresentation } from '../../../services/identity/cm-a
 import { assertCmHostHealthy } from '../../../services/identity/cm-host-scope';
 import { IdentityCustodyErrorV1 } from '@sentropic/cluster-mesh';
 import { logger } from '../../../logger';
+import { registerRateLimitedBody } from '../../../middleware/auth-rate-limiters';
 
 interface StagedResponse {
   readonly status: number;
@@ -78,11 +79,14 @@ const rollbackResponse = (response: StagedResponse): StagedResponse => {
 export async function runCmAuthHttp(c: Context, flow: IdentityAuthCompletionFlowV1 | null,
   router: (binding: IdentityAuthHonoTransactionBindingV1, tx: CmIdentityTransaction) => Hono,
   presentation?: CmRegistrationPresentation | ((body: ArrayBuffer | undefined) => CmRegistrationPresentation | undefined),
-  options?: { readonly readOnly?: boolean }): Promise<Response> {
+  options?: { readonly readOnly?: boolean;
+    /** Runs once after the body is captured, before any transaction opens. */
+    readonly admit?: (body: ArrayBuffer | undefined) => void }): Promise<Response> {
   const request = c.req.raw;
   const readOnly = flow === null && options?.readOnly === true;
   try {
     const body = await captureBody(request);
+    options?.admit?.(body);
     const registration = typeof presentation === 'function' ? presentation(body) : presentation;
     return await withAppCmAuth(async runner => {
       const work = async (binding: IdentityAuthHonoTransactionBindingV1, tx: CmIdentityTransaction): Promise<StagedResponse> => {
@@ -121,6 +125,12 @@ export async function runCmAuthHttp(c: Context, flow: IdentityAuthCompletionFlow
     return Response.json({ error: { code: 'identity_unavailable', message: 'Identity service unavailable.' } }, { status: 503 });
   }
 }
+
+export const refuseCmRateLimited = (retryAfterSeconds: number): never => {
+  throw new HttpRefusal({ status: 429, headers: [['content-type', 'application/json'],
+    ['retry-after', String(registerRateLimitedBody(retryAfterSeconds).error.retryAfterSeconds)]],
+  body: JSON.stringify(registerRateLimitedBody(retryAfterSeconds)) });
+};
 
 export const refuseCmRegistration = (): never => {
   throw new HttpRefusal({ status: 400, headers: [['content-type', 'application/json']],

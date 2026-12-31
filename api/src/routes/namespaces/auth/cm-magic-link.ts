@@ -9,6 +9,7 @@ import {
 } from '../../../services/auth/magic-link-continuation';
 import { sha256Hex } from '../../../services/identity/cm-proofs';
 import { createSentropicOAuthStateCodec } from '../../auth/oauth';
+import { admitCmMail } from './cm-email';
 import { runCmAuthHttp } from './cm-http';
 
 const requestMagicLinkInputSchema = z.object({
@@ -42,13 +43,22 @@ export const createCmMagicLinkHandlers = (
         return staged.json({ error: { code: resolved.code, message: resolved.message } }, 400);
       }
 
-      const handler = createAuthMagicLinkRouteHandlers({ service: binding.magicLink }).requestMagicLink!;
+      // Counted under the mailbox lock, before the service sends.
+      const handler = createAuthMagicLinkRouteHandlers({ service: {
+        requestMagicLink: async input => {
+          await admitCmMail(c.req.raw, tx, input.email, binding.ports.clock.now().getTime());
+          return binding.magicLink.requestMagicLink(input);
+        },
+        verifyMagicLink: input => binding.magicLink.verifyMagicLink(input),
+      } }).requestMagicLink!;
       const forwardReq = new Request(staged.req.url, {
         method: staged.req.method,
         headers: new Headers(staged.req.raw.headers),
         body: JSON.stringify({ email: parsed.data.email }),
       });
-      const response = await new Hono().all('*', handler).fetch(forwardReq);
+      // Without this, Hono answers a thrown refusal itself and its status is lost.
+      const response = await new Hono().onError(error => { throw error; })
+        .all('*', handler).fetch(forwardReq);
       if (!response.ok || !resolved.continuationUrl) return response;
 
       const mail = binding.deferredMail.find(entry => entry.kind === 'magic_link');

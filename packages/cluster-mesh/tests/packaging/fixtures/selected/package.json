@@ -11,15 +11,15 @@
     "@sentropic/contracts": "0.3.5",
     "@sentropic/comments": "0.5.1",
     "@sentropic/llm-gateway": "0.26.5",
-    "@sentropic/llm-mesh": "0.38.22",
+    "@sentropic/llm-mesh": "0.38.23",
     "@sentropic/mcp-auth": "0.2.4",
     "@sentropic/artifacts": "0.2.38",
-    "@sentropic/auth-hono": "0.19.8",
+    "@sentropic/auth-hono": "0.19.9",
     "@sentropic/mcp-platform": "0.4.5",
     "hono": "4.13.17",
     "jose": "5.10.0",
     "pg": "8.23.1",
-    "@sentropic/auth-ui": "0.9.6"
+    "@sentropic/auth-ui": "0.9.7"
   },
   "license": "Apache-2.0"
 }

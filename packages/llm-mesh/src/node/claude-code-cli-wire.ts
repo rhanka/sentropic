@@ -101,6 +101,20 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const safeInt = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
+/**
+ * Tokens of one run. Claude reports the prompt in three parts: new, written to
+ * the cache and read from it. The input count holds all three, as on the
+ * direct path. A malformed part leaves the count out instead of lowering it.
+ */
+const usageOf = (raw: unknown): { inputTokens?: number; outputTokens?: number } => {
+  if (!isRecord(raw)) return {};
+  const parts = [raw.input_tokens, raw.cache_creation_input_tokens ?? 0, raw.cache_read_input_tokens ?? 0].map(safeInt);
+  const inputTokens = parts.includes(undefined) ? undefined
+    : safeInt(parts.reduce<number>((sum, part) => sum + part!, 0));
+  const outputTokens = safeInt(raw.output_tokens);
+  return { ...(inputTokens !== undefined ? { inputTokens } : {}), ...(outputTokens !== undefined ? { outputTokens } : {}) };
+};
+
 /** Normalize one stream-json line; unknown and noise lines yield nothing. */
 export const parseClaudeCodeLine = (line: string): ClaudeCodeLineOutcome[] => {
   let parsed: unknown;
@@ -138,13 +152,10 @@ export const parseClaudeCodeLine = (line: string): ClaudeCodeLineOutcome[] => {
   }
   if (parsed.type === 'result') {
     if (parsed.subtype === 'success' && parsed.is_error !== true) {
-      const usage = isRecord(parsed.usage) ? {
-        ...(safeInt(parsed.usage.input_tokens) !== undefined ? { inputTokens: safeInt(parsed.usage.input_tokens)! } : {}),
-        ...(safeInt(parsed.usage.output_tokens) !== undefined ? { outputTokens: safeInt(parsed.usage.output_tokens)! } : {}),
-      } : undefined;
+      const usage = usageOf(parsed.usage);
       const resultText = typeof parsed.result === 'string' ? parsed.result : undefined;
       return [{ type: 'result', result: { finishReason: 'stop',
-        ...(usage && Object.keys(usage).length ? { usage } : {}),
+        ...(Object.keys(usage).length ? { usage } : {}),
         ...(resultText !== undefined ? { resultText } : {}) } }];
     }
     return [{ type: 'error_payload', payload: parsed }];

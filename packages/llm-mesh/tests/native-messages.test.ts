@@ -13,7 +13,7 @@ const qualifiedIds = ['claude-sonnet-5', 'claude-opus-5', 'claude-fable-5-1', 'c
 // Owner rule: the bare Claude 5.5 ids are gateway aliases on every surface.
 // They keep exact Anthropic catalog profiles for the explicit claude-code
 // seat path only and must stay out of the native allowlist regardless.
-const aliasOnlyIds = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
+const aliasOnlyIds = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6'];
 // W semantic port of R's exclusive-alias rejection: every launch alias that
 // is not itself an exact Anthropic catalog model stays out of the allowlist.
 // Bare ids below are exact catalog models, so they are accepted (see next test).
@@ -74,7 +74,7 @@ describe('native Messages contracts', () => {
     });
 
   it.each([...aliasOnlyIds, 'claude-opus-5-5-xhigh', 'claude-sonnet-5-5-max', 'claude-haiku-5-5-low'])(
-    'should reject alias-only Claude 5.5 allowlist entry %s despite its exact profile', (modelId) => {
+    'should reject alias-only Claude allowlist entry %s despite its exact profile', (modelId) => {
       expect(() => validateNativeModelAllowlist([modelId])).toThrow(/exact non-exclusive Anthropic/);
     });
 

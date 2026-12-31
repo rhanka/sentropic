@@ -189,7 +189,9 @@ Props:
 | `onRedirect` | `(url: string) => void` | Called with the RP redirect URL after approve or deny |
 | `onError` | `(error: unknown) => void` | Called on transport errors |
 
-Named slots: `branding` (client logo / name override), `scope-description` (per-scope explanations), `footer` (custom legal copy).
+Each requested scope is shown once: by its text in `labels.scopeDescriptions`, or by its name in `labels.unknownScope` when it has none. `offline_access` uses `labels.offlineContinuation`, whose 15 days are the default of `OAUTH_REFRESH_TOKEN_TTL_SEC`: override it if your server sets another value. The issuer and the resource are folded under `labels.technicalDetailsLabel`.
+
+Named slots: `branding` (client logo / name override), `scope-description` (explanations of the described scopes), `footer` (custom legal copy).
 
 ```svelte
 <script lang="ts">

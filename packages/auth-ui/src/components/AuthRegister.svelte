@@ -3,6 +3,7 @@
   import { Alert, Button, Input, Typography } from '@sentropic/design-system-svelte';
   import {
     createDefaultAuthUiLabels,
+    formatRateLimitedError,
     normalizeAuthEmail,
     type AuthUiError,
     type AuthUiFederationProvider,
@@ -55,16 +56,14 @@
   }: Props = $props();
 
   const resolvedLabels = $derived(createDefaultAuthUiLabels(labels ?? {}));
+  const CODE_LENGTH = 6;
+  const emptyCode = () => Array<string>(CODE_LENGTH).fill('');
 
-  // BR-39r L4 (C3, invite fall-through): only a SYNTACTIC `sit_`-prefixed preset token is treated as
+  // BR-39r L4 (C3, invite fall-through): only a SYNTACTIC `sit_`-prefixed token is treated as
   // an invite. When the server later rejects the invite it answers with the GENERIC
   // `email_verification_required` (never an `invalid_invite` signal); the component then silently
   // falls back to the cold email-first register, indistinguishable from a normal registration.
   const INVITE_TOKEN_PREFIX = 'sit_';
-  const isInvitePreset =
-    skipEmailVerification &&
-    typeof presetVerificationToken === 'string' &&
-    presetVerificationToken.startsWith(INVITE_TOKEN_PREFIX);
 
   // The fetch transport surfaces the raw server payload `{ error: { code, message } }` in
   // `AuthUiError.cause`; the generic invalid-invite outcome is `error.code === 'email_verification_required'`.
@@ -74,7 +73,7 @@
   };
 
   let email = $state(presetEmail ?? '');
-  let codeDigits = $state<string[]>(['', '', '', '', '', '']);
+  let codeDigits = $state(emptyCode());
   let loading = $state(false);
   let error = $state('');
   let success = $state('');
@@ -103,7 +102,11 @@
   }
 
   function reportError(err: AuthUiError, fallback: string): void {
-    error = err.message || fallback;
+    // A 429 keeps the current step and its proof (verified code, email) untouched:
+    // only the localized wait replaces the raw status.
+    error = err.code === 'rate_limited'
+      ? formatRateLimitedError(resolvedLabels, err.retryAfterSeconds)
+      : err.message || fallback;
     onError?.(err);
   }
 
@@ -123,6 +126,12 @@
     loading = false;
     if (!result.ok) {
       reportError(result.error, resolvedLabels.registerErrorSendCode);
+      if (result.error.code === 'rate_limited') {
+        // A code from an earlier request may still be inside its 10-minute life:
+        // open the code step so the person can finish with it.
+        step = 'code';
+        await focusCodeInput(0);
+      }
       return;
     }
     success = resolvedLabels.registerSuccessCodeSent;
@@ -130,14 +139,19 @@
     await focusCodeInput(0);
   }
 
-  function updateDigit(index: number, value: string): void {
-    const digit = value.replace(/[^0-9]/g, '').slice(0, 1);
-    codeDigits[index] = digit;
-    if (digit && index < 5) {
-      void focusCodeInput(index + 1);
+  function updateDigit(index: number, input: HTMLInputElement): void {
+    const digits = input.value.replace(/[^0-9]/g, '');
+    const digit = digits.slice(0, 1);
+    input.value = digit;
+    if (index === 0 && digits.length >= CODE_LENGTH) {
+      applyCode(digits);
+      return;
     }
-    if (codeString.length === 6 && !loading) {
-      setTimeout(() => void handleCodeSubmit(), 100);
+    codeDigits[index] = digit;
+    if (codeString.length === CODE_LENGTH) {
+      void handleCodeSubmit();
+    } else if (digit && index < CODE_LENGTH - 1) {
+      void focusCodeInput(index + 1);
     }
   }
 
@@ -147,28 +161,31 @@
       void focusCodeInput(index - 1);
     } else if (event.key === 'ArrowLeft' && index > 0) {
       void focusCodeInput(index - 1);
-    } else if (event.key === 'ArrowRight' && index < 5) {
+    } else if (event.key === 'ArrowRight' && index < CODE_LENGTH - 1) {
       void focusCodeInput(index + 1);
     }
   }
 
   function handleCodePaste(event: ClipboardEvent): void {
     event.preventDefault();
-    const pasted = event.clipboardData?.getData('text') ?? '';
-    const digits = pasted.replace(/[^0-9]/g, '').slice(0, 6).split('');
+    applyCode((event.clipboardData?.getData('text') ?? '').replace(/[^0-9]/g, ''));
+  }
+
+  function applyCode(value: string): void {
+    const digits = value.slice(0, CODE_LENGTH).split('');
     digits.forEach((digit, index) => {
       codeDigits[index] = digit;
     });
-    if (digits.length === 6 && !loading) {
-      setTimeout(() => void handleCodeSubmit(), 100);
+    if (digits.length === CODE_LENGTH) {
+      void handleCodeSubmit();
     } else {
-      void focusCodeInput(Math.min(digits.length, 5));
+      void focusCodeInput(digits.length);
     }
   }
 
   async function handleCodeSubmit(event?: SubmitEvent): Promise<void> {
     event?.preventDefault();
-    if (loading || codeString.length !== 6) {
+    if (step !== 'code' || loading || codeString.length !== CODE_LENGTH) {
       return;
     }
     loading = true;
@@ -182,12 +199,29 @@
     loading = false;
     if (!result.ok) {
       reportError(result.error, result.error.message);
-      codeDigits = ['', '', '', '', '', ''];
-      await focusCodeInput(0);
+      if (result.error.code !== 'rate_limited') {
+        codeDigits = emptyCode();
+        await focusCodeInput(0);
+      }
       return;
     }
     verificationToken = result.value.verificationToken;
     step = 'webauthn';
+  }
+
+  // An expired or consumed proof collapses into the generic
+  // `email_verification_required`: go back to the email step (silently when the
+  // dropped proof is an invitation, with the expired-code label when it came from
+  // a mailed code) so a fresh code finishes.
+  function backToEmailForExpiredProof(err: AuthUiError): boolean {
+    if (!isEmailVerificationRequired(err)) return false;
+    const droppedInvite = verificationToken.startsWith(INVITE_TOKEN_PREFIX);
+    verificationToken = '';
+    codeDigits = emptyCode();
+    step = 'email';
+    success = '';
+    error = droppedInvite ? '' : resolvedLabels.registerErrorCodeExpired;
+    return true;
   }
 
   async function handleWebAuthnRegister(): Promise<void> {
@@ -201,14 +235,7 @@
       deviceName,
     });
     if (!optionsResult.ok) {
-      // BR-39r L4: an invalid/expired/consumed invite collapses into the generic
-      // `email_verification_required` (C3). When we opened in invite mode, fall back silently to the
-      // cold email-first step (NO invalid-invite message) so the user can still register normally.
-      if (isInvitePreset && isEmailVerificationRequired(optionsResult.error)) {
-        verificationToken = '';
-        error = '';
-        success = '';
-        step = 'email';
+      if (backToEmailForExpiredProof(optionsResult.error)) {
         loading = false;
         return;
       }
@@ -238,6 +265,7 @@
     });
     loading = false;
     if (!verifyResult.ok) {
+      if (backToEmailForExpiredProof(verifyResult.error)) return;
       reportError(verifyResult.error, verifyResult.error.message);
       return;
     }
@@ -248,7 +276,7 @@
 
   function backToEmail(): void {
     step = 'email';
-    codeDigits = ['', '', '', '', '', ''];
+    codeDigits = emptyCode();
   }
 </script>
 
@@ -301,19 +329,22 @@
         disabled
       />
       <div class="auth-ui-field">
-        <label class="auth-ui-label" for="auth-ui-code-0">{resolvedLabels.registerCodeLabel}</label>
-        <div class="auth-ui-code-row" onpaste={handleCodePaste}>
-          {#each codeDigits as _, index (index)}
+        <label id="auth-ui-code-label" class="auth-ui-label" for="auth-ui-code-0">{resolvedLabels.registerCodeLabel}</label>
+        <div class="auth-ui-code-row" role="group" aria-labelledby="auth-ui-code-label" onpaste={handleCodePaste}>
+          {#each codeDigits as digit, index (index)}
             <input
               id={`auth-ui-code-${index}`}
               type="text"
               inputmode="numeric"
-              maxlength="1"
+              maxlength={index === 0 ? CODE_LENGTH : 1}
+              aria-label={resolvedLabels.registerCodeDigitLabel
+                ?.replace('{index}', String(index + 1))
+                .replace('{total}', String(codeDigits.length))}
               disabled={loading}
-              bind:value={codeDigits[index]}
-              oninput={(e) => updateDigit(index, e.currentTarget.value)}
+              value={digit}
+              oninput={(e) => updateDigit(index, e.currentTarget)}
               onkeydown={(e) => handleCodeKeydown(index, e)}
-              autocomplete="off"
+              autocomplete={index === 0 ? 'one-time-code' : 'off'}
               class="auth-ui-code-input"
             />
           {/each}
@@ -323,7 +354,7 @@
       {#if error}
         <Alert tone="error" title={error} />
       {/if}
-      <Button variant="primary" type="submit" disabled={loading || codeString.length !== 6}>
+      <Button variant="primary" type="submit" disabled={loading || codeString.length !== CODE_LENGTH}>
         {loading ? resolvedLabels.registerVerifyingCode : resolvedLabels.registerVerifyCode}
       </Button>
       <Button variant="secondary" type="button" onclick={backToEmail}>
@@ -364,7 +395,11 @@
     border: 2px solid var(--st-color-border, #d1d5db);
     border-radius: var(--st-radius-lg, 0.5rem);
   }
-  .auth-ui-code-input:focus { outline: none; border-color: var(--st-color-primary, #4f46e5); box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.15); }
+  .auth-ui-code-input:focus {
+    border-color: var(--st-component-control-focusRing, var(--st-semantic-border-interactive, currentColor));
+    outline: 2px solid var(--st-component-control-focusRing, var(--st-semantic-border-interactive, currentColor));
+    outline-offset: 1px;
+  }
   .auth-ui-code-input:disabled { opacity: 0.5; cursor: not-allowed; }
   .auth-ui-actions { text-align: center; }
 </style>
