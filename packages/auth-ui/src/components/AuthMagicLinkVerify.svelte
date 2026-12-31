@@ -4,6 +4,7 @@
   import {
     createAuthUiError,
     createDefaultAuthUiLabels,
+    formatRateLimitedError,
     type AuthUiError,
     type AuthUiLabels,
     type AuthUiSession,
@@ -60,7 +61,9 @@
     loading = false;
 
     if (!result.ok) {
-      error = result.error.message || resolvedLabels.magicLinkErrorVerifyFailed;
+      error = result.error.code === 'rate_limited'
+        ? formatRateLimitedError(resolvedLabels, result.error.retryAfterSeconds)
+        : result.error.message || resolvedLabels.magicLinkErrorVerifyFailed;
       onError?.(result.error);
       return;
     }

@@ -8,7 +8,7 @@ const WORDS = {
 } as const;
 
 const count = (nodes: readonly PaneItem[], own: PaneItem['own']): number =>
-  nodes.reduce((sum, node) => sum + Number(node.own === own) + count(node.children, own), 0);
+  nodes.reduce((sum, node) => sum + Number(node.own === own) + Number(node.lead?.own === own) + count(node.children, own), 0);
 
 /** What a folded line says aloud after its name: its sign alone does not reach a person who listens. */
 export function saidBelow(name: string, children: readonly PaneItem[], signal: PaneItem['decision'], locale: Locale): string {
@@ -23,7 +23,7 @@ export function nameGroups(root: Element, nodes: readonly PaneItem[], open: read
   const lines = new Map([...root.querySelectorAll<HTMLElement>('[data-row]')].map(line => [line.dataset.row, line]));
   (function walk(list: readonly PaneItem[]) {
     for (const node of list) {
-      if (node.kind !== 'agent') {
+      if (node.kind !== 'agent' && !node.lead) {
         const said = saidBelow(node.label, node.children, open.includes(node.key) ? null : node.decision, locale);
         const line = lines.get(node.key)?.querySelector(':scope > .groupLine > .group');
         if (line && line.getAttribute('aria-label') !== said) line.setAttribute('aria-label', said);

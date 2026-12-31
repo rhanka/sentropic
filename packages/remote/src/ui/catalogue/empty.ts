@@ -24,7 +24,13 @@ export function shellQuoted(value: unknown): string | undefined {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-export const shareCommand = "h2a remote on 'SESSION_NAME' --confirm on";
+const shareCommand = "h2a remote on 'SESSION_NAME' --confirm on";
+
+export interface RepositoryPanel {
+  readonly name: string;
+  readonly message: MessageKey;
+  readonly choices?: readonly { readonly id: string; readonly name: string }[];
+}
 
 /**
  * What starts Remote again on its workstation, step by step. Nothing without every value of the site: production does not
@@ -36,11 +42,12 @@ export function restartCommands(site: Partial<SiteConnection> = {}): readonly st
   return [values.map(({ name, value }) => `export ${name}=${value}`).join('\n'), 'h2a remote down', 'h2a remote up --confirm up'];
 }
 
-export function sessionEmptyState(doc: Document) {
+export function sessionEmptyState(doc: Document, openSession?: (id: string) => void) {
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string) => Object.assign(doc.createElement(tag), { className });
   const panel = Object.assign(make('section', 'st-empty-state'), { hidden: true });
   const content = make('div', 'st-empty-state__content');
   const title = make('h2', 'st-empty-state__title');
+  title.tabIndex = -1;
   const message = make('p', 'st-empty-state__message');
   message.setAttribute('aria-live', 'polite');
   content.append(title, message);
@@ -53,7 +60,8 @@ export function sessionEmptyState(doc: Document) {
   let site: Partial<SiteConnection> | undefined;
   let commands: string | undefined;
   let drawn = '';
-  let state: { visible: boolean; missing?: Absence; available: boolean; resuming: boolean } = { visible: false, available: false, resuming: false };
+  let state: { visible: boolean; missing?: Absence; available: boolean; resuming: boolean; repository?: RepositoryPanel } =
+    { visible: false, available: false, resuming: false };
   const copy = action(doc.createElement('div'), 'empty.copy', async () => {
     if (commands === undefined) return;
     const copied = commands;
@@ -90,37 +98,48 @@ export function sessionEmptyState(doc: Document) {
   }
 
   function render() {
-    const { visible, missing, available, resuming } = state;
-    const steps = missing === 'workstation.late' && !resuming ? restartCommands(site) : undefined;
+    const { visible, missing, available, resuming, repository } = state;
+    const steps = missing === 'workstation.late' && !resuming && !repository ? restartCommands(site) : undefined;
     panel.hidden = !visible;
-    panel.classList.toggle("remote-select", available && !missing && !resuming);
+    panel.classList.toggle("remote-select", available && !missing && !resuming && !repository);
     guide.hidden = visible || !steps;
     if (guide.hidden) guide.open = false;
-    setText(title, resuming ? 'terminal.resuming' : missing ? 'empty.none' : available ? 'empty.select' : 'empty.waiting');
-    setText(message, resuming ? 'empty.resuming' : missing ?? (available ? 'empty.open' : 'empty.share'));
-    commands = steps?.join('\n') ?? (visible && !resuming && !missing && !available ? shareCommand : undefined);
+    if (repository) {
+      if (title.textContent !== repository.name) title.textContent = repository.name;
+      setText(message, repository.message);
+    } else {
+      setText(title, resuming ? 'terminal.resuming' : missing ? 'empty.none' : available ? 'empty.select' : 'empty.waiting');
+      setText(message, resuming ? 'empty.resuming' : missing ?? (available ? 'empty.open' : 'empty.share'));
+    }
+    commands = repository ? undefined : steps?.join('\n') ?? (visible && !resuming && !missing && !available ? shareCommand : undefined);
     // Drawn again only for something else: a person can be reading these commands, or selecting them.
-    const next = JSON.stringify([localeOf(doc), commands, visible]);
+    const next = JSON.stringify([localeOf(doc), commands, visible, repository?.choices]);
     if (next === drawn) return;
     drawn = next;
     feedback.textContent = '';
     setText(copy, 'empty.copy');
     setText(summary, 'empty.guide');
-    const shown = steps ? [says('empty.lines'), block(steps), copy, feedback, says('empty.redo'), says('empty.shareAgain'), block([shareCommand])]
+    const shown: HTMLElement[] = steps ? [says('empty.lines'), block(steps), copy, feedback, says('empty.redo'), says('empty.shareAgain'), block([shareCommand])]
       : commands === undefined ? [] : [block([commands], false), copy, feedback];
+    if (visible && repository?.choices?.length) {
+      const choices = make('div', 'st-filterBar remote-repository-choices');
+      for (const { id, name } of repository.choices) action(choices, { text: name }, () => openSession?.(id));
+      shown.push(choices);
+    }
     guide.replaceChildren(summary, ...(visible ? [] : shown));
     panel.replaceChildren(content, ...(visible ? shown : []));
   }
 
   return {
     panel, guide,
+    focus() { if (!panel.hidden) title.focus(); },
     setSiteConnection(values: Partial<SiteConnection>) {
       site = values;
       render();
     },
     /** `visible`: no session is open. `missing`: the workstation is gone. `resuming`: the site comes back by itself. */
-    update(visible: boolean, missing: Absence | undefined, available: boolean, resuming: boolean) {
-      state = { visible, missing, available, resuming };
+    update(visible: boolean, missing: Absence | undefined, available: boolean, resuming: boolean, repository?: RepositoryPanel) {
+      state = { visible, missing, available, resuming, repository };
       render();
     },
   };

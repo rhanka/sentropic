@@ -26,7 +26,9 @@ export interface OAuthConsentLabels {
   resourceLabel: string;
   defaultAudienceLabel: string;
   offlineContinuation: string;
-  offlineWithdrawal: string;
+  technicalDetailsLabel: string;
+  /** Template for a scope without a description; `{name}` is the scope name. */
+  unknownScope: string;
   approve: string;
   approving: string;
   deny: string;
@@ -38,3 +40,15 @@ export interface OAuthConsentLabels {
   scopesTitle: string;
   title: string;
 }
+
+/** The description of a known scope; `offline_access` is described by the continuation text. */
+export const findOAuthScopeDescription = (labels: OAuthConsentLabels, scope: string): string | undefined => {
+  const descriptions: Record<string, string> = {
+    offline_access: labels.offlineContinuation, ...labels.scopeDescriptions,
+  };
+  return (Object.hasOwn(descriptions, scope) && descriptions[scope]) || undefined;
+};
+
+/** The one line shown for a scope: its description, or its name when it has none. */
+export const describeOAuthScope = (labels: OAuthConsentLabels, scope: string): string =>
+  findOAuthScopeDescription(labels, scope) ?? labels.unknownScope.replace('{name}', () => scope);

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.38.23
+
+- Count the cached prompt of a Claude Code run in the input tokens, as on the
+  direct path. Only the new part was counted: a real run reported 5 tokens
+  instead of 4,080.
+- Add Claude Opus 5.6 and Claude Sonnet 5.6 to the model catalogue.
+
 ## 0.38.22
 
 - Add browser PKCE enrollment and renewal for applications authorized by

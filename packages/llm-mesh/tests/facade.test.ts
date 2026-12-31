@@ -342,7 +342,9 @@ describe('createLlmMesh', () => {
     ['claude-opus-5-5', 'Opus 5.5'],
     ['claude-sonnet-5-5', 'Sonnet 5.5'],
     ['claude-haiku-5-5', 'Haiku 5.5'],
-  ])('exposes real Claude 5.5 profile %s on anthropic with verified efforts', (modelId, label) => {
+    ['claude-opus-5-6', 'Opus 5.6'],
+    ['claude-sonnet-5-6', 'Sonnet 5.6'],
+  ])('exposes real Claude profile %s on anthropic with verified efforts', (modelId, label) => {
     const profile = getModelProfile('anthropic', modelId);
     expect(profile).toMatchObject({
       providerId: 'anthropic', modelId, label, reasoningTier: 'advanced',

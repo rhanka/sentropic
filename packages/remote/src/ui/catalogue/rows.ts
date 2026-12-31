@@ -182,7 +182,7 @@ export function sessionGroups(doc: Document, entries: readonly Entry[], omitted:
       parentId: row.parentSid && localIds.get(JSON.stringify([entry.nodeId, row.parentSid])),
       portfolioName: readable(row.portfolioName, row.portfolioId) || undefined,
       portfolioId: typeof row.portfolioId === 'string' && row.portfolioId.trim() ? row.portfolioId : undefined,
-      portfolioOrder: row.portfolioOrder, repoId: readable(row.workspaceLabel, row.repoId) ? row.repoId : undefined, repoOrder: row.repoOrder,
+      portfolioOrder: row.portfolioOrder, repoId: row.repoId, repoOrder: row.repoOrder,
       received: ranks.get(id), unshared: row.excluded || undefined, mark: markOf(doc, entry, status),
       // A repository label is specific to this share, even when a personal workspace ID is shared.
       workspaceId: workspace ? row.workspaceId : undefined, workspaceName: workspace || readable(row.workspaceLabel, row.workspaceId),

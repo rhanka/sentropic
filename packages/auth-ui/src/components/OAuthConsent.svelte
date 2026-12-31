@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Alert, Button, Typography } from '@sentropic/design-system-svelte';
+  import { Alert, Button, Collapsible, Typography } from '@sentropic/design-system-svelte';
   import {
     createDefaultOAuthConsentLabels,
+    describeOAuthScope,
+    findOAuthScopeDescription,
     type AuthUiError,
     type OAuthConsentDetails,
     type OAuthConsentLabels,
@@ -87,30 +89,38 @@
     <section class="auth-ui-section" aria-labelledby="oauth-consent-scopes">
       <Typography variant="body-sm" weight="semibold" id="oauth-consent-scopes">{resolvedLabels.scopesTitle}</Typography>
       <ul class="auth-ui-scope-list">
-        {#each details.scopes as scope (scope)}
+        {#each [...new Set(details.scopes)] as scope (scope)}
           <li class="auth-ui-scope-list__item">
-            <strong>{scope}</strong>
-            <slot name="scope-description" scope={scope}>
-              <span>{resolvedLabels.scopeDescriptions[scope] ?? scope}</span>
-            </slot>
+            {#if findOAuthScopeDescription(resolvedLabels, scope)}
+              <slot name="scope-description" scope={scope}>
+                <span>{describeOAuthScope(resolvedLabels, scope)}</span>
+              </slot>
+            {:else}
+              <!-- Outside the slot: a host cannot leave out an access it does not know. -->
+              <span>{describeOAuthScope(resolvedLabels, scope)}</span>
+            {/if}
           </li>
         {/each}
       </ul>
     </section>
 
     <section class="auth-ui-section">
-      {#if details.offline}
-        <Typography variant="body-sm" weight="semibold">{resolvedLabels.issuerLabel}</Typography>
-        <p>{details.offline.issuer}</p>
-        <Typography variant="body-sm" weight="semibold">
-          {details.offline.resource ? resolvedLabels.resourceLabel : resolvedLabels.defaultAudienceLabel}
-        </Typography>
-        <p>{details.offline.audience}</p>
-        <p>{resolvedLabels.offlineContinuation}</p>
-        <p>{resolvedLabels.offlineWithdrawal}</p>
+      {#if details.offline && !details.scopes.includes('offline_access')}
+        <p class="auth-ui-value">{resolvedLabels.offlineContinuation}</p>
       {/if}
       <Typography variant="body-sm" weight="semibold">{resolvedLabels.redirectUriLabel}</Typography>
-      <p class="auth-ui-redirect-uri">{details.redirectUri}</p>
+      <p class="auth-ui-value">{details.redirectUri}</p>
+      {#if details.offline}
+        <!-- The trigger is a native button: folded at first, opened with Enter or Space. -->
+        <Collapsible title={resolvedLabels.technicalDetailsLabel}>
+          <Typography variant="body-sm" weight="semibold">{resolvedLabels.issuerLabel}</Typography>
+          <p class="auth-ui-value">{details.offline.issuer}</p>
+          <Typography variant="body-sm" weight="semibold">
+            {details.offline.resource ? resolvedLabels.resourceLabel : resolvedLabels.defaultAudienceLabel}
+          </Typography>
+          <p class="auth-ui-value">{details.offline.audience}</p>
+        </Collapsible>
+      {/if}
     </section>
 
     {#if decisionAction}
@@ -180,9 +190,9 @@
     font-size: 0.875rem;
   }
   .auth-ui-scope-list__item span {
-    color: var(--st-color-text-muted, #6b7280);
+    overflow-wrap: anywhere;
   }
-  .auth-ui-redirect-uri {
+  .auth-ui-value {
     margin: 0;
     overflow-wrap: anywhere;
     font-size: 0.875rem;

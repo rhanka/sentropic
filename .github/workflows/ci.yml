@@ -2029,6 +2029,14 @@ jobs:
           name: remote-composer-screenshots
           overwrite: true
           path: tmp/remote-login-shots/remote-composer-*.png
+      - name: Upload Remote pane screenshots
+        if: ${{ !cancelled() && matrix.suite == 'remote-browser' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: remote-pane-screenshots
+          overwrite: true
+          if-no-files-found: error
+          path: tmp/remote-login-shots/remote-pane-*.png
       - name: Upload Remote Markdown screenshots
         if: ${{ !cancelled() && matrix.suite == 'remote-browser' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

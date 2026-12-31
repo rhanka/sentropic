@@ -396,3 +396,45 @@ describe('fixed-port 127.0.0.1 loopback callback (public client only)', () => {
     }
   });
 });
+
+describe('callback-id marker (public native client, port-less http://127.0.0.1 only)', () => {
+  const ENTRY = 'http://127.0.0.1/oauth/callback/{callback-id}';
+  const publicEnv: NodeJS.ProcessEnv = {
+    OAUTH_CLIENT_ID: 'pages-mcp', OAUTH_CLIENT_NAME: 'Pages MCP', OAUTH_CLIENT_TOKEN_AUTH: 'none',
+  };
+
+  it('stores the marker verbatim next to exact addresses for a public client', () => {
+    const uris = ['http://127.0.0.1/callback', 'http://127.0.0.1/callback/dVofgff1j-l4', ENTRY,
+      'https://antigravity.google/oauth-callback'];
+    expect(buildOAuthClientRegistration({ ...publicEnv, OAUTH_CLIENT_REDIRECT_URIS: uris.join(',') }).redirectUris)
+      .toEqual(uris);
+  });
+
+  it('refuses the marker for a confidential client', () => {
+    expect(() => buildOAuthClientRegistration({ ...baseEnv, OAUTH_CLIENT_REDIRECT_URIS: ENTRY })).toThrow(/patterns/);
+  });
+
+  it.each([
+    'http://127.0.0.1:5000/oauth/callback/{callback-id}',
+    'http://localhost/oauth/callback/{callback-id}',
+    'http://localhost:33418/oauth/callback/{callback-id}',
+    'http://[::1]/oauth/callback/{callback-id}',
+    'http://127.0.0.1.evil.test/oauth/callback/{callback-id}',
+    'http://a@127.0.0.1/oauth/callback/{callback-id}',
+    'https://127.0.0.1/oauth/callback/{callback-id}',
+    'https://client.test/oauth/callback/{callback-id}',
+    'http://127.0.0.1/{callback-id}',
+    'http://127.0.0.1/{callback-id}/callback',
+    'http://127.0.0.1/oauth/{callback-id}/{callback-id}',
+    'http://127.0.0.1/oauth/callback/x{callback-id}',
+    'http://127.0.0.1/oauth/callback/{callback-id}/',
+    'http://127.0.0.1/oauth/callback/{callback-id}?x=1',
+    'http://127.0.0.1/oauth/callback?id={callback-id}',
+    'http://127.0.0.1/oauth/callback/{id}',
+    'http://127.0.0.1/oauth/callback/{',
+    'http://127.0.0.1/oauth/callback/*',
+    'https://client.test/*',
+  ])('refuses %s for a public client', (uri) => {
+    expect(() => buildOAuthClientRegistration({ ...publicEnv, OAUTH_CLIENT_REDIRECT_URIS: uri })).toThrow(/patterns/);
+  });
+});

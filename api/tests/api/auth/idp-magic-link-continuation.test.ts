@@ -227,14 +227,14 @@ describe('IdP magic-link sign-in with server-side continuation', () => {
       vi.setSystemTime(t0);
       const idp = createIdpApp();
 
-      // 1. T0: authorize seals continue with 600s TTL (expires at T0 + 10 min)
+      // 1. T0: authorize seals continue for a person who is not signed in (expires at T0 + 120 min)
       const authorizeRes = await idp.request(buildIdpAuthorizeUrl(MAGIC_CLIENT_ID));
       expect(authorizeRes.status).toBe(302);
       const continuation = new URL(authorizeRes.headers.get('location') ?? '').searchParams.get('continue')!;
       expect(continuation).toBeTruthy();
 
-      // 2. T0 + 2 min: magic-link request stores expires_at = min(mail.expiresAt, sealed.expiresAt) = T0 + 10 min
-      vi.setSystemTime(t0 + 2 * 60_000);
+      // 2. T0 + 115 min: magic-link request stores expires_at = min(mail.expiresAt, sealed.expiresAt) = T0 + 120 min
+      vi.setSystemTime(t0 + 115 * 60_000);
       const requestRes = await idp.request('http://localhost:9199/api/v1/auth/magic-link/request', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -248,10 +248,10 @@ describe('IdP magic-link sign-in with server-side continuation', () => {
         .from(magicLinkContinuations)
         .where(eq(magicLinkContinuations.tokenHash, sha256Hex(token)));
       expect(stored).toBeDefined();
-      expect(stored!.expiresAt.getTime()).toBe(t0 + 10 * 60_000);
+      expect(stored!.expiresAt.getTime()).toBe(t0 + 120 * 60_000);
 
-      // 3. T0 + 11 min: sealed state has expired while the 10-min mail token (T0 + 12 min) is still valid
-      vi.setSystemTime(t0 + 11 * 60_000);
+      // 3. T0 + 121 min: sealed state has expired while the 10-min mail token (T0 + 125 min) is still valid
+      vi.setSystemTime(t0 + 121 * 60_000);
       const verifyRes = await idp.request('http://localhost:9199/api/v1/auth/magic-link/verify', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
