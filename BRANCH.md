@@ -55,4 +55,4 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
   - [x] Add the five-site Chromium trial to the candidate workflow.
   - [x] Package 0.9.1 with the installation guide, permissions and checksums.
   - [x] Apply the 0.9.1 review corrections and prepare the 0.9.2 candidate.
-  - [ ] Pass the GitHub Chromium trial.
+  - [x] Pass the GitHub Chromium trial.
