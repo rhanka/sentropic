@@ -7,8 +7,14 @@ export const artifactId = typeof document === 'undefined' ? undefined : document
 const pageQuery = artifactId ? '?' + new URLSearchParams({ pageId: artifactId }) : '';
 
 class RequestError extends Error {
-  constructor(readonly status: number, readonly code?: string, readonly bundle?: { reason: string; path: string | null }) {
+  readonly status: number;
+  readonly code?: string;
+  readonly bundle?: { reason: string; path: string | null };
+  constructor(status: number, code?: string, bundle?: RequestError['bundle']) {
     super(`Pages request failed (${status}).`);
+    this.status = status;
+    this.code = code;
+    this.bundle = bundle;
   }
 }
 

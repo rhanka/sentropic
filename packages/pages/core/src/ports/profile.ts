@@ -32,7 +32,11 @@ export type BundleReason = 'file-type' | 'file-content' | 'file-path' | 'file-tw
 export type BundleIssue = { reason: BundleReason; path: string | null; message: string };
 
 export class InvalidBundle extends Error {
-  constructor(readonly issue: BundleIssue) { super(issue.message); }
+  readonly issue: BundleIssue;
+  constructor(issue: BundleIssue) {
+    super(issue.message);
+    this.issue = issue;
+  }
 }
 
 export function bundleError(assets: readonly Asset[], requireEntry: boolean): string {
