@@ -31,6 +31,9 @@ same way, on bytes, and check that the first occurrence is the intended place: `
 
 The application selects gzip for HTML, CSS, JavaScript, JSON and SVG from 1 KiB when the client accepts it.
 Both locations share the storage rules and reader insertion. The gzip location uses level 5 and four 8 KiB buffers.
+nginx checks the type and refuses ranges on the gzip target. It admits gzip below 350 active transfers
+across both locations. The plain target admits up to 500 and both share the 256-per-account limit.
+At a connection limit nginx returns the existing 503 with `Retry-After: 5`.
 The application supplies one `Vary` value containing `Accept-Encoding` for eligible files.
 
 `nginx.conf`, `private-files.conf` and `private-object.conf` are generic and mounted unchanged. `installation.conf` holds what depends on
@@ -40,7 +43,8 @@ form the whole `/etc/nginx`. `sndbuf=32k` in `listen` bounds the memory of slow 
 line and the stop signal of its image: no `command`, no `args`.
 `contract-vectors.json` holds valid and invalid answers for the tests of an application or of another engine.
 
-The bench includes 500 slow gzip connections and one- and ten-page CPU samples at 200m.
+The bench offers 500 slow readers to the gzip location, gates nginx peak memory below 210 MiB,
+and samples CPU for one and ten pages at 200m.
 
     make -f packages/artifacts/nginx/bench.mk test-private-files ENV=test-ci-private-files
 
