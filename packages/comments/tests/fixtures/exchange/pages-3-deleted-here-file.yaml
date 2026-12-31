@@ -1,0 +1,33 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: an older export of the same page, where the message is still there.
+# Expected: already there 1, deleted here 1, added 0. The page does not change.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 9d02f6c8-c750-43d8-bf69-e8a6b17ca23d
+    created: 2027-03-19T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-xc08to"
+      quote: "Saturday morning"
+      label: "2. Compost, paragraph 1"
+    messages:
+      - id: b481e957-841e-4cb9-961f-fe240e08e721
+        name: "Ada R."
+        key: 39e78323-c3cc-43be-9a5d-dc3e2205ec39
+        created: 2027-03-19T08:00:00.000Z
+        rev: 1
+        text: "Nine or ten?"
+      - id: 1021dd3e-264e-4b64-b9f4-eddd008a7c49
+        name: "Tomas K."
+        key: 37271acc-a373-41b8-8b9c-3b1a0afbc5a2
+        created: 2027-03-19T08:20:00.000Z
+        rev: 1
+        text: "Nine is fine."
