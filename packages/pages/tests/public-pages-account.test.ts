@@ -35,6 +35,9 @@ test('a blocked account closes all its public pages at once, and a new sign-in d
   const shown = await call(`/p/${mine[1]}/visibility?to=block`, { headers: { Cookie: admin } });
   assert.match(shown.body, /<\/svg>Compte bloqué<\/h1><p><strong>Page<\/strong><\/p>/);
 
+  const question = await call(`/p/${mine[1]}/visibility?to=unblock`, { headers: { Cookie: admin } });
+  assert.match(question.body, /<\/svg>Débloquer le compte \?<\/h1>/);
+
   const again = await sign('owner');
   assert.deepEqual(await open(), [false, false, false, true]);
   assert.equal((await publish(again)).status, 403);

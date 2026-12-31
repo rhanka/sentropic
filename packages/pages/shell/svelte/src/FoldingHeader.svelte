@@ -189,9 +189,9 @@
 {#if tip && !pinned && canDetach}
   <div class="header-tip">
     <Notification locale={$locale} dismissible onDismiss={() => { tip = false; }} title={mouse.current
-      ? $translate(`Pour revoir l’en-tête, laissez la souris tout en haut ou appuyez sur ${shortcut}.`,
+      ? $translate(`Pour revoir l’en-tête, laisse la souris tout en haut ou appuie sur ${shortcut}.`,
         `To show the header, rest the mouse at the very top or press ${shortcut}.`)
-      : $translate("Pour revoir l’en-tête, touchez un espace libre tout en haut.",
+      : $translate("Pour revoir l’en-tête, touche un espace libre tout en haut.",
         'To show the header, tap a blank space at the very top.')} />
   </div>
 {/if}

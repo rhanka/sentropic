@@ -322,8 +322,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
         (entry.status === 'pending' || entry.status === 'applied' || entry.status === 'unconfirmed') &&
         entry.content.trim() === text.trim());
       const echo = matches.find(entry => entry.status === 'applied') ?? (matches.length === 1 ? matches[0] : undefined);
-      // An ambiguous echo can place a retry after its receipt. It cannot settle the draft.
-      if (!echo && current?.retryOf && delivery?.place === place && matches.includes(delivery)) current.echo ??= key;
+      // An ambiguous echo can place a send after its receipt. It cannot settle the draft.
+      if (!echo && current && delivery?.place === place && matches.includes(delivery)) current.echo ??= key;
       if (echo?.place !== place) return;
       if (echo.status === 'applied') { echo.echo = key; return; }
       const { sent } = draft;
@@ -385,9 +385,11 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     get running() { return !context().plain && running() !== undefined; },
     /** The stop left, and the answer has not ended yet. */
     get stopping() { return halt !== undefined && halt.silent === undefined && context().turn?.key === halt.turn; },
-    edit(value: string) {
+    /** A receipt can arrive before the input method commits any text. */
+    protectDraft() { if (current) current.prefixChanged = true; },
+    edit(value: string, appended = false) {
       if ((current && outcome === 'uncertain') || draft.sent) return;
-      if (current && !value.startsWith(current.content)) current.prefixChanged = true;
+      if (current && (!appended || !value.startsWith(current.content))) current.prefixChanged = true;
       draft.text = value;
       if (!value) draft.unsure = undefined;
       if (!current) outcome = '';

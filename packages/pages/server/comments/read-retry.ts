@@ -11,7 +11,8 @@ const LAST_START_MS = 3000;
 const passing = new Set(['40001', '40P01', '55P03', '57014', '25P03']);
 // The store's own words, without a SQLSTATE when its time ran out between two queries.
 const passingConditions = new Set(['timeout', 'contention']);
-const failures = new AsyncLocalStorage<{ error?: unknown }>();
+interface FailureSlot { error?: unknown; last?: unknown; waits?: string }
+const failures = new AsyncLocalStorage<FailureSlot>();
 
 /** What the log may say of a failure: never its message, which can hold texts and identifiers. */
 function causeOf(error: unknown) {
@@ -25,9 +26,15 @@ function causeOf(error: unknown) {
 export async function noteFailure<T>(run: () => Promise<T>): Promise<T> {
   try { return await run(); } catch (error) {
     const read = failures.getStore();
-    if (read) read.error = error;
+    if (read) read.error = read.last = error;
     throw error;
   }
+}
+
+/** What this read is waiting for (`gate` or `shared`), logged when its time stops it; cleared once its attempt begins. */
+export function noteWait(waits?: string): void {
+  const read = failures.getStore();
+  if (read) read.waits = waits;
 }
 
 const incomplete = () => Response.json({ code: 'incomplete' }, { status: 503 });
@@ -38,35 +45,48 @@ const incomplete = () => Response.json({ code: 'incomplete' }, { status: 503 });
  */
 export async function withinReadTime(arrived: number, answer: (signal: AbortSignal) => Promise<Response>, ms = READ_MS): Promise<Response> {
   const stop = new AbortController();
+  // Shared with the retries inside `answer`, so a read stopped by this time still logs the cause it noted.
+  const failure: FailureSlot = {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<Response>((resolve) => {
     timer = setTimeout(() => {
       stop.abort();
-      console.error(JSON.stringify({ event: 'comments_read_failed', attempts: null, errorClass: 'ReadTimeout', sqlState: null, condition: null }));
+      const cause = causeOf(failure.last);
+      console.error(JSON.stringify({ event: 'comments_read_failed', attempts: null,
+        errorClass: failure.last ? cause.errorClass : 'ReadTimeout', sqlState: cause.sqlState,
+        condition: cause.condition ?? failure.waits ?? null }));
       resolve(incomplete());
     }, Math.max(0, arrived + ms - performance.now()));
   });
-  try { return await Promise.race([answer(stop.signal), late]); } finally { clearTimeout(timer); }
+  try { return await Promise.race([failures.run(failure, () => answer(stop.signal)), late]); } finally { clearTimeout(timer); }
 }
 
 /**
  * Makes a read again after a short random wait when it failed for a passing reason, until `signal` aborts.
- * Logs the class, the SQLSTATE and the store's condition of a last failure.
+ * When `canRetry` is given, a failure is made again only while it returns true (the read gate is idle):
+ * under load a timeout is answered at once instead of adding another read. A contention failure is made
+ * again under load too: it needs another transaction at the same moment. Logs a last failure's cause.
  */
-export async function retryRead(read: () => Promise<Response>, signal?: AbortSignal, arrived = performance.now()): Promise<Response> {
+export async function retryRead(read: () => Promise<Response>, signal?: AbortSignal, arrived = performance.now(),
+  canRetry?: () => boolean, sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))): Promise<Response> {
   const stopped = () => signal?.aborted === true;
   if (stopped()) return incomplete();
+  // Inside `withinReadTime` the slot is already there: reuse it instead of shadowing it, cleared per attempt.
+  const outer = failures.getStore();
   for (let attempt = 1; ; attempt += 1) {
-    const failure: { error?: unknown } = {};
-    const response = await failures.run(failure, read);
+    const failure: FailureSlot = outer ?? {};
+    if (outer) outer.error = undefined;
+    const response = await (outer ? read() : failures.run(failure, read));
     if (response.status !== 503) return response;
     const cause = causeOf(failure.error);
     const passes = cause.sqlState ? passing.has(cause.sqlState) : passingConditions.has(cause.condition ?? '');
-    if (attempt === ATTEMPTS || !passes || stopped() || performance.now() - arrived > LAST_START_MS) {
-      if (!stopped()) console.error(JSON.stringify({ event: 'comments_read_failed', attempts: attempt, ...cause }));
+    const conflict = cause.condition === 'contention' || cause.sqlState === '40001' || cause.sqlState === '40P01';
+    if (attempt === ATTEMPTS || !passes || stopped() || performance.now() - arrived > LAST_START_MS ||
+      (!conflict && canRetry !== undefined && !canRetry())) {
+      if (!stopped()) console.error(JSON.stringify({ event: 'comments_read_failed', attempts: attempt, ...cause, condition: cause.condition ?? failure.waits ?? null }));
       return response;
     }
-    await new Promise((resolve) => setTimeout(resolve, 20 + Math.random() * 80 * attempt));
+    await sleep(20 + Math.random() * 80 * attempt);
     if (stopped()) return response;
   }
 }

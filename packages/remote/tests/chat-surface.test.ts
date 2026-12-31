@@ -39,13 +39,14 @@ function surface() {
   function choose({ id }: RequestBlock, value: string) {
     events.dispatchEvent(new CustomEvent('st-permission-choice', { detail: { toolCallId: id, value } }));
   }
-  return { answers, render, choose, blocks: () => state.messages.flatMap(({ blocks }) => blocks) };
+  return { answers, render, choose, approval: () => view.approval, blocks: () => state.messages.flatMap(({ blocks }) => blocks) };
 }
 
 test('the projected card refuses stale gestures, unavailable handles and lifetime grants', () => {
-  const { answers, render, choose } = surface();
+  const { answers, render, choose, approval } = surface();
   const offer = permission();
   const first = render(offer);
+  assert.equal(approval(), 'chat.approval');
   assert.deepEqual(first.choices.map(choice => choice.value), ['allow-once', 'deny']);
   assert.equal(first.chosen, undefined);
   const next = render(offer, { revision: 5 });
@@ -115,10 +116,11 @@ test('an applied answer leaves only its receipt after the question expires or a 
 });
 
 test('one complete question preserves option order and cannot grant outside that list', () => {
-  const { answers, render, choose } = surface();
+  const { answers, render, choose, approval } = surface();
   const question = { header: 'System', question: 'Where?', multiSelect: false,
     options: [{ label: 'Zulu', description: 'First' }, { label: 'Alpha', description: 'Second' }] };
   const card = render(permission('AskUserQuestion', { questions: [question] }));
+  assert.equal(approval(), 'chat.question');
   assert.deepEqual(card.questions?.map(({ options }) => options.map(({ label, value }) => [label, value])), [[['Zulu', '0'], ['Alpha', '1']]]);
   for (const value of ['allow-once', '1', 'free', '[]', '[{"options":[2]}]', '[{"options":[0,1]}]', '[{"options":[1]},{"options":[0]}]', '[{"options":[1]}]']) choose(card, value);
   assert.deepEqual(answers, ['[{"options":[1]}]']);
@@ -172,7 +174,8 @@ test('a question that is not answered here is read whole, from its request or el
     const [shown, apart] = [[turn('turn', [...calls, request], end)], [turn('turn', calls, end), turn('ask', [request])]].map((messages) => {
       const { args = [], choices, disabled, toolName, detail, target, notice, labels } = surface().render(request, { answerable: [], messages });
       assert.deepEqual([choices, disabled, labels.fallbackAction], [[], true, 'Answer on your workstation.']);
-      return { toolName, title: labels.title, said: args.map((arg) => [arg.name, ...'lines' in arg ? arg.lines.map(({ text }) => text) : []]), detail, target, notice };
+      const said = args.map(arg => [arg.name, ...'lines' in arg ? arg.lines.map(({ text, description }) => String(text) + (description ?? '')) : []]);
+      return { toolName, title: labels.title, said, detail, target, notice };
     });
     assert.deepEqual(apart, shown, 'the same when the request has a turn of its own');
     return shown;
@@ -195,6 +198,14 @@ test('a question that is not answered here is read whole, from its request or el
   const cards = [[bash], [bash, call()]].map((calls, at) =>
     render(request, { answerable: [], messages: [{ ...turn('turn', calls), version: String(at) }, turn('ask', [request])] }));
   assert.deepEqual([cards.map(({ args }) => args?.length), cards[0].id === cards[1].id], [[undefined, 2], true], 'the call can be told after its request');
+
+  const workstation = surface();
+  const oneCall = [turn('turn', [call()]), turn('ask', [request])];
+  const isCovered = () => workstation.blocks().some(block => block.type === 'tool-call' && block.coveredByQuestion);
+  workstation.render(request, { answerable: [], messages: oneCall });
+  assert.deepEqual([workstation.approval(), isCovered()], ['chat.ask.terminal', true]);
+  workstation.render(request, { requests: [], answerable: [], messages: oneCall });
+  assert.deepEqual([workstation.approval(), isCovered()], ['chat.approval', false]);
 
   const mixed = surface();
   const unclear = { ...request, ...prompt };

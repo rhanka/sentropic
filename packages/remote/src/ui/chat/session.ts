@@ -171,7 +171,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       requests: shown, answerable, given: given.of, deliveries }));
     // The composer reads the catalogue's pending count through waiting().
     panes(available, requests.length);
-    panel.render(state === 'closed', !messages.length && banner.textContent !== '' && !actions.unread, state === 'live', refusedNow() && messages.length > 0);
+    panel.render(state === 'closed', !messages.length && banner.textContent !== '' && !actions.unread, state === 'live',
+      refusedNow() && messages.length > 0, log.approval);
     clearTimeout(expiry);
     const next = Math.min(...pending.map(({ expiresAt }) => expiresAt).filter(expiresAt => expiresAt > now));
     if (Number.isFinite(next)) expiry = setTimeout(draw, Math.min(next - now, 2 ** 31 - 1));

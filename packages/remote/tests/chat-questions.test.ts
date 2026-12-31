@@ -13,13 +13,13 @@ const second = { fieldId: 'choice-1', type: 'selection' as const, optionIds: ['2
 const words = { fieldId: 'words-1', type: 'text' as const, text: 'my reply' };
 
 test('the form follows request order and emits option positions in source order', () => {
-  const questions = [single, several];
+  const questions = [{ ...single, freeText: true }, several];
   const fields = questionFields(questions, limits, 'Or type', 'Several');
-  assert.deepEqual(fields.map(field => field.description), [undefined, 'Several', undefined]);
-  assert.deepEqual(fields.map(field => field.type), ['single-choice', 'multiple-choice', 'text']);
+  assert.deepEqual(fields.map(field => field.description), [undefined, undefined, 'Several', undefined]);
+  assert.deepEqual(fields.map(field => field.type), ['single-choice', 'text', 'multiple-choice', 'text']);
   assert.deepEqual(fields[0].options?.map(option => option.label), ['Zulu', 'Alpha', 'India']);
-  assert.equal(fields[1].maxSelected, 16);
-  assert.equal(fields[2].maxLength, 10);
+  assert.equal(fields[2].maxSelected, 16);
+  assert.equal(fields[3].maxLength, 10);
   assert.deepEqual(selections(questions, [second, first], limits), [{ options: [1] }, { options: [0, 2] }]);
   assert.deepEqual(selections(questions, [first, words], limits), [{ options: [1] }, { options: [], words: words.text }]);
 });

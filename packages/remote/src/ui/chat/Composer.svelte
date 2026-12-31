@@ -8,6 +8,7 @@
   import type { Commands } from './commands.ts';
   import type { ControlState } from './controls.ts';
   import type { ConversationProps } from './contract.ts';
+  import { draftInput } from './drafts.ts';
   import SettingsMenu from './SettingsMenu.svelte';
   import ModelSettings from './ModelSettings.svelte';
   import { words } from './words.ts';
@@ -22,6 +23,7 @@
   const fieldReasonId = $props.id();
   let input: HTMLTextAreaElement;
   let composing = false;
+  const edits = draftInput();
   const touch = () => input.ownerDocument.defaultView!.matchMedia('(hover: none) and (pointer: coarse)').matches;
   const label = $derived(messages[state.actionKey][locale]);
   const actionLabels = $derived.by(() => {
@@ -73,10 +75,12 @@
       <textarea bind:this={input} value={state.draft} rows={1} autocomplete="off" spellcheck={false}
         placeholder={state.fieldWhy || writing} aria-label={writing} aria-describedby={state.fieldWhy ? fieldReasonId : undefined}
         title={state.fieldWhy || undefined} readonly={state.readOnly} disabled={state.disabled}
-        oncompositionstart={() => composing = true} oncompositionend={() => composing = false}
-        oninput={() => {
+        oncompositionstart={() => { composing = true; commands.protectDraft(); }} oncompositionend={() => composing = false}
+        onbeforeinput={(event) => edits.before(input, event)}
+        oninput={(event) => {
+          const appended = edits.after(input, event as InputEvent);
           if (state.readOnly || state.disabled) return;
-          commands.edit(input.value);
+          commands.edit(input.value, appended);
           flushSync(refresh);
         }}></textarea>
       {#if state.fieldWhy}<span class="st-visually-hidden" id={fieldReasonId}>{state.fieldWhy}</span>{/if}
@@ -85,9 +89,8 @@
       <div class="settings">
         {#if info?.settings}
           <ModelSettings {locale} settings={info.settings} locked={state.running || state.disabled || state.readOnly || !!commands.blocked()}/>
-        {:else}
-          <SettingsMenu label={info?.model ? labels.lastModel : labels.model} model groups={[]} display={info?.model ?? labels.unknownSetting}/>
-          <SettingsMenu label={labels.effort} groups={[]} display={labels.unknownSetting}/>
+        {:else if info?.model}
+          <SettingsMenu label={labels.lastModel} model groups={[]} display={info.model}/>
         {/if}
       </div>
     {/snippet}
@@ -122,7 +125,8 @@
     display: flex; align-items: center; gap: .375rem; min-width: 0;
   }
   .settings { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 6rem); align-items: center;
-    gap: .375rem; min-width: 0; padding-left: calc(2rem + .375rem); }
+    gap: .375rem; min-width: 0; }
+  .settings:empty { display: none; }
   .compose :global(.ml-auto) { margin-left: auto; flex: none; gap: .5rem; }
   .compose :global(.ml-auto button:focus-visible) { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: 2px; }
   .compose :global(.ml-auto button) {

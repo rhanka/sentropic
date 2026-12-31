@@ -45,7 +45,7 @@ test('a fresh phone visit with the owner cookie can send a stop before the datab
   await phone.getByRole('button', { name: 'Menu', exact: true }).click();
   await phone.getByRole('button', { name: messages['stop.remote'].fr, exact: true }).click();
   const stop = phone.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
-  await phone.getByRole('button', { name: messages['stop.confirm'].fr, exact: true }).click();
+  await phone.getByRole('button', { name: messages['confirmation.confirm'].fr, exact: true }).click();
   const reply = await stop;
   assert.equal(reply.status(), 503);
   assert.equal(reply.headers()['retry-after'], '2');

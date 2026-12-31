@@ -77,15 +77,17 @@
         {#if block.notice}<small>{block.notice}</small>{/if}
       </ChatMessage>
     {:else if block.type === 'tool-call'}
-      <Collapsible size="sm" data-message={turn.id} data-part={block.id} open={block.expanded}
-        title={[block.toolName, block.summary, block.statusLabels[block.status]].filter(Boolean).join(' · ')}
-        onToggle={open => surface.toggle(block.toolCallId, open)}>
-        {#if block.args.length}<strong>{block.labels.args}</strong><Arguments args={block.args}/>{/if}
-        {#if block.result}<strong>{block.labels.result}</strong><pre>{block.result}</pre>{/if}
-        {#if block.truncated}<small>{block.labels.truncated}</small>{/if}
-      </Collapsible>
+      {#if !block.coveredByQuestion && !block.question}
+        <Collapsible size="sm" data-message={turn.id} data-part={block.id} open={block.expanded}
+          title={[block.toolName, block.summary, block.statusLabels[block.status]].filter(Boolean).join(' · ')}
+          onToggle={open => surface.toggle(block.toolCallId, open)}>
+          {#if block.args.length}<strong>{block.labels.args}</strong><Arguments args={block.args}/>{/if}
+          {#if block.result}<strong>{block.labels.result}</strong><pre>{block.result}</pre>{/if}
+          {#if block.truncated}<small>{block.labels.truncated}</small>{/if}
+        </Collapsible>
+      {/if}
       {#if block.question}
-        <div class="told"><Arguments args={block.question.args}/><p>{block.question.instruction}</p></div>
+        <div class="told" data-message={turn.id} data-part={block.id}><Arguments args={block.question.args}/><p>{block.question.instruction}</p></div>
       {/if}
     {:else}
       <div data-message={turn.id} data-part={block.id}>
@@ -107,5 +109,4 @@
   @media (any-pointer: coarse) { .message-actions { gap: 12px; } }
   p, small { display: block; margin: 0; font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .25rem 0; }
-  .told :global(code) { font: inherit; }
 </style>

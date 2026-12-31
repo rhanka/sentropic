@@ -30,6 +30,6 @@ export async function checkReaderDownloads(page: Page, artifactId: string) {
   await page.route('**/export?*', route => route.fulfill({ status: 503, json: { code: 'export_timeout' } }));
   await page.getByRole('button', { name: 'Menu', exact: true }).click();
   await page.getByRole('button', { name: 'Télécharger les commentaires (JSON)' }).click();
-  await page.getByText('Le téléchargement a pris trop de temps et a été arrêté. Réessayez plus tard.').waitFor({ timeout: 15_000 });
+  await page.getByText('Le téléchargement a pris trop de temps et a été arrêté. Réessaie plus tard.').waitFor({ timeout: 15_000 });
   assert.equal(saved, 0);
 }

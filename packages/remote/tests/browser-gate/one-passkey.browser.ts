@@ -154,7 +154,7 @@ for (const theme of ['light', 'dark'] as const) {
     assert.equal(await page.getByRole('button', { name: fr('account.signOut'), exact: true }).isVisible(), true);
     await takeShot('account');
     await stop.tap();
-    assert.equal(await page.getByRole('button', { name: fr('stop.confirm'), exact: true }).isVisible(), true);
+    assert.equal(await page.getByRole('button', { name: fr('confirmation.confirm'), exact: true }).isVisible(), true);
   });
 }
 

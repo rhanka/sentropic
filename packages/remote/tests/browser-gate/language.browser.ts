@@ -35,6 +35,12 @@ test('should centre enrolment and keep the whole fingerprint readable on a phone
   await key.waitFor();
   assert.ok(await key.evaluate(el => document.activeElement === el && el.scrollWidth <= el.clientWidth));
   assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right < innerWidth));
+  const [confirm, cancel] = await card.getByRole('button').evaluateAll(buttons => buttons.map(button => {
+    const { x, y, height } = button.getBoundingClientRect();
+    return { label: button.textContent, x, y, height };
+  }));
+  assert.deepEqual([confirm.label, cancel.label], ['Valider', 'Annuler']);
+  assert.ok(confirm.x < cancel.x && confirm.y === cancel.y && confirm.height >= 44 && cancel.height >= 44);
 
   await page.route('**/api/v1/enrollment/view', route => route.fulfill({ status: 410 }));
   await page.reload();
@@ -52,8 +58,8 @@ test('should keep stop actions together and cancel safely from the keyboard or t
     if (new URL(request.url()).pathname === '/api/v1/kill') sent.push(request.method());
   });
   const button = (name: string) => page.getByRole('button', { name, exact: true });
-  const cancel = button(messages['stop.cancel'].fr);
-  const confirm = button(messages['stop.confirm'].fr);
+  const cancel = button(messages['confirmation.cancel'].fr);
+  const confirm = button(messages['confirmation.confirm'].fr);
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 820 });
     const trigger = button(width === 390 ? 'Menu' : messages['account.menu'].fr);
@@ -61,7 +67,9 @@ test('should keep stop actions together and cancel safely from the keyboard or t
     await button(messages['stop.allName'].fr).click();
     await cancel.waitFor();
     assert.ok(await cancel.evaluate(el => document.activeElement === el));
-    const group = page.getByRole('group', { name: messages['stop.confirm'].fr });
+    const group = page.getByRole('group', { name: messages['stop.remote'].fr });
+    await group.getByRole('heading', { name: messages['stop.remote'].fr }).waitFor();
+    assert.ok(await confirm.evaluate(el => el.classList.contains('st-button--danger')));
     const panel = (await group.boundingBox())!;
     assert.ok(panel.width <= 544 && panel.x >= 12 && panel.x + panel.width <= width - 12);
     const left = (await confirm.boundingBox())!;
@@ -120,9 +128,9 @@ for (const [locale, lang, theme] of [
     await check('empty');
     await page.getByRole('button', { name: messages['account.menu'][lang], exact: true }).click();
     await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
-    await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).waitFor();
+    await page.getByRole('button', { name: messages['confirmation.confirm'][lang], exact: true }).waitFor();
     await check('stop');
-    await page.getByRole('button', { name: messages['stop.cancel'][lang], exact: true }).click();
+    await page.getByRole('button', { name: messages['confirmation.cancel'][lang], exact: true }).click();
     await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' }, menuReview());
     await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: /^Menu review · / })).click();
     await page.getByRole('log').getByText('All three checks passed.').waitFor();
@@ -134,7 +142,7 @@ for (const [locale, lang, theme] of [
     await page.getByRole('button', { name: messages['account.menu'][lang], exact: true }).click();
     await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
     const stopped = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
-    await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).click();
+    await page.getByRole('button', { name: messages['confirmation.confirm'][lang], exact: true }).click();
     const reply = await stopped;
     assert.equal(reply.status(), 200);
     const receipt = await reply.json();

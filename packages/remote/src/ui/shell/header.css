@@ -20,11 +20,10 @@
 .remote-enrollment dt:not(:first-child) { margin-block-start: var(--st-spacing-2); }
 .remote-enrollment dd { margin-block-start: var(--st-spacing-1); white-space: pre-wrap; overflow-wrap: anywhere; }
 .remote-enrollment dd:focus { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: 2px; }
-.remote-enrollment .st-filterBar { justify-content: center; }
+.remote-enrollment .st-filterBar { justify-content: center; flex-wrap: nowrap; }
 .remote-enrollment [role=status]:empty { position: absolute; }
 @media (max-width: 767px) {
   .remote-enrollment :is(.st-control, .st-button) { min-block-size: 44px; }
-  .remote-enrollment .st-filterBar button { inline-size: 100%; }
 }
 
 /* A failed session check and the passkey windows have no workspace or navigation. */
@@ -47,13 +46,13 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   inline-size: min(30rem, 100% - 2 * var(--st-spacing-4));
   margin: var(--st-spacing-4) auto;
 }
-.remote-stop > .st-card {
+.remote-confirmation:not([hidden]) {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  row-gap: var(--st-spacing-4);
+  gap: var(--st-spacing-4);
 }
-.remote-stop p { flex-basis: 100%; line-height: 1.5; }
+.remote-confirmation > :is(h2, p) { flex-basis: 100%; line-height: 1.5; }
 .remote-latch-banner {
   display: grid;
   justify-items: start;

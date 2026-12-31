@@ -13,6 +13,7 @@ import { createHmacUploadPageCookieSigner } from '@sentropic/artifacts/server/up
 import { userKeyFor } from '../server/adapters/s3.ts';
 import { createPagesServer } from '../server/app.ts';
 import { createPagesArtifactRoutes, type PagesArtifactHost } from '../server/v1/artifact-routes.ts';
+import type { CommentsFollowPort } from '../server/v1/comments-tool.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
 import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
@@ -31,10 +32,13 @@ const profile = compileArtifactsProfile({
   ...RADAR_ARTIFACTS_PROFILE, profileRevisionId: 'pages-artifacts.v2', resultEnvelopeVersion: 2,
   requireExpectedCurrentReleaseId: true,
   selectedCapabilities: [...new Set([...RADAR_ARTIFACTS_PROFILE.selectedCapabilities, 'artifacts_list_versions',
-    'artifacts_revert', 'artifacts_create_upload_page'] as const)],
+    'artifacts_revert', 'artifacts_create_upload_page', 'artifacts_publish_bundle',
+    'artifacts_publish_bundle_v2'] as const)],
   operations: [
     ...RADAR_ARTIFACTS_PROFILE.operations.filter(({ operation }) => operation !== 'create_upload_page'),
     { operation: 'create_upload_page', limits: {}, defaults: {} },
+    { operation: 'publish_bundle', limits: { idempotencyKeyMaxUnits: 256 }, defaults: { profile: {} } },
+    { operation: 'publish_bundle_v2', limits: { idempotencyKeyMaxUnits: 256 }, defaults: { profile: {} } },
   ],
 });
 
@@ -44,7 +48,8 @@ async function serveShell(route: Route) {
     : route.fulfill({ status: 404 });
 }
 
-function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = false, turn?: (owner: string) => Promise<void>) {
+function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = false,
+  turn?: (owner: string) => Promise<void>, readOnly = false, follow?: CommentsFollowPort) {
   /** The staged file, with the exact size that its signed address accepts. */
   const staged = { maxSize: 0 };
   const calls: unknown[] = [];
@@ -89,10 +94,10 @@ function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = fal
     },
     ...overrides,
   };
-  const route = createPagesArtifactRoutes(host, false, browserUpload);
+  const route = createPagesArtifactRoutes(host, readOnly, browserUpload, null, null, null, null, follow ?? null);
   const request = (path: string, args: Record<string, unknown> = {}, headers: Record<string, string> = sameOrigin(site)) =>
     route(new Request(site + path, { method: 'POST', headers }), async (take) => take(args, () => {}), turn);
-  return { calls, artifactId, sessionId, signer, staged, request };
+  return { calls, artifactId, sessionId, signer, staged, request, route };
 }
 
 test('browser and MCP dispatch the same selected versions tool under the verified principal', async () => {
@@ -105,13 +110,79 @@ test('browser and MCP dispatch the same selected versions tool under the verifie
   const rpc = (method: string, params: Record<string, unknown> = {}) =>
     request(endpoint, { jsonrpc: '2.0', id: 1, method, params }, { Authorization: 'Bearer fixture' });
   const initialized = await rpc('initialize', { protocolVersion: '2025-06-18' });
-  assert.equal((await initialized?.json()).result.protocolVersion, '2025-06-18');
+  const initBody = await initialized?.json();
+  assert.equal(initBody.result.protocolVersion, '2025-06-18');
+  const instructions = initBody.result.instructions;
+  assert.match(instructions, /artifacts_publish/);
+  assert.match(instructions, /edits/);
+  assert.match(instructions, /expectedCurrentReleaseId/);
+  assert.match(instructions, /same idempotencyKey/);
+  assert.match(instructions, /confirmationRef/);
+  assert.match(instructions, /artifacts_list/);
+  assert.match(instructions, /index\.html/);
+  assert.match(instructions, /stableUrl/);
+  assert.match(instructions, /never you/);
+  assert.match(instructions, /confirmation_invalid/);
+  assert.match(instructions, /confirmation_expired/);
+  assert.ok(instructions.includes('After each publication, do what `listening` says, so that the owner\'s comments reach you. ' +
+    'When the user asks you to process the comments of a page, call artifacts_comments_list with waiting: true, act, ' +
+    'then answer each thread with its `seen`.'), 'the listening sentence, word for word');
   const tools = (await (await rpc('tools/list'))?.json()).result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === 'artifacts_list_versions'));
   const mcp = await rpc('tools/call', { name: 'artifacts_list_versions', arguments: args });
   assert.equal(mcp?.status, 200);
   assert.equal((await mcp?.json()).result.structuredContent.ok, true);
   assert.deepEqual(calls, Array(2).fill({ tool: 'artifacts_list_versions', args, principal: 'owner' }));
+});
+
+test('the four publication tools carry listening for the owner, in each state; never otherwise, never failing', async () => {
+  type State = 'on' | 'quiet' | 'nobody' | 'stopped';
+  let state: State = 'nobody';
+  let mine = true;
+  let broken = false;
+  const artifactId = randomUUID();
+  const follow: CommentsFollowPort = {
+    accept: async () => { throw new Error('unused'); },
+    listeningFor: async () => {
+      if (broken) throw new Error('state unreadable');
+      return mine ? { state, session: state === 'on' ? 'claude:demo:0123456789ab' : null,
+        lastSeen: state === 'on' ? 1_800_000_000_000 : null, waiting: 2, receivedAt: null,
+        refreshedAt: 1_800_000_000_000 } : null;
+    },
+  };
+  const { route } = fixture({
+    invoke: async () => ({ ok: true, replayed: false, invocationId: randomUUID(), commitState: 'not_committed',
+      result: { status: 200, body: { artifactId, stableUrl: 'https://example.test/p/x' } } }),
+  }, false, undefined, false, follow);
+  const call = async (name: string) => {
+    const response = await route(new Request(site + '/api/v1/mcp/apps/pages', { method: 'POST',
+      headers: { Authorization: 'Bearer [REDACTED]' } }),
+      async (take) => take({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { artifactId } } }, () => {}));
+    return (await response!.json()).result;
+  };
+  const command = `cluster-mesh pages follow --site ${site} --page ${artifactId} --as <your instance> --once`;
+  for (const wanted of ['nobody', 'quiet', 'on', 'stopped'] as State[]) {
+    state = wanted;
+    const answer = await call('artifacts_publish');
+    assert.equal(answer.isError, false, wanted);
+    assert.equal(answer.structuredContent.output.listening.state, wanted);
+    assert.equal(answer.structuredContent.output.listening.command, command);
+    assert.equal(typeof answer.structuredContent.output.listening.then, 'string');
+  }
+  state = 'on';
+  const on = (await call('artifacts_publish')).structuredContent.output.listening;
+  assert.deepEqual([on.session, on.lastSeen], ['claude:demo:0123456789ab', new Date(1_800_000_000_000).toISOString()]);
+  assert.match(on.then, /keep the command running/);
+  for (const name of ['artifacts_publish_bundle', 'artifacts_publish_bundle_v2', 'artifacts_revert']) {
+    assert.equal((await call(name)).structuredContent.output.listening.state, 'on', name);
+  }
+  assert.equal((await call('artifacts_get')).structuredContent.output.listening, undefined, 'no field outside the four tools');
+  mine = false;
+  assert.equal((await call('artifacts_publish')).structuredContent.output.listening, undefined, 'no field for another account');
+  mine = true; broken = true;
+  const unreadable = await call('artifacts_publish');
+  assert.equal(unreadable.isError, false, 'a state that cannot be read never fails a publication');
+  assert.equal(unreadable.structuredContent.output.listening, undefined);
 });
 
 test('write-scoped tools are refused to read-only MCP clients', async () => {
@@ -409,6 +480,7 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
   assert.match(conflict.message, /another path/u);
   const { rows } = await pool.query('SELECT path FROM artifacts.staged_files WHERE path LIKE $1 ORDER BY path', ['notes%']);
   assert.deepEqual(rows, [{ path: 'notes-2.css' }, { path: 'notes.css' }]);
+
 });
 
 test('a large file committed by the upload page waits for its turn, after the page is checked; a small one does not', async () => {

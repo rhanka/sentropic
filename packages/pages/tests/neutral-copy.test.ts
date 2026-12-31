@@ -65,3 +65,11 @@ test('detector flags a token assembled at runtime', () => {
 test('detector passes ordinary copy', () => {
   assert.deepEqual(forbiddenHashes('Publiez des pages et partagez-les, puis lisez-les sur mobile.'), []);
 });
+
+test('the landing copy speaks in tu form', () => {
+  const source = readFileSync(join(SHELL_SRC_DIR, 'Upload.svelte'), 'utf8');
+  assert.ok(source.includes('Publie des pages et des dossiers de décision, partage-les, et lis-les sur mobile.'));
+  assert.ok(source.includes('Connexion avec ton compte Sentropic.'));
+  assert.ok(source.includes('Impossible de vérifier ta connexion.'));
+  assert.ok(!/Publiez|partagez-les|votre compte|votre connexion/.test(source));
+});

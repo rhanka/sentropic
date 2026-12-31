@@ -80,9 +80,27 @@
   }
   // Said once, where the request is read.
   const elsewhere = $derived(messages['chat.ask.terminal'][locale]);
+  function nameDecline(root: HTMLElement) {
+    $effect(() => {
+      if (question && offered && !applied) {
+        root.querySelector('button[data-action-kind=decline]')
+          ?.setAttribute('aria-label', messages['chat.answer.cancelLabel'][locale]);
+      }
+    });
+  }
   function answer(value?: string) {
     if (!value || block.disabled || !offered || !block.expiresAt || block.expiresAt <= Date.now()) return;
     intent('st-permission-choice', { toolCallId: block.toolCallId, value });
+  }
+  function writeAlternative(event: Event) {
+    const field = event.target as HTMLTextAreaElement;
+    if (field.tagName !== 'TEXTAREA' || !field.value.trim()) return;
+    const alternative = field.closest('[data-field-id^="words-"]');
+    const radio = alternative?.previousElementSibling?.querySelector<HTMLInputElement>('input[type=radio]:checked');
+    if (!radio || radio.disabled) return;
+    // Send the change through ChatQuestion so the visible choice and its answer agree.
+    radio.checked = false;
+    radio.dispatchEvent(new radio.ownerDocument.defaultView!.Event('change', { bubbles: true }));
   }
   function reply({ kind, answers = [] }: ChatQuestionIntent) {
     if (kind === 'decline') return answer('deny');
@@ -98,22 +116,23 @@
   <p role="status">{status}</p>
 {:else}
   {#key block.id + ':' + offered}
-    <div use:guardAnswers={block.disabled} use:inspect onsubmitcapture={() => lacking = undefined}>
+    <div use:guardAnswers={block.disabled} use:inspect use:nameDecline onsubmitcapture={() => lacking = undefined}>
       {#if question}
         <ChatQuestion compact {locale} title={block.labels.title} questionId={block.id} offerRevision={block.id}
           unavailableReason={offered ? undefined : elsewhere} disabled={block.disabled}
+          oninput={writeAlternative}
           labels={{ answerOnDevice: offered && !pending && !applied ? elsewhere : '', optional: '', ...(pending ? { pending: block.status } : {}) }}
           {pending} {error} expiresAt={block.expiresAt}
           fields={offered ? questionFields(groups, limits, labels.alternative, labels.several) : undefined}
-          actions={offered ? [{ actionId: 'submit', kind: 'submit', label: labels.answer, variant: 'primary' },
-            { actionId: 'deny', kind: 'decline', label: labels.skip }] : undefined}
+          actions={offered ? [{ actionId: 'submit', kind: 'submit', label: messages['confirmation.confirm'][locale], variant: 'primary' },
+            { actionId: 'deny', kind: 'decline', label: messages['confirmation.cancel'][locale] }] : undefined}
           answers={applied && block.chosen ? block.chosen === 'deny'
-            ? [{ fieldId: 'choice-0', type: 'text', text: labels.skip }]
+            ? [{ fieldId: 'choice-0', type: 'text', text: messages['chat.answer.none'][locale] }]
             : receiptOf(chosenIn(groups, block.chosen) ?? []) : undefined}
           outcome={applied ? 'applied' : undefined} onanswer={reply}>
           {#if !offered}
             {#if error}<p role="alert">{error}</p>{:else if pending}<p role="status">{status}</p>{/if}
-            {#if first}<div class="told"><Arguments {args}/></div>{:else}<p>{block.detail}</p><pre>{block.target}</pre>{/if}
+            {#if first}<div class="told"><Arguments {args}/></div>{:else}<p class="prompt">{block.detail}</p><pre class="options">{block.target}</pre>{/if}
           {/if}
         </ChatQuestion>
       {:else}
@@ -152,5 +171,9 @@
   p, pre { margin: .25rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   p { font: var(--remote-chat-secondary) var(--st-font-sans); }
   div :global(.st-chatQuestion__stack) { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .told :global(code) { font: inherit; }
+  /* A fieldset would lay out the blanks of its markup as empty rows. Its texts keep theirs. */
+  div :global(fieldset.st-chatQuestion__stack) { white-space: normal; }
+  div :global(fieldset.st-chatQuestion__stack > *) { white-space: pre-wrap; }
+  .prompt { font: 600 var(--remote-chat-message) var(--st-font-sans); }
+  :global(#conversation) .options { font: var(--remote-chat-message) var(--st-font-sans); }
 </style>

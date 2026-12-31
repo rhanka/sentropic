@@ -7,7 +7,8 @@ import { assertSafeId, createPageStore, createS3Clients, type FetchFn, releasePr
 import { createPageAccess } from './adapters/sharing-s3.ts';
 import { createZipReader } from './adapters/zip.ts';
 import { createV0CommentsAuthority } from './comments-authority-v0.ts';
-import { openPagesComments } from './comments/comments.ts';
+import { openPagesComments, type PagesComments } from './comments/comments.ts';
+import { createPageWrites } from './comments/page-writes.ts';
 import { withinReadTime } from './comments/read-retry.ts';
 import type { PageMetadata, SiteActor } from './ports.ts';
 import { isReaderScript } from './reader-agent-payload.ts';
@@ -20,6 +21,8 @@ import { constructPages, createPagesDrain, type OnClose, type PagesLifecycle } f
 import type { PagesOptions } from './options.ts';
 import { createPagesMcpAuth } from './v1/mcp-auth.ts';
 import { createPagesModeration } from './v1/moderation.ts';
+import { createFollowRows } from './v1/follow-rows.ts';
+import { createFollowAddress, createFollowService } from './v1/follow-service.ts';
 import { defaultProtection } from './v1/public-checks.ts';
 import { createPublicPages } from './v1/public-pages.ts';
 import { publicRoot } from './v1/public-root.ts';
@@ -45,6 +48,16 @@ export type PagesDependencies = {
   report?: (event: FilesReport) => void;
 };
 
+/** What a host adds to the parsed options. Standalone and joint set neither. */
+export type PagesServiceOptions = PagesOptions & {
+  /** The deadline of each visibility question of a visitor to the database. */
+  publicReadTimeoutMs?: number;
+  /** Only the instance sets this: its relay removes the header that tells the served version. */
+  reportRead?: boolean;
+};
+
+const readRelease = 'X-Pages-Read-Release';
+
 /** The log line of a failure: the fixed text of a download that was cut, otherwise `line`. */
 export const failureLine = (error: unknown, line: string) => error instanceof DownloadError ? error.message : line;
 
@@ -67,11 +80,11 @@ export async function send(req: IncomingMessage, res: ServerResponse, response: 
   else res.end(bytes);
 }
 
-export function createPagesService(options: PagesOptions, dependencies: PagesDependencies = {}) {
+export function createPagesService(options: PagesServiceOptions, dependencies: PagesDependencies = {}) {
   return constructPages((onClose, shutdown) => buildService(options, dependencies, onClose, shutdown));
 }
 
-function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = console.error, report }: PagesDependencies,
+function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, log = console.error, report }: PagesDependencies,
   onClose: OnClose, shutdown: PagesLifecycle) {
   const { site, siteHost, separateBase, reportContact, mode, readerKey, sessionOptions, sessionRegistry, importApproval } = options;
   const admission = createBodyAdmission();
@@ -99,7 +112,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
       const host = artifacts.readerHost;
       // Not given `log`: the instance drops the lines of Pages, and the operator must see this one.
       const publicPages = options.publicBase === undefined ? undefined : createPublicPages({ ...host, site,
-        base: options.publicBase, protection: { ...defaultProtection, contact: reportContact } });
+        base: options.publicBase, lookupTimeoutMs: options.publicReadTimeoutMs, protection: { ...defaultProtection, contact: reportContact } });
       const reader = createPagesReader({ ...host, publicPage: publicPages?.publicPage }, site, readerKey, registryPool);
       const sharing = createPagesSharing(host);
       const readOnly = mode === 'readonly';
@@ -111,17 +124,28 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
         },
       });
       const authority = createArtifactCommentsAuthority(host, reader);
+      const pageWrites = createPageWrites();
+      // The follow reads through the comments service, and the comments
+      // service shows the follow state: each reaches the other later.
+      const commentsRef: { current?: PagesComments<SiteActor> } = {};
+      const followService = createFollowService({ rows: createFollowRows(registryPool!, scope), pageWrites,
+        settings: { sending: options.followSending },
+        readWaiting: (principal, pageId, signal) => commentsRef.current!.listArtifactCommentsAsPrincipal(principal, pageId, signal),
+        openAsPrincipal: (principal, pageId) => authority.openAsPrincipal(principal, pageId) });
       const comments = openPagesComments(options.comments, { capabilities: authority.capabilities, resolver: authority.resolver,
-        authorship: authority.authorship, decisions: { resolve: async () => null } }, { assets, authority, readOnly, artifactAuthority: true });
+        authorship: authority.authorship, decisions: { resolve: async () => null } },
+      { assets, authority, readOnly, artifactAuthority: true, pageWrites, follow: followService });
+      commentsRef.current = comments;
       onClose(() => comments.close().catch(() => log('Pages comments database shutdown failed')));
       return {
         artifacts, probe: artifacts.ready,
         siteRoute: createSiteRouter({
           shell, auth, zip, comments, log, admission,
           v1: { artifacts: { ...artifacts, actor: auth.artifactsActor }, reader, sharing, browserUpload: artifacts.browserUpload,
-            moderation: createPagesModeration(host), publicPages, countUpload: artifacts.countUpload,
+            moderation: createPagesModeration(host, Boolean(publicPages)), publicPages, countUpload: artifacts.countUpload,
             publishUploadedFiles: artifacts.publishUploadedFiles, readOnly,
-            mcpAuth: createPagesMcpAuth({ siteOrigin: site, oidcIssuer: sessionOptions.issuer, env: options.mcp }).mcp },
+            mcpAuth: createPagesMcpAuth({ siteOrigin: site, oidcIssuer: sessionOptions.issuer, env: options.mcp }).mcp,
+            follow: createFollowAddress(followService), followService },
           ready: artifacts.ready,
         }),
         rawRoute: createRawRouter(site, { assets, artifactReader: reader, commentsEnabled: comments.enabled, separateBase, log }),
@@ -202,6 +226,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     }
 
     let result: Response;
+    let servedRelease: string | undefined;
     let failure: unknown;
     let turn: Awaited<ReturnType<typeof takeTurn>>;
     try {
@@ -216,7 +241,8 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
         }
         if (!readerScript && (!separateId || req.method === 'GET' || req.method === 'HEAD')) await requireImport();
         const origin = separateId ? `https://${host}` : shell.rawOrigin(rawId);
-        result = await rawRoute({ req, target, path, origin, signGet }, rawId);
+        const served = options.reportRead && !signGet && separateId ? (releaseId: string) => { servedRelease = releaseId; } : undefined;
+        result = await rawRoute({ req, target, path, origin, signGet, served }, rawId);
       } else {
         const logout = path === '/auth/logout' && req.method === 'POST';
         const answer = async (signal?: AbortSignal) => {
@@ -242,6 +268,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     if (result.status >= 500) log(failureLine(failure, `Pages ${rawId ? 'raw' : 'site'} request failed (${result.status})`));
     // nginx copies this header of a yes to the visitor before it follows the address, and cannot remove it.
     if (result.headers.has('X-Accel-Redirect')) res.removeHeader('Cache-Control');
+    if (servedRelease && (result.status === 200 || result.status === 206)) res.setHeader(readRelease, servedRelease);
     await send(req, res, result);
   }
 

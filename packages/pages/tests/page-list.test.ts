@@ -202,10 +202,11 @@ test('the responsive actions preserve clipboard position, confirm deletion and r
   await menu.getByRole('menuitem', { name: 'Copy link' }).click();
   await page.getByRole('status').filter({ hasText: /Could not copy the link/ }).waitFor();
 
-  const confirmation = page.getByRole('alertdialog', { name: 'Delete this page?' });
+  const confirmation = page.getByRole('alertdialog', { name: 'Delete the page?' });
   await actions.click();
   await menu.getByRole('menuitem', { name: 'Delete' }).click();
   await confirmation.getByRole('button', { name: 'Cancel' }).waitFor();
+  assert.deepEqual((await confirmation.getByRole('button').allTextContents()).map((text) => text.trim()), ['Confirm', 'Cancel']);
   assert.equal(await confirmation.getByRole('button', { name: 'Cancel' }).evaluate(node => node === document.activeElement), true);
   await page.keyboard.press('Escape');
   assert.equal(await actions.evaluate(node => node === document.activeElement), true);
@@ -218,7 +219,7 @@ test('the responsive actions preserve clipboard position, confirm deletion and r
   const deleteButton = row.getByRole('button', { name: 'Delete, Plan du potager' });
   await deleteButton.click();
   rejectDelete(true);
-  const confirm = confirmation.getByRole('button', { name: 'Delete' });
+  const confirm = confirmation.getByRole('button', { name: 'Confirm' });
   await confirm.press('Enter');
   await confirmation.getByText('Could not delete the page.').waitFor();
   assert.equal(await confirm.evaluate(node => node === document.activeElement), true);
@@ -319,8 +320,8 @@ test('the live region announces repeated deletions and version publications', as
   }
   for (const title of ['Plan du potager', 'Private draft']) {
     await page.getByRole('button', { name: 'Delete, ' + title }).press('Enter');
-    const dialog = page.getByRole('alertdialog', { name: 'Delete this page?' });
-    await dialog.getByRole('button', { name: 'Delete' }).press('Enter');
+    const dialog = page.getByRole('alertdialog', { name: 'Delete the page?' });
+    await dialog.getByRole('button', { name: 'Confirm' }).press('Enter');
     await dialog.waitFor({ state: 'hidden' });
   }
   assert.deepEqual(await messages(), ['New version published.', 'New version published.', 'Page deleted', 'Page deleted']);
@@ -359,8 +360,8 @@ test('permissions control the heading, publish form and first icon', async t => 
       await row.getByRole('button', { name: 'Manage access, Plan du potager' }).waitFor();
       assert.equal(await row.getByRole('button', { name: 'Versions, Plan du potager' }).count(), 0);
       await row.getByRole('button', { name: 'Delete, Plan du potager' }).click();
-      const dialog = page.getByRole('alertdialog', { name: 'Delete this page?' });
-      await dialog.getByRole('button', { name: 'Delete' }).click();
+      const dialog = page.getByRole('alertdialog', { name: 'Delete the page?' });
+      await dialog.getByRole('button', { name: 'Confirm' }).click();
       await dialog.waitFor({ state: 'hidden' });
       assert.ok(requests.includes('/admin/pages/delete'));
     }

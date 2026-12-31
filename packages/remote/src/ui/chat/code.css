@@ -107,6 +107,11 @@ st-chat-code-workspace > #main-panel {
 }
 .remote-name > span:first-of-type { min-width: 0; }
 .remote-work { display: flex; flex: none; order: 3; margin-left: .375rem; }
+.remote-work :is(.st-chatSessionList__sign--dot, .st-chatSessionList__sign--circle) { align-items: center; inline-size: 8px; }
+.remote-work :is(.st-chatSessionList__sign--dot, .st-chatSessionList__sign--circle)::before {
+  content: ''; box-sizing: border-box; inline-size: 8px; block-size: 8px; border: 4px solid currentColor; border-radius: 50%;
+}
+.remote-work .st-chatSessionList__sign--circle::before { border-width: 1px; }
 .remote-name[data-tool]::after { margin-left: .375rem; }
 #remote-root #main-panel:has(.remote-name) { padding: .75rem 0 0; gap: 0; }
 /* Selection, resuming and offline instructions share the same readable column. */
@@ -415,6 +420,43 @@ st-chat-thread > .st-chatThread {
 /* Without an action, the box has the height of its sentence. */
 :is(.st-chatPermission__fallbackAction, .st-chatQuestion__stack > p):has(> strong:empty) { display: none; }
 @media (max-width: 47.999rem) { .st-chatPermission__fallbackAction { justify-self: stretch; } }
+
+#conversation .st-chatQuestion.compact :is(legend, label.st-chatQuestion__title, .st-chatQuestion__row) {
+  font: var(--remote-chat-message) var(--st-font-sans);
+}
+#conversation .st-chatQuestion.compact :is(legend, label.st-chatQuestion__title) { font-weight: 600; }
+#conversation .st-chatQuestion.compact legend { display: block; margin-block-end: var(--st-spacing-3); white-space: normal; }
+#conversation .st-chatQuestion.compact fieldset:has(> p.st-chatQuestion__meta) legend { margin-block-end: var(--st-spacing-2); }
+#conversation .st-chatQuestion.compact legend > span { white-space: pre-wrap; }
+#conversation .st-chatQuestion.compact legend > .st-chatQuestion__meta:first-child { display: block; }
+#conversation .st-chatQuestion.compact legend .st-chatQuestion__meta { font: var(--remote-chat-detail) var(--st-font-sans); }
+#conversation .st-chatQuestion.compact fieldset :is(.st-chatQuestion__row .st-chatQuestion__meta, p.st-chatQuestion__meta) {
+  font: var(--remote-chat-secondary) var(--st-font-sans);
+}
+#conversation .st-chatQuestion.compact .st-chatQuestion__meta:empty { display: none; }
+#conversation .st-chatQuestion.compact label.st-chatQuestion__row > input {
+  font: inherit; margin: 0; position: relative; inset-block-start: .5lh; transform: translateY(-50%);
+}
+#conversation .st-chatQuestion form > [data-field-id^="words-"] {
+  margin-block-start: var(--st-spacing-2);
+}
+#conversation .st-chatQuestion form > [data-field-id] + fieldset {
+  position: relative;
+  margin-block-start: calc(var(--st-spacing-6) - var(--st-spacing-2));
+}
+#conversation .st-chatQuestion form > [data-field-id] + fieldset::before {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: calc(-1 * var(--st-spacing-3));
+  border-block-start: 1px solid var(--st-semantic-border-subtle);
+}
+#conversation .st-chatQuestion__actions { flex-wrap: nowrap; justify-content: center; }
+@media (width < 600px) {
+  #conversation .st-chatQuestion__actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+#conversation .st-chatQuestion__actions button { min-block-size: 44px; min-inline-size: 44px; font: var(--remote-chat-button) var(--st-font-sans); }
+#conversation .st-chatQuestion__actions button.st-button--primary { font-weight: 600; }
 
 /* A card that is answered here. The whole request scrolls in one frame: what became of the answer and the buttons stay in
    reach under it, and none of them moves while a finger is on it. */

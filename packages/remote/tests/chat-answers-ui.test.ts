@@ -81,7 +81,7 @@ async function readingIn(locale: 'fr' | 'en', t: TestContext, ...story: any[]) {
       if (option) {
         option.querySelector('input')!.click();
         await f.wait();
-        name = 'Répondre';
+        name = locale === 'fr' ? 'Valider' : 'Confirm';
       }
       fire(name, 'pointerdown');
       fire(name, 'click', 1);
@@ -109,6 +109,20 @@ async function readingIn(locale: 'fr' | 'en', t: TestContext, ...story: any[]) {
   };
 }
 
+for (const [locale, question, terminal, request] of [
+  ['fr', 'Réponds à la question.', 'Réponds sur ton poste.', 'Réponds à la demande.'],
+  ['en', 'Answer the question.', 'Answer on your workstation.', 'Answer the request.'],
+] as const) test(`the composer names the open request in ${locale}`, async t => {
+  const f = await readingIn(locale, t, cards.bash);
+  assert.equal(f.field.placeholder, request);
+  await f.tell(...turnOf(cards.question));
+  assert.equal(f.field.placeholder, question);
+  await f.say({ state: 'approval_offers', approvalIds: [] });
+  assert.equal(f.field.placeholder, terminal);
+  const explanation = f.root.ownerDocument.getElementById(f.field.getAttribute('aria-describedby')!);
+  assert.equal(explanation?.textContent, terminal);
+});
+
 test('each card of the examples shows every field and its buttons', async (t) => {
   const permission = [YES, 'Refuser'];
   const { content } = JSON.parse(cards.largest.record.payload.data.metadata.target);
@@ -119,7 +133,7 @@ test('each card of the examples shows every field and its buttons', async (t) =>
     edit: [['replace_all: true', 'Fichier: /work/project/src/a.ts', '- const a = 1;\n+ const a = 2;\n+ const b = 3;\n'], permission],
     write: [['Fichier: /work/project/src/b.ts', 'content: export const b = 1;\n'], permission],
     webFetch: [['url: https://example.com/doc?page=2', 'prompt: Donne la version actuelle'], permission],
-    question: [['Base: Quelle base pour les tests ?'], ['Répondre', 'Ne pas répondre']],
+    question: [['Base: Quelle base pour les tests ?'], ['Valider', 'Annuler']],
     largest: [['Fichier: /work/project/big.txt', 'content: ' + content], permission],
   };
   const { root, tell, buttons, text } = await reading(t);
@@ -135,6 +149,7 @@ test('each card of the examples shows every field and its buttons', async (t) =>
     assert.equal(text('.st-chatRequest__actions[role=group]').length, shown[name] ? 1 : 0, name);
     assert.equal(root.querySelectorAll('.st-chatRequest input:checked').length, 0);
     if (name === 'question') {
+      assert.equal(button(root, 'Annuler').getAttribute('aria-label'), 'Annuler, ne pas répondre à la question');
       assert.deepEqual(text('.st-chatQuestion__row .st-chatQuestion__stack > span:first-child'), ['PostgreSQL', 'SQLite', 'Aucune']);
       assert.deepEqual(text('.st-chatQuestion__row .st-chatQuestion__meta'), ['La même qu’en production', 'Plus rapide, moins fidèle', 'Des objets en mémoire']);
     }
@@ -148,7 +163,7 @@ test('one tap sends one answer, as the examples write it, and it keeps its line 
   for (const { name, card, request, replies, receipt, resolved } of examples.answers) await t.test(name, async (t) => {
     const f = await reading(t, cards[card]);
     const { decision, answers } = request.body;
-    const label = decision === 'allow-once' ? answers ? ['PostgreSQL', 'SQLite', 'Aucune'][answers[0].options[0]] : YES : card === 'question' ? 'Ne pas répondre' : 'Refuser';
+    const label = decision === 'allow-once' ? answers ? ['PostgreSQL', 'SQLite', 'Aucune'][answers[0].options[0]] : YES : card === 'question' ? 'Annuler, ne pas répondre à la question' : 'Refuser';
     f.site.next.writes.push(Response.json(replies[0].body, { status: replies[0].status }));
     await f.tap(label);
     assert.equal(f.posts().length, 0);
@@ -194,13 +209,16 @@ test('several questions leave together, once each of them has an answer of its o
   assert.deepEqual([f.text('.st-chatQuestion legend > span:nth-child(2)'), f.text('.st-chatQuestion fieldset > p')], [['Base ?', 'Suites ?', 'Nom ?'], ['Plusieurs choix possibles.']]);
   await pick('SQLite');
   for (const label of ['Site', 'Unité']) await pick(label);
-  for (const tap of [1, 2]) { await f.tap('Répondre'); assert.deepEqual([f.said(), f.posts()], [lacks('Nom'), []], 'tap ' + tap); }
+  for (const tap of [1, 2]) { await f.tap('Valider'); assert.deepEqual([f.said(), f.posts()], [lacks('Nom'), []], 'tap ' + tap); }
   await write(2, 'Ni rouge,\nni bleu');
   await write(0, 'MariaDB');
-  await f.tap('Répondre');
+  assert.equal(f.root.querySelectorAll('.st-chatQuestion input[type=radio]:checked').length, 0);
+  await pick('SQLite');
+  assert.equal(f.root.querySelector<HTMLTextAreaElement>('.st-chatQuestion textarea')!.value, 'MariaDB');
+  await f.tap('Valider');
   assert.deepEqual([f.said(), f.posts()], [lacks('Base'), []], 'a choice and a text');
   await write(0, ' ');
-  await f.tap('Répondre');
+  await f.tap('Valider');
   assert.deepEqual(f.posts().map(({ body }) => [body.decision, body.answers]),
     [['allow-once', [{ options: [1] }, { options: [0, 2] }, { options: [], words: 'Ni rouge,\nni bleu' }]]]);
   assert.equal(f.said(), SENT);
@@ -214,11 +232,12 @@ test('the submitted question stays disabled when the site withdraws its offer', 
   await f.tap('SQLite');
   const assertSent = () => {
     assert.equal(f.said(), SENT);
-    assert.deepEqual(f.buttons(), ['(Répondre)', '(Ne pas répondre)']);
+    assert.deepEqual(f.buttons(), ['(Valider)', '(Annuler)']);
     assert.doesNotMatch(f.root.querySelector('.st-chatQuestion')!.textContent!, /Réponds sur ton poste\./);
     assert.equal(f.posts().length, 1);
   };
   await f.say({ state: 'approval_offers', approvalIds: [] });
+  assert.equal(f.field.placeholder, SENT);
   assertSent();
   await f.back([], [but(cards.question, { approvalId: undefined })]);
   assertSent();
@@ -236,6 +255,7 @@ test('a submitted question expires during a cut and leaves its receipt', async (
   await f.tap('SQLite');
   const answer = examples.answers.find(({ card }: any) => card === 'question');
   await f.tell(told(answer.receipt.page));
+  assert.equal(f.field.placeholder, APPLIED);
   await f.site.cut();
   await f.wait();
   assert.equal(f.text('.st-chatQuestion').length, 1);
@@ -258,17 +278,22 @@ test('a refused question loses its workstation instruction at expiry during a cu
   assert.doesNotMatch(f.root.textContent!, /Réponds sur ton poste\./);
 });
 
-test('a question that the workstation does not name is read whole from its call, with one line that says where to answer', async (t) => {
+test('a question that the workstation does not name takes the place of its tool line', async (t) => {
   for (const detail of ['input needed', 'permission prompt']) await t.test(detail, async (t) => {
     const f = await reading(t, but(cards.subAgent, { detail }));
-    const { streamId } = cards.subAgent.page.data;
+    const { streamId, data: { displayId } } = cards.subAgent.page.data;
     assert.match(f.root.textContent!, /Le détail est sur ton poste\./);
     await f.tell({ type: 'tool_call_start', streamId, sequence: 3, data: { tool_call_id: 'call', name: 'AskUserQuestion', args: several } } as ChatEvent);
     assert.deepEqual([f.text('.argument strong'), f.text('.argument code')], [['Base', 'Suites', 'Nom'], JSON.parse(several).questions.flatMap(
       ({ question, options }: any) => [question, ...options.map(({ label, description }: any) => `• ${label} — ${description}`)])]);
-    const said = f.root.querySelector('#conversation')!.textContent!;
+    const log = f.root.querySelector('#conversation [role=log]')!;
+    const said = log.textContent!;
     assert.deepEqual([' te pose une question', 'Réponds sur ton poste.', 'Le détail est sur ton poste.'].map((words) => said.split(words).length - 1), [1, 1, 0]);
     assert.deepEqual([f.buttons(), f.root.querySelectorAll('.st-chatQuestion input, .st-chatQuestion textarea').length], [[], 0]);
+    assert.doesNotMatch(said, /AskUserQuestion ·/);
+    await f.tell({ type: 'status', streamId, sequence: 4, data: { state: 'approval_resolved', displayId, outcome: 'cancelled' } } as ChatEvent);
+    assert.equal(log.querySelector('.st-chatQuestion'), null);
+    assert.match(log.textContent!, /AskUserQuestion · .*en cours/);
   });
 });
 
@@ -375,7 +400,7 @@ test('the buttons come back only after retryable site replies', async (t) => {
     f.take();
     const choice = card === 'question' ? 'SQLite' : YES;
     await f.tap(choice);
-    const old = button(f.root, card === 'question' ? 'Répondre' : choice);
+    const old = button(f.root, card === 'question' ? 'Valider' : choice);
     await f.tell(told(receipt.page));
     assert.deepEqual([f.said(), f.buttons()], [REFUSED, []]);
     assert.ok(f.text('.st-chatPermission__desc code, .argument, .st-chatQuestion pre').length);
@@ -481,7 +506,7 @@ test('a session that takes no answer from here shows its request without a butto
   f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, canAnswer: false }] });
   await f.wait();
   assert.deepEqual(f.buttons(), []);
-  assert.equal(f.root.querySelector('#conversation')!.textContent!.split('Réponds sur ton poste.').length, 2);
+  assert.equal(f.root.querySelector('#conversation [role=log]')!.textContent!.split('Réponds sur ton poste.').length, 2);
   assert.equal(f.field.readOnly, true);
   assert.equal(f.root.querySelector<HTMLButtonElement>('.chat-composer-stop-button')!.disabled, false);
 });

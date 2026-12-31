@@ -207,13 +207,36 @@ test('a return that is refused leaves a doubt: the same text can leave again, un
   assert.deepEqual([f.field.value, f.typed().length, f.field.readOnly], ['', 4, false]);
 });
 
-test('what is cleared here goes from the field alone', async (t) => {
-  const f = await doubted(t);
-  button(f.root, says('chat.clear')).click();
+function clearHere(root: HTMLElement) {
+  const trigger = button(root, says('chat.clear'));
+  const controls = trigger.parentElement!;
+  trigger.click();
+  button(controls, says('confirmation.confirm')).click();
+}
+
+test('what is cleared here goes from the field alone after confirmation', async (t) => {
+  const f = await session(t);
+  await f.send('Bonjour');
+  await f.wait(30_000);
+  const trigger = () => button(f.root, says('chat.clear'));
+  const review = trigger().parentElement!;
+  const writes = f.typed().length;
+  trigger().click();
   await f.wait();
-  assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('Bonjour'), f.typed().length], ['', false, says('chat.unconfirmed'), 2]);
+  const cancel = button(review, says('confirmation.cancel'));
+  assert.deepEqual([review.querySelector('h2')!.textContent, ...[...review.querySelectorAll('button')].map(button => button.textContent?.trim())],
+    [says('chat.clearTitle'), 'Valider', 'Annuler']);
+  assert.ok(button(review, 'Valider').classList.contains('danger'));
+  assert.ok(f.root.ownerDocument.activeElement === cancel);
+  cancel.click();
+  await f.wait();
+  assert.ok(f.root.ownerDocument.activeElement === trigger());
+  assert.deepEqual([f.field.value, f.field.readOnly, f.typed().length], ['Bonjour', true, writes]);
+  clearHere(f.root);
+  await f.wait();
+  assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('Bonjour'), f.typed().length], ['', false, says('chat.unconfirmed'), writes]);
   await f.send('Autre chose');
-  await f.answer(3, 'refused', 'text-left');
+  await f.answer(writes + 1, 'refused', 'text-left');
   assert.deepEqual([f.field.value, f.delivery('Autre chose')], ['Autre chose', says('chat.notSent') + ' ' + says('chat.why.text-left')]);
 });
 
@@ -223,7 +246,7 @@ test('a late answer to a text that was cleared here does not touch the next one,
       const f = await session(t);
       await f.send('Bonjour');
       await f.wait(30_000);
-      button(f.root, says('chat.clear')).click();
+      clearHere(f.root);
       await f.send('Autre chose');
       await f.answer(1, result, reason);
       assert.deepEqual([f.field.value, f.root.querySelectorAll('.doubt button').length, f.delivery('Autre chose')], ['Autre chose', 0, says('chat.sending')]);
@@ -237,7 +260,7 @@ test('a late answer to a text that was cleared here does not touch the next one,
     const f = await session(t);
     await f.send('Bonjour');
     await f.wait(30_000);
-    button(f.root, says('chat.clear')).click();
+    clearHere(f.root);
     await f.answer(1, 'uncertain');
     assert.deepEqual([f.field.value, f.field.readOnly, f.root.querySelectorAll('.doubt button').length, f.delivery('Bonjour')], ['', false, 0, says('chat.unconfirmed')]);
     assert.equal(f.root.textContent!.includes(says('control.checked')), false);
@@ -319,22 +342,46 @@ test('a single echo cannot identify which of two uncertain tries reached the wor
   assert.doesNotMatch(f.root.textContent!, /Reçu/);
 });
 
-for (const echoFirst of [false, true]) test(`a confirmed retry appears once when its echo comes ${echoFirst ? 'before' : 'after'} the receipt`, async (t) => {
+for (const recover of ['chat.retry', 'chat.takeBack'] as const) for (const echoFirst of [false, true]) {
+  test(`${recover}: a confirmed resend appears once when its echo comes ${echoFirst ? 'before' : 'after'} the receipt`, async (t) => {
+    const f = await doubted(t);
+    await f.wait();
+    button(f.root, says(recover)).click();
+    if (recover === 'chat.takeBack') {
+      await f.wait();
+      f.main().click();
+      f.grant(8);
+    }
+    await f.wait();
+    await f.applied(3);
+    assert.deepEqual(f.typed(), ['Bonjour', '\r', 'Bonjour', '\r']);
+    const echo = async () => { await f.site.tell(told('Bonjour', true)); await f.wait(1000); };
+    if (echoFirst) {
+      await echo();
+      assert.equal(f.field.value, 'Bonjour');
+      assert.doesNotMatch(f.root.textContent!, /Reçu/);
+    }
+    await f.applied(4);
+    if (!echoFirst) await echo();
+    const prompts = [...f.root.querySelectorAll('article[data-role="user"] .st-chatMessage__text')].map(node => node.textContent);
+    const labels = [...f.root.querySelectorAll('.delivery-label')].map(node => node.textContent);
+    assert.deepEqual([prompts, labels, f.field.value], [['Bonjour', 'Bonjour'], [says('chat.unconfirmed'), says('chat.received')], '']);
+  });
+}
+
+test('taking back and resending the same words does not turn an ambiguous echo into proof', async (t) => {
   const f = await doubted(t);
-  button(f.root, says('chat.retry')).click();
+  button(f.root, says('chat.takeBack')).click();
+  await f.wait();
+  f.main().click();
+  f.grant(8);
   await f.wait();
   await f.applied(3);
-  const echo = async () => { await f.site.tell(told('Bonjour', true)); await f.wait(1000); };
-  if (echoFirst) {
-    await echo();
-    assert.equal(f.field.value, 'Bonjour');
-    assert.doesNotMatch(f.root.textContent!, /Reçu/);
-  }
-  await f.applied(4);
-  if (!echoFirst) await echo();
-  const prompts = [...f.root.querySelectorAll('article[data-role="user"] .st-chatMessage__text')].map(node => node.textContent);
-  const labels = [...f.root.querySelectorAll('.delivery-label')].map(node => node.textContent);
-  assert.deepEqual([prompts, labels, f.field.value], [['Bonjour', 'Bonjour'], [says('chat.unconfirmed'), says('chat.received')], '']);
+  await f.site.tell(told('Bonjour', true));
+  await f.wait(1000);
+  await f.answer(4, 'uncertain');
+  assert.deepEqual([f.field.value, f.field.readOnly], ['Bonjour', true]);
+  assert.doesNotMatch(f.root.textContent!, /Reçu/);
 });
 
 test('from the tap to its end, the field holds the text that leaves, and nothing else', async (t) => {
@@ -363,7 +410,6 @@ test('Claude, read here, keeps a field to write the next text in', async (t) => 
 });
 
 for (const [edits, remaining] of [
-  [['Run tests'], ' tests'],
   [['', 'Run tests'], 'Run tests'],
   [['', 'Run'], 'Run'],
 ] as const) test(`a Claude receipt preserves the next draft after edits ${JSON.stringify(edits)}`, async (t) => {
@@ -374,6 +420,39 @@ for (const [edits, remaining] of [
   for (const text of edits) f.write(text);
   await f.applied(2);
   assert.deepEqual([f.field.value, f.delivery('Run')], [remaining, says('chat.received')]);
+});
+
+for (const [kind, type, start, data, remaining] of [
+  ['append', 'insertText', 3, ' tests', ' tests'],
+  ['paste at the end', 'insertFromPaste', 3, ' tests', ' tests'],
+  ['paste over all', 'insertFromPaste', 0, 'Run tests', 'Run tests'],
+  ['paste over part', 'insertFromPaste', 1, 'un tests', 'Run tests'],
+  ['autocorrect', 'insertReplacementText', 3, 'Run tests', 'Run tests'],
+  ['dictation without beforeinput', 'insertText', 3, 'Run tests', 'Run tests'],
+] as const) test(`a Claude receipt preserves the next draft after ${kind}`, async (t) => {
+  const f = await session(t, { cliHost: 'claude' });
+  await f.send('Run');
+  await f.applied(1);
+  f.field.setSelectionRange(start, 3);
+  const event = { bubbles: true, inputType: type, data };
+  if (kind !== 'dictation without beforeinput') f.field.dispatchEvent(new f.window.InputEvent('beforeinput', event) as unknown as Event);
+  f.field.value = 'Run tests';
+  f.field.dispatchEvent(new f.window.InputEvent('input', event) as unknown as Event);
+  await f.applied(2);
+  assert.deepEqual([f.field.value, f.delivery('Run')], [remaining, says('chat.received')]);
+});
+
+test('a Claude receipt keeps the text under an active composition', async (t) => {
+  const f = await session(t, { cliHost: 'claude' });
+  await f.send('Run');
+  await f.applied(1);
+  f.field.select();
+  f.field.dispatchEvent(new f.window.Event('compositionstart', { bubbles: true }) as unknown as Event);
+  await f.applied(2);
+  assert.deepEqual([f.field.value, f.delivery('Run')], ['Run', says('chat.received')]);
+  f.write('Run 検索');
+  f.field.dispatchEvent(new f.window.Event('compositionend', { bubbles: true }) as unknown as Event);
+  assert.equal(f.field.value, 'Run 検索');
 });
 
 test('a return does not leave in a session that has begun something else, whatever it says that it takes', async (t) => {
@@ -419,7 +498,7 @@ test('the field is never lost: each wait has an end, and what is in doubt is cle
       await f.wait(30_000);
       assert.deepEqual([f.field.value, f.field.readOnly, f.delivery('Bonjour')], ['Bonjour', true, says('chat.unconfirmed')]);
       if (why.includes('cut')) assert.equal(button(f.root, says('chat.retry')).disabled, true);
-      button(f.root, says('chat.clear')).click();
+      clearHere(f.root);
       await f.wait();
       assert.deepEqual([f.field.value, f.field.readOnly, f.typed()], ['', false, ['Bonjour']]);
       f.write('Autre chose');
@@ -432,7 +511,7 @@ test('what is cleared leaves no button to press, also when control does not come
   const f = await doubted(t);
   f.socket.emit({ ...address, t: 'term.ctl.state', state: 'released', epoch: 7 } as never);
   await f.wait();
-  button(f.root, says('chat.clear')).click();
+  clearHere(f.root);
   f.socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-held' } as never);
   await f.wait();
   assert.equal(f.root.querySelector('#conversation')!.textContent!.includes(says('control.checked')), false);

@@ -178,7 +178,7 @@ async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | '
     name: names[lang][index], workspaceName: capture ? projects[index] : 'sentropic',
     workspaceId: capture ? 'fixture-' + projects[index] : 'ws-live',
     ...(waiting && index >= 4 ? { workStatus: 'waiting' } : {}),
-    ...(capture && index === 1 ? { summary: { model: 'gpt-6.2-sol' } } : {}),
+    ...(capture && index === 1 ? { summary: { model: 'claude-opus-4-6' } } : {}),
   }])));
   await page.reload();
   const desk = await workstation(t, live, [...shares].sort(), 'state.active', { workspaceId: 'ws-live' }, turn.events);
@@ -463,14 +463,20 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
         return [fontSize, lineHeight, fontWeight];
       })), [['15px', '21px', '400'], ['15px', '21px', '400']]);
       assert.deepEqual(await metrics(page.locator('.remote-name > strong')), ['14px', '21px']);
+      const idle = page.locator('.remote-name').getByRole('img', { name: messages['work.idle'][lang], exact: true });
+      assert.deepEqual(await idle.evaluate(mark => {
+        const circle = getComputedStyle(mark, '::before');
+        return [circle.width, circle.height, circle.borderWidth];
+      }), ['8px', '8px', '1px']);
       assert.deepEqual(await metrics(conversation.locator('textarea')), phone ? ['16px', '22px'] : ['15px', '21px']);
       const composer = conversation.locator('.compose');
       const input = composer.getByRole('textbox');
       const send = composer.getByRole('button', { name: messages['chat.send'][lang], exact: true });
       assert.equal(await composer.getByRole('button').count(), 1);
       assert.equal(await composer.getByRole('status').count(), 0);
-      assert.equal(await composer.getByText('GPT-6.2 sol', { exact: true }).count(), 1);
-      assert.equal(await composer.getByText(lang === 'fr' ? 'Inconnu' : 'Unknown', { exact: true }).count(), 1);
+      assert.equal(await composer.getByText('Opus 4.6', { exact: true }).count(), 1);
+      assert.equal(await composer.getByText(lang === 'fr' ? 'Inconnu' : 'Unknown', { exact: true }).count(), 0);
+      assert.equal(await composer.locator('.setting').count(), 1);
       assert.deepEqual(await metrics(composer.locator('.setting').first()), ['11px', '17px']);
       const bounds = (await send.boundingBox())!;
       const bar = (await composer.boundingBox())!;

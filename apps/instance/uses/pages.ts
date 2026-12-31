@@ -1,7 +1,14 @@
 import { readBindings, strings } from '../bindings.ts';
+import { decode } from '../config.ts';
 import type { Entry } from '../registry.ts';
+import { parseReadPolicy } from '../../../packages/cluster-mesh/src/security/read-policy.ts';
 import type { FilesReport } from '../../../packages/pages/server/app.ts';
 import { parsePagesPublicSettings } from '../../../packages/pages/server/validation.ts';
+
+export function readPolicyOption(option: unknown) {
+  if (typeof option !== 'string') return;
+  try { return parseReadPolicy(decode(option)); } catch { return; }
+}
 
 export const files = {
   session: ['SESSION_ENCRYPTION_KEY', 'READER_TICKET_HMAC_KEY'],
@@ -48,7 +55,8 @@ export const pages: Entry = {
     const env = strings(input, ['OIDC_ISSUER', 'PAGES_ARTIFACTS'],
       ['S3_PREFIX', 'PAGES_ARTIFACTS_BROWSER_UPLOAD', 'PAGES_MCP_ISSUER', 'PAGES_MCP_RESOURCE',
         'PAGES_MCP_JWKS_URI', 'PAGES_MAX_PAGES_PER_USER', 'PAGES_UPLOAD_ATTEMPTS_PER_HOUR', 'PAGES_LOOKUP_ATTEMPTS_PER_HOUR',
-        'PAGES_PUBLIC_BASE', 'PAGES_REPORT_CONTACT']);
+        'PAGES_PUBLIC_BASE', 'PAGES_REPORT_CONTACT', 'PAGES_FOLLOW_SENDING',
+        'PAGES_PUBLIC_READS_JSON']);
     if (!['on', 'readonly'].includes(env.PAGES_ARTIFACTS)) throw Error();
     const site = hosts.find(h => !h.includes('{'));
     if (mount !== '/' || !site ||
@@ -64,8 +72,13 @@ export const pages: Entry = {
   async worker(slot, root, assets) {
     const values = await readBindings(slot, files, root);
     const { parsePagesOptions, createPagesService } = await import('../../../packages/pages/server/app.ts');
-    const options = parsePagesOptions({ ...slot.options as Record<string, string>, ...Object.fromEntries(values),
-      PAGES_SESSION_DATABASE_URL: values.get('DATABASE_URL') });
+    const env = slot.options as Record<string, string>;
+    const policy = readPolicyOption(env.PAGES_PUBLIC_READS_JSON);
+    const options = {
+      ...parsePagesOptions({ ...env, ...Object.fromEntries(values),
+        PAGES_SESSION_DATABASE_URL: values.get('DATABASE_URL') }),
+      ...(policy && { publicReadTimeoutMs: policy.lookupTimeoutMs, reportRead: true }),
+    };
     return createPagesService(options, { assets, log() {}, report });
   }
 };

@@ -45,10 +45,15 @@ function argument(doc: Document) {
       if ('text' in arg) spell(words, arg.text);
       else {
         frame.setAttribute('aria-label', aloud(arg.name ?? title));
-        lines = arg.lines.map(({ text, change }, at) => {
+        lines = arg.lines.map(({ text, change, description }, at) => {
           const tag = change === 'removed' ? 'del' : change === 'added' ? 'ins' : 'span';
           const line = lines[at]?.localName === tag ? lines[at] : make(doc, tag, 'st-chatCode__line');
           spell(line, text);
+          if (description) {
+            const detail = make(doc, 'span');
+            spell(detail, description);
+            line.append(detail);
+          }
           return line;
         });
         place(frame, lines);

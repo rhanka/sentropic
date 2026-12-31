@@ -132,7 +132,7 @@ test('should send a stop again to the next server before anything opens there, w
   });
   await page.getByRole('button', { name: fr('account.menu'), exact: true }).click();
   await page.getByRole('button', { name: fr('stop.allName'), exact: true }).click();
-  await page.getByRole('button', { name: fr('stop.confirm'), exact: true }).click();
+  await page.getByRole('button', { name: fr('confirmation.confirm'), exact: true }).click();
   await listed;
   const card = page.locator('.remote-latch-banner');
   await page.waitForTimeout(300);
@@ -164,7 +164,7 @@ test('should end writing with the general stop, and open its session again once 
     .then(() => page.waitForEvent('websocket')).then((link) => link.waitForEvent('framereceived'));
   await press('account.menu');
   await press('stop.allName');
-  await press('stop.confirm');
+  await press('confirmation.confirm');
   await lasts;
   await page.locator('.remote-latch-banner').getByText(/^Tu as tout arrêté à \d\d:\d\d$/).waitFor({ timeout: 5_000 });
   assert.equal(await page.locator('#conversation textarea:enabled, #conversation .compose button:enabled').count(), 0);
@@ -198,6 +198,12 @@ test('should keep the header in place and restore the send position after a cut'
   const send = chat.getByRole('button', { name: fr('chat.send'), exact: true });
   const ready = send.and(page.locator(':enabled'));
   const title = page.locator('.remote-name');
+  // The state sign at the end of the line changes its width with the state: the name and the line must stay.
+  const headerPlace = async () => {
+    const [line, sessionName] = [await title.boundingBox(), await title.locator('strong').boundingBox()];
+    assert.ok(line && sessionName);
+    return { x: line.x, y: line.y, height: line.height, sessionName };
+  };
   await input.fill('Local through reconnect');
   await page.evaluate(() => document.fonts.ready.then(() => {}));
   for (const width of [412, 768, 1440]) {
@@ -206,14 +212,14 @@ test('should keep the header in place and restore the send position after a cut'
     await page.locator('st-chat-code-workspace > aside.st-appShell__navigationPanel')
       .waitFor({ state: width >= 768 ? 'visible' : 'hidden' });
     await ready.waitFor();
-    const header = await title.boundingBox();
+    const header = await headerPlace();
     const before = await send.boundingBox();
-    assert.ok(header && before);
+    assert.ok(before);
     await context.setOffline(true);
     dropConnections();
     await chat.getByText(fr('chat.feed.offline')).waitFor();
     assert.equal(await send.isDisabled(), true);
-    assert.deepEqual(await title.boundingBox(), header);
+    assert.deepEqual(await headerPlace(), header);
     assert.equal(await input.getAttribute('placeholder'), fr('chat.cut'));
     assert.equal(await chat.locator('.compose [role=status]').count(), 0);
     assert.deepEqual(await send.boundingBox(), before);
@@ -222,7 +228,7 @@ test('should keep the header in place and restore the send position after a cut'
     await told;
     await ready.waitFor();
     assert.equal(await input.inputValue(), 'Local through reconnect');
-    assert.deepEqual(await title.boundingBox(), header);
+    assert.deepEqual(await headerPlace(), header);
     assert.deepEqual(await send.boundingBox(), before);
     assert.equal(desk.typed(), '');
     assert.equal(desk.all('term.ctl').length, 0);

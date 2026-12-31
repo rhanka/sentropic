@@ -86,6 +86,8 @@ export type ChatText = string | readonly { readonly text: string; readonly name?
 export interface ChatLine {
   readonly text: ChatText;
   readonly change?: 'removed' | 'added';
+  readonly prompt?: boolean;
+  readonly description?: ChatText;
 }
 /** Ask: an argument of a call, made to be read. A text goes on under itself, never past the side. */
 export type ChatArgument = { readonly name?: ChatText } & ({ readonly text: ChatText } | { readonly lines: readonly ChatLine[] });
@@ -103,6 +105,7 @@ export type ChatBlock =
     /** Ask: what an open call asks, one argument after the other. The same list is not drawn again, and what is on screen stays when it grows. */
     readonly args: readonly ChatArgument[];
     readonly question?: { readonly args: readonly ChatArgument[]; readonly instruction: string };
+    readonly coveredByQuestion?: boolean;
     readonly truncated: boolean; readonly expanded: boolean; readonly statusLabels: Words;
     readonly labels: { readonly args: string; readonly result: string; readonly truncated: string };
   }

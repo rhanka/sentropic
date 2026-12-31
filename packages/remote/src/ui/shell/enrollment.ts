@@ -36,7 +36,7 @@ export function enrollmentPage(root: HTMLElement, ceremonyRef: string, send: typ
   const token = hidden('code', '');
   const service = hidden('service', 'remote');
   const approve = el('button', 'st-button st-button--md st-button--primary');
-  const deny = el('button', 'st-button st-button--md st-button--danger');
+  const deny = el('button', 'st-button st-button--md st-button--secondary');
   decision.append(hidden('ceremonyRef', ceremonyRef), token, service, approve, deny);
   review.append(details, message, decision);
   const status = el('p', 'st-empty-state__message');
@@ -61,8 +61,8 @@ export function enrollmentPage(root: HTMLElement, ceremonyRef: string, send: typ
     names.forEach((name, i) => { setText(name, detailNames[i]); });
     if (requestedUsages.length > 0) values[3].textContent = formatUsages();
     setText(message, 'enrol.review');
-    setText(approve, 'enrol.approve');
-    setText(deny, 'enrol.deny');
+    setText(approve, 'confirmation.confirm');
+    setText(deny, 'confirmation.cancel');
     setText(home, 'enrol.home');
     if (state) setText(status, `enrol.${state}`);
     else status.textContent = '';

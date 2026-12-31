@@ -15,6 +15,9 @@ export function register(on, clock = Date.now) {
   let current
   let submitted
   let workspace
+  // A cleared or resumed conversation keeps the terminal and gets no new start.
+  // Its questions still need the folder where that terminal began.
+  let folder
   let session
   const pane = { chain: Promise.resolve(), facts: {} }
   on('session.start', ($, e, next) => {
@@ -23,12 +26,12 @@ export function register(on, clock = Date.now) {
     session = stamp
     submitted = undefined
     updatePane($, pane, 'start', stamp, e)
-    workspace = undefined
+    workspace = folder = undefined
     reset()
     current?.stop()
     current = undefined
     if (SEND_ANSWERS) void Promise.resolve().then(() => {
-      if (session === stamp && e.isInteractive && e.surface === 'terminal') workspace = e.cwd
+      if (session === stamp && e.isInteractive && e.surface === 'terminal') workspace = folder = e.cwd
     }).catch(() => {})
     return result
   })
@@ -82,6 +85,9 @@ export function register(on, clock = Date.now) {
     reset()
     current?.stop()
     current = undefined
+    void Promise.resolve().then(() => {
+      if (session === stamp && !['clear', 'resume'].includes(e.reason)) folder = undefined
+    }).catch(() => { folder = undefined })
     updatePane($, pane, 'end', stamp, e)
     return result
   })
@@ -160,13 +166,21 @@ export function register(on, clock = Date.now) {
     // Even an ungranted or stalled second dispatch invalidates the first.
     outstanding?.cancel()
     outstanding = undefined
-    const terminal = SEND_ANSWERS && workspace
+    const terminal = SEND_ANSWERS && folder
 
     // Only an eligible request can hold the native reply for a remote decision.
     const eligibility = terminal && Promise.resolve().then(() => {
       if (requests && entry.number === first && entry.number === dispatched &&
           e.agent_id == null && !e.mcp_server && answerable.includes(e.tool_name)) {
-        outstanding = entry.remote = response($, entry, terminal, result, next.signal)
+        // The page is often opened because a question waits.
+        entry.open = e.tool_name === 'AskUserQuestion'
+        if (!workspace && !entry.open) return
+        outstanding = entry.remote = response($, entry, terminal, result, next.signal, () => {
+          if (wait && requests?.[0] === entry) refresh(wait)
+        })
+        // Claude shows its own question beside this hook. If it does not, let go.
+        const shown = () => { if (!wait) entry.remote.cancel() }
+        if (entry.open && !schedule($, 1000, shown)) entry.remote.cancel()
       }
     }).catch(() => { /* Leave the native result available if eligibility could not be established. */ })
 
@@ -175,11 +189,15 @@ export function register(on, clock = Date.now) {
       const index = entry.number - first
       if (!batch || index < 0 || index >= 2) return
       if (index !== 0) void batch[0]?.file.clear().catch(() => {})
-      entry.file = publication($, '.ask', entry.stamp, () => retire(batch))
       batch.push(entry)
-      try {
-        const grant = await entry.file.binding
-        if (requests !== batch) return
+      // A publication learns one agreement, at its arrival. Only a question that
+      // is still open gets another one, for the reader who is present by then.
+      entry.admit = async stamp => {
+        const file = entry.file = publication($, '.ask', stamp, () =>
+          entry.open ? void file.clear().catch(() => {}) : retire(batch))
+        entry.grant = undefined
+        const grant = await file.binding
+        if (requests !== batch || entry.file !== file || (!grant && entry.open)) return
         if (!grant || batch.some(other => other.grant && other.grant !== grant)) return retire(batch)
         const agent = e.agent_id ?? null
         const tool = e.tool_name
@@ -189,7 +207,10 @@ export function register(on, clock = Date.now) {
         entry.session = e.session_id
         entry.proof = producer($, { session: entry.session, path: e.transcript_path })
         entry.grant = grant
-        if (wait) refresh(wait)
+      }
+      try {
+        await entry.admit(entry.stamp)
+        if (wait && entry.grant) refresh(wait)
       } catch { retire(batch) }
     }).catch(() => entry.remote?.cancel())
     return eligibility ? eligibility.then(() => entry.remote?.result ?? result) : result
@@ -226,10 +247,16 @@ export function register(on, clock = Date.now) {
     const batch = requests
     const through = dispatched
     const count = through - first + 1
-    if (!batch?.length || batch.length !== Math.min(2, count) || batch.some(r => !r.grant)) return
+    if (!batch?.length || batch.length !== Math.min(2, count)) return
     const [request] = batch
-    const { file } = request
     const active = () => wait === item && batch === requests && dispatched === through
+    // Each look admits the reader of that moment. A former agreement stays closed.
+    if (count === 1 && request.open && !(request.grant && await request.file.check())) {
+      if (!active()) return
+      await request.admit(arrive())
+    }
+    if (!active() || batch.some(r => !r.grant)) return
+    const { file } = request
     if (!since || request.stamp.at < since - 1000) return retire(batch)
     if (!await file.check() || !active()) return
     // Only our file waits for the sentence. The terminal already has the event.
@@ -243,21 +270,29 @@ export function register(on, clock = Date.now) {
     const proofs = await Promise.all(batch.map(r => r.proof))
     if (!active()) return
     const proof = proofs[0]
+    // A busy workstation can miss the half second of a probe. The question is still open: look again, twice.
+    if (!proof && request.open && (request.missed = (request.missed ?? 0) + 1) < 3) {
+      request.grant = undefined
+      return
+    }
     if (!proof || proofs.some(p => !p || p.pid !== proof.pid || p.procStart !== proof.procStart ||
         p.transcriptPath !== proof.transcriptPath || p.fileKey !== proof.fileKey)) return retire(batch)
     const remote = count === 1 && request.remote
     const path = remote && await file.answerPath(request.session)
-    // A later reader may still see the notice. Never hold an unshared prompt for it.
-    if (remote && !path) remote.cancel()
+    // A later reader may still see the notice. Only a question is held for one.
+    if (remote && !path && (path === false || !request.open)) remote.cancel()
     const id = path && await remote.offer(path, active, file)
+    // The same reader would refuse an id added to a card already shown without it.
+    if (remote && request.open && !id && remote.rest()) return file.clear()
     const at = await item.now()
-    if (!at || !active()) return
+    const publishable = () => active() && !(id && request.holdFailed)
+    if (!at || !publishable()) return
     const wrote = await file.put(session => {
       if (batch.some(r => r.session !== session)) return
       return { ...proof, since, at, asks: batch.map(r => id ? { id, ...r.ask } : r.ask) }
-    }, active)
+    }, publishable)
     if (!wrote) await file.clear()
-    else if (id && active()) remote.listen(path, active, file)
+    else if (id && publishable()) remote.listen(path, publishable, file)
   }
 }
 
@@ -373,9 +408,23 @@ function decisionFor(ask, file, id, digest) {
   if ('answers' in file) return { behavior: 'allow', updatedInput: { ...ask.input, answers } }
 }
 
+// Claude goes on without a hook that spent ten seconds of its own time. Waiting
+// for a call to the host is not its own time, except for the clock. A silent
+// child keeps one such call open for as long as the question, and ends with it.
+async function hold($, done) {
+  let child, over = false
+  void done.then(() => { over = true; return child?.return() }).catch(() => {})
+  while (!over) {
+    child = $.process.spawn({ argv: ['/usr/bin/env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin', 'sleep', '3600'] })
+    let step
+    do step = await child.next(); while (!step.done)
+    if (step.value?.code !== 0) return
+  }
+}
+
 // One closure per dispatch, even for identical consecutive inputs.
-function response($, entry, workspace, prior, signal) {
-  let finish, timer, id, digest, stopped = false, listening = false
+function response($, entry, workspace, prior, signal, refreshNotice) {
+  let finish, timer, offered, watching, stopped = false
   const done = new Promise(resolve => { finish = resolve })
   const cancel = decision => {
     if (stopped) return
@@ -389,35 +438,59 @@ function response($, entry, workspace, prior, signal) {
   else signal?.addEventListener('abort', abort, { once: true })
   const ready = Promise.resolve(prior).then(r => r && !Object.keys(r).length).catch(() => false)
   const result = ready.then(ok => ok ? done : prior)
+  function holdFailed() {
+    if (stopped) return
+    entry.holdFailed = true
+    cancel()
+    void offered?.file.clear().catch(() => {})
+    refreshNotice()
+  }
+  if (entry.open) void ready.then(ok => {
+    if (ok && !stopped) return hold($, done).then(holdFailed, holdFailed)
+  })
+  // Nobody reads. The id stays with its agreement, and the watch stops until then.
+  function rest() {
+    watching = undefined
+    try { timer?.cancel() } catch {}
+    return !stopped
+  }
   async function offer(path, active, file) {
     if (stopped || signal?.aborted || !await ready || !active()) return
     const { ask, session } = entry
     try {
-      if (!id) {
-        if (!await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt) ||
-            await file.answerPath(session) !== path || stopped || !active()) return cancel()
+      // An id belongs to one agreement. The next one never inherits it.
+      if (offered?.file !== file) {
+        if (!await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt)) return cancel()
+        const here = await file.answerPath(session)
+        if (entry.open && here === undefined) return
+        if (here !== path || stopped || !active()) return cancel()
         const bytes = new TextEncoder().encode(JSON.stringify(ask.input))
         const hash = await crypto.subtle.digest('SHA-256', bytes)
-        digest = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('')
-        id = crypto.randomUUID()
+        const digest = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('')
+        offered = { file, digest, id: crypto.randomUUID() }
       }
-      if (!stopped) return id
+      if (!stopped) return offered.id
     } catch { cancel() }
   }
   function listen(path, active, file) {
-    if (listening || stopped) return
-    listening = true
+    if (stopped || watching?.offered === offered) return
+    const watch = watching = { offered }
+    const { id, digest } = offered
     const { ask, session } = entry
     const name = path + '.' + id
     async function poll() {
       if (stopped || !active()) return cancel()
+      if (watching !== watch) return
       try {
         const info = await $.fs.stat(name + '.answer')
         if (info.kind !== 'file' || info.isLink || info.size > 8192 ||
             !Number.isInteger(info.version) || info.version <= 0) return cancel()
         const raw = await $.fs.read(name + '.answer')
-        if (!await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt) ||
-            await file.answerPath(session) !== path) return cancel()
+        if (!await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt)) return cancel()
+        const here = await file.answerPath(session)
+        // The reader left with its answer. The question waits for the next one.
+        if (entry.open && here === undefined) return rest()
+        if (here !== path) return cancel()
         const answer = JSON.parse(raw)
         const decision = decisionFor(ask, answer, id, digest)
         if (!decision) return cancel()
@@ -441,7 +514,7 @@ function response($, entry, workspace, prior, signal) {
     }
     void poll()
   }
-  return { result, offer, listen, cancel }
+  return { result, offer, listen, rest, cancel }
 }
 
 async function time($) {
@@ -522,7 +595,7 @@ function publication($, suffix, arrival, displaced) {
     const request = await marker()
     if (!matches(request) || !request || (suffix === '.ask' && !request.notices)) return false
     const { entries } = request
-    if (forAnswer && entries.some(entry => entry.name === 'answers.off')) return false
+    if (forAnswer && entries.some(entry => entry.name === 'answers.off')) return null
     const unsafe = entries.some(entry => (entry.name === session + suffix || entry.name === session + '.part') &&
       (entry.isLink || entry.kind !== 'file'))
     if (unsafe) return false
@@ -587,7 +660,7 @@ function publication($, suffix, arrival, displaced) {
         await $.fs.rename(temp, candidate.path)
         renamed = true
         version = undefined
-        const keep = await wanted().catch(() => false)
+        const keep = active() && await wanted().catch(() => false)
         if (suffix === '.live' && !fields.end && keep && active()) return true
         version = await removalToken(candidate)
         if (!version) return false
@@ -598,9 +671,12 @@ function publication($, suffix, arrival, displaced) {
     else await $.fs.remove(temp, { ifVersion: part.version })
     return false
   }
+  // False when answers are stopped here, undefined when nobody reads.
   async function answerPath(expected) {
     try {
-      if (await wanted(undefined, true) && session === expected) return base + '/' + session
+      const reader = await wanted(undefined, true)
+      if (reader === null) return false
+      if (reader && session === expected) return base + '/' + session
     } catch { /* Without a verified reader only the terminal can answer. */ }
   }
   return { binding: bind(), check, put, clear, answerPath }

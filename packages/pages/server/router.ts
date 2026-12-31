@@ -37,6 +37,7 @@ import type { createPagesReader, FileAddress, ReaderGrantResult, SignGet } from 
 import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
 import type { createPagesModeration } from './v1/moderation.ts';
+import type { FollowAddressInput, FollowService } from './v1/follow-service.ts';
 import type { PublicPages } from './v1/public-pages.ts';
 import { publicNotFound } from './v1/public-root.ts';
 import { visibilityError, visibilityPage, visibilityPath, wantsVisibilityJson } from './v1/visibility-page.ts';
@@ -155,7 +156,9 @@ type Route = { req: IncomingMessage; origin: string; target: string; path: strin
   /** When the request arrived (performance.now()). */
   arrived?: number;
   /** Only the files socket can hand off a published file to nginx. */
-  signGet?: SignGet };
+  signGet?: SignGet;
+  /** Receives the version whose file is the answer, on the separate public host alone. */
+  served?: (releaseId: string) => void };
 
 const sameOrigin = ({ req, origin }: Route) =>
   req.headers.origin === origin && req.headers['sec-fetch-site'] === 'same-origin';
@@ -503,6 +506,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
         const result = await rawPublic(page, { method, path: route.path,
           range: route.req.headers.range, accept: route.req.headers.accept }, signal);
         const answer = await fileAnswer(method, result, signal, separate ? 'separate' : 'neutral');
+        if (separate && (answer?.status === 200 || answer?.status === 206)) route.served?.(page.releaseId);
         if (answer || last || signal.aborted) return answer ?? notFound();
       }
     });
@@ -652,6 +656,9 @@ type ArtifactSite = {
   publishUploadedFiles: NonNullable<ReturnType<typeof openPagesArtifacts>>['publishUploadedFiles'];
   readOnly: boolean;
   mcpAuth?: McpAuth | null;
+  /** The follow address handler and service; absent on the legacy mount. */
+  follow?: (input: FollowAddressInput) => Promise<Response>;
+  followService?: FollowService;
 };
 
 type SiteOptions = {
@@ -726,7 +733,7 @@ export function createSiteRouter(options: SiteOptions) {
   const countLegacyLookup = hourlyBudget(legacy?.lookupAttemptsPerHour ?? 0);
   const iconCache = createIconCache();
   const artifactsRoute = v1 && createPagesArtifactRoutes(v1.artifacts, readOnly, v1.browserUpload, v1.mcpAuth ?? null, comments, v1.sharing,
-    v1.publicPages);
+    v1.publicPages, v1.followService ?? null);
   const readOnlyResponse = () => errorResponse(503, 'pages_read_only');
 
   // One large body at a time, whatever the route. Every caller is signed in before it claims the place.
@@ -1152,12 +1159,8 @@ export function createSiteRouter(options: SiteOptions) {
       }
       case 'GET /admin/pages':
         return actor?.admin ? Response.json(await moderation.list(actor)) : forbidden();
-      case 'GET /api/pages': {
-        if (!actor) return unauthorized();
-        const owned = await moderation.listOwned(actor);
-        const states = await v1.publicPages?.listStates(owned.map(({ id }) => id), actor);
-        return Response.json(states ? owned.map((page) => ({ ...page, state: states.get(page.id) ?? 'private' })) : owned);
-      }
+      case 'GET /api/pages':
+        return actor ? Response.json(await moderation.listOwned(actor)) : unauthorized();
       case 'POST /admin/pages/delete': {
         if (readOnly) return readOnlyResponse();
         if (!actor?.admin) return forbidden();
@@ -1206,6 +1209,16 @@ export function createSiteRouter(options: SiteOptions) {
       const result = await whileConnected(route, (signal) =>
         artifactsRoute(webRequest(route, method, signal), read, turnFor(route.req, size)));
       if (result) return result;
+    }
+    // The follow address: signed by the session key, before any sign-in or
+    // same-origin check. Comments off or read-only host: the address refuses.
+    const followMatch = /^\/api\/follow\/([^/]+)$/.exec(path);
+    if (followMatch) {
+      if (!v1?.follow || !comments.enabled || method !== 'GET') return notFound();
+      if (readOnly) return readOnlyResponse();
+      const distinct = (route.req as IncomingMessage & { headersDistinct?: Record<string, string[]> }).headersDistinct;
+      return v1.follow({ headersDistinct: (name) => distinct?.[name], origin: route.origin,
+        artifactId: followMatch[1], hasQuery: route.target.length > path.length, now: Date.now() });
     }
     if (isComments && !comments.enabled) return notFound();
     if (mutation(method) && !sameOrigin(route)) {

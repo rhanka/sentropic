@@ -3,7 +3,7 @@ import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../request-error.ts';
 import { plainScreen, reportUrl, type PlainAction } from './plain-screens.ts';
 import type { Refusal } from './public-checks.ts';
-import { AccountRefused, CheckRefused, type PublicPages, type Visibility, windowState } from './public-pages.ts';
+import { AccountRefused, CheckRefused, pageVisibility, type PublicPages, type Visibility, windowState } from './public-pages.ts';
 import { isReasonCode, type Reason } from './public-rules.ts';
 
 export const visibilityPath = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visibility$/;
@@ -19,19 +19,27 @@ export const visibilityError = (status: number, code: string, details = {}, retr
     headers: { ...jsonHeaders, ...(retryAfter !== undefined && { 'Retry-After': String(retryAfter) }) } });
 
 async function visibilityJson(pages: PublicPages, artifactId: string, actor: SiteActor) {
-  const { visibility, state, isOwner, blocked, currentCheck, checkedReleaseId, account, causedSuspension } = await pages.look(artifactId, actor, 'private');
+  const { visibility, state, isOwner, blocked, currentCheck, checkedReleaseId, account, causedSuspension, openEligibility } =
+    await pages.look(artifactId, actor, 'private', true);
   const refused = currentCheck?.verdict === 'refused' || currentCheck?.verdict === 'bad';
   const publicReleaseId = state?.publicReleaseId ?? null;
   const contact = pages.settings.contact;
+  const access = blocked ? pageVisibility('private') : pageVisibility(visibility, state, currentCheck?.verdict);
+  const ownerAccount = isOwner && !blocked ? account : undefined;
+  const pageReasons = blocked ? [] : state?.reasons ?? (refused ? currentCheck?.reasons : undefined) ?? [];
   return Response.json({
-    state: blocked ? 'private' : account?.suspension ? 'suspended' : windowState(state?.publicState ?? (refused ? 'refused' : 'private')),
-    visibility: blocked ? 'private' : visibility, publicReleaseId, checkedReleaseId, isOwner, blocked,
+    ...access, state: ownerAccount?.suspension ? 'suspended' : windowState(access.publicState),
+    ...(access.publicState === 'refused' && pageReasons.some(({ code }) => code === 'administrator') && { publicClosed: true }),
+    publicReleaseId, checkedReleaseId, isOwner, blocked,
     publicUrl: pages.publicUrl(artifactId, visibility === 'private' || blocked ? 'neutral' : visibility),
-    reasons: blocked ? [] : account?.suspension ? refusalReasons(account.suspension) : state?.reasons ?? (refused ? currentCheck?.reasons : undefined) ?? [],
-    counts: Boolean(account && currentCheck?.verdict === 'bad'),
-    causedSuspension: actor.admin && causedSuspension,
-    ...(account && { next: account.next }),
-    ...(account?.suspension && { suspension: refusalDetails(account.suspension) }),
+    reasons: ownerAccount?.suspension ? refusalReasons(ownerAccount.suspension) : pageReasons,
+    ...(ownerAccount?.suspension && { pageReasons }),
+    counts: Boolean(ownerAccount && currentCheck?.verdict === 'bad'),
+    causedSuspension: isOwner && actor.admin && causedSuspension,
+    ...(isOwner && openEligibility && { openEligibility }),
+    ...(isOwner && openEligibility === 'limit_exceeded' && { maxOpenPages: pages.settings.maxOpenPages }),
+    ...(ownerAccount && { next: ownerAccount.next }),
+    ...(ownerAccount?.suspension && { suspension: refusalDetails(ownerAccount.suspension) }),
     ...(contact && { contact, reportUrl: reportUrl(contact, artifactId) }),
   }, { headers: jsonHeaders });
 }
@@ -55,10 +63,11 @@ const refresh = (to: Visibility): PlainAction => ({ code: 'refresh', href: `?to=
 const view = (href: string): PlainAction => ({ code: 'view', href });
 
 /** For an administrator: blocks or unblocks the account that owns the page. */
-async function accountPage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor) {
+async function accountPage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor, to: 'block' | 'unblock') {
   const { title, blocked } = await pages.lookAtOwner(artifactId, actor);
-  return plainScreen(language, blocked ? 'blocked' : 'block', { title, fallbackTitle: artifactId,
-    actions: blocked ? [{ code: 'unblock', post: '?to=unblock' }] : [{ code: 'block', post: '?to=block' }, cancel] });
+  // Already done: the state, never the opposite question.
+  if (blocked === (to === 'block')) return statePage(language, pages, artifactId, actor, 'private');
+  return plainScreen(language, to, { title, fallbackTitle: artifactId, actions: [{ code: to, post: `?to=${to}` }, cancel] });
 }
 
 async function decisionPage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor, to: Decision, version: string) {
@@ -90,7 +99,7 @@ async function statePage(language: string | undefined, pages: PublicPages, artif
     const code = refusedVersion(review) ? 'accept' : 'refuse';
     moderation.push({ code, href: decisionTarget(code, review.releaseId) });
   }
-  if (actor.admin && !isOwner) moderation.push({ code: 'block', href: '?to=block' });
+  if (actor.admin && actor.emailVerified && !isOwner) moderation.push({ code: 'block', href: '?to=block' });
 
   const address = state?.publicReleaseId ? pages.publicUrl(artifactId, state.visibility) : undefined;
   const releases = address ? [view(address)] : [];
@@ -146,7 +155,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
     return plainScreen(language, 'invalid_request', {}, permitted ? 405 : 400);
   }
   // A decision is a click: its answer, and the link after a failure, are the page of the state.
-  const here = `/p/${artifactId}/visibility?to=${decision || to === 'lift' ? 'private' : to}`;
+  const here = `/p/${artifactId}/visibility?to=${decision || account ? 'private' : to}`;
   const go = (location: string) => new Response(null, { status: 303, headers: { Location: location } });
   if (!actor) {
     const returnTo = method === 'GET' && search.size ? `/p/${artifactId}/visibility?${search}` : here;
@@ -165,7 +174,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
     if (json) return await visibilityJson(pages, artifactId, actor);
     if (to === 'accept' || to === 'refuse') return await decisionPage(language, pages, artifactId, actor, to, version);
     if (to === 'lift') return await liftPage(language, pages, artifactId, actor);
-    return to === 'block' || to === 'unblock' ? await accountPage(language, pages, artifactId, actor)
+    return to === 'block' || to === 'unblock' ? await accountPage(language, pages, artifactId, actor, to)
       : await statePage(language, pages, artifactId, actor, to === 'neutral' ? to : 'private');
   } catch (cause) {
     if (json) {

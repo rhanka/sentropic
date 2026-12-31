@@ -1,5 +1,6 @@
 import { createPostgresManagementUnit } from '@sentropic/artifacts/adapters/postgres-management';
 import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
+import type { PageVisibility } from '../../core/src/ports/pages.ts';
 import { pageIdPattern } from '../../shell/svelte/host.ts';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../request-error.ts';
@@ -11,14 +12,16 @@ import { type Reason, rulesRevision, type Verdict } from './public-rules.ts';
 import { auditAccess, finalizeClient, principalOf, transaction } from './sharing.ts';
 
 /** `private`: the named people. `public`: everyone, with the Sentropic header. `neutral`: everyone, the page alone. */
-export type Visibility = 'private' | 'public' | 'neutral';
+export type Visibility = PageVisibility['visibility'];
 export type OpenVisibility = Exclude<Visibility, 'private'>;
 export type PublicPage = { artifactId: string; releaseId: string; ownerId: string; visibility: OpenVisibility };
 /** What everyone sees of a page that its owner opened. `waiting`: its present version has no verdict yet. */
 export type PublicState = { visibility: OpenVisibility; publicState: 'open' | 'waiting' | 'refused';
   /** The version that visitors see now. */ publicReleaseId: string | null;
-  /** Why the present version is refused. */ reasons: readonly Reason[] };
+  /** Why the present version is refused. */ reasons: readonly Reason[];
+  /** The owner, when the state was read with it. */ ownerId?: string };
 export type WindowState = 'private' | 'checking' | 'open' | 'refused' | 'suspended';
+export type OpenEligibility = 'allowed' | 'limit_exceeded' | 'suspended';
 export const windowState = (check: PublicState['publicState'] | 'private'): WindowState => check === 'waiting' ? 'checking' : check;
 export type VisibilityChange = { status: 'changed' | 'unchanged' | 'confirmation_required'; visibility: Visibility };
 
@@ -57,6 +60,8 @@ export type PublicPagesOptions = PublicChecksOptions & Partial<Pick<PagesArtifac
   site: string;
   /** The host name under which public pages live. */
   base: string;
+  /** The deadline of each question of a visitor to the database. Absent: that of the pool. */
+  lookupTimeoutMs?: number;
 };
 
 /** The pages open now, for the storage scope $2: active, with an accepted version and an owner who is not blocked. */
@@ -68,25 +73,53 @@ const openPages = `FROM pages_app.public_pages v
   WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL
     AND 'bad' IS DISTINCT FROM (${lastDecision('a.id')})`;
 
-type PageCheckRow = {
-  artifact_id: string; visibility: OpenVisibility | null; present: string | null; shown: string | null;
-  verdict: Verdict | null; reasons: Reason[] | null; admin_closed: boolean;
+export type PageCheckRow = {
+  owner_id?: string;
+  visibility: OpenVisibility | null; present: string | null; shown: string | null;
+  verdict: Verdict | null; reasons?: Reason[] | null; admin_closed: boolean;
 };
+
+// Shared with the lists, where a and c are the page and its current release pointer.
+export const pageCheckColumns = `v.visibility, c.release_id AS present, visible.id AS shown, k.verdict,
+  ('bad' IS NOT DISTINCT FROM (${lastDecision('a.id')})) AS admin_closed`;
+export const pageCheckJoins = `LEFT JOIN pages_app.artifact_principals page_owner ON page_owner.storage_scope_id=a.storage_scope_id
+    AND page_owner.actor_id=a.owner_id AND page_owner.approved AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL
+  LEFT JOIN pages_app.public_pages v ON v.artifact_id=a.id AND page_owner.actor_id IS NOT NULL
+  LEFT JOIN pages_app.public_checks k ON k.release_id=c.release_id AND page_owner.actor_id IS NOT NULL
+    AND (k.decided_by IS NOT NULL OR k.rules >= $3)
+  LEFT JOIN pages_app.public_checks s ON s.release_id=v.release_id AND s.verdict='ok'
+  LEFT JOIN artifacts.releases visible ON visible.id=s.release_id AND visible.artifact_id=a.id AND visible.state='ready'`;
+
 function checkedState({ verdict, reasons, admin_closed }: PageCheckRow) {
   if (admin_closed && verdict === 'ok') return { verdict: 'refused' as const, reasons: [administratorReason] };
   return verdict ? { verdict, reasons: reasons ?? [] } : undefined;
 }
 function publicState(row: PageCheckRow): PublicState | undefined {
-  const { visibility, present, shown, admin_closed } = row;
+  const { visibility, present, shown, admin_closed, owner_id } = row;
   if (!visibility) return;
   const checked = checkedState(row);
   const refused = checked?.verdict === 'refused' || checked?.verdict === 'bad';
   return { visibility, publicState: refused ? 'refused' : shown && shown === present ? 'open' : 'waiting',
-    publicReleaseId: admin_closed ? null : shown, reasons: refused ? checked?.reasons ?? [] : [] };
+    publicReleaseId: admin_closed ? null : shown, reasons: refused ? checked?.reasons ?? [] : [],
+    ...(owner_id ? { ownerId: owner_id } : {}) };
+}
+
+export function pageVisibility(visibility: Visibility, state?: PublicState, verdict?: Verdict): PageVisibility {
+  return {
+    visibility,
+    publicState: state?.publicState ?? (verdict === 'bad' || verdict === 'refused' ? 'refused' : 'private'),
+    olderVersionVisible: Boolean(state?.publicReleaseId && state.publicState !== 'open'),
+  };
+}
+
+export function listedVisibility(row: PageCheckRow, includePrivateRefusal = true): PageVisibility {
+  const access = pageVisibility(row.visibility ?? 'private', publicState(row), includePrivateRefusal ? checkedState(row)?.verdict : undefined);
+  return row.admin_closed && access.publicState === 'refused' ? { ...access, publicClosed: true } : access;
 }
 
 /** The only place that decides whether everyone can open a page. */
-export function createPublicPages({ pool, storageScopeId, content, protection, publications, site, base, log = console.error }: PublicPagesOptions) {
+export function createPublicPages({ pool, storageScopeId, content, protection, publications, site, base, lookupTimeoutMs,
+  log = console.error }: PublicPagesOptions) {
   const checks = createPublicChecks({ pool, storageScopeId, content, protection, log });
   const { accounts } = checks.protection;
   // A step of the release creates the table (migrations/deploy.ts). Without it every page stays private, every
@@ -98,21 +131,32 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   // of the pool itself, is an error of the database: not public.
   const takeTurn = createDownloadPlaces({ max: 3, perAccount: 3, waitMs: 2000 });
 
+  const lookup = `SELECT v.artifact_id AS "artifactId", r.id AS "releaseId",
+    a.owner_id AS "ownerId", v.visibility ${openPages} AND v.artifact_id=$1`;
+
   /** What everyone may open now. Asked again at each request; undefined: not public. */
   async function publicPage(artifactId: string): Promise<PublicPage | undefined> {
     if (!pageIdPattern.test(artifactId)) return;
     const turn = await takeTurn(artifactId);
     if (!turn) return;
     try {
-      const { rows } = await pool.query<PublicPage>(`SELECT v.artifact_id AS "artifactId", r.id AS "releaseId",
-          a.owner_id AS "ownerId", v.visibility ${openPages} AND v.artifact_id=$1`,
-      [artifactId, storageScopeId]);
+      const values = [artifactId, storageScopeId];
+      // pg reads query_timeout but its types leave it out of a literal: hence the constant.
+      const timed = { text: lookup, values, query_timeout: lookupTimeoutMs };
+      const { rows } = await (lookupTimeoutMs === undefined ? pool.query<PublicPage>(lookup, values) : pool.query<PublicPage>(timed));
       return rows[0];
     } catch {
       return;
     } finally {
       turn.release();
     }
+  }
+
+  async function openLimitReached(tx: FinalizeTxClient, principal: string) {
+    const { rows: [open] } = await tx.query<{ count: number }>(`SELECT count(*)::integer AS count FROM pages_app.public_pages v
+      JOIN artifacts.artifacts a ON a.id=v.artifact_id WHERE a.storage_scope_id=$1 AND a.owner_id=$2
+        AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`, [storageScopeId, principal]);
+    return open.count >= checks.protection.maxOpenPages;
   }
 
   /** Refuses, or gives the present state. To open a private page, all that opening needs is checked here. */
@@ -137,10 +181,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
     const { rowCount: published } = await tx.query(
       `SELECT 1 FROM artifacts.releases WHERE artifact_id=$1 AND id=$2 AND state='ready'`, [id, page.currentReleaseId]);
     if (!published) throw new RequestError(409, 'not_published');
-    const { rows: [open] } = await tx.query<{ count: number }>(`SELECT count(*)::integer AS count FROM pages_app.public_pages v
-      JOIN artifacts.artifacts a ON a.id=v.artifact_id WHERE a.storage_scope_id=$1 AND a.owner_id=$2
-        AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`, [storageScopeId, principal]);
-    if (open.count >= checks.protection.maxOpenPages) throw new RequestError(409, 'limit_exceeded');
+    if (await openLimitReached(tx, principal)) throw new RequestError(409, 'limit_exceeded');
     return { principal, visibility, present };
   }
 
@@ -192,7 +233,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   }
 
   /** The page as shown to somebody who may make this change. */
-  async function look(artifactId: string, actor: SiteActor, wanted: Visibility) {
+  async function look(artifactId: string, actor: SiteActor, wanted: Visibility, forShare = false) {
     const page = await transaction(pool, async (client) => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const tx = finalizeClient(client);
@@ -206,15 +247,19 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
       const currentCheck = row && checkedState(row);
       const review = actor.admin && actor.emailVerified && present.releaseId && row
         ? { verdict: null, reasons: [], ...currentCheck, releaseId: present.releaseId } : undefined;
-      return { visibility, title: page.title ?? '', isOwner: page.owner_id === principal, blocked: page.blocked, review,
+      const isOwner = page.owner_id === principal;
+      const limitReached = forShare && isOwner ? await openLimitReached(tx, principal) : undefined;
+      return { visibility, title: page.title ?? '', isOwner, blocked: page.blocked, review, limitReached,
         ownerId: page.owner_id, version: present.releaseId,
         state: row && publicState(row), currentCheck };
     });
     // Without a state: private, or closed by a block.
-    const { ownerId, version, ...details } = page;
-    const account: AccountState | undefined = page.blocked ? undefined : await accounts?.state(ownerId);
+    const { ownerId, version, limitReached, ...details } = page;
+    const account: AccountState | undefined = page.blocked || (forShare && !page.isOwner) ? undefined : await accounts?.state(ownerId);
     const causedSuspension = Boolean(version && account?.suspension?.reasons.some((reason) => reason.releaseId === version));
-    return { ...details, checkedReleaseId: version ?? null, account, causedSuspension };
+    const openEligibility: OpenEligibility | undefined = limitReached === undefined ? undefined
+      : limitReached ? 'limit_exceeded' : account?.suspension ? 'suspended' : 'allowed';
+    return { ...details, checkedReleaseId: version ?? null, account, causedSuspension, openEligibility };
   }
 
   /** An administrator accepts or refuses a version, on their own account too. */
@@ -278,16 +323,12 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
 
   async function readStates(ids: readonly string[], tx = finalizeClient(pool)) {
     if (!ids.length) return [];
-    const { rows } = await tx.query<PageCheckRow>(
-      `SELECT a.id AS artifact_id, v.visibility, c.release_id AS present, r.id AS shown, k.verdict, k.reasons,
-        ('bad' IS NOT DISTINCT FROM (${lastDecision('a.id')})) AS admin_closed FROM artifacts.artifacts a
-      JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
-      LEFT JOIN pages_app.public_pages v ON v.artifact_id=a.id
+    const { rows } = await tx.query<PageCheckRow & { artifact_id: string }>(
+      `SELECT a.id AS artifact_id, a.owner_id AS owner_id, ${pageCheckColumns}, k.reasons FROM artifacts.artifacts a
       LEFT JOIN artifacts.artifact_current c ON c.artifact_id=a.id
-      LEFT JOIN pages_app.public_checks k ON k.release_id=c.release_id AND (k.decided_by IS NOT NULL OR k.rules >= $3)
-      LEFT JOIN pages_app.public_checks s ON s.release_id=v.release_id AND s.verdict='ok'
-      LEFT JOIN artifacts.releases r ON r.id=s.release_id AND r.artifact_id=a.id AND r.state='ready'
-      WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL AND a.id = ANY($1::uuid[])`, [ids, storageScopeId, rulesRevision]);
+      ${pageCheckJoins}
+      WHERE a.storage_scope_id=$2 AND page_owner.actor_id IS NOT NULL AND a.terminal_deleted_at IS NULL
+        AND a.id = ANY($1::uuid[])`, [ids, storageScopeId, rulesRevision]);
     return rows;
   }
 
@@ -299,16 +340,6 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
       if (state) result.set(row.artifact_id, state);
     }
     return result;
-  }
-
-  /** The site lists private pages too, including the result of a failed first opening. */
-  async function listStates(ids: readonly string[], actor: SiteActor): Promise<Map<string, WindowState>> {
-    const suspended = ids.length > 0 && await accounts?.status(principalOf(actor));
-    return new Map<string, WindowState>((await readStates(ids)).map((row) => {
-      const verdict = checkedState(row)?.verdict;
-      const state = publicState(row)?.publicState ?? (verdict === 'bad' || verdict === 'refused' ? 'refused' : 'private');
-      return [row.artifact_id, suspended ? 'suspended' : windowState(state)];
-    }));
   }
 
   /** Checks a version of a page already open, and shows it when it is accepted. */
@@ -343,7 +374,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   });
 
   return {
-    publicPage, setVisibility, look, openAmong, listStates, setBlocked, setAccepted, liftSuspension,
+    publicPage, setVisibility, look, openAmong, setBlocked, setAccepted, liftSuspension,
     /** What the owner may be told: the number of open pages, and where to write. */
     settings: { maxOpenPages: checks.protection.maxOpenPages, contact: checks.protection.contact },
     /** For an administrator: the title of the page, and whether the account of its owner is blocked. */
