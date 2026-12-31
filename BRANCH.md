@@ -15,6 +15,7 @@ A frame request to open another page or an outside link is honoured only with a 
   - `packages/pages/shell/svelte/src/Reader.svelte`
   - `packages/pages/shell/svelte/src/reader-navigation.ts`
   - `packages/pages/shell/svelte/src/navigation-frame.ts`
+  - `packages/pages/shell/svelte/src/selection/ReviewCapture.svelte` (FRAMECLICK-EX1 one-line accessor only)
   - `packages/pages/tests/reader-links.test.ts`
   - `packages/pages/tests/reader-cross-bundle.test.ts`
 - **Forbidden Paths (must not change in this branch)**:

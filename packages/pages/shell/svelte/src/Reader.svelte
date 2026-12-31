@@ -16,7 +16,8 @@
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
   import { createReaderFollow, normalizeFollow, normalizeWrites, type ReaderFollow, type ReaderFollowState } from './reader-follow.ts';
   import { publishedFrameUrl } from './reader-location.ts';
-  import { destinationPath, readLinkRequest, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
+  import { destinationPath, readLinkProof, readLinkRequest, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
+  import { connectNavigationFrame, type NavigationFrame } from './navigation-frame.ts';
   import { connectReviewFrame, createUnattachedSource } from './review-frame.ts';
   import { headerReplies, peekLimiter, readHeaderMessage } from './reader-header.ts';
   import type { PeekRequest } from '../../../core/src/header-contract.ts';
@@ -270,6 +271,21 @@
   let loadedFrame: HTMLIFrameElement | undefined;
   let frameLoads = 0;
   let disposed = false;
+  // One proof spends one opening. A proof serial arrives only over the frame's
+  // private port, for a trusted click, tap or Enter inside the frame (see
+  // navigation-frame.ts); the reader window's own activation spends nothing. A
+  // serial proof and the request that spends it may cross in either task order,
+  // so each side holds the other briefly; a held request with no serial pairs
+  // with the next proof, after one turn for a serial-carrying request to claim it.
+  const proofValidMs = 1_000;
+  const heldRequestMs = 500;
+  let navFrame: NavigationFrame | undefined;
+  let navBinding: { frame: Window; targetOrigin: string; releaseId: string; nonce: string } | undefined;
+  let lastProof = 0;
+  let proofBank: { counter: number; expiresAt: number }[] = [];
+  let heldLink: { url: string; counter: number; frame: Window; timer: ReturnType<typeof setTimeout> } | undefined;
+  let heldRequest: { target: LinkTarget; frame: Window; timer: ReturnType<typeof setTimeout> } | undefined;
+  let pairing: { counter: number; timer: ReturnType<typeof setTimeout> } | undefined;
   const sandbox = 'allow-scripts allow-same-origin';
   const readerError = artifactId ? 'Impossible d’ouvrir la page.' : 'The reader could not open this page.';
 
@@ -320,6 +336,44 @@
     const target = publishedFrame?.contentWindow;
     // A cleared fragment replaces with a bare `#`: dropping it outright reloads the page.
     if (target && gate) target.location.replace(publishedFrameUrl(gate.targetOrigin, location.hash, standalone) + (location.hash.length > 1 ? '' : '#'));
+  }
+
+  function toolArmed() {
+    return capture?.toolArmed() === true || capture?.drafting() === true;
+  }
+
+  function resetProofs() {
+    proofBank = [];
+    if (heldLink) clearTimeout(heldLink.timer);
+    if (heldRequest) clearTimeout(heldRequest.timer);
+    if (pairing) clearTimeout(pairing.timer);
+    heldLink = heldRequest = pairing = undefined;
+  }
+
+  function pruneProofs() {
+    const now = Date.now();
+    proofBank = proofBank.filter((proof) => proof.expiresAt > now);
+  }
+
+  function actAuthorized(target: LinkTarget, frame: Window) {
+    if (!gate || pendingNavigation || toolArmed()) return;
+    const losesText = target.request !== undefined && drafts.hasText();
+    if (gate.confirmLinks || losesText) {
+      pendingNavigation = { ...target, losesText, frame, targetOrigin: gate.targetOrigin, releaseId: gate.releaseId };
+    } else openNow(target);
+  }
+
+  // A request with no serial of its own (a page posting `pages.navigate.v1` from
+  // its own control, or a posted outside link): spend a banked proof at once, or
+  // hold the request briefly for the proof its click is still sending.
+  function timingRequest(target: LinkTarget, frame: Window) {
+    if (!gate || pendingNavigation) return;
+    if (toolArmed()) { resetProofs(); return; }
+    pruneProofs();
+    if (proofBank.length) { proofBank.shift(); actAuthorized(target, frame); return; }
+    if (heldRequest) return;
+    const held: NonNullable<typeof heldRequest> = { target, frame, timer: setTimeout(() => { if (heldRequest === held) heldRequest = undefined; }, heldRequestMs) };
+    heldRequest = held;
   }
 
   // The frame never moves the tab: it posts `pages.navigate.v1`, and a click

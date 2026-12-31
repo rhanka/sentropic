@@ -24,6 +24,7 @@ export function readerLinkScript(site: string) {
     `const trustedOf=Function.call.bind(Object.getOwnPropertyDescriptor(Event.prototype,"isTrusted").get);` +
     `const preventedOf=Function.call.bind(Object.getOwnPropertyDescriptor(Event.prototype,"defaultPrevented").get);` +
     `const buttonOf=Function.call.bind(Object.getOwnPropertyDescriptor(MouseEvent.prototype,"button").get);` +
+    `const detailOf=Function.call.bind(Object.getOwnPropertyDescriptor(MouseEvent.prototype,"detail").get);` +
     `const keyOf=Function.call.bind(Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,"key").get);` +
     `const sourceOf=Function.call.bind(Object.getOwnPropertyDescriptor(MessageEvent.prototype,"source").get);` +
     `const dataOf=Function.call.bind(Object.getOwnPropertyDescriptor(MessageEvent.prototype,"data").get);` +
@@ -41,7 +42,7 @@ export function readerLinkScript(site: string) {
     `const portClose=Function.call.bind(MessagePort.prototype.close);` +
     `const timestamp=Function.call.bind(Date.now);` +
     `const Url=URL,FrameElement=Element;` +
-    `let port=null,nonce="",serial=0,proofValue="",keyboardAt=0;` +
+    `let port=null,nonce="",serial=0,proofValue="",keyboardAt=0,activeEvent=null,activeProof="";` +
     `function activate(){if(!port||!nonce)return"";serial+=1;proofValue=nonce+"."+serial;` +
     `portPost(port,{type:"pages.navigation.activate.v1",proof:proofValue});return proofValue}` +
     `function onPort(event){if(!trustedOf(event)||portsOf(event).length)return;const data=dataOf(event);` +
@@ -56,15 +57,19 @@ export function readerLinkScript(site: string) {
     `port=portsOf(event)[0];nonce="";serial=0;proofValue="";keyboardAt=0;attach(port,"message",onPort);portStart(port)}` +
     `attach(window,"message",onBind,true);` +
     `function spendKeyboard(){const fresh=keyboardAt&&timestamp()-keyboardAt<1000;keyboardAt=0;return fresh?proofValue:""}` +
+    `function onCapture(event){if(!trustedOf(event)||preventedOf(event)||buttonOf(event))return;` +
+    `if(keyboardAt&&timestamp()-keyboardAt<1000&&detailOf(event)===0){activeEvent=event;activeProof=proofValue;return}` +
+    `activeEvent=event;activeProof=activate()}` +
+    `attach(window,"click",onCapture,true);` +
     `function onClick(event){if(!trustedOf(event)||preventedOf(event)||buttonOf(event))return;` +
+    `const reuse=activeEvent===event?activeProof:"";activeEvent=null;activeProof="";` +
     `const link=pathOf(event).find((node)=>node instanceof FrameElement&&matchesOf(node,"a[href],area[href]"));` +
-    `if(!link||hasOf(link,"download")){if(!spendKeyboard())activate();return}` +
+    `if(!link||hasOf(link,"download"))return;` +
     `let url;try{url=new Url(getOf(link,"href"),document.baseURI)}catch{return}` +
-    `if(!/^https?:$/.test(url.protocol)||("."+url.hostname.replace(/\\.$/,"")).endsWith(siteHost)){` +
-    `if(!spendKeyboard())activate();return}` +
-    `preventOf(event);const proof=spendKeyboard()||activate();` +
+    `if(!/^https?:$/.test(url.protocol)||("."+url.hostname.replace(/\\.$/,"")).endsWith(siteHost))return;` +
+    `preventOf(event);const proof=reuse||spendKeyboard()||activate();` +
     `postOf(parent,{type:"pages.open-link.v1",url:url.href,proof},siteOrigin)}` +
     `attach(window,"click",onClick);` +
     `function onKeydown(event){if(!trustedOf(event)||keyOf(event)!=="Enter")return;if(activate())keyboardAt=timestamp()}` +
-    `attach(window,"keydown",onKeydown)})()</script>`;
+    `attach(window,"keydown",onKeydown,true)})()</script>`;
 }
