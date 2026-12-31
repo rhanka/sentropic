@@ -52,7 +52,7 @@ test('a taught session identifies the first question and rejects an addressless 
 });
 
 test('an addressless twin needs an explicit relink and a single matching tab', async () => {
-  const result = await onPage('<p class="question">Shared opener</p><textarea></textarea><button>Send</button>',
+  const result = await onPage('<p class="question">Shared opener</p><p class="answer">Saved answer.</p><textarea></textarea><button>Send</button>',
     ['page/main', 'worker/sessions'], async () => {
       const address = 'https://copilot.cloud.microsoft/';
       const pattern = address + '*';
@@ -72,7 +72,10 @@ test('an addressless twin needs an explicit relink and a single matching tab', a
         id: 'ours', sendMessage: async ({ type }) => ({ allowed: !type.endsWith(':pressing') || ++presses === 0 }),
         onMessage: { addListener: listener => { receive = listener; } },
       }, () => 'copilot-web');
-      const channel = { locate: async () => target, targetForTab: async () => target,
+      const channel = { locate: async () => target, targetForTab: async tabId => {
+        if (tabId !== target.tabId) throw Error('wrong_session');
+        return target;
+      },
         command: (_target, command) => new Promise(resolve => receive(command, { id: 'ours' }, resolve)) };
       const rows = new Map();
       const sessions = fixture.webSessions(channel, {
@@ -87,6 +90,7 @@ test('an addressless twin needs an explicit relink and a single matching tab', a
       });
       const fields = { name: 'Original', account: 'Test', accountKind: 'personal' };
       const record = await sessions.add(await sessions.identify(target), fields);
+      rows.get(record.id).page = { turns: [{ role: 'assistant', text: 'Saved answer.' }] };
       const old = document.querySelector('.question');
       const twin = old.cloneNode(true);
       twin.getClientRects = () => [{}];
@@ -98,20 +102,26 @@ test('an addressless twin needs an explicit relink and a single matching tab', a
       tabs.push({ id: 8, url: address, active: false });
       const ambiguous = await sessions.previewRelink(record.id, 7).then(() => 'offered', error => error.message);
       tabs.pop();
+      tabs.push({ id: 8, url: address + '?other', active: false });
+      const doubt = await sessions.previewRelink(record.id, 7).then(() => 'offered', error => error.message);
+      tabs.pop();
       rows.set('other', { record: { ...record, id: 'other', address: address + '?other' }, firstQuestion: 'Shared opener' });
       const refused = await sessions.previewRelink(record.id, 7).then(() => 'offered', error => error.message);
       rows.delete('other');
+      const answer = document.querySelector('.answer');
+      answer.textContent = 'The twin answer.';
+      const mismatch = await sessions.previewRelink(record.id, 7);
+      answer.textContent = 'Saved answer.';
       const preview = await sessions.previewRelink(record.id, 7);
-      assertPreview(preview);
+      if (preview.name !== 'Original' || preview.savedAnswer !== 'Saved answer.' || preview.tabAnswer !== 'Saved answer.') {
+        throw Error('Relink must identify the named conversation and both answers');
+      }
       const linked = await sessions.rebind(record.id, preview);
       const page = await channel.command(target, { type: 'web-sessions:page', action: 'read',
         binding: await sessions.options.binding(linked) });
-      return { duplicate, delivery, lost, ambiguous, refused, sameId: linked.id === record.id, turns: page.turns?.length,
+      return { duplicate, delivery, lost, ambiguous, doubt, refused, mismatch: mismatch.reason,
+        sameId: linked.id === record.id, turns: page.turns?.length,
         presses, draft: document.querySelector('textarea').value, records: rows.size };
-
-      function assertPreview({ storedQuestion, firstQuestion }) {
-        if (storedQuestion !== 'Shared opener' || firstQuestion !== 'Shared opener') throw Error('Both first questions are required');
-      }
     }, () => {
       window.chrome = { storage: { local: {}, onChanged: { addListener() {} } },
         permissions: { contains: async () => true } };
@@ -119,6 +129,7 @@ test('an addressless twin needs an explicit relink and a single matching tab', a
     });
   assert.deepEqual(JSON.parse(JSON.stringify(result)), {
     duplicate: 'first_question_bound', delivery: { reason: 'first_question_bound' }, lost: true, ambiguous: 'ambiguous',
-    refused: 'relink_duplicate', sameId: true, turns: 1, presses: 0, draft: '', records: 1,
+    doubt: 'relink_tab_unknown', refused: 'relink_duplicate', mismatch: 'relink_answer_missing',
+    sameId: true, turns: 2, presses: 0, draft: '', records: 1,
   });
 });

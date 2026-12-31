@@ -22,7 +22,8 @@ async function relinkCopilot(panel, site, worker) {
   const dialog = panel.getByRole('dialog');
   await clickWithSiteInFront(relink, panel);
   await dialog.waitFor();
-  assert.deepEqual(await dialog.locator('pre').allTextContents(), [before.questions[0], before.questions[0]]);
+  await visible(dialog, 'Relier « Essai Copilot » ?');
+  assert.deepEqual(await dialog.locator('pre').allTextContents(), ['Réponse initiale Copilot.', 'Réponse initiale Copilot.']);
   await clickWithSiteInFront(button(dialog, 'Annuler'), panel);
   await dialog.waitFor({ state: 'hidden' });
   await site.bringToFront();

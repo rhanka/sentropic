@@ -1,4 +1,4 @@
-import type { SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
+import type { SessionPage, SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
 import { browser } from '../browser.js';
 import { providerFor, sessionPattern } from '../sites/addresses.js';
 import { enabledSite } from '../sites/grants.js';
@@ -10,7 +10,11 @@ import { readRecipe } from './recipes.js';
 import { samePage, type PageTarget } from './sites.js';
 
 export type ConversationApproval = PageTarget & { firstQuestion?: string; firstQuestionKey?: string; addressless: boolean };
-export type RelinkApproval = PageTarget & { storedQuestion: string; firstQuestion: string; firstQuestionKey: string };
+export type RelinkApproval = PageTarget & {
+  firstQuestionKey: string; name: string; savedAnswer: string; tabAnswer: string;
+};
+export type RelinkPreview = RelinkApproval | { reason: 'relink_answer_missing' };
+const opening = (answer: string) => answer.length > 140 ? answer.slice(0, 140).trimEnd() + '…' : answer;
 export type SessionName = Pick<SessionRecord, 'name' | 'account' | 'accountKind'>;
 
 function conversationPattern(address: string) {
@@ -57,7 +61,7 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
     return channel.targetForTab(tabId, tab.url);
   }
 
-  async function previewRelink(id: string, tabId: number): Promise<RelinkApproval> {
+  async function previewRelink(id: string, tabId: number): Promise<RelinkPreview> {
     const row = await store.get(id);
     const target = await activeTarget(tabId);
     const pattern = conversationPattern(target.address);
@@ -65,20 +69,29 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
     const current = await identify(target);
     if (!current.addressless || current.firstQuestion !== row.firstQuestion || !current.firstQuestionKey) throw Error('wrong_session');
     for (const saved of await store.list()) {
-      if (saved.id !== id && conversationPattern(saved.address) === pattern
+      if (saved.id !== id && sessionPattern(saved.address) === pattern
         && (await store.get(saved.id))?.firstQuestion === row.firstQuestion) throw Error('relink_duplicate');
     }
     const others = (await browser.tabs.query({})).filter(tab =>
-      tab.id !== undefined && tab.id !== tabId && tab.url && conversationPattern(tab.url) === pattern);
+      tab.id !== undefined && tab.id !== tabId && tab.url && sessionPattern(tab.url) === pattern);
     for (const tab of others) {
       if (tab.url === target.address) throw Error('ambiguous');
       const other = await channel.targetForTab(tab.id!, tab.url!).then(identify).catch(() => undefined);
+      if (!other) throw Error('relink_tab_unknown');
       if (other?.addressless && other.firstQuestion === row.firstQuestion) throw Error('ambiguous');
     }
     const verified = await identify(await activeTarget(tabId));
     if (!samePage(target, verified) || verified.firstQuestionKey !== current.firstQuestionKey
       || verified.firstQuestion !== current.firstQuestion) throw Error('wrong_session');
-    return { ...target, storedQuestion: row.firstQuestion, firstQuestion: current.firstQuestion, firstQuestionKey: current.firstQuestionKey };
+    const saved = row.page?.turns.filter(turn => turn.role === 'assistant' && turn.text).at(-1)?.text;
+    const binding = { ...await recipeBinding(target.address, id), firstQuestion: current.firstQuestion,
+      firstQuestionKey: current.firstQuestionKey };
+    const page = await channel.command<SessionPage>(
+      target, { type: 'web-sessions:page', action: 'read', binding });
+    const answers = page.turns?.filter(turn => turn.role === 'assistant' && turn.text) ?? [];
+    if (!saved || !answers.some(turn => turn.text === saved)) return { reason: 'relink_answer_missing' };
+    return { ...target, firstQuestionKey: current.firstQuestionKey, name: row.record.name,
+      savedAnswer: opening(saved), tabAnswer: opening(answers.at(-1)!.text) };
   }
 
   return {
@@ -99,8 +112,9 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
     previewRelink,
     rebind: (id: string, approval: RelinkApproval) => navigator.locks.request('web-sessions:add', async () => {
       const fresh = await previewRelink(id, approval.tabId);
+      if ('reason' in fresh) throw Error(fresh.reason);
       if (!samePage(fresh, approval) || fresh.firstQuestionKey !== approval.firstQuestionKey
-        || fresh.firstQuestion !== approval.firstQuestion || fresh.storedQuestion !== approval.storedQuestion) throw Error('wrong_session');
+        || fresh.name !== approval.name || fresh.savedAnswer !== approval.savedAnswer || fresh.tabAnswer !== approval.tabAnswer) throw Error('wrong_session');
       return store.rebind(id, fresh.address, fresh.firstQuestionKey);
     }),
     async remove(id: string) {

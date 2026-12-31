@@ -2,7 +2,7 @@ import type { SessionEvent, SessionPage, SessionRecord } from '../../../../packa
 import { browser, type RuntimePort } from '../browser.js';
 import { sitePattern } from '../sites/addresses.js';
 import { pageInAnswer } from '../viewer/viewer.js';
-import type { RelinkApproval } from '../worker/sessions.js';
+import type { RelinkPreview } from '../worker/sessions.js';
 import { activeTabId, button, call, element, reasonText } from './client.js';
 import { confirmAction } from './confirm.js';
 import { forwardButton } from './forward.js';
@@ -71,12 +71,13 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
     };
     const rebind = button(words.rebind, () => {
       rebind.disabled = true;
-      void activeTabId().then(tabId => call<RelinkApproval>({ action: 'preview-relink', id, tabId })).then(approval => {
+      void activeTabId().then(tabId => call<RelinkPreview>({ action: 'preview-relink', id, tabId })).then(approval => {
         if (!current()) return;
+        if ('reason' in approval) { confirmAction(reasonText(approval.reason)); return; }
         const summary = element('div');
-        summary.append(element('p', words.relinkQuestion),
-          element('strong', words.storedQuestion), element('pre', approval.storedQuestion),
-          element('strong', words.foundQuestion), element('pre', approval.firstQuestion));
+        summary.append(element('p', words.relinkQuestion(approval.name)),
+          element('strong', words.savedAnswer), element('pre', approval.savedAnswer),
+          element('strong', words.tabAnswer), element('pre', approval.tabAnswer));
         confirmAction(summary, () => {
           if (!current()) return;
           rebind.disabled = true;

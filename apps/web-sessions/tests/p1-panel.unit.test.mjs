@@ -141,10 +141,17 @@ test('an unlinked conversation can be relinked or removed without sending', asyn
       await tick();
       const openDialog = () => [...document.querySelectorAll('dialog[open]')].at(-1);
       const relink = openDialog();
-      const questions = [...(relink?.querySelectorAll('pre') ?? [])].map(question => question.textContent);
-      if (questions.length !== 2 || window.actions.includes('rebind')) throw Error('Relink must show both questions before changing the binding');
+      const preview = [...relink.querySelectorAll('p, pre')].map(node => node.textContent);
+      if (window.actions.includes('rebind')) throw Error('Relink requires confirmation');
       relink.querySelector('button:last-child').click();
       await tick();
+      window.missing = true;
+      find('Relier').click();
+      await tick();
+      const refusal = [...openDialog().querySelectorAll('p, button')].map(node => node.textContent);
+      openDialog().querySelector('button').click();
+      await tick();
+      window.missing = false;
       find('Relier').click();
       await tick();
       openDialog().querySelector('button').click();
@@ -158,7 +165,7 @@ test('an unlinked conversation can be relinked or removed without sending', asyn
       find('Retirer').click();
       openDialog().querySelector('button').click();
       await tick();
-      return JSON.stringify({ questions, confirmation, focus, actions: window.actions, visible: !!find('Envoyer') });
+      return JSON.stringify({ preview, refusal, confirmation, focus, actions: window.actions, visible: !!find('Envoyer') });
 
       function assertSentence() {
         if (!document.body.textContent.includes('Cette conversation n’est plus reliée.')) throw Error('Missing relink message');
@@ -175,11 +182,13 @@ test('an unlinked conversation can be relinked or removed without sending', asyn
       window.chrome = { tabs: { query: async () => [{ id: 7, active: true }] }, runtime: { async sendMessage({ action }) {
         if (['rebind', 'send', 'remove'].includes(action)) window.actions.push(action);
         if (action === 'remove') records = [];
-        if (action === 'preview-relink') return { ok: true, value: { storedQuestion: 'Question initiale', firstQuestion: 'Question initiale' } };
+        if (action === 'preview-relink') return { ok: true, value: window.missing ? { reason: 'relink_answer_missing' }
+          : { name: record.name, savedAnswer: 'Réponse initiale', tabAnswer: 'Réponse suivante' } };
         return { ok: true, value: action === 'list' ? records : action === 'binding-lost' ? true : undefined };
       } } };
     });
-  assert.deepEqual(JSON.parse(result), { questions: ['Question initiale', 'Question initiale'],
+  assert.deepEqual(JSON.parse(result), { preview: ['Relier « Example » ?', 'Réponse initiale', 'Réponse suivante'],
+    refusal: ['La réponse enregistrée ne figure pas dans cet onglet.', 'Annuler'],
     confirmation: ['Retirer cette conversation, ses règles et leurs propositions ?', 'Valider', 'Annuler'],
     focus: 'Annuler', actions: ['rebind', 'remove'], visible: false });
 });
