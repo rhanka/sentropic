@@ -140,13 +140,31 @@ it('retains a last proof only for the repository with no fresh presence', async 
   const first = rows[0]!;
   const holder = () => seats.collect(rows).get(first.sid)?.conducts;
   await vi.waitFor(() => expect(holder()).toBe(true));
-  read.mockResolvedValueOnce(new Map([[first.sid, { repository: first.folder, conducts: false, live: false }]]));
+  read.mockResolvedValueOnce(new Map([[first.sid, {
+    repository: first.folder, conducts: false, live: false, unread: true, noFreshPresence: true,
+  }]]));
   later();
   await vi.waitFor(() => { expect(holder()).toBe(true); expect(read).toHaveBeenCalledTimes(2); });
   expect(holder()).toBe(true);
   read.mockResolvedValueOnce(new Map([[first.sid, { repository: first.folder, conducts: false, live: true }]]));
   later();
   await vi.waitFor(() => expect(holder()).toBe(false));
+});
+
+it('withholds identifiers for all rows when a replacement journal cannot be read', async () => {
+  const { journal, rows, read, reader } = seatSandbox();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const seats = reader();
+  const all = () => seats.collect(rows, [...rows.map(row => row.sid), 'finished']);
+  await vi.waitFor(() => expect(all().get('n-1')?.repoId).toBeDefined());
+  read.mockRejectedValueOnce(new Error('fixture journal unreadable'));
+  writeFileSync(journal, '{');
+  await vi.waitFor(() => {
+    all();
+    expect(warn).toHaveBeenCalledOnce();
+  });
+  expect(all().get('n-1')).toEqual({ conducts: false, unread: true });
+  expect(all().get('finished')).toEqual({ conducts: false, unread: true });
 });
 
 it('reports clearly when direct source execution lacks the built worker', async () => {

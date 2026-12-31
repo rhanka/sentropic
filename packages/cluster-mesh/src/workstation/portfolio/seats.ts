@@ -21,6 +21,7 @@ export interface SeatReading {
   readonly conducts: boolean;
   readonly live?: boolean;
   readonly unread?: boolean;
+  readonly noFreshPresence?: boolean;
   readonly tool?: { readonly pid: number; readonly startTime: number; readonly ppid: number };
 }
 
@@ -63,6 +64,8 @@ export class SeatReader {
   private request = '';
   private at = -Infinity;
   private failed = false;
+  private readStamp = '';
+  private unavailableStamp = '';
 
   constructor(root: string, env: NodeJS.ProcessEnv, private readonly now = () => performance.now(),
     private readonly read?: ReadSeats, private readonly stillRuns = sameTool) {
@@ -77,6 +80,8 @@ export class SeatReader {
     this.snapshot.clear();
     this.request = '';
     this.failed = false;
+    this.readStamp = '';
+    this.unavailableStamp = '';
   }
 
   private report(error: unknown): void {
@@ -90,7 +95,7 @@ export class SeatReader {
       if (!reading) continue;
       const key = keys.get(sid)!;
       const previous = this.snapshot.get(sid);
-      if (!reading.unread && reading.live === false && previous?.reading.conducts &&
+      if (reading.noFreshPresence && previous?.reading.conducts &&
           previous.key === key && previous.stamp === stamp && at - previous.at < RETAIN_MS &&
           this.stillRuns(previous.reading)) continue;
       const repoId = labelled && reading.repository && !reading.unread
@@ -112,30 +117,38 @@ export class SeatReader {
       this.request = '';
       return new Map(catalogueSids.map(sid => [sid, unread]));
     }
-    if (rows.length === 0) return new Map();
     const keys = new Map(rows.map(row => [row.sid, keyOf(row)]));
     for (const sid of this.snapshot.keys()) if (!keys.has(sid)) this.snapshot.delete(sid);
     const request = JSON.stringify([stamp, [...keys].sort(([left], [right]) => left.localeCompare(right))]);
     const now = this.now();
-    if (!this.pending && (this.request !== request || now - this.at >= REFRESH_MS)) {
+    if (rows.length > 0 && !this.pending && (this.request !== request || now - this.at >= REFRESH_MS)) {
       this.request = request;
       this.at = now;
       const pending = this.pending = new AbortController();
       const receive = (batch: SeatBatch) => {
-        if (!pending.signal.aborted && journalStamp(this.journal) === stamp) this.accept(batch, rows, keys, stamp, now);
+        if (!pending.signal.aborted && journalStamp(this.journal) === stamp) {
+          this.readStamp = stamp;
+          this.accept(batch, rows, keys, stamp, now);
+        }
       };
       void (this.read ?? this.worker.read)(rows, pending.signal, receive).then(batch => {
         receive(batch);
         if (!pending.signal.aborted) this.failed = false;
       }).catch(error => {
-        if (!pending.signal.aborted) this.report(error);
+        if (!pending.signal.aborted) {
+          this.unavailableStamp = stamp;
+          this.report(error);
+        }
       }).finally(() => {
         if (this.pending === pending) this.pending = undefined;
       });
     }
+    if (this.unavailableStamp === stamp && this.readStamp !== stamp)
+      return new Map(catalogueSids.map(sid => [sid, unread]));
     return new Map([...keys].map(([sid, key]) => {
       const seat = this.snapshot.get(sid);
-      if (seat?.key !== key || now - seat.at >= RETAIN_MS || seat.reading.unread || (this.failed && stamp !== seat.stamp))
+      if (seat?.key !== key || now - seat.at >= RETAIN_MS || seat.reading.unread ||
+          (this.unavailableStamp === stamp && stamp !== seat.stamp))
         return [sid, unread];
       return [sid, { repoId: seat.repoId, conducts: stamp === seat.stamp && seat.reading.conducts && this.stillRuns(seat.reading) }];
     }));

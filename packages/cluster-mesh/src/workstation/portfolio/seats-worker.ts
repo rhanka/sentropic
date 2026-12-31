@@ -5,10 +5,12 @@ import { seatBindings } from './seats-git.js';
 import type { SeatBatch, SeatReading, SeatRow } from './seats.js';
 
 const unavailable = { unread: true, conducts: false };
-const unreadReason = (reason: string | undefined, live: boolean) =>
+const invalidSeat = (reason?: string) =>
   reason === 'claim-journal-reconciliation-required' || reason === 'claim-clone-ambiguous' ||
-  reason === 'operator-grant-invalid' || (live && (reason === 'operator-grant-binding-mismatch' ||
-  reason === 'claim-dormant' || reason === 'attachment-provider-unverified'));
+  reason === 'operator-grant-invalid';
+const unresolvedHolder = (reason?: string) =>
+  reason === 'operator-grant-binding-mismatch' || reason === 'claim-dormant' ||
+  reason === 'attachment-provider-unverified' || reason === 'multiple-claims-reconciliation-required';
 
 export function seatBatchReader(root: string, bind = seatBindings()) {
   const previous = new Map<string, CatalogueSeatProof>();
@@ -40,7 +42,8 @@ export function seatBatchReader(root: string, bind = seatBindings()) {
           repository,
           conducts: !!proof && proof.terminal === row.nativeId,
           live: view.live,
-          unread: unreadReason(view.reason, view.live),
+          unread: invalidSeat(view.reason) || unresolvedHolder(view.reason),
+          noFreshPresence: !view.live && !invalidSeat(view.reason),
           ...(proof ? { tool: proof.tool } : {}),
         };
       }

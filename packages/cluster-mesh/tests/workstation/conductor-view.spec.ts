@@ -488,11 +488,16 @@ it.each([true, false])('displays an expired grant while its tool still runs (exp
   expect(views()[0]?.conductor).toBeNull();
 });
 
-it('leaves stale presences out of each new election', () => {
+it('leaves stale presences out of each new election and leaves the seat unread without a prior proof', async () => {
   const { opts, elected, row, publish } = fixture();
   const views = (age: number) => conductorViews(opts.root, [opts], undefined, now + age);
   expect(views(89_999)).toEqual([{ ...elected, terminal }]);
   expect(views(90_001)[0]).toMatchObject({ conductor: null, live: false });
+  vi.setSystemTime(now + 90_001);
+  const seat = seatInput(opts.workspacePath);
+  expect((await readSeats(opts.root, [seat])).get(seat.sid)).toMatchObject({
+    conducts: false, unread: true, noFreshPresence: true,
+  });
   publish({ ...row, instance: 'muse:fresh:222222222222', sessionId: 'fixture-fresh',
     heartbeatAt: new Date(now + 90_001).toISOString() });
   expect(views(90_002)[0]).toMatchObject({ conductor: null, live: true });
