@@ -1,48 +1,35 @@
-# feat(pages): serve public pages on verified owner domains
+# fix(pages): an agent-written reply is signed by the agent, not « Moi »
 
 ## Objective
-- [x] Serve public pages on verified domains, with owner-only DNS tools and route reconciliation.
+- [x] Show the agent as author of an AI-written comment, approved or not; « Moi » only for messages the person wrote.
 
 ## Scope / Guardrails
-- [x] Use tmp/remote-attach on feat/pages-own-names based on ed35b728dd. Use cluster-mesh 0.57.0 unchanged.
-- [x] Use bounded single-file Node tests locally and GitHub for PostgreSQL. Keep deployment disabled by default.
+- [x] Use `tmp/pages-split` on `fix/pages-agent-author` based on `origin/main`.
+- [x] Change no layout; syntax checks only locally, GitHub runs the tests.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `apps/instance/**`
-  - [x] `apps/joint/src/config.ts`
-  - [x] `api/Dockerfile`
-  - [x] `package-lock.json` for the existing Pages dependency pin
-  - [x] `packages/pages/**`
+  - [x] `packages/pages/shell/svelte/src/comment-labels.ts`
+  - [x] `packages/pages/shell/svelte/src/selection/Byline.svelte`
+  - [x] `packages/pages/shell/svelte/src/selection/Panel.svelte`
+  - [x] `packages/pages/shell/svelte/src/selection/ThreadDetail.svelte`
+  - [x] `packages/pages/tests/comment-labels.test.ts`
+  - [x] `packages/pages/tests/comments-approve.test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`, `packages/cluster-mesh/**`
+  - [x] `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, locks, `packages/pages/.shots/`
 - [x] **Conditional Paths**:
-  - [x] `.github/workflows/**` requires a recorded scope exception.
+  - [x] None.
 
 ## Feedback Loop
-- [x] Use the existing Pages migration job and runtime database role.
-- [x] Names of the platform are refused.
+- [x] Keep the « non validé » state and the approval title true for an approved agent message.
+- [x] Cover the author label in the unit test and the owner view in the approval browser test.
 
 ## AI Flaky tests
 - [x] Use deterministic fixtures with no AI provider.
 
 ## Orchestration Mode (AI-selected)
-- [x] Single branch and one draft pull request.
+- [x] Single branch, one commit, one pull request to `main`.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Verify baseline, scope and package exports**
-- [x] **Lot 1 — Validate hosts and options in instance.test.ts and pages-options.test.ts**
-- [x] **Lot 2 — Reuse the public decision and test host isolation in pages-domain-router.test.ts**
-  - [x] Recheck the domain holder before returning bytes and on retry.
-- [x] **Lot 3 — Install the register and test tools, owners and claims in own-domain-tools.test.ts**
-  - [x] Name malformed arguments and show the CNAME to restore in French and English.
-  - [x] Exercise concurrent proofs through both MCP calls against the PostgreSQL register in GitHub.
-- [x] **Lot 4 — Reconcile routes and test withdrawal in own-domains.test.ts and render.test.mjs**
-  - [x] Use the instance domain policy for both routing and registration. Cover both tiers in render.test.mjs.
-  - [x] Isolate failed checks and bound reconciliation work in own-domains.test.ts.
-  - [x] Require consecutive empty reads and evidence of ended claims before removing the last routes.
-- [ ] **Lot 5 — Publish a draft and check the GitHub Pages and PostgreSQL jobs**
-  - [x] Run the focused Pages router, options, MCP, reconciliation, instance host and renderer tests.
-  - [ ] Verify the Pages PostgreSQL lane exercises the packaged register through the Pages runtime role in public-pages-migration.test.ts.
-  - [ ] Trial a preproduction domain after release validation and operator setup.
+- [x] **Lot 1 — Agent author label in the byline, with its tests**

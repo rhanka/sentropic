@@ -7,7 +7,7 @@
   import Byline from './Byline.svelte';
   import DraftKept from './DraftKept.svelte';
   import Origin from './Origin.svelte';
-  import { commentOriginContext, followActionFailed, followView, type CommentOriginView, type FollowActionKind } from '../comment-labels.ts';
+  import { commentAgentLabel, commentOriginContext, followActionFailed, followView, type CommentOriginView, type FollowActionKind } from '../comment-labels.ts';
   import type { ReaderFollowState } from '../reader-follow.ts';
   import ReviewThreadView from './ThreadDetail.svelte';
 
@@ -222,7 +222,8 @@
             onfocus={() => review.hover(row.threadId)} onblur={() => review.hover()}>
             <span class="number">{review.number(row.threadId)}</span>
             <div class="details">
-              <Byline message={first} mine={first.author.id === props.currentUser.actorId} hideEdited={!!originRow?.approval}/>
+              <Byline message={first} mine={first.author.id === props.currentUser.actorId} hideEdited={!!originRow?.approval}
+                agentLabel={commentAgentLabel(originRow?.origin, first.authorship.author.displayLabel, $locale)}/>
               <Origin row={originRow} actorId={props.currentUser.actorId} brief/>
               {#if missing.has(row.threadId)}<span>{$translate('Repère à revoir','Anchor needs review')}</span>{/if}
               <div class="quote">{place(row)}</div>
