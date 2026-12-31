@@ -1,41 +1,54 @@
-# fix(pages): phone comment selection follows scroll, own avatar shows own initials
+# Feature: Pages accepts .mp4 and .webm files in a page release
 
 ## Objective
-- [x] A fresh selection outline follows its target on page scroll, inner-container scroll, pinch and viewport change, or leaves the view with it.
-- [x] The avatar of my own message shows the initials of my name; the written author stays « Moi » / « You »; never the e-mail.
+- [x] A page release may contain `video/mp4` and `video/webm` files (short music extracts for the owner), served same-origin under the existing `media-src 'self'` policy.
 
 ## Scope / Guardrails
-- [x] Use `tmp/pages-split` on `fix/pages-phone-comments` based on `origin/fix/pages-agent-author` (PR 1469, unmerged at branch creation).
-- [x] Change `core/src/review/anchor.ts` as little as possible, ideally not at all (the design system ports it).
-- [x] No test, browser or container on this machine: GitHub runs them; `node --check --experimental-strip-types` allowed locally.
+- [x] Both types are already inside the `@sentropic/artifacts` ceiling with magic-byte checks at commit (`packages/artifacts/src/server/mime.ts`): nothing under `packages/artifacts` changes, and no npm-published version is bumped (`@sentropic/pages` is private).
+- [x] The browser upload screen keeps accepting only a single `.html` or a `.zip`: media files ride inside a ZIP (or through the MCP/upload tools), never alone as a release entry.
+- [x] Make-only workflow, no direct Docker commands. Tests run in CI on dedicated environments, never `ENV=dev`; on this machine only `node --check` runs.
+- [x] All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `packages/pages/shell/svelte/src/selection/ReviewCapture.svelte`
-  - [x] `packages/pages/shell/svelte/src/selection/geometry.ts`
-  - [x] `packages/pages/shell/svelte/src/selection/Overlay.svelte`
-  - [x] `packages/pages/shell/svelte/src/Reader.svelte`
-  - [x] `packages/pages/shell/svelte/src/reader-comments.ts`
-  - [x] `packages/pages/tests/artifact-frame.test.ts`
-  - [x] `packages/pages/tests/reader-own-label.test.ts`
+  - [x] `packages/pages/server/v1/artifacts.ts`
+  - [x] `packages/pages/core/src/ports/profile.ts`
+  - [x] `packages/pages/tests/v0-ports.test.ts`
+  - [x] `packages/pages/tests/raw-address.test.ts`
+  - [x] `packages/pages/tests/mcp-oauth.test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, locks, `packages/pages/.shots/`, `packages/pages/core/src/review/anchor.ts` (unless a minimal recorded exception proves unavoidable)
-- [x] **Conditional Paths**:
-  - [x] None.
+  - [x] `Makefile`
+  - [x] `docker-compose*.yml`
+  - [x] `.cursor/rules/**`
+  - [x] `packages/artifacts/**`
+- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - [x] `.github/workflows/**`
 
 ## Feedback Loop
-- [x] Defect 1 cause found before fixing: fresh-pick `near` boxes are a one-time snapshot and the pick anchor is never tracked by the frame `view` refresh stream, unlike saved pins.
-- [x] Defect 2 cause: own `displayLabel` falls back to « Moi » / « You » when `/labels` omits the own principal, and the avatar derives initials from that pronoun.
-- [x] Own name source: the session account (`/auth/me` displayName, already feeding the site header), guarded against e-mail-shaped values.
 
 ## AI Flaky tests
-- [x] Use deterministic fixtures with invented content, no AI provider.
+- [x] Acceptance rule per `rules/workflow.md`; no flaky test expected here.
 
 ## Orchestration Mode (AI-selected)
-- [x] Single branch based on `fix/pages-agent-author`.
+- [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
+- [ ] **Multi-branch** (only if sub-workstreams require independent CI or long-running validation)
+- Rationale: one small capability change in one package.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Selection outline follows scroll (track the fresh pick, refresh its near boxes, browser test at 390px with a diagram card)**
-- [x] **Lot 2 — Own-name label for the avatar (Reader account to reader-comments fallback, unit test)**
-- [x] **Lot 3 — Push; PR to `main` only after PR 1469 merges (merge `origin/main` first); otherwise push only. `scroll.patch` (defect 1 diff) written outside the repo.**
+- [ ] **Lot 0 — Baseline & constraints**
+  - [x] Worktree `tmp/remote-attach` on `feat/pages-media-files` from `origin/main`, clean.
+  - [x] Scope confirmed: Pages publish profile (`mimeTypes`, `assetMime`) is the only refusal point; artifacts ceiling and magic checks already cover mp4/webm.
+- [x] **Lot 1 — Accept mp4/webm in the Pages profile**
+  - [x] `packages/pages/core/src/ports/profile.ts`: `assetMime` gains `mp4` -> `video/mp4`, `webm` -> `video/webm` (ZIP/bundle gate follows automatically).
+  - [x] `packages/pages/server/v1/artifacts.ts`: profile `mimeTypes` gains `mp4`, `webm` (tool schemas and upload pages follow from the profile).
+  - [x] `packages/pages/tests/mcp-oauth.test.ts`: mirror profile gains `mp4`, `webm`.
+  - [x] Lot gate: `node --check --experimental-strip-types` on touched files (no docker/tests on this machine).
+- [x] **Lot 2 — Tests**
+  - [x] `packages/pages/tests/v0-ports.test.ts`: ZIP gate accepts mp4/webm entries and refuses `.mp3`; `validateFileBytes` (the publish-time magic check) accepts an ftyp mp4 and refuses a `.mp4` without an ftyp box; `audio/mpeg` stays outside the ceiling.
+  - [x] `packages/pages/tests/raw-address.test.ts`: a published mp4 is served with `content-type: video/mp4` and `accept-ranges: bytes`, ranges included.
+  - [x] Lot gate: `node --check --experimental-strip-types` on touched files; full tests run in CI.
+- [ ] **Lot N — Final validation**
+  - [ ] `make scope-check` clean.
+  - [ ] No version bump: `@sentropic/pages` is private and `packages/artifacts` is untouched.
+  - [ ] Draft PR created from this `BRANCH.md`, no label; CI runs the tests.

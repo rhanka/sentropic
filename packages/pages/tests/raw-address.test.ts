@@ -30,6 +30,23 @@ test('a real page and real files give a yes the contract accepts, without a body
   assert.equal(range['x-object-range'], 'bytes=0-1');
 });
 
+test('a published mp4 is served with its type and accept-ranges, ranges included', async () => {
+  const clip: StoredFile = { path: 'extract.mp4', mimeType: 'video/mp4',
+    bytes: Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, ...Array(256).fill(7)]) };
+  const f = rawFixture([html(KiB), clip]);
+  const whole = await f.get('/extract.mp4');
+  assert.equal(whole.status, 200);
+  assert.equal(whole.headers.get('content-type'), 'video/mp4');
+  assert.equal(whole.headers.get('accept-ranges'), 'bytes');
+  assert.ok(Buffer.from(await whole.arrayBuffer()).equals(clip.bytes));
+  const range = await f.get('/extract.mp4', { range: 'bytes=0-9' });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers.get('content-type'), 'video/mp4');
+  assert.equal(range.headers.get('accept-ranges'), 'bytes');
+  assert.equal(range.headers.get('content-range'), `bytes 0-9/${clip.bytes.length}`);
+  assert.ok(Buffer.from(await range.arrayBuffer()).equals(clip.bytes.subarray(0, 10)));
+});
+
 test('the text to replace gives the page of the present door, byte for byte', async () => {
   const pages = [html(8 * KiB), pageOf('plain.html', 'plain text'), pageOf('accents.html', '<html title="été"><p>été'),
     pageOf('bom.html', '\ufeff<!doctype html><p>x'), pageOf('repeat.html', '<!--<head>--><head><p>x')];

@@ -67,7 +67,7 @@ const baseProfile = compileArtifactsProfile({
   resultEnvelopeVersion: 2,
   rules: {
     ...RADAR_ARTIFACTS_PROFILE.rules, allowPublicSharing: false, reservedFirstSegments,
-    mimeTypes: ['html', 'css', 'js', 'json', 'svg', 'ico', 'png', 'woff2'].map((ext) => assetMime(`asset.${ext}`)),
+    mimeTypes: ['html', 'css', 'js', 'json', 'svg', 'ico', 'png', 'woff2', 'mp4', 'webm'].map((ext) => assetMime(`asset.${ext}`)),
   },
   // Delete requires the first-party confirmation port. Upload pages require their own renderer and routes.
   selectedCapabilities: [
