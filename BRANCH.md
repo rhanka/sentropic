@@ -1,39 +1,41 @@
-# Fix: artifacts refuses every real mp4 and avif file
+# Feature: Monitor subscription accounts in cluster-mesh
 
 ## Objective
-- [x] `isMp4` / `isAvif` and the `video/mp4` / `image/avif` magic entries accept a real ISO-BMFF header: 4-byte box size, `ftyp` at byte 4, major brand at byte 8, brands accepted whatever their case (`M4A `, `M4V `).
-- [x] `@sentropic/artifacts` moves 0.2.39 -> 0.2.40 with its consumers aligned exactly as in the earlier 0.2.39 publication, no integrity value invented.
+- [x] Keep per-account usage and reset times for Codex, agy, Muse, Claude and Vibe, available to the workstation CLI and local MCP.
 
 ## Scope / Guardrails
-- [x] Work in worktree `tmp/comment-follow` on `fix/artifacts-mp4-magic` based on `origin/main`; leave the untracked `packages/pages/.shots/` alone.
-- [x] No docker, npx, build or test on this machine: GitHub runs them. No disk-heavy step.
-- [x] Do NOT touch `packages/pages` (a later change keeps it on artifacts 0.2.38).
-- [x] Commits via `make commit`, selective staging only, no AI attribution trailer; `make scope-check` before every commit.
+- [x] Work in `tmp/remote-attach` on `feat/account-monitor`.
+- [x] Use synthetic data in CI and perform local syntax checks only. Provider qualification takes place on the workstation.
+- [x] Monitor declared subscription accounts. Exclude Remote, background collection, credential handling and switching.
+- [x] Keep `ENV` last in make commands and write code and Markdown in English.
 
 ## Branch Scope Boundaries (MANDATORY)
-- [x] **Allowed Paths (implementation scope)**:
-  - [x] `BRANCH.md`
-  - [x] `packages/artifacts/src/server/mime.ts`
-  - [x] `packages/artifacts/tests/files-parity-lot2.test.ts`
-  - [x] `packages/artifacts/tests/content-mime-map.test.ts`
-  - [x] `packages/artifacts/package.json`
-  - [x] `packages/artifacts/CHANGELOG.md`
-  - [x] `packages/artifacts/src/mcp-core.ts`
-  - [x] `package-lock.json`
-  - [x] `api/package-lock.json`
-  - [x] `api/src/services/mcp/cluster-registry.ts`
-  - [x] `api/tests/api/app-mcp-registry.test.ts`
-  - [x] `api/tests/api/app-mcp-installed.test.ts`
-  - [x] `api/tests/api/mcp-workspaces-list-dispatch.test.ts`
-  - [x] `packages/cluster-mesh/tests/packaging/artifacts-tuple.spec.ts`
-  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
-  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
-- [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`
-  - [x] `packages/pages/**` (including untracked `packages/pages/.shots/`)
-  - [x] `ui/package-lock.json`, `tools/memory-mcp-l5/artifacts/lock-snapshots/**`, `spec/**`
-- [x] **Conditional Paths**:
-  - [x] None.
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `packages/cluster-mesh/src/workstation/seat-usage/**`
+  - `packages/cluster-mesh/src/workstation/local/cli.ts`
+  - `packages/cluster-mesh/tests/workstation/seat-*.spec.ts`
+  - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
+  - `packages/cluster-mesh/assets/remote-capture/gemini/gemini-extension.json`
+  - `packages/remote/package.json`
+  - `package-lock.json`
+  - `api/package-lock.json`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `api/drizzle/*.sql`
+  - `.github/workflows/**`
+- **Exception process**:
+  - [x] Declare an exception with reason, impact and rollback in Feedback Loop before editing a conditional path.
 
 ## Feedback Loop
 - [x] Defect cause: `isMp4` / `isAvif` look for `ftyp` at byte 0 and read the brand at byte 8, so a real file (size at 0-3, `ftyp` at 4-7, brand at 8-11) never matches; the brand regex is also case-sensitive, refusing `M4A ` / `M4V `.
@@ -43,21 +45,28 @@
 - [x] No integrity value is invented: 0.2.40 is not on the registry yet (latest is 0.2.39), so the selected fixture drops its integrity line pre-publication, exactly as `f99245c0d5` did; re-pinning the published archive is a follow-up after publication.
 
 ## AI Flaky tests
-- [x] Deterministic byte fixtures only; no AI provider involved.
+- [x] Tests use deterministic reports and clocks.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** — single branch, one fix, GitHub CI as the only test cycle.
+- [x] **Mono-branch + cherry-pick** — one capability and one CI cycle.
+- [ ] **Multi-branch**
+
+## UAT Management (in orchestration context)
+- [ ] Qualify the exact candidate with declared accounts on the workstation.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Real ISO-BMFF magic in `mime.ts` + real-header tests**
-  - [x] `isMp4` / `isAvif`: `ftyp` at byte 4, brand at byte 8, brand lower-cased before matching; drop the byte-0 `MAGIC_BYTES` entries for `video/mp4` / `image/avif`.
-  - [x] Fix `mp4Bytes` in `packages/artifacts/tests/files-parity-lot2.test.ts` to a real header (box size, `ftyp`, `isom`).
-  - [x] Add real-header tests in `packages/artifacts/tests/content-mime-map.test.ts`: accepted mp4 `isom`, `M4A `, `M4V ` and avif; refused `ftyp` at byte 0 and unknown brand.
-- [x] **Lot 2 — Publish 0.2.40 and align consumers (0.2.39 pattern, pages excluded)**
-  - [x] `packages/artifacts/package.json` 0.2.39 -> 0.2.40, `CHANGELOG.md` entry, `ARTIFACTS_PROVIDER_VERSION` in `src/mcp-core.ts`.
-  - [x] Workspace lock entries in `package-lock.json` and `api/package-lock.json`.
-  - [x] `APP_P1_MANIFEST_DIGEST` -> `c569a8ea…` in `api/src/services/mcp/cluster-registry.ts` and its three test pins.
-  - [x] Selected fixture (`package.json` + lock version/resolved, integrity line dropped) and `artifacts-tuple.spec.ts` (integrity expectation dropped until publication).
-- [x] **Lot 3 — Scope, commits, push, draft PR**
-  - [x] `make scope-check` before every commit; selective `git add`; `make commit` only.
-  - [x] Push `fix/artifacts-mp4-magic`; open a DRAFT PR with no label; GitHub runs build and tests.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Verify the branch mechanically and confirm 0.58.0 is available.
+- [ ] **Lots 1 and 2 — Inventory, collectors and attribution**
+  - [ ] Register, declare, rename and forget accounts. Persist private readings and derive freshness.
+  - [ ] Cover Codex replay, agy pools, Muse countdowns, concurrent changes and reset transitions.
+  - [ ] Verify CLI text and JSON against the workstation reports.
+- [ ] **Lot 3 — Claude and Vibe**
+  - [ ] Collect the bounded Claude report and record typed Vibe observations.
+  - [ ] Cover retry, partial resets and manual observations.
+- [ ] **Lot 5 — Local MCP**
+  - [ ] Expose the projected snapshot with a revocable read grant over stdio.
+  - [ ] Cover tool list, invocation, grant refusal, projection and invalid arguments.
+- [ ] **Final validation**
+  - [ ] Verify changed files with Node syntax checks and scope-check.
+  - [ ] Open one draft PR and inspect GitHub CI.
