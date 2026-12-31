@@ -302,3 +302,79 @@ export const fetchOAuthClientDocument = async (
     clearTimeout(timer);
   }
 };
+
+/**
+ * The registration env for one validated entry: every value but the redirect
+ * intersection comes from local policy (label, resource, scopes, renewal).
+ * Feed it to `buildOAuthClientRegistration` from `oauth-register-client.ts`.
+ */
+export const buildOAuthClientDocumentRegistrationEnv = (
+  entry: OAuthClientDocumentAllowlistEntry,
+  validated: ValidatedOAuthClientDocument,
+): NodeJS.ProcessEnv => ({
+  OAUTH_CLIENT_ALLOWED_USER_IDS: entry.allowedUserIds.join(','),
+  OAUTH_CLIENT_GRANT_TYPES: entry.refresh ? 'authorization_code,refresh_token' : 'authorization_code',
+  OAUTH_CLIENT_ID: entry.clientId,
+  OAUTH_CLIENT_NAME: entry.label,
+  OAUTH_CLIENT_REDIRECT_URIS: validated.redirectUris.join(','),
+  OAUTH_CLIENT_REQUIRE_TENANT: entry.requireTenant ? 'true' : 'false',
+  OAUTH_CLIENT_RESOURCE_INDICATORS: entry.resource,
+  OAUTH_CLIENT_SCOPES: [...entry.scopes, ...(entry.refresh ? ['offline_access'] : [])].join(','),
+  OAUTH_CLIENT_TOKEN_AUTH: 'none',
+});
+
+export interface StoredOAuthClientDocumentState {
+  digest: string | null;
+  documentUrl: string | null;
+}
+
+export type OAuthClientDocumentReconcileDecision =
+  | 'adopt' | 'create' | 'promote' | 'refuse_unmanaged' | 'revalidate' | 'review_required';
+
+/**
+ * Decide what provisioning may do with one validated document. A changed digest
+ * under the same document URL needs the newly computed digest presented back
+ * (`promoteDigest`); a pre-existing hand-registered row needs both that and the
+ * client named in `adoptClientId`. Anything else leaves the stored row alone.
+ */
+export const decideOAuthClientDocumentReconcile = (input: {
+  adoptClientId?: string | null;
+  entry: OAuthClientDocumentAllowlistEntry;
+  promoteDigest?: string | null;
+  stored: StoredOAuthClientDocumentState | null;
+  validated: ValidatedOAuthClientDocument;
+}): OAuthClientDocumentReconcileDecision => {
+  const { adoptClientId, entry, promoteDigest, stored, validated } = input;
+  if (!stored) return 'create';
+  if (stored.documentUrl !== entry.documentUrl) {
+    return adoptClientId === entry.clientId && promoteDigest === validated.digest ? 'adopt' : 'refuse_unmanaged';
+  }
+  if (stored.digest === validated.digest) return 'revalidate';
+  return promoteDigest === validated.digest ? 'promote' : 'review_required';
+};
+
+/** Registration env that narrows a withdrawn managed row off, as in the switch-off runbook. */
+export const buildDisabledOAuthClientDocumentEnv = (stored: {
+  clientId: string;
+  name: string;
+  redirectUris: readonly string[];
+  resourceIndicators: readonly string[];
+}): NodeJS.ProcessEnv => {
+  const originOf = (value: string | undefined): string | null => {
+    try {
+      return value ? new URL(value).origin : null;
+    } catch {
+      return null;
+    }
+  };
+  const origin = originOf(stored.resourceIndicators[0]) ?? originOf(stored.redirectUris[0]) ?? 'https://pages.invalid';
+  return {
+    OAUTH_CLIENT_GRANT_TYPES: 'authorization_code',
+    OAUTH_CLIENT_ID: stored.clientId,
+    OAUTH_CLIENT_NAME: stored.name,
+    OAUTH_CLIENT_REDIRECT_URIS: `${origin}/mcp-disabled`,
+    OAUTH_CLIENT_REQUIRE_TENANT: 'false',
+    OAUTH_CLIENT_SCOPES: 'disabled',
+    OAUTH_CLIENT_TOKEN_AUTH: 'none',
+  };
+};
