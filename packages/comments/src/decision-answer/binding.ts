@@ -50,20 +50,30 @@ export interface DecisionAnswerDecision {
  * unanswered → bound. The question map keeps `trackDecisionId` (W-4/C9).
  */
 export function bindDecisions(ledger: DossierLedger, comment: PagesComment): DecisionAnswerDecision[] {
+  const attribution = comment.attribution as { variant?: string } | null | undefined;
+  if (comment.via === 'pages-import' || attribution?.variant === 'unknown') return [];
   const release = ledger.releases.find(r => r.releaseId === ledger.currentReleaseId);
+  const choice = comment.choice;
+  const structuredQuestion = choice && release?.questions.find(q => q.questionId === choice.question);
+  if (choice && !structuredQuestion) return [];
   const knownRelease = ledger.releases.some(r => r.releaseId === comment.threadReleaseId);
-  return parseResponseLine(comment.body).map(answer => {
-    const question = release?.questions.find(q => q.code === answer.code);
-    const option = answer.option === null ? undefined : question?.options.find(o => o.code === answer.option);
+  const selected = choice && choice.options.length === 1
+    ? structuredQuestion?.options.find(o => o.optionId === choice.options[0]) : undefined;
+  const answers = structuredQuestion
+    ? [{ code: structuredQuestion.code, option: selected?.code ?? null, note: comment.body || null }]
+    : parseResponseLine(comment.body);
+  return answers.map(answer => {
+    const question = structuredQuestion ?? release?.questions.find(q => q.code === answer.code);
+    const option = choice ? selected : answer.option === null ? undefined : question?.options.find(o => o.code === answer.option);
     const binding: DecisionBinding = comment.archived === true ? 'archived'
       : comment.threadReleaseId === null || comment.threadReleaseId !== ledger.currentReleaseId
         ? (knownRelease ? 'stale-release' : 'unknown-release')
-        : !question || (answer.option !== null && !option) ? 'unknown-code'
+        : !question || (choice ? choice.options.length === 1 && !option : answer.option !== null && !option) ? 'unknown-code'
           : answer.option === null ? 'unanswered' : 'bound';
     const ref = binding === 'bound' || binding === 'unanswered' ? question : undefined;
     return {
       code: answer.code,
-      optionCode: answer.option,
+      optionCode: choice && binding !== 'bound' ? null : answer.option,
       questionId: ref?.questionId ?? null,
       optionId: binding === 'bound' ? option!.optionId : null,
       trackDecisionId: ref?.trackDecisionId ?? null,
