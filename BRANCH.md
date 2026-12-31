@@ -44,9 +44,11 @@
 - [x] **S9** Keeps the passage of a link through the sign-in.
   - [x] Update server and reader sign-in.
   - [x] Cover `reader-deep-link`, `public-serve-changes` and `public-pages-visitor`.
+  - [x] Cover sign-in with a view query and the browser fallbacks.
 - [ ] **S10** Links between pages.
   - [x] Check pull request 1454 and confirm the main base.
   - [x] Add the reader destination lookup on the site host.
+  - [x] Include public-only destinations and sources in the lookup.
   - [x] Update the reader navigation flow.
   - [x] Cover `reader-cross-bundle`, `reader-navigation`, `reader-links` and `artifact-sharing-reader`.
   - [ ] Run the unchanged `v0-sharing` coverage on GitHub.

@@ -113,7 +113,7 @@ for (const [stage, hash, query = ''] of [
     assert.equal(new URL(page.url()).searchParams.get('return_to'), path);
     await page.getByRole('button', { name: 'Sign in' }).click();
     await page.waitForURL(site + path);
-    assert.equal(await publishedSrc(page, '/index.html' + fragment), bare + fragment);
+    assert.equal(await publishedSrc(page, '/index.html' + query + fragment), bare + query + fragment);
   });
 }
 

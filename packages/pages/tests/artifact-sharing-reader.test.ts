@@ -10,6 +10,7 @@ import { createPagesServer } from '../server/app.ts';
 import type { SiteActor } from '../server/ports.ts';
 import { openPagesArtifacts } from '../server/v1/artifacts.ts';
 import { createArtifactCommentsAuthority } from '../server/v1/comments-authority.ts';
+import { createPublicPages } from '../server/v1/public-pages.ts';
 import { createPagesReader } from '../server/v1/reader.ts';
 import { createPagesSharing, principalOf } from '../server/v1/sharing.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
@@ -27,7 +28,7 @@ const ownerEmail = 'owner@example.test';
 const readerEmail = 'invitee@example.test';
 const adminEmail = 'admin@example.test';
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, publicPages = false) {
   const db = new URL(databaseUrl!);
   const databases = new pg.Pool({ connectionString: db.href });
   const name = 'pa3_' + randomUUID().replaceAll('-', '');
@@ -77,6 +78,7 @@ async function fixture(t: TestContext) {
   assert.ok(address && typeof address !== 'string');
   const env = {
     PAGES_ARTIFACTS: 'on', DATABASE_URL: db.href, ...importEnv, PUBLIC_URL: site, PAGES_RAW_BASE: rawBase,
+    ...(publicPages && { PAGES_PUBLIC_BASE: rawBase }),
     PAGES_SESSION_DATABASE_URL: db.href,
     OIDC_ISSUER: idp.issuer, ADMIN_EMAILS: adminEmail, PAGES_LOOKUP_ATTEMPTS_PER_HOUR: '2',
     PAGES_V1_S3_ENDPOINT: `http://127.0.0.1:${address.port}`, PAGES_V1_S3_REGION: 'test', PAGES_V1_S3_BUCKET: 'pages',
@@ -303,12 +305,14 @@ test('invitation redemption, package ACL lifetime, comments authority and audite
   });
 
 test('links between pages list the destinations the reader can open', { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
-  const f = await fixture(t);
+  const f = await fixture(t, true);
   const ownerSession = await f.login(f.owner);
   const viewerSession = await f.login(f.viewer);
   const path = (from: string, to: string[]) => '/reader-destinations?' + new URLSearchParams({ from, to: to.join(',') });
+  const lookup = (from: string, to: string[], session: string) =>
+    f.call(path(from, to), { headers: { Cookie: session } });
   const read = async (from: string, to: string[], session: string) => {
-    const reply = await f.call(path(from, to), { headers: { Cookie: session } });
+    const reply = await lookup(from, to, session);
     assert.equal(reply.status, 200);
     assert.equal(reply.headers['cache-control'], 'no-store');
     return JSON.parse(reply.body);
@@ -321,7 +325,18 @@ test('links between pages list the destinations the reader can open', { skip: !d
   await f.pool.query('UPDATE artifacts.artifacts SET owner_id=$2 WHERE id=$1', [sibling, principalOf(f.viewer)]);
   assert.deepEqual(await read(id, [sibling], viewerSession), {});
   assert.deepEqual(await read(sibling, [id, randomUUID()], viewerSession), {});
-  assert.equal(await f.setAccess(f.owner, principalOf(f.viewer), 'grant'), false);
+  const closed = await lookup(sibling, [id], viewerSession);
+  const unknown = await lookup(sibling, [randomUUID()], viewerSession);
+  assert.deepEqual([closed.status, closed.body], [unknown.status, unknown.body]);
+
+  const pages = createPublicPages({ ...f.host, site, base: rawBase });
+  assert.deepEqual(await pages.setVisibility(id, f.owner, 'public', 'site'), { status: 'changed', visibility: 'public' });
+  assert.deepEqual(await read(sibling, [id], viewerSession), { [id]: { sameOwner: false } });
+  assert.deepEqual(await read(id, [sibling], viewerSession), { [sibling]: { title: 'Sibling', sameOwner: false, author: f.viewer.name } });
+  const reader = createPagesReader({ ...f.host, publicPage: pages.publicPage }, site, secret);
+  assert.deepEqual(await reader.destinations(sibling, [id], { ...f.viewer, emailVerified: false }), {});
+
+  assert.equal(await f.setAccess(f.owner, await f.userRef(f.viewer), 'grant'), false);
   assert.deepEqual(await read(sibling, [id], viewerSession), {
     [id]: { title: 'Page', sameOwner: false, author: f.owner.name },
   });

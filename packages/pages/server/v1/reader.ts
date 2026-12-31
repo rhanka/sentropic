@@ -397,13 +397,13 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
       const principal = principalOf(actor);
       const source = await select(from, principal);
       const openSource = source ? undefined : await publicPage(from);
-      const owner = source?.acl.ownerId ?? (openSource?.visibility === 'neutral' ? openSource.ownerId : undefined);
+      const owner = source?.acl.ownerId ?? openSource?.ownerId;
       if (!owner) return result;
       await Promise.all(to.map(async (id) => {
         const page = await select(id, principal);
         if (!page) {
           const publicDestination = await publicPage(id);
-          if (publicDestination?.visibility === 'neutral') result[id] = { sameOwner: publicDestination.ownerId === owner };
+          if (publicDestination) result[id] = { sameOwner: publicDestination.ownerId === owner };
           return;
         }
         const sameOwner = page.acl.ownerId === owner;
