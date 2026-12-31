@@ -29,6 +29,8 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
     const id = selected?.id;
     if (stopping || (!all && !id)) return;
     stopping = stop.disabled = stopAll.disabled = true;
+    disconnect();
+    status.textContent = '';
     try {
       const result = await call<string>(all ? { action: 'stop-all' } : { action: 'stop', id: id! });
       if (all || selected?.id === id) {

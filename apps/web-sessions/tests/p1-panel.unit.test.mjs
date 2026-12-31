@@ -10,6 +10,7 @@ function mockExtension() {
     firstQuestion: 'Owner-approved question' };
   let draft;
   let follow;
+  let receive;
   const chrome = window.chrome ?? {};
   chrome.tabs = { query: async () => [{ id: 7, active: true }] };
   chrome.runtime = {
@@ -34,12 +35,14 @@ function mockExtension() {
           value = request.sent ? undefined : draft.text;
           draft = undefined;
           break;
-        case 'stop': value = 'stopped'; break;
+        case 'stop':
+          receive({ type: 'refused', data: { reason: 'stopped' } });
+          value = await new Promise(resolve => { window.finishStop = () => resolve('stopped'); });
+          break;
       }
       return { ok: true, value };
     },
     connect() {
-      let receive;
       return {
         onMessage: { addListener(listener) { receive = listener; } },
         onDisconnect: { addListener() {} },
@@ -87,8 +90,11 @@ test('panel binds an approved question, recovers an uncertain draft and follows 
       await tick();
       find('Stop').click();
       await tick();
+      const prematureStop = get('bar').textContent.includes('Stopped.');
+      window.finishStop();
+      await tick();
       return { ...window.checked(), stopBeforeSelection, beforeApproval, questionVisible, held, recovered,
-        sendsAfterNo, streamed: get('detail').textContent.includes('Streamed answer'),
+        sendsAfterNo, prematureStop, streamed: get('detail').textContent.includes('Streamed answer'),
         stopped: get('bar').textContent.includes('Stopped.') };
     }, mockExtension);
   assert.ok(result.stopBeforeSelection && result.questionVisible && result.held);
@@ -100,6 +106,7 @@ test('panel binds an approved question, recovers an uncertain draft and follows 
   assert.equal(sends.length, 2);
   assert.notEqual(sends[0].inputId, sends[1].inputId);
   assert.deepEqual(JSON.parse(JSON.stringify(result.follow)), { id: 'saved', cursor: 'new-question' });
+  assert.equal(result.prematureStop, false);
   assert.ok(result.streamed && result.stopped);
 });
 
