@@ -1,7 +1,7 @@
 # feat(pages): serve public pages on verified owner domains
 
 ## Objective
-- [ ] Serve public pages on verified domains, with owner-only DNS tools and route reconciliation.
+- [x] Serve public pages on verified domains, with owner-only DNS tools and route reconciliation.
 
 ## Scope / Guardrails
 - [x] Use tmp/remote-attach on feat/pages-own-names based on ed35b728dd. Use cluster-mesh 0.57.0 unchanged.
@@ -37,3 +37,6 @@
 - [x] **Lot 3 — Install the register and test tools, owners and claims in own-domain-tools.test.ts**
 - [x] **Lot 4 — Reconcile routes and test withdrawal in own-domains.test.ts and render.test.mjs**
 - [ ] **Lot 5 — Publish a draft and check the GitHub Pages and PostgreSQL jobs**
+  - [x] Run the focused Pages router, options, MCP, reconciliation, instance host and renderer tests.
+  - [ ] Verify the Pages PostgreSQL lane exercises the packaged register through the Pages runtime role in public-pages-migration.test.ts.
+  - [ ] Trial a preproduction domain after release validation and operator setup.

@@ -98,7 +98,7 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
     const artifacts = options.artifacts && createPagesArtifacts(options.artifacts, log, report);
     let stopDomains: (() => Promise<void>) | undefined;
     if (artifacts) onClose(async () => {
-      await stopDomains?.();
+      if (stopDomains) await stopDomains();
       await artifacts.close().catch(() => log('Pages Artifacts shutdown failed'));
     });
     const contentPool = artifacts?.readerHost.pool;
