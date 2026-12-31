@@ -42,7 +42,9 @@ async function openReader(t: TestContext, hash: string, gate: (visit: number) =>
       assert.equal(searchParams.get('name'), 'Reader');
       assert.ok(returnTo?.startsWith(`/p/${id}`));
       signedIn = true;
-      return route.fulfill({ status: 302, headers: { location: returnTo! } });
+      // The browser does not send a redirect of a fulfilled route back through the routes.
+      const next = returnTo!.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+      return route.fulfill({ contentType: 'text/html', body: `<meta http-equiv="refresh" content="0;url=${next}">` });
     }
     if (pathname === `/p/${id}` && signIn !== 'expired' && !signedIn) {
       const req = new IncomingMessage(new Socket());

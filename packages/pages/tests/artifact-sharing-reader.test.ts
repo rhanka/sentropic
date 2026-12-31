@@ -10,7 +10,10 @@ import { createPagesServer } from '../server/app.ts';
 import type { SiteActor } from '../server/ports.ts';
 import { openPagesArtifacts } from '../server/v1/artifacts.ts';
 import { createArtifactCommentsAuthority } from '../server/v1/comments-authority.ts';
+import { deployEntries } from '../server/v1/migrations/deploy.ts';
+import { buildInstallScript } from '../server/v1/migrations/runner.ts';
 import { createPublicPages } from '../server/v1/public-pages.ts';
+import { rulesRevision } from '../server/v1/public-rules.ts';
 import { createPagesReader } from '../server/v1/reader.ts';
 import { createPagesSharing, principalOf } from '../server/v1/sharing.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
@@ -90,6 +93,7 @@ async function fixture(t: TestContext, publicPages = false) {
   const artifacts = openPagesArtifacts(env);
   assert.ok(artifacts);
   close.push(artifacts.close);
+  if (publicPages) await pool.query(buildInstallScript('pages_app', deployEntries));
   await artifacts.ready();
   for (const [artifactId, title, releaseId] of [[id, 'Page', original], [sibling, 'Sibling', other]] as const) {
     await pool.query('INSERT INTO artifacts.artifacts (id,storage_scope_id,owner_id,binding_name,metadata) VALUES ($1,$2,$3,$4,$5)',
@@ -101,6 +105,9 @@ async function fixture(t: TestContext, publicPages = false) {
     await pool.query('INSERT INTO artifacts.releases (id,artifact_id,manifest,manifest_digest) VALUES ($1,$2,$3,$4)',
       [releaseId, artifactId, manifest, createHash('sha256').update(manifest).digest('hex')]);
     await pool.query('INSERT INTO artifacts.artifact_current (artifact_id,release_id) VALUES ($1,$2)', [artifactId, releaseId]);
+    // Stands in for a finished public check of the release.
+    if (publicPages) await pool.query(`INSERT INTO pages_app.public_checks (release_id, artifact_id, verdict, rules) VALUES ($1,$2,'ok',$3)`,
+      [releaseId, artifactId, rulesRevision]);
   }
 
   let port = 0;
