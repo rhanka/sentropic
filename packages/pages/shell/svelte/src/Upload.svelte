@@ -2,9 +2,9 @@
   import { onMount } from 'svelte';
   import { Alert, Button, Card, Input, Link, UnorderedList } from '@sentropic/design-system-svelte';
   import type { ArtifactScope, Asset, Workspace } from '../../../core/src/ports/pages.ts';
-  import { bundleIssue } from '../../../core/src/ports/profile.ts';
-  import { bundleMessage, loginUrl, pageError, pages, type SiteAccount } from './api.ts';
-  import { locale, translate } from './locale.ts';
+  import { bundleError } from '../../../core/src/ports/profile.ts';
+  import { loginUrl, pages, type SiteAccount } from './api.ts';
+  import { translate } from './locale.ts';
   import PersonalPages from './PersonalPages.svelte';
 
   let { accountReady }: { accountReady: Promise<SiteAccount | null> } = $props();
@@ -20,7 +20,7 @@
   let busy = $state(false);
   let error = $state('');
   let copied = $state(false);
-  const validation = $derived(assets && bundleIssue(assets, true));
+  const validation = $derived(assets ? bundleError(assets, true) : '');
 
   async function run(action: () => Promise<void>) {
     busy = true;
@@ -28,7 +28,7 @@
     try {
       await action();
     } catch (cause) {
-      error = pageError(cause, cause instanceof Error ? cause.message : 'Pages request failed.', {}, $locale);
+      error = cause instanceof Error ? cause.message : 'Pages request failed.';
     } finally {
       busy = false;
     }
@@ -134,7 +134,7 @@
       </div>
       {#if assets}
         <UnorderedList aria-label="Staged files" items={assets.map(({ path }) => path)} />
-        {#if validation}<Alert title={bundleMessage(validation, $locale) ?? validation.message} />{/if}
+        {#if validation}<Alert title={validation} />{/if}
         <Button onclick={publish} disabled={busy || !!validation}>Publish page</Button>
       {/if}
     </Card>

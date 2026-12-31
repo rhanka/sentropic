@@ -55,6 +55,7 @@
 - [x] Stream gzip after the Pages rights check and insertion, within byte and concurrency limits.
 - [ ] Check raw-stream, raw-stream-http and public-serve.
 - [x] Return structured invalid-bundle errors and localize them on the three screens.
+- [x] Keep the legacy staging copy and the ZIP adapter's diagnostic wording for existing consumers.
 - [ ] Check v0-ports, v0-server, page-list, static-page and plain-screens.
 - [x] Open the merge-train draft before remote qualification.
 - [ ] Record CI evidence.

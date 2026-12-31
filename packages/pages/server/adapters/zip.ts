@@ -273,9 +273,10 @@ export function createZipReader(): ZipReaderPort {
             data = inflateRawSync(raw, { maxOutputLength: cap });
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
+              const message = `ZIP entry ${entry.name} exceeds its unpacked budget.`;
               throw new InvalidBundle(cap === maxFileBytes
-                ? { reason: 'file-size', path: entry.name, message: 'A file can be up to 32 MiB.' }
-                : { reason: 'total-size', path: null, message: 'A release can be up to 64 MiB.' });
+                ? { reason: 'file-size', path: entry.name, message }
+                : { reason: 'total-size', path: null, message });
             }
             throw new InvalidBundle({ reason: 'file-content', path: entry.name, message: 'ZIP file data could not be inflated.' });
           }
