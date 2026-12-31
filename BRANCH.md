@@ -54,7 +54,8 @@
   - [x] Cover links requested in a new tab, unavailable passages, and unsent drafts.
   - [x] Cover cancellation and visible actions at both screenshot widths.
   - [ ] Run the unchanged `v0-sharing` coverage on GitHub.
-  - [x] Wire screenshots of the bar at 390 and 1440 pixels to CI.
+  - [x] Present the page-opening question in the Pages confirmation dialog, with the title and author on separate lines.
+  - [ ] Cover the dialog in the browser tests and capture it at 390 and 1440 pixels in both themes.
   - [x] Align the two CI text checks with the Pages screenshot flag.
   - [ ] Verify the screenshot artifact.
 - [x] Check syntax and run the local navigation and draft tests.

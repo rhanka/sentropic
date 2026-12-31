@@ -1,5 +1,6 @@
 <script lang="ts">
   import ReviewCapture from './selection/ReviewCapture.svelte';
+  import ConfirmationDialog from './ConfirmationDialog.svelte';
   import DialogActions from './DialogActions.svelte';
   import { onMount, setContext, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
@@ -263,6 +264,7 @@
     if (allowPeek(performance.now())) onHeaderRequest?.(request);
   }
   let navigationNotice = $state<HTMLDivElement>();
+  const navigationDetailsId = $props.id();
   // Raw state: the snapshot holds the published frame's Window, which must
   // never be proxied.
   let pendingNavigation = $state.raw<PendingNavigation | null>(null);
@@ -425,12 +427,9 @@
     publishedFrame?.focus();
   }
 
-  // A pending confirmation owns the keyboard the moment it appears: focus moves
-  // to the safe choice (« Annuler »), never to the button that leaves the page,
-  // so a stray Enter cannot navigate. The reference is the confirmation's own
-  // bound host, never a document-wide button order.
+  // The modal focuses Annuler itself. The unavailable notice still needs to
+  // move focus to its dismiss button when it appears.
   $effect(() => {
-    if (!pendingNavigation || pendingNavigation.status === 'checking') return;
     navigationNotice?.querySelector<HTMLButtonElement>('[data-modal-initial-focus]')?.focus();
   });
 
@@ -1131,7 +1130,7 @@
   {/if}
 </svelte:head>
 
-<main class="reader" class:agent-missing={agentBannerShown} class:navigation-pending={pendingNavigation !== null && pendingNavigation.status !== 'checking'} lang={artifactId ? undefined : 'en'} data-reader-state={readerState}>
+<main class="reader" class:agent-missing={agentBannerShown} class:navigation-pending={pendingNavigation?.status === 'closed'} lang={artifactId ? undefined : 'en'} data-reader-state={readerState}>
   {#if error}<Alert class="reader-error" tone="error" title={error} />{/if}
   {#if gate?.consentRequired}
     <!-- No consent screen: the grant is sent on open (admit). Only a read-only
@@ -1159,17 +1158,24 @@
           {/snippet}
         </Notification></div>
       {/if}
-      {#if pendingNavigation && pendingNavigation.status !== 'checking'}
-        {@const { status, request, destination, warnDraft } = pendingNavigation}
-        {@const name = destination?.title || request.artifactId}
-        {@const label = destination?.author ? `${name} (${destination.author})` : name}
-        {@const title = status === 'closed'
-          ? $translate('Cette page n’est pas accessible.', 'This page is unavailable.')
-          : artifactId ? $translate(`Ouvrir la page ${label} ?`, `Open page ${label}?`) : `Open page ${label}?`}
-        {@const warning = status === 'confirm' && warnDraft ? $translate('Votre texte non envoyé sera perdu.', 'Your unsent text will be lost.') : undefined}
-        <div class="reader-navigation" bind:this={navigationNotice}><Notification {title} message={warning} aria-live="polite" aria-atomic="true">
+      {#if pendingNavigation?.status === 'confirm'}
+        {@const { request, destination, warnDraft } = pendingNavigation}
+        {#key warnDraft}
+          <ConfirmationDialog title={$translate('Ouvrir cette page ?', 'Open this page?')}
+            describedBy={navigationDetailsId} dismissible={false} onaccept={confirmNavigation} oncancel={cancelNavigation}>
+            <div class="reader-navigation-details" id={navigationDetailsId}>
+              <p class="reader-navigation-title">{destination?.title || request.artifactId}</p>
+              {#if destination?.author}
+                <p class="reader-navigation-author">{$translate(`Par ${destination.author}`, `By ${destination.author}`)}</p>
+              {/if}
+              {#if warnDraft}<p>{$translate('Votre texte non envoyé sera perdu.', 'Your unsent text will be lost.')}</p>{/if}
+            </div>
+          </ConfirmationDialog>
+        {/key}
+      {:else if pendingNavigation?.status === 'closed'}
+        <div class="reader-navigation" bind:this={navigationNotice}><Notification title={$translate('Cette page n’est pas accessible.', 'This page is unavailable.')} aria-live="polite" aria-atomic="true">
           {#snippet actions()}
-            <DialogActions mode={status === 'closed' ? 'message' : 'confirm'} onaccept={confirmNavigation} ondismiss={cancelNavigation} />
+            <DialogActions mode="message" ondismiss={cancelNavigation} />
           {/snippet}
         </Notification></div>
       {/if}
