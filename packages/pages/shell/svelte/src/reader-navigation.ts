@@ -1,7 +1,9 @@
+import type { ReaderDestination } from '../../../core/src/ports/pages.ts';
+
 // Closed validation of the `pages.navigate.v1` message a published artifact
 // posts to the reader shell (DL4a). Pure: no window, no DOM, never throws.
 // DL4b owns the wiring, the confirmation UI and the site-origin prefix.
-export type NavigationRequest = { artifactId: string; hash: string };
+export type NavigationRequest = { artifactId: string; hash: string; disposition?: 'new-tab' | 'unavailable' };
 export type NavigationBinding = {
   frame: unknown | null | undefined; // contentWindow of the mounted published iframe
   targetOrigin: string | null | undefined; // exact gate.targetOrigin of the mounted release
@@ -67,12 +69,17 @@ function readHash(value: unknown): string | undefined {
 export function readNavigationRequest(event: IncomingMessage, binding: NavigationBinding): NavigationRequest | null {
   try {
     if (!boundToFrame(event, binding)) return null;
-    const fields = readFields(event.data, ['type', 'artifactId', 'hash']);
+    const extended = readFields(event.data, ['type', 'artifactId', 'hash', 'disposition']);
+    const fields = extended ?? readFields(event.data, ['type', 'artifactId', 'hash']);
     if (fields === undefined || fields.type !== NAVIGATE_TYPE) return null;
     const artifactId = fields.artifactId;
     if (typeof artifactId !== 'string' || !UUID.test(artifactId)) return null;
     const hash = readHash(fields.hash);
-    return hash === undefined ? null : { artifactId, hash };
+    if (hash === undefined) return null;
+    if (!extended) return { artifactId, hash };
+    const { disposition } = extended;
+    if (disposition !== 'new-tab' && !(disposition === 'unavailable' && hash === '')) return null;
+    return { artifactId, hash, disposition };
   } catch {
     return null; // hostile data: throwing getters, revoked proxies, trapping reflection
   }
@@ -101,4 +108,15 @@ export function readLinkRequest(event: IncomingMessage, binding: NavigationBindi
 
 export function destinationPath(request: NavigationRequest): string {
   return `/p/${request.artifactId}${request.hash}`;
+}
+
+export function destinationHref(request: NavigationRequest, origin: string): string {
+  const hash = request.hash.replace(/ +$/, (spaces) => '%20'.repeat(spaces.length));
+  return new URL(destinationPath({ ...request, hash }), origin).href;
+}
+
+export function destinationAction(destination: ReaderDestination | null | undefined, hasDraft: boolean) {
+  if (destination === null) return 'closed';
+  if (hasDraft) return 'confirm';
+  return destination?.sameOwner === true ? 'open' : 'confirm';
 }

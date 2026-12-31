@@ -11,7 +11,7 @@ import { accessModeOf, evaluateAccess } from '@sentropic/artifacts/server/access
 import { createReaderConsentService } from '@sentropic/artifacts/server/consent-grant';
 import { decideGateB, type ReaderConsentRecord } from '@sentropic/artifacts/server/consent';
 import { maskEmailHint } from '@sentropic/artifacts/server/ports';
-import type { ReaderActivation, ReaderGate } from '../../core/src/ports/pages.ts';
+import type { ReaderActivation, ReaderDestinations, ReaderGate } from '../../core/src/ports/pages.ts';
 import type { FilesReport } from '../app.ts';
 import type { InsertionMark } from '../insertion-mark.ts';
 import type { SiteActor, SiteSession } from '../ports.ts';
@@ -118,6 +118,13 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
     if (!selection || await content.lifecycle.getReleaseState(selection.releaseId) !== 'ready') return;
     const acl = await readable(selection.artifactId, principal);
     if (acl) return { ...selection, acl };
+  }
+
+  async function titleOf({ artifactId, acl }: NonNullable<Awaited<ReturnType<typeof select>>>) {
+    const imported = acl.bindingName === 'v0/' + artifactId ? await pool.query<{ display_title: string }>(
+      'SELECT display_title FROM pages_app.v0_imports WHERE artifact_id=$1 AND storage_scope_id=$2',
+      [artifactId, storageScopeId]) : undefined;
+    return pageDisplayTitle(acl.metadata?.title ?? acl.title ?? '', imported?.rows[0]?.display_title);
   }
 
   // A release of this artifact that is committed (ready), even when the current
@@ -370,23 +377,43 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
       if (!page) return;
       const { acl, artifactId, releaseId, channel, targetOrigin } = page;
       const isYou = acl.ownerId === principal;
-      const [owner, imported] = await Promise.all([
+      const [owner, title] = await Promise.all([
         directory.describePrincipal(storageScopeId, acl.ownerId),
-        acl.bindingName === 'v0/' + artifactId ? pool.query<{ display_title: string }>(
-          'SELECT display_title FROM pages_app.v0_imports WHERE artifact_id=$1 AND storage_scope_id=$2',
-          [artifactId, storageScopeId]) : undefined,
+        titleOf(page),
       ]);
-      const title = acl.metadata?.title ?? acl.title ?? '';
-      const displayTitle = pageDisplayTitle(title, imported?.rows[0]?.display_title);
       const canManage = isYou || actor.admin;
       return {
         artifactId, principal, releaseId, channel, targetOrigin,
         consentRequired: !(await evaluateGate(artifactId, principal)).allowed,
         canShare: canManage,
         ...(canManage && { owner: { isYou, emailHint: owner?.email ? maskEmailHint(owner.email) : '' } }),
-        page: { title: displayTitle, author: owner?.displayName ?? '',
+        page: { title, author: owner?.displayName ?? '',
           createdAt: acl.createdAt ?? '', canDelete: isYou },
       };
+    },
+    async destinations(from: string, to: string[], actor: SiteActor): Promise<ReaderDestinations> {
+      const result: ReaderDestinations = {};
+      if (!actor.emailVerified) return result;
+      const principal = principalOf(actor);
+      const source = await select(from, principal);
+      const openSource = source ? undefined : await publicPage(from);
+      const owner = source?.acl.ownerId ?? openSource?.ownerId;
+      if (!owner) return result;
+      await Promise.all(to.map(async (id) => {
+        const page = await select(id, principal);
+        if (!page) {
+          const publicDestination = await publicPage(id);
+          if (publicDestination) result[id] = { sameOwner: publicDestination.ownerId === owner };
+          return;
+        }
+        const sameOwner = page.acl.ownerId === owner;
+        const [title, author] = await Promise.all([
+          titleOf(page),
+          sameOwner ? undefined : directory.describePrincipal(storageScopeId, page.acl.ownerId),
+        ]);
+        result[id] = { title, sameOwner, ...(!sameOwner && { author: author?.displayName ?? '' }) };
+      }));
+      return result;
     },
     async grant(selector: string, releaseId: string, actor: SiteActor,
       note?: { seenReleaseId?: string }): Promise<ReaderGrantResult> {

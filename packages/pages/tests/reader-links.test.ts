@@ -87,20 +87,29 @@ for (const [device, options, act] of [['desktop', {}, 'click'],
   });
 }
 
-test('links in the page, to other pages and handled by the page itself open no tab', { timeout: 90_000 }, async (t) => {
+test('local, raw and handled links keep their behavior', { timeout: 90_000 }, async (t) => {
   const { page, context, visits, frame } = await open(t, `<a href="#part">Part</a>
-    <a target="_blank" href="${site}/p/${B}">Other page</a><a target="_blank" href="https://${B}.${rawBase}/index.html">Raw page</a>
+    <a target="_blank" href="https://${B}.${rawBase}/index.html">Raw page</a>
     <a target="_blank" href="javascript:document.title='run'">Script</a><a target="_blank" href="mailto:a@outside.example">Mail</a>
     <a target="_blank" href="data:text/html,x">Data</a><a href="${outside}/handled" id="handled">Handled</a>
     <div style="height:3000px"></div><p id="part">Lower part</p>
     <script>document.getElementById('handled').onclick = (event) => event.preventDefault();</script>`);
-  for (const name of ['Other page', 'Raw page', 'Script', 'Mail', 'Data', 'Handled']) await frame.getByRole('link', { name }).click();
+  for (const name of ['Raw page', 'Script', 'Mail', 'Data', 'Handled']) await frame.getByRole('link', { name }).click();
   await frame.getByRole('link', { name: 'Part', exact: true }).click();
   await delay(500);
   assert.equal(context.pages().length, 1);
   assert.deepEqual(visits, []);
   assert.equal(page.url(), reader);
   assert.ok(await frame.locator('html').evaluate((root) => root.scrollTop > 0), 'the link inside the page still scrolls');
+});
+
+test('a site page address uses the links between pages confirmation', { timeout: 90_000 }, async (t) => {
+  const { page, context, frame } = await open(t, `<a href="${site}/p/${B}#part">Other page</a>`);
+  await frame.getByRole('link', { name: 'Other page' }).click();
+  await page.getByRole('button', { name: 'Valider' }).waitFor();
+  assert.match(await page.getByRole('alertdialog', { name: /Ouvrir cette page \?|Open this page\?/ }).textContent() ?? '', new RegExp(B));
+  assert.equal(page.url(), reader);
+  assert.equal(context.pages().length, 1);
 });
 
 test('a link to this site written with the final dot of its name is left to the page', { timeout: 90_000 }, async (t) => {

@@ -177,7 +177,7 @@ const paragraph = (text: string) => `<p>${text}</p>`;
 const codeBox = (text: string, address = false) =>
   `<code class="plain-value${address ? ' plain-address' : ''}" tabindex="0" title="${attribute(text)}">${escaped(text)}</code>`;
 
-function locale(acceptLanguage: string | null | undefined) {
+export function screenLocale(acceptLanguage: string | null | undefined) {
   for (const language of (acceptLanguage ?? '').toLowerCase().split(',')) {
     const primary = language.trim().split(/[-;]/, 1)[0];
     if (primary === 'en') return 'en';
@@ -245,7 +245,7 @@ function renderAction(say: Say, action: PlainAction, confirmation: boolean, focu
 }
 
 export function plainScreen(language: string | null | undefined, screen: PlainScreen, values: Values = {}, status = 200) {
-  const lang = locale(language);
+  const lang = screenLocale(language);
   const say: Say = (fr, en) => lang === 'fr' ? fr : en;
   const [fr, en, name] = headings[screen];
   const heading = say(fr, en);

@@ -54,10 +54,12 @@ test('a draft is kept until it is cleared or emptied', () => {
   const store = createDraftStore();
   const thread = threadDraftKey('page-1', 'reader-1', 'thread-1');
   const place = placeDraftKey('page-1', 'reader-1', block('#a'));
+  assert.equal(store.hasText(), false);
   assert.equal(store.body(thread), '');
   store.save(thread, 'Unsent reply');
   store.save(place, 'Unsent note');
   store.save('other', 'Untouched');
+  assert.equal(store.hasText(), true);
   assert.equal(store.body(thread), 'Unsent reply');
   store.save(thread, '');
   assert.equal(store.body(thread), '');
@@ -67,6 +69,7 @@ test('a draft is kept until it is cleared or emptied', () => {
   assert.equal(store.body('other'), 'Untouched');
   store.save(place, 'Unsent note');
   store.clearAll();
+  assert.equal(store.hasText(), false);
   assert.equal(store.body(place), '');
   assert.equal(store.body('other'), '');
 });

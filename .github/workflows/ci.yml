@@ -2049,7 +2049,7 @@ jobs:
         run: |
           make -f packages/pages/Makefile test-pages-db \
             SCOPE='$(filter-out packages/pages/tests/artifact-frame.test.ts,$(wildcard packages/pages/tests/*.test.ts))' \
-            PAGES_DB_EXPECTED_SKIPS=2 PAGES_PUBLIC_ACCESS_SCREENSHOTS=1 PAGES_FOLLOW_SCREENSHOTS=1 ENV=test-ci-pages
+            PAGES_DB_EXPECTED_SKIPS=2 PAGES_PUBLIC_ACCESS_SCREENSHOTS=1 PAGES_FOLLOW_SCREENSHOTS=1 PAGES_PASSAGE_SCREENSHOTS=1 ENV=test-ci-pages
       - name: Upload public access browser screenshots
         if: ${{ !cancelled() && matrix.suite == 'pages-postgres' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -2065,6 +2065,14 @@ jobs:
           name: comment-follow-screenshots
           overwrite: true
           path: tmp/pages-db/test-ci-pages-comment-follow-screenshots/**/*.png
+          if-no-files-found: error
+      - name: Upload links between pages screenshots
+        if: ${{ !cancelled() && matrix.suite == 'pages-postgres' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: passage-links-screenshots
+          overwrite: true
+          path: tmp/pages-db/test-ci-pages-passage-links-screenshots/passage-links-*.png
           if-no-files-found: error
       - name: Test the Pages reader frame on PostgreSQL
         if: matrix.suite == 'pages-postgres-frame'

@@ -135,3 +135,35 @@ test('/p/<id> sends everyone but the owner and the named people to the neutral p
   assert.match(String((await open(version))[1]), /^\/auth\/login\?/, 'an older version asks for an account');
   assert.deepEqual(await open(version, true), [404, null]);
 });
+
+test('sign-in serves the same page for private and unknown passages', async () => {
+  const route = createSiteRouter({ shell: createShell(site, new URL(site).host, 'v0'), ready: async () => {},
+    auth: { session: async () => null }, comments: { enabled: false }, v1: {
+      readOnly: true, artifacts: { profile: compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE) },
+      publicPages: { publicPage: async (id: string) => id === artifactId
+        ? { artifactId, releaseId, ownerId: 'owner', visibility: 'public' } : undefined },
+    } } as unknown as Parameters<typeof createSiteRouter>[0]);
+  const visit = async (id: string, dest?: string, language?: string) => {
+    const req = new IncomingMessage(new Socket());
+    req.method = 'GET';
+    if (dest) req.headersDistinct = { 'sec-fetch-mode': ['navigate'], 'sec-fetch-dest': [dest] };
+    if (language) req.headers = { 'accept-language': language };
+    const path = `/p/${id}`;
+    return route({ req, path, target: path, origin: site });
+  };
+  const first = await visit(artifactId, 'document');
+  const second = await visit(nextId, 'document');
+  assert.equal(first.status, 200);
+  assert.equal(second.status, first.status);
+  assert.deepEqual([...first.headers], [...second.headers]);
+  assert.equal(first.headers.get('cache-control'), 'no-store');
+  assert.match(first.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
+  const body = await first.text();
+  assert.equal(body.replaceAll(artifactId, nextId), await second.text());
+  assert.match(body, /Sans JavaScript, la lecture reprend en haut de la page\./);
+  assert.match(await (await visit(artifactId, 'document', 'en-CA')).text(), /Without JavaScript, reading resumes at the top of the page\./);
+  assert.equal((await visit(artifactId, 'iframe')).status, 302);
+  const fallback = await visit(artifactId);
+  assert.equal(fallback.status, 302);
+  assert.equal(new URL(fallback.headers.get('location')!, site).searchParams.get('return_to'), `/p/${artifactId}`);
+});

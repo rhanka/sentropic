@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { test, type TestContext } from 'node:test';
 import { createPagesServer } from '../server/app.ts';
 import { pagesMcpPath } from '../server/v1/artifact-routes.ts';
+import { openPagesBrowser } from './fixtures/v0/browser.ts';
 import { commentsClient } from './fixtures/v0/comments-client.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { client, publishAndRead, rawBase, sameOrigin, site, testHtml } from './fixtures/v0/server-http.ts';
@@ -18,7 +19,7 @@ const edition = (name: string) => ({ html: `<!doctype html><title>${name}</title
 const kept = /Ada Owner|Gus Guest|@example\.test|a comment of the page/;
 
 async function fixture(t: TestContext) {
-  const { call, sign, db, idp, env } = await startReaderStack(t, 'pages_public_visitor', { PAGES_PUBLIC_BASE: rawBase });
+  const { call, sign, db, idp, env, port } = await startReaderStack(t, 'pages_public_visitor', { PAGES_PUBLIC_BASE: rawBase });
   // The same database and store, served without public pages: the answers of today.
   const { PAGES_PUBLIC_BASE: _option, ...today } = env as Record<string, string>;
   const other = createPagesServer({ env: today }).listen(0, '127.0.0.1');
@@ -59,11 +60,11 @@ async function fixture(t: TestContext) {
     assert.match(String(page.headers.location), /^\/auth\/login\?/, message);
     assert.deepEqual(page, await onSite(`/p/${id}`, before), message);
   };
-  return { call, sign, db, before, owner, agent, publish, visit, onSite, sameAsToday };
+  return { call, sign, db, before, owner, agent, publish, visit, onSite, sameAsToday, port };
 }
 
 test('an agent asks, the owner clicks, a visitor without a cookie reads the page until it is private again', live, async (t) => {
-  const { call, sign, before, owner, agent, publish, visit, onSite, sameAsToday } = await fixture(t);
+  const { call, sign, before, owner, agent, publish, visit, onSite, sameAsToday, port } = await fixture(t);
   await sign('guest', 'Gus Guest');
   const { artifactId, releaseId: first } = await publishAndRead(call, owner, testHtml, served);
   await (await commentsClient(call, owner, artifactId)).create('a comment of the page');
@@ -88,6 +89,9 @@ test('an agent asks, the owner clicks, a visitor without a cookie reads the page
   const opened = await set('neutral');
   assert.deepEqual([opened.status, opened.publicUrl], ['unchanged', `https://${artifactId}.${rawBase}/`]);
   assert.equal((await onSite(`/p/${artifactId}`)).headers.location, opened.publicUrl);
+  const browser = await openPagesBrowser(t, port, '');
+  await browser.goto(`${site}/p/${artifactId}#passage`);
+  assert.equal(browser.url(), opened.publicUrl + '#passage');
 
   const reads = async ({ html, css }: typeof two) => {
     for (const [path, bytes, type] of [['/', html, 'text/html; charset=utf-8'], ['/style.css', css, 'text/css; charset=utf-8']]) {

@@ -5,11 +5,13 @@
   import DialogActions from './DialogActions.svelte';
 
   const Confirmation = Modal as Component<ComponentProps<typeof Modal> & { headingIcon: Snippet; restoreFocus: boolean }>;
-  let { title, description, busy = false, danger = false, onaccept, oncancel, children }: {
+  let { title, description, describedBy, busy = false, danger = false, dismissible = true, onaccept, oncancel, children }: {
     title: string;
     description?: string;
+    describedBy?: string;
     busy?: boolean;
     danger?: boolean;
+    dismissible?: boolean;
     onaccept: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
     oncancel: () => void;
     children?: Snippet;
@@ -17,7 +19,7 @@
 </script>
 
 <Confirmation open class="pages-modal pages-confirm" role="alertdialog" {title} {description}
-  restoreFocus={false} dismissible={!busy} onclose={oncancel}>
+  aria-describedby={describedBy} restoreFocus={false} dismissible={dismissible && !busy} onclose={oncancel}>
   {#snippet headingIcon()}
     {#if danger}<Trash2 size={20} aria-hidden="true" />{:else}<CircleAlert size={20} aria-hidden="true" />{/if}
   {/snippet}

@@ -40,6 +40,7 @@ import type { createPagesModeration } from './v1/moderation.ts';
 import type { FollowAddressInput, FollowService } from './v1/follow-service.ts';
 import type { PublicPages } from './v1/public-pages.ts';
 import { publicNotFound } from './v1/public-root.ts';
+import { screenLocale } from './v1/plain-screens.ts';
 import { visibilityError, visibilityPage, visibilityPath, wantsVisibilityJson } from './v1/visibility-page.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
@@ -54,6 +55,30 @@ const unsupportedRequestMethods = new Set(['CONNECT', 'TRACE', 'TRACK']);
 // JSON publication (MCP and API) keeps its previous envelope: raising it with
 // the form limit would let one JSON body take several hundred MiB of heap.
 const publicationJsonLimit = 65 * 1024 * 1024;
+
+const signInScript = [
+  "const login = new URL(document.querySelector('a').href);",
+  "const path = login.searchParams.get('return_to');",
+  "login.searchParams.set('return_to', path + (location.hash.length <= 1500 ? location.hash : ''));",
+  "location.replace(login.href);",
+].join('\n');
+const signInDigest = createHash('sha256').update(signInScript).digest('base64');
+
+function signInWithFragment(login: string, language?: string) {
+  const lang = screenLocale(language);
+  const hint = lang === 'fr' ? 'Sans JavaScript, la lecture reprend en haut de la page.'
+    : 'Without JavaScript, reading resumes at the top of the page.';
+  const href = login.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+  return new Response(`<!doctype html><meta charset="utf-8"><title>Sign in</title>
+<a href="${href}">Sign in</a><noscript><p lang="${lang}">${hint}</p></noscript><script>${signInScript}</script>`, {
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${signInDigest}'; base-uri 'none'; frame-ancestors 'none'`,
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    },
+  });
+}
 
 /** The body limit of a route that accepts publications, or undefined for any other path. */
 export function publishBodyLimit(path: string) {
@@ -1069,10 +1094,13 @@ export function createSiteRouter(options: SiteOptions) {
       if (requested.get('view') === 'page') params.set('view', 'page');
       const release = requested.get('releaseId');
       if (release && pageIdPattern.test(release)) params.set('releaseId', release);
-      const returnTo = route.path + (params.size ? `?${params}` : '');
-      return new Response(null, {
-        status: 302, headers: { Location: `/auth/login?${new URLSearchParams({ return_to: returnTo })}` },
-      });
+      const returnTo = `/p/${id}` + (params.size ? `?${params}` : '');
+      const login = `/auth/login?${new URLSearchParams({ return_to: returnTo })}`;
+      const headers = route.req.headersDistinct;
+      if (headers['sec-fetch-mode']?.join(',') === 'navigate' && headers['sec-fetch-dest']?.join(',') === 'document') {
+        return signInWithFragment(login, route.req.headers['accept-language']);
+      }
+      return new Response(null, { status: 302, headers: { Location: login } });
     }
     const person = createHash('sha256').update('pages-header/v1:' + principalOf(actor)).digest('hex').slice(0, 16);
     if (v1) {
@@ -1103,6 +1131,18 @@ export function createSiteRouter(options: SiteOptions) {
     const selector = () => pageId(query(route).get('pageId'));
     const currentArtifactId = async (id: string) => (await reader.resolve(id))?.artifactId ?? id;
     switch (endpoint) {
+      case 'GET /reader-destinations': {
+        if (!actor) return unauthorized();
+        const fetchSite = route.req.headers['sec-fetch-site'];
+        if (fetchSite && fetchSite !== 'same-origin') return forbidden();
+        const params = query(route);
+        const from = pageId(params.get('from'));
+        const to = (params.get('to') ?? '').split(',');
+        if (to.length > 12) return errorResponse(400, 'invalid_request');
+        return Response.json(await reader.destinations(from, [...new Set(to.map(pageId))], actor), {
+          headers: { 'Cache-Control': 'no-store' },
+        });
+      }
       case 'GET /reader-gate': {
         if (!actor) return unauthorized();
         const requested = query(route).get('pageId');

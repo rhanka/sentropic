@@ -10,6 +10,10 @@ import { createPagesServer } from '../server/app.ts';
 import type { SiteActor } from '../server/ports.ts';
 import { openPagesArtifacts } from '../server/v1/artifacts.ts';
 import { createArtifactCommentsAuthority } from '../server/v1/comments-authority.ts';
+import { deployEntries } from '../server/v1/migrations/deploy.ts';
+import { buildInstallScript } from '../server/v1/migrations/runner.ts';
+import { createPublicPages } from '../server/v1/public-pages.ts';
+import { rulesRevision } from '../server/v1/public-rules.ts';
 import { createPagesReader } from '../server/v1/reader.ts';
 import { createPagesSharing, principalOf } from '../server/v1/sharing.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
@@ -29,7 +33,7 @@ const readerEmail = 'invitee@example.test';
 const mainClaims = ['sub', 'aud', 'iss', 'exp', 'iat', 'nonce', 'auth_time', 'acr', 'amr', 'email', 'email_verified', 'name', 'tid'];
 const adminEmail = 'admin@example.test';
 
-async function fixture(t: TestContext, claimsSupported?: string[]) {
+async function fixture(t: TestContext, { publicPages = false, claimsSupported }: { publicPages?: boolean; claimsSupported?: string[] } = {}) {
   const db = new URL(databaseUrl!);
   const databases = new pg.Pool({ connectionString: db.href });
   const name = 'pa3_' + randomUUID().replaceAll('-', '');
@@ -79,6 +83,7 @@ async function fixture(t: TestContext, claimsSupported?: string[]) {
   assert.ok(address && typeof address !== 'string');
   const env = {
     PAGES_ARTIFACTS: 'on', DATABASE_URL: db.href, ...importEnv, PUBLIC_URL: site, PAGES_RAW_BASE: rawBase,
+    ...(publicPages && { PAGES_PUBLIC_BASE: rawBase }),
     PAGES_SESSION_DATABASE_URL: db.href,
     OIDC_ISSUER: idp.issuer, ADMIN_EMAILS: adminEmail, PAGES_LOOKUP_ATTEMPTS_PER_HOUR: '2',
     PAGES_V1_S3_ENDPOINT: `http://127.0.0.1:${address.port}`, PAGES_V1_S3_REGION: 'test', PAGES_V1_S3_BUCKET: 'pages',
@@ -90,6 +95,7 @@ async function fixture(t: TestContext, claimsSupported?: string[]) {
   const artifacts = openPagesArtifacts(env);
   assert.ok(artifacts);
   close.push(artifacts.close);
+  if (publicPages) await pool.query(buildInstallScript('pages_app', deployEntries));
   await artifacts.ready();
   for (const [artifactId, title, releaseId] of [[id, 'Page', original], [sibling, 'Sibling', other]] as const) {
     await pool.query('INSERT INTO artifacts.artifacts (id,storage_scope_id,owner_id,binding_name,metadata) VALUES ($1,$2,$3,$4,$5)',
@@ -101,6 +107,9 @@ async function fixture(t: TestContext, claimsSupported?: string[]) {
     await pool.query('INSERT INTO artifacts.releases (id,artifact_id,manifest,manifest_digest) VALUES ($1,$2,$3,$4)',
       [releaseId, artifactId, manifest, createHash('sha256').update(manifest).digest('hex')]);
     await pool.query('INSERT INTO artifacts.artifact_current (artifact_id,release_id) VALUES ($1,$2)', [artifactId, releaseId]);
+    // Stands in for a finished public check of the release.
+    if (publicPages) await pool.query(`INSERT INTO pages_app.public_checks (release_id, artifact_id, verdict, rules) VALUES ($1,$2,'ok',$3)`,
+      [releaseId, artifactId, rulesRevision]);
   }
 
   let port = 0;
@@ -326,6 +335,44 @@ test('invitation redemption, package ACL lifetime, comments authority and audite
     assert.equal((await f.pool.query('SELECT lifecycle_state FROM artifacts.artifacts WHERE id=$1', [id])).rows[0].lifecycle_state, 'deleted');
   });
 
+test('links between pages list the destinations the reader can open', { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
+  const f = await fixture(t, { publicPages: true });
+  const ownerSession = await f.login(f.owner);
+  const viewerSession = await f.login(f.viewer);
+  const path = (from: string, to: string[]) => '/reader-destinations?' + new URLSearchParams({ from, to: to.join(',') });
+  const lookup = (from: string, to: string[], session: string) =>
+    f.call(path(from, to), { headers: { Cookie: session } });
+  const read = async (from: string, to: string[], session: string) => {
+    const reply = await lookup(from, to, session);
+    assert.equal(reply.status, 200);
+    assert.equal(reply.headers['cache-control'], 'no-store');
+    return JSON.parse(reply.body);
+  };
+  assert.equal((await f.call(path(id, [sibling]))).status, 401);
+  assert.equal((await f.call(path(id, Array(13).fill(sibling)), { headers: { Cookie: ownerSession } })).status, 400);
+  assert.deepEqual(await read(id, [sibling, other, randomUUID()], ownerSession), {
+    [sibling]: { title: 'Sibling', sameOwner: true }, [other]: { title: 'Sibling', sameOwner: true },
+  });
+  await f.pool.query('UPDATE artifacts.artifacts SET owner_id=$2 WHERE id=$1', [sibling, principalOf(f.viewer)]);
+  assert.deepEqual(await read(id, [sibling], viewerSession), {});
+  assert.deepEqual(await read(sibling, [id, randomUUID()], viewerSession), {});
+  const closed = await lookup(sibling, [id], viewerSession);
+  const unknown = await lookup(sibling, [randomUUID()], viewerSession);
+  assert.deepEqual([closed.status, closed.body], [unknown.status, unknown.body]);
+
+  const pages = createPublicPages({ ...f.host, site, base: rawBase });
+  assert.deepEqual(await pages.setVisibility(id, f.owner, 'public', 'site'), { status: 'changed', visibility: 'public' });
+  assert.deepEqual(await read(sibling, [id], viewerSession), { [id]: { sameOwner: false } });
+  assert.deepEqual(await read(id, [sibling], viewerSession), { [sibling]: { title: 'Sibling', sameOwner: false, author: f.viewer.name } });
+  const reader = createPagesReader({ ...f.host, publicPage: pages.publicPage }, site, secret);
+  assert.deepEqual(await reader.destinations(sibling, [id], { ...f.viewer, emailVerified: false }), {});
+
+  assert.equal(await f.setAccess(f.owner, await f.userRef(f.viewer), 'grant'), false);
+  assert.deepEqual(await read(sibling, [id], viewerSession), {
+    [id]: { title: 'Page', sameOwner: false, author: f.owner.name },
+  });
+});
+
 test('stable and pinned readers share atomic activation across servers and enforce release consent on GET and HEAD',
   { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
     const f = await fixture(t);
@@ -403,7 +450,7 @@ test('stable and pinned readers share atomic activation across servers and enfor
 // Section 5 steps 1-6: brand-new sub, mixed-case verified email, no approval claims.
 test('invitee without an account redeems a shared page on a claimless main-shaped token',
   { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
-    const f = await fixture(t, mainClaims);
+    const f = await fixture(t, { claimsSupported: mainClaims });
     await seedInvitation(f);
     const invitee: SiteActor = { ...f.viewer, sub: 'invitee-brand-new-account', email: 'Invitee@Example.Test', name: 'Invitee' };
     const { signed, session } = await f.viaSharedPage(invitee);
@@ -430,7 +477,7 @@ test('invitee without an account redeems a shared page on a claimless main-shape
 // Section 5 step 7: advertised account_status + pending token refuses before any grant.
 test('invitee with an advertised pending account_status is refused and the invitation stays',
   { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
-    const f = await fixture(t, [...mainClaims, 'account_status']);
+    const f = await fixture(t, { claimsSupported: [...mainClaims, 'account_status'] });
     await seedInvitation(f, { account_status: 'active' });
     const invitee: SiteActor = { ...f.viewer, sub: 'invitee-pending-account', email: 'Invitee@Example.Test', name: 'Invitee' };
     const { signed, session } = await f.viaSharedPage(invitee, { account_status: 'pending_admin_approval' });
@@ -444,7 +491,7 @@ test('invitee with an advertised pending account_status is refused and the invit
 // Dot variant: no dot stripping on either side, so the session is issued but nothing redeems.
 test('invitee whose address differs by a dot keeps a 404 and the invitation stays',
   { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
-    const f = await fixture(t, mainClaims);
+    const f = await fixture(t, { claimsSupported: mainClaims });
     await seedInvitation(f);
     const dotted: SiteActor = { ...f.viewer, sub: 'invitee-dotted-account', email: 'invi.tee@example.test', name: 'Invitee' };
     const { signed, session } = await f.viaSharedPage(dotted);
@@ -458,7 +505,7 @@ test('invitee whose address differs by a dot keeps a 404 and the invitation stay
 
 test('late callback through the HTTP server returns to the shared page with only the return cookie',
   { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
-    const f = await fixture(t, mainClaims);
+    const f = await fixture(t, { claimsSupported: mainClaims });
     const anon = await f.call('/p/' + id);
     assert.equal(anon.status, 302);
     assert.equal(anon.headers.location, '/auth/login?return_to=%2Fp%2F' + id);

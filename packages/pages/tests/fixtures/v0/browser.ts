@@ -38,8 +38,10 @@ export async function openPagesBrowser(t: TestContext, port: number, session: st
     `--host-resolver-rules=MAP ${rawBase} ${target}, MAP *.${rawBase} ${target}`] });
   t.after(() => browser.close());
   const context = await browser.newContext({ ignoreHTTPSErrors: true, ...(viewport ? { viewport } : {}) });
-  const [name, value] = session.split('=');
-  await context.addCookies([{ name, value, url: site + '/', secure: true, httpOnly: true }]);
+  if (session) {
+    const [name, value] = session.split('=');
+    await context.addCookies([{ name, value, url: site + '/', secure: true, httpOnly: true }]);
+  }
   const page = await context.newPage();
   await page.addInitScript((value) => localStorage.setItem('locale', value), locale);
   return page;
