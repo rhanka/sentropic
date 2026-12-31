@@ -225,10 +225,14 @@ const envFlag = (source: NodeJS.ProcessEnv, args: string[], flag: string, envNam
 };
 
 /**
- * Reconcile every allowlist entry once. The document is fetched and validated
- * before the stored row is read. A changed digest or an unmanaged row is
- * reported with the digest to present back, and writes nothing. Managed
- * rows absent from the allowlist are always narrowed off.
+ * Reconcile every allowlist entry once, under the provisioning advisory
+ * lock. A fetch failure alone never disables a row — it is reported and the
+ * row keeps its last validated state (the seven-day check bound in
+ * `client-policy` still stops a row whose checks keep failing). Only a
+ * document that fetched and failed validation, or an entry removed from
+ * the allowlist, narrows a managed row off. A changed digest or an
+ * unmanaged row is reported with the digest to present back, and writes
+ * nothing. Write errors are reported, never answered by disabling.
  */
 export const provisionOAuthClientDocuments = async (
   source: NodeJS.ProcessEnv = process.env,
@@ -245,57 +249,67 @@ export const provisionOAuthClientDocuments = async (
   const results: OAuthClientDocumentProvisionResult[] = [];
   const failures: string[] = [];
   const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-  const reconcileEntry = async (entry: OAuthClientDocumentAllowlistEntry): Promise<void> => {
-    const validated: ValidatedOAuthClientDocument = validateOAuthClientDocument(
-      await deps.fetchDocument(entry.documentUrl), entry,
-    );
-    const stored = await deps.readClient(entry.clientId);
-    const decision = decideOAuthClientDocumentReconcile({
-      entry,
-      promoteDigest,
-      stored: toStoredDocumentState(stored),
-      validated,
-    });
-    if (decision === 'review_required' || decision === 'refuse_unmanaged') {
-      failures.push(`${entry.clientId}: ${decision} (digest ${validated.digest})`);
-      results.push({ clientId: entry.clientId, decision });
-      return;
-    }
-    const values = buildOAuthClientRegistration(buildOAuthClientDocumentRegistrationEnv(entry, validated));
-    await deps.upsert(values, stored, {
-      checkedAt: new Date(),
-      digest: validated.digest,
-      documentUrl: entry.documentUrl,
-    });
-    results.push({ clientId: entry.clientId, decision });
-  };
-  for (const entry of entries) {
-    try {
-      await reconcileEntry(entry);
-    } catch (error) {
-      failures.push(`${entry.clientId}: ${describeError(error)}`);
+  return deps.withProvisioningLock(async () => {
+    for (const entry of entries) {
+      let fetched: unknown;
       try {
-        const row = await deps.readClient(entry.clientId);
-        if (row && row.clientMetadataDocumentUrl === entry.documentUrl) {
-          await disableManagedRow(row, deps);
-          results.push({ clientId: entry.clientId, decision: 'disable' });
+        fetched = await deps.fetchDocument(entry.documentUrl);
+      } catch (error) {
+        failures.push(`${entry.clientId}: fetch failed: ${describeError(error)}`);
+        continue;
+      }
+      let validated: ValidatedOAuthClientDocument;
+      try {
+        validated = validateOAuthClientDocument(fetched, entry);
+      } catch (error) {
+        failures.push(`${entry.clientId}: ${describeError(error)}`);
+        try {
+          const row = await deps.readClient(entry.clientId);
+          if (row && row.clientMetadataDocumentUrl === entry.documentUrl) {
+            await disableManagedRow(row, deps);
+            results.push({ clientId: entry.clientId, decision: 'disable' });
+          }
+        } catch (disableError) {
+          failures.push(`${entry.clientId}: disable after invalid document failed: ${describeError(disableError)}`);
         }
-      } catch (disableError) {
-        failures.push(`${entry.clientId}: disable after failure failed: ${describeError(disableError)}`);
+        continue;
+      }
+      try {
+        const stored = await deps.readClient(entry.clientId);
+        const decision = decideOAuthClientDocumentReconcile({
+          entry,
+          promoteDigest,
+          stored: toStoredDocumentState(stored),
+          validated,
+        });
+        if (decision === 'review_required' || decision === 'refuse_unmanaged') {
+          failures.push(`${entry.clientId}: ${decision} (digest ${validated.digest})`);
+          results.push({ clientId: entry.clientId, decision });
+          continue;
+        }
+        const values = buildOAuthClientRegistration(buildOAuthClientDocumentRegistrationEnv(entry, validated));
+        await deps.upsert(values, stored, {
+          checkedAt: new Date(),
+          digest: validated.digest,
+          documentUrl: entry.documentUrl,
+        });
+        results.push({ clientId: entry.clientId, decision });
+      } catch (error) {
+        failures.push(`${entry.clientId}: ${describeError(error)}`);
       }
     }
-  }
-  const approved = new Set(entries.map((entry) => entry.clientId));
-  for (const row of await deps.listManagedClients()) {
-    if (approved.has(row.clientId)) continue;
-    try {
-      await disableManagedRow(row, deps);
-      results.push({ clientId: row.clientId, decision: 'disable' });
-    } catch (error) {
-      failures.push(`${row.clientId}: disable failed: ${describeError(error)}`);
+    const approved = new Set(entries.map((entry) => entry.clientId));
+    for (const row of await deps.listManagedClients()) {
+      if (approved.has(row.clientId)) continue;
+      try {
+        await disableManagedRow(row, deps);
+        results.push({ clientId: row.clientId, decision: 'disable' });
+      } catch (error) {
+        failures.push(`${row.clientId}: disable failed: ${describeError(error)}`);
+      }
     }
-  }
-  return { failures, results };
+    return { failures, results };
+  });
 };
 
 const main = async (): Promise<void> => {
