@@ -23,7 +23,7 @@ import {
 import { assertSafeId, pagePrefix, userKeyFor } from './adapters/s3.ts';
 import { createIconCache, publishedIcon } from './favicon.ts';
 import { MAX_PREFIX, parseHeadPrefix } from './head-prefix.ts';
-import { type Body, DownloadError, type Insertion, insertedBody, primedBody, StreamedResponse, webBody } from './stream.ts';
+import { type Body, createGzipBudget, DownloadError, gzipBody, type Insertion, insertedBody, primedBody, releasingBody, StreamedResponse, webBody } from './stream.ts';
 import { ZIP_LIMITS } from './adapters/zip.ts';
 import { createBodyAdmission, type BodyAdmission, jsonExcess, largeBodyBytes, maxInlineBytes, maxJsonValues, maxTextBytes } from './body-admission.ts';
 import type { PagesComments } from './comments/comments.ts';
@@ -378,6 +378,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     }));
   };
   const { commentsEnabled } = options;
+  const gzipBudget = createGzipBudget();
   const agent = commentsEnabled ? loadReaderAgent(readerAgentDigest, options.assets).bytes : undefined;
   const selection = agent ? readFileSync(options.assets ? options.assets + '/selection.js' : new URL('../dist/selection.js', import.meta.url)) : undefined;
   if (selection && createHash('sha256').update(selection).digest('hex') !== selectionDigest) {
@@ -486,13 +487,17 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
    * The answer for an opened file, or nothing when the right to read it has gone. `neutral`: the published
    * bytes alone, for a visitor without an account.
    */
-  async function fileAnswer(method: string, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal,
+  async function fileAnswer({ method, headers: request }: IncomingMessage, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal,
     view: 'reader' | 'neutral' | 'separate' = 'reader') {
     if (!result) return;
     const neutral = view !== 'reader';
     let { stream } = result;
     try {
       const { headers, page } = fileHeaders(result, view);
+      const size = Number(result.headers['content-range']?.split('/').at(-1) ?? result.headers['content-length']);
+      const eligible = (result.status === 200 || result.status === 206) && varyFileEncoding(headers, size);
+      const gzip = eligible && result.status === 200 && request.range === undefined && acceptsGzip(request['accept-encoding']);
+      if (method === 'HEAD' && gzip && gzipBudget.available(size)) gzipFileHeaders(headers);
       if (!neutral && page && result.status === 200 && stream)
         stream = insertedBody(stream, start => readerAgentInsertion(start, scripts));
       if (stream) {
@@ -503,6 +508,11 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
         if (!await result.permitted()) {
           await stream.cancel?.();
           return;
+        }
+        const release = gzip ? gzipBudget.take(size) : undefined;
+        if (release) {
+          stream = releasingBody(gzipBody(stream), release);
+          gzipFileHeaders(headers);
         }
         return new StreamedResponse(webBody(stream), { status: result.status, headers });
       }
@@ -524,7 +534,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
         if (page?.visibility !== 'neutral') return;
         const result = await rawPublic(page, { method, path: route.path,
           range: route.req.headers.range, accept: route.req.headers.accept }, signal);
-        const answer = await fileAnswer(method, result, signal, separate ? 'separate' : 'neutral');
+        const answer = await fileAnswer(route.req, result, signal, separate ? 'separate' : 'neutral');
         if (separate && (answer?.status === 200 || answer?.status === 206)) route.served?.(page.releaseId);
         if (answer || last || signal.aborted) return answer ?? notFound();
       }
@@ -568,7 +578,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
             }
           }
         }
-        return await fileAnswer(method, await artifactReader.raw(id, request, token, signal), signal) ?? notFound();
+        return await fileAnswer(route.req, await artifactReader.raw(id, request, token, signal), signal) ?? notFound();
       });
     }
     if (!legacy || (!legacy.readOnly && method !== 'GET')) return notFound();

@@ -48,7 +48,7 @@
 - [x] Share the nginx settings across both locations without changing hidden headers.
 - [x] Select gzip for eligible private files and align Artifacts pins.
 - [ ] Run the nginx contract, pages, files and load tests, including cut bodies, 500 slow readers and CPU at 200m.
-- [ ] Stream gzip after the Pages rights check and insertion, within byte and concurrency limits.
+- [x] Stream gzip after the Pages rights check and insertion, within byte and concurrency limits.
 - [ ] Check raw-stream, raw-stream-http and public-serve.
 - [ ] Return structured invalid-bundle errors and localize them on the three screens.
 - [ ] Check v0-ports, v0-server, page-list, static-page and plain-screens.

@@ -1,6 +1,8 @@
 // A published file goes from S3 to the reader in chunks of at most 64 KiB, at
 // the speed of the reader. Nothing in this module holds a whole file.
 import { createHash } from 'node:crypto';
+import { pipeline, Readable } from 'node:stream';
+import { createGzip } from 'node:zlib';
 import type { ServerResponse } from 'node:http';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { ContentResponse } from '@sentropic/artifacts/content/handler';
@@ -323,3 +325,50 @@ const taken = (res: ServerResponse, send: (sent: () => void) => void) => new Pro
   res.once('close', done);
   send(done);
 });
+
+/** Compression admission counts uncompressed source bytes over the preceding second. */
+export function createGzipBudget(now = () => performance.now()) {
+  const maximum = 8 * 1024 * 1024;
+  let active = 0;
+  let bytes = 0;
+  const history: { size: number; time: number }[] = [];
+  let first = 0;
+
+  function available(size: number) {
+    const cutoff = now() - 1_000;
+    while (first < history.length && history[first].time <= cutoff) bytes -= history[first++].size;
+    if (first === history.length || first >= 8192) {
+      history.splice(0, first);
+      first = 0;
+    }
+    return active < 16 && size <= maximum - bytes;
+  }
+
+  return {
+    available,
+    take(size: number) {
+      if (!available(size)) return;
+      history.push({ size, time: now() });
+      bytes += size;
+      active++;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        active--;
+      };
+    },
+  };
+}
+
+/** Only a clean source end finishes gzip. A source error destroys the pipeline before its trailer. */
+export function gzipBody(source: Body): Body {
+  const input = Readable.from(source, { objectMode: false });
+  const gzip = createGzip({ level: 5 });
+  pipeline(input, gzip, () => { /* the iterator observes pipeline errors */ });
+  return Object.assign(gzip, { async cancel() {
+    input.destroy();
+    gzip.destroy();
+    await source.cancel?.();
+  } });
+}
