@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { applyImport, mergeExchange, openLocalComments, planImport, readExchange, writeExchange } from '../src/exchange/index.js';
+import { mergeExchange, openLocalComments, planImport, readExchange, writeExchange } from '../src/exchange/index.js';
+import { applyImport } from '../src/exchange/import.js';
 import type { ImportPlan } from '../src/exchange/index.js';
 
 const document = { id: 'garden', title: 'Garden notebook', version: '1' };
