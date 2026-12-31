@@ -1,7 +1,7 @@
 #!/bin/sh
 # Prepare B3 packed-qualification fixtures in container scratch space.
 # Invoked by packaging.mk inside the Node image (npm only); never on the host.
-# REFRESH_LOCK=1 regenerates the frozen `selected` lockfile instead of `npm ci`.
+# REFRESH_LOCK=1 writes the frozen `selected` lockfile from the candidate install.
 # CLUSTER_MESH_PREPARE_ONLY=artifacts prepares only the artifacts-candidate consumers
 # (selected, latest, artifacts-consumer); the packaging qualification keeps the default full run.
 # CLUSTER_MESH_SIBLING_RECEIPTS=<receipts.json> (release train): same-PR sibling archives validated by
@@ -100,6 +100,15 @@ if [ ! -f "$work/$frozen_pin" ]; then
   npm pack --silent --pack-destination "$work" "@sentropic/cluster-mesh@$frozen_version" >/dev/null
 fi
 
+comments_tgz="$work/sentropic-comments-$COMMENTS.tgz"
+receipt="$(node "$here/siblings.mjs" candidate "$siblings" @sentropic/comments "$COMMENTS")"
+if [ -n "$receipt" ]; then
+  cp "$receipt" "$comments_tgz"
+else
+  candidate_archive comments "$work"
+fi
+comments_spec="file:$comments_tgz"
+
 # Artifacts is an unpublished candidate, also exercised by the dedicated consumer below.
 # Reuse these exact bytes in every consumer that selects it, preferring a verified receipt.
 candidate_archive artifacts "$work/src"
@@ -172,31 +181,6 @@ train_spec() {
 
 mesh_spec="$(train_spec @sentropic/llm-mesh llm-mesh "$MESH")"
 gateway_spec="$(train_spec @sentropic/llm-gateway llm-gateway "$GATEWAY")"
-comments_pin="$(node --input-type=module -e '
-  import fs from "node:fs";
-  import { satisfiesRange } from "./src/modules/semver.ts";
-  const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
-  const name = "@sentropic/comments";
-  const lock = read("./tests/packaging/fixtures/selected/package-lock.json").packages;
-  const frozenMesh = lock["node_modules/@sentropic/cluster-mesh"];
-  const currentMesh = read("./package.json");
-  if (!satisfiesRange(process.argv[1], frozenMesh.peerDependencies[name]) ||
-      !satisfiesRange(process.argv[1], currentMesh.peerDependencies[name])) {
-    const pin = lock[""].dependencies[name];
-    if (!satisfiesRange(pin, frozenMesh.peerDependencies[name]) ||
-        !satisfiesRange(pin, currentMesh.peerDependencies[name])) throw new Error("Incompatible selected comments pin");
-    const index = process.argv[2] + "/index.json";
-    if (fs.existsSync(index)) {
-      fs.writeFileSync(index, JSON.stringify(read(index).filter(sibling => sibling.name !== name)));
-    }
-    process.stdout.write(pin);
-  }
-' "$COMMENTS" "$siblings")"
-if [ -n "$comments_pin" ]; then
-  comments_spec="$comments_pin"
-else
-  comments_spec="$(train_spec @sentropic/comments comments "$COMMENTS")"
-fi
 echo "[train] mesh=$mesh_spec gateway=$gateway_spec comments=$comments_spec"
 # src NAME VERSION: a verified sibling archive (`file:`) for exactly NAME@VERSION, else the registry version.
 src() {
@@ -317,7 +301,7 @@ consumer "$work/pages-consumer" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/
 tuple pages-consumer
 fi
 
-# Selected consumer: start from E8's committed lock, substituting the local artifacts candidate.
+# Selected consumer: start from E8's committed lock and install the packed candidates.
 # Candidate/sibling installs are provisional (`npm install`); the committed lock is not rewritten.
 # Train siblings retain committed registry URL/sha512 checks; artifacts verifies its installed candidate bytes.
 # The fixture pins the registry version of the candidate's same-PR contracts floor, so the packed
@@ -345,13 +329,7 @@ consumer "$work/selected" "@sentropic/llm-mesh=$mesh_spec" \
   "@sentropic/mcp-platform=$(src @sentropic/mcp-platform "$MPLATFORM")" \
   "@sentropic/artifacts=$artifacts_spec"
 sources "$work/selected"
-if grep -q ' sibling ' "$work/selected/sources.txt" || [ "$artifacts_spec" = "file:$artifacts_tgz" ]; then
-  (cd "$work/selected" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet >/dev/null)
-elif [ "${REFRESH_LOCK:-}" = 1 ]; then
-  (cd "$work/selected" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet >/dev/null)
-else
-  (cd "$work/selected" && npm ci $quiet >/dev/null)
-fi
+(cd "$work/selected" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet >/dev/null)
 if [ "${REFRESH_LOCK:-}" = 1 ]; then
   # The candidate's integrity changes with every build; the public tuple stays pinned.
   node "$here/check-lock-integrity.mjs" refresh "$work/selected/package-lock.json" "$fixtures/selected/package-lock.json" \

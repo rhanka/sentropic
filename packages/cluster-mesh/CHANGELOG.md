@@ -4,6 +4,7 @@
 
 - Shared conductor terminals carry the role from the workstation seat in the Remote catalogue, including across conversation changes.
 - After the agent restarts, a conductor whose session already reconnected may appear without its role until the seat is given again.
+- The Comments module supports `@sentropic/comments` 0.6 alongside the previous supported versions.
 
 ## 0.57.0
 

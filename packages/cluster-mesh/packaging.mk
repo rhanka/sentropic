@@ -3,8 +3,8 @@
 #   make -f packages/cluster-mesh/packaging.mk test-lazy-package [SIBLING_ARCHIVES_FILE=<receipts>] ENV=<env>
 # Builds the candidate, packs it, installs it with public peer tarballs from the
 # registry into container scratch space (outside workspace resolution), then runs
-# tests/packaging/** against those installed trees: bare, frozen selected tuple
-# (`npm ci`), session mode, latest-in-range, global consumer + separately installed
+# tests/packaging/** against those installed trees: bare, selected tuple with
+# packed candidates, session mode, latest-in-range, global consumer + separately installed
 # runtime, and the old-tuple (llm-mesh 0.21.2 / llm-gateway 0.18.0) refusal. No host npm/Node.
 # Release train: SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json (written by
 # `make pack-candidate-siblings`, exactly this path) replaces the registry with the verified same-PR sibling
@@ -73,6 +73,9 @@ endif
 refresh-lazy-package-lock:
 	$(LAZY_SIBLING_CHECK)
 	@$(MAKE) --no-print-directory -f Makefile build-cluster-mesh ENV=$(ENV)
+ifeq ($(CI_PACKAGE_CANDIDATES),)
+	@$(MAKE) --no-print-directory -f Makefile build-comments ENV=$(ENV)
+endif
 	@$(LAZY_PACKAGE_RUN) sh -lc 'set -eu; REFRESH_LOCK=1 sh tests/packaging/prepare.sh /tmp/lazy-package'
 
 check-train-lock-integrity:

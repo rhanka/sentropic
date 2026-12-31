@@ -47,7 +47,7 @@
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot JOIN — Comments and conductor**
-  - [ ] Add qualification coverage for the packed Comments and Mesh pair.
+  - [x] Add qualification coverage for the packed Comments and Mesh pair.
   - [ ] Validate API image pruning in Actions.
   - [x] Cover the comments import and damaged-storage review findings.
   - [x] Open the conductor in a new conversation from its repository line.

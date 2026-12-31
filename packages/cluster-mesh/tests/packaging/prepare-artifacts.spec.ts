@@ -34,8 +34,8 @@ const checkCandidateAlignment = (
   lockPackages: Record<string, { version?: string; dependencies?: unknown; peerDependencies?: unknown }>,
 ): void => {
   const entry = lockPackages[`node_modules/${candidate.name}`];
-  const spec = candidate.name === '@sentropic/cluster-mesh'
-    ? `file:../sentropic-cluster-mesh-${candidate.version}.tgz`
+  const spec = ['@sentropic/cluster-mesh', '@sentropic/comments'].includes(candidate.name)
+    ? `file:../${candidate.name.replace('@sentropic/', 'sentropic-')}-${candidate.version}.tgz`
     : candidate.version;
   if (candidate.name === '@sentropic/cluster-mesh'
     && fixtureDependencies[candidate.name] !== spec) {
@@ -78,7 +78,7 @@ it('should keep the selected fixture aligned with the candidate release tuple', 
   const fixture = JSON.parse(readFileSync(new URL('./fixtures/selected/package.json', import.meta.url), 'utf8'));
   const lock = JSON.parse(readFileSync(new URL('./fixtures/selected/package-lock.json', import.meta.url), 'utf8'));
   expect(lock.packages[''].dependencies).toEqual(fixture.dependencies);
-  for (const slug of ['cluster-mesh', 'llm-mesh', 'llm-gateway', 'mcp-platform', 'artifacts', 'auth-ui']) {
+  for (const slug of ['cluster-mesh', 'comments', 'llm-mesh', 'llm-gateway', 'mcp-platform', 'artifacts', 'auth-ui']) {
     const candidate = JSON.parse(readFileSync(new URL(`../../../${slug}/package.json`, import.meta.url), 'utf8'));
     checkCandidateAlignment(candidate, fixture.dependencies, lock.packages);
   }
@@ -180,12 +180,13 @@ if (args[0] === 'pack') {
       .dependencies as Record<string, string>;
     const comments = '@sentropic/comments';
     const range = meshCandidate.peerDependencies[comments];
-    expect(satisfiesRange(fixture.dependencies[comments], range)).toBe(true);
     const candidate = JSON.parse(readFileSync(new URL('../../../comments/package.json', import.meta.url), 'utf8'));
-    if (!satisfiesRange(candidate.version, range)) {
-      expect(dependencies('selected')[comments]).toBe(fixture.dependencies[comments]);
-      expect(dependencies('latest')[comments]).toBe(range);
-    }
+    expect(satisfiesRange(candidate.version, range)).toBe(true);
+    const commentsArchive = join(work, `sentropic-comments-${candidate.version}.tgz`);
+    expect(dependencies('selected')[comments]).toBe(`file:${commentsArchive}`);
+    expect(dependencies('latest')[comments]).toBe(`file:${commentsArchive}`);
+    const packedComments = JSON.parse(execFileSync('tar', ['-xOf', commentsArchive, 'package/package.json'], { encoding: 'utf8' }));
+    expect({ name: packedComments.name, version: packedComments.version }).toEqual({ name: comments, version: candidate.version });
     const dependency = (fixture: string) => dependencies(fixture)['@sentropic/artifacts'];
     if (!artifactsCompatible) {
       expect(dependency('selected')).toBeUndefined();
