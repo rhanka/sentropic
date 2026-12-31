@@ -46,9 +46,9 @@
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm the worktree branch through Harness and read the build order and repository rules.
   - [x] Locate the Pages browser matrix and the package bump gate.
-- [ ] **Lot 1 — Detached header**
-  - [ ] Extend the frame greeting and preserve stored choice, required header and shortcut tip behavior.
-  - [ ] Cover accepted greeting shapes and account-scoped choice in `reader-header.test.ts`.
+- [x] **Lot 1 — Detached header**
+  - [x] Extend the frame greeting and preserve stored choice, required header and shortcut tip behavior.
+  - [x] Cover accepted greeting shapes and account-scoped choice in `reader-header.test.ts`.
 - [ ] **Lot 2 — Reader language**
   - [ ] Synchronize the mounted frame and the browser-local language preference.
   - [ ] Cover message validation and traffic bounds in `reader-locale.test.ts`.

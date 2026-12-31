@@ -1,9 +1,24 @@
-import { HEADER_NS, matchesToggleShortcut, TOGGLE_SHORTCUT, type PeekRequest } from '../../../core/src/header-contract.ts';
+import { HEADER_NS, matchesToggleShortcut, TOGGLE_SHORTCUT, type PageHello, type PeekRequest } from '../../../core/src/header-contract.ts';
 
 declare const pagesParentOrigin: string;
 
 function pageHeader(origin: string) {
   if (parent === self || parent !== top || new URLSearchParams(location.search).get('view') === 'page') return;
+
+  function greet() {
+    const message: PageHello = { ns: HEADER_NS, type: 'page.hello' };
+    for (const meta of document.head?.querySelectorAll('meta[name]') ?? []) {
+      if (meta.getAttribute('name') === 'pages-header' && meta.getAttribute('content') === 'detached') {
+        message.header = 'detached';
+        break;
+      }
+    }
+    parent.postMessage(message, origin);
+    // Older open shells only recognize the original greeting.
+    if (message.header) parent.postMessage({ ns: HEADER_NS, type: 'page.hello' } satisfies PageHello, origin);
+  }
+  if (document.readyState === 'loading') addEventListener('DOMContentLoaded', greet, { once: true });
+  else greet();
 
   let leavePending = false;
   let scrollXAtRequest = 0, scrollYAtRequest = 0;

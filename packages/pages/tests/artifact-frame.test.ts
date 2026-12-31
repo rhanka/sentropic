@@ -613,8 +613,6 @@ const preview = Buffer.from(`<!doctype html><html><head><meta charset="utf-8">
         document.documentElement.dataset.hostPinned = String(event.data.pinned);
       }
     });
-    window.hello = () => parent.postMessage({ ns: 'sentropic.host.v2', type: 'page.hello' }, '${site}');
-    window.hello();
   </script></body></html>`);
 
 function headerLocators(page: Page) {

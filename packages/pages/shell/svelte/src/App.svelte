@@ -20,14 +20,16 @@
   const standalone = reader && new URLSearchParams(location.search).get('view') === 'page';
   const preference = reader && !standalone ? headerPreference(document.body.dataset.headerKey) : undefined;
   const shortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? 'Option+H' : 'Alt+H';
-  let storedPinned = $state(preference?.pinned ?? true);
+  let storedPinned = $state(preference?.pinned);
+  let detachedRelease = $state(preference?.detachedRelease);
   let detachedForVisit = $state(false);
   let shown = $state<PeekMode | null>(null);
   let tipSeen = $state(preference?.tipSeen ?? true);
   let headerRequired = $state(false);
   let folding = $state<ReturnType<typeof FoldingHeader>>();
   let gate = $state<ReaderGate>();
-  const pinned = $derived(headerRequired || (!detachedForVisit && storedPinned));
+  const pageDetached = $derived(!!detachedRelease && (!gate || gate.releaseId === detachedRelease));
+  const pinned = $derived(headerRequired || (!detachedForVisit && (storedPinned ?? !pageDetached)));
   const headerHidden = $derived(standalone || (!pinned && !shown));
   const canFold = $derived(!!gate && !gate.consentRequired && !headerRequired);
   const accountReady = reader && !artifactId ? Promise.resolve(null) : siteLogin.siteAccount();
@@ -68,6 +70,15 @@
   $effect(() => {
     if (headerRequired) shown = null;
   });
+  $effect(() => {
+    if (gate && detachedRelease && gate.releaseId !== detachedRelease) rememberDetached(undefined);
+  });
+
+  function rememberDetached(release: string | undefined) {
+    if (detachedRelease === release) return;
+    detachedRelease = release;
+    preference?.rememberDetached(release);
+  }
 
   function choosePin(next: boolean, pointer = false) {
     if (!canFold) return;
@@ -246,7 +257,7 @@
   {#if reader}
     <Reader bind:this={readerView} bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount}
       {accountReady} onLegacyAccount={(current) => { account = current; }}
-      headerPinned={pinned} {headerHidden} {standalone} {onHeaderRequest} bind:headerRequired />
+      headerPinned={pinned} {headerHidden} {standalone} {onHeaderRequest} {rememberDetached} bind:headerRequired />
   {:else}
     <Upload {accountReady} />
   {/if}

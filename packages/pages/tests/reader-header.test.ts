@@ -21,9 +21,11 @@ test('header wire messages have literal shapes and come from the exact frame and
   const message = { source: frame, isTrusted: true, origin: raw, ports: [], data: peek };
   assert.equal(readHeaderMessage(message, binding), 'shortcut');
   assert.equal(readHeaderMessage({ ...message, data: hello }, binding), 'hello');
+  assert.equal(readHeaderMessage({ ...message, data: { ...hello, header: 'detached' } }, binding), 'detached');
   for (const bad of [
     { origin: site }, { source: {} as Window }, { isTrusted: false }, { ports: [new MessageChannel().port1] },
     { data: { ...hello, extra: 1 } }, { data: { ...peek, via: 'pin' } },
+    { data: { ...hello, header: 'pinned' } }, { data: { ...hello, header: 'detached', extra: 1 } },
     { data: { ...peek, pinned: true } }, { data: Object.create(peek) },
     { data: { ...peek, get via() { throw new Error('getter must not run'); } } },
   ]) assert.equal(readHeaderMessage({ ...message, ...bad }, binding), undefined);
@@ -72,19 +74,27 @@ test('storage separates people and artifacts, and tolerates unavailable localSto
   });
   const set = (value: unknown) => Object.defineProperty(globalThis, 'localStorage', { configurable: true, value });
   const values = new Map();
-  set({ getItem: values.get.bind(values), setItem: values.set.bind(values) });
+  set({ getItem: values.get.bind(values), setItem: values.set.bind(values), removeItem: values.delete.bind(values) });
   const key = `first.${artifactId}`;
-  assert.equal(headerPreference(key).pinned, true);
+  assert.equal(headerPreference(key).pinned, undefined);
   headerPreference(key).save(false);
   headerPreference(key).markTipSeen();
   assert.deepEqual([...values], [[`pages.header.v1.${key}`, 'detached'], ['pages.header-tip.v1.first', '1']]);
   assert.equal(headerPreference(key).pinned, false);
-  assert.equal(headerPreference(`second.${artifactId}`).pinned, true);
-  assert.equal(headerPreference(`first.${releaseId}`).pinned, true);
+  assert.equal(headerPreference(`second.${artifactId}`).pinned, undefined);
+  assert.equal(headerPreference(`first.${releaseId}`).pinned, undefined);
   assert.equal(headerPreference(`first.${releaseId}`).tipSeen, true);
+  const preference = headerPreference(key);
+  preference.rememberDetached(releaseId);
+  preference.save(true);
+  assert.equal(headerPreference(key).detachedRelease, releaseId);
+  assert.equal(headerPreference(key).pinned, true);
+  assert.equal(headerPreference(`second.${artifactId}`).detachedRelease, undefined);
+  preference.rememberDetached(undefined);
+  assert.equal(headerPreference(key).detachedRelease, undefined);
   set({ getItem() { throw new Error('unavailable'); }, setItem() { throw new Error('unavailable'); } });
   const blocked = headerPreference(key);
-  assert.equal(blocked.pinned, true);
+  assert.equal(blocked.pinned, undefined);
   blocked.save(false);
   blocked.markTipSeen();
 });

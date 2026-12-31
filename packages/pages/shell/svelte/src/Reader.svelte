@@ -29,12 +29,13 @@
 
   let { gate = $bindable(), accountReady, onLegacyAccount, panelOpen = $bindable(false),
     openThreadCount = $bindable<number | null | 'unavailable'>(null),
-    headerPinned = true, headerHidden = false, standalone = false, onHeaderRequest, headerRequired = $bindable(false) }: {
+    headerPinned = true, headerHidden = false, standalone = false, onHeaderRequest, rememberDetached, headerRequired = $bindable(false) }: {
     gate?: ReaderGate;
     headerPinned?: boolean;
     headerHidden?: boolean;
     standalone?: boolean;
     onHeaderRequest?: (via: PeekRequest['via']) => void;
+    rememberDetached?: (release: string) => void;
     headerRequired?: boolean;
     onLegacyAccount: (account: Account) => void;
     accountReady: ReturnType<typeof siteLogin.siteAccount>;
@@ -233,7 +234,7 @@
     publishedFrame?.focus({ preventScroll: true });
   }
   function headerTarget() {
-    if (publishedFrame?.isConnected && gate) {
+    if (publishedFrame?.isConnected && reading && gate) {
       return { frame: publishedFrame, origin: gate.targetOrigin, release: gate.releaseId };
     }
   }
@@ -249,7 +250,10 @@
     const request = readHeaderMessage(event, {
       frame: target.frame.contentWindow, targetOrigin: target.origin, reading: true,
     });
-    if (request === 'hello') return replies.hello(target);
+    if (request === 'hello' || request === 'detached') {
+      if (request === 'detached' && !standalone) rememberDetached?.(target.release);
+      return replies.hello(target);
+    }
     if (!request || standalone) return;
     if (request === 'leave') {
       if (allowLeave(performance.now())) onHeaderRequest?.(request);

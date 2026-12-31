@@ -2,7 +2,7 @@ export const TOGGLE_SHORTCUT = { code: 'KeyH', altKey: true } as const;
 
 export const HEADER_NS = 'sentropic.host.v2';
 export type PeekRequest = { ns: typeof HEADER_NS; type: 'page.peek-request'; via: 'tap' | 'shortcut' | 'leave' };
-export type PageHello = { ns: typeof HEADER_NS; type: 'page.hello' };
+export type PageHello = { ns: typeof HEADER_NS; type: 'page.hello'; header?: 'detached' };
 export type HostState = { ns: typeof HEADER_NS; type: 'host.state'; pinned: boolean };
 
 // Shared by the shell and the raw-document browser build.
