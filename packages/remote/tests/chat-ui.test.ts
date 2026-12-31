@@ -128,13 +128,24 @@ test('a finished answer is read on a tap, until Stop, a word of the person or th
   }
 });
 
-test('a failed answer has no button to read it', async t => {
-  const f = await fixture(t, 202, undefined, speech().api);
-  f.emit({ delta: 'The menu is' }, 'content_delta');
-  f.emit({ finishReason: 'error' }, 'done');
-  await f.read();
-  assert.match(f.root.textContent!, /The menu is/);
-  same(f.root.querySelector('[aria-label="Read aloud"]'), null);
+test('hands-free reads a new answer, nothing over a draft, and a failed one has no button', async t => {
+  const { calls, api, end } = speech();
+  const f = await fixture(t, 202, undefined, api);
+  const tell = async (id: string, finishReason = 'stop') => {
+    f.emit({ delta: id }, 'content_delta', id, 1);
+    f.emit({ finishReason }, 'done', id, 2);
+    await f.read();
+  };
+  await tell('Past');
+  button(f.root, 'Read new answers aloud').click();
+  await tell('First');
+  end();
+  assert.deepEqual(calls, ['cancel', 'I will read the new answers.', 'First']);
+  f.edit('wait');
+  await tell('Second');
+  await tell('Broken', 'error');
+  assert.equal(calls.at(-1), 'cancel');
+  assert.equal(f.root.querySelectorAll('[aria-label="Read aloud"]').length, 3);
 });
 
 test('the composer leaves both settings blank when the current values are unknown', async t => {

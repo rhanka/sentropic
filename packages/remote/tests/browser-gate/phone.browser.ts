@@ -905,7 +905,6 @@ test('should fit one session header and composer with separate touch targets at 
 test('should read the last answer aloud and keep Stop in reach at 320 px', async (t) => {
   const { page, conversation } = await opened(t, menuReview(), async (ready) => {
     await ready.setViewportSize({ width: 320, height: 640 });
-    // The browser of the gate has no voice of its own.
     await ready.addInitScript(() => {
       const voices = ['fr-FR', 'en-US'].map(lang => ({ lang, localService: true, default: true }));
       Object.defineProperty(window, 'speechSynthesis', { value: { getVoices: () => voices, cancel() {}, speak() {} } });
@@ -919,6 +918,8 @@ test('should read the last answer aloud and keep Stop in reach at 320 px', async
   await stop.waitFor({ timeout: 2_000 });
   await touch(stop);
   await stop.waitFor({ state: 'detached', timeout: 2_000 });
+  await touch(conversation.getByRole('button', { name: words('fr').handsFree, exact: true, pressed: false }));
+  await conversation.getByRole('button', { name: words('fr').handsFree, exact: true, pressed: true }).waitFor({ timeout: 2_000 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
 });
 

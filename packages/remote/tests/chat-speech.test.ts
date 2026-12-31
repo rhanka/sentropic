@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { findPackageJSON, registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import type { ChatMessage } from '../src/ui/ds/contract.ts';
 import type { Speaking } from '../src/ui/chat/speech.ts';
 import { speech } from './fixtures/ui/speech.ts';
 
@@ -19,7 +20,8 @@ function reader(t: TestContext, voices?: Parameters<typeof speech>[0]) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = speech(voices);
   let now: Speaking = { missing: false };
-  const win = Object.assign(new EventTarget(), f.api, { navigator: { languages: ['fr-CA'] } });
+  const win = Object.assign(new EventTarget(), f.api, { navigator: { languages: ['fr-CA'] },
+    document: Object.assign(new EventTarget(), { visibilityState: 'visible' }) });
   const read = speaker(win as unknown as Window & typeof globalThis, () => 'fr', next => { now = next; })!;
   return { ...f, win, read, get now() { return now; } };
 }
@@ -79,4 +81,26 @@ test('never uses a voice of a server, and says that none is left', t => {
   f.read.toggle('a', 'Le menu est là.');
   assert.deepEqual([f.said.length, f.now.missing, f.now.reading], [0, true, undefined]);
   assert.equal(speaker(new EventTarget() as never, () => 'fr', () => {}), undefined);
+});
+
+test('hands-free reads the last text of each new answer that ends well, and says once that the agent waits', t => {
+  const f = reader(t);
+  const answer = (id: string, text: string, more = {}) => ({ id, role: 'assistant', status: 'completed',
+    blocks: [{ type: 'text', id: 'x', text: 'Avant.' }, { type: 'text', id, text }], ...more }) as unknown as ChatMessage;
+  const heard = (next: ChatMessage[], writing = false) => { f.said.length = 0; f.read.follow(next, writing); const now = f.said.map(({ text }) => text); if (now.length) f.end(); return now; };
+  const past = [answer('past', 'Passé.')];
+  heard(past);
+  f.read.toggleHandsFree();
+  assert.deepEqual([f.calls.at(-1), f.now.handsFree], ['Je te lirai les nouvelles réponses.', true]);
+  f.end();
+  assert.deepEqual(heard([answer('older', 'Vieux.'), ...past]), []);
+  assert.deepEqual(heard([...past, answer('a', 'Fini.', { status: 'processing' })]), []);
+  const now = [...past, answer('a', 'Fini.')];
+  assert.deepEqual([heard(now), heard(now)], [['Fini.'], []]);
+  assert.deepEqual(heard([...now, answer('b', 'Raté.', { status: 'failed', outcome: 'x' })]), []);
+  assert.deepEqual([heard([...now, answer('c', 'Tapé.')], true), heard([...now, answer('c', 'Tapé.')])], [[], []]);
+  const asks = answer('d', '', { status: 'processing', blocks: [{ type: 'permission', labels: { title: 'x' } }] });
+  assert.deepEqual([heard([...now, asks]), heard([...now, asks])], [['L’agent attend ta réponse.'], []]);
+  f.win.dispatchEvent(new Event('pagehide'));
+  assert.deepEqual([heard([...now, answer('e', 'Tard.')]), f.now.handsFree], [[], false]);
 });
