@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DomainRouteError, type Domain, type DomainRegister } from '@sentropic/cluster-mesh/domains';
+import { DomainRouteError, type Domain } from '@sentropic/cluster-mesh/domains';
 import { reconcileOwnDomains } from '../server/v1/own-domain-loop.ts';
 
 const retained = 'moved.example.com', orphan = 'removed.example.com', denied = 'refused.example.com', waiting = 'new.example.com';
 const live = { id: 'live', name: retained, state: 'active' } as Domain;
 const pending = (name: string) => ({ id: name, name, state: 'waiting_certificate' } as Domain);
 
-function fixture(failure?: 'routes' | 'table') {
+function fixture(failure?: 'routes' | 'table' | 'records' | 'due' | 'targets') {
   const trace: string[] = [];
   const logs: string[] = [];
   const register = {
@@ -16,10 +16,18 @@ function fixture(failure?: 'routes' | 'table') {
       if (failure === 'table') throw Error('unavailable');
       return [live, pending(denied), pending(waiting)];
     },
-    async due() { trace.push('due'); return [live]; },
-    async check(id: string) { trace.push('check ' + id); return live; },
+    async due() {
+      trace.push('due');
+      if (failure === 'due') throw Error('unavailable');
+      return failure === 'records' ? [pending(denied), live] : [live];
+    },
+    async check(id: string) {
+      trace.push('check ' + id);
+      if (id === denied) throw Error('unavailable');
+      return live;
+    },
     async endTarget(target: string) { trace.push('end ' + target); return []; },
-  } as DomainRegister;
+  };
   const routes = {
     async list() {
       trace.push('routes');
@@ -34,8 +42,16 @@ function fixture(failure?: 'routes' | 'table') {
     async delete(name: string) { trace.push('delete ' + name); return 'changed' as const; },
   };
   const run = () => reconcileOwnDomains({ register, routes,
-    certificate: async (domain) => { trace.push('certificate ' + domain.name); return { ...domain, state: 'active' }; },
-    deletedTargets: async () => { trace.push('deleted pages'); return ['page:deleted']; },
+    certificate: async (domain) => {
+      trace.push('certificate ' + domain.name);
+      if (failure === 'records' && domain.name === waiting) throw Error('unavailable');
+      return { ...domain, state: 'active' };
+    },
+    deletedTargets: async () => {
+      trace.push('deleted pages');
+      if (failure === 'targets') throw Error('unavailable');
+      return ['page:deleted'];
+    },
     refresh: async () => { trace.push('refresh'); },
   }, (line) => logs.push(line));
   return { trace, logs, run };
@@ -53,7 +69,25 @@ test('reconciliation makes no changes if routes or the register cannot be read',
   for (const failure of ['routes', 'table'] as const) {
     const { trace, logs, run } = fixture(failure);
     await run();
-    assert.deepEqual(trace, failure === 'routes' ? ['routes'] : ['routes', 'held']);
+    assert.deepEqual(trace, failure === 'routes' ? ['routes', 'refresh'] : ['routes', 'held', 'refresh']);
     assert.equal(logs.length, 1);
+  }
+});
+
+test('failed DNS and certificate checks leave later records eligible', async () => {
+  const { trace, logs, run } = fixture('records');
+  await run();
+  assert.deepEqual(trace.slice(-8), ['certificate ' + waiting, 'due', 'check ' + denied, 'check live',
+    'certificate ' + retained, 'deleted pages', 'end page:deleted', 'refresh']);
+  assert.equal(logs.length, 3);
+});
+
+test('failed work lists still allow the final directory refresh', async () => {
+  for (const failure of ['due', 'targets'] as const) {
+    const { trace, logs, run } = fixture(failure);
+    await run();
+    assert.ok(trace.includes('deleted pages'));
+    assert.equal(trace.at(-1), 'refresh');
+    assert.equal(logs.length, 2);
   }
 });
