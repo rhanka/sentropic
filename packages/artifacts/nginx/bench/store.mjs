@@ -1,10 +1,11 @@
 // The store of the bench: one TLS endpoint named minio.
 // MODE=front: TLS in front of the real MinIO, whose pinned build does not load the bench certificate. Everything else is passed on.
 // MODE=double: what MinIO cannot do on request. It checks no signature; the MinIO phase does.
+import { randomBytes } from "node:crypto";
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
-import { FILES, PAGES, padPage } from './pages.mjs';
+import { CPU_PAGE, FILES, PAGES, padPage } from './pages.mjs';
 
 // What a store, or a machine in front of it, may add to an answer. The visitor must see none of it.
 const BAIT = `Accept-Ranges Access-Control-Allow-Credentials Access-Control-Allow-Headers Access-Control-Allow-Methods Access-Control-Allow-Origin
@@ -23,6 +24,7 @@ const BAIT = `Accept-Ranges Access-Control-Allow-Credentials Access-Control-Allo
 const bait = { ...Object.fromEntries(BAIT.map((name) => [name, 'LEAK'])), 'X-Accel-Limit-Rate': '1', 'X-Accel-Buffering': 'no' };
 const certificate = (name) => ({ cert: fs.readFileSync(`/state/certs/${name}.crt`), key: fs.readFileSync(`/state/certs/${name}.key`) });
 let held = 0, silent = 0; // transfers kept open; TLS connections closed without a request
+const noise = randomBytes(65_536);
 
 function front(req, res) {
   const { method, url: path, headers } = req;
@@ -41,7 +43,7 @@ function double(req, res) {
   if (pathname === '/control/held') return send(200, String(held));
   if (pathname === '/control/silent') return send(200, String(silent));
   fs.appendFileSync('/state/seen.jsonl', `${JSON.stringify({ method: req.method, url: req.url, headers: req.rawHeaders })}\n`);
-  const object = key.endsWith('.html') ? (PAGES[key] ?? padPage(key) ?? PAGES['page.html']).html : FILES[key] ?? FILES['file.txt'];
+  const object = key.endsWith('.html') ? ((key === "double/cpu.html" ? CPU_PAGE : PAGES[key]) ?? padPage(key) ?? PAGES['page.html']).html : FILES[key] ?? FILES['file.txt'];
   if (/^\d{3}$/.test(name)) return send(+name, '<Error>LEAK</Error>', bait);
   if (name === 'short') return send(200, object.slice(0, 5)); // a clean answer, shorter than the object
   if (name === 'cut') { // half of what was announced, then the connection drops
@@ -52,8 +54,8 @@ function double(req, res) {
     held++; res.on('close', () => { held--; });
     return res.writeHead(200, { 'Content-Length': 10_000_000 }).write(Buffer.alloc(40_960, 'h'));
   }
-  if (name === 'flood') { // 100 MiB, as fast as nginx takes them
-    let left = 1600; const part = Buffer.alloc(65_536, 'f'), more = () => { while (left-- > 0 && res.write(part)); };
+  if (name === 'flood' || name === "gzip-flood") { // 100 MiB, as fast as nginx takes them
+    let left = 1600; const part = name === "gzip-flood" ? noise : Buffer.alloc(65_536, 'f'), more = () => { while (left-- > 0 && res.write(part)); };
     held++; res.on('close', () => { held--; }).on('drain', more).writeHead(200, { 'Content-Length': left * part.length });
     return more();
   }

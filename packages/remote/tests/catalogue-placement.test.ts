@@ -76,6 +76,6 @@ test('a snapshot and a change carry the fields to the page, and a false value co
   socket.emit(snapshotPart(1, 'desk', 'a', rows));
   socket.emit({ ...snapshotEnd(2, 'desk', 'a'), totalRows: rows.length });
   assert.ok(button(fixture.root, 'Orchard'));
-  assert.ok(button(fixture.root, 'conductor · Water the plants'));
+  assert.match(button(fixture.root, 'Water the plants').getAttribute('aria-label')!, /^Water the plants · /);
   assert.ok(button(fixture.root, 'Sharpen'));
 });

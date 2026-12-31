@@ -26,9 +26,15 @@ export type SessionRow = CatalogueRow & {
 };
 
 /** An explicit role or session name can precede a distinct conversation title. */
-export function captionOf(row: SessionRow, title: string) {
+export function captionOf(row: SessionRow, title: string, named: SessionRow) {
   const role = readable(row.role);
   const subject = readable(row.summary?.name, row.sid);
+  if (isConductor(role)) {
+    const repository = workspaceOf(row) || workspaceOf(named);
+    const heading = givenOf(row) || givenOf(named) || subject || readable(named.summary?.name, named.sid);
+    if (!repository) return { name: heading || title, subject: '' };
+    return { name: repository, subject: same(repository, heading) ? '' : heading, repository: true };
+  }
   const name = role || readable(row.name, row.sid);
   if (name && subject && !same(name, subject) && (role || name === title)) return { name, subject };
   if (role && !same(role, title)) return { name: role, subject: title };
@@ -85,6 +91,8 @@ const same = (left: string, right: string) => {
   const fold = (name: string) => name.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
   return fold(left) !== '' && fold(left) === fold(right);
 };
+
+export const isConductor = (role = '') => role.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase() === 'conductor';
 
 export const workspaceOf = (row: SessionRow) =>
   readable(row.workspaceName, row.workspaceId) || readable(row.workspaceLabel, row.workspaceId);

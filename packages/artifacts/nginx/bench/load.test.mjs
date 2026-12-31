@@ -11,11 +11,11 @@ const read = (name) => fs.readFileSync(new URL(`../${name}`, import.meta.url), '
 test('T1 no request error is written: it would contain the signed address', () => {
   assert.deepEqual(read('nginx.conf').match(/error_log [^;]+/g), ['error_log stderr notice', 'error_log stderr emerg']);
   assert.ok(read('nginx.conf').indexOf('error_log stderr emerg') > read('nginx.conf').indexOf('http {'));
-  for (const name of ['private-files.conf', 'installation.example.conf', 'bench/installation.conf']) assert.doesNotMatch(read(name), /error_log/, name);
+  for (const name of ['private-files.conf', 'private-object.conf', 'installation.example.conf', 'bench/installation.conf']) assert.doesNotMatch(read(name), /error_log/, name);
 });
 
 test('T1 every code nginx can list is refused, and nothing but 499 is missing', () => {
-  const codes = read('private-files.conf').split('location @private_file_1')[1].match(/error_page [\d ]+/g).join(' ').match(/\d{3}/g).map(Number);
+  const codes = read('private-object.conf').match(/error_page [\d ]+/g).join(' ').match(/\d{3}/g).map(Number);
   assert.deepEqual(codes, Array.from({ length: 300 }, (_, i) => 300 + i).filter((code) => code !== 499));
 });
 

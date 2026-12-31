@@ -432,9 +432,11 @@ export const GATEWAY_ALIAS_ONLY_CLAUDE_MODEL_IDS: ReadonlySet<string> = new Set(
   'claude-opus-5-5',
   'claude-sonnet-5-5',
   'claude-haiku-5-5',
+  'claude-opus-5-6',
+  'claude-sonnet-5-6',
 ]);
 
-/** True for a bare or effort-suffixed alias-only Claude 5.5 id. */
+/** True for a bare or effort-suffixed alias-only Claude 5.5 or 5.6 id. */
 export const isGatewayAliasOnlyClaudeModelId = (modelId: string): boolean =>
   GATEWAY_ALIAS_ONLY_CLAUDE_MODEL_IDS.has(
     modelId.replace(/-(?:high|xhigh|max|medium|low)$/, ''),

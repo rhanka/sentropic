@@ -412,7 +412,7 @@
     "tests/workspace-verifier.test.ts"
   ],
   "files": {
-    "Dockerfile": "3d445d3d3bbcdc0a772a2cee4f0c1f10b218550cdcb990889d0870d101b3a6b0",
+    "Dockerfile": "8348626835997a840680e7f5037e47faa83cac633ea7b8955dece9678a479b91",
     "deploy/sql/audit-schema.sql": "e68322e3b6ba80f9b0432a4028647a3fab7ec8995f2e1d0767f96e4fc03ca295",
     "deploy/sql/step-up-schema.sql": "8b84c8c56d7865e3ebbd3dc57c5f1e533149c567674e089616ea82cd496736f3",
     "src/audit/http-sink.ts": "6d758449a136dbe29479717dc3fd691dffd045eccd395df4fe553f34780d1622",
@@ -441,7 +441,7 @@
     "tests/audit-saturation.test.ts": "ef3cc2ddcc90c2ce7ba50cde48879b234e2255e83d18d9cf731c9d48849cafa3",
     "tests/broker-generation-r4.test.ts": "4c057524efc093e8018b08426ca75bd0f742b6b4e3adb63d6e757b54b39b7a1f",
     "tests/broker.test.ts": "34e50d80807bafe60861590089f13d7ce88bcc116feeb5e7fb520dd3fc30c8a3",
-    "tests/catalogue-ui.test.ts": "33137a768803e05982f1f919064dbe48db64a7a17212334199330038de742806",
+    "tests/catalogue-ui.test.ts": "a2a0ce0f02529bf3ba39cf09c19bc336fd0e1154af176fddbdabf29c369854e1",
     "tests/catalogue.test.ts": "e107edfaf30c170e237260c498e03c09965c7a0c32e286983bbc9d060857c139",
     "tests/control-state-schema-pg.test.ts": "e7f5224c05b73ba1de1f5cacb8d0be4907dbc5a96de347529cdc427f59123aac",
     "tests/control-state-store.test.ts": "704941ce4e102aa614c8112f13dd509d5c507965f7d58db956d028a0ea307aa7",

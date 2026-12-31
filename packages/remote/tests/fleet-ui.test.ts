@@ -9,10 +9,10 @@ import { fleet } from './fixtures/ui/fleet.ts';
 
 const says = (key: keyof typeof messages) => messages[key].fr;
 
-function page(t: TestContext, rows: readonly SessionRow[], view?: string) {
+function page(t: TestContext, rows: readonly SessionRow[], view?: string, locale = 'fr') {
   const f = browserFixture();
   if (view) f.window.localStorage.setItem('sentropic.remote.pane.view', view);
-  f.root.ownerDocument.documentElement.lang = 'fr';
+  f.root.ownerDocument.documentElement.lang = locale;
   const app = mountRemote(f.root, f);
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const [socket] = f.sockets;
@@ -35,9 +35,14 @@ function page(t: TestContext, rows: readonly SessionRow[], view?: string) {
     portfolios: () => texts('.groupLine:not(.repo) .group > span:first-of-type'),
     repositories: () => texts('.groupLine.repo .group > span:first-of-type'),
     sessions: () => texts('[data-session-id] .st-chatSessionList__title'),
-    change: (row: SessionRow) => socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++seq, nodeId: 'desk', upserts: [row as typeof work], removes: [] }),
+    change: (...rows: SessionRow[]) => socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++seq, nodeId: 'desk', upserts: rows as typeof work[], removes: [] }),
+    remove: (...sids: string[]) => socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++seq, nodeId: 'desk', upserts: [], removes: sids }),
     /** The workstation leaves: its last rows stay. */
     away: () => socket.emit({ ...snapshotEnd(++seq, 'desk', 'b'), partCount: 0, totalRows: 0, offline: true }),
+    returns: (row: SessionRow) => {
+      socket.emit(snapshotPart(++seq, 'desk', 'c', [row]));
+      socket.emit({ ...snapshotEnd(++seq, 'desk', 'c'), totalRows: 1 });
+    },
     async search(text: string) {
       if (!f.root.querySelector('input[type=search]')) f.root.querySelector<HTMLButtonElement>('button.search')!.click();
       await f.window.happyDOM.waitUntilComplete();
@@ -53,7 +58,7 @@ const at = (sid: string, portfolio: number, repo: number, more: Partial<SessionR
   portfolioId: 'P' + portfolio, portfolioName: 'Portefeuille ' + portfolio, portfolioOrder: portfolio, ...more,
 });
 
-test('portfolios and repositories follow their order, a conductor comes first, and a session that waits moves nothing', async (t) => {
+test('portfolios and repositories follow their order and a session that waits moves nothing', async (t) => {
   const last = at('a', 2, 9);
   const alone = { ...work, sid: 'i', name: 'Autre' };
   const f = page(t, [last, at('b', 0, 5), at('c', 0, 3), at('d', 0, 3, { role: 'Conductor' }), at('e', 1, 1),
@@ -61,7 +66,7 @@ test('portfolios and repositories follow their order, a conductor comes first, a
     { ...work, sid: 'h', name: 'Seule' }, alone]);
   await f.unfold();
   const portfolios = ['Portefeuille 0', 'Portefeuille 1', 'Portefeuille 2', 'Écume', 'Zeste', says('pane.outside')];
-  const sessions = ['Session d', 'Session c', 'Session b', 'Session e', 'Session a', 'Session g', 'Session f', 'Seule', 'Autre'];
+  const sessions = ['depot-3', 'Session c', 'Session b', 'Session e', 'Session a', 'Session g', 'Session f', 'Seule', 'Autre'];
   const place = () => [f.portfolios(), f.sessions()];
   assert.deepEqual(place(), [portfolios, sessions]);
   assert.deepEqual(f.repositories().slice(0, 2), ['depot-3', 'depot-5']);
@@ -76,12 +81,13 @@ test('portfolios and repositories follow their order, a conductor comes first, a
   assert.ok(f.line(says('pane.outside')).querySelector('[data-sign=blocking]'));
 });
 
-test('sessions of one repository share its line, by its identifier alone, and a parent holds its sub-sessions there', async (t) => {
+test('repository IDs keep their own lines and sessions without one group by folder', async (t) => {
   const f = page(t, [at('a', 0, 1, { parentSid: 'b' }), at('b', 0, 1), at('c', 0, 2, { workspaceLabel: 'depot-1' }), at('d', 1, 1),
-    at('e', 0, 1, { repoId: undefined })]);
+    at('e', 0, 1, { repoId: undefined }), at('f', 0, 1, { repoId: undefined, workspaceId: 'another-workspace' })]);
   await f.unfold();
-  assert.deepEqual(f.repositories(), ['depot-1', 'depot-1', 'depot-1', 'depot-1'], 'one line for a and b, and none is merged by its name');
+  assert.deepEqual(f.repositories(), ['depot-1', 'depot-1', 'depot-1', 'depot-1']);
   assert.ok(button(f.root, 'Session b').closest('[data-row]')!.contains(button(f.root, 'Session a')));
+  assert.equal(button(f.root, 'Session e').closest('ul'), button(f.root, 'Session f').closest('ul'));
 });
 
 test('what is wrong above a parent leaves its own sub-sessions in place, and a loop hides nobody', async (t) => {
@@ -207,24 +213,24 @@ test('without a portfolio the list keeps the order and the heading of today', (t
   assert.deepEqual([f.portfolios(), f.repositories()], [[says('pane.shared')], ['zeste', 'ananas']]);
 });
 
-test('a folded portfolio, repository or conductor says that a session in it waits', async (t) => {
-  const f = page(t, [at('a', 0, 1, { role: 'conductor' }), at('d', 0, 1, { parentSid: 'a', role: 'reviewer' }),
+test('a folded repository says what waits below and a folded portfolio counts the conductor', async (t) => {
+  const f = page(t, [at('a', 0, 1, { role: 'conductor', summary: { activity: 'waiting_human' } }), at('d', 0, 1, { parentSid: 'a', role: 'reviewer' }),
     at('b', 0, 1, { parentSid: 'd', summary: { activity: 'waiting_human' } }), at('c', 1, 2, { workStatus: 'blocked' })]);
   await f.unfold();
   const signs = () => [...f.root.querySelectorAll('.groupLine .st-paneSign, [data-below]')].map((node) => node.getAttribute('data-sign') ?? node.getAttribute('data-below'));
+  const ownSign = f.line('depot-1').querySelector('.st-chatSessionList__sign');
+  assert.ok(ownSign);
   assert.deepEqual(signs(), []);
   const fold = (name: string) => f.root.querySelector<HTMLButtonElement>(`button[aria-label="${says('pane.collapse')} ${name}"]`)!.click();
-  fold('Session a');
-  assert.deepEqual(signs(), ['awaiting']);
-  assert.ok(button(f.root, 'conductor · Session a · ' + says('work.open') + ', une session attend ta réponse'));
   fold('depot-1');
+  assert.equal(f.line('depot-1').querySelector('.st-chatSessionList__sign'), ownSign);
   fold('Portefeuille 1');
   assert.deepEqual(signs(), ['awaiting', 'blocking']);
   const said = () => [...f.root.querySelectorAll('.groupLine .group')].map((node) => node.getAttribute('aria-label'));
-  assert.deepEqual(said(), ['Portefeuille 0', 'depot-1, une session attend ta réponse', 'Portefeuille 1, une session n’avance plus']);
+  assert.deepEqual(said(), ['Portefeuille 0', 'depot-1 · Session a · attend ta réponse, une session attend ta réponse', 'Portefeuille 1, une session n’avance plus']);
   f.change(at('d', 0, 1, { parentSid: 'a', role: 'reviewer', summary: { activity: 'waiting_human' } }));
   f.line('Portefeuille 0').click();
-  assert.deepEqual(said()[0], 'Portefeuille 0, 2 sessions attendent ta réponse');
+  assert.deepEqual(said()[0], 'Portefeuille 0, 3 sessions attendent ta réponse');
   f.line('Portefeuille 0').click();
   assert.deepEqual(said()[0], 'Portefeuille 0', 'an open line leaves it to its rows');
 });
@@ -234,9 +240,9 @@ test('a folded line counts every session that its sign stands for, also those th
   const f = page(t, [at('a', 0, 1, asks), at('b', 0, 1, asks), at('z', 0, 1)]);
   await f.search('session z');
   assert.equal(f.sessions().length, 1);
-  f.line('depot-1').click();
+  button(f.root, 'Réduire depot-1').click();
   const line = f.root.querySelector('.groupLine .group[aria-label^="depot-1"]')!;
-  assert.equal(line.getAttribute('aria-label'), 'depot-1, 2 sessions attendent ta réponse');
+  assert.equal(line.getAttribute('aria-label'), 'depot-1 · Pas de conductor, 2 sessions attendent ta réponse');
 });
 
 test('the search finds a portfolio, a repository, a role and a tool, without case or accents, in seventy sessions', async (t) => {
@@ -252,15 +258,202 @@ test('the search finds a portfolio, a repository, a role and a tool, without cas
     const near = all.filter(({ sid, parentSid }) => known.has(sid) || known.has(parentSid));
     const shown = f.sessions();
     assert.ok(wanted.length > 0 && shown.length >= wanted.length && shown.length <= near.length, `${text}: ${shown.length} of ${wanted.length}`);
-    for (const { name } of wanted) assert.ok(shown.some((title) => title.startsWith(name!.slice(0, 60))), name);
+    for (const { role, workspaceLabel, name } of wanted) {
+      const label = role === 'conductor' ? workspaceLabel! : name!.slice(0, 60);
+      assert.ok(shown.some((title) => title.startsWith(label)), label);
+    }
     if (portfolios) assert.equal(f.portfolios().length, portfolios);
   }
   await finds('atelier boreal', 1, ({ portfolioName }) => portfolioName === 'Atelier Boréal');
   await finds('phare codex', 1, ({ portfolioName, cliHost }) => cliHost === 'codex' && portfolioName === 'Mystères du phare');
   await finds('VIBE', 0, ({ cliHost }) => cliHost === 'vibe');
-  await finds('conductor', 0, ({ role }) => role === 'conductor');
+  await finds('conductor', 0, ({ role, operable, summary }) => role === 'conductor' && operable && summary?.activity !== 'finished');
   await f.search('introuvable');
   assert.equal(f.sessions().length, 0);
   await f.search('');
   assert.equal(f.sessions().length, folds, 'the folds of before are back');
+});
+
+for (const [locale, state] of [['fr', 'session ouverte'], ['en', 'session open']] as const) {
+  test(`the repository opens a nested conductor and labels it in ${locale}`, (t) => {
+    const f = page(t, [
+      at('a', 0, 1), at('b', 0, 1, { role: 'conductor', parentSid: 'a', cliHost: 'codex' }),
+      at('c', 0, 1, { parentSid: 'b' }),
+    ], undefined, locale);
+    const name = f.line('depot-1');
+    const arrow = name.parentElement!.querySelector<HTMLButtonElement>('.disclose')!;
+    assert.deepEqual(f.sessions(), ['depot-1', 'Session a', 'Session c']);
+    assert.equal(name.dataset.tool, '1');
+    assert.ok(name.querySelector('.st-chatSessionList__sign'));
+    assert.equal(name.getAttribute('aria-label'), `depot-1 · Session b · ${state}`);
+    assert.equal(name.closest<HTMLElement>('[title]')!.title, `Session b\n${state}`);
+    arrow.click();
+    assert.deepEqual(f.sessions(), ['depot-1']);
+    assert.equal(f.socket.sent.some(({ t }) => t === 'term.open'), false);
+    name.click();
+    assert.deepEqual(f.current(), ['depot-1']);
+    assert.equal(arrow.getAttribute('aria-expanded'), 'false');
+    assert.ok(f.socket.sent.some(({ t, sid }) => t === 'term.open' && sid === 'b'));
+  });
+}
+
+test('unavailable and disputed conductors keep their session rows without a role label', (t) => {
+  const lead = { role: 'conductor' };
+  const f = page(t, [
+    at('a', 0, 1, { ...lead, name: 'depot-1', excluded: true, operable: false }), at('b', 0, 2),
+    at('c', 0, 3, lead), at('d', 0, 3, lead),
+    at('e', 0, 4), at('g', 0, 4, { ...lead, workspaceLabel: undefined }),
+  ]);
+  const name = f.line('depot-1');
+  assert.ok(name.parentElement!.querySelector('.disclose'));
+  assert.equal(name.getAttribute('aria-label'), 'depot-1 · Pas de conductor');
+  assert.equal(name.dataset.tool, undefined);
+  name.click();
+  assert.equal(f.socket.sent.some(({ t }) => t === 'term.open'), false);
+  assert.deepEqual(f.sessions(), ['depot-1', 'Session b', 'Session c', 'Session d', 'Session e', 'Session g']);
+  assert.doesNotMatch([...f.root.querySelectorAll('.st-agentRow__role')].map(node => node.textContent).join(' '), /conductor/i);
+});
+
+test('the repository waits locally, preserves the draft and opens the conductor when the role arrives', async t => {
+  const a = at('a', 0, 1, { role: 'reviewer' });
+  const b = at('b', 0, 1);
+  const f = page(t, [a, b]);
+  const panel = f.root.querySelector<HTMLElement>('[slot=empty]')!;
+  const opens = () => f.socket.sent.flatMap(record => record.t === 'term.open' ? [record.sid] : []);
+  button(f.root, 'reviewer · Session a').click();
+  const field = f.root.querySelector<HTMLTextAreaElement>('#conversation textarea')!;
+  field.value = 'Draft for the reviewer';
+  field.dispatchEvent(new f.window.Event('input', { bubbles: true }) as unknown as Event);
+  f.line('depot-1').click();
+  assert.deepEqual(f.current(), ['depot-1']);
+  assert.deepEqual(opens(), ['a']);
+  assert.equal(panel.querySelector('p')?.textContent, says('repository.unknown'));
+  assert.equal(panel.querySelector('h2'), f.root.ownerDocument.activeElement);
+
+  f.change({ ...b, role: 'conductor' });
+  await f.window.happyDOM.waitUntilComplete();
+  assert.equal(panel.hidden, true);
+  assert.deepEqual(opens(), ['a', 'b']);
+  button(f.root, 'reviewer · Session a').click();
+  assert.equal(f.root.querySelector<HTMLTextAreaElement>('#conversation textarea')?.value, 'Draft for the reviewer');
+});
+
+test('roles missing, disputed roles and an absent workstation only offer actions that are available', t => {
+  const a = at('a', 0, 1);
+  const b = at('b', 0, 1);
+  const f = page(t, [a, b], undefined, 'en');
+  const panel = f.root.querySelector<HTMLElement>('[slot=empty]')!;
+  const before = f.socket.sent.length;
+  f.line('depot-1').click();
+  assert.equal(f.socket.sent.length, before);
+  assert.equal(panel.querySelector('p')?.textContent, messages['repository.roles'].en);
+
+  f.change({ ...a, role: 'conductor' }, { ...b, role: 'conductor' });
+  assert.equal(panel.querySelector('p')?.textContent, messages['repository.disputed'].en);
+  assert.deepEqual([...panel.querySelectorAll('button')].map(node => node.textContent?.trim()), ['Session a', 'Session b']);
+  assert.equal(f.socket.sent.some(({ t }) => t === 'term.open'), false);
+  button(panel, 'Session b').click();
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.open').at(-1)?.sid, 'b');
+
+  f.away();
+  f.line('depot-1').click();
+  assert.equal(panel.querySelector('p')?.textContent, messages['repository.away'].en);
+  assert.equal(panel.querySelector('button'), null);
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.open').length, 1);
+});
+
+test('the repository panel never shows a command or a copy button in its four states', t => {
+  const a = at('a', 0, 1);
+  const b = at('b', 0, 1);
+  const f = page(t, [a, b]);
+  const panel = f.root.querySelector<HTMLElement>('[slot=empty]')!;
+  const check = (message: string) => {
+    assert.equal(panel.hidden, false);
+    assert.equal(panel.querySelector('p')?.textContent, message);
+    assert.equal(panel.querySelector('code, pre'), null);
+    assert.doesNotMatch(panel.textContent!, /Copier/);
+  };
+
+  f.line('depot-1').click();
+  check('Ton poste n’a pas encore donné les rôles.');
+  f.change({ ...a, role: 'reviewer' });
+  check('Aucun conductor partagé pour ce dépôt.');
+  f.change({ ...a, role: 'conductor' }, { ...b, role: 'conductor' });
+  check(says('repository.disputed'));
+  f.away();
+  check(says('repository.away'));
+});
+
+test('a conductor arriving after the user opens another session leaves that conversation in place', t => {
+  const a = at('a', 0, 1);
+  const f = page(t, [a, at('b', 0, 2)]);
+  f.line('depot-1').click();
+  button(f.root, 'Session b').click();
+  f.change({ ...a, role: 'conductor' });
+  assert.deepEqual(f.current(), ['Session b']);
+  assert.deepEqual(f.socket.sent.flatMap(record => record.t === 'term.open' ? [record.sid] : []), ['b']);
+});
+
+test('the selected repository keeps waiting through a gap in its shared sessions', t => {
+  const member = at('a', 0, 1);
+  const f = page(t, [member]);
+  f.line('depot-1').click();
+  f.remove(member.sid);
+  assert.deepEqual(f.repositories(), []);
+  assert.equal(f.root.querySelector('[slot=empty]:not([hidden]) h2')?.textContent, 'depot-1');
+  f.change(at('b', 0, 1, { role: 'conductor' }));
+  assert.deepEqual(f.current(), ['depot-1']);
+  assert.deepEqual(f.socket.sent.flatMap(record => record.t === 'term.open' ? [record.sid] : []), ['b']);
+});
+
+test('pressing an away repository never queues a conversation for the workstation’s return', t => {
+  const lead = at('a', 0, 1, { role: 'conductor' });
+  const f = page(t, [lead]);
+  f.away();
+  f.line('depot-1').click();
+  f.returns(lead);
+  assert.equal(f.socket.sent.some(record => record.t === 'term.open'), false);
+  f.line('depot-1').click();
+  assert.deepEqual(f.socket.sent.flatMap(record => record.t === 'term.open' ? [record.sid] : []), ['a']);
+});
+
+test('moving the seat keeps the repository, its fold and focus while the open session returns below', async (t) => {
+  const a = at('a', 0, 1, { role: 'conductor' });
+  const b = at('b', 0, 1, { cliHost: 'muse' });
+  const f = page(t, [a, b]);
+  const before = f.line('depot-1');
+  const line = before.closest('li')!;
+  before.click();
+  line.querySelector<HTMLButtonElement>('.disclose')!.click();
+  before.focus();
+  f.change({ ...a, role: undefined }, { ...b, role: 'conductor' });
+  await f.window.happyDOM.waitUntilComplete();
+  const after = f.line('depot-1');
+  assert.notEqual(after, before);
+  assert.equal(after.closest('li'), line);
+  assert.equal(f.root.ownerDocument.activeElement, after);
+  assert.equal(line.querySelector('.disclose')!.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(f.current(), ['depot-1']);
+  line.querySelector<HTMLButtonElement>('.disclose')!.click();
+  assert.deepEqual(f.current(), ['Session a']);
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.open').length, 1);
+});
+
+test('repository search inherits its name and keeps a matching child under an idle conductor', async (t) => {
+  const lead = at('a', 0, 1, { role: 'conductor', name: 'Session corail', cliHost: 'muse', workStatus: 'idle' });
+  const child = at('b', 0, 1, { name: 'Session galet' });
+  const f = page(t, [lead, child, at('c', 0, 2, { role: 'conductor', workStatus: 'idle' })]);
+  for (const [query, shown] of [
+    ['depot-1', ['depot-1', 'Session galet']], ['session corail', ['depot-1']], ['muse', ['depot-1']],
+    ['conductor', ['depot-1', 'depot-2']], ['session galet', ['depot-1', 'Session galet']],
+  ] as const) {
+    await f.search(query);
+    assert.deepEqual(f.sessions(), shown, query);
+  }
+  await f.search('');
+  f.root.querySelector<HTMLElement>('.inactive input, .inactive [role=switch]')!.click();
+  assert.deepEqual(f.sessions(), ['depot-1', 'Session galet']);
+  f.line('depot-1').click();
+  await f.search('session corail');
+  assert.deepEqual(f.sessions(), ['depot-1']);
 });

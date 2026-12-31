@@ -51,6 +51,12 @@ describe('proxyAnswerHeaders', () => {
     ];
     for (const input of bad) expect(() => proxyAnswerHeaders(input)).toThrow(/proxy yes refused/);
   });
+  it('uses the text location only for a whole eligible file', () => {
+    const input = base({ headers: { ...HEADERS, 'Content-Type': 'text/css' }, gzip: true });
+    expect(proxyAnswerHeaders(input)['X-Accel-Redirect']).toBe('@private_text_1');
+    expect(() => proxyAnswerHeaders({ ...input, range: 'bytes=0-4' })).toThrow(/whole text file/);
+    expect(() => proxyAnswerHeaders(base({ gzip: true }))).toThrow(/whole text file/);
+  });
   it('bounds the header lines below the buffer of nginx, with an error of its own', () => {
     const conf = readFileSync(new URL('../nginx/private-files.conf', import.meta.url), 'utf8');
     expect(PROXY_YES_MAX_BYTES).toBeLessThanOrEqual((Number(/proxy_buffer_size (\d+)k;/.exec(conf)?.[1]) - 1) * 1024);
@@ -85,7 +91,7 @@ describe('contract vectors and weakened forms', () => {
     return { status: v.status ?? 200, method: v.method ?? 'GET', headers };
   };
   it('checks every vector: file yeses pass, refused and unchanged answers throw', () => {
-    expect(contract.vectors).toHaveLength(52);
+    expect(contract.vectors).toHaveLength(54);
     for (const vector of contract.vectors) {
       if (vector.expect === 'file') assertProxyYes(answerOf(vector));
       else expect(() => assertProxyYes(answerOf(vector)), vector.id).toThrow();

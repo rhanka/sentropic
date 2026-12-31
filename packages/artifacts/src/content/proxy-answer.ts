@@ -15,6 +15,7 @@ export interface ProxyYesInput {
   account: string; // 64 lower-case hex characters; the nginx account ceiling key
   csp: string; // effective CSP today: HTML policy, sandbox for SVG/PDF, else raw-host policy
   range?: string;
+  gzip?: boolean;
   find?: string;
   replace?: string;
 }
@@ -32,6 +33,12 @@ export class ProxyYesTooLargeError extends Error {
 }
 
 const REDIRECT = '@private_file_1';
+const TEXT_REDIRECT = '@private_text_1';
+const GZIP_TYPES = new Set(['text/html', 'text/css', 'text/javascript', 'application/javascript', 'application/json', 'image/svg+xml']);
+
+export function isGzipFileType(type: string): boolean {
+  return GZIP_TYPES.has(type.split(';', 1)[0].trim().toLowerCase());
+}
 const FORBIDDEN = ['content-type', 'cache-control', 'content-disposition', 'accept-ranges', 'expires', 'set-cookie'];
 const CARRIED: ReadonlyArray<readonly [string, string]> = [['vary', 'Vary'], ['x-frame-options', 'X-Frame-Options'],
   ['cross-origin-resource-policy', 'Cross-Origin-Resource-Policy'], ['permissions-policy', 'Permissions-Policy']];
@@ -75,7 +82,8 @@ export function assertProxyYes(answer: ProxyYesAnswer): void {
     if (value === undefined || value === '' || (pattern !== undefined && !pattern.test(value))) fail(`missing or invalid ${name}`);
     return value;
   };
-  if (headers.get('x-accel-redirect') !== REDIRECT) fail('missing or wrong x-accel-redirect');
+  const redirect = headers.get('x-accel-redirect');
+  if (redirect !== REDIRECT && redirect !== TEXT_REDIRECT) fail('missing or wrong x-accel-redirect');
   need('x-object-contract', /^1$/);
   need('x-object', OBJECT_PATTERN);
   need('x-object-account', ACCOUNT_PATTERN);
@@ -86,6 +94,7 @@ export function assertProxyYes(answer: ProxyYesAnswer): void {
   for (const [key, value] of headers) if (/[^\t\x20-\x7e\x80-\xff]/.test(value)) fail(`invalid character in ${key}`);
   const range = headers.get('x-object-range');
   if (range !== undefined) parseRange(range);
+  if (redirect === TEXT_REDIRECT && (range !== undefined || !isGzipFileType(type))) fail('gzip requires a whole text file');
   const find = headers.get('x-object-find');
   const isHtml = isPageType(type);
   if (find === undefined) {
@@ -115,7 +124,7 @@ export function proxyAnswerHeaders(input: ProxyYesInput): Record<string, string>
   const sourceCsp = source.get('content-security-policy');
   if (!isHtml && sourceCsp !== undefined && sourceCsp !== input.csp) fail('source content policy differs from the given policy');
   const headers: Record<string, string> = {
-    'X-Accel-Redirect': REDIRECT, 'X-Object-Contract': '1', 'X-Object': input.object,
+    'X-Accel-Redirect': input.gzip ? TEXT_REDIRECT : REDIRECT, 'X-Object-Contract': '1', 'X-Object': input.object,
     'X-Object-Account': input.account, 'X-Object-Type': type, 'X-Object-Cache': need('cache-control'),
     'Content-Security-Policy': input.csp,
   };
