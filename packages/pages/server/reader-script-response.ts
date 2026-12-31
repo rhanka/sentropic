@@ -3,7 +3,7 @@ import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 const encodings = ['br', 'gzip', 'identity'] as const;
 type Encoding = typeof encodings[number];
 
-function selectEncoding(header: string): Encoding | undefined {
+function encodingQualities(header: string) {
   const qualities = new Map<string, number>();
   for (const item of header.split(',')) {
     const match = /^([a-z0-9*!#$%&'+.^_`|~-]+)(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(item.trim());
@@ -13,6 +13,18 @@ function selectEncoding(header: string): Encoding | undefined {
     qualities.set(coding, Math.max(qualities.get(coding) ?? 0, quality));
   }
 
+  return qualities;
+}
+
+// The nginx path can require a literal gzip coding to match the native filter.
+export function acceptsGzip(header = '', wildcard = true): boolean {
+  const qualities = encodingQualities(header);
+  const gzip = qualities.get('gzip') ?? (wildcard ? qualities.get('*') ?? 0 : 0);
+  return gzip > 0 && gzip >= (qualities.get('identity') ?? 0);
+}
+
+function selectEncoding(header: string): Encoding | undefined {
+  const qualities = encodingQualities(header);
   const wildcard = qualities.get('*');
   let selected: Encoding | undefined;
   let highestQuality = 0;

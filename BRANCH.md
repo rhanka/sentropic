@@ -32,7 +32,7 @@
   - [x] Record the reason, impact and rollback under Feedback Loop before using a conditional path.
 
 ## Feedback Loop
-- [x] BRPAGES-EX1 for `.github/workflows/ci.yml`. Pages CI needs the candidate artifact before registry publication. Only Pages qualification installs the packed candidate. Roll back by reverting the workflow step.
+- [x] BR1454-EX1 for `.github/workflows/ci.yml`. Pages CI needs the candidate artifact before registry publication. Only Pages qualification installs the packed candidate. Roll back by reverting the workflow step.
 
 ## AI Flaky tests
 - [x] Require evidence and operator approval before accepting AI flakes.

@@ -41,7 +41,7 @@ export type ReaderGrantResult = 'granted' | 'page_not_found' | 'release_not_visi
 export type SignGet = (input: { key: string; range?: string; versionId?: string }) => Promise<string>;
 
 /** What the door of nginx sends for one file: see `address`. */
-export type FileAddress = { status: number; headers: Record<string, string>; body?: unknown;
+export type FileAddress = { status: number; headers: Record<string, string>; body?: unknown; size?: number;
   /** The streaming handler can answer this request. */ useHandle?: true;
   /** A page without a byte: the caller sends the scripts alone. */ empty?: boolean;
   /** A page whose scripts have no place: the caller refuses it. */ noPlace?: boolean;
@@ -479,7 +479,7 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
       if (!reading || !await reading.permitted()) return;
       const file = await contentHandler().describe(request);
       const { status, headers, body, key, digest: sha256, size, range, versionId } = file;
-      const described = { status, headers, body };
+      const described = { status, headers, body, size };
       if (file.useHandle) return { ...described, useHandle: true };
       if (request.method === 'HEAD' || (status !== 200 && status !== 206)) return described;
       if (!key || !sha256 || size === undefined) throw new Error('Pages cannot describe a published file');

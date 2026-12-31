@@ -2,11 +2,11 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { loadReaderAgent } from './reader-agent-pin.ts';
 import { readerAgentPath, readerAgentTag, readerSelectionPath } from './reader-agent-payload.ts';
-import { prepareReaderScript } from './reader-script-response.ts';
+import { acceptsGzip, prepareReaderScript } from './reader-script-response.ts';
 import type { IncomingMessage } from 'node:http';
 import { maskEmailHint, type KeyMutex } from '@sentropic/artifacts/server/ports';
 import { isPageType } from '@sentropic/artifacts/content/headers';
-import { ProxyYesTooLargeError, proxyAnswerHeaders } from '@sentropic/artifacts/content/proxy-answer';
+import { isGzipFileType, ProxyYesTooLargeError, proxyAnswerHeaders } from '@sentropic/artifacts/content/proxy-answer';
 import { projectArtifactHttpOutcome } from '@sentropic/artifacts/http';
 import { validateFileBytes } from '@sentropic/artifacts/server/mime';
 import { defaultTreeAdapter } from 'parse5';
@@ -446,10 +446,29 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     return { headers, page };
   }
 
+  function varyFileEncoding(headers: Headers, size: number | undefined): boolean {
+    if (size === undefined || !Number.isSafeInteger(size) || size < 1024 || !isGzipFileType(headers.get('Content-Type') ?? '')) return false;
+    const vary = headers.get('Vary');
+    if (!vary?.split(',').some(value => ['*', 'accept-encoding'].includes(value.trim().toLowerCase()))) {
+      headers.set('Vary', vary ? vary + ', Accept-Encoding' : 'Accept-Encoding');
+    }
+    return true;
+  }
+
+  function gzipFileHeaders(headers: Headers) {
+    headers.set('Content-Encoding', 'gzip');
+    headers.delete('Content-Length');
+    headers.delete('Accept-Ranges');
+  }
+
   /** The answer to nginx for one file (contract private-files/1): a yes without a body, or a complete no. */
-  function fileAddress(result: FileAddress | undefined, method: string) {
+  function fileAddress(result: FileAddress | undefined, { headers: request, method }: IncomingMessage) {
     if (!result) return notFound();
     const { headers } = fileHeaders(result);
+    const eligible = varyFileEncoding(headers, result.size);
+    const gzip = result.status === 200 && eligible &&
+      request.range === undefined && acceptsGzip(request['accept-encoding'], false);
+    if (method === 'HEAD' && gzip) gzipFileHeaders(headers);
     if (method === 'HEAD') return new Response(null, { status: result.status, headers });
     if (result.empty) return new Response(scripts, { status: result.status, headers });
     // The scripts are never left out: this door uses 422 for nothing else.
@@ -458,7 +477,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     const { object, account, range, mark } = result.file;
     // Header values are bytes: the text of the page goes as latin1.
     const find = mark?.find.toString('latin1');
-    return new Response(null, { headers: proxyAnswerHeaders({ headers: Object.fromEntries(headers), object, account, range,
+    return new Response(null, { headers: proxyAnswerHeaders({ headers: Object.fromEntries(headers), object, account, range, gzip,
       csp: headers.get('Content-Security-Policy') ?? rawCsp(site), find,
       replace: find && (mark?.after ? scripts + find : find + scripts) }) });
   }
@@ -541,7 +560,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
           const result = await artifactReader.address(id, request, token, route.signGet, signal);
           if (!result?.useHandle) {
             try {
-              return fileAddress(result, method);
+              return fileAddress(result, route.req);
             } catch (error) {
               if (!(error instanceof ProxyYesTooLargeError)) throw error;
               // The proxy would have sent HTML whole so the scripts could be inserted.

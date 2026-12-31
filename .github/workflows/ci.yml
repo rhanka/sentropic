@@ -2033,6 +2033,23 @@ jobs:
           name: remote-markdown-screenshots
           overwrite: true
           path: tmp/remote-login-shots/remote-markdown-*.png
+      - name: Qualify Pages with the Artifacts package from this revision
+        if: startsWith(matrix.suite, 'pages-') && needs.changes.outputs.artifacts == 'true'
+        run: |
+          set -euo pipefail
+          make pack-artifacts PACK_DESTINATION=packages/pages/.qualification ENV=test-ci-artifacts
+          lock=packages/pages/package-lock.json
+          package='node_modules/@sentropic/artifacts'
+          version=$(jq -er --arg package "$package" '.packages[$package].version' "$lock")
+          archive=".qualification/sentropic-artifacts-$version.tgz"
+          integrity=sha512-$(openssl dgst -sha512 -binary "packages/pages/$archive" | openssl base64 -A)
+          echo "Artifacts $version candidate integrity $integrity"
+          expected=$(jq -r --arg package "$package" '.packages[$package].integrity // empty' "$lock")
+          test -z "$expected" || test "$expected" = "$integrity"
+          jq --arg package "$package" --arg url "file:$archive" --arg integrity "$integrity" '
+            .packages[$package].resolved = $url | .packages[$package].integrity = $integrity
+          ' "$lock" > "$lock.candidate"
+          mv "$lock.candidate" "$lock"
       - name: Test Pages from source
         if: matrix.suite == 'pages-joint'
         run: make test-pages ENV=test-ci-pages
