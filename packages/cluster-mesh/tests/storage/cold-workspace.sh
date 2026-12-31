@@ -100,6 +100,19 @@ case "$CM_ACTION" in
     "$tsc" --noEmit -p tsconfig.json
     if [ "$CM_ACTION" = gateway-check ]; then "$tsc" --noEmit -p tsconfig.test.json; fi
     /tmp/cm-tools/node_modules/.bin/vitest run tests --environment node --maxWorkers=1 ;;
+  bash-release)
+    bash_version=$(node -p 'require("./package.json").peerDependencies["@sentropic/bash"]')
+    bash_archive=$(npm pack --ignore-scripts --registry=https://registry.npmjs.org --pack-destination /tmp "@sentropic/bash@$bash_version")
+    node --input-type=module -e '
+      import { createHash } from "node:crypto";
+      import { readFileSync } from "node:fs";
+      const digest = createHash("sha512").update(readFileSync(process.argv[1])).digest("base64");
+      if (digest !== "5V4jMQx84jjn5GqYTp2my1Wy5dgNmk5VJjzHVzbrBfyE2JkqfeuR96Ab0m+v8ffuWOiw/ZcJMjSusSE7ksjlag==") {
+        throw new Error("Published Bash archive differs from the verified release candidate");
+      }' "/tmp/$bash_archive"
+    mkdir -p node_modules/@sentropic/bash
+    tar -xzf "/tmp/$bash_archive" --strip-components=1 -C node_modules/@sentropic/bash
+    /tmp/cm-tools/node_modules/.bin/vitest run qualification/workstation/agent-terminal --environment node --maxWorkers=1 ;;
   memory-mcp-launcher)
     memory_mcp_launcher ;;
   memory-mcp-static)

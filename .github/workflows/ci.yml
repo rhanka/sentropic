@@ -941,6 +941,7 @@ jobs:
           - lane: node24
           - lane: unit-1
           - lane: unit-2
+          - lane: bash-release
           - lane: lazy
           - lane: stateful crash
           - lane: comments installed

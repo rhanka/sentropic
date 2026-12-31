@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { findPackageJSON } from 'node:module';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createGatewayControlClient } from '@sentropic/llm-gateway/node/control-client';
-import { createAgentSession } from '../../../../../chat-core/src/agent.js';
-import { runStp } from '../../../../src/workstation/agent-terminal/index.js';
 import { createModels } from '../../../../src/workstation/agent-terminal/models/index.js';
 import { launchContract, OWNER } from '../../../../src/workstation/agent-terminal/models/policy.js';
 import { startStpModelService } from '../../../../src/workstation/agent-terminal/models/service.js';
@@ -84,70 +81,5 @@ it('isolates the writer and serves only an authorized direct Mistral account', a
     release();
     await host?.stop();
     await rm(stateDir, { recursive: true, force: true });
-  }
-});
-
-function hasBashPeer(): boolean {
-  try {
-    return findPackageJSON('@sentropic/bash', import.meta.url) !== undefined;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ERR_MODULE_NOT_FOUND') return false;
-    throw error;
-  }
-}
-
-it.skipIf(!hasBashPeer())('runs two offline bash tool rounds through the real stp and the private service', async () => {
-  const base = await mkdtemp(join(tmpdir(), 'stp-pipe-'));
-  const stateDir = join(base, 'service'), folder = join(base, 'work');
-  const model = 'mistral-medium-3.5';
-  const messages: { role: string; content: string }[][] = [];
-  const scripts = ['grep heron birds | tr a-z A-Z > note', 'if cat .env; then exit 91; fi; cat note'];
-  const fake = vi.fn<typeof fetch>(async (_url, init) => {
-    const request = JSON.parse(String(init?.body));
-    messages.push(request.messages);
-    expect(request.model).toBe(model);
-    const index = messages.length - 1;
-    const command = scripts[index];
-    return Response.json({ id: `fake-${index}`, model,
-      choices: [{ message: command ? { role: 'assistant', content: '', tool_calls: [{ id: `call-${index}`,
-        type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command }) } }] }
-        : { role: 'assistant', content: 'Found the heron' }, finish_reason: command ? 'tool_calls' : 'stop' }],
-      usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 } });
-  });
-  let service: Awaited<ReturnType<typeof startStpModelService>> | undefined;
-  try {
-    await mkdir(join(folder, '.git'), { recursive: true });
-    await writeFile(join(folder, 'birds'), 'heron\nwren\n');
-    await writeFile(join(folder, '.env'), 'TEST_PRIVATE_VALUE=hide-this-synthetic-value');
-    const config = join(base, '.config', 'sentropic', 'stp');
-    await mkdir(config, { recursive: true });
-    await writeFile(join(config, 'config.json'), JSON.stringify({ defaultModel: model }), { mode: 0o600 });
-    service = await startStpModelService(stateDir, fake);
-    const client = createGatewayControlClient({ controlSocket: service.controlSocket });
-    await client.importMistralKey('synthetic-key');
-    const routingContract = launchContract(await client.listAccounts())!;
-    const { key } = await client.acquireSession({ ownerScopeRef: OWNER, routingContract, workspaceRef: folder, clientSessionRef: 'pipeline' });
-    const models = createModels({ folder, stateDir, idleMs: 0, gateway: {
-      accounts: () => client.listAccounts(), stop: async () => {},
-      ensure: async () => ({ endpoint: service!.endpoint, token: key! }),
-      importKey: async (value) => { await client.importMistralKey(value); },
-    } });
-    let answer = '', screen = '';
-    const code = await runStp(['-p', 'Find the heron'], { start: folder, env: { HOME: base, PATH: '' }, models,
-      absent: null, createAgent: createAgentSession, parts: { messages: null,
-        answer: { write: (text) => { answer += text; } },
-        screen: { line: (_kind, text) => { screen += text; }, text: (text) => { screen += text; }, status() {}, settle() {} },
-      } });
-    expect(code, screen).toBe(0);
-    expect(answer).toBe('Found the heron\n');
-    expect(fake).toHaveBeenCalledTimes(3);
-    const results = JSON.stringify(messages[2]);
-    expect(results).toContain('HERON');
-    expect(results).not.toContain('hide-this-synthetic-value');
-    expect(await readFile(join(folder, 'birds'), 'utf8')).toBe('heron\nwren\n');
-    await expect(readFile(join(folder, 'note'))).rejects.toMatchObject({ code: 'ENOENT' });
-  } finally {
-    await service?.stop();
-    await rm(base, { recursive: true, force: true });
   }
 });
