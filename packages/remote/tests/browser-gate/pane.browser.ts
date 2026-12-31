@@ -100,6 +100,8 @@ for (const device of ['phone', 'desktop'] as const) {
       await composer.getByText(messages['chat.files.ready'][lang], { exact: true }).waitFor();
       await send.click();
       await composer.getByText(messages['chat.notSent'][lang], { exact: true }).waitFor();
+      assert.equal(await composer.getByText(messages['chat.files.ready'][lang], { exact: true }).count(), 0);
+      await thread.getByRole('button', { name: messages['chat.retry'][lang], exact: true }).waitFor();
       await shot('cut');
       desk.refuseUpload();
       await send.click();

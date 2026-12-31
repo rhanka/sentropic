@@ -104,6 +104,9 @@
     max-inline-size: 100%; overflow-x: auto; overscroll-behavior-inline: contain;
     background: var(--st-semantic-surface-subtle); border-radius: var(--st-radius-md);
   }
+  .markdown :global(pre:focus-visible), .table-frame:focus-visible {
+    outline: 2px solid var(--st-semantic-border-interactive); outline-offset: -2px;
+  }
   .markdown :global(pre) {
     background: var(--st-semantic-surface-default);
     border: var(--st-borderWidth-thin) solid var(--st-semantic-border-subtle);
