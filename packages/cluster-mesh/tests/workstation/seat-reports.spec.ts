@@ -46,6 +46,14 @@ Resets: 2026-12-31T21:00:00Z`;
         { period: '7d', reading: { usedPct: 49, hint: '3d 2h', rounding: 3_600_000 } }]);
   });
 
+  it('requires an unambiguous instant for a Claude reset in a named zone', () => {
+    const asOf = Date.parse('2026-10-31T17:00:00Z');
+    const prefix = 'Current week (all models): 49% used · resets ';
+    expect(parseUsage('claude', prefix + 'Jan 4, 2027 at 1:30pm (America/Toronto)', asOf)[0].reading.reset)
+      .toBe(Date.parse('2027-01-04T18:30:00Z'));
+    expect(parseUsage('claude', prefix + 'Nov 1, 2026 at 1:30am (America/Toronto)', asOf)[0].reading.reset).toBeNull();
+  });
+
   it('uses only the exact Claude command and retries only a timeout, once', async () => {
     const run = vi.fn().mockResolvedValueOnce({ text: '2.1.358 (Claude Code)' })
       .mockResolvedValueOnce({ failure: 'timeout' })

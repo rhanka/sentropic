@@ -42,7 +42,7 @@ function decode(raw: string): Inventory {
             (reading.reset !== null && (!timestamp(reading.reset) || reading.reset <= reading.measured)) ||
             !timestamp(reading.rounding) || reading.rounding > day ||
             (reading.hint !== null && (typeof reading.hint !== 'string' ||
-              !/^(?:\d{1,3}[dhm](?: \d{1,3}[dhm]){0,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(?:,? \d{4})?(?: (?:at )?\d{1,2}:\d{2}(?: ?[AP]M)?(?: [A-Z]{2,5})?)?)$/.test(reading.hint))) ||
+              !/^(?:\d{1,3}[dhm](?: \d{1,3}[dhm]){0,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(?:,? \d{4})?(?: (?:at )?\d{1,2}:\d{2}(?: ?[AP]M)?(?: (?:[A-Za-z]{2,5}|[+-]\d{2}:?\d{2}|[A-Za-z_]{2,18}(?:\/[A-Za-z0-9_+-]{2,20}){1,2}))?)?)$/.test(reading.hint))) ||
             !sources[row.tool].includes(reading.source)) throw invalid();
         keys.add(key(cell));
       }

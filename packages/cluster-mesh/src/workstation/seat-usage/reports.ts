@@ -51,10 +51,27 @@ function agy(text: string, now: number): Cell[] {
   return [...cells.values()].filter((cell) => cell !== null);
 }
 
+function zonedInstant(local: string, zone: string): number | null {
+  if (!zone.includes('/')) return parseInstant(`${local}${zone}`);
+  const wall = parseInstant(`${local}Z`);
+  if (wall === null) return null;
+  try {
+    const clock = new Intl.DateTimeFormat('en', { timeZone: zone, timeZoneName: 'longOffset' });
+    const offsetAt = (instant: number) => clock.formatToParts(instant).find((part) => part.type === 'timeZoneName')
+      ?.value.replace('GMT', '') || 'Z';
+    const offsets = new Set([offsetAt(wall - day), offsetAt(wall), offsetAt(wall + day)]);
+    const matches = [...offsets].map((offset) => ({ offset, time: parseInstant(`${local}${offset}`) }))
+      .filter(({ time, offset }) => time !== null && offsetAt(time) === offset);
+    return matches.length === 1 ? matches[0].time : null;
+  } catch {
+    return null;
+  }
+}
+
 function claudeReset(value: string): { reset: number | null; hint: string | null; rounding: number } {
   const instant = parseInstant(value);
   if (instant !== null) return { reset: instant, hint: null, rounding: value.includes('.') ? 0 : minute };
-  const match = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* (\d{1,2})(?:,? (\d{4}))?(?: (?:at )?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(?(UTC|GMT|[A-Z]{2,5}|[+-]\d{2}:?\d{2})\)?)?)?$/i.exec(value);
+  const match = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* (\d{1,2})(?:,? (\d{4}))?(?: (?:at )?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(?(UTC|GMT|[A-Z]{2,5}|[A-Z_]{2,18}(?:\/[A-Z0-9_+-]{2,20}){1,2}|[+-]\d{2}:?\d{2})\)?)?)?$/i.exec(value);
   if (!match) return { reset: null, hint: null, rounding: 0 };
   const [, rawMonth, date, year, h, m = '00', meridiem, zone] = match;
   const month = months.findIndex((entry) => entry.toLowerCase() === rawMonth.toLowerCase()) + 1;
@@ -64,9 +81,9 @@ function claudeReset(value: string): { reset: number | null; hint: string | null
   if (Number(date) < 1 || Number(date) > 31 || Number(m) > 59 || h24 > 23 ||
       (meridiem && (Number(h) < 1 || Number(h) > 12))) return { reset: null, hint: null, rounding: 0 };
   const reset = year && h && offset
-    ? parseInstant(`${year}-${pad(month)}-${pad(date)}T${pad(h24)}:${m}:00${offset}`) : null;
+    ? zonedInstant(`${year}-${pad(month)}-${pad(date)}T${pad(h24)}:${m}:00`, offset) : null;
   const hint = [months[month - 1], date, year, h && `${h}:${m}${meridiem?.toUpperCase() ?? ''}`,
-    h && /^[A-Z]{2,5}$/i.test(zone ?? '') ? zone.toUpperCase() : undefined].filter(Boolean).join(' ');
+    h ? zone : undefined].filter(Boolean).join(' ');
   return { reset, hint: reset === null ? hint : null, rounding: minute };
 }
 
