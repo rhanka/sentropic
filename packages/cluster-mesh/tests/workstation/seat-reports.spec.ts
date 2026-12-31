@@ -19,6 +19,7 @@ describe('subscription usage reports', () => {
     });
     expect(parseRollouts([tail], time, time + 1, 0)).toEqual({ issue: 'unavailable' });
     expect(parseRollouts([tail], time, time - 1, time)).toEqual({ idle: true });
+    expect(parseRollouts([tail], time + 1, time + 1, time)).toEqual({ idle: true });
     expect(parseRollouts([tail, `${event(51)}\n`], time, time - 1, 0)).toEqual({ issue: 'unavailable' });
   });
 

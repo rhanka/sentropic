@@ -46,7 +46,7 @@ function latestEvent(text: string, now: number, latest: Event | null = null): Ev
 
 function report(latest: Event | null, since: number, cursor: number): Report {
   if (!latest) return { idle: true };
-  if (latest.time < since || latest.ambiguous) return { issue: 'unavailable' };
+  if (latest.ambiguous || (latest.time < since && latest.time !== cursor)) return { issue: 'unavailable' };
   return latest.time <= cursor ? { idle: true } : { cells: latest.cells };
 }
 

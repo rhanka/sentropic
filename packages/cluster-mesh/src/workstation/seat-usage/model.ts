@@ -28,7 +28,7 @@ export interface Seat {
   cells: Cell[];
   latest: string[];
 }
-export interface Binding { alias: number; revision: number; since: number }
+export interface Binding { alias: number; revision: number; since: number; acceptedEvent?: number }
 export interface Inventory {
   v: 1;
   serial: number;

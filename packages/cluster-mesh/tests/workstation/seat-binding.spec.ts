@@ -166,6 +166,12 @@ describe('account attribution', () => {
     probe = () => ({ idle: true });
     expect(await command('refresh')).toBe(0);
     expect(await command('record', 'codex', 'account 1', '7d', '7', new Date(now).toISOString())).toBe(0);
+    const olderEvent = now;
+    now += minute;
+    await command('use', 'codex', 'account 1');
+    probe = () => ({ cells: [sample('all', '7d', 99, olderEvent, reset, 'rollout')!] });
+    expect(await command('refresh')).toBe(3);
+    expect(week(0).last?.usedPct).toBe(7);
   });
 
   it('keeps Muse countdowns approximate despite clock and display rounding across refreshes', async () => {

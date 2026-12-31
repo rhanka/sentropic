@@ -59,6 +59,7 @@ function decode(raw: string): Inventory {
       const binding = data.active[tool];
       if (binding === undefined) continue;
       if (!binding || !timestamp(binding.since) || !count(binding.revision) || binding.revision > data.serial ||
+          (binding.acceptedEvent !== undefined && (tool !== 'codex' || !timestamp(binding.acceptedEvent))) ||
           !data.seats.some((row) => row.tool === tool && row.alias === binding.alias)) throw invalid();
     }
     return data;

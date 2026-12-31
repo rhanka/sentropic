@@ -31,7 +31,8 @@ export async function refreshAccounts(stateDir: string, uid: number, env: NodeJS
           const changed = fileRefresh(current, tool, binding.revision, report, started, now());
           const activeRow = current.seats.find((seat) => seat.alias === binding.alias)!;
           measured = activeRow.issue === null && (changed || ('idle' in report && activeRow.cells.some(({ reading }) =>
-            reading.source === 'rollout' && reading.measured === current.codexEvent && reading.measured >= binding.since &&
+            reading.source === 'rollout' && reading.measured === current.codexEvent &&
+            (reading.measured >= binding.since || reading.measured === binding.acceptedEvent) &&
             reading.measured <= now() && (reading.reset === null || reading.reset > now()))));
           return changed;
         });

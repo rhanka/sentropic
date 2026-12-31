@@ -66,6 +66,7 @@
   - [x] Expose the read grant in h2a MCP.
   - [x] Cover attribution, manual recovery, clocks and per-tool locking with synthetic reports.
   - [x] Add fake-program coverage and a 200-file Codex tree.
+  - [x] Keep new Codex events fenced by each declaration while accepting the held event explicitly.
   - [ ] Verify draft PR CI.
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify the branch mechanically and confirm 0.58.0 is available.

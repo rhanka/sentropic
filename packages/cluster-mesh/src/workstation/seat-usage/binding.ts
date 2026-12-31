@@ -28,17 +28,17 @@ export function saveCells(row: Seat, cells: Cell[]): void {
 export function declareSeat(data: Inventory, row: Seat, now: number): void {
   const binding = data.active[row.tool];
   const previous = data.seats.find((seat) => seat.alias === binding?.alias);
+  let acceptedEvent: number | undefined;
   if (previous?.issue === 'to-confirm') {
     if (previous === row && row.held?.length) {
-      if (row.tool === 'codex') data.codexEvent = row.held[0].reading.measured;
+      if (row.tool === 'codex') acceptedEvent = data.codexEvent = row.held[0].reading.measured;
       saveCells(row, row.held);
     } else clearDoubt(previous);
   }
   for (const seat of data.seats) {
     if (seat.tool === row.tool && seat.issue === 'to-confirm') clearDoubt(seat);
   }
-  data.active[row.tool] = { alias: row.alias, revision: ++data.serial,
-    since: previous === row ? binding!.since : now };
+  data.active[row.tool] = { alias: row.alias, revision: ++data.serial, since: now, acceptedEvent };
   row.started = null;
 }
 
