@@ -8,7 +8,7 @@ spec:
   entryPoints: [websecure]
   routes:
     - kind: Rule
-      match: 'Host(`site.invalid`) && Method(`GET`) && PathRegexp(`^/(auth/(login|callback|oauth/callback|me|logout/done)|_session/mint|reader-consents|reader-gate|api/artifacts_favicon)$`)'
+      match: 'Host(`site.invalid`) && Method(`GET`) && PathRegexp(`^/(auth/(login|callback|oauth/callback|me|logout/done)|_session/mint|reader-consents|reader-gate|reader-destinations|api/artifacts_favicon)$`)'
       services: &site-api
         - name: pages-api
           port: 8080
@@ -34,7 +34,7 @@ spec:
         - name: pages-trunk-no-compression
       services: *site-api
     - kind: Rule
-      match: 'Host(`site.invalid`) && !PathRegexp(`^/([.]well-known/oauth-protected-resource|api|auth|_session|workspaces|tenants|comments|reader-consents|reader-gate|reader-activation|report|admin|upload|enrolment|trunk|__reader|_reader|p)(/|$)`)'
+      match: 'Host(`site.invalid`) && !PathRegexp(`^/([.]well-known/oauth-protected-resource|api|auth|_session|workspaces|tenants|comments|reader-consents|reader-gate|reader-destinations|reader-activation|report|admin|upload|enrolment|trunk|__reader|_reader|p)(/|$)`)'
       services:
         - name: pages-shell
           port: 8080

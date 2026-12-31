@@ -1126,6 +1126,18 @@ export function createSiteRouter(options: SiteOptions) {
     const selector = () => pageId(query(route).get('pageId'));
     const currentArtifactId = async (id: string) => (await reader.resolve(id))?.artifactId ?? id;
     switch (endpoint) {
+      case 'GET /reader-destinations': {
+        if (!actor) return unauthorized();
+        const fetchSite = route.req.headers['sec-fetch-site'];
+        if (fetchSite && fetchSite !== 'same-origin') return forbidden();
+        const params = query(route);
+        const from = pageId(params.get('from'));
+        const to = (params.get('to') ?? '').split(',');
+        if (to.length > 12) return errorResponse(400, 'invalid_request');
+        return Response.json(await reader.destinations(from, [...new Set(to.map(pageId))], actor), {
+          headers: { 'Cache-Control': 'no-store' },
+        });
+      }
       case 'GET /reader-gate': {
         if (!actor) return unauthorized();
         const requested = query(route).get('pageId');

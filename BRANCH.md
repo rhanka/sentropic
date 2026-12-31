@@ -18,6 +18,7 @@
   - [x] `packages/pages/shell/svelte/src/**`
   - [x] `packages/pages/tests/**`
   - [x] `packages/pages/Makefile`
+  - [x] `packages/pages/deploy/v1/k8s/base/ingress.yaml`
   - [x] `packages/remote/tests/repository/ci-workflow.repo-test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
@@ -42,7 +43,8 @@
   - [x] Update server and reader sign-in.
   - [x] Cover `reader-deep-link`, `public-serve-changes` and `public-pages-visitor`.
 - [ ] **S10** Links between pages.
-  - [ ] Check pull request 1454 and confirm the main base.
+  - [x] Check pull request 1454 and confirm the main base.
+  - [x] Add the reader destination lookup on the site host.
   - [ ] Update the reader destinations and navigation flow.
   - [ ] Cover `reader-cross-bundle`, `reader-navigation`, `reader-links` and `v0-sharing`.
   - [ ] Qualify the bar at 390 and 1440 pixels and upload screenshots.

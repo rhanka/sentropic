@@ -25,6 +25,8 @@ export type ReaderGate = {
   owner?: { emailHint: string; isYou: boolean };
   page?: { title: string; author: string; createdAt: string; canDelete: boolean };
 };
+export type ReaderDestination = { sameOwner: boolean; title?: string; author?: string };
+export type ReaderDestinations = Record<string, ReaderDestination>;
 export type SharePerson = { userRef: string; displayName: string; emailHint: string; requiresEmail?: true };
 /** `registered`, only for a complete address: Pages knows it, whatever the age of its last sign-in. */
 export type PeopleLookup = { people: SharePerson[]; registered?: boolean };
