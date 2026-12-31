@@ -934,7 +934,7 @@ jobs:
     # Start long checks first. Only install qualifies memory MCP.
     strategy:
       fail-fast: false
-      max-parallel: 11
+      max-parallel: 10
       matrix:
         include:
           - lane: node22

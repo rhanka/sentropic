@@ -29,8 +29,8 @@ test('should require the immutable producer before every selected package qualif
   assert.ok(jobs['ci-gate'].needs.includes('package-candidates'));
   assert.ok(jobs['ci-gate'].needs.includes('validate-cluster-mesh'));
   assert.equal(jobs['validate-cluster-mesh'].strategy['fail-fast'], false);
-  assert.equal(jobs['validate-cluster-mesh'].strategy['max-parallel'], 11);
-  assert.equal(jobs['validate-cluster-mesh'].strategy.matrix.include.length, 11, 'every leg starts at once');
+  assert.equal(jobs['validate-cluster-mesh'].strategy['max-parallel'], 10);
+  assert.equal(jobs['validate-cluster-mesh'].strategy.matrix.include.length, 11, 'every qualification leg is enumerated');
   assert.deepEqual(jobs['validate-cluster-mesh'].strategy.matrix.include.map(row => row.lane), ['node22', 'node24', ...groups]);
   assert.deepEqual(groups.flatMap(group => group.split(' ')).sort(), [...lanes].sort());
 });

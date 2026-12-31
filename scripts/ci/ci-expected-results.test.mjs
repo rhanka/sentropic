@@ -109,7 +109,7 @@ test('should keep validators independent without static capacity mutexes', () =>
   }
   assert.equal(workflow.jobs['test-api-unit-integration'].strategy['max-parallel'], 28);
   assert.equal(workflow.jobs['test-e2e'].strategy['max-parallel'], 6);
-  assert.equal(workflow.jobs['validate-cluster-mesh'].strategy['max-parallel'], 11);
+  assert.equal(workflow.jobs['validate-cluster-mesh'].strategy['max-parallel'], 10);
   for (const [id, rows] of Object.entries(sourceMatrices({ global: 'true' }))) {
     assert.equal(workflow.jobs[id].strategy['max-parallel'] ?? rows.length, rows.length);
   }
