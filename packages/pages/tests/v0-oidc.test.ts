@@ -7,11 +7,18 @@ import { AUTHORIZE, END_SESSION, startFakeIdp } from './fixtures/v0/oidc.ts';
 
 const SITE = 'https://pages.sent-tech.ca';
 const PREAUTH = '__Host-pages_preauth';
+const RETURN = '__Host-pages_return';
 const SESSION = '__Host-pages_session';
 const SESSION_SECONDS = 168 * 60 * 60;
+const RETURN_SECONDS = 2 * 60 * 60;
 
 function request(url: string | URL, cookies?: string) {
   return new Request(new URL(url, SITE), { headers: cookies ? { Cookie: cookies } : undefined });
+}
+
+function browserRequest(url: string | URL, cookies?: string) {
+  return new Request(new URL(url, SITE), { headers: { ...(cookies ? { Cookie: cookies } : {}),
+    'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate' } });
 }
 
 function cookiePair(response: Response, name: string, maxAge: number) {
@@ -33,21 +40,31 @@ async function setup(t: TestContext, claimsSupported?: string[]) {
   });
   const adapter = recreate();
 
-  async function start(returnTo = '/', token?: Parameters<typeof idp.authorize>[1], auth = adapter) {
+  async function start(returnTo = '/', token?: Parameters<typeof idp.authorize>[1], auth = adapter, cookies?: string) {
     const login = new URL('/auth/login', SITE);
     login.searchParams.set('return_to', returnTo);
-    const response = await auth.login(request(login));
+    const response = await auth.login(request(login, cookies));
     assert.equal(response.status, 302);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const preauth = cookiePair(response, PREAUTH, 600);
+    const returnCookie = cookiePair(response, RETURN, RETURN_SECONDS);
     const authorize = new URL(response.headers.get('location')!);
     assert.equal(authorize.origin, idp.issuer);
     assert.equal(authorize.pathname, AUTHORIZE);
     const callback = await idp.authorize(authorize, token);
-    return { preauth, callback };
+    return { preauth, returnCookie, callback };
   }
 
   return { idp, adapter, recreate, start, sessionEncryptionKey, now: () => time, advance: (seconds: number) => { time += 1000 * seconds; } };
+}
+
+async function assertBrowserRedirect(adapter: OidcSessionPort, callback: Request, location: string) {
+  const response = await adapter.callback(callback);
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), location);
+  assert.equal(response.headers.getSetCookie()
+    .some((entry) => entry.startsWith(`${SESSION}=`) && !entry.includes('Max-Age=0')), false);
+  return response;
 }
 
 async function assertInvalidCallback(adapter: OidcSessionPort, callback: Request) {
@@ -210,13 +227,16 @@ test('should fall back to the site root when return_to could escape the site', a
   for (const path of [
     'https://evil.test/', `${SITE}/p/42`, '//evil.test/', '/\\evil.test/', '/\tevil.test/',
     '/\n/evil.test/', '/\u0000bad', '/%2fevil.test/', '/%5cevil.test/', '/%00bad', '/.//evil.test/',
-    '/%2e%2e//evil.test/', 'p/42',
+    '/%2e%2e//evil.test/', 'p/42', '/' + 'a'.repeat(512),
   ]) {
     const { preauth, callback } = await start(path);
     const response = await adapter.callback(request(callback, preauth));
     assert.equal(response.status, 302, path);
     assert.equal(response.headers.get('location'), '/', path);
   }
+  const longest = '/' + 'a'.repeat(511);
+  const longestStart = await start(longest);
+  assert.equal((await adapter.callback(request(longestStart.callback, longestStart.preauth))).headers.get('location'), longest);
 });
 
 test('should compute admin from the current allowlist and a verified email', async (t) => {
@@ -243,7 +263,7 @@ test('should recognize canonically equivalent verified admin emails', async (t) 
   assert.equal((await recreate({ adminEmails: 'élise@bücher.example/path' }).session(me))?.admin, false);
 });
 
-test('should reject duplicate cookie names on auth routes and session lookup', async (t) => {
+test('should reject a duplicate Pages cookie on auth routes and session lookup', async (t) => {
   const { adapter, idp, start } = await setup(t);
   const { preauth, callback } = await start();
   const duplicate = `${preauth}; ${PREAUTH}=other`;
@@ -254,7 +274,7 @@ test('should reject duplicate cookie names on auth routes and session lookup', a
     await adapter.login(request('/auth/login', duplicate)),
     await adapter.callback(request(callback, duplicate)),
     await adapter.logout(new Request(`${SITE}/auth/logout`, { method: 'POST', headers })),
-    await adapter.logoutDone(request(LOGOUT_DONE_PATH, 'other=first; other=second')),
+    await adapter.logoutDone(request(LOGOUT_DONE_PATH, duplicate)),
   ]) {
     assert.equal(response.status, 400);
     assert.deepEqual(await response.json(), { code: 'duplicate_cookie' });
@@ -266,6 +286,17 @@ test('should reject duplicate cookie names on auth routes and session lookup', a
     return true;
   });
   assert.equal(idp.tokenRequests, 0);
+});
+
+test('should ignore a duplicate cookie of another site', async (t) => {
+  const { adapter, start } = await setup(t);
+  const { preauth, callback } = await start();
+  const foreign = 'other=first; other=second';
+  const signed = await adapter.callback(request(callback, `${foreign}; ${preauth}`));
+  assert.equal(signed.status, 302);
+  const session = cookiePair(signed, SESSION, SESSION_SECONDS);
+  assert.ok(await adapter.session(request('/auth/me', `${session}; ${foreign}`)));
+  await assert.rejects(adapter.session(request('/auth/me', `${session}; ${foreign}; ${SESSION}=second`)), DuplicateCookieError);
 });
 
 test('should expire sealed cookies after their respective lifetimes', async (t) => {
@@ -305,6 +336,7 @@ test('should clear the session and return the registered IdP logout URL for a sa
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('location'), null);
   const cleared = cookiePair(response, SESSION, 0);
+  cookiePair(response, RETURN, 0);
   assert.equal(await adapter.session(request('/auth/me', cleared)), null);
   const expectedUrl = new URL(END_SESSION, idp.issuer);
   expectedUrl.search = new URLSearchParams({ client_id: 'pages', post_logout_redirect_uri: SITE + LOGOUT_DONE_PATH }).toString();
@@ -314,4 +346,95 @@ test('should clear the session and return the registered IdP logout URL for a sa
   const done = await adapter.logoutDone(request(logout.headers.get('location')!));
   assert.equal(done.status, 302);
   assert.equal(done.headers.get('location'), '/');
+});
+
+test('should send a browser back to the sealed page when the preauth expired, without exchanging', async (t) => {
+  const { adapter, idp, start, advance } = await setup(t);
+  const loop = await start(`${OAUTH_CALLBACK_PATH}?code=old&state=old`);
+  advance(601);
+  await assertBrowserRedirect(adapter, browserRequest(loop.callback, `${loop.preauth}; ${loop.returnCookie}`), '/');
+  const { preauth, returnCookie, callback } = await start('/p/42');
+  advance(601);
+  const both = `${preauth}; ${returnCookie}`;
+  await assertInvalidCallback(adapter, request(callback, both));
+  await assertBrowserRedirect(adapter, browserRequest(callback, both), '/p/42');
+  assert.equal(idp.tokenRequests, 0);
+  advance(RETURN_SECONDS);
+  await assertBrowserRedirect(adapter, browserRequest(callback, returnCookie), '/');
+  assert.equal(idp.tokenRequests, 0);
+});
+
+test('should send a browser on a second callback landing to the sealed page or the root', async (t) => {
+  const { adapter, idp, start } = await setup(t);
+  const { preauth, returnCookie, callback } = await start('/p/42');
+  const signedIn = await adapter.callback(request(callback, preauth));
+  assert.equal(signedIn.status, 302);
+  const session = cookiePair(signedIn, SESSION, SESSION_SECONDS);
+  assert.equal(idp.tokenRequests, 1);
+  // A browser reload sends no preauth (cleared on success) but keeps the return cookie.
+  await assertBrowserRedirect(adapter, browserRequest(callback, returnCookie), '/p/42');
+  await assertBrowserRedirect(adapter, browserRequest(callback), '/');
+  await assertBrowserRedirect(adapter, browserRequest(callback, `${RETURN}=AAAA`), '/');
+  assert.equal(idp.tokenRequests, 1);
+  assert.equal((await adapter.session(request('/auth/me', session)))?.sub, 'account-42');
+});
+
+test('should not exchange a forged callback carrying another browser state', async (t) => {
+  const { adapter, idp, start } = await setup(t);
+  const victim = await start('/p/42');
+  const attacker = await start('/p/attacker-page');
+  const forged = new URL(attacker.callback);
+  forged.searchParams.set('return_to', 'https://evil.test/');
+  forged.searchParams.set('redirect_uri', 'https://evil.test/');
+  const victimCookies = `${victim.preauth}; ${victim.returnCookie}`;
+  await assertInvalidCallback(adapter, request(forged, victimCookies));
+  await assertBrowserRedirect(adapter, browserRequest(forged, victimCookies), '/');
+  const badIss = new URL(victim.callback);
+  badIss.searchParams.set('iss', 'https://other.example');
+  await assertInvalidCallback(adapter, browserRequest(badIss, victimCookies));
+  assert.equal(idp.tokenRequests, 0);
+});
+
+test('should keep each tab page when two sign-ins end in the other order', async (t) => {
+  const { adapter, idp, start } = await setup(t);
+  const first = await start('/p/first');
+  const second = await start('/p/second', undefined, adapter, first.returnCookie);
+  const signedIn = await adapter.callback(request(second.callback, `${second.preauth}; ${second.returnCookie}`));
+  assert.equal(signedIn.status, 302);
+  assert.equal(signedIn.headers.get('location'), '/p/second');
+  assert.equal(idp.tokenRequests, 1);
+  await assertBrowserRedirect(adapter, browserRequest(first.callback, second.returnCookie), '/p/first');
+  await assertBrowserRedirect(adapter, browserRequest(second.callback, second.returnCookie), '/p/second');
+  assert.equal(idp.tokenRequests, 1);
+});
+
+test('should keep only the three latest saved pages', async (t) => {
+  const { adapter, idp, start } = await setup(t);
+  const first = await start('/p/one');
+  const second = await start('/p/two', undefined, adapter, first.returnCookie);
+  const third = await start('/p/three', undefined, adapter, second.returnCookie);
+  const fourth = await start('/p/four', undefined, adapter, third.returnCookie);
+  await assertBrowserRedirect(adapter, browserRequest(first.callback, fourth.returnCookie), '/');
+  await assertBrowserRedirect(adapter, browserRequest(fourth.callback, fourth.returnCookie), '/p/four');
+  assert.equal(idp.tokenRequests, 0);
+});
+
+test('should send a refused sign-in to the root without exchanging a code', async (t) => {
+  const { adapter, idp, start } = await setup(t);
+  const { preauth, returnCookie, callback } = await start('/p/42');
+  const refused = new URL(callback);
+  refused.searchParams.set('error', 'access_denied');
+  await assertBrowserRedirect(adapter, request(refused, preauth), '/');
+  await assertBrowserRedirect(adapter, browserRequest(refused, returnCookie), '/');
+  assert.equal(idp.tokenRequests, 0);
+});
+
+test('should redirect a late landing without Sec-Fetch-Dest when HTML is accepted', async (t) => {
+  const { adapter, idp, start } = await setup(t);
+  const { returnCookie, callback } = await start('/p/42');
+  const html = new Request(callback, { headers: { Cookie: returnCookie, Accept: 'text/html,application/xhtml+xml' } });
+  await assertBrowserRedirect(adapter, html, '/p/42');
+  const json = new Request(callback, { headers: { Cookie: returnCookie, Accept: 'application/json' } });
+  await assertInvalidCallback(adapter, json);
+  assert.equal(idp.tokenRequests, 0);
 });

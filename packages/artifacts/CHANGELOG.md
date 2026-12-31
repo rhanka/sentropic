@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.39
+
+- Add a private nginx location for gzip-eligible whole text files.
+
+## 0.2.38
+
+- Add the private-files proxy modules: the sixty-second signed GET signer confined to its storage
+  scope, the proxy yes answer checked against contract `private-files/1`, and the generic nginx
+  configuration with its contract vectors. nginx itself refuses a public cache rule, and
+  `ProxyYesTooLargeError` tells the caller that an answer does not fit its buffer. The running server behaviour is unchanged in this part.
+- `describe(request)` gives the checks, headers, key, size and range of `handle` for one file without
+  opening it; a ticket is never redeemed and a HEAD refusal carries no body. For a pinned file it
+  also gives the version that `handle` reads, and `signGet` signs it. A page is described as nginx
+  sends it: whole whatever the range, without `Accept-Ranges` or `Content-Length`.
+  `useHandle` marks a request that only `handle` can answer: a ticket, or a file without a usable size.
+
 ## 0.2.37
 
 - Relicense the package under Apache-2.0 and include the release notice.

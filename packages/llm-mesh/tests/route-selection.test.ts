@@ -433,7 +433,7 @@ describe('route candidate selection', () => {
       council: {
         ...DEFAULT_MODEL_EQUIVALENCE_COUNCIL,
         groups: [{
-          id: 'vision-fixture', intent: 'general', expiresAt: '2027-01-01T00:00:00Z',
+          id: 'vision-fixture', intent: 'general', expiresAt: '2099-12-31T00:00:00Z',
           evidence: [{
             suite: 'fixture', artifact: 'fixture.json', measuredAt: '2026-08-01T00:00:00Z',
             dimensions: { quality: 'equivalent' },
@@ -492,7 +492,7 @@ describe('route candidate selection', () => {
       council: {
         ...DEFAULT_MODEL_EQUIVALENCE_COUNCIL,
         groups: [{
-          id: 'transport-fixture', intent: 'general', expiresAt: '2027-01-01T00:00:00Z',
+          id: 'transport-fixture', intent: 'general', expiresAt: '2099-12-31T00:00:00Z',
           evidence: [{
             suite: 'fixture', artifact: 'fixture.json', measuredAt: '2026-08-01T00:00:00Z',
             dimensions: { quality: 'equivalent' },
@@ -649,7 +649,7 @@ describe('route candidate selection', () => {
     const council = {
       ...DEFAULT_MODEL_EQUIVALENCE_COUNCIL,
       groups: [{
-        id: 'sol-fixture', intent: 'general' as const, expiresAt: '2027-01-01T00:00:00Z',
+        id: 'sol-fixture', intent: 'general' as const, expiresAt: '2099-12-31T00:00:00Z',
         evidence: [{
           suite: 'fixture', artifact: 'fixture.json', measuredAt: '2026-08-01T00:00:00Z',
           dimensions: { quality: 'equivalent' },

@@ -253,7 +253,7 @@ test('should skip only test members of the real workflow and keep build, publica
   }
   const satisfied = result.expected.filter(row => row.satisfiedBy === 800).map(row => row.job);
   const modules = satisfied.filter(name => /\((remote|pages)[-)]/.test(name));
-  assert.equal(modules.length, 9);
+  assert.equal(modules.length, 10);
   const outputs = { ...changes, tested_tree: 'true' };
   for (const [id, include] of Object.entries(sourceMatrices(outputs))) {
     outputs[sourceOutputs[id]] = JSON.stringify({ include });

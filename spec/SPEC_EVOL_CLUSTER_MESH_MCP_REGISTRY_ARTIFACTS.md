@@ -278,7 +278,7 @@ Target matrix, not an onboarding claim: one row per managed app, with the templa
 | Design-system surface | Sentropic | Design-system repo (external; repository HEAD `unverified`) | Managed surface, not a flagship workspace type (§14.3) | Public/default surface | Public/PKCE RP, personas non-authoritative | Surface namespace | Catalogue-visible surface capabilities | Host adapter (to qualify) | Surface owner | `unverified` |
 | Geo and further declared consumers | Declaring owners | Declared repos (external) | Declared instances | Own tiers | To qualify per consumer | Per-instance namespace | Declared capabilities only | Host adapter (to qualify) | Consumer authority | `qualification required` |
 
-Identity actors, not app rows: the **KVM gateway** is a distinct OAuth relying party and the first forced-MFA target (PR #695); the **IdP** is the issuer/tenant-spine authority. Neither is an app-template instance, and neither appears as a catalogue app entry. Platform consumers that are not managed web apps (h2a, llm-mesh/gateway, Engram/Engram, k8s-ops) are likewise excluded from this matrix; their catalogue relationship, where any, is the projection of §14.1, not an app row.
+Identity actors, not app rows: the **KVM gateway** is a distinct OAuth relying party and the first forced-MFA target (PR #695); the **IdP** is the issuer/tenant-spine authority. Neither is an app-template instance, and neither appears as a catalogue app entry. Platform consumers that are not managed web apps (h2a, llm-mesh/gateway, Engram, k8s-ops) are likewise excluded from this matrix; their catalogue relationship, where any, is the projection of §14.1, not an app row.
 
 ## Acceptance
 

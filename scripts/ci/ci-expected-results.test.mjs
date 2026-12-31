@@ -107,7 +107,7 @@ test('should keep validators independent without static capacity mutexes', () =>
   for (const [name, job] of Object.entries(workflow.jobs)) {
     assert.ok(!job.concurrency?.group.startsWith('ci-capacity-'), name);
   }
-  assert.equal(workflow.jobs['test-api-unit-integration'].strategy['max-parallel'], 27);
+  assert.equal(workflow.jobs['test-api-unit-integration'].strategy['max-parallel'], 28);
   assert.equal(workflow.jobs['test-e2e'].strategy['max-parallel'], 6);
   assert.equal(workflow.jobs['validate-cluster-mesh'].strategy['max-parallel'], 10);
   for (const [id, rows] of Object.entries(sourceMatrices({ global: 'true' }))) {
@@ -658,4 +658,11 @@ test('legitimately unselected jobs do not block', () => {
   });
   assert.equal(verdict.ok, true);
   assert.deepEqual(verdict.unselected, ['e2e-vscode']);
+});
+
+test('every job listing in the workflow asks for at most 30 jobs per page (GitHub answers 502 on larger pages of a re-run)', () => {
+  const source = fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const calls = source.split('listJobsForWorkflowRunAttempt').slice(1).map(rest => Number(rest.match(/per_page: (\d+)/)?.[1]));
+  assert.ok(calls.length >= 4);
+  assert.ok(calls.every(size => size > 0 && size <= 30), `job page sizes: ${calls.join(', ')}`);
 });

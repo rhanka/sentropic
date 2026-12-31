@@ -1,5 +1,6 @@
 @import '@sentropic/design-system-themes/css/entropic.css';
 @import './selection/review.css';
+@import './compact-page-list.css';
 
 * { box-sizing: border-box; }
 :root[data-st-theme] {
@@ -26,18 +27,17 @@ h1 { font-size: 1.875rem; }
 h2 { font-size: 1.25rem; }
 p { margin: 0; }
 
-.workspace-header, .page-actions {
+.page-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--st-spacing-2) var(--st-spacing-3);
 }
 
-.workspace-header { justify-content: space-between; }
 .app-surface .st-button, .signin-link.st-link, .page-actions .st-link { min-height: 2.75rem; }
 .page-actions .st-link { display: inline-flex; align-items: center; }
 
-.workspace, .legacy-upload {
+.legacy-upload {
   display: grid;
   align-items: start;
   gap: var(--st-spacing-4);
@@ -45,17 +45,15 @@ p { margin: 0; }
   padding: var(--st-spacing-4);
 }
 
-.workspace { max-width: 72rem; }
 .legacy-upload { max-width: 42rem; }
 
-.panel.st-card, .page-card.st-card, .workspace-pages {
+.panel.st-card {
   display: grid;
   gap: var(--st-spacing-4);
   min-width: 0;
   line-height: 1.5;
+  justify-items: start;
 }
-
-.panel.st-card, .page-card.st-card { justify-items: start; }
 
 .field-stack {
   display: grid;
@@ -88,19 +86,12 @@ p { margin: 0; }
   outline-offset: 2px;
 }
 
-.page-list, .access-list {
+.access-list {
   list-style: none;
   margin: 0;
   padding: 0;
   width: 100%;
 }
-
-.page-list {
-  display: grid;
-  gap: var(--st-spacing-3);
-}
-
-.page-list .st-link { font-weight: 600; }
 
 .reader-surface {
   display: grid;
@@ -134,7 +125,8 @@ p { margin: 0; }
 }
 /* In 0.75.1 controls="none" only covers popovers. Keep panel mode and its
    capture prompt, cancel and composer. Standalone documents have no bar. */
-.site-bar ~ .reader .reader-review .st-review-layer__flow > button:first-child { display: none; }
+.reader-with-header .reader-review .st-review-layer__flow > button:first-child { display: none; }
+.reader-header-detached .reader-review.marked iframe.published-page { width: 100%; }
 .reader-error, .header-feedback {
   position: absolute;
   inset-inline: var(--st-spacing-4);
@@ -173,10 +165,6 @@ main.reader .reader-error a {
 .reader.navigation-pending { grid-template-rows: auto minmax(0, 1fr); }
 .reader.agent-missing.navigation-pending { grid-template-rows: auto auto minmax(0, 1fr); }
 .reader-navigation { grid-row: 1; justify-self: stretch; margin: var(--st-spacing-2) var(--st-spacing-4); }
-/* Bound host of the confirmation's « Annuler » (Reader.svelte focuses the safe
-   choice through it). display: contents keeps the button itself the flex item of
-   the notice's actions row, so the confirmation lays out exactly as before. */
-.reader-navigation-cancel { display: contents; }
 .reader.agent-missing > .reader-navigation { grid-row: 2; }
 .reader.navigation-pending > .reader-review { grid-row: 2; }
 .reader.agent-missing.navigation-pending > .reader-review { grid-row: 3; }
@@ -213,6 +201,7 @@ main.reader .reader-error a {
 }
 .share-owner-role { grid-column: 3 / -1; justify-self: end; }
 .access-list .st-button { min-width: 2.75rem; padding-inline: var(--st-spacing-2); }
+.access-list .share-remove { min-width: 44px; min-height: 44px; }
 .share-footer {
   display: flex;
   flex-wrap: wrap;
@@ -225,9 +214,86 @@ main.reader .reader-error a {
 }
 .share-footer [role="status"] { flex-basis: 100%; }
 
-@media (max-width: 25rem) {
-  .share-form { gap: var(--st-spacing-1); }
-  .share-form > .st-button { padding-inline: var(--st-spacing-2); }
+.share-dialog.st-modal { max-height: calc(100dvh - 2rem); }
+.access-list > .access-general {
+  grid-template-areas: "icon label select select";
+  row-gap: 0;
+}
+.access-list > .access-general[data-state] { grid-template-areas: "icon label select select" "icon state select select"; }
+.access-icon {
+  grid-area: icon;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  color: var(--st-semantic-text-secondary);
+  background: color-mix(in srgb, var(--st-semantic-text-secondary) 12%, transparent);
+}
+.access-icon[data-alert] {
+  color: var(--st-semantic-feedback-error);
+  background: color-mix(in srgb, var(--st-semantic-feedback-error) 12%, transparent);
+}
+.access-label { grid-area: label; }
+.access-list > .access-general > .access-choice { grid-area: select; justify-self: stretch; }
+.access-state { grid-area: state; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; margin-block-start: .125rem; }
+.access-state .st-tag--error {
+  color: color-mix(in oklab, var(--st-semantic-feedback-error) 78%, var(--st-semantic-text-primary));
+  background: color-mix(in oklab, var(--st-semantic-feedback-error) 12%, var(--st-component-overlay-surface));
+}
+.share-dialog .access-state .st-button { position: relative; min-height: 2rem; }
+.access-state .st-button::after { content: ""; position: absolute; inset: -.375rem; }
+.share-footer > .st-button { margin-inline-start: auto; }
+
+@media (width >= 600px) {
+  .access-list:has(> .access-general) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: var(--st-spacing-2); }
+  .access-list:has(> .access-general) > li { grid-column: 1 / -1; grid-template-columns: subgrid; }
+  .access-list:not([data-alone]) > .access-general { grid-template-areas: "icon label select ."; }
+  .access-list:not([data-alone]) > .access-general[data-state] { grid-template-areas: "icon label select ." "icon state select ."; }
+}
+@media (width < 600px) {
+  .share-form { grid-template-columns: minmax(0, 1fr) auto; }
+  .share-form .share-search { position: relative; grid-column: 1 / -1; }
+  .access-list > li:has(> .st-field) { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .access-list > li > .st-field { grid-area: 2 / 2; justify-self: start; }
+  .access-list > li:has(> .st-field) > .share-remove { grid-area: 1 / 3; }
+  .access-list > .access-general { grid-template-areas: "icon label select"; }
+  .access-list > .access-general[data-state] { grid-template-areas: "icon label select" ". state state"; }
+  .access-choice .st-select { padding-inline-end: .75rem; }
+  .access-state:has(.st-button) { margin-block-start: .5rem; }
+  .share-footer > .st-button { flex: 1 1 100%; }
+}
+
+:root[data-pointer] .st-select:focus-visible {
+  border-color: var(--st-component-control-border, var(--st-semantic-border-subtle));
+  outline: none;
+  box-shadow: var(--st-component-control-anatomy-field-underline, none);
+}
+
+.st-modal__backdrop:has(> .public-access-dialog) { z-index: calc(var(--st-component-overlay-zIndex, 90) + 1); }
+.st-modal.public-access-dialog { width: min(100%, 26rem); text-align: center; }
+.public-access-dialog .st-modal__close { display: none; }
+.public-access-dialog .st-modal__header { flex-direction: column; align-items: center; gap: .5rem; }
+.public-access-details { display: grid; gap: .5rem; color: var(--st-semantic-text-secondary); }
+.public-access-details :is(p, strong) { text-wrap: balance; }
+.public-access-details strong { color: var(--st-semantic-text-primary); font-weight: 600; }
+.public-access-value {
+  min-width: 0;
+  padding: .625rem .75rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  background: var(--st-semantic-surface-subtle);
+  color: var(--st-semantic-text-primary);
+  border: 1px solid var(--st-semantic-border-subtle);
+  border-radius: var(--st-radius-sm);
+  font: .875rem/1.5 ui-monospace, monospace;
+}
+.public-access-address { overflow: visible; white-space: normal; overflow-wrap: anywhere; text-align: center; }
+.public-access-dialog .st-modal__footer { display: grid; grid-template-columns: 1fr 1fr; }
+.public-access-dialog .st-modal__footer .st-button { padding-inline: .375rem; white-space: nowrap; }
+.public-access-dialog .st-modal__footer:has(> :only-child) { grid-template-columns: minmax(auto, 50%); justify-content: center; }
+@media (width < 768px) {
+  .public-access-dialog .st-modal__footer:has(> :only-child) { grid-template-columns: 1fr; }
 }
 
 .landing {
@@ -265,8 +331,5 @@ main.reader .reader-error a {
 }
 
 @media (min-width: 55rem) {
-  .workspace { gap: var(--st-spacing-6); padding-block: var(--st-spacing-6); }
-  .workspace { grid-template-columns: minmax(18rem, 2fr) minmax(0, 3fr); }
-  .workspace-header { grid-column: 1 / -1; }
   .panel.st-card { padding: var(--st-spacing-6); }
 }

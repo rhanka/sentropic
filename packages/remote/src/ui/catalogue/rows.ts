@@ -20,6 +20,10 @@ export interface Entry {
   readonly unread?: boolean;
   /** The requests read in the open conversation. */
   readonly pending?: number;
+  /** Its conversation is on screen, whatever the list says. */
+  readonly read?: boolean;
+  /** Its conversation was read here, under this same share. */
+  readonly known?: boolean;
 }
 
 // The sign of each state, as in the pane of h2a, and its name. Red is « needs you », and nothing else is red.
@@ -90,6 +94,25 @@ function noteOf(doc: Document, { row, away }: Entry, state: State): string {
   return key ? t(doc, key) : WORDS.has(word) ? '' : word;
 }
 
+/** The tools whose conversation can be read here. */
+const READS = /^(claude|codex|vibe|muse)$/i;
+/** A session that runs, and that opens. */
+const runs = (entry: Entry) => !closed(entry) && !entry.away && stateOf(entry) !== 'finished';
+/** Its workstation refuses its conversation. */
+const unreadable = (entry: Entry) => entry.row.canRead === false && !entry.read && runs(entry);
+/** Its workstation has not said yet. One that says nothing of any session is not judged. */
+const unconfirmed = (entry: Entry) => entry.row.canRead === undefined && entry.row.canSend !== undefined && !entry.known &&
+  READS.test(agentOf(entry.row)) && runs(entry);
+
+/** What the person has to know before a tap. A finished session and one of an absent workstation have their own look. */
+function markOf(doc: Document, entry: Entry, state: State): ChatSession['mark'] {
+  if (entry.row.excluded) return { text: t(doc, 'sessions.sharingOff'), alone: true };
+  if (state === 'finished' || entry.away) return undefined;
+  if (!openable(entry.row)) return { text: t(doc, 'sessions.unavailable'), alone: true };
+  if (unreadable(entry)) return { text: t(doc, 'sessions.unreadable'), alone: state === 'unknown', shown: 'wide' };
+  return unconfirmed(entry) ? { text: t(doc, 'sessions.unconfirmed'), alone: false, shown: 'never' } : undefined;
+}
+
 /** The means of a session and the work around it. A finished one has none any more, and nobody follows one that does not open. */
 const figuresOf = (entry: Entry): Partial<Measured> =>
   entry.away || !openable(entry.row) || stateOf(entry) === 'finished' ? {} : measured(entry.row);
@@ -117,7 +140,9 @@ export function legendOf(doc: Document, entries: readonly Entry[]): string {
   if (shown.some(({ messages, gateway, jobs }) => messages !== undefined || gateway || jobs)) keys.push('sessions.sampled');
   if (shown.some(({ jobs }) => jobs?.open && jobs.attention)) keys.push('sessions.overlap');
   if (shown.some(({ seat }) => seat)) keys.push('sessions.seats');
-  return t(doc, keys);
+  const count = entries.filter(unreadable).length;
+  const some = count ? t(doc, count === 1 ? 'sessions.unreadableOne' : 'sessions.unreadableMany', { count }) : '';
+  return [[some, t(doc, keys)].filter(Boolean).join(' '), entries.length ? t(doc, 'sessions.sharedOnly') : ''].filter(Boolean).join('\n');
 }
 
 export function nameOf(doc: Document, { row, named }: Pick<Entry, 'row' | 'named'>): string {
@@ -131,6 +156,10 @@ export function nameOf(doc: Document, { row, named }: Pick<Entry, 'row' | 'named
  */
 export function sessionGroups(doc: Document, entries: readonly Entry[], omitted: number, held: readonly ChatSessionGroup[] = []): ChatSessionGroup[] {
   const localIds = new Map(entries.map(({ nodeId, row, id }) => [JSON.stringify([nodeId, row.sid]), id]));
+  // The site lists by identifier when it connects: a session that comes later takes the same place at once.
+  const ranks = new Map([...entries].sort((left, right) =>
+    Number(left.nodeId > right.nodeId) - Number(left.nodeId < right.nodeId) || Number(left.row.sid > right.row.sid) - Number(left.row.sid < right.row.sid))
+    .map(({ id }, index) => [id, index]));
   const titles = entries.map((entry) => nameOf(doc, entry));
   const stations = new Set(entries.map(({ nodeId }) => nodeId)).size > 1;
   const places = new Map(held.flatMap((group) => group.sessions.map(({ id }, index) => [id, { group: group.id, index }] as const)));
@@ -153,6 +182,8 @@ export function sessionGroups(doc: Document, entries: readonly Entry[], omitted:
       parentId: row.parentSid && localIds.get(JSON.stringify([entry.nodeId, row.parentSid])),
       portfolioName: readable(row.portfolioName, row.portfolioId) || undefined,
       portfolioId: typeof row.portfolioId === 'string' && row.portfolioId.trim() ? row.portfolioId : undefined,
+      portfolioOrder: row.portfolioOrder, repoId: row.repoId, repoOrder: row.repoOrder,
+      received: ranks.get(id), unshared: row.excluded || undefined, mark: markOf(doc, entry, status),
       // A repository label is specific to this share, even when a personal workspace ID is shared.
       workspaceId: workspace ? row.workspaceId : undefined, workspaceName: workspace || readable(row.workspaceLabel, row.workspaceId),
       id, title, agent: agentOf(row) || undefined, status, note: noteOf(doc, entry, status) || undefined, disabled: closed(entry),

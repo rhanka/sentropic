@@ -598,6 +598,7 @@ for (const name of ['manifest.json', 'comments/manifest.json']) {
   for (const { file } of JSON.parse(readFileSync(mesh + '/' + name)).assets)
     copy(mesh + '/' + file, 'storage/postgres/' + file);
 }
+copy(mesh + '/domains/001-domains.sql', 'storage/postgres/domains/001-domains.sql');
 
 // Same lazy entry points and adapters, with only the database driver replaced.
 // Keep this test bundle out of the production copy.

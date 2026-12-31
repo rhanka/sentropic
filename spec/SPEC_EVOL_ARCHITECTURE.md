@@ -114,7 +114,7 @@ Corrected after round-2 falsification against `origin/main`.
   is unwired as a common spine in `api/` (though `comments` wraps its events
   in `EventEnvelope` and chat-core exposes an `EventSink`). No audit table
   exists (only chat tracing).
-- Engram: NOT a package in this repo. External `engram@0.7.10` with a
+- Engram: NOT a package in this repo. External `@sentropic/engram@0.7.10` with a
   planned fusion (`plan/34-BRANCH_feat-engram-fusion.md`, Lot 0 npm
   transfer-vs-republish fork unresolved); federated via `stp knowledge`.
   `SPEC_VOL_ENGRAM.md` records a non-goal "no chat-core/flow runtime usage";
@@ -398,7 +398,7 @@ gates ARCH-06.
 Recommended boundary:
 
 - `@sentropic/engram` remains standalone and CLI-consumable (today: external
-  `engram`, federated as `stp knowledge`).
+  `@sentropic/engram`, federated as `stp knowledge`).
 - A workspace indexing job invokes engram over repo/docs/artifacts and stores
   graph outputs as workspace knowledge artifacts. Execution locus: indexing
   runs on remotes/runners that hold the repo checkout — the control plane has

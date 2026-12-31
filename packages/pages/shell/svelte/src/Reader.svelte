@@ -1,26 +1,42 @@
 <script lang="ts">
   import ReviewCapture from './selection/ReviewCapture.svelte';
-  import { onMount, tick, untrack } from 'svelte';
+  import DialogActions from './DialogActions.svelte';
+  import { onMount, setContext, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { Alert, Button, REVIEW_LABELS_FR, CommentComposer, CommentLayer, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
-  import { readerAnchorLabel } from './comment-labels.ts';
+  import { readerAnchorLabel } from './reader-anchor-label.ts';
+  import { approveCommentContext, hiddenCharactersMessage, type ApproveComment } from './comment-labels.ts';
+  import { sameCommentText } from '../../../core/src/review/origin.ts';
   import type { Account, ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
   import { locale, translate } from './locale.ts';
   import { controlReaderBridge, type ReaderBridge } from './reader-bridge.ts';
   import { CommentsRequestError, fetchCommentsContext, openReaderComments, retryCommentRead, type ReaderComments, type ReaderRow } from './reader-comments.ts';
+  import { createCommentsWait } from './reader-comments-wait.ts';
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
+  import { createReaderFollow, normalizeFollow, normalizeWrites, type ReaderFollow, type ReaderFollowState } from './reader-follow.ts';
   import { publishedFrameUrl } from './reader-location.ts';
   import { destinationPath, readLinkRequest, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
   import { connectReviewFrame, createUnattachedSource } from './review-frame.ts';
+  import { headerReplies, peekLimiter, readHeaderMessage } from './reader-header.ts';
+  import type { PeekRequest } from '../../../core/src/header-contract.ts';
+  import { createDraftStore, type OrphanDraft, type ParkedDraft } from './selection/drafts.ts';
 
-  // A pending `pages.navigate.v1` request keeps the exact binding it was read
+  // A link that waits for an answer keeps the exact binding it was read
   // from, so an explicit confirm can prove the request still holds before the
-  // shell leaves the page for the configured site.
-  type PendingNavigation = { request: NavigationRequest; frame: Window; targetOrigin: string; releaseId: string };
+  // shell opens it: another page (`request`) or another site (`url`).
+  type LinkTarget = { request: NavigationRequest; url?: undefined } | { url: string; request?: undefined };
+  type PendingNavigation = LinkTarget & { losesText: boolean; frame: Window; targetOrigin: string; releaseId: string };
 
-  let { gate = $bindable(), accountReady, onLegacyAccount, panelOpen = $bindable(false), openThreadCount = $bindable<number | null | 'unavailable'>(null) }: {
+  let { gate = $bindable(), accountReady, onLegacyAccount, panelOpen = $bindable(false),
+    openThreadCount = $bindable<number | null | 'unavailable'>(null),
+    headerPinned = true, headerHidden = false, standalone = false, onHeaderRequest, headerRequired = $bindable(false) }: {
     gate?: ReaderGate;
+    headerPinned?: boolean;
+    headerHidden?: boolean;
+    standalone?: boolean;
+    onHeaderRequest?: (via: PeekRequest['via']) => void;
+    headerRequired?: boolean;
     onLegacyAccount: (account: Account) => void;
     accountReady: ReturnType<typeof siteLogin.siteAccount>;
     // Shell-held panel request (the header « Commentaires » button opens the
@@ -49,6 +65,23 @@
   const layerSource = $derived(anchorSource ?? (reading && gate?.commentsEnabled
     ? createUnattachedSource(gate.releaseId, agentMissing) : null));
   let reviewAccess = $state<{ principal: string; canComment: boolean; canModerate: boolean; lifecycle: boolean }>();
+  // The listener line of the page, for its owner only: the panel shows it,
+  // and a moved writes mark loads the comments again.
+  let followState = $state<ReaderFollowState | null>(null);
+  let followPoll: ReaderFollow | undefined;
+  $effect(() => { const open = panelOpen; followPoll?.setOpen(open); });
+  // Unsent texts live here, not in ReviewCapture: a republication unmounts
+  // the reading view, and only the Reader outlives it. `writing` counts the
+  // sends in flight (a reply, a block, the whole page), so a field created
+  // during a send cannot resurrect a text the answer has just emptied.
+  const drafts = createDraftStore();
+  let keptDraftVersion = $state(0);
+  let parked = $state.raw<ParkedDraft>();
+  let orphans = $state<OrphanDraft[]>([]);
+  let focusKey = $state<string>();
+  let writing = $state(0);
+  // Retry ids for lost answers, kept across releases for the same signer.
+  const retryDrafts = new Map<string, object>();
   let comments = $state<ReaderRow[]>([]);
   let commentsClient = $state<ReaderComments>();
   let commentError = $state('');
@@ -70,9 +103,15 @@
   let retryComments = $state<() => Promise<void>>();
   let commentsRetrying = $state(false);
   // Says that the comments are not there when they take longer; comments that arrive later still show.
-  const COMMENTS_MS = 4500;
-  let commentsLate: ReturnType<typeof setTimeout> | undefined;
+  // One wait for the context and the listing; the button asks again for the one that is missing.
   let lateRetry: () => Promise<void>;
+  const commentsWait = createCommentsWait(() => {
+    if (disposed) return;
+    commentError = commentsLoadError(undefined);
+    commentsFailed = true;
+    retryComments = lateRetry;
+    commentsRetrying = false;
+  });
   let reviewMode = $state<ReviewMode>('view');
   // Write callbacks stay withheld unless the context grants them: read-only
   // readers see threads but no composer and no lifecycle buttons (PR #53 M1),
@@ -90,19 +129,21 @@
     if (!panelOpen) invoker = pin;
   }
   function commentsButton() {
+    if (headerHidden) return publishedFrame;
     return document.querySelector<HTMLElement>('.reader-surface .site-control[aria-expanded]:not([aria-haspopup])');
   }
   function closePanel() {
+    if (writing) return;
     panelOpen = false;
     activeId = null;
     const previous = invoker;
     void tick().then(() => {
-      if (!panelOpen) (previous?.isConnected ? previous : commentsButton())?.focus({ preventScroll:true });
+      if (!panelOpen) (previous?.isConnected && !previous.closest('[inert]') ? previous : commentsButton())?.focus({ preventScroll:true });
     });
     invoker = undefined;
   }
   export function toggleComments() {
-    if (composer || capture?.drafting()) return;
+    if (composer || capture?.drafting() || writing) return;
     if (panelOpen) return closePanel();
     invoker = commentsButton() ?? undefined;
     panelOpen = true;
@@ -117,7 +158,14 @@
   const canModerate = $derived(reviewAccess?.canModerate === true && reviewAccess.lifecycle);
   const currentUser = $derived({
     actorId: reviewAccess?.principal ?? '', kind: 'human' as const,
-    displayLabel: $translate('Vous', 'You'), color: '#64748b',
+    displayLabel: $translate('Moi', 'You'), color: '#64748b',
+  });
+  // The session account's own name (the one the site header shows), used as
+  // the own-author label when /labels omits the own principal, so my avatar
+  // carries my initials instead of « Moi »/« You ». Never an e-mail.
+  const ownName = $derived.by(() => {
+    const name = account?.displayName?.trim();
+    return name && !name.includes('@') ? name : undefined;
   });
   // Keep the header badge on the distinct open threads of the listing, but
   // report null (loading) until the first listing settles: the pre-listing
@@ -166,6 +214,7 @@
   let autoConsentUsed = 0;
   const autoConsentAttempts = 2;
   let error = $state('');
+  $effect(() => { headerRequired = !reading && (!!error || !!(gate?.consentRequired && (account?.readOnly || consentFailed))); });
   let handleMessage: ReaderBridge | undefined;
   let renewal: ReturnType<typeof setTimeout> | undefined;
   // Renewal bookkeeping. A mobile tab runs no timer while it sleeps, and its
@@ -177,7 +226,7 @@
   let lastAttempt = 0;
   let refreshing = false;
   // The panel opens when it can tell: a listing arrived, and its threads have a source to go by.
-  const panelReady = $derived(commentsListed && (layerSource !== null || comments.length === 0));
+  const panelReady = $derived((commentsListed || comments.length > 0) && (layerSource !== null || comments.length === 0));
   // Dismissed banner stays dismissed for this page view: only a new gate
   // (openRelease) clears it, never a re-arm within the same view.
   let agentBannerDismissed = $state(false);
@@ -188,9 +237,37 @@
   const agentBannerShown = $derived(reading && agentMissing && gate?.commentsEnabled && !agentBannerDismissed);
   let frameKey = $state(0);
   let publishedFrame = $state<HTMLIFrameElement>();
-  // Bound host of the confirmation's safe choice (« Annuler », see the focus
-  // effect below): the design-system Button exposes no element reference.
-  let cancelHost = $state<HTMLSpanElement>();
+  export function focusFrame() {
+    publishedFrame?.focus({ preventScroll: true });
+  }
+  function headerTarget() {
+    if (publishedFrame?.isConnected && gate) {
+      return { frame: publishedFrame, origin: gate.targetOrigin, release: gate.releaseId };
+    }
+  }
+  const replies = headerReplies(headerTarget, () => !standalone && headerPinned);
+  const allowPeek = peekLimiter();
+  // Leave traffic must not consume the frame's reveal budget.
+  const allowLeave = peekLimiter();
+  $effect(() => { replies.changed(!standalone && headerPinned); });
+
+  function receiveHeaderRequest(event: MessageEvent) {
+    const target = headerTarget();
+    if (!target) return;
+    const request = readHeaderMessage(event, {
+      frame: target.frame.contentWindow, targetOrigin: target.origin, reading: true,
+    });
+    if (request === 'hello') return replies.hello(target);
+    if (!request || standalone) return;
+    if (request === 'leave') {
+      if (allowLeave(performance.now())) onHeaderRequest?.(request);
+      return;
+    }
+    if (request === 'shortcut' && document.activeElement !== target.frame) return;
+    if (request === 'tap' && headerPinned) return;
+    if (allowPeek(performance.now())) onHeaderRequest?.(request);
+  }
+  let navigationNotice = $state<HTMLDivElement>();
   // Raw state: the snapshot holds the published frame's Window, which must
   // never be proxied.
   let pendingNavigation = $state.raw<PendingNavigation | null>(null);
@@ -205,6 +282,7 @@
 
   onMount(() => {
     const onMessage = (event: MessageEvent) => {
+      receiveHeaderRequest(event);
       offerNavigation(event);
       openLink(event);
       void handleMessage?.(event);
@@ -227,8 +305,11 @@
       disposed = true;
       pendingNavigation = null;
       stopReview?.();
+      followPoll?.stop();
       agentPresence.reset();
+      commentsWait.end();
       clearTimeout(renewal);
+      replies.stop();
       handleMessage?.stop();
       window.removeEventListener('message', onMessage);
       window.removeEventListener('keydown', onKeydown);
@@ -245,29 +326,44 @@
   function followHash() {
     const target = publishedFrame?.contentWindow;
     // A cleared fragment replaces with a bare `#`: dropping it outright reloads the page.
-    if (target && gate) target.location.replace(publishedFrameUrl(gate.targetOrigin, location.hash) + (location.hash.length > 1 ? '' : '#'));
+    if (target && gate) target.location.replace(publishedFrameUrl(gate.targetOrigin, location.hash, standalone) + (location.hash.length > 1 ? '' : '#'));
   }
 
-  // Shell-owned confirmation for the cross-bundle navigation a published
-  // artifact posts (`pages.navigate.v1`). The frame never moves the tab: a
-  // bound request only arms a confirmation naming its destination.
+  // The frame never moves the tab: it posts `pages.navigate.v1`, and a click
+  // opens the page it names. A script of the page gets nothing without a click
+  // (user activation reaches the shell). The shell asks only when a text that
+  // was not sent would be lost, or when the instance wants a question.
   function offerNavigation(event: MessageEvent) {
     const frame = publishedFrame?.contentWindow;
     const request = readNavigationRequest(event, { frame, targetOrigin: gate?.targetOrigin, reading });
     if (!request || !frame || !gate) return;
+    openTarget({ request }, frame);
+  }
+
+  function openTarget(target: LinkTarget, frame: Window) {
     // One pending confirmation at a time: a later request cannot replace the
     // destination the reader is already being asked to accept.
-    if (pendingNavigation) return;
-    pendingNavigation = { request, frame, targetOrigin: gate.targetOrigin, releaseId: gate.releaseId };
+    if (!gate || pendingNavigation || navigator.userActivation?.isActive !== true) return;
+    const losesText = target.request !== undefined && drafts.hasText();
+    if (gate.confirmLinks || losesText) {
+      pendingNavigation = { ...target, losesText, frame, targetOrigin: gate.targetOrigin, releaseId: gate.releaseId };
+    } else openNow(target);
+  }
+
+  function openNow({ request, url }: LinkTarget) {
+    // Destination authorization and consent run on the destination page; the
+    // shell only opens the configured site, in this same tab, with no query.
+    if (request) location.assign(destinationHref(request));
+    else window.open(url, '_blank', 'noopener,noreferrer');
   }
 
   // A link of the page to another site opens in a new tab. The frame has no popups; the reader opens the tab, without
   // `opener` or referrer, so the other site learns nothing of the page. A click in the frame counts as a click here
   // (user activation), and opening the tab uses it up: a script of the page gets no tab without a click, and one at most.
   function openLink(event: MessageEvent) {
-    const url = readLinkRequest(event, { frame: publishedFrame?.contentWindow, targetOrigin: gate?.targetOrigin, reading }, location.hostname);
-    if (!url || navigator.userActivation?.isActive !== true) return;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    const frame = publishedFrame?.contentWindow;
+    const url = readLinkRequest(event, { frame, targetOrigin: gate?.targetOrigin, reading }, location.hostname);
+    if (url && frame) openTarget({ url }, frame);
   }
 
   function confirmNavigation() {
@@ -279,9 +375,7 @@
     // frame that is mounted now.
     if (!pending || !reading || !gate) return;
     if (frame !== pending.frame || gate.targetOrigin !== pending.targetOrigin || gate.releaseId !== pending.releaseId) return;
-    // Destination authorization and consent run on the destination page; the
-    // shell only opens the configured site, in this same tab, with no query.
-    location.assign(destinationHref(pending.request));
+    openNow(pending);
   }
 
   // The URL parser trims trailing spaces from its input, so a fragment authored
@@ -307,7 +401,7 @@
   // bound host, never a document-wide button order.
   $effect(() => {
     if (!pendingNavigation) return;
-    cancelHost?.querySelector<HTMLButtonElement>('button')?.focus();
+    navigationNotice?.querySelector<HTMLButtonElement>('[data-modal-initial-focus]')?.focus();
   });
 
   // A pending confirmation belongs to one binding: replacing the frame,
@@ -361,6 +455,7 @@
   // restored from the page cache) renews at once when a renewal is due or the
   // previous attempt did not complete (pending failure or no nonce yet).
   function wake() {
+    followPoll?.setVisible(document.visibilityState === 'visible');
     if (document.visibilityState === 'hidden' || !artifactId || disposed || refreshing) return;
     if (!gate || gate.consentRequired) return;
     const due = reading && Date.now() - Math.max(lastActive, lastAttempt) >= renewAfter;
@@ -401,9 +496,23 @@
         return;
       }
       if (disposed) return;
-      if (access.releaseId !== gate?.releaseId || access.consentRequired !== gate?.consentRequired) {
+      const personChanged = gate !== undefined && gate.principal !== undefined && access.principal !== undefined
+        && gate.principal !== access.principal;
+      if (access.releaseId !== gate?.releaseId || access.consentRequired !== gate?.consentRequired || personChanged) {
+        // A send in flight owns its field until the answer: opening the new
+        // version now would recreate fields from a store the answer is about
+        // to empty, and the text could be sent twice.
+        if (writing) return schedule(1_000);
         reading = false;
         error = '';
+        if (personChanged) {
+          drafts.clearAll();
+          parked = undefined;
+          orphans = [];
+          focusKey = undefined;
+          retryDrafts.clear();
+          resetReview();
+        }
         openRelease(artifactId, access);
       }
       if (gate?.consentRequired) admit();
@@ -418,7 +527,9 @@
   }
 
   function openRelease(id: string, access: ReaderGate) {
-    resetReview();
+    focusKey = document.activeElement?.closest?.('[data-draft-key]')?.getAttribute('data-draft-key') ?? undefined;
+    capture?.stash();
+    resetReview(true);
     agentBannerDismissed = false;
     handleMessage?.stop();
     handleMessage = controlReaderBridge(
@@ -450,18 +561,23 @@
     gate = access;
   }
 
-  function resetReview() {
+  function resetReview(preservePanel = false) {
     stopReview?.();
+    followPoll?.stop();
+    followPoll = undefined;
+    followState = null;
     stopReview = undefined;
     anchorSource = null;
     selectionFailed = false;
     reviewAccess = undefined;
     commentsClient = undefined;
-    comments = [];
-    activeId = null;
+    if (!preservePanel) {
+      comments = [];
+      activeId = null;
+      panelOpen = false;
+    }
     commentError = '';
     commentErrorSignIn = false;
-    panelOpen = false;
     contextDone = false;
     commentsStarted = false;
     commentsSettled = false;
@@ -469,8 +585,7 @@
     commentsListed = false;
     retryComments = undefined;
     commentsRetrying = false;
-    clearTimeout(commentsLate);
-    commentsLate = undefined;
+    commentsWait.end();
     reviewMode = 'view';
     reviewGeneration += 1;
     agentPresence.reset();
@@ -479,45 +594,49 @@
   // Only the last listing, and the last context, asked for may change the page: an older one can end after it.
   let lastListing = 0;
   let lastOpening = 0;
+  // A write whose answer was lost may still be saved: the next receipt row must not skip the listing.
+  let writeUncertain = false;
 
-  // One time for the context and the listing; the button asks again for the one that is missing.
   function expectComments(retry: () => Promise<void>) {
     lateRetry = retry;
-    commentsLate ??= setTimeout(() => {
-      if (disposed) return;
-      commentError = commentsLoadError(undefined);
-      commentsFailed = true;
-      retryComments = lateRetry;
-    }, COMMENTS_MS);
+    commentsWait.begin();
   }
 
-  function commentsAnswered() {
-    clearTimeout(commentsLate);
-    commentsLate = undefined;
-  }
-
+  // A try that is late gives the button back, so an older try can end during the current one.
+  let lastTry = 0;
   async function tryCommentsAgain() {
     if (!retryComments || commentsRetrying) return;
-    const generation = reviewGeneration;
+    const turn = ++lastTry;
     commentsRetrying = true;
-    try { await retryComments(); } finally { if (generation === reviewGeneration) commentsRetrying = false; }
+    try { await retryComments(); } finally { if (turn === lastTry) commentsRetrying = false; }
   }
 
-  async function reloadComments() {
+  async function reloadComments(afterApproval = false) {
     const client = commentsClient;
     if (!client || disposed) return;
     const generation = reviewGeneration;
     const turn = ++lastListing;
+    const uncertain = writeUncertain;
     const awaited = () => !disposed && generation === reviewGeneration && turn === lastListing;
     expectComments(reloadComments);
     try {
-      const rows = await client.list(awaited);
+      const rows = await client.list(awaited, () => { if (awaited()) commentsWait.answered(); });
       if (awaited()) {
+        const known = new Map(comments.map(row => [row.id, row]));
+        if (afterApproval || rows.some(row => {
+          if (row.origin !== 'ai' && row.origin !== 'ai_approved') return false;
+          const before = known.get(row.id);
+          return before?.revision !== row.revision || before?.origin !== row.origin;
+        })) {
+          drafts.markKept();
+          keptDraftVersion++;
+        }
         comments = rows;
         commentsListed = true;
         commentsFailed = false;
         commentError = '';
         commentErrorSignIn = false;
+        if (uncertain) writeUncertain = false;
       }
     } catch (cause) {
       if (awaited()) {
@@ -528,7 +647,7 @@
       }
     } finally {
       if (awaited()) {
-        commentsAnswered();
+        commentsWait.end();
         commentsSettled = true;
       }
     }
@@ -537,7 +656,7 @@
   function commentsLoadError(cause: unknown): string {
     const t = get(translate);
     if (cause instanceof CommentsRequestError && cause.status === 401) {
-      return t('Reconnectez-vous pour voir les commentaires.', 'Sign in to view comments.');
+      return t('Reconnecte-toi pour voir les commentaires.', 'Sign in to view comments.');
     }
     return t('Les commentaires n’ont pas pu être chargés.', 'The comments could not be loaded.');
   }
@@ -548,13 +667,14 @@
     const t = get(translate);
     if (kind === 'edit' || kind === 'delete') {
       const { status, code } = cause instanceof CommentsRequestError ? cause : { status: 0, code: '' };
-      if (code === 'thread_closed') return t('Ce fil est fermé. Rouvrez-le d’abord.', 'This thread is closed. Reopen it first.');
-      if (code === 'not_author') return t('Ce commentaire n’est pas le vôtre.', 'This comment is not yours.');
-      if (status === 401) return t('Reconnectez-vous, puis réessayez.', 'Sign in again, then retry.');
+      if (code === 'hidden_characters') return hiddenCharactersMessage[get(locale)];
+      if (code === 'thread_closed') return t('Ce fil est fermé. Rouvre-le d’abord.', 'This thread is closed. Reopen it first.');
+      if (code === 'not_author') return t('Ce commentaire n’est pas le tien.', 'This comment is not yours.');
+      if (status === 401) return t('Reconnecte-toi, puis réessaie.', 'Sign in again, then retry.');
       // The server answers alike for a comment already deleted and for a right withdrawn since the page was opened.
-      if (status === 403 || status === 404) return t('Ce commentaire n’existe plus, ou vous n’avez plus le droit de le changer.',
+      if (status === 403 || status === 404) return t('Ce commentaire n’existe plus, ou tu n’as plus le droit de le changer.',
         'This comment no longer exists, or you may no longer change it.');
-      if (status === 409) return t('Ce commentaire a changé entre-temps. Vérifiez-le, puis réessayez.', 'This comment changed in the meantime. Check it, then retry.');
+      if (status === 409) return t('Ce commentaire a changé entre-temps. Vérifie-le, puis réessaie.', 'This comment changed in the meantime. Check it, then retry.');
       if (code !== 'body_too_large' && status !== 413) return kind === 'edit'
         ? t('Le commentaire n’a pas pu être modifié.', 'The comment could not be edited.')
         : t('Le commentaire n’a pas pu être supprimé.', 'The comment could not be deleted.');
@@ -572,14 +692,14 @@
     // of PR #53 MINOR 2). The 413 path stays action-independent: it names the
     // whole 64 Kio request, whatever the action.
     if (cause.status === 401) {
-      if (kind === 'resolve') return t('Reconnectez-vous pour résoudre le fil.', 'Sign in to resolve the thread.');
-      if (kind === 'reopen') return t('Reconnectez-vous pour rouvrir le fil.', 'Sign in to reopen the thread.');
-      return t('Reconnectez-vous pour publier un commentaire.', 'Sign in to post a comment.');
+      if (kind === 'resolve') return t('Reconnecte-toi pour résoudre le fil.', 'Sign in to resolve the thread.');
+      if (kind === 'reopen') return t('Reconnecte-toi pour rouvrir le fil.', 'Sign in to reopen the thread.');
+      return t('Reconnecte-toi pour publier un commentaire.', 'Sign in to post a comment.');
     }
     if (cause.status === 403) {
-      if (kind === 'resolve') return t('Votre accord est nécessaire pour résoudre le fil.', 'Your consent is required to resolve the thread.');
-      if (kind === 'reopen') return t('Votre accord est nécessaire pour rouvrir le fil.', 'Your consent is required to reopen the thread.');
-      return t('Votre accord est nécessaire pour publier un commentaire.', 'Your consent is required to post a comment.');
+      if (kind === 'resolve') return t('Ton accord est nécessaire pour résoudre le fil.', 'Your consent is required to resolve the thread.');
+      if (kind === 'reopen') return t('Ton accord est nécessaire pour rouvrir le fil.', 'Your consent is required to reopen the thread.');
+      return t('Ton accord est nécessaire pour publier un commentaire.', 'Your consent is required to post a comment.');
     }
     if (cause.status === 413) return t('La requête dépasse la limite de 64 Kio.', 'The request exceeds the 64 KiB limit.');
     if (cause.status === 400) {
@@ -599,12 +719,25 @@
   // longer reads twice, with the Alert buried under the Drawer at 360 px
   // (R2-N1). A failed relist after a successful write only records the
   // listing error: the write itself must not read as failed.
-  async function writeComment(run: () => Promise<void>, kind: CommentWrite = 'post') {
-    commentError = '';
-    commentErrorSignIn = false;
+  async function writeComment(run: () => Promise<void | ReaderRow>, kind: CommentWrite = 'post') {
+    const generation = reviewGeneration;
     try {
-      await run();
+      const row = await run();
+      if (disposed) return;
+      if (generation !== reviewGeneration) return await reloadComments();
+      if (row) {
+        // The receipt is enough only when the list on screen is complete and no listing is running.
+        const current = commentsListed && !commentsFailed && !commentsWait.running() && !writeUncertain;
+        lastListing++;
+        commentsWait.end();
+        comments = [...comments.filter(item=>item.id !== row.id),row];
+        if (kind !== 'edit') {
+          if (!current) void reloadComments();
+          return;
+        }
+      }
     } catch (cause) {
+      if (!(cause instanceof CommentsRequestError && cause.status < 500)) writeUncertain = true;
       // An edit or a delete refused because the page is out of date: show the current state before the next try.
       if ((kind === 'edit' || kind === 'delete') && cause instanceof CommentsRequestError &&
           [403, 404, 409].includes(cause.status)) await reloadComments();
@@ -620,14 +753,27 @@
   // path (R2-N5).
   const missingClient = () => Promise.reject(new CommentsRequestError(503));
 
+  // The counter covers the whole write, listing included: the field that
+  // started the send is the one emptied by its answer.
+  async function sendNew(run: () => Promise<void | ReaderRow>) {
+    writing += 1;
+    try { await writeComment(run); } finally { writing -= 1; }
+  }
+
   function createComment(payload: CommentLayerCreatePayload) {
     const client = commentsClient;
-    return writeComment(() => client ? client.create(payload) : missingClient(), 'post');
+    return sendNew(() => client ? client.create(payload) : missingClient());
   }
 
   function replyComment(threadId: string, body: string) {
     const client = commentsClient;
-    return writeComment(() => client ? client.reply(threadId, body) : missingClient(), 'post');
+    // Just after a new version the field is usable before its listing
+    // arrives: the client does not know the thread yet, so list first
+    // instead of failing the reply with a spurious error.
+    return sendNew(async () => {
+      if (!commentsListed) await reloadComments();
+      return client ? client.reply(threadId, body) : missingClient();
+    });
   }
 
   function editComment(commentId: string, body: string) {
@@ -645,9 +791,53 @@
     return writeComment(() => client ? client.setClosed(threadId, true) : missingClient(), 'resolve');
   }
 
+  async function setFollowStopped(stopped: boolean) {
+    const client = commentsClient;
+    if (!client || !followState) throw new CommentsRequestError(403);
+    await client.setFollowStopped(stopped);
+    await followPoll?.askNow();
+  }
+
   function reopenThread(threadId: string) {
     const client = commentsClient;
     return writeComment(() => client ? client.setClosed(threadId, false) : missingClient(), 'reopen');
+  }
+
+  setContext<() => ApproveComment | undefined>(approveCommentContext, () => canLifecycle ? approveComment : undefined);
+
+  async function approveComment(id: string, revision: string, body: string): Promise<'approved' | 'changed'> {
+    const client = commentsClient;
+    if (!client || !canLifecycle) throw new CommentsRequestError(403);
+    writing += 1;
+    try {
+      let saved: ReaderRow | undefined;
+      try {
+        saved = await client.approve(id, revision, body);
+      } catch (cause) {
+        const conflict = cause instanceof CommentsRequestError && cause.status === 409 && cause.code === 'conflict';
+        if (client === commentsClient) {
+          await reloadComments(conflict);
+          if (conflict && client === commentsClient && !commentsFailed) return 'changed';
+        }
+        throw cause;
+      }
+      const confirmed = saved?.approval?.sameText && sameCommentText(saved.body, body);
+      if (saved && confirmed && client === commentsClient && !disposed) {
+        lastListing++;
+        commentsWait.end();
+        comments = comments.map(row => row.id === id ? saved : row);
+        drafts.markKept();
+        keptDraftVersion++;
+      }
+      await reloadComments(!confirmed);
+      const current = comments.find(row => row.id === id);
+      if (confirmed || (client === commentsClient && !commentsFailed && current?.approval?.sameText && sameCommentText(current.body, body))) {
+        return 'approved';
+      }
+      throw new CommentsRequestError(503);
+    } finally {
+      writing -= 1;
+    }
   }
 
   function dismissAgentBanner() {
@@ -685,9 +875,14 @@
       const retained = await capture?.retained(frame);
       if (retained || loadedFrame !== frame || frameLoads !== load || !frame.isConnected || disposed) return;
     }
-    // openRelease already reset the first document. Keep a header click made
-    // while it loaded, but discard the old review on navigation or remount.
-    if (!initialDocument || stopReview) resetReview();
+    // A new document needs fresh ports. The list, rights and drafts belong
+    // to the release, which only openRelease (or revoked access) can reset.
+    if (!initialDocument || stopReview) {
+      stopReview?.();
+      stopReview = undefined;
+      anchorSource = null;
+      selectionFailed = false;
+    }
     const access = gate;
     const id = access?.artifactId ?? artifactId;
     if (disposed) return;
@@ -738,7 +933,31 @@
         if (!awaited()) return;
         if (context.releaseId === access.releaseId) {
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
-          commentsClient = openReaderComments(id, access.releaseId, context);
+          commentsClient = openReaderComments(id, access.releaseId, { ...context, principalLabel: ownName }, retryDrafts);
+          followState = normalizeFollow(context.follow);
+          if (followState || normalizeWrites(context.writes) !== null) {
+            followPoll?.stop();
+            followPoll = createReaderFollow({
+              ask: async () => {
+                const next = await fetchCommentsContext(id, access.releaseId);
+                if (next.releaseId !== access.releaseId) throw new CommentsRequestError(503);
+                const writes = normalizeWrites(next.writes);
+                const follow = normalizeFollow(next.follow);
+                // A follow dropped while the writes mark stands is a failed question, not a state.
+                // With the sending off the server sends neither: the state is null and the icon goes.
+                if (follow === null && writes !== null) throw new CommentsRequestError(503);
+                return { follow, writes };
+              },
+              onFollow: (next) => {
+                if (!awaited()) return;
+                followState = next;
+                if (next === null) followPoll?.stop();
+              },
+              onWrites: () => { if (awaited()) void reloadComments(); },
+            }, { follow: followState, writes: normalizeWrites(context.writes) });
+            followPoll.setOpen(panelOpen);
+            followPoll.setVisible(document.visibilityState === 'visible');
+          }
           commentsSettled = false;
           // The button waits for the end of the listing: a second click would start another one.
           listed = reloadComments();
@@ -749,7 +968,7 @@
           commentsFailed = true;
           commentError = commentsLoadError(undefined);
           retryComments = openComments;
-          commentsAnswered();
+          commentsWait.end();
         }
         contextDone = true;
         await listed;
@@ -764,8 +983,12 @@
         // say so instead of silently hiding threads and the composer (PR #53 B3).
         commentError = commentsLoadError(cause);
         commentErrorSignIn = cause instanceof CommentsRequestError && cause.status === 401;
+        if (cause instanceof CommentsRequestError && [401, 403, 404].includes(cause.status)) {
+          comments = [];
+          activeId = null;
+        }
         retryComments = openComments;
-        commentsAnswered();
+        commentsWait.end();
       }
     };
     void openComments();
@@ -791,6 +1014,7 @@
           return;
         }
         onLegacyAccount(current.account);
+        account = current.account;
         id = current.artifactId;
       }
       const access = await pages.readerGate();
@@ -861,7 +1085,7 @@
       if (automatic && autoConsentUsed < autoConsentAttempts && gate?.consentRequired && !account?.readOnly) {
         retry = true;
       } else {
-        error = artifactId ? pageError(cause, 'Impossible d’enregistrer votre accord.') : 'Reader consent could not be saved.';
+        error = artifactId ? pageError(cause, 'Impossible d’enregistrer ton accord.') : 'Reader consent could not be saved.';
         consentFailed = true;
       }
     } finally {
@@ -907,15 +1131,15 @@
         </Notification></div>
       {/if}
       {#if pendingNavigation}
-        {@const request = pendingNavigation.request}
-        <!-- Shell-owned confirmation: the destination is named by its artifact
-          UUID, and nothing leaves this page until the reader accepts it. -->
-        <div class="reader-navigation"><Notification title={artifactId ? $translate('Ouvrir la page ' + request.artifactId + ' ?', 'Open page ' + request.artifactId + '?') : 'Open page ' + request.artifactId + '?'}>
+        {@const { request, url, losesText } = pendingNavigation}
+        <!-- Shell-owned question: it names the page or the site, or the text
+          that would be lost, and nothing opens until the reader accepts it. -->
+        <div class="reader-navigation" bind:this={navigationNotice}><Notification title={losesText
+          ? $translate('Votre texte non envoyé sera perdu. Ouvrir l’autre page ?', 'Your unsent text will be lost. Open the other page?')
+          : request ? $translate('Ouvrir la page ' + request.artifactId + ' ?', 'Open page ' + request.artifactId + '?')
+          : $translate('Ouvrir ' + new URL(url!).host + ' ?', 'Open ' + new URL(url!).host + '?')}>
           {#snippet actions()}
-            <Button onclick={confirmNavigation}>{artifactId ? $translate('Ouvrir', 'Open') : 'Open'}</Button>
-            <span class="reader-navigation-cancel" bind:this={cancelHost}>
-              <Button variant="secondary" onclick={cancelNavigation}>{artifactId ? $translate('Annuler', 'Cancel') : 'Cancel'}</Button>
-            </span>
+            <DialogActions onaccept={confirmNavigation} ondismiss={cancelNavigation} />
           {/snippet}
         </Notification></div>
       {/if}
@@ -923,7 +1147,7 @@
         <!-- One source per mount, untracked: the fragment is read at creation
           and never rewritten — a rewrite pushes a joint history entry. -->
         {#key frameKey}
-          <iframe bind:this={publishedFrame} class="published-page" title={artifactId ? 'Page publiée' : 'Published page'} src={untrack(() => publishedFrameUrl(targetOrigin, location.hash))} {sandbox} allow="clipboard-write" referrerpolicy="no-referrer" onload={reviewLoaded}></iframe>
+          <iframe bind:this={publishedFrame} class="published-page" title={artifactId ? 'Page publiée' : 'Published page'} src={untrack(() => publishedFrameUrl(targetOrigin, location.hash, standalone))} {sandbox} allow="clipboard-write" referrerpolicy="no-referrer" onload={reviewLoaded}></iframe>
         {/key}
       {/snippet}
       {#if gate.commentsEnabled}
@@ -951,7 +1175,9 @@
         {@const pageId = gate.artifactId ?? artifactId ?? ''}
         {@const version = gate.releaseId}
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
+          {drafts} {keptDraftVersion} retries={retryDrafts} bind:parked bind:orphans bind:focusKey {writing}
           {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
+          follow={followState} {setFollowStopped}
           {closePanel} {rememberPin} {startLegacyCapture} {pageOnly} onReady={() => { selectionFailed = false; agentPresence.noteHandshake(); }}>
           {#snippet children(source,overlay)}
             {#snippet reviewedFrame()}
@@ -963,7 +1189,7 @@
               {currentUser} formatAnchorLabel={readerAnchorLabel}
               canComment={canWrite} activeThreadId={activeId} panelOpen={panelOpen && panelReady && !capture?.drafting()} composer={readerComposer}
               onPanelClose={closePanel}
-              onSelect={(threadId) => { activeId = threadId; if (threadId) panelOpen = true; }}
+              onSelect={(threadId) => { if (writing) return; activeId = threadId; if (threadId) panelOpen = true; }}
               onCreate={canWrite ? createComment : undefined} onReply={canWrite ? replyComment : undefined}
               {canModerate} onEditComment={canLifecycle ? editComment : undefined}
               onDeleteComment={canLifecycle || canModerate ? deleteComment : undefined}

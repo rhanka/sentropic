@@ -223,7 +223,7 @@ export const ROOT_MOUNTED_NAMESPACE_REGISTRY = [
       {
         name: 'app-admin',
         paths: ADMIN_APP_PATHS,
-        pathPrefixes: ['/admin/reset', '/admin/stats', '/admin/users'],
+        pathPrefixes: ['/admin/stats', '/admin/users'],
       },
       {
         name: 'admin',

@@ -18,14 +18,16 @@ export interface CommandRequest {
   signal: AbortSignal;
 }
 
-interface Options {
+export interface ChatRouteAuthority {
   origin: string;
   views: ChatViews;
   verifyOwnerSession(request: Request): Promise<BrowserSession | null>;
   resolveChatView(session: BrowserSession, ref: string, sid?: string): ChatView | undefined;
-  submit(command: CommandRequest): Promise<Reply>;
 }
 
+interface Options extends ChatRouteAuthority {
+  submit(command: CommandRequest): Promise<Reply>;
+}
 const maxBody = 16_384;
 async function readBody(request: Request): Promise<unknown> {
   if (Number(request.headers.get('content-length')) > maxBody) return;
@@ -48,7 +50,7 @@ async function readBody(request: Request): Promise<unknown> {
   }
 }
 
-function numberHeader(headers: Headers, name: string) {
+export function numberHeader(headers: Headers, name: string) {
   const text = headers.get(name) ?? '';
   return /^[1-9]\d*$/.test(text) && Number.isSafeInteger(Number(text)) ? Number(text) : 0;
 }
@@ -56,17 +58,25 @@ function numberHeader(headers: Headers, name: string) {
 /** `messages` and `answers` name their session; the older approvals address names none. */
 type Route = { readonly sid: string; readonly answers?: true } | { readonly sid?: undefined; readonly older: true };
 
-async function handle(options: Options, request: Request, route: Route): Promise<Reply> {
-  const { headers, signal } = request;
-  const { sid } = route;
+export async function authorizeChatRequest(options: ChatRouteAuthority, request: Request, sid?: string) {
+  const { headers } = request;
   const site = headers.get('sec-fetch-site');
   if (headers.get('origin') !== options.origin || (site !== null && site !== 'same-origin')) return refuse(403, 'origin');
   const session = await options.verifyOwnerSession(request);
   if (!session) return refuse(401, 'signed-out');
   const ref = headers.get('X-Remote-View');
-  if (!ref || (!('older' in route) && !sid)) return refuse(403, 'view');
+  if (!ref || sid === '') return refuse(403, 'view');
   const view = options.resolveChatView(session, ref, sid);
   if (!view) return refuse(403, 'view');
+  return { session, view, ref };
+}
+
+async function handle(options: Options, request: Request, route: Route): Promise<Reply> {
+  const { headers, signal } = request;
+  const { sid } = route;
+  const authority = await authorizeChatRequest(options, request, sid);
+  if ('status' in authority) return authority;
+  const { session, view, ref } = authority;
   // A page from before the answers route still posts here with a fixed menu. Nothing leaves:
   // the page says to answer in the terminal (spec 7.6, the answer contract).
   if ('older' in route) return refuse(400, 'invalid-request');
@@ -94,7 +104,7 @@ export function mountChatCommands(app: Hono, options: Options) {
   };
   app.post('/api/v1/chat/sessions/:sessionId/messages', c =>
     respond(handle(options, c.req.raw, { sid: c.req.param('sessionId') })));
-  // One answer of the phone to one card: allow once or deny, or one option of one question.
+  // One answer of the phone to one card: allow once or deny, or one answer to each of its questions.
   app.post('/api/v1/chat/sessions/:sessionId/answers', c =>
     respond(handle(options, c.req.raw, { sid: c.req.param('sessionId'), answers: true })));
   app.post('/api/v1/chat/messages/:messageId/approvals/:approvalId', c =>

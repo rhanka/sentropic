@@ -78,7 +78,7 @@ describe('decision-only runtime selection', () => {
       expectNoDispatch();
     });
 
-  it.each(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])(
+  it.each(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6'])(
     'never selects bare alias-only %s for app chat (explicit or inferred)', async (model) => {
       const explicit = await resolveRuntimeSelection({ providerId: 'anthropic', model });
       expect(explicit.model).not.toBe(model);

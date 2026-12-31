@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PaneTree from '../src/pane/PaneTree.svelte';
+import type { PaneItem } from '../src/pane/props.js';
 import { buildPaneTree } from '../src/pane/tree.js';
 import type { PaneFixture } from '../src/pane/types.js';
 
@@ -170,4 +171,60 @@ it('moves to a literal row key even when it contains CSS syntax', async () => {
   start.focus();
   await fireEvent.keyDown(start, { key: 'End' });
   expect(document.activeElement).toBe(second.querySelector("button"));
+});
+
+const session = (key: string): PaneItem => ({
+  key, kind: 'agent', label: `Sample session ${key}`, children: [], childCount: 0,
+  role: null, status: null, own: null, decision: null, pinned: false,
+});
+const repository = (children: PaneItem[], lead?: PaneItem): PaneItem => ({
+  ...session('repo'), kind: 'workspace', label: 'Sample repository', children, lead,
+  decision: 'awaiting',
+  renderSession: lead && (button => { button.dataset.paint ??= lead.key; }),
+});
+
+it('opens the repository lead from its name and folds it only by disclosure or arrow keys', async () => {
+  const lead = session('1');
+  const onOpenConversation = vi.fn(); const onToggle = vi.fn();
+  const view = render(PaneTree, { nodes: [repository([session('2')], lead)], onOpenConversation, onToggle });
+  const name = screen.getByRole('button', { name: 'Sample repository', exact: true });
+  const arrow = screen.getByRole('button', { name: 'Expand Sample repository', exact: true });
+  expect(name.querySelector('.st-agentRow__name')?.textContent).toBe('Sample repository');
+  expect(name.querySelector('.st-paneSign')).toBeNull();
+  await fireEvent.click(arrow);
+  expect(onToggle).toHaveBeenCalledWith('repo', true);
+  expect(onOpenConversation).not.toHaveBeenCalled();
+  await fireEvent.click(name);
+  expect(onOpenConversation).toHaveBeenCalledWith('1');
+  expect(onToggle).toHaveBeenCalledTimes(1);
+  await view.rerender({ nodes: [repository([session('2')], lead)], expanded: ['repo'] });
+  expect(view.container.querySelector('.groupLine + ul.agents')).not.toBeNull();
+  name.focus();
+  await fireEvent.keyDown(name, { key: 'ArrowLeft' });
+  expect(onToggle).toHaveBeenLastCalledWith('repo', false);
+  await view.rerender({ nodes: [repository([], { ...lead, canOpen: false })], expanded: [] });
+  expect(screen.queryByRole('button', { name: /Expand Sample repository/ })).toBeNull();
+  expect(name.getAttribute('aria-disabled')).toBe('true');
+  await fireEvent.click(name);
+  expect(onOpenConversation).toHaveBeenCalledTimes(1);
+});
+
+it('keeps focus on the repository when a focused session becomes its lead or the lead changes', async () => {
+  const a = session('1');
+  const b = session('2');
+  const view = render(PaneTree, { nodes: [repository([a, b])], expanded: ['repo'] });
+  const line = view.container.querySelector('[data-row=repo]')!;
+  screen.getByRole('button', { name: /Sample session 1/ }).focus();
+  await view.rerender({ nodes: [repository([b], a)], expanded: ['repo'], selectedKey: 'repo' });
+  const before = screen.getByRole('button', { name: 'Sample repository', exact: true });
+  await waitFor(() => expect(document.activeElement).toBe(before));
+  expect(before.dataset.paint).toBe('1');
+  expect(before.getAttribute('aria-current')).toBe('true');
+  await view.rerender({ nodes: [repository([a], b)], expanded: ['repo'] });
+  const after = screen.getByRole('button', { name: 'Sample repository', exact: true });
+  await waitFor(() => expect(document.activeElement).toBe(after));
+  expect(after).not.toBe(before);
+  expect(after.dataset.paint).toBe('2');
+  expect(after.closest('li')).toBe(line);
+  expect(screen.getByRole('button', { name: 'Collapse Sample repository' }).getAttribute('aria-expanded')).toBe('true');
 });

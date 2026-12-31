@@ -10,7 +10,7 @@
  * - Classifies every guarded subpath explicitly as `browser-safe` vs `node-only`.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
@@ -80,15 +80,31 @@ const SUBPATH_CLASSIFICATION = [
   { name: './workstation/catalogue-privacy', entry: 'src/workstation/catalogue-privacy/index.ts', runtime: 'node-only', pure: true },
   { name: './workstation/profile', entry: 'src/workstation/profile/index.ts', runtime: 'node-only', pure: false },
   { name: './workstation/enrolment-client', entry: 'src/workstation/enrolment-client/index.ts', runtime: 'node-only', pure: false },
+  { name: './workstation/publish-client', entry: 'src/workstation/publish-client/index.ts', runtime: 'node-only', pure: false },
   { name: './workstation/link', entry: 'src/workstation/link/index.ts', runtime: 'node-only', pure: false },
   { name: './workstation/run-proof', entry: 'src/workstation/run-proof/index.ts', runtime: 'node-only', pure: false },
   { name: './workstation/runner', entry: 'src/workstation/runner/index.ts', runtime: 'browser-safe', pure: true },
   { name: './workstation/lane-pilot', entry: 'src/workstation/lane-pilot/index.ts', runtime: 'node-only', pure: false },
+  { name: './workstation/portfolio', entry: 'src/workstation/portfolio/index.ts', runtime: 'node-only', pure: false },
   { name: './trunk', entry: 'src/trunk/index.ts', runtime: 'node-only', pure: true },
   { name: './node-enrolment/wire', entry: 'src/node-enrolment/wire.ts', runtime: 'node-only', pure: true },
 ] as const;
 
 describe('cluster-mesh subpath import-graph boundary', () => {
+  it('loads only publishing dependencies when importing the publish client', () => {
+    const { files } = collectTransitiveImports('src/workstation/publish-client/index.ts');
+    const workstation = resolve(PKG_ROOT, 'src/workstation');
+    expect(files.map((file) => relative(workstation, file))).toEqual([
+      'enrolment-client/auth-token.ts',
+      'enrolment-client/enroll-flow.ts',
+      'enrolment-client/publish-config.ts',
+      'enrolment-client/publish-errors.ts',
+      'enrolment-client/refresh-lock.ts',
+      'enrolment-client/remote-profile.ts',
+      'publish-client/index.ts',
+    ]);
+  });
+
   for (const subpath of SUBPATH_CLASSIFICATION) {
     it(`${subpath.name} (${subpath.runtime}) avoids banned server/UI/sqlite deps`, () => {
       const { externals } = collectTransitiveImports(subpath.entry);

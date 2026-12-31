@@ -1,5 +1,3 @@
-import { browser } from '$app/environment';
-
 // BR-39m A0-bis — minimal same-origin API client for the IdP screens front.
 // Mirrors the product `ui/` `apiFetch` contract (credentials: include, the
 // `X-App-Locale` header, ApiError on non-2xx) but WITHOUT the product-only
@@ -19,7 +17,7 @@ export class ApiError extends Error {
 }
 
 const resolveLocale = (): string => {
-  if (!browser) return 'fr';
+  if (typeof window === 'undefined') return 'fr';
   const raw = (localStorage.getItem('locale') ?? 'fr').trim().toLowerCase();
   return raw.startsWith('en') ? 'en' : 'fr';
 };

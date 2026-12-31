@@ -74,6 +74,38 @@ test('endpoints and database URLs are checked before any adapter starts', () => 
   assert.equal(parsed.artifacts?.browserUpload, false);
   assert.equal(parsed.sessionOptions.adminEmails, 'owner@example.test');
   assert.equal(parsed.comments.PAGES_COMMENTS, 'on');
+  assert.equal(parsed.followSending, true, 'the sending is on by default');
+  assert.equal(parsePagesOptions({ ...artifacts, PAGES_FOLLOW_SENDING: 'off' }).followSending, false,
+    'the operator switch turns the whole sending off');
+  assert.equal(parsed.confirmLinks, false, 'a click opens a link unless the operator asks for a question');
+  assert.equal(parsePagesOptions({ ...artifacts, PAGES_CONFIRM_LINKS: 'on' }).confirmLinks, true);
+});
+
+test('a separate public domain requires a reporting address and must match the tier', () => {
+  const separate = { ...artifacts, PAGES_PUBLIC_BASE: 'preprod.pages-sent-tech.ca' };
+  const contact = 'reports+pages@example.test';
+  assert.throws(() => parsePagesOptions(separate), redacted('PAGES_REPORT_CONTACT'));
+  for (const value of ['private-value', 'a..b@example.test', 'a@-example.test', 'a@example.test, b@example.test', 'a\r\nb@example.test']) {
+    invalid(separate, 'PAGES_REPORT_CONTACT', value);
+  }
+  invalid(separate, 'PAGES_PUBLIC_BASE', 'pages-sent-tech.ca');
+  invalid(legacy, 'PAGES_PUBLIC_BASE', 'preprod.pages-sent-tech.ca');
+  const configured = parsePagesOptions({ ...separate, PAGES_REPORT_CONTACT: contact });
+  assert.equal(configured.separateBase, separate.PAGES_PUBLIC_BASE);
+  assert.equal(configured.reportContact, contact);
+  assert.equal(parsePagesOptions({ ...artifacts, PAGES_PUBLIC_BASE: rawBase }).separateBase, undefined);
+});
+
+test('only a configured instance domain host can enable own domains', () => {
+  const enabled = { ...artifacts, PAGES_PUBLIC_BASE: rawBase, PAGES_OWN_DOMAINS: 'pages-domains-preprod' };
+  const policy = { refusedDomains: ['reserved.test'], accepts: () => false };
+  assert.throws(() => parsePagesOptions(enabled), redacted('PAGES_OWN_DOMAINS'));
+  assert.throws(() => parsePagesOptions(artifacts, policy), redacted('PAGES_OWN_DOMAINS'));
+  assert.throws(() => parsePagesOptions({ ...enabled, PAGES_PUBLIC_BASE: undefined }, policy), redacted('PAGES_OWN_DOMAINS'));
+  assert.throws(() => parsePagesOptions({ ...enabled, PAGES_OWN_DOMAINS: 'invalid/name' }, policy), redacted('PAGES_OWN_DOMAINS'));
+  const options = parsePagesOptions(enabled, policy);
+  assert.equal(options.ownDomainsNamespace, 'pages-domains-preprod');
+  assert.equal(options.ownDomainPolicy, policy);
 });
 
 test('a late construction failure closes comments, session and artifact pools, clients and sweep timer', (t) => {

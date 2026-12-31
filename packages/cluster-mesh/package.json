@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.56.0",
+  "version": "0.58.0",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "Apache-2.0",
@@ -120,6 +120,14 @@
     "./feedbacks": {
       "types": "./dist/feedbacks/index.d.ts",
       "import": "./dist/feedbacks/index.js"
+    },
+    "./security": {
+      "types": "./dist/security/index.d.ts",
+      "import": "./dist/security/index.js"
+    },
+    "./domains": {
+      "types": "./dist/domains/index.d.ts",
+      "import": "./dist/domains/index.js"
     },
     "./loaders/feedbacks": {
       "types": "./dist/loaders/feedbacks/index.d.ts",
@@ -345,6 +353,10 @@
       "types": "./dist/workstation/enrolment-client/index.d.ts",
       "import": "./dist/workstation/enrolment-client/index.js"
     },
+    "./workstation/publish-client": {
+      "types": "./dist/workstation/publish-client/index.d.ts",
+      "import": "./dist/workstation/publish-client/index.js"
+    },
     "./workstation/catalogue-privacy": {
       "types": "./dist/workstation/catalogue-privacy/index.d.ts",
       "import": "./dist/workstation/catalogue-privacy/index.js"
@@ -380,6 +392,10 @@
     "./workstation/lane-pilot": {
       "types": "./dist/workstation/lane-pilot/index.d.ts",
       "import": "./dist/workstation/lane-pilot/index.js"
+    },
+    "./workstation/portfolio": {
+      "types": "./dist/workstation/portfolio/index.d.ts",
+      "import": "./dist/workstation/portfolio/index.js"
     },
     "./workstation/local/h2a": {
       "types": "./dist/workstation/local/h2a/index.d.ts",
@@ -1445,7 +1461,7 @@
     "@sentropic/design-system-svelte": "^0.34.0",
     "@sentropic/auth-ui": "^0.9.0",
     "svelte": "^5.0.0",
-    "@sentropic/engram": ">=0.36.0 <0.37.0",
+    "@sentropic/engram": ">=0.38.0 <0.39.0",
     "@sentropic/chat-core": "^0.3.4",
     "@sentropic/bash": "0.1.0",
     "@sentropic/comments": "^0.3.0 || ^0.4.0 || ^0.5.0",
@@ -1502,7 +1518,7 @@
     }
   },
   "devDependencies": {
-    "@sentropic/engram": "0.36.0",
+    "@sentropic/engram": "0.38.0",
     "@types/node": "^22.10.10",
     "typescript": "5.4.5"
   }

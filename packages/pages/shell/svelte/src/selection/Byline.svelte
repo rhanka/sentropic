@@ -3,7 +3,9 @@
   import type { ReviewComment } from '@sentropic/design-system-review-core';
   import { locale, translate } from '../locale.ts';
 
-  let { message, mine }: { message: ReviewComment; mine: boolean } = $props();
+  let { message, mine, hideEdited = false, agentLabel }: {
+    message: ReviewComment; mine: boolean; hideEdited?: boolean; agentLabel?: string;
+  } = $props();
   const name = $derived(message.authorship.author.displayLabel);
   const date = $derived(new Date(message.createdAt));
   const today = $derived(date.toDateString() === new Date().toDateString());
@@ -11,11 +13,11 @@
 
 <div class="byline">
   <Avatar {name} size="sm" tone={mine ? 'category1' : 'category4'} shape="circle"/>
-  <strong>{mine ? $translate('Vous','You') : name}</strong>
+  <strong>{agentLabel ?? (mine ? $translate('Moi','You') : name)}</strong>
   <time datetime={message.createdAt} title={date.toLocaleString($locale)}>
     {date.toLocaleString($locale, today ? { timeStyle:'short' } : { dateStyle:'short', timeStyle:'short' })}
   </time>
-  {#if message.updatedAt}
+  {#if message.updatedAt && !hideEdited}
     <span title={$translate('Modifié le ','Edited ')+new Date(message.updatedAt).toLocaleString($locale)}>
       {$translate('modifié','edited')}
     </span>

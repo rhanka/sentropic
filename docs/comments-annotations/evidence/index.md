@@ -12,7 +12,7 @@ The [convergence receipt](convergence.md) resolves the complete predecessor/resu
 | [Two-lane plan](../plan/PLAN_COMMENTS_ANNOTATIONS.md) | `be9d8263eeded6131ff042c754fcae7bd4d7219eda0c25743d2dd6b0dfd3a386` |
 | [Model template](../plan/BRANCH_P1_TEMPLATE.md) | `ac5ce92b64379a9b6ca4b2890b24094e6d67f056097aead9cf103140400ac34c` |
 | [Plan handoff](../plan/PLAN_HANDOFF.md) | `c69ab3014f5c5b10d97ed205a1f7d16f0d69ddade66a64d3c94c1019787dcad8` |
-| [owner-decisions](owner-decisions.md) | `d2c37f82e82f2e39aa36d9e1359898a71e15128a240fd60f840132282b14dff2` |
+| [owner-decisions](owner-decisions.md) | `4aaed8f4c10906d27c6eb6756458d8600362892a7880b317e9464dcb72f5f15c` |
 | [author-metadata](author-metadata.md) | `4c16c5f4ce86be137f227a8a9be2cadfa6863b5edccff884af7914e33c924450` |
 | [interface-errata](interface-errata.md) | `37a0faa1e8b4ff8b467f1e6f2916c61592d20da7f75fbf4be29ee09853ae4a1b` |
 | [review-history](review-history.md) | `9cf6559953745bb1f707799125dce0b59d6be268049c03ac91c259ef57ee9967` |
@@ -20,7 +20,7 @@ The [convergence receipt](convergence.md) resolves the complete predecessor/resu
 | [review-confirmations](review-confirmations.md) | `8449f8f0ccf84a46329b9e0fbec92fe8aa74b9fb26d2354aad6bd331006b0618` |
 | [treatment-promotion](treatment-promotion.md) | `b20008bb8a5cce19dc0ce48bf082d03a951881bec83e6fb9ffc7bd8a9adfd06f` |
 | [convergence](convergence.md) | `85ca30dccc40d4ebbd694caad80fcdc90f0264a84944fdd3d42983caf1a171bd` |
-| [storage-alignment](storage-alignment.md) | `f03090f73c3c9ca842d780eaad1b0031c744a740d37b0de4ad6e7605a3527c24` |
+| [storage-alignment](storage-alignment.md) | `7b2e07e8f3db57186ee4b0df44bd7aac381e4c77e0c821816a42df7f6cb5e819` |
 | [storage-module-v1](../contract/storage-module-v1.json) | `02114383aaac4dfe701da2b637776dfc1bd91669ed6d47eab3d6194e13e21a46` |
 | [storage-compatibility](../contract/storage-compatibility.md) | `229d74426beac9b66910e6d2b08f092416efa652ea491bf22dca35bee04f3e97` |
 | [Immo host guide](../immo-host-guide.md) | `6df7eeda92260754a8c3d897d269994486c21960ac9bba90814a28c1b01c14e3` |

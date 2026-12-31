@@ -36,7 +36,7 @@
     "profiles": "equivalence.json",
     "additive": "neutral-asset-inventory.json#additiveMapping",
     "genericIdentity": {"name": "l3a-generic-module-storage-port", "version": "v4.1", "digest": "c7111c9e7293ee270a0b4dde277f1cfc40fa3c863c3915c6f9ccdd6935c46294"},
-    "moduleDigest": "sha256:dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee",
+    "moduleDigest": "sha256:56225f52c736ecc90ffe25dca7fee7cce144f75bf43bed4c7ab5190b79dd3cd9",
     "counterDomain": "canonical u64 for aggregate versions, guards, cursors, allocations and epochs; E1/E2 persist exact full range",
     "errors": "structural code mapping from installed mapStorageError; no instanceof dependency or Engram runtime import"
   },

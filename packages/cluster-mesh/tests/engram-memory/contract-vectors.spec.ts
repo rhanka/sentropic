@@ -27,15 +27,15 @@ import {
   nextU64,
 } from '../../src/engram-memory/codec.js';
 
-const PINNED_CONTRACT_DIGEST = 'sha256:dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee';
+const PINNED_CONTRACT_DIGEST = 'sha256:56225f52c736ecc90ffe25dca7fee7cce144f75bf43bed4c7ab5190b79dd3cd9';
 
 const PINNED_PROFILE_DIGESTS = [
-  'sha256:507fd5a8f5d68a8c2b99c05bee5a23c0ded47d79532ca5edf34ea08c1919958a',
-  'sha256:927777f8470be49c968a15cb9bbf2560efdd63bd329d763bfeeb1c166759a3bc',
-  'sha256:47ee879a5552868ec7cee15f9984cb44f5a72b64aa2b02556232cd0c9037c80f',
-  'sha256:d4f1e16890c9541fada3e71e4ba7ba2016da5b07e26383979e29e42b7916b1ed',
-  'sha256:48cfb030a1a9c614de6170588116d1afe3d7c94acda79b4322b6b6d7d5156900',
-  'sha256:66bbb70f8645b21707f5635e9544dd806d67f8b9d19ecb7be7413ac33d995b51',
+  'sha256:b693758035bee0eb761fc66ba67a236f2aa54eaf59039ef6bf8ffd0bb2f5308a',
+  'sha256:f350fedc006fdc88b52cae455d1cc444d4093f00530a8a5b0c3cfc0438ce21c7',
+  'sha256:e29e434809bbec10d4985f6dedfe40ff10982c3007e11a0f4f25fdb0ece478a2',
+  'sha256:cb3217cabdac9a70312840988e8cbe2bd9a8d0c715facf9d97bd93f829e3078b',
+  'sha256:5a283271de303a77028e0f16f220a58238526122774adfb36f6926aaa9f4dbee',
+  'sha256:80e3ed819f0b8aa30f035417faf5835323a7b8cad447c060f6d6819089ecbc09',
 ];
 
 describe('memory contract digest pinning', () => {
@@ -160,8 +160,8 @@ describe('memory semantic assets', () => {
     ) as { contractDigest: string; canonicalManifest: string; canonicalManifestSha256: string };
     expect(asset.contractDigest).toBe(PINNED_CONTRACT_DIGEST);
     expect(asset.canonicalManifest).toBe(canonicalizeMemoryJcs(memoryContractManifest()));
-    expect(Buffer.byteLength(asset.canonicalManifest)).toBe(4012);
-    expect(asset.canonicalManifestSha256).toBe('55f8d4572db7100e4dba0a135331cdeb1186458711f0c7202e5f0cd93a6dc759');
+    expect(Buffer.byteLength(asset.canonicalManifest)).toBe(3990);
+    expect(asset.canonicalManifestSha256).toBe('726dea02bc7d8ae54fcd0be726a37a3d09df35f93637c293ef8e78c616965368');
     expect(createHash('sha256').update(asset.canonicalManifest).digest('hex')).toBe(asset.canonicalManifestSha256);
   });
 
@@ -188,7 +188,7 @@ describe('C6 additive asset freeze', () => {
     });
     expect(inventory.asset).toMatchObject({
       name: MEMORY_NEUTRAL_CONTRACT.name, version: MEMORY_NEUTRAL_CONTRACT.version,
-      declarationSha256: '5a8c13c51eb00b350fae0b271d5357f54bdb01c930d607f679372bebff773229',
+      declarationSha256: '34881e8c5df8bcf911de5773366bb74fb639c976a9bf99892e1b6060d1fa3308',
       status: 'standalone candidate bytes bound; producer ACK pending',
     });
     expect(inventory.declarationDesign.handleMethods).toEqual(MEMORY_NEUTRAL_HANDLE_METHODS);

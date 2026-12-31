@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { askedOf, requestOf } from '../src/ui/chat/request.ts';
+import { askedOf, questionsTold, requestOf } from '../src/ui/chat/request.ts';
 
 const ask = (args: unknown) => requestOf(JSON.stringify(args), 'File');
 /** The lines of a change as a person reads them: what goes, what comes, what stays. */
@@ -87,15 +87,18 @@ test('a request that is answered on the page is shown whole: what this page does
   assert.deepEqual(names('Edit', { ...edit, replace_all: true }), ['replace_all', 'File', 'change']);
   assert.deepEqual(names('Bash', { command: 'ls', description: '', timeout: 5, run_in_background: true }), ['run_in_background', 'command', 'description', 'timeout']);
   assert.deepEqual(names('WebFetch', { offset: 0, prompt: 'b', url: 'a' }), ['url', 'prompt', 'offset']);
-  assert.deepEqual(asked('AskUserQuestion', { questions: [question] }), { args: [{ name: 'Base', text: 'Which one?' }],
-    options: [{ value: '0', label: 'A', description: 'First' }, { value: '1', label: 'B', description: '' }] });
+  assert.deepEqual(asked('AskUserQuestion', { questions: [question] }), {
+    args: [{ name: 'Base', lines: [{ text: 'Which one?', prompt: true }, { text: '• A', description: ' — First' }, { text: '• B' }] }],
+    questions: [{ header: 'Base', question: 'Which one?', multiSelect: false, freeText: true,
+      options: [{ value: '0', label: 'A', description: 'First' }, { value: '1', label: 'B', description: '' }] }],
+  });
   const [option] = question.options;
   for (const [tool, args] of [
     ['Bash', '{"command":"ls"'], ['Bash', '{"command":"ls",}'], ['Bash', ''], ['Bash', 'null'], ['Bash', '["ls"]'], ['Bash', '[]'], ['Bash', '{"command":"ls","__proto__":1}'],
     ['Bash', {}], ['Bash', { command: 'ls', env: 'A=1' }], ['Bash', { command: 'ls', toString: 'a' }], ['Edit', { file_path, old_string: 'a' }], ['Write', { content: 'a' }],
     ['WebFetch', { url: 'a', prompt: 'b', headers: 'c' }], ['Read', { file_path }], ['constructor', { command: 'ls' }],
     ...[{ questions: [] }, { questions: [question, question] }, { questions: question }, { questions: [question], answers: {} }, { questions: [null] },
-      ...[{ options: [] }, { options: [{ ...option, preview: 'x' }] }, { options: [option, 'B'] }, { more: 'x' }, { header: undefined }, { multiSelect: undefined }]
+      ...[{ options: [] }, { options: [{ ...option, preview: 'x' }] }, { options: [option, 'B'] }, { more: 'x' }, { header: undefined }]
         .map((other) => ({ questions: [{ ...question, ...other }] }))].map((args) => ['AskUserQuestion', args] as const),
   ] as const) assert.equal(asked(tool, args), undefined, tool + ' ' + JSON.stringify(args));
 });
@@ -116,18 +119,41 @@ test('a field in another form than its own leaves a request without a button: "f
   }
   assert.equal(asked('Bash', '{"command":"ls","timeout":1e999}'), undefined, 'no number that is not finite');
   const other = (more: object) => asked('AskUserQuestion', { questions: [{ ...question, ...more }] });
-  for (const more of [{ question: 1 }, { question: ' ' }, { header: 1 }, { header: '' }, { multiSelect: true }, { multiSelect: 'false' }, { multiSelect: null }, { options: 'A' },
+  for (const more of [{ question: 1 }, { question: ' ' }, { header: 1 }, { header: '' }, { multiSelect: 'false' }, { multiSelect: null }, { options: 'A' },
     ...[{ label: 5, description: '' }, { label: '', description: '' }, { label: 'A', description: 5 }, { label: 'A' }].map((option) => ({ options: [option] }))]) {
     assert.equal(other(more), undefined, JSON.stringify(more));
   }
 });
 
 test('a question has a button for each option that an answer can name, and none when two of them look alike', () => {
-  const shown = (options: object[]) => asked('AskUserQuestion', { questions: [{ ...question, options }] })?.options?.map(({ value }) => value);
+  const shown = (options: object[]) => asked('AskUserQuestion', { questions: [{ ...question, options }] })?.questions?.[0].options.map(({ value }) => value);
   const many = (count: number) => Array.from({ length: count }, (_, at) => ({ label: 'Option ' + at, description: '' }));
   assert.deepEqual([shown(many(64))!.at(-1), shown(many(65))], ['63', undefined], 'an answer names a place from 0 to 63');
   assert.equal(shown([{ label: 'A', description: 'x' }, { label: 'A', description: 'x' }]), undefined);
   assert.equal(shown([{ label: 'A', description: 'x' }, { label: 'A ', description: 'y' }]), undefined, 'Claude is given the label alone');
+});
+
+test('one call asks up to four questions, with one choice or several, and none that Claude could take for another', () => {
+  const ask = (at: number, more: object = {}) => ({ ...question, header: 'H' + at, question: at + '?', ...more });
+  const read = (...questions: object[]) => asked('AskUserQuestion', { questions })?.questions?.map(({ header, multiSelect, options }) => [header, multiSelect, options.length]);
+  assert.deepEqual(read(ask(1), ask(2, { multiSelect: true }), ask(3, { multiSelect: undefined }), ask(4, { options: question.options.slice(1) })),
+    [['H1', false, 2], ['H2', true, 2], ['H3', false, 2], ['H4', false, 1]], 'in their order');
+  assert.equal(read(...[1, 2, 3, 4, 5].map((at) => ask(at))), undefined, 'the workstation takes four answers');
+  assert.equal(read(ask(1), ask(2, { question: '1? ' })), undefined, 'an answer goes to the text of its question');
+  assert.equal(read(ask(1), ask(2, { options: [] })), undefined, 'one that cannot be answered leaves them all to the workstation');
+  const comma = { options: [{ label: 'A, then B', description: '' }] };
+  assert.deepEqual([read(ask(1, comma)), read(ask(1, { ...comma, multiSelect: true }))], [[['H1', false, 1]], undefined], 'several labels are one text for Claude');
+});
+
+test('the questions of a call can be read whole when they are not answered on the page', () => {
+  const told = (json: string) => questionsTold(json, (code) => code).map((arg) => [arg.name, ...'lines' in arg ? arg.lines : []]);
+  const [first] = question.options;
+  const call = { questions: [{ ...question, multiSelect: true, options: [{ ...first, preview: '<b>' }, { label: 'B, C' }] }, { question: 'Why?\nSay it.' }], metadata: {} };
+  const whole = [['Base', { text: 'Which one?', prompt: true }, { text: '• A', description: ' — First' }, { text: '• B, C' }],
+    [undefined, { text: 'Why?', prompt: true }, { text: 'Say it.', prompt: true }]];
+  assert.deepEqual(told(JSON.stringify(call)), whole, 'also with what this page cannot answer');
+  assert.deepEqual(told(JSON.stringify(call).slice(0, -22)), [whole[0], [undefined, { text: 'Why?', prompt: true }, { text: 'Say', prompt: true }]], 'the end is on its way, or was cut');
+  for (const json of ['', '{', '[]', 'null', '{"questions":5}', '{"questions":[1,{"question":" "}]}', '{"command":"ls"}']) assert.deepEqual(told(json), [], json);
 });
 
 test('a sign that no one sees never looks like the same letters typed in the request', () => {
@@ -140,7 +166,10 @@ test('a sign that no one sees never looks like the same letters typed in the req
     { lines: [{ text: 'a', change: 'removed' }, { text: [{ text: 'a' }, back], change: 'added' }, { text: '' }] }, 'a change that no eye would see');
   assert.deepEqual(change('\u00a0', '\\u00a0'), { lines: [{ text: [space], change: 'removed' }, { text: '\\u00a0', change: 'added' }] }, 'one put in the place of the other');
   assert.deepEqual(asked('AskUserQuestion', { questions: [{ ...question, header: 'Base\u00a0', question: '\u00a0?', options: [{ label: 'A', description: '\r' }, { label: 'B\u00a0', description: '' }] }] }),
-    { args: [{ name: [{ text: 'Base' }, space], text: [space, { text: '?' }] }], options: [{ value: '0', label: 'A', description: [back] }, { value: '1', label: [{ text: 'B' }, space], description: '' }] });
+    { args: [{ name: [{ text: 'Base' }, space], lines: [{ text: [space, { text: '?' }], prompt: true },
+      { text: '• A', description: [{ text: ' — ' }, back] }, { text: [{ text: '• B' }, space] }] }],
+      questions: [{ header: [{ text: 'Base' }, space], question: [space, { text: '?' }], multiSelect: false, freeText: true,
+        options: [{ value: '0', label: 'A', description: [back] }, { value: '1', label: [{ text: 'B' }, space], description: '' }] }] });
   // Fillers that are blank, joints, marks of direction, variants, labels, private signs, half a letter.
   for (const sign of ['\u115f', '\u1160', '\u3164', '\uffa0', '\u2800', '\u200b', '\u00ad', '\u202e', '\u2066', '\ufe0f', '\u2028', '\u3000', '\x1b', '\x7f', '\ue000', '\u{e0061}', '\ud800']) {
     const name = 'U+' + sign.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');

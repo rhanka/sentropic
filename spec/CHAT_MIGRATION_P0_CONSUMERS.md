@@ -55,11 +55,11 @@ Exhaustive tracked matches outside the package/spec/plan at the pinned baseline.
 | `scripts/ci/publishable-manifests.mjs` | H: Sentropic build/release owner; M3 source-link deletion |
 | `scripts/ci/publishable-pack.test.mjs` | H: Sentropic build/release owner; M3 source-link deletion |
 | `scripts/test-api-image-canonical.sh` | H: Sentropic build/release owner; M3 source-link deletion |
-| `tools/memory-mcp-l5/artifacts/lock-snapshots/3bdcfa350d278ce118ae64486bbb3bde197797f56cbad3ca06517c469419da12.package-lock.json` | H: documentation/build owner; update active links or mark history |
+| `tools/memory-mcp-l5/artifacts/lock-snapshots/7856454696dc264aed49f4edda0ed09ecd6a10fd96962a03b3dc04295ea6f2f8.package-lock.json` | H: documentation/build owner; update active links or mark history |
 | `tools/memory-mcp-l5/artifacts/lock-snapshots/4efbef054eda8a5d791d5e878448ce8e77471b39007e1665600605a3c55ca3c6.package-lock.json` | H: documentation/build owner; update active links or mark history |
 | `tools/memory-mcp-l5/artifacts/lock-snapshots/5a5e4d7b4800526fbbaf7830486c57f7bc1c0835ae9688c37b152985add3da72.package-lock.json` | H: documentation/build owner; update active links or mark history |
 | `tools/memory-mcp-l5/artifacts/lock-snapshots/5fed299021820c64d0ccd4996e28022ad20e24d5c8977a0566d0f106ce3e851a.package-lock.json` | H: documentation/build owner; update active links or mark history |
-| `tools/memory-mcp-l5/artifacts/lock-snapshots/9e360b55538ac454c12d272340c2ec5d9ea5ea73ca70c85a08ea5e5552b87377.package-lock.json` | H: documentation/build owner; update active links or mark history |
+| `tools/memory-mcp-l5/artifacts/lock-snapshots/f6a86e6582cd22f7957409f13f9bcc17b38c05ecd11304bff18b2d897642a9e7.package-lock.json` | H: documentation/build owner; update active links or mark history |
 | `tools/memory-mcp-l5/artifacts/lock-snapshots/cffe5de7f1fc2051fb32019891cf1960ae0814215945676b7515652faa15b4ae.package-lock.json` | H: documentation/build owner; update active links or mark history |
 | `tools/memory-mcp-l5/artifacts/lock-snapshots/e23ff8fb080b467d8fda8f77e186309066d3fbe38a74cf1de39d65819fe3bd99.package-lock.json` | H: documentation/build owner; update active links or mark history |
 | `tools/memory-mcp-l5/artifacts/lock-snapshots/ecda75e7256418ad799a8d6dd9433ccdce0b3f20ff3894e1c82472afdd0cc054.package-lock.json` | H: documentation/build owner; update active links or mark history |

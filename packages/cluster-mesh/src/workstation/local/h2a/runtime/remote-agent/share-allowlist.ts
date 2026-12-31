@@ -48,6 +48,7 @@ import {
   REMOTE_CONTROL_DISABLED_REASON,
   REMOTE_CONTROL_OFF_ENV
 } from "./flag.js";
+import { outdatedAgent } from "./runner-lock.js";
 import { isCanonicalCatalogueSid, nativeCatalogueSid } from "./wire-ids.js";
 
 export const SHARE_MODE_OPT_IN = "opt-in" as const;
@@ -128,13 +129,14 @@ export type ShareOptInResult =
         | "invalid-session"
         | "excluded"
         | "exclusion-state-unavailable"
+        | "agent-outdated"
         | "share-allowlist-unavailable";
       readonly message: string;
     };
 
 export type ShareOptOutResult =
   | { readonly ok: true; readonly sessionId: string; readonly removed: boolean; readonly entries: readonly StoredShareOptInEntry[] }
-  | { readonly ok: false; readonly reason: "invalid-session" | "share-allowlist-unavailable" | "deny-unconfirmed"; readonly message: string };
+  | { readonly ok: false; readonly reason: "invalid-session" | "share-allowlist-unavailable" | "deny-unconfirmed" | "agent-outdated"; readonly message: string };
 
 export type ShareRevokeAllResult =
   | { readonly ok: true; readonly revoked: number; readonly entries: readonly StoredShareOptInEntry[] }
@@ -395,6 +397,13 @@ export function withShareGateDecision(
     hostGeneration: input.hostGeneration,
     incarnation: input.incarnation
   };
+  // A withdrawal is one rename: an unlocked read that no longer finds the
+  // sid already decides, without taking the lock (and its disk flushes).
+  // Anything else still takes the lock below and re-reads under it.
+  const beforeLock = readShareAllowlistUnlocked(filePath);
+  if (beforeLock.ok && !beforeLock.file.entries.some(e => e.sid === triple.sid)) {
+    return { allowed: false, reason: "excluded" };
+  }
   try {
     ensurePrivateDir(dir);
     return withLockSync(lockPath, (): ShareGateDecision => {
@@ -537,10 +546,46 @@ function preflight(
   };
 }
 
+/**
+ * Second check under the write lock (SPEC §2.3): an older agent appeared
+ * after the caller's own check. `revokeAllShareOptIns` is deliberately not
+ * guarded — `down`/`kill` must end with nothing shared.
+ */
+function agentOutdatedMessage(): string {
+  return "agent-outdated: the running Remote agent is an older version and cannot read the share list this command writes; nothing was changed";
+}
+
 function unavailable(err: unknown): string {
   return err instanceof LockTimeoutError
     ? "share-allowlist-unavailable: lock timeout on remote-control state"
     : `share-allowlist-unavailable: ${err instanceof Error ? err.message : String(err)}`;
+}
+
+/** What one agreement grants, on one exact terminal. */
+export interface ShareGrantRequest extends ShareTriple {
+  readonly liveChat?: boolean;
+  readonly historyConsent?: typeof HISTORY_CONSENT;
+  readonly captureConsent?: CaptureConsent;
+  readonly claudeProof?: string;
+}
+
+function shareEntry(input: ShareGrantRequest, shareRevision: string, optedInAt: string): StoredShareOptInEntry | null {
+  const capture = input.captureConsent;
+  if (capture !== undefined && (!isCaptureConsent(capture) || input.claudeProof || !input.liveChat ||
+      input.historyConsent !== HISTORY_CONSENT)) return null;
+  return {
+    sid: input.sid,
+    hostGeneration: input.hostGeneration,
+    incarnation: input.incarnation,
+    optedInAt,
+    ...(capture && { captureConsent: capture }),
+    ...(validProof(input.claudeProof) && { claudeProof: input.claudeProof }),
+    // Always fresh: re-opting an unchanged incarnation is a new share.
+    shareRevision,
+    ...(input.liveChat && input.historyConsent === HISTORY_CONSENT
+      ? { historyRevision: shareRevision, historyConsent: HISTORY_CONSENT } : {}),
+    ...(input.liveChat === true ? { liveChatRevision: shareRevision } : {})
+  };
 }
 
 /**
@@ -549,14 +594,10 @@ function unavailable(err: unknown): string {
  * entry (only one incarnation of a `sid` is ever shared).
  */
 export function setShareOptIn(
-  input: ShareTriple & ShareAllowlistOptions & {
+  input: ShareGrantRequest & ShareAllowlistOptions & {
     readonly force?: boolean;
-    readonly liveChat?: boolean;
-    readonly historyConsent?: typeof HISTORY_CONSENT;
     readonly expectedStoreStamp?: string;
     readonly reservation?: ReturnType<typeof reserveShareRevision>;
-    readonly captureConsent?: CaptureConsent;
-    readonly claudeProof?: string;
   }
 ): ShareOptInResult {
   const env = input.env ?? process.env;
@@ -579,6 +620,9 @@ export function setShareOptIn(
   try {
     ensurePrivateDir(pre.dir);
     return withLockSync(pre.lockPath, (): ShareOptInResult => {
+      if (outdatedAgent(input)) {
+        return { ok: false, reason: "agent-outdated", message: agentOutdatedMessage() };
+      }
       const exclusions = readExclusions(input);
       if (!exclusions.ok) {
         return { ok: false, reason: "exclusion-state-unavailable", message: exclusions.message };
@@ -600,25 +644,10 @@ export function setShareOptIn(
         return { ok: false, reason: "invalid-session", message: "Share revision was not reserved." };
       }
       const shareRevision = input.reservation?.revision ?? mintShareRevision();
-      const capture = input.captureConsent;
-      if (current.file.entries.some(entry => entry.shareRevision === shareRevision) ||
-          (capture !== undefined && (!isCaptureConsent(capture) || input.claudeProof || !input.liveChat ||
-            input.historyConsent !== HISTORY_CONSENT))) {
+      const entry = shareEntry(input, shareRevision, pre.nowIso);
+      if (!entry || current.file.entries.some(item => item.shareRevision === shareRevision)) {
         return { ok: false, reason: "invalid-session", message: "Invalid conversation grant." };
       }
-      const entry: StoredShareOptInEntry = {
-        sid: pre.sid,
-        hostGeneration: input.hostGeneration,
-        incarnation: input.incarnation,
-        optedInAt: pre.nowIso,
-        ...(capture && { captureConsent: capture }),
-        ...(validProof(input.claudeProof) && { claudeProof: input.claudeProof }),
-        // Always fresh: re-opting an unchanged incarnation is a new share.
-        shareRevision,
-        ...(input.liveChat && input.historyConsent === HISTORY_CONSENT
-          ? { historyRevision: shareRevision, historyConsent: HISTORY_CONSENT } : {}),
-        ...(input.liveChat === true ? { liveChatRevision: shareRevision } : {})
-      };
       const next = shareFile(
         [...current.file.entries.filter((e) => e.sid !== pre.sid), entry].sort((a, b) =>
           a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0
@@ -628,6 +657,65 @@ export function setShareOptIn(
       // not determine whether this grant was published.
       atomicWriteJson0600(pre.dir, pre.filePath, next);
       return { ok: true, entry, replaced };
+    });
+  } catch (err) {
+    return { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) };
+  }
+}
+
+export type ShareManyResult =
+  | { readonly ok: true; readonly shared: readonly StoredShareOptInEntry[]; readonly excluded: readonly string[] }
+  | { readonly ok: false; readonly reason: "agent-outdated" | "exclusion-state-unavailable" | "invalid-session" |
+      "remote-stopped" | "share-allowlist-unavailable" | "share-list-changed"; readonly message: string };
+
+/**
+ * Record many opt-ins in one write, or none. The list must still be the one
+ * the person read (`expectedStoreStamp`), and `current` must still hold, both
+ * under the lock. A session excluded meanwhile is left out and returned.
+ */
+export function setShareOptIns(input: ShareAllowlistOptions & {
+  readonly requests: readonly (ShareGrantRequest & {
+    readonly aliases?: readonly string[];
+    readonly reservation?: ReturnType<typeof reserveShareRevision>;
+  })[];
+  readonly expectedStoreStamp: string;
+  readonly current: () => boolean;
+}): ShareManyResult {
+  const dir = resolveExclusionsDir(input);
+  const invalid = { ok: false, reason: "invalid-session", message: "invalid-session: a listed session has no valid identity" } as const;
+  // One bad or repeated entry would make the whole list unreadable.
+  if (new Set(input.requests.map(item => item.sid)).size !== input.requests.length || input.requests.some(item =>
+    !isCanonicalCatalogueSid(item.sid) || !isNonEmptyString(item.hostGeneration) || !isNonEmptyString(item.incarnation))) return invalid;
+  try {
+    ensurePrivateDir(dir);
+    return withLockSync(join(dir, ".exclusions.lock"), (): ShareManyResult => {
+      if (outdatedAgent(input)) return { ok: false, reason: "agent-outdated", message: agentOutdatedMessage() };
+      const exclusions = readExclusions(input);
+      if (!exclusions.ok) return exclusions;
+      const file = readShareAllowlist(input);
+      if (!file.ok) return file;
+      if (shareStoreStamp(input) !== input.expectedStoreStamp) {
+        return { ok: false, reason: "share-list-changed", message: "The share list changed." };
+      }
+      if (!input.current()) return { ok: false, reason: "remote-stopped", message: "Remote was stopped or restarted." };
+      const before = new Map(file.file.entries.map(entry => [entry.sid, entry]));
+      const excluded = input.requests.filter(({ sid, aliases = [] }) =>
+        isSidExcluded(exclusions.file, sid, [...aliases, ...before.get(sid)?.priorSids ?? []])).map(item => item.sid);
+      const optedInAt = new Date((input.now ?? Date.now)()).toISOString();
+      const shared: StoredShareOptInEntry[] = [];
+      for (const { reservation, ...request } of input.requests) {
+        if (excluded.includes(request.sid)) continue;
+        if (reservation && !reservedRevisions.delete(reservation)) return invalid;
+        const entry = shareEntry(request, reservation?.revision ?? mintShareRevision(), optedInAt);
+        if (!entry) return invalid;
+        shared.push(entry);
+      }
+      if (shared.length === 0) return { ok: true, shared, excluded };
+      const added = new Set(shared.map(entry => entry.sid));
+      atomicWriteJson0600(dir, resolveShareAllowlistFilePath(input), shareFile(
+        [...file.file.entries.filter(entry => !added.has(entry.sid)), ...shared].sort((a, b) => a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0),
+        file.file.withdrawnSids?.filter(sid => !added.has(sid))));
+      return { ok: true, shared, excluded };
     });
   } catch (err) {
     return { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) };
@@ -646,6 +734,9 @@ export function clearShareOptIn(target: string, options: ShareAllowlistOptions):
     ensurePrivateDir(pre.dir);
     let confirmed = false;
     const result = withLockSync(pre.lockPath, (): ShareOptOutResult => {
+      if (outdatedAgent(options)) {
+        return { ok: false, reason: "agent-outdated", message: agentOutdatedMessage() };
+      }
       const current = readShareAllowlistUnlocked(pre.filePath);
       if (!current.ok) return current;
       // An off queued on the old ID must close the actual channel if a move won the lock.
@@ -692,6 +783,7 @@ export function bindResumedShares(input: ShareAllowlistOptions & {
   const dir = resolveExclusionsDir(input);
   try {
     return withLockSync(join(dir, ".exclusions.lock"), () => {
+      if (outdatedAgent(input)) return UNCHECKED_SHARES;
       const grants = readShareAllowlist(input);
       const exclusions = readExclusions(input);
       if (!grants.ok || !exclusions.ok || shareStoreStamp(input) !== input.stamp || !input.current()) return UNCHECKED_SHARES;
@@ -796,5 +888,39 @@ export function revokeAllShareOptIns(
     return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
   } catch (err) {
     return withdrawalFailure(err, published);
+  }
+}
+
+export type ShareEmptyResult =
+  | { readonly ok: true; readonly revoked: number }
+  | { readonly ok: false; readonly revoked: number; readonly reason: "share-allowlist-unavailable" | "deny-unconfirmed"; readonly message: string };
+
+/**
+ * Empty the share list and count what it held, even if a sender has yet to
+ * confirm. Sessions stopped one by one stay so, except in the one form an older
+ * agent reads: a literal version 1 with no entries and no other field.
+ */
+export function emptyShareAllowlist(options: ShareAllowlistOptions, reader: "current" | "older"): ShareEmptyResult {
+  const dir = resolveExclusionsDir(options);
+  const filePath = resolveShareAllowlistFilePath(options);
+  const lockPath = join(dir, ".exclusions.lock");
+  let published = false;
+  let revoked = 0;
+  try {
+    ensurePrivateDir(dir);
+    let confirmed = false;
+    const result = withLockSync(lockPath, (): ShareEmptyResult => {
+      const current = readShareAllowlistUnlocked(filePath);
+      if (!current.ok) return { ...current, revoked: 0 };
+      revoked = current.file.entries.length;
+      confirmed = atomicWriteJson0600(dir, filePath, reader === "older" ? { version: 1, entries: [] } : shareFile([], current.file.withdrawnSids), () => { published = true; });
+      return { ok: true, revoked };
+    });
+    if (!result.ok) return result;
+    if (confirmed || drainHandoffs(dir)) return result;
+    return { ok: false, revoked, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
+  } catch (err) {
+    const failure = withdrawalFailure(err, published);
+    return failure.ok ? { ok: true, revoked } : { ...failure, revoked };
   }
 }

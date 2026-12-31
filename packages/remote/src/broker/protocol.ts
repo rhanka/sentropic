@@ -1,4 +1,5 @@
 import type { SxEvent, SxInput, SxPermission, SxWatch } from '#cluster-mesh/trunk';
+import type { SessionFileRequest, SessionFileResponse, SessionOptionsQuery, SessionOptionsState } from '#cluster-mesh/trunk';
 import type { CatalogueRecord } from '../catalogue/read-model.ts';
 import type { StepUpRefusalReason } from '../ports/remote.ts';
 
@@ -129,6 +130,10 @@ export interface Input extends BrowserTerminalAddress {
   ackThrough: number;
   origin: 'user' | 'terminal-reply';
   dataB64: string;
+  /** A message of the chat, or its Return: the workstation checks that no question is open. */
+  chat?: true;
+  /** Ordered workstation receipts, carried on the chat text only. */
+  files?: readonly string[];
 }
 export interface InputAck {
   t: 'term.in.ack';
@@ -440,6 +445,8 @@ export type BrowserFrame = BrowserMessage & { v: 1; s: number };
 export type SummaryNotice = { t: 'x-sx-summary'; ch: 0 } & Record<string, unknown>;
 export type TrunkRecord =
   | SxEvent
+  | SessionOptionsState
+  | SessionFileResponse
   | SummaryNotice
   | CatalogueRecord
   | Opened
@@ -454,8 +461,10 @@ export type TrunkRecord =
   | Err;
 // Hop sequence and version are owned by the static adapter.
 export type ChatCommand = Omit<SxInput, 's' | 'v'> | Omit<SxPermission, 's' | 'v'>;
+type Unsequenced<T> = T extends unknown ? Omit<T, 'v' | 's'> : never;
 export type TrunkFrame =
   | ChatCommand
+  | Unsequenced<SessionOptionsQuery | SessionFileRequest>
   | Omit<SxWatch, 's' | 'v'>
   | Open
   | Input

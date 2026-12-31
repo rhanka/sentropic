@@ -37,7 +37,7 @@ const SUPERSET_COUNCIL = {
   ...DEFAULT_MODEL_EQUIVALENCE_COUNCIL,
   groups: [
     {
-      id: 'gemini-flash', intent: 'fast' as const, expiresAt: '2027-01-01T00:00:00Z', evidence,
+      id: 'gemini-flash', intent: 'fast' as const, expiresAt: '2099-12-31T00:00:00Z', evidence,
       members: [
         { providerId: 'gemini', modelId: 'gemini-3.5-flash', rank: 1, requiredCapabilities: [] },
         {
@@ -47,7 +47,7 @@ const SUPERSET_COUNCIL = {
       ],
     },
     {
-      id: 'openai-nano', intent: 'fast' as const, expiresAt: '2027-01-01T00:00:00Z', evidence,
+      id: 'openai-nano', intent: 'fast' as const, expiresAt: '2099-12-31T00:00:00Z', evidence,
       members: [
         { providerId: 'openai', modelId: 'gpt-5.4-nano', rank: 1, requiredCapabilities: [] },
         { providerId: 'openai', modelId: 'gpt-4.1-nano', rank: 2, requiredCapabilities: [] },
@@ -326,7 +326,7 @@ describe('pure route quote', () => {
     const council = {
       ...DEFAULT_MODEL_EQUIVALENCE_COUNCIL,
       groups: [{
-        id: 'sol-fixture', intent: 'general' as const, expiresAt: '2027-01-01T00:00:00Z',
+        id: 'sol-fixture', intent: 'general' as const, expiresAt: '2099-12-31T00:00:00Z',
         evidence,
         members: [
           { providerId: 'openai', modelId: 'gpt-6.2-sol', rank: 1, requiredCapabilities: [] },
@@ -402,6 +402,8 @@ describe('pure route quote', () => {
         'anthropic/claude-opus-5-5=128000',
         'anthropic/claude-sonnet-5-5=128000',
         'anthropic/claude-haiku-5-5=128000',
+        'anthropic/claude-opus-5-6=128000',
+        'anthropic/claude-sonnet-5-6=128000',
         'mistral/zai-glm-5-3=131072',
       ]);
     const capped = quoteRoute(quoteInput('gemini-3.8-flash'));
@@ -431,8 +433,9 @@ describe('pure route quote', () => {
       }
     }
     expect([...flagged].sort()).toEqual(EXPECTED_UNENFORCED);
-    // Every shipped route id and profile fits the 16-candidate bound.
-    expect(refused).toEqual([]);
+    // Every shipped route id and profile fits the 16-candidate bound. The bare Claude 5.6 ids
+    // have no gateway alias: they are served on an explicit claude-code seat only.
+    expect(refused).toEqual(['claude-opus-5-6:unknown-model', 'claude-sonnet-5-6:unknown-model']);
   });
 
   it('quotes a superset of every plan across fallback, policies, capabilities and council', async () => {

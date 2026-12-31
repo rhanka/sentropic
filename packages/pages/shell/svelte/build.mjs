@@ -67,6 +67,11 @@ import { tick, untrack }`],
             source = source.replace(before, after);
           }
         }
+        if (path.endsWith('/@sentropic/design-system-svelte/dist/CommentComposer.svelte')) {
+          const actions = /(<div class="st-review-composer__actions">)(\s*\{#if onCancel[\s\S]*?\{\/if\})(\s*<Button\s+type="submit"[\s\S]*?<\/Button>)/;
+          if (!actions.test(source)) throw new Error('Recheck the Pages comment action order after updating the design system.');
+          source = source.replace(actions, '$1$3$2');
+        }
         if (path.endsWith('/@sentropic/design-system-svelte/dist/Combobox.svelte')) {
           // The pinned component only supports local substring filtering and plain labels.
           const adaptations = [
@@ -82,10 +87,24 @@ import { tick, untrack }`],
           }
         }
         if (path.endsWith('/@sentropic/design-system-svelte/dist/Modal.svelte')) {
-          // Let controls such as the Combobox dismiss their popup first on Escape.
-          const keydown = 'if (!open) return;\n\tif (event.key === "Escape")';
-          if (!source.includes(keydown)) throw new Error('Recheck nested popups after updating the design system.');
-          source = source.replace(keydown, keydown.replace('!open', '!open || event.defaultPrevented'));
+          // Keep the underlying dialog visible and inert while a confirmation owns focus.
+          const adaptations = [
+            ['if (!open) return;\n\tif (event.key === "Escape")',
+              'if (!open || event.defaultPrevented || dialog?.inert) return;\n\tif (event.key === "Escape")'],
+            ['Array.from(dialog.querySelectorAll(focusableSelector))',
+              'Array.from(dialog.querySelectorAll(focusableSelector)).filter((element) => element.getClientRects().length)'],
+            ['children, footer, onclose,', 'children, footer, headingIcon, restoreFocus = true, role = "dialog", onclose,'],
+            ['tick().then(() => previousFocus?.focus());',
+              'if (restoreFocus) tick().then(() => previousFocus?.focus());'],
+            ['role="dialog"', '{role}'],
+            ['<header class="st-modal__header">', '<header class="st-modal__header">{@render headingIcon?.()}'],
+            ['tick().then(() => closeButton?.focus());',
+              'tick().then(() => (dialog?.querySelector("[data-modal-initial-focus]") ?? closeButton)?.focus());'],
+          ];
+          for (const [before, after] of adaptations) {
+            if (!source.includes(before)) throw new Error('Recheck Pages confirmations after updating the design system.');
+            source = source.replace(before, after);
+          }
         }
         const { js, css, warnings } = compile(source, { filename: path, generate: 'client', css: 'external' });
         if (css) styles.set(relative(app, path), css.code);
@@ -132,6 +151,18 @@ await build({
       }));
     },
   }],
+});
+
+// Compile the inline frame script independently of the instance server bundle.
+await build({
+  absWorkingDir: app,
+  entryPoints: ['shell/svelte/src/reader-header-frame.ts'],
+  outfile: 'dist/reader-header.js',
+  charset: 'ascii',
+  minify: true,
+  bundle: true,
+  format: 'iife',
+  target: 'es2022',
 });
 
 // Served only on the raw host alongside the unchanged pinned review agent.

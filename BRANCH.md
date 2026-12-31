@@ -1,4 +1,4 @@
-# Feature: stp, the owner's command line tool: assembly (`feat/stp-engines`)
+# Feature: stp, the owner's command line tool: assembly (`feat/stp-cli`)
 
 ## Objective
 Join the session, the face and the hands of `stp` in one program, `cluster-mesh-stp`, and give the owner a private trial folder where it answers on a real model.
@@ -43,6 +43,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - **Exception process**: `STPA-EXn`, declared in `## Feedback Loop` with reason, impact and rollback before use.
 
 ## Feedback Loop
+- [x] `BR1340-EX3` — Merge the current main release train into PR #1340. Impact: cluster-mesh 0.58.0, llm-mesh 0.38.24, current Engram pins and the existing stp candidates. Rollback: revert the integration before publication.
 - [x] `BR1340-EX1` — Merge main and integrate stp with the current release train. Impact: release versions, package surface, runtime wiring, lock metadata, packaging fixtures and CI qualification for PR #1340. Rollback: revert the merge or the affected integration hunk before release.
 - [x] `BR1340-EX2` — Repair the remaining CI failures from the merge. Reason: stale version assertions, the unpublished optional Bash peer and missing LLM candidates in the frozen Remote install. Impact: test expectations, optional peer wiring coverage and the candidate archives shared by Remote's packed test and image build. Rollback: revert these CI repair edits together before release.
 - [x] `STPA-EX1` — `closed`: the frozen lock of the packed fixture repeats the manifest of cluster-mesh; its test asks for the new optional peer and program. Impact: test data only. Rollback: revert these lines with the manifest.
@@ -234,6 +235,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - Record reason, impact and rollback in the feedback loop before expanding the scope.
 
 ## Feedback Loop
+- [x] `BR1340-EX3` — Merge the current main release train into PR #1340. Impact: cluster-mesh 0.58.0, llm-mesh 0.38.24, current Engram pins and the existing stp candidates. Rollback: revert the integration before publication.
 
 - [x] `BR1375-EX1` — Share lot: extend the listed remote-agent files and add the capture launcher and owner verifier. The local consent and native owner checks run before conversation reads or publication. Revert the Share lot together to restore the prior grant format.
 - [x] `BR1375-EX2` — Integration lot: include cluster-mesh assets, package surfaces, versions, consumer fixture pins, locks and the Remote protocol text. Revert the package changes together to restore the 0.53.0 candidate.

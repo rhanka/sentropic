@@ -7,6 +7,7 @@ import * as transcript from '../../../src/workstation/conversation/transcript-fi
 import { answer, sample, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { ask, waiting } from './poll.js';
 import { host, piece } from './plugin-host.js';
+import { examples, terminalHost } from './plugin-terminal.js';
 import { until } from './reader.js';
 
 const required = 'approval_required';
@@ -16,7 +17,7 @@ function pairedHost(home: string) {
   // The plugin advances manually, so put filesystem renewal on the same
   // clock. Start ahead of real filesystem write times used at creation.
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 1000 });
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => { vi.useRealTimers(); });
   const h = host(-1, false, join(home, '.config'));
   vi.setSystemTime(h.now());
   return {
@@ -246,6 +247,59 @@ it('carries the plugin files through the real reader and the journal while the t
   expect(kinds().at(-1)).toBe(resolved);
 });
 
+it.each(['before', 'after'])('shows the question without a transcript call if the child fails %s the offer', async failure => {
+  const { claude, poll, status, at, now, kinds, last, path } = await waiting();
+  vi.useFakeTimers({ toFake: ['Date'], now: at + 1000 });
+  onTestFinished(() => vi.useRealTimers());
+  const { h, ask: dispatch } = await terminalHost('question', 'off', {}, claude);
+  now.mockReturnValue(h.now());
+  status({ statusUpdatedAt: h.now(), waitingFor: 'input needed' });
+  if (failure === 'before') h.faults.add('spawn');
+  dispatch();
+  const result = h.reply();
+  h.state();
+  let offer;
+  if (failure === 'after') {
+    await until(() => existsSync(path('ask')));
+    offer = h.read('ask');
+    await poll();
+    expect(kinds()).toEqual([required]);
+    expect(last().requestId).toBe(offer.asks[0].id);
+    expect(last().requestId).toBeTruthy();
+    h.children[0]!.exit(1);
+  }
+  await h.advance(0);
+  expect(await result).toEqual({});
+  await poll();
+  expect(kinds()).toEqual(offer ? [required, resolved, required] : [required]);
+  const { tool, input: { questions: [question] } } = examples.cards.question.ask.asks[0];
+  expect(last()).toMatchObject({ toolName: tool, detail: question.question,
+    target: question.options.map(({ label }: { label: string }) => label).join(', ') });
+  expect(last()).not.toHaveProperty('requestId');
+  if (offer) {
+    writeFileSync(path('ask'), JSON.stringify(offer));
+    await poll();
+    expect(last()).toMatchObject({ toolName: 'unknown' });
+    expect(last()).not.toHaveProperty('requestId');
+  }
+});
+
+it.each(['wait start', 'prompt', 'arguments', 'command'])('keeps a missing ID ambiguous when it also changes the %s', async change => {
+  const { at, now, poll, put, last } = await waiting();
+  const card = change === 'command' ? 'bash' : 'question';
+  const { id, ...notice } = examples.cards[card].ask.asks[0];
+  put({}, { ...notice, id });
+  await poll();
+  expect(last().requestId).toBe(id);
+  if (change === 'prompt') notice.prompt = 'other-prompt';
+  if (change === 'arguments') notice.input = examples.cards.twoQuestions.ask.asks[0].input;
+  now.mockReturnValue(at + 1);
+  put({ at: at + 1, since: change === 'wait start' ? at + 1 : at }, notice);
+  await poll();
+  expect(last().toolName).toBe('unknown');
+  expect(last()).not.toHaveProperty('requestId');
+});
+
 it('does not adopt a previous wait’s late file when the first reading had no content', async () => {
   const { at, put, status, poll, now, kinds, last } = await waiting();
   await poll();
@@ -346,6 +400,52 @@ it('publishes consecutive waits together but never borrows a recent file from th
   await poll(3);
   expect(kinds()).toEqual([required, resolved, required, resolved, required]);
   expect(last().toolName).toBe('unknown');
+});
+
+it('keeps a fresh request when the poll read the previous wait before its publication', async () => {
+  const { at, now, put, status, last, poll, kinds, lookup, claude } = await waiting();
+  await poll(); // The previous wait has no details.
+  const previous = await lookup(claude.pid);
+  expect(previous?.statusUpdatedAt).toBe(at);
+
+  const next = at + 50;
+  status({ statusUpdatedAt: next });
+  put({ since: next, at: next }, { input: { command: 'fresh request' } });
+  now.mockReturnValue(next);
+  lookup.mockResolvedValueOnce(previous); // Only the poll's first row read was before the transition.
+  await poll();
+  await poll();
+  expect(kinds()).toEqual([required]);
+  expect(last()).toMatchObject({ toolName: 'Bash', target: 'fresh request' });
+});
+
+it('keeps a fresh request when the send handoff reads across a wait transition', async () => {
+  const { at, now, put, status, last, poll, kinds, lookup, claude } = await waiting();
+  const previous = await lookup(claude.pid);
+  put();
+  const next = at + 50;
+  lookup.mockResolvedValueOnce(previous).mockImplementationOnce(async () => {
+    status({ statusUpdatedAt: next });
+    put({ since: next, at: next }, { input: { command: 'handoff request' } });
+    now.mockReturnValue(next);
+    return previous;
+  });
+  await poll();
+  expect(kinds()).toEqual([]);
+  await poll();
+  expect(kinds()).toEqual([required]);
+  expect(last()).toMatchObject({ toolName: 'Bash', target: 'handoff request' });
+});
+
+it('skips row confirmation for an ask outside the start skew window', async () => {
+  const { at, now, put, poll, kinds, lookup } = await waiting();
+  const next = at + 1001;
+  put({ since: next, at: next });
+  now.mockReturnValue(next);
+  lookup.mockClear();
+  await poll();
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(kinds()).toEqual([]);
 });
 
 it('keeps the same card across a rename during the read, only until the last confirmed refresh expires', async () => {

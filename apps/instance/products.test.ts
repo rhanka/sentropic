@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -112,4 +113,67 @@ test('each single-product configuration reaches only its own lazy import', async
     } else await assert.rejects(slot.entry.load(), /selected/);
     assert.deepEqual(seen.splice(0), [use]);
   }
+});
+
+test('the real pages entry writes only fixed files lines and log stays empty', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'report-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const standin = join(root, 'standin.mjs');
+  await writeFile(standin, `
+    export const parsePagesOptions = (env) => env;
+    export function createPagesService(_options, deps) {
+      deps.log('must not reach stdout');
+      deps.report({ kind: 'survey', files: 2, ok: 1, utf16: 1, no_text: 0, unread: 0, names: ['content-type', 'other'] });
+      deps.report({ kind: 'digest', digest: '0123456789ab' });
+      deps.report({ kind: 'digest', digest: 'SECRETVALUE!' });
+      deps.report({ kind: 'no-place', pageId: '123e4567-e89b-42d3-a456-426614174000', reason: 'utf-16', current: true });
+      deps.report({ kind: 'no-place', pageId: 'not-a-page', reason: 'no-text', current: false });
+      deps.report({ kind: 'store-header', name: 'x-new-header' });
+      deps.report({ kind: 'store-header', name: 'Bad Name' });
+      deps.report({ kind: 'unknown', text: 'must not reach stdout' });
+      deps.report({ kind: 'survey', files: 1, ok: 1, utf16: 0, no_text: 0, unread: 0, names: ['Bad_Name'] });
+      return {};
+    }
+  `);
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (!specifier.includes('packages/pages/server/app.ts')) return next(specifier, context);
+      return { url: pathToFileURL(standin).href, shortCircuit: true };
+    }
+  });
+  t.after(() => hook.deregister());
+  const data = JSON.parse(await example());
+  data.modules = data.modules.filter((m: { use: string }) => m.use === 'pages');
+  data.migrations = data.migrations.filter((m: { id: string }) => m.id === data.modules[0].id);
+  const [slot] = parseConfig(JSON.stringify(data)).modules;
+  const files = {
+    session: ['SESSION_ENCRYPTION_KEY', 'READER_TICKET_HMAC_KEY'],
+    comments: ['COMMENTS_CURSOR_KEY'], admin: ['ADMIN_EMAILS'],
+    database: ['DATABASE_URL', 'PAGES_V0_IMPORT_DIGEST', 'PAGES_V0_IMPORT_COMPLETION_ID'],
+    storage: ['ENDPOINT', 'REGION', 'BUCKET', 'WRITER_ACCESS_KEY', 'WRITER_SECRET_KEY', 'READER_ACCESS_KEY', 'READER_SECRET_KEY'].map(k => 'PAGES_V1_S3_' + k),
+  };
+  for (const [key, names] of Object.entries(files)) {
+    const dir = join(root, slot.bindings[key]);
+    await mkdir(dir);
+    for (const name of names) await writeFile(join(dir, name), 'fixture');
+  }
+  const chunks: string[] = [];
+  const write = process.stdout.write;
+  process.stdout.write = ((chunk: unknown) => { chunks.push(String(chunk)); return true; }) as typeof write;
+  try {
+    await slot.entry.worker!(slot, root);
+  } finally {
+    process.stdout.write = write;
+  }
+  const lines = chunks.join('').split('\n').filter(Boolean);
+  assert.equal(lines.length, 4, chunks.join(''));
+  for (const line of lines) assert.ok(line.startsWith('{"event":"files","kind":'), line);
+  assert.deepEqual(lines.map(line => JSON.parse(line)), [
+    { event: 'files', kind: 'survey', files: 2, ok: 1, utf16: 1, no_text: 0, unread: 0, names: ['content-type', 'other'] },
+    { event: 'files', kind: 'digest', digest: '0123456789ab' },
+    { event: 'files', kind: 'no-place', pageId: '123e4567-e89b-42d3-a456-426614174000', reason: 'utf-16', current: true },
+    { event: 'files', kind: 'store-header', name: 'x-new-header' },
+  ]);
+  assert.ok(!chunks.join('').includes('must not'));
+  assert.ok(!chunks.join('').includes('SECRET'));
 });

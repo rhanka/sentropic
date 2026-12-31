@@ -20,7 +20,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
-import { computeDurableWorkspaceId, normalizeRootCommits } from "./durable-workspace-id.js";
+import { computeDurableWorkspaceId, parseRootCommits, ROOT_COMMITS_LOG_ARGS } from "./durable-workspace-id.js";
 import {
   federationKey,
   normalizeEndpointKey,
@@ -327,14 +327,15 @@ const defaultGit: GitRunner = (args, cwd) => {
 
 /**
  * The durable `ws:<sha256>` identity of the git workspace at `cwd`, computed like track and
- * h2a (all root commits, sorted; "" for the primary worktree, the worktree name for a linked
- * one). Undefined outside a git repository or when git fails.
+ * h2a (all root commits, sorted, a valid `Rewritten-From:` trailer standing in for the rewritten
+ * root's own id; "" for the primary worktree, the worktree name for a linked one). Undefined
+ * outside a git repository or when git fails.
  */
 export function resolveLocalWorkspaceId(cwd: string, git: GitRunner = defaultGit): string | undefined {
   try {
-    const roots = git(["rev-list", "--max-parents=0", "HEAD"], cwd);
+    const roots = git([...ROOT_COMMITS_LOG_ARGS], cwd);
     if (roots.status !== 0) return undefined;
-    const rootCommitSHA = normalizeRootCommits(roots.stdout.split("\n"));
+    const rootCommitSHA = parseRootCommits(roots.stdout);
     if (!rootCommitSHA) return undefined;
     const dir = git(["rev-parse", "--git-dir"], cwd);
     const common = git(["rev-parse", "--git-common-dir"], cwd);

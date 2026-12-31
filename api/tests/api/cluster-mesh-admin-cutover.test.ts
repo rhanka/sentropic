@@ -192,6 +192,9 @@ describe('cluster mesh admin cutover', () => {
     expect((await authenticatedRequest(
       candidate(), 'GET', path, tenantAdmin.sessionToken!,
     )).status).toBe(403);
+    expect((await authenticatedRequest(
+      candidate(), 'POST', '/api/v1/admin/reset', appAdmin.sessionToken!,
+    )).status).toBe(404);
 
     const unavailable: AdminCutoverControl = {
       runtime: { generation: clusterMeshAdapter.sessionControl!.runtime.generation },
@@ -217,9 +220,9 @@ describe('cluster mesh admin cutover', () => {
         .map(({ path }) => path),
     )].sort();
     expect(transportPaths).toEqual([...ADMIN_PATHS].sort());
-    expect(ADMIN_PATHS).toHaveLength(8);
+    expect(ADMIN_PATHS).toHaveLength(7);
     expect(ADMIN_PATHS).not.toContain('/*');
-    expect(ADMIN_ROUTES).toHaveLength(8);
+    expect(ADMIN_ROUTES).toHaveLength(7);
   });
 
   it('registers one root author and leaves no legacy mount or production source', async () => {

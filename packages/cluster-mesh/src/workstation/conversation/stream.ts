@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { SxPermission, SxWatch } from '../../trunk/index.js';
+import type { ClaudeInbound, SxPermission, SxWatch } from '../../trunk/index.js';
+import { ClaudeChange } from './claude-change.js';
 import { deliver } from './answers.js';
 import { claudeSource, sameClaudeSource, type ClaudeSession } from './claude-session.js';
 import type { ClaudeTurns, TurnEvent } from './claude-turns.js';
@@ -11,7 +12,7 @@ import { READ_WINDOW_BYTES, sourceStop, type SourceStopped } from './transcript-
 import { ShareUpdateInProgress } from './read-gate.js';
 import type { CaptureSource, Current } from './handoff.js';
 import { ConversationJournal, type ConversationChannel } from './journal.js';
-import { waiting, WaitNotices } from './wait-notices.js';
+import { START_SKEW_MS, waiting, WaitNotices } from './wait-notices.js';
 import { AdapterProjection, screenedEvent } from './wire-screen.js';
 import { createClaudeAdapter, type ClaudeAdapter } from './adapters/claude/index.js';
 import { createRegistry, isClaudeAdapter, probeRoot, type readRoot } from './adapters/registry.js';
@@ -20,6 +21,8 @@ import type { Adapter, Binding, Caps, Cli, Page, Source } from './adapters/contr
 export type CloseReason = SourceStopped['reason'] | 'transcript-unavailable' | 'closed';
 
 export interface StreamOptions {
+  readonly claudeEnv?: NodeJS.ProcessEnv;
+  readonly invalidateClaudeSiblings?: () => void;
   readonly liveText?: LiveTextFiles;
   readonly sendWaitNotices?: boolean;
   /** Fixed with the identity, which includes the share revision. */
@@ -66,13 +69,16 @@ export class ConversationStream {
   #running = false;
   #closed = false;
   #answer?: { requestId: string; controller: AbortController; done: ReturnType<typeof deliver> };
+  #claudeOptIn = false;
+  #claude?: ClaudeChange;
+  #caughtUp = false;
   readonly #receipts: TurnEvent[] = [];
   readonly #reservedReceipts: TurnEvent[] = [];
 
   constructor(readonly identity: string, sid: string, readonly options: StreamOptions) {
     this.#host = options.cliHost === undefined && options.findSession ? 'claude' : options.cliHost ?? null;
     this.#adapter = (options.adapterFor ?? createRegistry(options.findSession && createClaudeAdapter(options.findSession)))(this.#host)
-      .catch(() => null);
+      .then(adapter => adapter?.polled ?? adapter).catch(() => null);
     const canAnswer = () => this.#host === 'claude' && !!options.sendWaitNotices && !!options.answers &&
       options.liveText?.answersEnabled() === true;
     this.#log = new ConversationJournal(sid, canAnswer);
@@ -165,15 +171,15 @@ export class ConversationStream {
 
   async answer(record: SxPermission): Promise<void> {
     const channel = this.#channel;
-    if (!channel || record.sid !== channel.sid || record.ch !== channel.ch) return;
+    if (!channel || record.sid !== channel.sid || record.ch !== channel.ch || channel.claudeChange?.busy()) return;
     const adapter = await this.#adapter;
-    if (this.#channel !== channel || !isClaudeAdapter(adapter)) return;
+    if (this.#channel !== channel || !isClaudeAdapter(adapter) || channel.claudeChange?.busy()) return;
     const { requestId } = record;
     // The next request can be visible before we see the previous file taken.
     while (this.#answer && this.#answer.requestId !== requestId) {
       const prior = this.#answer;
       await prior.done;
-      if (prior.controller.signal.aborted || this.#channel !== channel) return;
+      if (prior.controller.signal.aborted || this.#channel !== channel || channel.claudeChange?.busy()) return;
     }
     const turnId = 'view:' + randomUUID();
     let reserved = false;
@@ -195,6 +201,7 @@ export class ConversationStream {
   }
 
   detach(): void {
+    this.#retireClaude();
     this.#answer?.controller.abort();
     this.#answer = undefined;
     this.#receipts.length = 0;
@@ -213,6 +220,66 @@ export class ConversationStream {
       this.#resync = false;
     }
     this.#notices?.restart(); // also forget an offer that never received credit
+  }
+
+  #retireClaude() {
+    this.#claudeOptIn = this.#caughtUp = false;
+    this.#claude = undefined;
+  }
+
+  invalidateClaude() { this.#claude?.invalidate(); }
+
+  async claude(record: ClaudeInbound, allowed: boolean) {
+    const channel = this.#channel;
+    if (!channel || record.sid !== this.sid || record.ch !== channel.ch) return;
+    const reason = this.#host !== 'claude' ? 'tool' : !channel.claudeChange ? 'no-guard' : null;
+    if (reason) {
+      await this.#handoff(channel, current => channel.send({
+        t: 'x-sx-claude', sid: channel.sid, ch: channel.ch,
+        ...(record.kind === 'query' ? { kind: 'state', value: {
+          availability: 'unavailable', reason, revision: null, expiresAtMs: null,
+          current: { model: null, level: null }, choices: [],
+        } } : { kind: 'result', receipt: { orderId: record.orderId, disposition: 'refused', reason } }),
+      }, current) > 0);
+      return;
+    }
+    if (record.kind === 'query') {
+      this.#claudeOptIn = true;
+      if (this.#claude) await this.#claude.query(true);
+      else if (!this.#running) await this.tick();
+    } else await this.#claude?.run(record, allowed);
+  }
+
+  async #updateClaude(channel: ConversationChannel, session: ClaudeSession, adapter: ClaudeAdapter) {
+    const port = channel.claudeChange;
+    if (!this.#claudeOptIn || !port || !this.#caughtUp || !this.#start || this.#log.pending ||
+        this.#deliveredProducer !== this.producer) return;
+    if (!this.#claude) {
+      const producer = this.producer;
+      const revision = this.#log.revision;
+      const binding: ClaudeChange = new ClaudeChange({
+        id: JSON.stringify([channel.identity, producer, revision, session.pid, session.procStart, session.sessionId]),
+        source: session, revision, root: channel.root ?? null, env: this.options.claudeEnv ?? {}, port,
+        current: () => this.#channel === channel && this.#claude === binding && this.producer === producer &&
+          this.#log.revision === revision && !!this.#session && sameClaudeSource(session, this.#session) &&
+          !this.#closed && !this.#resync && !this.#misses,
+        check: async cleanup => {
+          if (!await this.#permitted(channel, claudeSource(session))) return 'denied';
+          if (this.#notices?.blocked || this.#answer) return 'card';
+          if (!cleanup && ((!this.#caughtUp && !binding.active) || this.#turns?.turnId || this.#turns?.hasOpenTool ||
+              this.#reservedReceipts.length || this.#receipts.length ||
+              this.#log.pending || this.#log.reserved)) return 'busy';
+          return null;
+        },
+        lookup: () => adapter.lookup(channel.pid, session),
+        send: frame => this.#handoff(channel, current => binding.binding.current() && channel.send({
+          t: 'x-sx-claude', sid: channel.sid, ch: channel.ch, ...frame,
+        }, current) > 0),
+        invalidateSiblings: () => this.options.invalidateClaudeSiblings?.(),
+      });
+      this.#claude = binding;
+    }
+    await this.#claude.query();
   }
 
   close(reason: CloseReason = 'closed'): void {
@@ -290,6 +357,7 @@ export class ConversationStream {
 
   async #miss(channel: ConversationChannel, error?: unknown): Promise<void> {
     if (this.#channel !== channel) return;
+    this.#retireClaude();
     const stop = sourceStop(error);
     if (stop) return this.close(stop.reason);
     this.#stopLive();
@@ -321,10 +389,20 @@ export class ConversationStream {
     return !this.#closed;
   }
 
-  async #observe(channel: ConversationChannel, session: ClaudeSession, poll: boolean): Promise<boolean> {
+  async #observe(channel: ConversationChannel, session: ClaudeSession, adapter: ClaudeAdapter, poll: boolean): Promise<boolean> {
     const file = waiting(session) && this.#live && this.#session && sameClaudeSource(this.#session, session)
       ? await this.#live.readAsk() : null;
     if (this.#channel !== channel) return false;
+    // A request read after the session row can already belong to the next wait.
+    // Confirm the row before the notice tracker can retire that request's start.
+    if (file && file.since > session.statusUpdatedAt! && file.since - session.statusUpdatedAt! <= START_SKEW_MS) {
+      let latest;
+      try { latest = await adapter.lookup(channel.pid, session); }
+      catch (error) { await this.#miss(channel, error); return false; }
+      if (this.#channel !== channel || !latest || !sameClaudeSource(session, latest) ||
+          !waiting(latest) || latest.statusUpdatedAt !== session.statusUpdatedAt ||
+          latest.waitingFor !== session.waitingFor) return false;
+    }
     const end = this.#notices!.observe(session, file, this.#turns?.promptId ?? '', this.options.now(), poll);
     if (end.length) this.#append(end, null);
     if (this.#log.withdrawing) await this.#drain(channel, true);
@@ -344,7 +422,7 @@ export class ConversationStream {
       if (!latest) return this.#miss(channel);
       if (!this.#sameSession(session, latest) || !sameClaudeSource(session, latest) ||
           !await this.#permitted(channel, claudeSource(latest)) ||
-          !await this.#observe(channel, latest, false) || !this.#turns) return;
+          !await this.#observe(channel, latest, adapter, false) || !this.#turns) return;
       if (latest.statusUpdatedAt !== session.statusUpdatedAt || latest.waitingFor !== session.waitingFor) return;
       const event = notices.next(this.#turns.turnId, this.options.now(), candidate => this.#log.encodable(candidate));
       if (!event || !this.#log.fits(event)) return;
@@ -397,7 +475,7 @@ export class ConversationStream {
       if (!next) return await this.#miss(channel);
       if (!this.#sameSession(prior, next)) return;
       if (!await this.#permitted(channel, claudeSource(next))) return;
-      if (this.#notices && !await this.#observe(channel, next, true)) return;
+      if (this.#notices && !await this.#observe(channel, next, adapter, true)) return;
       if (!next.transcript) {
         if (prior?.transcript) return await this.#miss(channel);
         this.#session = next; // A new session may wait indefinitely for its first prompt.
@@ -435,6 +513,7 @@ export class ConversationStream {
         // partial line, preview, pending events or history offsets.
         if (this.#log.reserved) return;
         if (this.#turns) {
+          this.#retireClaude();
           this.#log.restart();
           this.#notices?.restart();
         }
@@ -465,10 +544,12 @@ export class ConversationStream {
           return await this.#miss(channel);
         }
         if (this.#closed || !this.#turns || !this.#follower) return;
-        if (!result.lines.length && held && held === this.#follower.fragmentBytes) return await this.#miss(channel);
+        if (!result.lines.length && held && held === this.#follower.fragmentBytes && !this.#claude?.active) return await this.#miss(channel);
         caughtUp = result.atEnd && !this.#follower.fragmentBytes;
+        if (result.lines.length && !this.#claude?.active) this.#claude?.invalidate();
         // A detach during I/O must not lose lines already consumed by the follower.
         for (const line of result.lines) {
+          this.#claude?.proof?.line(line);
           const step = this.#turns.liveStep;
           const events = await this.#turns.readAsync(line);
           if (this.#closed || !this.#turns) return;
@@ -485,6 +566,8 @@ export class ConversationStream {
       if (caughtUp && this.#notices?.ready && this.#log.pending) await this.#drain(channel);
       const moreText = await this.#sample(channel, caughtUp);
       await this.#drain(channel);
+      this.#caughtUp = caughtUp;
+      await this.#updateClaude(channel, next, adapter);
       if (caughtUp && !moreText && this.#notices?.ready && !this.#resync && !this.#log.pending) {
         await this.#offer(channel, next, adapter);
       }

@@ -111,6 +111,9 @@ const rejectUnknownFlags = (argv: string[]): void => {
   }
 };
 
+export const isDirectProvider = (provider: string): provider is 'claude-code' | 'mistral-vibe' =>
+  provider === 'claude-code' || provider === 'mistral-vibe';
+
 export const parseArgs = (argv: string[]): ParsedArgs => {
   const [command, ...rest] = argv;
   if (!command || command === 'help' || argv.includes('--help')) {
@@ -123,7 +126,21 @@ export const parseArgs = (argv: string[]): ParsedArgs => {
   const missingValueFlags = VALUE_FLAGS.filter((name) => hasFlag(rest, name) && flagValue(rest, name) === undefined);
   const maxAttemptsRaw = flagValue(rest, 'max-attempts');
   const provider = flagValue(rest, 'provider') ?? 'muse-code';
-  const defaultModel = provider === 'cloud-code' ? 'gemini-4-hydrogen' : 'muse-wonder-1.0';
+  if (isDirectProvider(provider)) {
+    const allowed = new Set(['provider', 'keyring-dir', 'keyring-key-env', 'owner-scope']);
+    if (command === 'probe') { allowed.add('account'); allowed.add('model'); allowed.add('effort'); }
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i];
+      const name = arg.slice(2).split('=')[0];
+      if (!arg.startsWith('--') || !allowed.delete(name)) {
+        throw new Error('invalid or repeated direct account option');
+      }
+      if (!BOOLEAN_FLAGS.has(name) && !arg.includes('=')) i++;
+    }
+  }
+  const defaultModel = provider === 'cloud-code' ? 'gemini-4-hydrogen'
+    : provider === 'claude-code' ? 'claude-sonnet-5'
+    : provider === 'mistral-vibe' ? 'mistral-small-2603' : 'muse-wonder-1.0';
   return {
     command,
     provider,
@@ -151,6 +168,10 @@ export const usageText = (): string =>
     'llm-mesh-enroll enroll --provider cloud-code (--from-agy | --credential-stdin | --oauth-paste)',
     '  --keyring-dir <dir> (--account <id> | --create-account --owner-scope <ref>)',
     '  [--owner-scope <ref>] [--label <label>] [--keyring-key-env <NAME>]',
+    'llm-mesh-enroll <enroll|list|probe> --provider <claude-code|mistral-vibe>',
+    '  --owner-scope <ref> --keyring-dir <dir> --keyring-key-env <NAME>',
+    '  probe requires --account <id> [--model <model>] [--effort low]',
+    '  All Claude commands require SENTROPIC_CLAUDE_OAUTH_CLIENT_ID for an authorized app.',
     'llm-mesh-enroll list --keyring-dir <dir> [--keyring-key-env <NAME>]',
     'llm-mesh-enroll probe --provider muse-code --keyring-dir <dir>',
     '  --account <id> --model muse-wonder-1.0 --effort low --keyring-key-env <NAME>',

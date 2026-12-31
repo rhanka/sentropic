@@ -23,6 +23,8 @@ import {
   writeLinkStatusFile,
   type WorkstationLinkConnection,
 } from '../../src/workstation/link/index.js';
+import { createCatalogueProjector as localProjector } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
+import { createStaticTrunkContractProvider as localContract } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -35,6 +37,35 @@ function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'cm-link-'));
   tempDirs.push(dir);
   return dir;
+}
+
+async function catalogueRunner(ids: string[]) {
+  const box = createRemoteAgentSandbox();
+  const broker = new Broker();
+  const sessions = ids.map(id => ({
+    id, generation: 'g1', incarnation: 'i1', status: 'running' as const, socketPath: '/' + id,
+    cols: 80, rows: 24, holderKind: 'none' as const, controllerEpoch: 0, latestSeq: 0, exit: null, stopSignal: null, controlled: false,
+  }));
+  const catalogue = localProjector({ ...box, readPresences: () => [],
+    readNativeInventory: async () => ({ complete: true, sessions }) });
+  const effects = createRemoteUpNativeEffects({ ...box, scope: box.root, catalogue, bridge: {
+    connectNativeClient: async () => { throw new Error('no terminal in catalogue tests'); },
+  } });
+  // The RA pump passes excludeSids to its contract; only the RA contract
+  // (the production pairing in cli-up-runner.ts) implements it. The link
+  // copy above predates it and its provider type has no such field.
+  const runner = createRemoteUpRunner({ ...box, catalogue, terminalConsumer: effects.terminalConsumer,
+    connector: { open: (_, handlers) => broker.open(handlers) }, contract: localContract(),
+    clockSampler: { sample: async () => ({ ok: false, reason: 'clock-unqualified' }) } });
+  // A fresh non-automatic runner revokes every earlier opt-in at start
+  // (up-runner.ts), so the grants must be made after it, as in broker.ts shared().
+  expect(runner.start().ok).toBe(true);
+  await until(() => runner.client?.getState() === 'ready');
+  for (const id of ids) {
+    const grant = local.setShareOptIn({ ...box, sid: nativeCatalogueSid(id), hostGeneration: 'g1', incarnation: 'i1' });
+    if (!grant.ok) throw new Error(grant.message);
+  }
+  return { box, broker, catalogue, dispose: () => { runner.stop(); effects.dispose(); box.dispose(); } };
 }
 
 describe('workstation/link node adapter over createTrunkLinkOwner', () => {
@@ -102,6 +133,43 @@ describe('workstation/link node adapter over createTrunkLinkOwner', () => {
       runner.stop();
       effects.dispose();
       box.dispose();
+    }
+  });
+
+  it('does not send a credit-held list row withdrawn before credit arrives', async () => {
+    const { box, broker, catalogue, dispose } = await catalogueRunner(['a1', 'b1', 'c1']);
+    try {
+      broker.say({ t: 'watch.start', ch: 1 });
+      await until(() => catalogue.getProjection()?.rows.length === 3);
+      expect(local.clearShareOptIn(nativeCatalogueSid('c1'), box).ok).toBe(true);
+      broker.say({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+      await until(() => broker.of('cat.snapshot.end').length > 0);
+      const rows = broker.of('cat.snapshot.part').flatMap(part => part.rows);
+      expect(rows.map(row => row.sid).sort()).toEqual([nativeCatalogueSid('a1'), nativeCatalogueSid('b1')].sort());
+    } finally {
+      dispose();
+    }
+  });
+
+  it('finishes a paused snapshot without the row withdrawn while it waited for credit', async () => {
+    const ids = Array.from({ length: 17 }, (_, i) => `s${String(i + 1).padStart(2, '0')}`);
+    const { box, broker, dispose } = await catalogueRunner(ids);
+    try {
+      broker.say({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 1, sendLimitBytes: 131_072 });
+      broker.say({ t: 'watch.start', ch: 1 });
+      await until(() => broker.of('cat.snapshot.part').length === 1);
+      // The contract sorts rows by sid before paging (trunk-contract.ts), so
+      // the unsent remainder is the largest sid, not the last input id.
+      const withdrawn = nativeCatalogueSid(ids.reduce((a, b) => (nativeCatalogueSid(a) > nativeCatalogueSid(b) ? a : b)));
+      expect(local.clearShareOptIn(withdrawn, box).ok).toBe(true);
+      const bytes = broker.heard.find(item => item.record.t === 'cat.snapshot.part')!.body.byteLength;
+      // Window cap is 8 records beyond the acked seq (trunk-credit.ts), so 1 + 8.
+      broker.say({ t: 'credit', ch: 1, receivedThroughSeq: 1, receivedThroughBytes: bytes, sendLimitSeq: 9, sendLimitBytes: bytes + 131_072 });
+      await until(() => broker.of('cat.snapshot.end').length > 0);
+      expect(broker.of('cat.snapshot.part').flatMap(part => part.rows).map(row => row.sid)).not.toContain(withdrawn);
+      expect(broker.of('cat.snapshot.end')[0]).toMatchObject({ partCount: 1, totalRows: 16 });
+    } finally {
+      dispose();
     }
   });
 

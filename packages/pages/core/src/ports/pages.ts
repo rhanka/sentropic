@@ -14,18 +14,25 @@ export type ArtifactSession = {
 };
 export type ReaderGate = {
   artifactId?: string;
+  /** The signed-in reader this gate was issued for; absent on older servers. */
+  principal?: string;
   channel?: 'stable' | 'pinned';
   consentRequired: boolean;
   releaseId: string;
   targetOrigin: string;
   commentsEnabled?: true;
+  /** The instance asks before a link of the page opens; absent, a click opens it. */
+  confirmLinks?: true;
   canShare?: boolean;
   owner?: { emailHint: string; isYou: boolean };
   page?: { title: string; author: string; createdAt: string; canDelete: boolean };
 };
 export type SharePerson = { userRef: string; displayName: string; emailHint: string; requiresEmail?: true };
+/** `registered`, only for a complete address: Pages knows it, whatever the age of its last sign-in. */
+export type PeopleLookup = { people: SharePerson[]; registered?: boolean };
 export type ShareRole = Extract<Role, 'viewer' | 'commenter'>;
-export type PageAccessEntry = { grantId: string; displayName: string; emailHint: string; pending: boolean; role: ShareRole };
+export type PageAccessEntry = { grantId: string; displayName: string; emailHint: string; pending: boolean; role: ShareRole;
+  /** Only on an invitation: Pages knows this address. */ registered?: boolean };
 export type PageAccessChange =
   | (({ userRef: string } | { email: string }) & { role?: ShareRole })
   | { grantId: string; role: ShareRole }
@@ -38,8 +45,14 @@ export type ReaderActivation = {
   nonce: string;
 };
 export type ReaderTicket = { flowId: string; ticketId: string; targetOrigin: string };
+export type PageVisibility = {
+  visibility: 'private' | 'public' | 'neutral';
+  publicState: 'private' | 'open' | 'waiting' | 'refused';
+  olderVersionVisible: boolean;
+  publicClosed?: true;
+};
 /** lastPublishedAt: when the version readers see was published. Absent when the store does not know it. */
-export type PageSummary = { id: string; title: string; createdAt: string; lastPublishedAt?: string };
+export type PageSummary = { id: string; title: string; createdAt: string; lastPublishedAt?: string; isOwner?: true } & Partial<PageVisibility>;
 /** Newest publication first; a page without a known publication counts from its creation. */
 export const byLastPublished = (a: PageSummary, b: PageSummary) =>
   (Date.parse(b.lastPublishedAt ?? b.createdAt) || 0) - (Date.parse(a.lastPublishedAt ?? a.createdAt) || 0) ||

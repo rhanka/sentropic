@@ -1,3 +1,4 @@
+import type { BrowserFrame } from '../../broker/protocol.ts';
 import type { ModelSettings } from '../chat/contract.ts';
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ConnStateHint } from './conn-state.ts';
@@ -95,15 +96,31 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   reconnect.hidden = true;
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
   notice.append(status, reconnect);
+  /** A text whose session closed. It goes to no other one by itself: it says where it comes from, and the person copies it. */
+  function giveBack(text: string, name: string) {
+    const item = Object.assign(doc.createElement('div'), { className: 'remote-text' });
+    const from = item.appendChild(Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' }));
+    from.setAttribute('role', 'status');
+    setText(from, 'empty.textOf', { name });
+    action(item, 'chat.takeBack', async () => {
+      // The browser can answer late: this item alone is settled, whatever else is there by then.
+      try { await doc.defaultView!.navigator.clipboard.writeText(text); item.remove(); } catch { setText(from, 'empty.textKept', { name }); }
+    });
+    notice.append(item);
+  }
   list.prepend(header, notice);
-  const empty = sessionEmptyState(doc);
+  const empty = sessionEmptyState(doc, id => {
+    if (catalogue.repository()?.choices.some(choice => choice.id === id)) catalogue.openEntry(id);
+  });
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
   const subject = doc.createElement('span');
   const work = Object.assign(doc.createElement('span'), { className: 'remote-work' });
   const about = Object.assign(doc.createElement('div'), { className: 'remote-name' });
   about.append(caption, subject, work);
+  let named = '';
   mainPanel.prepend(empty.panel, bar);
+  mainPanel.tabIndex = -1;
   Object.assign(workspace, {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
   });
@@ -149,11 +166,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   };
   const win = doc.defaultView;
   const schedule = options.schedule ?? defaultSchedule;
-  const catalogue = catalogueView(nodes, open, shell);
+  const catalogue = catalogueView(nodes, open, showRepository, shell);
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
   const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
-  const drafts = draftBook();
+  const drafts = draftBook((text, from) => giveBack(text, catalogue.source(from)));
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
@@ -168,9 +185,16 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     }
     // The commands are only for what is said: beside a session, its terminal says it.
     const missing = activeRow ? active?.absent() : absence('');
+    const repository = !closed && !resuming ? catalogue.repository() : undefined;
+    const repositoryPanel = repository && {
+      name: repository.name,
+      ...(repository.away ? { message: 'repository.away' as const }
+        : repository.claims.length > 1 ? { message: 'repository.disputed' as const, choices: repository.choices }
+          : { message: repository.rolesReported ? 'repository.unknown' as const : 'repository.roles' as const }),
+    };
     catalogue.hush(closed || resuming);
     workspace.dataset.hasSessions = String(catalogue.available);
-    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), missing, catalogue.available, resuming);
+    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), missing, catalogue.available, resuming, repositoryPanel);
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
@@ -190,7 +214,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       drawer = false;
       catalogue.resetSearch();
     }
-    list.hidden = isWide() ? collapsed : (Boolean(active) || phoneClosed) && !drawer;
+    list.hidden = isWide() ? collapsed : (Boolean(active || repository) || phoneClosed) && !drawer;
     workspace.dataset.rail = String(isWide() && collapsed);
     workspace.dataset.drawer = String(drawer);
     workspace.dataset.listHidden = String(list.hidden);
@@ -211,11 +235,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     }
     caption.textContent = session?.name ?? '';
     subject.textContent = session?.subject ? ' · ' + session.subject : '';
-    about.title = caption.textContent + subject.textContent;
+    about.toggleAttribute('data-repository', session?.repository === true);
+    named = caption.textContent + subject.textContent;
+    about.title = [named, session?.place].filter(Boolean).join('\n');
     markTool(about, session?.agent);
     active?.renamed();
     Object.assign(workspace, { activePane: 'conversation', sidePaneOpen: !list.hidden,
-      pendingCount: pending, locale: localeOf(doc), title: about.title });
+      pendingCount: pending, locale: localeOf(doc), title: named });
     active?.visibilityChanged();
   };
   function showPane(target: Shortcut) {
@@ -267,7 +293,20 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     return false;
   };
 
+  function showRepository(key: string) {
+    if (!ready || options.stopping?.() || (lastConnState && !serves(lastConnState))) return;
+    autoSelect = false;
+    left = undefined;
+    if (active) closeTerminal(false);
+    if (drawer) catalogue.resetSearch();
+    drawer = phoneClosed = false;
+    catalogue.selectRepository(key);
+    syncPane();
+    empty.focus();
+  }
+
   function open(nodeId: string, row: CatalogueRow) {
+    const fromRepository = empty.panel.contains(doc.activeElement);
     const now = active?.snapshot();
     const stopped = lastConnState?.latches.killed === true;
     // A terminal that closed says to open it again from here. While everything is stopped, its row only leads back to it.
@@ -309,19 +348,35 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       },
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
+      can() {
+        const session = catalogue.current();
+        return { ...session?.can, place: session?.place, state: session?.state, label: session && statusLabels(doc)[session.state] };
+      },
       panes(supported, count) {
         available = supported;
         pending = count;
-        catalogue.setRequests(count);
+        catalogue.setOpen(supported, count);
         syncPane();
       },
     });
     syncPane();
     chat.read();
     active.start();
+    if (fromRepository && (!isWide() || !catalogue.focus(nodeId, row.sid))) mainPanel.focus();
   }
 
-  function closeTerminal() {
+  /** The open session closes. Its draft stays only while the same run and share are still listed. */
+  function replaced(row: NonNullable<typeof activeRow>, keepDraft = false) {
+    left = { nodeId: row.nodeId, sid: row.sid, name: named };
+    if (!keepDraft) drafts.forget(row.nodeId, row.sid);
+    closeTerminal();
+  }
+  /** The site can open it before the list shows it. What one of the two does not say is not compared. */
+  const opensAnother = (row: CatalogueRow, frame: Extract<BrowserFrame, { t: 'term.opened' }>) =>
+    (['generation', 'incarnation', 'shareRevision'] as const).some((name) =>
+      row[name] !== undefined && frame[name] !== undefined && String(row[name]) !== String(frame[name]));
+
+  function closeTerminal(restoreFocus = true) {
     const row = activeRow;
     activeRow = undefined;
     if (chat) shell.closeConversation();
@@ -334,7 +389,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     catalogue.setActive(undefined);
     syncPane();
     if (ready && row) send({ t: 'term.close', ch: row.ch, sid: row.sid });
-    if (row && !catalogue.focus(row.nodeId, row.sid)) title.focus();
+    if (restoreFocus && row && !catalogue.focus(row.nodeId, row.sid)) title.focus();
   }
 
   function scheduleReconnect() {
@@ -387,6 +442,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       left = undefined;
       drafts.clear();
       closeTerminal();
+      for (const item of notice.querySelectorAll('.remote-text')) item.remove();
       catalogue.clear(false);
       if (row) previous?.send({ t: 'term.close', ch: row.ch, sid: row.sid });
     } else {
@@ -498,7 +554,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             return;
           }
           if (frame.ch !== 1) {
-            active?.receive(frame);
+            if (frame.t === 'term.opened' && activeRow?.ch === frame.ch && activeRow.sid === frame.sid && opensAnother(activeRow.row, frame)) replaced(activeRow);
+            else active?.receive(frame);
           } else if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
             if (!catalogue.receive(frame)) return disconnect();
             if (frame.t !== 'cat.snapshot.part') {
@@ -508,19 +565,25 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
               } else if (activeRow?.nodeId === frame.nodeId) {
                 const currentRow = catalogue.row(frame.nodeId, activeRow.sid);
                 const { row } = activeRow;
-                if (!currentRow || !openable(currentRow) ||
+                if (!currentRow ||
                     currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
                     currentRow.shareRevision !== row.shareRevision) {
-                  left = { nodeId: frame.nodeId, sid: activeRow.sid, name: about.title };
-                  drafts.forget(frame.nodeId, activeRow.sid);
-                  closeTerminal();
-                } else active?.back();
+                  replaced(activeRow);
+                } else if (!openable(currentRow)) replaced(activeRow, true);
+                else active?.back();
                 chat?.changed();
               }
+              // The other sessions that this list has no more, or has under another share.
+              drafts.prune(frame.nodeId, (sid) => catalogue.row(frame.nodeId, sid), catalogue.whole(frame.nodeId));
               syncPane();
-              if (autoSelect && !activeRow && !drawer && !left && !options.stopping?.() && (!lastConnState || serves(lastConnState))) {
-                const preferred = catalogue.preferred();
-                if (preferred) open(preferred.nodeId, preferred.row);
+              if (!activeRow && !options.stopping?.() && (!lastConnState || serves(lastConnState))) {
+                const repository = catalogue.repository();
+                if (repository) {
+                  if (!repository.away && repository.claims.length === 1 && repository.choices.length === 1) catalogue.openEntry(repository.choices[0].id);
+                } else if (autoSelect && !drawer && !left) {
+                  const preferred = catalogue.preferred();
+                  if (preferred) open(preferred.nodeId, preferred.row);
+                }
               }
             }
             credit.consumed(bytes);

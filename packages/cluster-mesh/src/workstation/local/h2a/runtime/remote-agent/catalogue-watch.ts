@@ -43,8 +43,14 @@ import type { Binding, Cli } from "../../../../conversation/adapters/contract.js
 import { projectCapture } from "./capture-identity.js";
 import { readLauncherCaptureEvidence } from "./capture-launcher.js";
 import { cliHost, sameBinding } from "../../../../conversation/adapters/registry.js";
+import { provenHere } from "../../../../conversation/adapters/qualified.js";
 import { readLoops } from "../../../../conversation/pane-loops.js";
-import { preparePane, sweepPane } from "../../../../conversation/pane-file.js";
+import { preparePane, readPane, sweepPane } from "../../../../conversation/pane-file.js";
+import { LiveTextFiles } from "../../../../conversation/live-files.js";
+import { PLACEMENT_MAX_ROWS, placeSessions, type SessionFacts } from "../../../../portfolio/placement.js";
+import { SessionFactsReader } from "../../../../portfolio/session-facts.js";
+import { readPortfolioRecord } from "../../../../portfolio/store.js";
+import { rowAbilities } from "./row-abilities.js";
 import { FinishedRows } from "./finished-rows.js";
 import { JobQueue } from "../../../../conversation/pane-jobs.js";
 import { SummaryPublisher, type SummaryBindings, type SummarySink, type SummaryTarget } from "../../../../conversation/summary.js";
@@ -63,6 +69,18 @@ function grantedCaptureTool(grant: StoredShareOptInEntry | undefined, generation
   if (grant.claudeProof && grant.liveChatRevision === grant.shareRevision && grant.historyRevision === grant.shareRevision) {
     return "claude";
   }
+}
+
+/** What the last readings said of one shared session. It arranges a display and allows nothing. */
+interface RowMemory {
+  readonly identity: string;
+  nativeId?: string;
+  facts?: SessionFacts;
+  allowed?: boolean;
+  installed?: boolean;
+  /** The conversation of the last proof, except for Claude, whose own record gives it. */
+  conversationId?: string;
+  plugin?: boolean;
 }
 
 export interface RemoteNativeSessionSnapshot {
@@ -180,6 +198,8 @@ export interface CatalogueProjector {
   answersAllowed(shareRevision: string): boolean;
   onUnavailable(callback: (event: CatalogueUnavailableEvent) => void): () => void;
   getProjection(): CatalogueProjection | null;
+  /** Sids whose share is currently admitted on disk; null when a store is unreadable. */
+  currentShareSids?(): readonly string[] | null;
 }
 
 const DEFAULT_CLOCK: CatalogueClock = {
@@ -306,6 +326,72 @@ export function createCatalogueProjector(
   const returned = new Set(kept?.ok ? kept.file.entries.map(entry => entry.shareRevision) : []);
   const finished = new FinishedRows();
   const bindings: SummaryBindings = new Map();
+  const memories = new Map<string, RowMemory>();
+  const sessionFacts = new SessionFactsReader(root, env ?? process.env);
+  const liveText = new LiveTextFiles(env ?? process.env);
+  const answersAllowed = (shareRevision: string) => (!kept || kept.ok) && !returned.has(shareRevision);
+
+  function memoryOf({ sessionId: sid, generation, incarnation, shareRevision }: CatalogueSessionRow): RowMemory {
+    const identity = JSON.stringify([sid, generation, incarnation, shareRevision]);
+    const current = memories.get(sid);
+    if (current?.identity === identity) return current;
+    const next: RowMemory = { identity };
+    memories.delete(sid);
+    memories.set(sid, next);
+    if (memories.size > 2 * CATALOGUE_MAX_ROWS) memories.delete(memories.keys().next().value!);
+    return next;
+  }
+
+  /** The owner's yes and the limit of the list decide for the names and the places. */
+  function portfolioOf(rows: readonly CatalogueSessionRow[]) {
+    if (rows.length > PLACEMENT_MAX_ROWS) return null;
+    const record = readPortfolioRecord({ configDir, env });
+    return record?.namesAllowedAt ? record : null;
+  }
+
+  /** The facts come from memory: a slow reading only delays the place of a row. */
+  function readFacts(rows: readonly CatalogueSessionRow[], record: ReturnType<typeof portfolioOf>,
+    natives: ReadonlyMap<string, readonly RemoteNativeSessionSnapshot[]>,
+    toolOf: (row: CatalogueSessionRow) => string | undefined): void {
+    if (!record) return;
+    const live = rows.map(row => {
+      const memory = memoryOf(row);
+      const nativeId = finished.matches(row) ? undefined : privateIndex.get(row.sessionId)?.nativeId;
+      if (nativeId) memory.nativeId = nativeId;
+      const pid = nativeId ? natives.get(nativeId)?.[0]?.pid : undefined;
+      return { memory, pid, session: { sid: row.sessionId, nativeId: memory.nativeId, pid, tool: toolOf(row),
+        conversationId: memory.conversationId } };
+    });
+    const facts = sessionFacts.collect(record, live.map(item => item.session));
+    for (const [index, { memory, pid }] of live.entries()) {
+      // A finished session keeps its last facts, and so its place.
+      if (pid) memory.facts = facts[index];
+    }
+  }
+
+  function placeRows(rows: CatalogueSessionRow[], record: ReturnType<typeof portfolioOf>,
+    grants: ReadonlyMap<string, StoredShareOptInEntry>, toolOf: (row: CatalogueSessionRow) => string | undefined): CatalogueSessionRow[] {
+    if (rows.length > PLACEMENT_MAX_ROWS) return rows;
+    const placed = placeSessions(record, rows.map(row => memoryOf(row).facts ?? { sid: row.sessionId }));
+    // What the page can do names nothing, so it needs no yes.
+    return rows.map(row => {
+      const { allowed, installed, plugin } = memoryOf(row);
+      const grant = grants.get(row.sessionId);
+      const revision = grant?.shareRevision;
+      const shared = revision !== undefined && revision === row.shareRevision;
+      const agreed = shared && grant?.liveChatRevision === revision && grant?.historyRevision === revision
+        ? grant?.captureConsent?.tool ?? "claude" : undefined;
+      // A list that does not name the tool for a moment takes nothing from the agreement.
+      const tool = cliHost(toolOf(row)) ?? agreed;
+      const over = finished.matches(row) || row.instanceStatus === "revoked";
+      return { ...row, ...placed.get(row.sessionId), ...rowAbilities({
+        shared, tool, running: over ? false : row.operable || undefined,
+        agreed: agreed !== undefined && agreed === tool,
+        proven: tool === "claude" ? allowed : allowed && installed,
+        answers: shared && plugin === true && answersAllowed(revision) && liveText.answersEnabled()
+      }) };
+    });
+  }
   void preparePane(env ?? process.env);
   let nextSweep = 0;
   let summaries: SummaryPublisher | undefined;
@@ -335,6 +421,9 @@ export function createCatalogueProjector(
   let lastPublishedProjection: CatalogueProjection | null = null;
   let lastAuditedTruncatedRows = 0;
   let latestProjection: CatalogueProjection | null = null;
+  // The rows as they were before the withdrawal filter: a later incomplete
+  // reading still announces a withdrawal the filter already removed here.
+  let preFilterProjection: CatalogueProjection | null = null;
 
   function emitUnavailable(event: CatalogueUnavailableEvent): void {
     for (const listener of [...unavailableListeners]) {
@@ -378,11 +467,40 @@ export function createCatalogueProjector(
     }
   }
 
+  // A row leaves only while its exact grant is still admitted. Re-read at
+  // publish time and again when a coalesced flush fires, so a withdrawal in
+  // between cannot send the row. Unreadable stores admit nothing.
+  function dropWithdrawnRows(projection: CatalogueProjection): CatalogueProjection {
+    const shares = readShareAllowlist({ configDir, env });
+    if (!shares.ok) {
+      return projection.rows.length === 0 ? projection : { rows: [], truncatedRows: 0 };
+    }
+    const grants = new Map(shares.file.entries.map(entry => [entry.sid, entry]));
+    const kept = projection.rows.filter(row => {
+      const grant = grants.get(row.sessionId);
+      if (!grant) return false;
+      if (row.shareRevision !== undefined && grant.shareRevision !== row.shareRevision) return false;
+      if (row.generation !== undefined && grant.hostGeneration !== row.generation) return false;
+      if (row.incarnation !== undefined && grant.incarnation !== row.incarnation) return false;
+      return true;
+    });
+    if (kept.length === projection.rows.length) return projection;
+    // A capped list shortened here no longer fills the cap: report it
+    // complete rather than truncated until the next poll refills it.
+    return { rows: kept, truncatedRows: 0 };
+  }
+
+  function currentShareSids(): readonly string[] | null {
+    const shares = readShareAllowlist({ configDir, env });
+    return shares.ok ? shares.file.entries.map(entry => entry.sid) : null;
+  }
+
   function flushCoalesced(cycleId: number): void {
     coalesceTimer = null;
     if (!watching || cycleId !== watchCycleId || !emitFn || !latestProjection || !lastPublishedProjection) {
       return;
     }
+    latestProjection = dropWithdrawnRows(latestProjection);
     const plan = planCatalogueUpdate(lastPublishedProjection, latestProjection);
     if (plan.kind === "none") return;
     const at = clock.now();
@@ -393,23 +511,25 @@ export function createCatalogueProjector(
 
   function publishOrSchedule(projection: CatalogueProjection, at: number, cycleId: number, complete = false): void {
     if (!watching || cycleId !== watchCycleId || !emitFn) return;
-    continuity.update(projection.rows, complete, at, () => {
+    preFilterProjection = projection;
+    const filtered = dropWithdrawnRows(projection);
+    continuity.update(filtered.rows, complete, at, () => {
       if (lastNativeInventory.complete) lastNativeInventory = { complete: false, sessions: [] };
       reprojectFromPresences(cycleId);
     });
-    for (const sid of continuity.expiredSessions(latestProjection?.rows ?? [], projection.rows)) {
+    for (const sid of continuity.expiredSessions(latestProjection?.rows ?? [], filtered.rows)) {
       emitUnavailable({ sid, reason: "catalogue-stale" });
     }
-    latestProjection = projection;
+    latestProjection = filtered;
 
     if (lastPublishedProjection === null) {
-      lastPublishedProjection = projection;
-      emitTruncationAuditIfChanged(projection, at);
-      emitFn(projection);
+      lastPublishedProjection = filtered;
+      emitTruncationAuditIfChanged(filtered, at);
+      emitFn(filtered);
       return;
     }
 
-    const plan = planCatalogueUpdate(lastPublishedProjection, projection);
+    const plan = planCatalogueUpdate(lastPublishedProjection, filtered);
     if (plan.kind !== "none" && coalesceTimer === null) {
       const armedCycle = cycleId;
       coalesceTimer = clock.setTimeout(() => flushCoalesced(armedCycle), coalesceWindowMs);
@@ -795,7 +915,7 @@ export function createCatalogueProjector(
     const nowIso = new Date(now).toISOString();
     if (shareRes.ok && !inventory.complete) {
       const shared = new Set(shareRes.file.entries.map(entry => entry.sid));
-      for (const { sessionId: sid, shareRevision } of latestProjection?.rows ?? []) {
+      for (const { sessionId: sid, shareRevision } of preFilterProjection?.rows ?? []) {
         if (shareRevision && privateIndex.has(sid) && !knownExcludedSids.has(sid) && !shared.has(sid)) {
           emitUnavailable({ sid, reason: "excluded" });
         }
@@ -863,7 +983,9 @@ export function createCatalogueProjector(
         ...(wire.workspaceId !== undefined ? { workspaceId: wire.workspaceId } : {})
       }];
     });
-    const projection = finished.bound(visibleRows);
+    const record = portfolioOf(visibleRows);
+    if (isNativePoll) readFacts(visibleRows, record, nativesById, toolForRow);
+    const projection = finished.bound(placeRows(visibleRows, record, grantsBySid, toolForRow));
     if (options.automatic && shareRes.ok) {
       const visible = new Set(projection.rows.filter(row => row.operable && row.shareRevision).map(row => row.sessionId));
       const count = shareRes.file.entries.filter(entry => !visible.has(entry.sid)).length;
@@ -876,6 +998,7 @@ export function createCatalogueProjector(
         noNative = absent;
       }
     }
+    // Without the fields: they are placed again at each reading, and go with the owner's yes.
     finished.observe(visibleRows, sidAliases);
     publishOrSchedule(projection, now, cycleId, renewed);
     if (summaries && isNativePoll) {
@@ -914,9 +1037,14 @@ export function createCatalogueProjector(
           item.sessionId === sid && item.shareRevision === shareRevision && item.operable &&
           item.instanceStatus !== "revoked") === true;
         const tool = captureTool(sid);
+        const memory = memoryOf(row);
         return [{ sid, pid, shareRevision, visible, cliHost: tool,
           bindingAllowed: binding => captureBindingAllowed(sid, shareRevision, binding),
-          captureInstalled: binding => captureInstalled(sid, shareRevision, binding),
+          captureInstalled: async binding => {
+            const installed = memory.installed = await captureInstalled(sid, shareRevision, binding);
+            memory.conversationId = installed ? binding.nativeId : undefined;
+            return installed;
+          },
           identity: captureShareIdentity({ sid, generation, incarnation }, shareRevision),
           env: env ?? process.env,
           sampledAt: now,
@@ -933,8 +1061,18 @@ export function createCatalogueProjector(
           },
           loop: () => loops(winnerByNativeId.get(target.nativeId)?.session.instance),
           native: { id: target.nativeId, startedAt: nativesById.get(target.nativeId)?.[0]?.startedAt },
-          allowed: async source => visible() &&
-            await conversationAllowed(sid, shareRevision, generation, incarnation, tool, source) && visible(),
+          allowed: async source => {
+            const allowed = visible() && await conversationAllowed(sid, shareRevision, generation, incarnation, tool, source);
+            if (!visible()) return false;
+            memory.allowed = allowed;
+            // Another conversation in the terminal fails here, before the check above.
+            if (!allowed) memory.conversationId = undefined;
+            if (allowed && source && !("cli" in source)) {
+              void readPane(env ?? process.env, source.sessionId, source.pid, source.procStart)
+                .then(facts => { memory.plugin = facts !== undefined; });
+            }
+            return allowed;
+          },
           handoff: conversationHandoff(sid, shareRevision, generation, incarnation,
             async () => visible() && await publisher.authorized() && visible(), tool) }];
       }));
@@ -1036,6 +1174,7 @@ export function createCatalogueProjector(
     activeAbort = new AbortController();
     lastPublishedProjection = null;
     latestProjection = null;
+    preFilterProjection = null;
     lastAuditedTruncatedRows = 0;
     pollInFlight = false;
     void runPollCycle(cycleId);
@@ -1061,6 +1200,7 @@ export function createCatalogueProjector(
     pollInFlight = false;
     lastPublishedProjection = null;
     latestProjection = null;
+    preFilterProjection = null;
     lastAuditedTruncatedRows = 0;
   }
 
@@ -1259,6 +1399,7 @@ export function createCatalogueProjector(
 
   async function captureInstalled(sid: string, revision: string, binding: Binding): Promise<boolean> {
     if (!captureBindingAllowed(sid, revision, binding)) return false;
+    if (provenHere(binding)) return true;
     const target = await resolveOpen(sid);
     if (!target.ok || target.cliHost !== binding.cli || target.pid !== binding.root.pid) return false;
     try {
@@ -1313,8 +1454,9 @@ export function createCatalogueProjector(
     captureBindingAllowed,
     captureInstalled,
     conversationHandoff,
-    answersAllowed: shareRevision => (!kept || kept.ok) && !returned.has(shareRevision),
+    answersAllowed,
     onUnavailable,
-    getProjection
+    getProjection,
+    currentShareSids
   };
 }

@@ -525,7 +525,7 @@ describe('dreaming local store on SqliteKernel', () => {
         grant: grant({ lifetime: { kind: 'lease' } as unknown as ScopeGrant<unknown>['lifetime'] }) }))
         .toThrow(/invocation or lease lifetime/);
       expect(() => createDreamingLocalStore({ kernel,
-        grant: grant({ token: 'token-lease', lifetime: { kind: 'lease', expiresAt: '2027-01-01T00:00:00.000Z' } }) }))
+        grant: grant({ token: 'token-lease', lifetime: { kind: 'lease', expiresAt: '2099-12-31T00:00:00.000Z' } }) }))
         .not.toThrow();
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
@@ -1791,11 +1791,11 @@ describe('dreaming local store on SqliteKernel', () => {
 });
 
 describe('dreaming package pins', () => {
-  it('pins @sentropic/engram 0.36.0 and resolves its ./dreaming export', async () => {
+  it('pins @sentropic/engram 0.38.0 and resolves its ./dreaming export', async () => {
     const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as
       { devDependencies: Record<string, string>; peerDependencies: Record<string, string> };
-    expect(manifest.devDependencies['@sentropic/engram']).toBe('0.36.0');
-    expect(manifest.peerDependencies['@sentropic/engram']).toBe('>=0.36.0 <0.37.0');
+    expect(manifest.devDependencies['@sentropic/engram']).toBe('0.38.0');
+    expect(manifest.peerDependencies['@sentropic/engram']).toBe('>=0.38.0 <0.39.0');
     expect(import.meta.resolve('@sentropic/engram/dreaming')).toContain('@sentropic/engram');
   });
 });

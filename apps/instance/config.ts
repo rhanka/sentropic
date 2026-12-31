@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cleanDomainName, isDomainName, isDomainWithin } from '../../packages/cluster-mesh/src/domains/form.ts';
 import { registry, lookup, type Entry } from './registry.ts';
 
 function check(ok: unknown, field: string): asserts ok {
@@ -43,6 +44,16 @@ export function matches(pattern: string, name: string) {
   const labels = pattern.split('.');
   return parts.length === labels.length && labels.every((p, i) => p === '{uuid}' ? uuid.test(parts[i]) : p === parts[i]);
 }
+export const anyDomain = '{domain}';
+/** Whether {domain} may take a name. Fixed hosts are reserved on every port. */
+export function isOwnDomain(name: string, { refusedDomains, ownDomainBase }: Pick<Slot, 'refusedDomains' | 'ownDomainBase'>): boolean {
+  if (!isDomainName(name) || isDomainWithin(name, refusedDomains)) return false;
+  if (!ownDomainBase || !isDomainWithin(name, [ownDomainBase])) return true;
+  const suffix = '.' + ownDomainBase;
+  if (!name.endsWith(suffix)) return false;
+  const child = name.slice(0, -suffix.length);
+  return !child.includes('.') && child !== 'preprod' && !uuid.test(child);
+}
 function overlaps(a: string, b: string) {
   const other = b.split('.');
   return a.split('.').length === other.length && a.split('.').every((p, i) =>
@@ -66,15 +77,24 @@ function list(value: unknown, field: string): unknown[] {
   return value;
 }
 function parseSlot(value: unknown, catalog: ReadonlyMap<string, Entry>, replicas: number) {
-  const m = optionalRequests(value, 'modules', ['id', 'use', 'mode', 'port', 'hosts', 'mount', 'limits', 'options', 'bindings']);
+  const open = list(record(value, 'modules').hosts, 'hosts').includes(anyDomain);
+  const m = optionalRequests(value, 'modules', ['id', 'use', 'mode', 'port', 'hosts', 'mount', 'limits', 'options', 'bindings',
+    ...(open ? ['refusedDomains'] : [])]);
   const use = id(m.use, 'use');
   check(m.mode === 'local' || m.mode === 'worker', 'mode');
   const hosts = list(m.hosts, 'hosts').map(name => {
+    if (name === anyDomain) return anyDomain;
     check(typeof name === 'string' && name.replace('{uuid}', 'x'.repeat(36)).length <= 253 &&
       name.split('.').every(p => label.test(p) || p === '{uuid}') && name.split('{uuid}').length <= 2, 'hosts');
     return name;
   });
   check(hosts.length, 'hosts');
+  // The one list of names that nobody may own: the host reads it here, and the module gives it to its register.
+  const refusedDomains = open ? list(m.refusedDomains, 'refusedDomains').map(value => {
+    const name = cleanDomainName(value);
+    check(name, 'refusedDomains');
+    return name;
+  }) : [];
   const mount = m.mount;
   check(typeof mount === 'string' && /^(?:\/|(?:\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+)$/.test(mount), 'mount');
   const fields = ['cpuMilli', 'memoryMi', 'oldMi'];
@@ -94,8 +114,10 @@ function parseSlot(value: unknown, catalog: ReadonlyMap<string, Entry>, replicas
   const bindings = Object.fromEntries(entry.bindings.map(k => [k, id(refs[k], 'bindings.' + k)]));
   let options;
   try { options = entry.parse(record(m.options, 'options'), hosts, mount); } catch { throw Error('invalid options'); }
+  const ownDomainBase = open && use === 'pages'
+    ? (options as { PAGES_PUBLIC_BASE?: string }).PAGES_PUBLIC_BASE?.replace(/^preprod\./, '') : undefined;
   return {
-    id: id(m.id, 'id'), use, mode: m.mode, port: integer(m.port, 'port', 1024, 65535), hosts, mount,
+    id: id(m.id, 'id'), use, mode: m.mode, port: integer(m.port, 'port', 1024, 65535), hosts, refusedDomains, ownDomainBase, mount,
     relay, requests: requests(m, budget), limits: { ...budget, oldMi }, options, bindings, entry
   };
 }
@@ -131,6 +153,7 @@ export function parseConfig(text: string, catalog = registry) {
     for (const name of m.hosts) {
       for (const key of claims.keys()) check(key === name || !overlaps(key, name), 'hosts');
       const group = claims.get(name) ?? [];
+      check(name !== anyDomain || !group.length, 'hosts');
       for (const s of group) {
         check(s.port === m.port && s !== m, 'hosts');
         const a = s.mount + '/', b = m.mount + '/';
@@ -140,6 +163,14 @@ export function parseConfig(text: string, catalog = registry) {
       group.push(m);
       claims.set(name, group);
     }
+  }
+  const open = claims.get(anyDomain)?.[0];
+  if (open) for (const pattern of claims.keys()) {
+    const name = pattern.replace('{uuid}', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+    // Only a fixed suffix can reserve every possible host of a UUID pattern.
+    const refusedDomains = pattern.includes('{uuid}')
+      ? open.refusedDomains.filter(domain => pattern.endsWith('.' + domain)) : open.refusedDomains;
+    check(!isOwnDomain(name, { ...open, refusedDomains }), 'refusedDomains');
   }
   const migrations = list(data.migrations, 'migrations').map(item => {
     const m = record(item, 'migrations', ['id', 'target']);

@@ -6,7 +6,7 @@
     {
       "path": "tools/memory-mcp-l5/fixtures/l0/60a8bfa828b5eabd360232ea5865391c23f99f48/memory-mcp-spec-rules.ts",
       "upstreamPath": "tests/fixtures/memory-mcp-spec-rules.ts",
-      "sha256": "64b44d834db6d07c10856118824c51422255799558d0ce6b2e96461d6caf7f2a"
+      "sha256": "edef79afd38f37e7b97009b4a02528dfc1fd890e8c404839ebba0ac4c77ed438"
     },
     {
       "path": "tools/memory-mcp-l5/fixtures/l0/60a8bfa828b5eabd360232ea5865391c23f99f48/memory-mcp-sol-rules.ts",

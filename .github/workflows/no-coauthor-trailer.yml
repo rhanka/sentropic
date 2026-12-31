@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   scan:
-    uses: rhanka/h2a/.github/workflows/no-coauthor-trailer.yml@43038a55d4acdb497c06a1973c880922e134398c
+    uses: rhanka/h2a/.github/workflows/no-coauthor-trailer.yml@91c8ca9165d9a4ff40b21b57893901b8b4fb20e1
     with:
       check-pr-body: true
       allowed-author-email: fabien.antoine@m4x.org

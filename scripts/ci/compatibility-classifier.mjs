@@ -63,6 +63,8 @@ export function isPackageSupportFile(file, slug = null) {
 export function classifyFileArea(file, knownPackages = null) {
   if (typeof file !== 'string' || file.length === 0) return 'unknown';
   if (file.endsWith('.md') || file === 'LICENSE' || file.startsWith('.track/')) return 'unrelated';
+  // A decision dossier: its source, its built page and the recorded answers. No code reads them.
+  if (/^spec\/decision\/[^/]+\/(?:dossier\.(?:json|html)|decision\.yaml)$/.test(file)) return 'unrelated';
   if (file === 'package.json' || file === 'package-lock.json') return 'root-lock';
   // Declarative k8s inputs (manifests and mounted ConfigMap data such as the
   // idp-identity-sync host/client maps) are deployment config. Executable

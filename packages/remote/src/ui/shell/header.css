@@ -20,11 +20,10 @@
 .remote-enrollment dt:not(:first-child) { margin-block-start: var(--st-spacing-2); }
 .remote-enrollment dd { margin-block-start: var(--st-spacing-1); white-space: pre-wrap; overflow-wrap: anywhere; }
 .remote-enrollment dd:focus { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: 2px; }
-.remote-enrollment .st-filterBar { justify-content: center; }
+.remote-enrollment .st-filterBar { justify-content: center; flex-wrap: nowrap; }
 .remote-enrollment [role=status]:empty { position: absolute; }
 @media (max-width: 767px) {
   .remote-enrollment :is(.st-control, .st-button) { min-block-size: 44px; }
-  .remote-enrollment .st-filterBar button { inline-size: 100%; }
 }
 
 /* A failed session check and the passkey windows have no workspace or navigation. */
@@ -47,13 +46,13 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   inline-size: min(30rem, 100% - 2 * var(--st-spacing-4));
   margin: var(--st-spacing-4) auto;
 }
-.remote-stop > .st-card {
+.remote-confirmation:not([hidden]) {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  row-gap: var(--st-spacing-4);
+  gap: var(--st-spacing-4);
 }
-.remote-stop p { flex-basis: 100%; line-height: 1.5; }
+.remote-confirmation > :is(h2, p) { flex-basis: 100%; line-height: 1.5; }
 .remote-latch-banner {
   display: grid;
   justify-items: start;
@@ -72,19 +71,36 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   grid-template-rows: auto auto minmax(0, 1fr);
   border-right: 1px solid var(--st-semantic-border-subtle);
 }
-#remote-root .remote-pane { font-size: 1rem; }
+#remote-root .remote-pane { font: var(--remote-chat-session) var(--st-font-sans); }
+#remote-root .remote-pane .groupLine .group { font: 660 var(--remote-chat-session) var(--st-font-sans); }
+#remote-root .remote-pane .repo .group { font-weight: 520; }
+#remote-root .remote-pane .st-panelSection__title { font: 600 var(--remote-chat-button) var(--st-font-sans); }
 #remote-root .remote-pane .st-navShell__body { padding: 0; }
 #remote-root aside > .st-filterBar { padding: var(--st-spacing-3); align-items: center; }
+#remote-root .remote-text { flex: 1 0 100%; display: grid; justify-items: start; gap: var(--st-spacing-2); }
+#remote-root .remote-text p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 #remote-root aside > .st-filterBar:not(:has(button:not([hidden]), p:not(:empty))) { display: none; }
+#remote-root [slot=empty] h2.st-empty-state__title[tabindex="-1"]:focus { outline: none; }
 @media (min-width: 768px) {
   #remote-root st-chat-code-workspace[data-rail=false] {
     grid-template-columns: 20rem minmax(0, 1fr);
   }
+  #remote-root [slot=empty] .remote-repository-choices {
+    display: inline-grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    justify-self: center;
+    max-inline-size: 100%;
+  }
+  #remote-root [slot=empty] .remote-repository-choices > .st-button { white-space: normal; overflow-wrap: anywhere; }
 }
 @media (max-width: 767px) {
   #remote-root :is(.st-appShell__topChrome, aside > .st-filterBar, [slot=empty], .remote-guide, main.st-appShell) .st-button {
     min-block-size: 44px;
   }
+  #remote-root [slot=empty] .remote-repository-choices,
+  #remote-root [slot=empty] .remote-repository-choices > .st-button { inline-size: 100%; }
+  #remote-root [slot=empty] .remote-repository-choices { flex-direction: column; }
   #remote-root st-chat-code-workspace[data-drawer=true] > aside {
     grid-area: 1 / 1 / -1 / -1;
     background: transparent;
@@ -98,19 +114,38 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   }
 }
 
+#main-panel .remote-name[data-repository] > strong { flex: 0 0 auto; min-inline-size: 0; }
+#main-panel .remote-name[data-repository]:has(> span:first-of-type:not(:empty)) > strong { max-inline-size: 65%; }
+
 /* Detail stays in the accessible description, independently of available row width. */
 .remote-pane [data-row] .leaf .st-agentRow__toggle,
 .remote-pane [data-row] .unknownRole .st-agentRow__role { display: none; }
-.remote-pane [data-row] .st-agentRow__role { font-size: .8125rem; font-weight: 620; color: inherit; }
+.remote-pane [data-row] .st-agentRow__role {
+  font: 620 var(--remote-chat-secondary) var(--st-font-sans); color: inherit; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .remote-pane [data-row] .st-agentRow__role::after { content: ' ·'; font-weight: 400; }
 /* Centre the guide on the conductor chevron, with room for either a role or a plain title. */
-.remote-pane { --remote-toggle: 24px; }
+.remote-pane { --remote-toggle: 24px; --st-pane-disclose-width: var(--remote-toggle); }
 .remote-pane [data-row] .agents::before { left: calc(20px + var(--remote-toggle) / 2); z-index: 1; }
+.remote-pane [data-row] .repo:has([data-lead]) + .agents::before { left: calc(10px + var(--remote-toggle) / 2); }
 .remote-pane [data-row] .agents .agents { margin-inline-start: 20px; }
 .remote-pane [data-row] .line:not(.leaf) .st-agentRow { padding-inline-start: 20px; }
 .remote-pane [data-row] .agents .leaf .st-agentRow { padding-inline-start: calc(29px + var(--remote-toggle)); }
 .remote-pane [data-row] .agents .line:not(.leaf) .st-agentRow { padding-inline-start: 40px; }
 .remote-pane [data-row] .st-agentRow__toggle { flex: 0 0 24px; }
+.remote-pane [data-row] :is(.disclose, .st-agentRow__toggle) { color: var(--st-semantic-text-secondary); }
+.remote-pane [data-row] :is(.disclose, .st-agentRow__toggle) > :is(svg, .st-agentRow__chevron) { display: none; }
+.remote-pane [data-row] :is(.disclose, .st-agentRow__toggle)::before {
+  content: '';
+  box-sizing: border-box;
+  inline-size: 5px;
+  block-size: 5px;
+  border-block-start: 1px solid currentColor;
+  border-inline-end: 1px solid currentColor;
+  opacity: .62;
+  transform: rotate(45deg);
+}
+.remote-pane [data-row] :is(.disclose, .st-agentRow__toggle)[aria-expanded=true]::before { transform: rotate(135deg); }
 .remote-pane [data-row] .st-agentRow {
   display: flex;
   min-height: 30px;
@@ -130,25 +165,60 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   border-radius: 0;
   box-shadow: none;
   background: transparent;
+  padding-inline-end: 6px;
 }
 #remote-root .remote-pane [data-row] .st-chatSessionList__item .st-agentRow__name {
   flex: 1 1 auto;
   min-width: 0;
-  font: 400 .8125rem/1.35 var(--st-font-sans);
+  font: var(--remote-chat-session) var(--st-font-sans);
 }
+#remote-root .remote-pane [data-row] .repo .group .st-agentRow__name { flex: 1 1 auto; min-inline-size: 0; font: inherit; }
+#remote-root .remote-pane [data-row] .repo .group[data-lead] { background: transparent; }
+#remote-root .remote-pane [data-row] .group[data-repository-away] .st-chatSessionList__title { color: var(--st-semantic-text-secondary); }
 .remote-pane [data-row] .st-chatSessionList__item :is(.st-chatSessionList__meta, .st-chatSessionList__last, .st-chatSessionList__end) {
   position: absolute;
   width: 1px;
   height: 1px;
   clip-path: inset(50%);
 }
-.remote-pane [data-row] .st-chatSessionList__item .st-chatSessionList__sign { order: 3; }
+/* What a person has to know before a tap stands before the state, or in its place. */
+.remote-pane [data-row] .remote-mark { order: 3; flex: none; font: var(--remote-chat-detail) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
+.remote-pane [data-row] [data-marked]:not(:has([data-shown])) .st-chatSessionList__sign { display: none; }
+/* The title and the sign always win: a mark that has no room for them stays in the tooltip and in the spoken text. */
+.remote-pane [data-row] .st-agentRow button.st-chatSessionList__item { container: remote-row / inline-size; flex: 1 1 0; }
+.remote-pane [data-row] .remote-mark[data-shown] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@container remote-row (min-width: 240px) {
+  .remote-pane [data-row] .unknownRole .remote-mark[data-shown=wide] { position: static; width: auto; height: auto; clip-path: none; }
+  .remote-pane [data-row] .unknownRole [data-marked]:has([data-shown=wide]) .st-chatSessionList__sign { display: none; }
+}
+@container remote-row (min-width: 340px) {
+  .remote-pane [data-row] [data-marked]:has([data-shown=wide]) .st-chatSessionList__sign { display: none; }
+  .remote-pane [data-row] .remote-mark[data-shown=wide] { position: static; width: auto; height: auto; clip-path: none; }
+}
+.remote-pane [data-row] .st-chatSessionList__item .st-chatSessionList__sign { order: 4; }
 .remote-name[data-tool]::after, .remote-pane [data-row] [data-tool]::after {
   content: "";
   order: 2;
   flex: 0 0 14px;
   height: 14px;
   background: var(--tool-mark) center/contain no-repeat;
+}
+/* One state has one mark: a folded line has the red of the rows that wait or are stuck. */
+.remote-pane { --remote-needs-you: var(--st-pane-sign-red, #d83033); }
+[data-color-mode=dark] .remote-pane { --remote-needs-you: var(--st-pane-sign-red, #ff4b4b); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-mode=light]) .remote-pane { --remote-needs-you: var(--st-pane-sign-red, #ff4b4b); }
+}
+.remote-pane .groupLine { --st-pane-sign-yellow: var(--remote-needs-you); --st-pane-sign-orange: var(--remote-needs-you); }
+/* What the list holds has its own line, after the other notes. */
+.remote-pane .st-chatSessionList__legend { white-space: pre-line; }
+.remote-pane [data-row] [data-below]::before {
+  content: "";
+  order: 1;
+  flex: 0 0 .5rem;
+  block-size: .5rem;
+  border-radius: 50%;
+  background: var(--remote-needs-you);
 }
 :is(.remote-pane, #main-panel) [data-tool="0"] { --tool-mark: url("/assets/tool-0.svg"); }
 :is(.remote-pane, #main-panel) [data-tool="1"] { --tool-mark: url("/assets/tool-1.svg"); }
@@ -168,7 +238,6 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
     height: auto;
   }
   #remote-root .remote-pane { --remote-toggle: 44px; }
-  #remote-root .remote-pane .groupLine .disclose { flex-basis: 44px; }
   #remote-root .remote-pane .st-panelSection__header--banded {
     min-block-size: 47px;
   }
@@ -191,8 +260,9 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 .remote-pane .paneActivity.reply { height: 100%; padding: 0 .75rem; }
 .remote-request {
   width: 100%; display: flex; gap: .375rem; align-items: center; min-height: 44px;
-  font: 450 .875rem/1.35 var(--st-font-sans); color: inherit; padding: 0; cursor: pointer;
+  font: 450 var(--remote-chat-session) var(--st-font-sans); color: inherit; padding: 0; cursor: pointer;
   text-align: start; background: transparent;
 }
 .remote-request > span:nth-child(2) { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-request small { display: block; overflow: hidden; text-overflow: ellipsis; font: var(--remote-chat-secondary) var(--st-font-sans); color: var(--st-semantic-text-secondary); }
 .remote-request:hover { background: var(--st-component-selectableRow-hoverBackground); }

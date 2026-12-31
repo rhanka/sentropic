@@ -59,11 +59,20 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   let replyToAcquire = (_state: 'granted' | 'refused-held') => {};
   /** What it answers to who asks for control, and to a key. `later`: once `grant` is called. */
   const says: { control: 'granted' | 'refused-held' | 'later'; key: 'applied' | 'uncertain' } = { control: 'granted', key: 'applied' };
+  let holdReturn = false;
+  let acknowledgeReturn: (() => void) | undefined;
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
   let told = [...events ?? []];
   const teller = () => storyteller(told, (record) => send({ ...record }));
   let story = events && teller();
   let watch: Wire | undefined;
+  let offeredFiles: object | undefined;
+  let fileRevision = 0;
+  let fileRefusal: string | undefined;
+  const tellFiles = () => {
+    if (watch && fileRevision) send({ t: 'x-sx-options', ch: watch.ch, kind: 'state', revision: fileRevision,
+      ...(offeredFiles && { files: offeredFiles }) });
+  };
   const tell = () => { if (watch) story?.read(watch as unknown as Parameters<typeof story.read>[0]); };
   /** `coming`: how many records it has that are still to leave. */
   const open = (gap: boolean | { fromSeq: number; toSeq: number }, coming = 0) => {
@@ -119,9 +128,22 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     } else if (frame.t === 'term.in') {
       const taken = takes(frame.dataB64);
       if (taken) typed += Buffer.from(String(frame.dataB64), 'base64').toString();
-      send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, ...(taken ? { result: says.key } : { result: 'refused', reason: 'channel-not-ready' }) });
+      const acknowledge = () => send({ t: 'term.in.ack', ch, inSeq: frame.inSeq,
+        ...(taken ? { result: says.key } : { result: 'refused', reason: 'channel-not-ready' }) });
+      if (holdReturn && frame.dataB64 === 'DQ==') acknowledgeReturn = acknowledge;
+      else acknowledge();
     } else if (frame.t === 'term.in.sync') send({ t: 'term.in.synced', ch, sid, epoch: frame.epoch, syncedThroughInSeq: frame.lastAckedInSeq, evicted: false });
     else if (frame.t === 'x-sx-watch') { watch = frame; tell(); }
+    else if (frame.t === 'x-sx-options') tellFiles();
+    else if (frame.t === 'x-sx-file' && frame.kind === 'piece') {
+      const { upload } = frame;
+      if (fileRefusal) send({ t: 'x-sx-file', ch, upload, kind: 'refused', reason: fileRefusal });
+      else {
+        const next = Number(frame.n) + 1;
+        send({ t: 'x-sx-file', ch, upload, kind: 'got', next });
+        if (next === frame.of) send({ t: 'x-sx-file', ch, upload, kind: 'kept', file: 'A'.repeat(22), name: 'notes.txt' });
+      }
+    }
   };
   socket.on('message', (data) => {
     for (const frame of decoder.push(new Uint8Array(data as Buffer))) { received.push(frame); answer(frame); }
@@ -130,6 +152,15 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   return Object.assign(received, {
     first,
     closed,
+    holdReturn() {
+      holdReturn = true;
+      return () => {
+        assert.ok(acknowledgeReturn);
+        acknowledgeReturn();
+        acknowledgeReturn = undefined;
+        holdReturn = false;
+      };
+    },
     acknowledge: (killId: unknown) => send({ t: 'bye', ch: 0, reason: 'killed', killId }),
     list,
     summary(sid: string, model?: string) {
@@ -139,6 +170,12 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     onResume(hint: typeof resumeHint) { resumeHint = hint; },
     recheck() { send({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId, upserts: [], removes: [] }); },
     says,
+    files(offer: boolean) {
+      offeredFiles = offer ? { types: ['image', 'pdf', 'text', 'office'], maxFiles: 4, maxBytes: 10 * 1024 * 1024 } : undefined;
+      fileRevision++;
+      tellFiles();
+    },
+    refuseUpload(reason?: string) { fileRefusal = reason; },
     grant: () => replyToAcquire('granted'),
     replyToAcquire: (state: 'granted' | 'refused-held') => replyToAcquire(state),
     /** Everything that was typed in its terminals, also what `next` went past. */

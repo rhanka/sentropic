@@ -32,3 +32,30 @@ for (const name of publications) {
     }
   });
 }
+
+test('a click opens the comment when the reader and the page round the frame size differently', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  for (const kind of ['block','text'] as const) await t.test(kind, async t => {
+    const page = await browser.newPage({viewport:{width:1366,height:650}});
+    t.after(()=>page.close());
+    page.setDefaultTimeout(1800);
+    const store = await serveReader(page,'strict');
+    const {select} = gestures(page,'strict',kind,false);
+    await select(async () => {
+      // With a fractional frame size the reader and the page can round one pixel apart, depending on the browser
+      // and the window. The headless browser rounds both alike, so the reader's measure is shifted here.
+      const outer = page.locator('iframe.published-page'), inner = page.frameLocator('iframe.published-page').locator('html');
+      await outer.evaluate(node => {
+        for (const name of ['clientWidth','clientHeight'] as const) {
+          const real = Object.getOwnPropertyDescriptor(Element.prototype,name)!.get!;
+          Object.defineProperty(node,name,{configurable:true,get(){return real.call(node)+1;}});
+        }
+      });
+      const outside = await outer.evaluate(node=>[node.clientWidth,node.clientHeight]);
+      const inside = await inner.evaluate(()=>[innerWidth,innerHeight]);
+      assert.deepEqual([outside[0]-inside[0],outside[1]-inside[1]],[1,1]);
+    });
+    assert.equal(store.comments[0].body.text,'strict ' + kind);
+  });
+});

@@ -27,6 +27,7 @@
  */
 
 import { readLauncherCaptureEvidence } from "./capture-launcher.js";
+import { findClaudeSession } from "../../../../conversation/claude-session.js";
 import { createConversationModule } from "../../../../conversation/index.js";
 import type { CatalogueProjector } from "./catalogue-watch.js";
 import { createLeaseDeadlineClock, readProcUptime, type LeaseDeadlineClock } from "./lease-deadline.js";
@@ -38,6 +39,10 @@ import type { RunnerAuthorityStoreOptions } from "./runner-authority-store.js";
 import { createTerminalBridge, type TerminalBridge, type TerminalBridgeOptions } from "./terminal-bridge.js";
 import { createTerminalInput, type TerminalInputOptions } from "./terminal-input.js";
 import type { TrunkTerminalConsumer } from "./trunk-client.js";
+import { readShareAllowlist } from "./share-allowlist.js";
+import { createClaudeInFront, createTypingGuard, createTypingState } from "./typing-guard.js";
+import { AttachmentDirectory } from "./file-directory.js";
+import { SessionFileStore } from "./file-store.js";
 
 /**
  * The catalogue the bridge reads. In production this is
@@ -47,7 +52,7 @@ import type { TrunkTerminalConsumer } from "./trunk-client.js";
 export type RemoteUpCatalogue = Pick<
   CatalogueProjector,
   "resolveOpen" | "withShareAllowed" | "onUnavailable"
-> & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "catalogueStale">>;
+> & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "catalogueStale" | "captureInstalled">>;
 
 export interface RemoteUpNativeEffectsOptions extends RunnerAuthorityStoreOptions {
   readonly monotonicNow?: () => number;
@@ -199,6 +204,44 @@ export function createRemoteUpNativeEffects(
     return boundClock;
   }
 
+  const grantOf = (sid: string) => {
+    const shares = readShareAllowlist(options);
+    return shares.ok ? shares.file.entries.find(entry => entry.sid === sid) ?? null : undefined;
+  };
+  const findClaude = (pid: number) => findClaudeSession(pid, { env: options.env ?? process.env });
+  const typingGuard = createTypingGuard({
+    claudeInFront: createClaudeInFront(findClaude),
+    agreed({ sid }) {
+      const grant = grantOf(sid);
+      if (grant === undefined) return undefined;
+      // Without an agreement there is no chat, and the share gate still decides on the terminal.
+      return grant?.captureConsent?.tool ?? (grant?.liveChatRevision === undefined ? null : "claude");
+    },
+    state: createTypingState({
+      claudeProof: ({ sid }) => grantOf(sid)?.claudeProof,
+      findClaude,
+      installed: async ({ sid, shareRevision }, binding) => shareRevision !== undefined &&
+        await options.catalogue.captureInstalled?.(sid, shareRevision, binding) === true
+    })
+  });
+
+  const runtime = (options.env ?? process.env).XDG_RUNTIME_DIR;
+  let fileStore: SessionFileStore | undefined;
+  if (runtime) {
+    try {
+      fileStore = new SessionFileStore(new AttachmentDirectory(runtime), {
+        liveShares: () => {
+          const shares = readShareAllowlist(options);
+          return shares.ok ? new Map(shares.file.entries.map(entry => [entry.sid, entry.shareRevision])) : null;
+        },
+        shareAt: (sid, generation, incarnation) => {
+          const share = grantOf(sid);
+          if (share?.hostGeneration === generation && share.incarnation === incarnation) return share.shareRevision;
+        },
+      });
+    } catch { /* Invalid or unavailable private runtime directory. */ }
+  }
+
   const input = createTerminalInput({
     ...(options.input ?? {}),
     root: options.root,
@@ -206,6 +249,8 @@ export function createRemoteUpNativeEffects(
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     ...(options.env !== undefined ? { env: options.env } : {}),
     readDeadlineClock: deadlineClock,
+    fileStore,
+    typingGuard,
     withLiveChatAllowed: options.catalogue.withLiveChatAllowed?.bind(options.catalogue),
     withShareAllowed: (sid, enqueue, frame) =>
       options.catalogue.withShareAllowed(sid, enqueue, frame),
@@ -227,7 +272,8 @@ export function createRemoteUpNativeEffects(
       readBootMs: () => readBootMs(options),
       monotonicNow: options.monotonicNow
     }),
-    input
+    input,
+    fileStore
   });
 
   return {

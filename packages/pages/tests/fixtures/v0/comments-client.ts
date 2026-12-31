@@ -14,7 +14,7 @@ export async function commentsClient(call: Client, cookie: string, pageId: strin
   const contextResponse = await get('/context');
   const context = contextResponse.status === 200 ? JSON.parse(contextResponse.body) : null;
   const provenance = { attribution: context?.attribution };
-  const wrap = (content: object, expected: object = CREATION, idempotencyKey: string = randomUUID()) =>
+  const wrap = (content: object, expected: object = CREATION, idempotencyKey: string | undefined = randomUUID()) =>
     ({ scope: context?.scope, content, decisionRef: '', expected, idempotencyKey });
   const ok = async (response: ReturnType<typeof post>) => {
     const { status, body } = await response;
@@ -47,8 +47,8 @@ export async function commentsClient(call: Client, cookie: string, pageId: strin
         annotationPin: { annotationId, revisionHash: annotation.hash } }, text);
     },
     reply: (to: Comment, text: string) => add(to.threadId, to.pins, text),
-    edit: (comment: Comment, text: string, hash = comment.hash) =>
-      post(`/${comment.commentId}/revisions`, wrap(contentOf(comment, text), { kind: 'revision', revisionHash: hash })),
+    edit: (comment: Comment, text: string, hash = comment.hash, idempotencyKey?: string) =>
+      post(`/${comment.commentId}/revisions`, wrap(contentOf(comment, text), { kind: 'revision', revisionHash: hash }, idempotencyKey)),
     remove: (comment: Pick<Comment, 'commentId'>, changes: object = {}) => post(`/${comment.commentId}/lifecycle`, {
       scope: context?.scope, objectKind: 'comment', objectId: comment.commentId, action: 'tombstone', archiveKind: null,
       reason: null, decisionRef: '', idempotencyKey: randomUUID(), expected: CREATION, ...changes }),

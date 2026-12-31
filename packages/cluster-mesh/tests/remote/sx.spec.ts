@@ -11,10 +11,12 @@ const event = <K extends SxEvent['kind']>(kind: K, data: unknown, turnId = 'assi
 const status = (status: string, metadata: unknown, turn = 'assistant') =>
   event('status', { status, metadata }, turn);
 
-it('every record of the examples passes, every one of neverPassTheGrammar is refused', () => {
-  const raw = readFileSync(new URL('../fixtures/ANSWER-EXAMPLES.json', import.meta.url));
-  expect(createHash('sha256').update(raw).digest('hex'))
-    .toBe('f6f1277b31662d693d532c8fadcbf925c7c71a0910d6860c9a48df62c3a44358');
+it.each([
+  ['ANSWER-EXAMPLES.json', 'f6f1277b31662d693d532c8fadcbf925c7c71a0910d6860c9a48df62c3a44358', 92],
+  ['ANSWER-EXAMPLES-PHONE-V2.json', '8ddb0b6af7ee626346d428189df7bf2edcc19bf3ecae4624daea495f8ea964ab', 92],
+] as const)('accepts valid records and rejects invalid records in %s', (fixture, digest, recordCount) => {
+  const raw = readFileSync(new URL(`../fixtures/${fixture}`, import.meta.url));
+  expect(createHash('sha256').update(raw).digest('hex')).toBe(digest);
   const { neverPassTheGrammar, ...examples } = JSON.parse(raw.toString());
   let count = 0;
   function visit(value: unknown) {
@@ -25,7 +27,7 @@ it('every record of the examples passes, every one of neverPassTheGrammar is ref
     } else Object.values(value).forEach(visit);
   }
   visit(examples);
-  expect(count).toBe(92);
+  expect(count).toBe(recordCount);
   for (const record of neverPassTheGrammar) {
     expect(isSxRecord(record)).toBe(false);
     expect(validateTrunkRecord(record).ok).toBe(false);

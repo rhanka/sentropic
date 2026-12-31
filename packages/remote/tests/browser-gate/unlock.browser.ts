@@ -45,7 +45,7 @@ test('a fresh phone visit with the owner cookie can send a stop before the datab
   await phone.getByRole('button', { name: 'Menu', exact: true }).click();
   await phone.getByRole('button', { name: messages['stop.remote'].fr, exact: true }).click();
   const stop = phone.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
-  await phone.getByRole('button', { name: messages['stop.confirm'].fr, exact: true }).click();
+  await phone.getByRole('button', { name: messages['confirmation.confirm'].fr, exact: true }).click();
   const reply = await stop;
   assert.equal(reply.status(), 503);
   assert.equal(reply.headers()['retry-after'], '2');
@@ -88,7 +88,7 @@ test('lease loss asks for nothing and the next confirmed connection shows the se
   dropConnections();
   await back;
   await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
-  await page.getByRole('button', { name: 'Menu review', exact: true }).waitFor();
+  await page.getByRole('button', { name: /^Menu review · / }).waitFor();
   assert.equal(await card.isVisible(), false);
   assert.deepEqual(statuses, []);
   assert.deepEqual(popups, []);
@@ -130,7 +130,7 @@ for (const [latch, path] of [['killed', '/api/v1/reactivate'], ['quarantined', '
 }
 
 async function draft(page: Page, lang: 'en' | 'fr') {
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: 'Menu review', exact: true })).click();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: /^Menu review · / })).click();
   const conversation = page.locator('#conversation');
   await conversation.getByText('All three checks passed.').waitFor();
   const input = conversation.getByRole('textbox');
@@ -155,7 +155,7 @@ test('should take control from the signed-in session only when the workstation g
   assert.equal(desk.count('term.in'), 0);
   desk.grant();
   await desk.next('term.in');
-  await page.getByText(fr('chat.applied')).waitFor({ timeout: 5_000 });
+  await page.getByText(fr('chat.received')).waitFor({ timeout: 5_000 });
   assert.equal(desk.typed(), 'Check focus\r');
   assert.equal(await input.inputValue(), '');
   assert.deepEqual(popups, []);
@@ -198,7 +198,7 @@ test('should require a fresh request when the connection changes before the cont
   assert.equal(desk.count('term.in'), 0);
   desk.says.control = 'granted';
   await send.click();
-  await page.getByText(messages['chat.applied'].en).waitFor({ timeout: 5_000 });
+  await page.getByText(messages['chat.received'].en).waitFor({ timeout: 5_000 });
   assert.equal(desk.all('term.ctl').filter(({ action }) => action === 'acquire').length, 2);
   assert.equal(desk.typed(), 'Check focus\r');
   assert.equal(await input.inputValue(), '');

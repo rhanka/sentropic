@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.56.0
+## 0.58.0
 
 - The `stp` workstation host launches from h2a. It uses a private llm-gateway
   service with a Mistral API key and exact model, account and route grants.
@@ -8,6 +8,76 @@
   0.3 series. Earlier journals can continue on a supported model.
 - The bash tool runs offline in a memory overlay. The Git tool and caged
   reviewer remain available.
+
+## 0.57.0
+
+- The new `./security` entry offers per-account rate limits and suspensions. `admit` returns a permit or a refusal. Hosts can save the permit and report a bad result with `strike`. Database unavailability is retryable after five seconds.
+- Counting reports lengthen suspensions, up to an administrator reopening the account. Steps stay remembered after a suspension ends. Administrators can use `cancel` for false alarms and `lift` to reopen while remembering the step.
+- `resolveSecuritySettings` validates operator settings against the application’s limits, including hourly quotas. Memory and PostgreSQL stores support host-triggered `purge`. PostgreSQL installation assets are listed in `assets/storage/postgres/security/manifest.json`.
+- `state(account)` gives the current suspension and the duration or administrator requirement for the next counting strike.
+- `matchSecretRule` is exported by `./security`, and reads a text of several MiB once for each rule.
+- Shared secret masking handles long token runs and preserves text immediately before a masked JWT.
+- Remote `down` and `kill` confirm the original worker's exit when its stop reply is lost, without signalling a replacement worker.
+- The `comments` and `feedbacks` modules accept cluster-mesh 0.57.
+- The `./workstation/publish-client` entry exposes the publishing helpers without loading the enrolment ceremony.
+- A phone can send pictures, PDF, text and Office files to a shared Claude or Codex conversation: four files per message, 10 MiB each. The workstation checks each file, keeps it in a private folder for the life of the share, at most 24 hours, and names it in the message. Other tools offer nothing. An older site or workstation ignores this.
+
+## 0.56.1
+
+- A question that Claude asks before anyone opens the conversation can now be answered from the phone. It stays answerable for as long as it is open in the terminal, past the ten seconds that Claude gives to a hook.
+- The `claude-live-text` module does this alone and works with a reader of 0.55.12 or 0.56.0. Update the plugin that carries it, then run `/reload-plugins` in each session that is already open.
+- When the agreement changes while the question is open, the question is offered again under a new request ID, and an answer to the former one is not taken.
+- After `/clear` or `/resume`, questions can still be answered once the new conversation is shared. The other requests stay in the terminal.
+- The sharing agreement says that a phone answers questions with an option or in the person's own words.
+
+## 0.56.0
+
+- New entry `./domains`: people show what an app publishes on their own domain name. The app gives the DNS lines to add; one label in the DNS is the address and the proof, and decides which account holds the name.
+- `createDomainRegister` keeps each name from the request to its end, with DNS checks at planned times, one named problem, and limits on names and requests. Stores: memory and PostgreSQL (`assets/storage/postgres/domains/001-domains.sql`).
+- `createDomainsDns` reads the DNS, `createIngressRoutes` lists, creates and deletes one Kubernetes Ingress per name, and `readCertificateEnd` reads the end of the certificate on the entry point.
+- The `comments` and `feedbacks` modules accept cluster-mesh 0.56.
+
+## 0.55.12
+
+- New `cluster-mesh pages follow` command: signed questions to Pages every 15 seconds; when a comment of the page owner waits on the page, one fixed notice is stored in the session h2a inbox (printed too, with `--once`, when it is written).
+- Before the first question the command checks the h2a store, the instance and its key and dry-runs the send; a refused start prints a fixed code and never the key. When Pages has not accepted the key yet, it prints the public key and the `artifacts_comments_follow` call to make.
+- The command always ends by itself: after `--once` and its receipt, after 110 minutes at most, or at once on SIGTERM, SIGINT or SIGHUP. No new secret and no new dependency: questions are signed with the session h2a key.
+- New `h2a remote on --all` and `off --all` entry points: one question lists every running session, one typed code shares them in one write, and nothing is shared from an incomplete list or when a session changed meanwhile. Stopping all of them asks nothing and waits for the agent's answer.
+- New `cluster-mesh portfolio` command: a private record on the workstation holds your portfolios, their repositories and the roles, in your order. `import` fills it once from the list and the h2a layout, `export` and `check` keep them equal, and the other words change it. The command is also exported as `@sentropic/cluster-mesh/workstation/portfolio`.
+- Shared sessions can carry their portfolio, repository, order, role and parent to your Remote pages. Nothing of this leaves before `portfolio names on` and its typed code, and `names off` removes it. Folders and conversation identifiers are never sent. These fields arrange the display and give no right.
+- `on --all --confirm on --live-chat` shares every session as a conversation when its tool can be read, for every tool, with one typed code. The others are shared as terminals, with the reason. Without `--confirm on`, the command prints a preview and changes nothing.
+- Chat with Codex, Vibe and Muse, in their tested versions: read the conversation, and send one plain line once the turn is over. Their questions and permissions stay at the workstation.
+- New `remote-control/kept-folders` file: sessions of the folders it names are left out of `on --all`.
+
+## 0.55.11
+
+- Require Engram `>=0.38.0 <0.39.0` and pin Engram 0.38.0 in development. Engram releases before 0.38.0 keep the former contract digests.
+- Workstation memory needs no rebuild: `session.db` records no contract digest, so this release opens it as it is. Update cluster-mesh and Engram together. Do not move or delete the memory folder or its files: without `session.db` the service starts an empty memory, and without `enrolment.json` it records nothing.
+- A governed memory store in PostgreSQL, or a backup of one, written under the former name is refused when it is opened (`Postgres storage configuration`). Only that store must be rebuilt: the session journal in the same schema is still valid, so do not drop the schema.
+- An event stored by an earlier version and sent again unchanged after the update answers 409 instead of `duplicate`. The stored event is kept, and the workstation hooks do not send it again.
+
+## 0.55.10
+
+- Refuse `on` and `autostart` while a Remote agent too old to read the current share list is running. A running agent now advertises the highest share list version it reads (`reads: 5`) in `.runner.lock`. `off <session>` under such an agent is never refused: it stops every shared session, in a version 1 empty share list the older agent can read, and says so. `down` and `kill` are unchanged.
+- Keep a repository's durable workspace id under hostile git settings and on SHA-256 repositories: the root-commit read pins `trailer.separators=:` for that one command, 64-digit commit ids are kept whole, and a 64-digit `Rewritten-From:` value replaces the own id like a 40-digit one.
+- Keep a repository's durable workspace id after its history is rewritten: a root commit whose message ends with exactly one `Rewritten-From: <old commit id>` line counts as the old id. The read also pins `--encoding=UTF-8`.
+- Stop sending a withdrawn session's title, label, state and presence: the catalogue rechecks shares when a coalesced update leaves, while a list waits for credit, and before each remaining part of a list already started (the started list ends without that row).
+- Refuse a key whose share is withdrawn during its input-log flush instead of typing it; the log entry settles as refused.
+- Decide a withdrawn share by an unlocked read, without the lock's disk flush, so the withdrawal notice is no longer delayed by two flushes; an allowed effect still takes the lock.
+- Send each open channel its withdrawal notice before the client cuts its own link on a disabled stop.
+
+## 0.55.9
+
+- Rename leftover identifiers to Engram. No behaviour change.
+
+## 0.55.8
+
+- Read the current Claude model and effort of an open session and change them for that session only, from Remote. Saved defaults stay unchanged. The change needs a terminal host that supports guarded writes; other hosts report that it is unavailable.
+- Refuse a change while Claude works, shows a card or a menu, or while a person types. Report a change as applied only after the session transcript and screen prove it.
+- Answer several questions of one Claude request from the phone, with free text and multiple choices, within the time left on the live link.
+- Keep the detail and the answer controls of a permission request that quickly follows another wait. Earlier versions could show only a generic card.
+- Keep a Remote conversation open when Claude rewrites its status during a read. Earlier versions could close it as refused.
+- Read a page of comment threads or replies with a fixed number of database statements. A page of 100 took more than 1,300 before and takes at most 17 now. Rights, order, cursors and stored data are unchanged.
 
 ## 0.55.7
 
@@ -821,13 +891,10 @@ lists 0.44.0 as latest, so all change sets first ship together in
 
 ## 0.30.15
 
-- Legacy Engram memory port retired (6A-S3, row 25): `./memory` keeps only the
-  capability-gated replication surface. The `H2aEngramMemoryPort` structural
-  contract, its `EngramMemoryContractEvidence` evidence carrier, the
-  shadow-adapter factory and the `EngramMemoryAvailability` /
-  `EngramMemoryShadowResult` vocabulary leave the public surface, and a
-  retirement scan over the package sources and its test tree fails on every
-  identifier that still carries a `EngramMemory` name.
+- Former memory port retired (6A-S3, row 25): `./memory` keeps only the
+  capability-gated replication surface. The structural port, its evidence
+  carrier, the shadow-adapter factory and their availability and result types
+  leave the public surface.
 
 ## 0.30.14
 

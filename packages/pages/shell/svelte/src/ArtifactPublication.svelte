@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { Alert, Button, Input, Link, Modal } from '@sentropic/design-system-svelte';
+  import type { PageSummary } from '../../../core/src/ports/pages.ts';
   import { bundleError } from '../../../core/src/ports/profile.ts';
   import { artifactPublication, pageError } from './api.ts';
-  import { translate } from './locale.ts';
+  import { locale, translate } from './locale.ts';
+  import ConfirmationDialog from './ConfirmationDialog.svelte';
   import PublishVersion from './PublishVersion.svelte';
 
   let { pageId, pageTitle = '', readOnly = false, browserUpload = false, onclose, onpublished }: {
@@ -12,8 +14,17 @@
     readOnly?: boolean;
     browserUpload?: boolean;
     onclose: () => void;
-    onpublished: (url?: string) => void;
+    onpublished: (url?: string, fresh?: PageSummary) => void;
   } = $props();
+  const bundleErrorsFrench: Record<string, string> = {
+    'A release can contain up to 120 files.': 'Une version peut contenir jusqu’à 120 fichiers.',
+    'File path is outside pages-site.v2.': 'Ce chemin de fichier n’est pas accepté.',
+    'File paths must be unique.': 'Chaque fichier doit avoir un chemin distinct.',
+    'File type is outside pages-site.v2.': 'Ce type de fichier n’est pas accepté.',
+    'A file can be up to 32 MiB.': 'Un fichier peut peser jusqu’à 32 Mo.',
+    'A release can be up to 64 MiB.': 'Une version peut peser jusqu’à 64 Mo.',
+    'Add index.html before publishing.': 'Ajoute un fichier index.html avant de publier.',
+  };
   let title = $state('');
   let binding = '';
   let upload = $state<{ artifactId: string; pageSessionId: string; url: string; head: string | null; key: string }>();
@@ -21,6 +32,8 @@
   let history = $state<Awaited<ReturnType<typeof artifactPublication.versions>>>();
   let busy = $state(false);
   let error = $state('');
+  let reverting = $state<{ target: string; head: string | null }>();
+  let revertOpener: HTMLButtonElement | undefined;
   const validation = $derived(assets ? bundleError(assets.map(({ mimeType, ...asset }) => ({ ...asset, mime: mimeType })), true) : '');
 
   async function run(action: () => Promise<void>) {
@@ -30,10 +43,10 @@
     try {
       await action();
     } catch (cause) {
-      const conflict = $translate('La version courante a changé. Rouvrez la liste des versions.', 'The current version changed. Reopen version history.');
+      const conflict = $translate('La version courante a changé. Rouvre la liste des versions.', 'The current version changed. Reopen version history.');
       error = pageError(cause, $translate('Impossible de terminer cette opération.', 'Could not complete this operation.'), {
         pointer_conflict: conflict, conflict,
-      });
+      }, $locale);
     } finally {
       busy = false;
     }
@@ -73,7 +86,8 @@
       const { stableUrl } = await artifactPublication.publish({
         artifactId, expectedCurrentReleaseId: head, idempotencyKey: key, assets: files,
       });
-      onpublished(stableUrl);
+      const now = new Date().toISOString();
+      onpublished(stableUrl, pageId ? undefined : { id: artifactId, title: title.trim(), createdAt: now, lastPublishedAt: now });
     });
   }
 
@@ -87,10 +101,23 @@
     });
   }
 
-  function revert(target: string) {
-    if (!pageId || !history || !window.confirm($translate('Publier une copie de cette version ?', 'Publish a copy of this version?'))) return;
+  function askRevert(target: string, opener: HTMLButtonElement) {
+    if (!history || busy) return;
+    revertOpener = opener;
+    reverting = { target, head: history.currentReleaseId };
+  }
+
+  async function cancelRevert() {
+    reverting = undefined;
+    await tick();
+    revertOpener?.focus({ preventScroll: true });
+  }
+
+  function revert() {
+    if (!pageId || !reverting) return;
     const id = pageId;
-    const head = history.currentReleaseId;
+    const { target, head } = reverting;
+    void cancelRevert();
     void run(async () => {
       await artifactPublication.revert(id, target, head, crypto.randomUUID());
       onpublished();
@@ -98,7 +125,8 @@
   }
 </script>
 
-<Modal open title={pageId ? $translate('Versions de la page', 'Page versions') : $translate('Publier une page', 'Publish a page')}
+<Modal open class="pages-modal" title={pageId ? $translate('Versions de la page', 'Page versions') : $translate('Publier une page', 'Publish a page')}
+  inert={!!reverting} aria-hidden={reverting ? true : undefined}
   closeLabel={$translate('Fermer', 'Close')} dismissible={!busy} onclose={() => { if (!busy) onclose(); }}>
   {#if error}<Alert tone="error" title={error} />{/if}
   {#if upload}
@@ -108,7 +136,7 @@
     </div>
     {#if assets}
       <ul>{#each assets as asset (asset.uploadId)}<li>{asset.path}</li>{/each}</ul>
-      {#if validation}<Alert title={validation} />{/if}
+      {#if validation}<Alert title={$locale === 'fr' ? bundleErrorsFrench[validation] ?? 'Vérifie les fichiers avant de publier.' : validation} />{/if}
       <Button onclick={publish} disabled={busy || !!validation}>{$translate('Publier', 'Publish')}</Button>
     {/if}
   {:else}
@@ -117,11 +145,11 @@
         {#each history.versions as version (version.releaseId)}
           <li class="page-actions">
             {#if version.versionUrl}
-              <Link href={version.versionUrl}>{new Date(version.createdAt).toLocaleString()}</Link>
+              <Link href={version.versionUrl}>{new Date(version.createdAt).toLocaleString($locale)}</Link>
               {#if version.isCurrent}
                 <span>{$translate('Version courante', 'Current version')}</span>
               {:else if !readOnly}
-                <Button variant="secondary" onclick={() => revert(version.releaseId)} disabled={busy}>{$translate('Rétablir', 'Revert')}</Button>
+                <Button variant="secondary" onclick={(event) => askRevert(version.releaseId, event.currentTarget)} disabled={busy}>{$translate('Rétablir', 'Revert')}</Button>
               {/if}
             {:else}
               <span>{new Date(version.createdAt).toLocaleString()}</span>
@@ -148,3 +176,8 @@
     {/if}
   {/if}
 </Modal>
+
+{#if reverting}
+  <ConfirmationDialog title={$translate('Publier une copie de cette version ?', 'Publish a copy of this version?')}
+    onaccept={revert} oncancel={cancelRevert} />
+{/if}

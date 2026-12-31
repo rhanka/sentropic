@@ -322,6 +322,7 @@ jobs:
       contracts: ${{ steps.filter.outputs.contracts }}
       flow: ${{ steps.filter.outputs.flow }}
       artifacts: ${{ steps.filter.outputs.artifacts }}
+      private_files: ${{ steps.filter.outputs.private_files }}
       llm_mesh_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.llm_mesh_publish }}
       llm_gateway_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.llm_gateway_publish }}
       chat_ui_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.chat_ui_publish }}
@@ -1622,6 +1623,7 @@ jobs:
           - lane: unit
           - lane: integration
           - lane: activation
+          - lane: private-files
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
@@ -1660,6 +1662,10 @@ jobs:
       - name: Remove activation qualification stack
         if: always() && matrix.lane == 'activation'
         run: make down-volumes ENV=test-ci-artifacts-activation
+      - name: Test private files bench
+        if: matrix.lane == 'private-files' && (needs.changes.outputs.private_files == 'true' || needs.changes.outputs.global == 'true')
+        timeout-minutes: 20
+        run: make -f packages/artifacts/nginx/bench.mk test-private-files ENV=test-ci-private-files
       - name: Typecheck, build, lint, pack and probe Artifacts
         if: matrix.lane == 'static-package'
         env:
@@ -1953,7 +1959,7 @@ jobs:
       MAILDEV_UI_PORT: '1591'
     timeout-minutes: ${{ startsWith(matrix.suite, 'pages-') && 20 || 360 }}
     strategy:
-      max-parallel: 27
+      max-parallel: 28
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.test_matrix) }}
     steps:
@@ -2017,18 +2023,69 @@ jobs:
       - name: Drive the Remote screens from source with a real browser
         if: matrix.suite == 'remote-browser'
         run: make -f packages/remote/Makefile test-remote-login ENV=test-ci-remote
+      - name: Upload Remote composer screenshots
+        if: ${{ !cancelled() && matrix.suite == 'remote-browser' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: remote-composer-screenshots
+          overwrite: true
+          path: tmp/remote-login-shots/remote-composer-*.png
+      - name: Upload Remote pane screenshots
+        if: ${{ !cancelled() && matrix.suite == 'remote-browser' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: remote-pane-screenshots
+          overwrite: true
+          if-no-files-found: error
+          path: tmp/remote-login-shots/remote-pane-*.png
+      - name: Upload Remote Markdown screenshots
+        if: ${{ !cancelled() && matrix.suite == 'remote-browser' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: remote-markdown-screenshots
+          overwrite: true
+          path: tmp/remote-login-shots/remote-markdown-*.png
       - name: Test Pages from source
         if: matrix.suite == 'pages-joint'
         run: make test-pages ENV=test-ci-pages
       - name: Test Pages on PostgreSQL (two Docker-only skips)
         if: matrix.suite == 'pages-postgres'
-        run: make -f packages/pages/Makefile test-pages-db ENV=test-ci-pages
+        run: |
+          make -f packages/pages/Makefile test-pages-db \
+            SCOPE='$(filter-out packages/pages/tests/artifact-frame.test.ts,$(wildcard packages/pages/tests/*.test.ts))' \
+            PAGES_DB_EXPECTED_SKIPS=2 PAGES_PUBLIC_ACCESS_SCREENSHOTS=1 PAGES_FOLLOW_SCREENSHOTS=1 ENV=test-ci-pages
+      - name: Upload public access browser screenshots
+        if: ${{ !cancelled() && matrix.suite == 'pages-postgres' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: public-access-screenshots
+          overwrite: true
+          path: tmp/pages-db/test-ci-pages-public-access-screenshots/**/*.png
+          if-no-files-found: error
+      - name: Upload comment follow browser screenshots
+        if: ${{ !cancelled() && matrix.suite == 'pages-postgres' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: comment-follow-screenshots
+          overwrite: true
+          path: tmp/pages-db/test-ci-pages-comment-follow-screenshots/**/*.png
+          if-no-files-found: error
+      - name: Test the Pages reader frame on PostgreSQL
+        if: matrix.suite == 'pages-postgres-frame'
+        run: make -f packages/pages/Makefile test-pages-db SCOPE=packages/pages/tests/artifact-frame.test.ts PAGES_DB_EXPECTED_SKIPS=0 ENV=test-ci-pages-frame
       # Only remote-real needs the pinned Remote image. Keep the full suite available locally.
       - name: Test the joint program
         if: matrix.suite == 'pages-joint'
         run: |
           make -f apps/joint/Makefile test-joint \
             SCOPE='$(filter-out apps/joint/tests/remote-real.test.ts,$(wildcard apps/joint/tests/*.test.ts apps/joint/tests/*.spec.ts))' ENV=test-ci-joint
+      - name: Upload Remote question screenshots
+        if: ${{ !cancelled() && matrix.suite == 'remote-browser' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: remote-question-screenshots
+          overwrite: true
+          path: tmp/remote-login-shots/remote-question-*.png
 
   # Only these suites qualify the shipped production image. Source suites may
   # start as soon as their independently built toolbox is available.
@@ -2861,7 +2918,7 @@ jobs:
             const { publicationProblems } = await import(pathToFileURL(process.env.GITHUB_WORKSPACE + '/scripts/ci/source-matrices.mjs'));
             const manifest = JSON.parse(require('node:fs').readFileSync('tmp/ci-capacity/expected.json', 'utf8'));
             const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt,
-              { ...context.repo, run_id: context.runId, attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT), per_page: 100 });
+              { ...context.repo, run_id: context.runId, attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT), per_page: 30 });
             const problems = publicationProblems(JSON.parse(process.env.CHANGES), manifest, jobs,
               { runId: context.runId, headSha: context.sha, attempt: process.env.GITHUB_RUN_ATTEMPT });
             if (problems.length) core.setFailed(problems.join(', '));
@@ -3627,7 +3684,7 @@ jobs:
               fi ;;
             *) echo "::error title=Publication qualification::cluster-mesh status=${status}: unexpected publication outcome"; exit 1 ;;
           esac
-          make qualify-published-install PKG="$pkg" PEERS=@sentropic/llm-mesh@0.38.23,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.36.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7 QUALIFY_MODE=post-publication REPORT_DIR="$report_dir" QUALIFY_WAIT_ATTEMPTS=36 QUALIFY_PROVENANCE_SHA="$GITHUB_SHA" QUALIFY_PROVENANCE_RUN="$provenance_run" ENV=test-ci-cluster-mesh
+          make qualify-published-install PKG="$pkg" PEERS=@sentropic/llm-mesh@0.38.24,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.38.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7 QUALIFY_MODE=post-publication REPORT_DIR="$report_dir" QUALIFY_WAIT_ATTEMPTS=36 QUALIFY_PROVENANCE_SHA="$GITHUB_SHA" QUALIFY_PROVENANCE_RUN="$provenance_run" ENV=test-ci-cluster-mesh
       - name: Upload Cluster Mesh publication qualification report
         if: always()
         uses: actions/upload-artifact@v4
@@ -3746,6 +3803,7 @@ jobs:
           name: release-receipt
           path: release-receipt.json
           retention-days: 7
+          overwrite: true
           if-no-files-found: error
 
   # Q5 (stp-apps contract, owner decision « Les deux »): after the image publish
@@ -3967,7 +4025,7 @@ jobs:
           if [ -z "$status" ]; then echo "::error title=Publication qualification::cluster-mesh publish receipt $receipt has no status= line: publication outcome unknown"; exit 1; fi
           if [ "$status" != published ]; then echo "::notice title=Publication qualification::cluster-mesh status=${status}: qualification runs only after a new publication"; exit 0; fi
           pkg="$(sed -n 's/^pkg=//p' "$receipt")"
-          make qualify-published-install PKG="$pkg" PEERS=@sentropic/llm-mesh@0.38.23,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.36.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7 QUALIFY_MODE=post-publication REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=test-ci-cluster-mesh
+          make qualify-published-install PKG="$pkg" PEERS=@sentropic/llm-mesh@0.38.24,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.38.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7 QUALIFY_MODE=post-publication REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=test-ci-cluster-mesh
       - name: Upload bootstrap publication receipts and qualification reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -4217,7 +4275,7 @@ jobs:
   # completed result through needs. Rollback preserves expected-result checks.
   ci-capacity-receipts:
     runs-on: ubuntu-latest
-    if: always() && inputs.decision_fixtures_only != true
+    if: always() && !cancelled() && inputs.decision_fixtures_only != true
     permissions:
       contents: read
       actions: read

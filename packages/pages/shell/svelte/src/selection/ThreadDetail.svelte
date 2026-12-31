@@ -1,20 +1,36 @@
 <script lang="ts">
-  import { getContext, tick } from 'svelte';
+  import { getContext, tick, untrack } from 'svelte';
   import { Button, CommentComposer, IconButton, resolveReviewLabels, type ThreadPanelProps } from '@sentropic/design-system-svelte';
   import { canEditOrDeleteComment, type ReviewThread } from '@sentropic/design-system-review-core';
-  import { ArrowLeft, CheckCheck, Pencil, Trash, Undo2, X } from '@lucide/svelte';
+  import { ArrowLeft, CheckCheck, CircleAlert, Pencil, Trash, Undo2, X } from '@lucide/svelte';
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
-  import { translate } from '../locale.ts';
+  import { locale, translate } from '../locale.ts';
+  import { CommentsRequestError } from '../reader-comments.ts';
   import { describeItem, limitedLabel } from './labels.ts';
   import { cycle } from './focus.ts';
   import Byline from './Byline.svelte';
+  import DialogActions from '../DialogActions.svelte';
   import Thumbnail from './Thumbnail.svelte';
+  import Origin from './Origin.svelte';
+  import {
+    approveCommentContext, commentAgentLabel, commentApprovalLabels, commentOriginContext, type ApproveComment, type CommentOriginView,
+  } from '../comment-labels.ts';
 
+  const commentOrigin = getContext<CommentOriginView | undefined>(commentOriginContext);
+  const approvalAction = getContext<(() => ApproveComment | undefined) | undefined>(approveCommentContext);
+  const approvalId = $props.id();
   let { thread, props, number, place, orphan, back, reveal }: {
     thread: ReviewThread; props: ThreadPanelProps; number: number; place: string;
     orphan: boolean; back: () => void; reveal: () => void;
   } = $props();
   const lookup = getContext<(key?: string) => { anchor: ReviewAnchor; missing: boolean; limited: boolean } | undefined>('pages-review');
+  const review = getContext<{
+    threadDraftKey: (id: string) => string;
+    getDraftBody: (key: string) => string;
+    setDraft: (key: string, text: string) => void;
+    clearDraft: (key: string) => void;
+  } | undefined>('pages-panel');
+  const draftKey = $derived(review?.threadDraftKey(thread.threadId) ?? '');
   const saved = $derived(lookup(thread.threadId));
   const labels = $derived(resolveReviewLabels(props.labels));
   const closed = $derived(thread.state === 'closed');
@@ -25,6 +41,37 @@
   let notice = $state('');
   let editing = $state<string>();
   let deleting = $state<string>();
+  let approving = $state<string>();
+  let approvalDismissed = $state<string>();
+  let approvalAlert = $state<{ id: string; outcome: 'changed' | 'failed' | 'hiddenCharacters' }>();
+
+  async function approve(id: string, revision: string, body: string, createdAt: string, button: HTMLElement) {
+    const submit = approvalAction?.();
+    if (busy || editing || deleting || closed || !submit) return;
+    const row = button.closest('.message');
+    busy = true;
+    approving = id;
+    approvalAlert = undefined;
+    notice = '';
+    let outcome: 'approved' | 'changed';
+    try {
+      outcome = await submit(id, revision, body);
+      if (outcome === 'approved') notice = commentApprovalLabels($locale, createdAt).approved;
+      else approvalAlert = { id, outcome };
+    } catch (cause) {
+      approvalAlert = { id, outcome: cause instanceof CommentsRequestError && cause.code === 'hidden_characters'
+        ? 'hiddenCharacters' : 'failed' };
+      return;
+    } finally {
+      busy = false;
+      approving = undefined;
+    }
+    await tick();
+    if (document.activeElement !== button && document.activeElement !== document.body) return;
+    const edit = row?.querySelector<HTMLElement>('[data-comment-edit]');
+    const text = row?.querySelector<HTMLElement>('.body');
+    (outcome === 'approved' ? edit ?? text : text)?.focus();
+  }
   function cancel() {
     const id = editing ?? deleting;
     editing = deleting = undefined;
@@ -57,7 +104,7 @@
   }
   function confirm(id: string) {
     deleting = id;
-    void tick().then(() => messages.querySelector<HTMLButtonElement>('.confirm button')?.focus());
+    void tick().then(() => messages.querySelector<HTMLButtonElement>('.confirm [data-modal-initial-focus]')?.focus());
   }
   async function change() {
     if (busy || !action) return;
@@ -77,6 +124,7 @@
     notice = '';
     try {
       await props.onReply(thread.threadId,body);
+      review?.clearDraft(draftKey);
       notice = labels.replyPosted;
       await tick();
       messages?.scrollTo(0,messages.scrollHeight);
@@ -85,7 +133,7 @@
 </script>
 
 <div class="bar">
-  <IconButton size="sm" aria-label={labels.panelAllThreads} title={labels.panelAllThreads} onclick={back}><ArrowLeft size={16}/></IconButton>
+  <IconButton size="sm" disabled={busy} aria-label={labels.panelAllThreads} title={labels.panelAllThreads} onclick={back}><ArrowLeft size={16}/></IconButton>
   {#if action}
     <Button size="sm" variant="secondary" disabled={busy || !!editing || !!deleting} onclick={change}>
       {#if closed}<Undo2 size={14}/>{labels.reopen}{:else}<CheckCheck size={15}/>{labels.resolve}{/if}
@@ -113,14 +161,16 @@
   </div>
   {#each thread.comments as message (message.id)}
     {@const mine = message.author.id === props.currentUser.actorId}
+    {@const originRow = commentOrigin?.(message.id)}
     {@const own = !closed && canEditOrDeleteComment(message,props.currentUser)}
     <div class="message" data-comment-id={message.id}>
       <div class="meta">
-        <Byline {message} {mine}/>
+        <Byline {message} {mine} hideEdited={!!originRow?.approval}
+          agentLabel={commentAgentLabel(originRow?.origin, message.authorship.author.displayLabel, $locale)}/>
         {#if !editing && !deleting && (own || props.canModerate)}
           <div class="controls">
             {#if own && props.onEditComment}
-              <IconButton size="sm" disabled={busy} aria-label={labels.editComment} title={labels.editComment}
+              <IconButton size="sm" disabled={busy} aria-label={labels.editComment} title={labels.editComment} data-comment-edit
                 onclick={() => { editing = message.id; error = ''; }}><Pencil size={14}/></IconButton>
             {/if}
             {#if props.onDeleteComment}
@@ -130,6 +180,7 @@
           </div>
         {/if}
       </div>
+      <Origin row={originRow} actorId={props.currentUser.actorId}/>
       {#if editing === message.id}
         <div class="review-entry" role="dialog" tabindex="-1" aria-label={labels.editComment}
           onkeydown={event => {
@@ -145,15 +196,34 @@
           <IconButton aria-label={labels.cancel} title={labels.cancel} disabled={busy} onclick={cancel}><X size={16}/></IconButton>
         </div>
       {:else}
-        <p class:mine>{message.body}</p>
+        <p class="body" class:mine tabindex="-1">{message.body}</p>
         {#if deleting === message.id}
-          <div class="confirm">
-            <span>{$translate('Supprimer ce message ?', 'Delete this message?')}</span>
+          {@const title = $translate('Supprimer ce message ?', 'Delete this message?')}
+          <div class="confirm" role="dialog" tabindex="-1" aria-label={title} onkeydown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            if (!busy) cancel();
+          }}>
+            <div class="confirm-title"><Trash size={16} aria-hidden="true" /><span>{title}</span></div>
             <div class="controls">
-              <Button size="sm" variant="ghost" disabled={busy} onclick={cancel}>{labels.cancel}</Button>
-              <Button size="sm" variant="danger" disabled={busy} onclick={() => remove(message.id)}>
-                {$translate('Supprimer','Delete')}
-              </Button>
+              <DialogActions size="sm" danger {busy} onaccept={() => remove(message.id)} ondismiss={cancel} />
+            </div>
+          </div>
+        {:else if mine && !closed && !editing && !deleting && approvalDismissed !== message.id && approvalAction?.() &&
+          originRow?.origin === 'ai' && originRow.revision && originRow.body === message.body}
+          {@const copy = commentApprovalLabels($locale, message.createdAt)}
+          {@const helpId = approvalId + '-' + message.id}
+          {@const alert = approvalAlert?.id === message.id ? approvalAlert.outcome : undefined}
+          {@const revision = originRow.revision}
+          <div class="approval">
+            {#if alert}
+              <span id={helpId} role="alert"><CircleAlert size={14} aria-hidden="true"/><span>{copy[alert]}</span></span>
+            {/if}
+            <div class="controls">
+              <DialogActions size="sm" {busy} acceptLabel={copy.name} acceptBusy={approving === message.id}
+                acceptDescribedBy={alert ? helpId : undefined}
+                onaccept={event => approve(message.id, revision, message.body, message.createdAt, event.currentTarget)}
+                ondismiss={() => { approvalDismissed = message.id; }} />
             </div>
           </div>
         {/if}
@@ -164,9 +234,11 @@
 {#if closed}
   <div class="foot"><CheckCheck size={16}/>{$translate('Fil résolu','Resolved thread')}</div>
 {:else if props.onReply}
-  <div class="reply" hidden={!!editing || !!deleting}>
+  <div class="reply" hidden={!!editing || !!deleting} data-draft-key={draftKey}>
     <CommentComposer author={props.currentUser} {labels} layout="reply" autofocus={false} trapFocus={false}
       label={labels.replyLabel} placeholder={labels.replyPlaceholder} submitLabel={labels.replySubmit}
+      initialBody={untrack(() => review?.getDraftBody(draftKey) ?? '')}
+      onDraftChange={(body) => review?.setDraft(draftKey, body)}
       clearOnSubmit onSubmit={reply}/>
   </div>
 {/if}
@@ -175,6 +247,17 @@
   .meta,.controls,.confirm {display:flex; align-items:center; gap:4px}
   .meta,.confirm {justify-content:space-between}
   .confirm {margin-block:8px; flex-wrap:wrap}
+  .confirm-title {display:grid; justify-items:center; gap:4px}
+  .approval {display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap;
+    margin:8px 0 6px auto; max-width:85%;
+    --st-component-button-anatomy-density-sm-fontSize:12px}
+  .approval > [role=alert] {flex:1 1 100%; display:flex; gap:6px; justify-content:flex-end;
+    font-size:11px; line-height:16px; color:var(--st-semantic-text-primary); font-weight:550; text-wrap:balance}
+  .approval .controls {display:flex; align-items:center; gap:4px}
+  .approval > [role=alert] :global(svg) {flex:none; margin-top:1px}
+  .approval :global(button) {flex:none; white-space:nowrap}
+  .approval :global(button.st-button--sm) {min-height:36px}
+  .approval :global(button[aria-disabled=true]) {cursor:progress; opacity:.55}
   .bar,.foot,.location {display:flex; align-items:center; gap:7px}
   .bar,.confirm {--st-component-button-anatomy-density-sm-controlHeight:32px; --st-component-button-anatomy-density-sm-fontSize:12px;
     --st-component-button-anatomy-density-sm-paddingBlock:0px}

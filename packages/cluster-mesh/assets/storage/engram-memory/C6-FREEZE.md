@@ -13,17 +13,19 @@ declaration packaging remains serially owned by the E2 release integrator.
 | Constructor | `openModuleStorageCanonicalMemoryStoreV1` |
 | Installed semantic target | `@sentropic/engram@0.21.3` |
 | Module contract | `memory-binding-v1` |
-| Module digest | `sha256:dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee` |
+| Module digest | `sha256:56225f52c736ecc90ffe25dca7fee7cce144f75bf43bed4c7ab5190b79dd3cd9` |
 | Generic contract | `l3a-generic-module-storage-port`, `v4.1`, `c7111c9e7293ee270a0b4dde277f1cfc40fa3c863c3915c6f9ccdd6935c46294` |
 | Reserved mesh release | `0.23.0` |
 | E0 topic version | `0.23.0-dev.1`, pack-only, never published |
 
 `neutral-asset-inventory.json` maps all seven additive clauses and the complete
-flat, bound, transaction and constructor-option surfaces. The final 4,012-byte
-manifest has SHA-256 `55f8d4572db7100e4dba0a135331cdeb1186458711f0c7202e5f0cd93a6dc759`. `neutral-equivalence.json`
+flat, bound, transaction and constructor-option surfaces. The final 3,990-byte
+manifest has SHA-256 `726dea02bc7d8ae54fcd0be726a37a3d09df35f93637c293ef8e78c616965368`. `neutral-equivalence.json`
 reconciles the 0.21.0 handoff with the exact 0.21.3 archive and its three-file
 declaration closure. Source types have no external imports; a test emits one
 declaration and compiles it independently after deleting its source.
+
+Published packages are unchanged: every Engram version before 0.38.0 and every cluster-mesh version before 0.55.11 keep the former digests. Engram dropped the former command in 0.37.0. Where a record gives a new value for one of them, the value measured was the former one.
 
 The asset semver is independent of `v4.1`, `memory-binding-v1`, the package
 version and both semantic digests. No digest in this record substitutes for
@@ -43,7 +45,7 @@ does not manufacture joint agreement, a qualified backend tuple or C9/L5 ACK.
   are zero. Integration base/merge-base is `6c3f9f04a`.
 - Owner update closes maintainer ACK and Compose-environment admission gates;
   root PLAN.md registers E0 dependencies and exclusive `test-e2-int` ownership.
-- P2 remains `2b85ff28b6fe06bda0abcdc19255f61a1ed1e4b7cfbb40c2e881c98dd234424b`.
+- P2 remains `5cfc9e89d1b1b244612f4397ae67492a33d6eb9f36d7934cc9d8e28479939a02`.
 - Final-head qualification is retained in BRANCH.md and GitHub's E2 artifacts;
   the admission probe does not substitute for that final-head run.
 

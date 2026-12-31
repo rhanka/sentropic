@@ -68,7 +68,7 @@ const legacy = (pid: number, host = hostname()) => ({
 });
 /** What this version writes, for a process that is or was `pid`. */
 const recorded = (pid: number, patch: Record<string, unknown> = {}) => ({
-  ...legacy(pid),
+  ...legacy(pid), reads: 5,
   provenance: { ...makeLockRec(TOKEN), host: me().host, hostKind: me().hostKind, pid, start: procStartInfo(pid)?.start ?? 'proc:1', ...patch },
 });
 function leave(record: unknown): string {
@@ -172,7 +172,7 @@ describe('any doubt about the owner keeps the refusal', () => {
   it('the provenance never reaches the owner that `status` prints', () => {
     const result = claim();
     expect(result.ok).toBe(true);
-    expect(Object.keys(readRunnerLockOwner(address())!).sort()).toEqual(['hostname', 'pid', 'startedAt', 'token']);
+    expect(Object.keys(readRunnerLockOwner(address())!).sort()).toEqual(['hostname', 'pid', 'reads', 'startedAt', 'token']);
     expect(existsSync(resolveRunnerLockPath(address()))).toBe(true);
     if (result.ok) result.handle.release();
   });

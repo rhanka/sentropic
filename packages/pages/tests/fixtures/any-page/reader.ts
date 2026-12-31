@@ -18,7 +18,7 @@ export async function serveReader(page: Page, name: string, options: {
 } = {}) {
   let published = publication(options.html ?? await readFile(new URL(name + '.html', import.meta.url), 'utf8'));
   let stalled = false;
-  const ctx = { scope:{tenantId:'t1',workspaceId:'w1'}, pageId, releaseId:pageId };
+  const ctx = { scope:{tenantId:'t1',workspaceId:'w1'}, pageId, releaseId:pageId, principal:'reader' };
   const annotations: ReturnType<typeof createAnnotationRevision>[] = [];
   const threads: ReturnType<typeof createThreadStructureRevision>[] = [];
   const comments: ReturnType<typeof createCommentRevision>[] = [];
@@ -47,7 +47,7 @@ export async function serveReader(page: Page, name: string, options: {
     if (origin !== site) return route.abort();
     if (path === '/auth/me') return route.fulfill({json:{displayName:'Reader',approved:true}});
     if (path === '/reader-gate') return route.fulfill({json:{
-      releaseId:ctx.releaseId, targetOrigin:raw, consentRequired:false, commentsEnabled:true,
+      principal:ctx.principal, releaseId:ctx.releaseId, targetOrigin:raw, consentRequired:false, commentsEnabled:true,
     }});
     if (path === '/reader-activation') return route.fulfill({json:{
       targetOrigin:raw,flowId:request.postDataJSON().nonce,ticketId:'test',
@@ -59,20 +59,24 @@ export async function serveReader(page: Page, name: string, options: {
         const kind = path.endsWith('/annotations') ? 'annotation' : path.endsWith('/threads') ? 'thread' : 'comment';
         await validateD1Creation(kind,content,ctx,undefined,reader);
         const input = {...content,scope,provenance:{...content.provenance,
-          registration:{principal:'reader',registeredAt:Date.now()}}};
+          registration:{principal:ctx.principal,registeredAt:Date.now()}}};
         const record = kind === 'annotation' ? createAnnotationRevision(null,input,COMMENTS_CAPACITY)
           : kind === 'thread' ? createThreadStructureRevision(null,input,COMMENTS_CAPACITY)
           : createCommentRevision(null,input,COMMENTS_CAPACITY);
         if (record.kind === 'annotation-revision') annotations.push(record);
-        if (record.kind === 'thread-structure-revision') threads.push(record);
-        if (record.kind === 'comment-revision') comments.push(record);
+        else if (record.kind === 'thread-structure-revision') threads.push(record);
+        else if (record.kind === 'comment-revision') {
+          // An edit is a new revision of the same comment, not a second one.
+          const at = comments.findIndex(c=>c.commentId===record.commentId);
+          if (at >= 0) comments[at] = record; else comments.push(record);
+        }
         return route.fulfill({json:record});
       }
       if (path.endsWith('/context')) return route.fulfill({json:{
-        ...ctx, principal:'reader', canComment:true, lifecycle:true, bodyCodec:BODY_CODEC,
+        ...ctx, canComment:true, lifecycle:true, bodyCodec:BODY_CODEC,
         attribution:ATTRIBUTION, resource:pageResource(ctx),
       }});
-      if (path.endsWith('/labels')) return route.fulfill({json:{reader:'Reader'}});
+      if (path.endsWith('/labels')) return route.fulfill({json:{reader:'Reader',[ctx.principal]:'Reader'}});
       const records = path.endsWith('/threads/by-resource') ? [...annotations,...threads]
         : comments.filter(c=>path.endsWith('/'+c.threadId+'/comments'));
       return route.fulfill({json:{records,nextCursor:null}});
@@ -82,8 +86,8 @@ export async function serveReader(page: Page, name: string, options: {
       headers:Object.fromEntries(response.headers)}) : route.abort();
   });
   await page.goto(site + '/p/' + pageId, {waitUntil: options.stallFirst ? 'domcontentloaded' : 'load'});
-  return {writes,annotations,comments,ctx,replace() {
+  return {writes,annotations,comments,ctx,replace(html = '<h2>Revised</h2>') {
     ctx.releaseId = 'b0000000-0000-4000-8000-000000000002';
-    published = publication('<h2>Revised</h2>');
+    published = publication(html);
   }};
 }

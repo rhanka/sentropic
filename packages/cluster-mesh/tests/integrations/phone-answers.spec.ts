@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { answers } from '../../../remote/src/ui/chat/answers.ts';
 import { turnsOf } from '../../../remote/src/ui/chat/model.ts';
+import { chosenIn } from '../../../remote/src/ui/chat/questions.ts';
 import { askedOf } from '../../../remote/src/ui/chat/request.ts';
 import { messages, type MessageKey } from '../../../remote/src/ui/i18n/messages.ts';
 import { t } from '../../../remote/src/ui/i18n/text.ts';
@@ -9,7 +10,8 @@ import { details } from '../../src/workstation/conversation/approval.js';
 
 // Supply the page side of the shared vectors without opening an HTTP or SSE connection.
 vi.mock('../../../remote/src/ui/chat/reader.ts', () => ({ sessionPath: () => '/fixture' }));
-const examples = JSON.parse(readFileSync(new URL('../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
+const read = (name: string) => JSON.parse(readFileSync(new URL('../fixtures/' + name, import.meta.url), 'utf8'));
+const examples = read('ANSWER-EXAMPLES.json');
 
 it('marks a French non-breaking space separately from a typed escape on the phone', () => {
   const input = { command: 'echo Bonjour\u00a0! \\u00a0' };
@@ -18,6 +20,17 @@ it('marks a French non-breaking space separately from a typed escape on the phon
   expect(asked?.args).toEqual([{ name: 'command', text: [
     { text: 'echo Bonjour' }, { text: '\\u00a0', name: 'U+00A0' }, { text: '! \\u00a0' },
   ] }]);
+});
+
+it.each(read('ANSWER-EXAMPLES-PHONE-V2.json').questionForms)('the phone reads what the workstation asks and answers it with $name', ({ card: key, multiSelect, answers: chosen }) => {
+  const ask = structuredClone(examples.cards[key].ask.asks[0]);
+  if (multiSelect) ask.input.questions[0].multiSelect = true;
+  const card = details(ask, '/work')!.exact!;
+  expect(JSON.parse(card.target)).toEqual(ask.input);
+  const questions = askedOf(card.toolName, card.target, 'file', code => code)!.questions!;
+  expect(questions.map(({ multiSelect, options }) => [multiSelect, ...options.map(({ label }) => label)]))
+    .toEqual(ask.input.questions.map(({ multiSelect, options }: any) => [multiSelect, ...options.map(({ label }: any) => label)]));
+  expect(chosenIn(questions, JSON.stringify(chosen))).toEqual(chosen);
 });
 
 it.each(['cut', 'no receipt', 'lost link', 'unproved'])(

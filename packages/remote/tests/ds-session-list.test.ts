@@ -37,7 +37,8 @@ test('a row says its name, then its sign, what no sign says, its tool, its figur
   }));
   const row = button(list, 'Session a');
   const said = row.getAttribute('aria-describedby')!.split(' ').map((id) => doc.getElementById(id)!).map((node) => node.getAttribute('aria-label') ?? node.textContent);
-  assert.deepEqual(said, ['waits for you', 'out of tokens', 'Opus 5.6', 'served by GPT-5.4', 'Atelier', 'context left: 62%', 'quota left: 57%', 'Which version?',
+  assert.equal(row.getAttribute('aria-label')!.split(' · ').at(-1), 'waits for you');
+  assert.deepEqual(said, ['out of tokens', 'Opus 5.6', 'served by GPT-5.4', 'Atelier', 'context left: 62%', 'quota left: 57%', 'Which version?',
     'last progress 14:20', '2 requests', 'New']);
   assert.equal(row.dataset.tool, '0');
   assert.doesNotMatch(row.textContent!, /waits for you|Claude/, 'a sign has no word next to it');
@@ -54,7 +55,7 @@ test('a sign has a name and a shape: a dot in its colour, or a drawing', (t) => 
   const [waiting, working, other] = ['a', 'b', 'c'].map((id) => button(list, 'Session ' + id));
   const sign = (row: Element) => row.querySelector('.st-chatSessionList__sign[role="img"]')!;
   assert.deepEqual([waiting, working, other].map((row) => sign(row).getAttribute('aria-label')), ['waits for you', 'at work', 'rebooting']);
-  assert.deepEqual([waiting, working, other].map((row) => row.title), ['waits for you', 'at work', 'rebooting'], 'a mouse has its name too');
+  assert.deepEqual([waiting, working, other].map((row) => row.closest<HTMLElement>('[title]')!.title), ['waits for you', 'at work', 'rebooting'], 'a mouse has its name too');
   assert.equal(sign(waiting).getAttribute('data-glyph'), '●');
   assert.equal(sign(working).getAttribute('data-glyph'), '▶');
   assert.equal(sign(waiting).childElementCount, 0, 'one mark without a second ring');
@@ -81,13 +82,13 @@ test('what holds for the figures of all sessions is said once, under them, and o
   same(list.querySelector('.st-chatSessionList__legend'), null);
 });
 
-test('groups only a published identity on one workstation, never a matching label', t => {
+test('groups fallback folder names within one workstation', t => {
   const { list, only } = mounted(t);
   const one = { stationId: 'desk', workspaceName: 'Studio', workspaceId: 'verified' };
   only(session('a', one), session('b', one), session('c', { ...one, stationId: 'other' }),
     session('d', { workspaceName: 'Studio' }), session('e', { workspaceName: 'Studio' }));
   assert.equal(list.querySelectorAll('[data-session-id]').length, 5);
-  assert.equal([...list.querySelectorAll('button')].filter(b => b.textContent?.trim() === 'Studio').length, 4);
+  assert.equal([...list.querySelectorAll('button')].filter(b => b.textContent?.trim() === 'Studio').length, 3);
   only();
   assert.match(list.textContent!.trim(), /Nothing here/);
 });

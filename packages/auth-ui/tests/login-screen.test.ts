@@ -6,12 +6,20 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { build } from 'esbuild';
 import { compile } from 'svelte/compiler';
+import { designSystemParts } from './design-system-parts';
 
-import { createFrenchAuthUiLabels } from '../src/labels.js';
+import { createAuthUiError } from '../src/errors.js';
+import {
+  createDefaultAuthUiLabels, createDefaultOAuthConsentLabels, createFrenchAuthUiLabels, createFrenchOAuthConsentLabels,
+} from '../src/labels.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 type Mount = (props: Record<string, unknown>) => HTMLElement;
-type Mounted = { mount: Mount; mountVerify: Mount; flush: () => void };
+type Mounted = {
+  mount: Mount; mountVerify: Mount; mountMagicLink: Mount; mountDevices: Mount; mountIdentities: Mount;
+  mountRegister: Mount; mountConsent: Mount;
+  flush: () => void;
+};
 let client: Mounted;
 
 // jsdom ships with the locked renderer graph that provides svelte.
@@ -26,6 +34,11 @@ const compileClient = async (): Promise<Mounted> => {
       contents: `import { mount, flushSync } from 'svelte';
         import AuthLogin from './src/components/AuthLogin.svelte';
         import AuthFederationVerifyEmail from './src/components/AuthFederationVerifyEmail.svelte';
+        import AuthMagicLinkVerify from './src/components/AuthMagicLinkVerify.svelte';
+        import AuthDevices from './src/components/AuthDevices.svelte';
+        import AuthLinkedIdentities from './src/components/AuthLinkedIdentities.svelte';
+        import AuthRegister from './src/components/AuthRegister.svelte';
+        import OAuthConsent from './src/components/OAuthConsent.svelte';
         const mountIn = component => props => {
           const target = document.createElement('div');
           document.body.append(target);
@@ -35,6 +48,11 @@ const compileClient = async (): Promise<Mounted> => {
         };
         export const mountLogin = mountIn(AuthLogin);
         export const mountVerify = mountIn(AuthFederationVerifyEmail);
+        export const mountMagicLink = mountIn(AuthMagicLinkVerify);
+        export const mountDevices = mountIn(AuthDevices);
+        export const mountIdentities = mountIn(AuthLinkedIdentities);
+        export const mountRegister = mountIn(AuthRegister);
+        export const mountConsent = mountIn(OAuthConsent);
         export const flush = () => flushSync();`,
       resolveDir: root,
     },
@@ -44,6 +62,7 @@ const compileClient = async (): Promise<Mounted> => {
     format: 'esm',
     conditions: ['svelte', 'browser'],
     plugins: [
+      designSystemParts,
       {
         // Host registration stand-in: the real element lives in @sentropic/design-system-elements.
         name: 'stub-design-system-elements',
@@ -92,7 +111,7 @@ export const startRegistration = (input) => globalThis.__authUiTestStartRegistra
   const testGlobals = globalThis as Record<string, unknown>;
   testGlobals.__authUiTestStartAuthentication = () => Promise.reject(new Error('startAuthentication stub not set by test'));
   testGlobals.__authUiTestStartRegistration = () => Promise.reject(new Error('startRegistration stub not set by test'));
-  return { mount: mod.mountLogin, mountVerify: mod.mountVerify, flush: mod.flush };
+  return { ...mod, mount: mod.mountLogin } as Mounted;
 };
 
 const setWebAuthnCeremony = (startAuthentication: (input: unknown) => Promise<unknown>) => {
@@ -359,6 +378,120 @@ describe('AuthLogin autoStartPasskey', () => {
       client.flush();
       expect(createPasskeyAuthenticationOptions).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+describe('localized refusals on the other screens', () => {
+  const refused = () => createAuthUiError('rate_limited', 'Too many attempts. Try again later. (rate_limited)', {
+    retryable: true, retryAfterSeconds: 120,
+  });
+  const press = (target: HTMLElement, name: string) => [...target.querySelectorAll('button')]
+    .find((button) => button.textContent?.trim() === name)!.click();
+
+  it.each([
+    ['French', createFrenchAuthUiLabels(), "Trop d'essais. Réessayez dans environ 2 minutes."],
+    ['English', createDefaultAuthUiLabels(), 'Too many attempts. Try again in about 2 minutes.'],
+  ])('should say the wait in %s on the link, devices and linked accounts screens', async (_language, labels, wait) => {
+    const link = client.mountMagicLink({
+      transport: { verifyMagicLink: async () => ({ ok: false, error: refused() }) },
+      labels, tokenSource: () => 'raw-token', onVerified: () => undefined,
+    });
+    client.flush();
+    press(link, labels.magicLinkConfirmButton);
+    const devices = client.mountDevices({
+      transport: { listCredentials: async () => ({ ok: false, error: refused() }) }, labels,
+    });
+    const identities = client.mountIdentities({
+      identities: [{ id: 'identity-1', provider: 'google' }], credentialCount: 1, labels,
+      confirmUnlink: () => true, onUnlink: () => Promise.reject(refused()),
+    });
+    press(identities, labels.identitiesUnlink);
+
+    for (const screen of [link, devices, identities]) {
+      await vi.waitFor(() => {
+        client.flush();
+        expect(screen.textContent).toContain(wait);
+      });
+      expect(screen.textContent).not.toContain('rate_limited');
+    }
+  });
+});
+
+describe('AuthRegister proof expiry', () => {
+  it('should stay silent for a dropped invitation and explain an expired mailed code', async () => {
+    const labels = createFrenchAuthUiLabels();
+    const expired = createAuthUiError('transport_error', 'Verify your email before registering a device.', {
+      cause: { error: { code: 'email_verification_required' } },
+    });
+    const createPasskeyRegistrationOptions = vi.fn().mockResolvedValue({ ok: false, error: expired });
+    const target = client.mountRegister({
+      transport: {
+        createPasskeyRegistrationOptions,
+        requestEmailCode: vi.fn().mockResolvedValue({ ok: true, value: { delivery: 'email' } }),
+        verifyEmailCode: vi.fn().mockResolvedValue({ ok: true, value: { verificationToken: 'mailed-proof' } }),
+      },
+      labels, skipEmailVerification: true, presetEmail: 'guest@example.com', presetVerificationToken: 'sit_invitation',
+      onRegistered: () => undefined,
+    });
+    const until = (check: () => unknown) => vi.waitFor(() => {
+      client.flush();
+      expect(check()).toBeTruthy();
+    });
+    const registerDevice = async () => {
+      const find = () => [...target.querySelectorAll('button')]
+        .find((button) => button.textContent?.trim() === labels.registerPasskeyButton);
+      await until(find);
+      find()!.click();
+      await until(() => target.querySelector('#auth-ui-register-email'));
+    };
+
+    await registerDevice();
+    expect(target.textContent).not.toContain(labels.registerErrorCodeExpired);
+
+    target.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await until(() => target.querySelector('#auth-ui-code-5'));
+    expect([...target.querySelectorAll('.auth-ui-code-input')].map((input) => input.getAttribute('aria-label')))
+      .toEqual(Array.from({ length: 6 }, (_, index) => `Chiffre ${index + 1} sur 6`));
+    for (let index = 0; index < 6; index += 1) {
+      const input = target.querySelector(`#auth-ui-code-${index}`) as HTMLInputElement;
+      input.value = String(index);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    await registerDevice();
+
+    expect(createPasskeyRegistrationOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ verificationToken: 'mailed-proof' }));
+    expect(target.textContent).toContain(labels.registerErrorCodeExpired);
+  });
+});
+
+describe('OAuthConsent technical details', () => {
+  it.each([
+    ['French', createFrenchOAuthConsentLabels(), 'https://immo.test/mcp'],
+    ['English', createDefaultOAuthConsentLabels(), null],
+  ])('should unfold from a focusable button in %s', (_language, labels, resource) => {
+    const audience = resource ?? 'https://idp.test/oauth/userinfo';
+    const scopes = ['openid', 'offline_access'];
+    const target = client.mountConsent({ state: 'state', transport: {}, labels, initialDetails: {
+      clientName: 'Immo MCP', redirectUri: 'https://client.test/cb', scopes,
+      offline: { issuer: 'https://idp.test', resource, audience, scopes, familyLifetimeDays: 15 },
+    } });
+    const trigger = [...target.querySelectorAll('button')]
+      .find((button) => button.textContent?.trim() === labels.technicalDetailsLabel)!;
+
+    // A native, enabled button in the tab order: browsers open it with Enter and Space.
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.type).toBe('button');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(target.textContent).not.toContain(audience);
+    trigger.click();
+    client.flush();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const audienceLabel = resource ? labels.resourceLabel : labels.defaultAudienceLabel;
+    for (const text of [labels.issuerLabel, 'https://idp.test', audienceLabel, audience]) {
+      expect(target.textContent).toContain(text);
+    }
   });
 });
 

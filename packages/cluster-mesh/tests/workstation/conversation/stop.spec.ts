@@ -1,5 +1,7 @@
 import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { dirname } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRemoteAgentSandbox, FAKE_ENROLMENT } from '../fixtures/remote-agent-sandbox.js';
 import { handleRemoteKillAsync, handleRemoteOffAsync } from '../../../src/workstation/local/h2a/runtime/mcp/handlers.js';
@@ -13,7 +15,9 @@ import { resolveRunnerAuthorityPath } from '../../../src/workstation/local/h2a/r
 import { readRemoteControlKillFlag, remoteControlDurableKill, runRemoteControlVerb, runRemoteControlVerbAsync } from '../../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { readRemoteControlServingState } from '../../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { readShareAllowlist, setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
-import { resolveShareRevocationSignalPath } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-revocation.js';
+import { resolveShareRevocationAckPath, resolveShareRevocationSignalPath } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-revocation.js';
+import { makeLockRec } from '../../../src/workstation/local/h2a/runtime/local-files/succession-lock.js';
+import { resolveRunnerLockPath } from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { readLinkStatusFile, TrunkClient, writeLinkStatusFile } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createStaticTrunkContractProvider } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createEmptyCatalogueSource, createRemoteUpRunner } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
@@ -95,6 +99,37 @@ it.each(['kill', 'off'])('delivers %s over the control socket even when a sender
       expect(result).toMatchObject({ error: expect.stringMatching(/in force.*retry/i) });
     } finally { vi.unstubAllEnvs(); }
   });
+});
+
+it('answers stoppedAll from the MCP off handler under an older agent, without reaching a runner', async () => {
+  const { where, root, share } = setup(true);
+  share();
+  const token = 'a'.repeat(32);
+  const lockPath = resolveRunnerLockPath(where);
+  mkdirSync(dirname(lockPath), { recursive: true });
+  writeFileSync(lockPath, `${JSON.stringify({ pid: process.pid, hostname: hostname(),
+    startedAt: '2026-12-26T08:12:00.000Z', token, provenance: makeLockRec(token) })}\n`, { mode: 0o600 });
+  for (const key of ['XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'HOME', 'H2A_REMOTE_CONTROL']) vi.stubEnv(key, where.env[key]);
+  vi.stubEnv('H2A_REMOTE_OFF', undefined);
+  try {
+    const pending = handleRemoteOffAsync(root, { session: nativeCatalogueSid('demo') });
+    const signalPath = resolveShareRevocationSignalPath(where);
+    let seq: number | undefined;
+    for (let attempt = 0; attempt < 200 && seq === undefined; attempt += 1) {
+      if (existsSync(signalPath)) {
+        try { seq = (JSON.parse(readFileSync(signalPath, 'utf8')) as { seq?: number }).seq; } catch { /* still being written */ }
+      }
+      if (seq === undefined) await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    expect(seq).toBeTypeOf('number');
+    const ackPath = resolveShareRevocationAckPath({ root });
+    mkdirSync(dirname(ackPath), { recursive: true, mode: 0o700 });
+    writeFileSync(ackPath, `${JSON.stringify({ t: 'revoked', sys: 'ack', seq, at: Date.now(),
+      scope: 'default', all: true, channels: [], sids: [] })}\n`, { mode: 0o600 });
+    const result = await pending;
+    expect(result).toMatchObject({ ok: true, stoppedAll: true, stoppedCount: 1 });
+    expect(result).not.toHaveProperty('runnerRevoke');
+  } finally { vi.unstubAllEnvs(); }
 });
 
 it('reads the kill back and reports only the missing confirmation, without a bye', async () => {

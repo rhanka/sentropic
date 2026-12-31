@@ -31,7 +31,7 @@ registerHooks({
 });
 
 const ENGRAM_TARBALL_SHA256 = '32d47df1880cf5c43b0f16145f75aebeda5fd341d8b1317f3b89acc428bbd05b';
-const P3_MANIFEST_SHA256 = '1c96bada2a749155f29aae763fa73ea6379c385d619f70614110f59b6b10b730';
+const P3_MANIFEST_SHA256 = 'dfed19ebea1a11e2f3899ae13149dca293cf609b82d32366befdf29ba7f6d659';
 const sha256File = async (path) => createHash('sha256').update(await readFile(path)).digest('hex');
 const sha256Text = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 const integrityOf = async (path) =>

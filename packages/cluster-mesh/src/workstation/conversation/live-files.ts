@@ -116,14 +116,14 @@ async function expireEntry(folder: string, name: string): Promise<void> {
   const session = name.slice(0, dot);
   const suffix = name.slice(dot + 1);
   const [id, kind, extra] = suffix.split('.');
-  const named = extra === undefined && answerId.test(id) && ['part', 'answer', 'taken', 'back'].includes(kind);
+  const named = extra === undefined && answerId.test(id) && ['part', 'answer', 'taking', 'taken', 'back'].includes(kind);
   if (dot < 0 || !sessionId.test(session) || (!liveName.test(suffix) && !named)) return;
   const path = folder + '/' + name;
   const entry = await lookup(path);
   if (!entry || !expired(entry)) return;
   // A crash can leave both names of a publish or retract. Only remove a
   // second link proved to be the same private inode for this request.
-  if (named && (kind === 'answer' || kind === 'taken') && privateFile(entry, 2)) {
+  if (named && (kind === 'answer' || kind === 'taking' || kind === 'taken') && privateFile(entry, 2)) {
     const base = folder + '/' + session + '.' + id;
     if (!await removePrivate(base + '.part', entry, 2) && !await removePrivate(base + '.back', entry, 2)) return;
   } else if (!privateFile(entry)) return;
@@ -152,7 +152,7 @@ async function expireEntry(folder: string, name: string): Promise<void> {
   await removePrivate(path, entry);
 }
 
-export type AnswerFile = { check(retract: boolean): 'taken' | 'back' | 'unproved' | null };
+export type AnswerFile = { check(retract: boolean, stop?: boolean): 'taken' | 'back' | 'unproved' | null };
 type Publication = AnswerFile | 'already-answered' | 'stale-request';
 
 function close(fd: number) { try { closeSync(fd); } catch { /* The result stands. */ } }
@@ -165,6 +165,7 @@ function publish(dir: FileHandle, session: string, id: string, body: string): Pu
   const base = '/proc/self/fd/' + folder + '/' + session + '.' + id;
   const part = base + '.part';
   const answer = base + '.answer';
+  const taking = base + '.taking';
   const taken = base + '.taken';
   const back = base + '.back';
   let fd: number | undefined;
@@ -179,7 +180,7 @@ function publish(dir: FileHandle, session: string, id: string, body: string): Pu
   }
   try {
     const exists = (path: string) => !!lstatSync(path, { throwIfNoEntry: false });
-    if (exists(answer) || exists(taken) || exists(back)) return 'already-answered';
+    if (exists(answer) || exists(taking) || exists(taken) || exists(back)) return 'already-answered';
     fd = openSync(part, file | constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
     writeFileSync(fd, body);
     const original = fstatSync(fd);
@@ -198,11 +199,11 @@ function publish(dir: FileHandle, session: string, id: string, body: string): Pu
         try { unlinkSync(answer); return linked; } catch { /* Recheck both names before retrying. */ }
       }
       // The hook may have renamed the answer while it had two links.
-      if (linked && (ours(back) || (ours(back, 2) && ours(taken, 2)))) unlinkSync(back);
+      if (linked && (ours(back) || (ours(back, 2) && (ours(taking, 2) || ours(taken, 2))))) unlinkSync(back);
       return false;
     };
     const receipt: AnswerFile = {
-      check(retract) {
+      check(retract, stop = false) {
         let pending = false;
         try {
           if (partLeft) removePart();
@@ -210,6 +211,10 @@ function publish(dir: FileHandle, session: string, id: string, body: string): Pu
           if (!retract && (partLeft || ours(answer))) { pending = true; return null; }
           const withdrawn = retract && ours(answer) && withdraw();
           if (retract && partLeft && ours(part, 2) && ours(answer, 2)) unlinkSync(answer);
+          if (ours(taking)) {
+            if (!stop) { pending = true; return null; }
+            try { unlinkSync(taking); } catch { /* The hook may have just confirmed. */ }
+          }
           const winner = ours(taken) ? taken : withdrawn && ours(back) ? back : undefined;
           if (!winner) return 'unproved';
           try { unlinkSync(winner); } catch { /* The sweep retries cleanup. */ }

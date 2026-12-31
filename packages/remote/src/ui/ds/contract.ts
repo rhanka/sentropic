@@ -11,6 +11,17 @@ export interface ChatSession {
   /** Grouping keys stay in memory. Labels alone never prove membership. */
   readonly portfolioId?: string;
   readonly portfolioName?: string;
+  readonly portfolioOrder?: number;
+  /** The repository, when no workspace is verified. Opaque: its label is never an identity. */
+  readonly repoId?: string;
+  readonly repoOrder?: number;
+  /** The person did not share it. */
+  readonly unshared?: boolean;
+  /** What the person has to know before a tap, in sight at the end of the row. `alone`: it stands for the sign.
+   * `shown`: only where the title has room next to it, or never. It is always in the tooltip and in the spoken text. */
+  readonly mark?: { readonly text: string; readonly alone: boolean; readonly shown?: 'wide' | 'never' };
+  /** Its place in the list of the workstation. A new state does not change it. */
+  readonly received?: number;
   readonly parentId?: string;
   readonly role?: string;
   readonly stationId?: string;
@@ -75,10 +86,12 @@ export type ChatText = string | readonly { readonly text: string; readonly name?
 export interface ChatLine {
   readonly text: ChatText;
   readonly change?: 'removed' | 'added';
+  readonly prompt?: boolean;
+  readonly description?: ChatText;
 }
 /** Ask: an argument of a call, made to be read. A text goes on under itself, never past the side. */
 export type ChatArgument = { readonly name?: ChatText } & ({ readonly text: ChatText } | { readonly lines: readonly ChatLine[] });
-/** An answer that the person can give with one tap. `description`: under the button, for an option of the agent. */
+/** An answer that the person can give with one tap. `description`: under the label, for an option of the agent. */
 export interface ChatChoice { readonly value: string; readonly label: ChatText; readonly description?: ChatText }
 export type ChatBlock =
   | {
@@ -91,6 +104,8 @@ export type ChatBlock =
     readonly status: 'running' | 'completed' | 'failed'; readonly summary?: string; readonly result?: string;
     /** Ask: what an open call asks, one argument after the other. The same list is not drawn again, and what is on screen stays when it grows. */
     readonly args: readonly ChatArgument[];
+    readonly question?: { readonly args: readonly ChatArgument[]; readonly instruction: string };
+    readonly coveredByQuestion?: boolean;
     readonly truncated: boolean; readonly expanded: boolean; readonly statusLabels: Words;
     readonly labels: { readonly args: string; readonly result: string; readonly truncated: string };
   }
@@ -104,8 +119,8 @@ export type ChatBlock =
     readonly choices: readonly ChatChoice[]; readonly controlled: true; readonly cancelValue: null; readonly disabled: boolean;
     /** Ask: `target` is whole, in fixed width, in a frame of its own: the button stays in reach under it. Empty: no frame. */
     readonly detail: string; readonly target: string;
-    /** Ask: with choices, the whole request, one argument after the other, then the options of a question. All of it in one frame. */
-    readonly args?: readonly ChatArgument[]; readonly options?: readonly ChatChoice[];
+    /** Ask: with choices, the whole request, one argument after the other. All of it in one frame. */
+    readonly args?: readonly ChatArgument[];
     /** Ask: the value that was chosen, and what became of it. */
     readonly chosen?: string; readonly status?: string;
     /** Ask: a line under both: the workstation cut them. */
@@ -125,14 +140,17 @@ export interface ChatMessage {
   readonly notice?: string;
   /** Ask: a line under the message: why its turn did not end well. */
   readonly outcome?: string;
+  readonly files?: readonly import('../chat/files.ts').FileLabel[];
+  readonly delivery?: { id: number; label: string; reason?: string; notice?: string; refused: boolean };
 }
 /** Ask: a place in the reading. `offset`: from the top of the thread to the top of that block. */
 export interface ThreadAnchor {
   readonly messageId: string;
   readonly blockId?: string;
   readonly offset: number;
-  /** In a long text: its first visible character, and from the top of the thread to the top of its line. Without `line`, the text begins there. */
+  /** UTF-16 offset of the first visible character in the raw block text. */
   readonly character?: number;
+  /** Distance from the top of the thread to the top of that character's line. */
   readonly line?: number;
 }
 export interface ThreadProperties {

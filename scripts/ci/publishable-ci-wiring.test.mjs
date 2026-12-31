@@ -480,7 +480,7 @@ test('chat pair qualifies both archives emitted by their guarded pack steps', ()
 });
 
 // Release train (BRDP-EX10): every cluster-mesh leaf imports its optional peers (release-matrix tuple).
-const CLUSTER_MESH_PEERS = ' PEERS=@sentropic/llm-mesh@0.38.23,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.36.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7';
+const CLUSTER_MESH_PEERS = ' PEERS=@sentropic/llm-mesh@0.38.24,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.38.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7';
 
 test('cluster-mesh qualification installs all optional Sentropic peers except the unpublished Bash peer', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'packages/cluster-mesh/package.json'), 'utf8'));
@@ -841,7 +841,7 @@ test('private product validations are dispatched and must all pass', async () =>
       .filter(({ job, selected }) => selected && validators.some(id => job.startsWith(id + ' (')) && /\((pages|remote)/.test(job));
     const members = expected.map(row => row.job);
     assert.deepEqual(verdict.required.map(({ identity }) => identity).sort(), [...members].sort());
-    assert.equal(members.length, slug === 'pages' ? 3 : 9);
+    assert.equal(members.length, slug === 'pages' ? 4 : 10);
     assert.ok(expected.every(row => row.selected && row.required));
     const executed = members.map((job) => ({ job, conclusion: 'success' }));
     assert.equal(evaluateExpected({ expected, executed }).ok, true);
@@ -850,7 +850,7 @@ test('private product validations are dispatched and must all pass', async () =>
       const workflow = structuredClone(ci);
       workflow.jobs[job].if = 'false';
       assert.equal(verifyDispatch({ ...input, workflow }).ok, false, job);
-      assert.equal(members.filter(name => name.startsWith(job + ' (')).length, job === 'api-static' ? (slug === 'pages' ? 1 : 2) : (slug === 'pages' ? 2 : 7));
+      assert.equal(members.filter(name => name.startsWith(job + ' (')).length, job === 'api-static' ? (slug === 'pages' ? 1 : 2) : (slug === 'pages' ? 3 : 8));
     }
     for (const job of members) {
       const others = executed.filter(row => row.job !== job);
@@ -867,7 +867,7 @@ test('joint code changes select the Pages job and require its result', async () 
   const changes = await lanesForFiles(root, ['apps/joint/src/main.ts']);
   const expected = workflowExpected(ci, { changes, event: 'pull_request' })
     .filter(({ job }) => /\(pages[-)]/.test(job));
-  assert.equal(expected.length, 3);
+  assert.equal(expected.length, 4);
   assert.ok(expected.every(row => row.selected));
   const executed = expected.map(({ job }) => ({ job, conclusion: 'success' }));
   assert.equal(evaluateExpected({ expected, executed }).ok, true);

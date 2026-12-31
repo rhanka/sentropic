@@ -100,7 +100,7 @@
     {#snippet actions()}
       <div class="controls">
         {#each services.filter(service => phone.current ? service.mobileBar : !service.phoneOnly) as service}
-          <BarControl {service} />
+          <BarControl {service} compact={phone.current} />
         {/each}
         {#if phone.current}
           <PhoneDrawer bind:this={drawer} {title} {accountName} {accountEmail} {initials} {accountItems} accountLabel={namedAccountLabel}

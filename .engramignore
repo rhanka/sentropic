@@ -1,6 +1,6 @@
 # Local Engram state
 .engram/
-.engram/
+engram-out/
 
 # Local agent/runtime scratch
 .codex/

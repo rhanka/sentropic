@@ -23,7 +23,7 @@ test('should keep the place of who reads above, and lead back to the last line',
   before.words('One file for each day of the year.\n'.repeat(60));
   before.done();
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, [...before.events, ...menuReview()]);
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + name + ' · ') })).click();
   const answer = page.locator('#conversation').getByText('All three checks passed.');
   await answer.waitFor();
   const log = '#conversation [role=log]';
@@ -41,7 +41,7 @@ test('should keep the place of who reads above, and lead back to the last line',
   const composer = page.locator('#conversation .compose');
   await composer.locator('textarea').fill('Now the month');
   await composer.getByRole('button').click();
-  await composer.getByText(fr('chat.applied')).waitFor();
+  await page.getByRole('log').getByText(fr('chat.received'), { exact: true }).waitFor();
   await latest.waitFor({ state: 'hidden' });
   assert.ok(await answer.evaluate(node => node.getBoundingClientRect().top >= node.closest('[role=log]')!.getBoundingClientRect().top));
   assert.doesNotMatch(await page.locator('body').innerText(), /raw output/);
@@ -64,7 +64,7 @@ test('should retry a refused opening, reclaim control and keep the guide readabl
   await page.reload();
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
   const bar = page.locator('[slot=header-actions]');
-  const row = page.getByRole('button', { name, exact: true });
+  const row = page.getByRole('button', { name: new RegExp('^' + name + ' · ') });
   const chat = page.locator('#conversation');
   desk.refuse('capacity');
   await row.click();
@@ -81,7 +81,8 @@ test('should retry a refused opening, reclaim control and keep the guide readabl
   for (const message of ['First', 'After takeover']) {
     await chat.getByRole('textbox').fill(message);
     await chat.getByRole('button', { name: fr('chat.send') }).click();
-    await chat.getByText(fr('chat.applied')).waitFor();
+    await chat.locator('.st-chatMessage--user').filter({ has: page.getByText(message, { exact: true }) })
+      .getByText(fr('chat.received'), { exact: true }).waitFor();
     if (message === 'First') desk.takeBack();
   }
   assert.equal(desk.all('term.ctl').filter(frame => frame.action === 'acquire').length, 2);
@@ -107,7 +108,7 @@ test('should retry a refused opening, reclaim control and keep the guide readabl
 test('should send a stop again to the next server before anything opens there, when the first one dies on it', async (t) => {
   const { live, page, dropConnections } = await liveBrowser(t, { controlStateStore: running() });
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + name + ' · ') })).click();
   await desk.opening();
   await page.getByRole('log').getByText('All three checks passed.').waitFor();
 
@@ -131,7 +132,7 @@ test('should send a stop again to the next server before anything opens there, w
   });
   await page.getByRole('button', { name: fr('account.menu'), exact: true }).click();
   await page.getByRole('button', { name: fr('stop.allName'), exact: true }).click();
-  await page.getByRole('button', { name: fr('stop.confirm'), exact: true }).click();
+  await page.getByRole('button', { name: fr('confirmation.confirm'), exact: true }).click();
   await listed;
   const card = page.locator('.remote-latch-banner');
   await page.waitForTimeout(300);
@@ -151,7 +152,7 @@ test('should end writing with the general stop, and open its session again once 
   const { live, page, confirmPasskey } = await liveBrowser(t, { controlStateStore: running() });
   const share = (sids: readonly string[], shareRevision: string) => workstation(t, live, sids, 'state.active', { workspaceId: 'ws-live', name, shareRevision }, menuReview());
   const press = (key: MessageKey) => page.getByRole('button', { name: fr(key), exact: true }).click();
-  const session = page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true }));
+  const session = page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: new RegExp('^' + name + ' · ') }));
   const screen = page.getByRole('log').getByText('All three checks passed.');
   const desk = await share(['shell-1'], '1');
   await session.click();
@@ -163,7 +164,7 @@ test('should end writing with the general stop, and open its session again once 
     .then(() => page.waitForEvent('websocket')).then((link) => link.waitForEvent('framereceived'));
   await press('account.menu');
   await press('stop.allName');
-  await press('stop.confirm');
+  await press('confirmation.confirm');
   await lasts;
   await page.locator('.remote-latch-banner').getByText(/^Tu as tout arrêté à \d\d:\d\d$/).waitFor({ timeout: 5_000 });
   assert.equal(await page.locator('#conversation textarea:enabled, #conversation .compose button:enabled').count(), 0);
@@ -172,7 +173,8 @@ test('should end writing with the general stop, and open its session again once 
   await press('recover.reactivate');
   await confirmPasskey(await popup);
   await page.getByText(fr('recover.done'), { exact: true }).waitFor({ timeout: 5_000 });
-  await page.getByText(fr('chat.feed.closed'), { exact: true }).waitFor();
+  await page.locator('#conversation').getByRole('status')
+    .and(page.getByText(fr('chat.feed.closed'), { exact: true })).waitFor();
   assert.equal(desk.all('term.open').length, 1, 'no reopening before the workstation returns');
   await screenshots(page, 'terminal-stop-lifted');
 
@@ -189,13 +191,19 @@ test('should end writing with the general stop, and open its session again once 
 test('should keep the header in place and restore the send position after a cut', async t => {
   const { live, page, context, dropConnections } = await liveBrowser(t);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
-  await page.getByRole('button', { name, exact: true }).click();
+  await page.getByRole('button', { name: new RegExp('^' + name + ' · ') }).click();
   const chat = page.locator('#conversation');
   await chat.getByText('All three checks passed.').waitFor();
   const input = chat.getByRole('textbox');
   const send = chat.getByRole('button', { name: fr('chat.send'), exact: true });
   const ready = send.and(page.locator(':enabled'));
   const title = page.locator('.remote-name');
+  // The state sign at the end of the line changes its width with the state: the name and the line must stay.
+  const headerPlace = async () => {
+    const [line, sessionName] = [await title.boundingBox(), await title.locator('strong').boundingBox()];
+    assert.ok(line && sessionName);
+    return { x: line.x, y: line.y, height: line.height, sessionName };
+  };
   await input.fill('Local through reconnect');
   await page.evaluate(() => document.fonts.ready.then(() => {}));
   for (const width of [412, 768, 1440]) {
@@ -204,23 +212,23 @@ test('should keep the header in place and restore the send position after a cut'
     await page.locator('st-chat-code-workspace > aside.st-appShell__navigationPanel')
       .waitFor({ state: width >= 768 ? 'visible' : 'hidden' });
     await ready.waitFor();
-    const header = await title.boundingBox();
+    const header = await headerPlace();
     const before = await send.boundingBox();
-    assert.ok(header && before);
+    assert.ok(before);
     await context.setOffline(true);
     dropConnections();
     await chat.getByText(fr('chat.feed.offline')).waitFor();
     assert.equal(await send.isDisabled(), true);
-    assert.deepEqual(await title.boundingBox(), header);
-    // The connection notice takes a line below the disabled button.
-    const notice = await chat.locator('.compose [role="status"]').evaluate(el => el.getBoundingClientRect().height);
-    assert.deepEqual(await send.boundingBox(), { ...before, y: before.y - notice });
+    assert.deepEqual(await headerPlace(), header);
+    assert.equal(await input.getAttribute('placeholder'), fr('chat.cut'));
+    assert.equal(await chat.locator('.compose [role=status]').count(), 0);
+    assert.deepEqual(await send.boundingBox(), before);
     const told = page.waitForResponse(response => response.url().endsWith('/bootstrap') && response.ok(), { timeout: 15_000 });
     await context.setOffline(false);
     await told;
     await ready.waitFor();
     assert.equal(await input.inputValue(), 'Local through reconnect');
-    assert.deepEqual(await title.boundingBox(), header);
+    assert.deepEqual(await headerPlace(), header);
     assert.deepEqual(await send.boundingBox(), before);
     assert.equal(desk.typed(), '');
     assert.equal(desk.all('term.ctl').length, 0);

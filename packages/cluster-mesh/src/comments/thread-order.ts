@@ -2,7 +2,8 @@ import type { CanonicalReadSelection } from '@sentropic/comments';
 import { quotePgIdentifier, type PgProjectionContext } from '../storage/postgres/protocol.js';
 import { decodePgBoolean, decodePgJson, decodePgText } from '../storage/postgres/codec.js';
 import { StorageCapacityExceededError } from '../storage/errors.js';
-import { available, COMMENTS_QUERY_PAGE_MAX_ENCODED_BYTES } from './postgres-queries.js';
+import { availableChains, pageBudget } from './listing-page.js';
+import { COMMENTS_QUERY_PAGE_MAX_ENCODED_BYTES } from './postgres-queries.js';
 import { invalid } from './storage-schema.js';
 export interface ThreadOrderEntry {
   readonly chainId: string;
@@ -12,6 +13,7 @@ export interface ThreadOrderEntry {
   readonly editedAt: number | null;
   readonly selection: CanonicalReadSelection;
   readonly headHash: string;
+  readonly terminalSequence: number;
   readonly availability: string;
 }
 /** Minimal context listThreadOrder needs: layout, grant, session, root. PgInstalledContext satisfies this. */
@@ -43,33 +45,54 @@ export const listThreadOrder = async (
   const data = quotePgIdentifier(context.layout.dataSchema);
   const projection = quotePgIdentifier(context.layout.projectionSchemas.comments ?? invalid('comments projection schema is required'));
   const scope = JSON.stringify(['comments', context.grant.scope.tenantId, context.grant.scope.workspaceId]);
-  // Genesis seq 0 / head seq count-1 are storage guarantees (effects.ts chainRecordKey, installed.ts,
-  // readers.ts). Erased payloads (bytes NULL, erased=true) keep their listing slot via LEFT JOIN:
-  // the original by-thread listing read headers only, so such chains occupied a page slot. A missing
-  // canonical payload marks the entry inaccessible so readListedChains skips the record deterministically.
+  // Start with the indexed thread, consult the captured root once per chain, then
+  // use primary-key lookups. Only genesis determines order. Fetch an edit's
+  // timestamp after paging, and keep slots for erased genesis or head payloads.
   const result = await context.session.execute({
-    text: `SELECT c.chain_key, h.selection::text, h.hash, m.metadata::text,
-      (g.genesis_json->'provenance'->'registration'->>'principal') AS author,
-      ((g.genesis_json->'provenance'->'registration'->>'registeredAt')::bigint)::text AS created_at,
-      CASE WHEN (m.metadata->>'count')::int > 1 AND hj.head_json IS NOT NULL THEN ((hj.head_json->'provenance'->'registration'->>'registeredAt')::bigint)::text ELSE NULL END AS edited_at,
-      (h.selection->>'commentId') AS comment_id,
-      (g.genesis_json IS NOT NULL) AS has_genesis,
-      (hj.head_json IS NOT NULL) AS has_head
-      FROM ${projection}.comments_chains c
-      CROSS JOIN LATERAL (SELECT convert_from(${data}.map_get($1::bigint, '["chain",'||to_json(c.chain_key)::text||']'), 'UTF8')::jsonb AS metadata) m
-      JOIN ${projection}.comments_headers h ON h.scope_key=c.scope_key AND h.chain_key=c.chain_key AND h.hash=m.metadata->>'head'
-      LEFT JOIN LATERAL (SELECT convert_from(p.bytes, 'UTF8')::jsonb AS genesis_json FROM ${data}.payloads p WHERE p.scope_key=$2 AND NOT p.erased
-        AND p.id=(convert_from(${data}.map_get($1::bigint, '["chain-record",'||to_json('["'||c.chain_key||'","0000000000000000"]')||']'), 'UTF8')::jsonb->>'payload')) g ON true
-      LEFT JOIN LATERAL (SELECT convert_from(p.bytes, 'UTF8')::jsonb AS head_json FROM ${data}.payloads p WHERE p.scope_key=$2 AND NOT p.erased
-        AND p.id=(convert_from(${data}.map_get($1::bigint, '["chain-record",'||to_json('["'||c.chain_key||'","'||lpad(((m.metadata->>'count')::bigint-1)::text,16,'0')||'"]')||']'), 'UTF8')::jsonb->>'payload')) hj ON true
-      WHERE c.scope_key=$2 AND h.links->>'threadId'=$3
-      AND ($4::bigint IS NULL OR (COALESCE((g.genesis_json->'provenance'->'registration'->>'registeredAt')::bigint, 0) > $4::bigint OR (COALESCE((g.genesis_json->'provenance'->'registration'->>'registeredAt')::bigint, 0) = $4::bigint AND (h.selection->>'commentId') COLLATE "C" > $5::text COLLATE "C")))
-      ORDER BY COALESCE((g.genesis_json->'provenance'->'registration'->>'registeredAt')::bigint, 0) ASC, (h.selection->>'commentId') COLLATE "C" ASC LIMIT $6`,
+    text: `WITH heads AS MATERIALIZED (
+      SELECT c.chain_key, convert_from(${data}.map_get($1::bigint,
+        '["chain",'||to_json(c.chain_key)::text||']'), 'UTF8')::jsonb AS metadata
+      FROM (SELECT DISTINCT chain_key FROM ${projection}.comments_headers
+        WHERE scope_key=$2 AND links->>'threadId'=$3) c
+    ), first_versions AS MATERIALIZED (
+      SELECT m.chain_key, h.selection::text, m.metadata, h.selection->>'commentId' AS comment_id,
+        g.registration->>'principal' AS author,
+        COALESCE((g.registration->>'registeredAt')::bigint, 0) AS created_at, g.has_genesis IS TRUE AS has_genesis
+      FROM heads m CROSS JOIN LATERAL (
+        SELECT selection, links FROM ${projection}.comments_headers
+        WHERE scope_key=$2 AND chain_key=m.chain_key AND hash=m.metadata->>'head' LIMIT 1
+      ) h
+      LEFT JOIN LATERAL (
+        SELECT convert_from(p.bytes,'UTF8')::jsonb->'provenance'->'registration' AS registration,
+          p.bytes IS NOT NULL AS has_genesis
+        FROM ${data}.payloads p WHERE p.scope_key=$2 AND NOT p.erased AND p.id=(
+          convert_from(${data}.map_get($1::bigint, '["chain-record",'||
+            to_json('["'||m.chain_key||'","0000000000000000"]')||']'), 'UTF8')::jsonb->>'payload')
+        LIMIT 1
+      ) g ON true WHERE h.links->>'threadId'=$3
+    ), page AS (
+      SELECT * FROM first_versions
+      WHERE $4::bigint IS NULL OR (created_at, comment_id COLLATE "C") > ($4, $5::text COLLATE "C")
+      ORDER BY created_at, comment_id COLLATE "C" LIMIT $6
+    )
+    SELECT o.chain_key, o.selection, o.metadata::text, o.comment_id, o.author, o.created_at::text, o.has_genesis,
+      CASE WHEN (o.metadata->>'count')::bigint = 1 THEN o.has_genesis ELSE p.bytes IS NOT NULL END AS has_head,
+      (convert_from(p.bytes,'UTF8')::jsonb->'provenance'->'registration'->>'registeredAt') AS edited_at
+    FROM page o LEFT JOIN LATERAL (
+      SELECT bytes FROM ${data}.payloads WHERE (o.metadata->>'count')::bigint > 1
+        AND scope_key=$2 AND NOT erased AND id=(convert_from(${data}.map_get($1::bigint,
+          '["chain-record",'||to_json('["'||o.chain_key||'","'||lpad(((o.metadata->>'count')::bigint-1)::text,16,'0')||
+          '"]')||']'), 'UTF8')::jsonb->>'payload') LIMIT 1
+    ) p ON true
+    ORDER BY o.created_at, o.comment_id COLLATE "C"`,
     values: [context.root, scope, threadId, decoded ? decoded.createdAt : null, decoded ? decoded.commentId : null, limit + 1],
   });
+  const rows = result.rows.slice(0, limit);
+  const available = await availableChains({ ...context, currentRoot: context.root }, rows.map((row) => decodePgText(row.chain_key)));
+  const fits = pageBudget(COMMENTS_QUERY_PAGE_MAX_ENCODED_BYTES);
   const entries: ThreadOrderEntry[] = [];
   let last: ThreadOrderEntry | null = null;
-  for (const row of result.rows.slice(0, limit)) {
+  for (const row of rows) {
     const chainId = decodePgText(row.chain_key);
     const commentId = decodePgText(row.comment_id);
     const author = row.author === null || row.author === undefined ? '' : decodePgText(row.author);
@@ -80,20 +103,16 @@ export const listThreadOrder = async (
     const metadata = decodePgJson<{ head: string; count: number; allocation: string }>(decodePgText(row.metadata));
     const hasGenesis = decodePgBoolean(row.has_genesis);
     const hasHead = decodePgBoolean(row.has_head);
-    // Never filter here: inaccessible chains keep their listing slot and readListedChains skips them.
-    // Safer than the original by-thread path: an erased genesis/head without a barrier would have
-    // thrown unavailable from readPayload via context.head; here it is skipped deterministically.
-    const barrierAvailable = await available({ ...context, currentRoot: context.root }, chainId);
-    const availability = hasGenesis && hasHead ? (barrierAvailable ? 'available' : 'inaccessible') : 'inaccessible';
-    const entry: ThreadOrderEntry = { chainId, commentId, createdAt, author, editedAt, selection, headHash: metadata.head, availability };
+    const availability = hasGenesis && hasHead && available.has(chainId) ? 'available' : 'inaccessible';
+    const entry = { chainId, commentId, createdAt, author, editedAt, selection, headHash: metadata.head, availability };
     const candidateCursor = encodeCursor(createdAt, commentId);
-    // Measured shape mirrors the original { records, nextCursor }: entries + base64url cursor.
-    if (Buffer.byteLength(JSON.stringify({ records: [...entries, entry], nextCursor: candidateCursor }), 'utf8') > COMMENTS_QUERY_PAGE_MAX_ENCODED_BYTES) {
+    // terminalSequence is internal. Charge the original entry and cursor to the wire budget.
+    if (!fits(entry, candidateCursor, entries.length)) {
       if (!entries.length) throw new StorageCapacityExceededError('a retained header exceeds the query page budget');
       return { entries, nextCursor: encodeCursor(last!.createdAt, last!.commentId) };
     }
-    entries.push(entry);
-    last = entry;
+    last = { ...entry, terminalSequence: metadata.count };
+    entries.push(last);
   }
   return {
     entries,

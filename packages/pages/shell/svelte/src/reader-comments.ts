@@ -1,6 +1,12 @@
 import { encodePin, type ReviewAnchor } from '../../../core/src/review/anchor.ts';
-export type ReaderRow = ReviewComment & { reviewAnchor?: ReviewAnchor };
-export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnchor };
+import type { CommentRevisionRecord } from '@sentropic/comments';
+export type ReaderRow = ReviewComment & { reviewAnchor?: ReviewAnchor } & ReaderOriginMetadata;
+export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnchor; draftKey?: string };
+
+/** Retry-map key of a dialog or whole-page draft, shared with the capture view that moves it. */
+export function createRetryKey(draftKey: string): string {
+  return JSON.stringify(['create', draftKey]);
+}
 // Reader-side comments client for a published page (CP3b/CP4).
 // `list()` is the production caller of the server assembler: it performs the
 // admitted LST1/LST2 GETs (with the x-pages-release header the mount expects)
@@ -9,10 +15,18 @@ export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnch
 // three-post sequence (annotation, thread, comment), reply pins the listing
 // heads, and close/reopen drive the thread lifecycle endpoint.
 import { get } from 'svelte/store';
-import { resolveAuthorshipFromFallback, type Comment, type CommentState, type ReviewComment } from '@sentropic/design-system-review-core';
+import { decodeAnchor, resolveAuthorshipFromFallback, type Comment, type CommentState, type ReviewComment } from '@sentropic/design-system-review-core';
 import type { CommentLayerCreatePayload } from '@sentropic/design-system-svelte';
 import { fetchThreads, type AssembledThread, type ListingPage, type ListingReader } from '../../../server/comments/assemble.ts';
+import { approvalOf, originOf, type CommentApproval, type CommentOrigin } from '../../../core/src/review/origin.ts';
 import { translate } from './locale.ts';
+import type { FollowWrites, ReaderFollowState } from './reader-follow.ts';
+
+type ReaderOriginMetadata = {
+  revision?: string;
+  origin?: CommentOrigin;
+  approval?: CommentApproval | null;
+};
 
 export interface CommentsScope { tenantId: string; workspaceId: string }
 export interface CommentsResource { scope: CommentsScope; namespace: string; kind: string; id: string }
@@ -20,6 +34,11 @@ export interface CommentsContext {
   scope: CommentsScope;
   resource: CommentsResource;
   principal: string;
+  /** The signed-in reader's own display name (session account), when known.
+   *  Fills the own-author label when /labels omits the own principal, so the
+   *  avatar shows the initials of the name instead of the « Moi »/« You »
+   *  fallback. An e-mail-shaped value is never used as a name. */
+  principalLabel?: string;
   canComment: boolean;
   /** A platform administrator: may delete the comments of others. Absent on older servers. */
   canModerate?: boolean;
@@ -30,6 +49,9 @@ export interface CommentsContext {
   // mount); the legacy mount answers 404 there, so the UI must hide
   // Resolve/Reopen for it (PR #53 M3).
   lifecycle: boolean;
+  /** The listener line and the writes mark, for the page owner only. */
+  follow?: ReaderFollowState | null;
+  writes?: FollowWrites;
 }
 
 export class CommentsRequestError extends Error {
@@ -48,18 +70,25 @@ const refusedByDatabase = async (response: Response) => {
 
 const CREATION = { kind: 'creation', aggregateVersion: 0 } as const;
 // `hash` is the comment's current revision: an edit pins it, so a text changed elsewhere is never overwritten unseen.
-type CommentMeta = { principal: string; registeredAt: number; editedAt: number | null; hash: string };
+type CommentMeta = {
+  principal: string; registeredAt: number; editedAt: number | null; hash: string;
+  attribution: unknown; headRegisteredAt: number;
+};
 
 export interface ReaderComments {
   readonly context: CommentsContext;
-  list(awaited?: () => boolean): Promise<ReaderRow[]>;
-  create(payload: ReaderPost): Promise<void>;
-  reply(threadId: string, body: string): Promise<void>;
-  /** New text for one's own comment. The server refuses anybody but the author. */
-  edit(commentId: string, body: string): Promise<void>;
+  /** `answered` is called for each successful answer of the attempt under way. */
+  list(awaited?: () => boolean, answered?: () => void): Promise<ReaderRow[]>;
+  create(payload: ReaderPost): Promise<ReaderRow | undefined>;
+  reply(threadId: string, body: string): Promise<ReaderRow | undefined>;
+  /** New text for one's own comment, with the accepted row. The server refuses anybody but the author. */
+  edit(commentId: string, body: string): Promise<ReaderRow | undefined>;
   /** Final deletion of one comment; the replies of its thread stay. */
   remove(commentId: string): Promise<void>;
   setClosed(threadId: string, closed: boolean): Promise<void>;
+  approve(commentId: string, revision: string, body: string): Promise<ReaderRow | undefined>;
+  /** Stops or resumes the sending of the waiting comments to a session. */
+  setFollowStopped(stopped: boolean): Promise<void>;
 }
 
 export async function fetchCommentsContext(pageId: string, releaseId: string): Promise<CommentsContext> {
@@ -83,7 +112,8 @@ export async function retryCommentRead<T>(read: () => Promise<T>, awaited: () =>
   }
 }
 
-export function openReaderComments(pageId: string, releaseId: string, context: CommentsContext): ReaderComments {
+export function openReaderComments(pageId: string, releaseId: string, context: CommentsContext,
+  keptDrafts: Map<string, object> = new Map(), timeoutMs = 20_000): ReaderComments {
   const mount = `/api/comments/${encodeURIComponent(pageId)}`;
   const releaseHeaders = { 'x-pages-release': releaseId };
   const resource = context.resource;
@@ -104,6 +134,9 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   async function request(path: string, body?: object): Promise<Response> {
     const send = () => fetch(mount + path, {
       credentials: 'same-origin',
+      // A silent connection drop must end the send (keeping its retry ids)
+      // instead of locking the dialog until a reload loses the text.
+      signal: AbortSignal.timeout(timeoutMs),
       method: body === undefined ? 'GET' : 'POST',
       headers: { ...releaseHeaders, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -145,7 +178,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   // to exhaustion, then derive the closed flag and the head hash the next
   // close/reopen must pin its `expected` to. Unknown actions leave the prior
   // state; tombstoned threads read closed.
-  async function readLifecycle(threadId: string): Promise<{ closed: boolean; head: string | null }> {
+  async function readLifecycle(threadId: string, answered: () => void): Promise<{ closed: boolean; head: string | null }> {
     let closed = false;
     let head: string | null = null;
     const seen = new Set<string>();
@@ -154,6 +187,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       const params = new URLSearchParams({ limit: '100' });
       if (cursor) params.set('cursor', cursor);
       const page = await expectOk<ListingPage>(await request(`/threads/${encodeURIComponent(threadId)}/lifecycle?${params}`));
+      answered();
       if (!page || !Array.isArray(page.records)) throw new CommentsRequestError(503);
       for (const record of page.records) {
         if (!record || record.kind !== 'lifecycle-event') continue;
@@ -171,7 +205,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   // Two listings can run at once, and the older one end last: what writes pin comes from the last one asked for.
   let lastList = 0;
 
-  async function list(): Promise<ReaderRow[]> {
+  async function list(answered: () => void = () => {}): Promise<ReaderRow[]> {
     const turn = ++lastList;
     const commentMeta = new Map<string, CommentMeta>();
     // The production listing reader: LST1 by-resource, then LST2 by-thread,
@@ -185,6 +219,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         ? `/threads/by-resource?namespace=${encodeURIComponent(resource.namespace)}&kind=${encodeURIComponent(resource.kind)}&id=${encodeURIComponent(resource.id)}&${params}`
         : `/threads/${encodeURIComponent(entry.threadId)}/comments?${params}`;
       const page = await expectOk<ListingPage>(await request(tail));
+      answered();
       for (const [index, record] of page.records.entries()) {
         if (!record || record.kind !== 'comment-revision') continue;
         const registration = record.provenance?.registration;
@@ -196,7 +231,8 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         // state names the author and the date of the first text.
         const state = page.states?.[index];
         commentMeta.set(record.commentId, { principal: state?.author ?? principal, registeredAt: state?.createdAt ?? registeredAt,
-          editedAt: state?.editedAt ?? null, hash: record.hash });
+          editedAt: state?.editedAt ?? null, hash: record.hash,
+          attribution: record.provenance?.attribution, headRegisteredAt: registeredAt });
       }
       return page;
     };
@@ -209,7 +245,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     // of 8 concurrent reads the assembler uses (PR #53 B1).
     for (let i = 0; i < assembled.length; i += 8) {
       const states = await Promise.all(assembled.slice(i, i + 8).map(async (thread) => ({
-        threadId: thread.threadId, state: await readLifecycle(thread.threadId),
+        threadId: thread.threadId, state: await readLifecycle(thread.threadId, answered),
       })));
       for (const { threadId, state } of turn === lastList ? states : []) {
         closedThreads.set(threadId, state.closed);
@@ -222,9 +258,27 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     if (principals.length) {
       const query = principals.map((principal) => `principal=${encodeURIComponent(principal)}`).join('&');
       const response = await request(`/labels?${query}`);
-      if (response.ok) labelCache = { ...labelCache, ...(await response.json() as Record<string, string>) };
+      if (response.ok) {
+        labelCache = { ...labelCache, ...(await response.json() as Record<string, string>) };
+        answered();
+      }
     }
+    return rowsFor(assembled,commentMeta);
+  }
+
+  function listAgain(awaited = () => true, answered = () => {}): Promise<ReaderRow[]> {
+    let attempt = 0;
+    return retryCommentRead(() => {
+      const mine = ++attempt;
+      // A failed attempt leaves calls behind: their answers say nothing about the next one.
+      return list(() => { if (mine === attempt) answered(); });
+    }, awaited);
+  }
+
+  function rowsFor(assembled: AssembledThread[], commentMeta: Map<string,CommentMeta>) {
     const labels = labelCache;
+    const selfName = context.principalLabel?.trim();
+    const ownFallback = selfName && !selfName.includes('@') ? selfName : get(translate)('Moi', 'You');
     const unknownLabel = get(translate)('Membre', 'Former participant');
     const rows: ReaderRow[] = [];
     for (const thread of assembled) {
@@ -234,9 +288,11 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         if (!meta) continue;
         let createdAt: string;
         let updatedAt: string | undefined;
+        let headAt: string;
         try {
           createdAt = new Date(meta.registeredAt).toISOString();
           if (meta.editedAt !== null) updatedAt = new Date(meta.editedAt).toISOString();
+          headAt = new Date(meta.headRegisteredAt).toISOString();
         } catch {
           continue;
         }
@@ -253,14 +309,24 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         };
         rows.push({
           ...wire,
+          revision: meta.hash,
+          origin: originOf(meta.attribution),
+          approval: approvalOf(meta.attribution, meta.principal, headAt),
           ...(thread.reviewAnchor ? { reviewAnchor: thread.reviewAnchor } : {}),
           authorship: resolveAuthorshipFromFallback(wire, {
-            resolveHumanActor: (principal) => ({
-              actorId: principal,
-              kind: 'human',
-              displayLabel: labels[principal] ?? unknownLabel,
-              color: '#64748b',
-            }),
+            resolveHumanActor: (principal) => {
+              const named = labels[principal];
+              const own = principal === context.principal;
+              return {
+                actorId: principal,
+                kind: 'human',
+                // Own name from the session when /labels omits the own
+                // principal (or names it by an e-mail, never shown).
+                displayLabel: named && !(own && named.includes('@')) ? named
+                  : own ? ownFallback : unknownLabel,
+                color: '#64748b',
+              };
+            },
           }),
         });
       }
@@ -275,31 +341,90 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     if (new TextEncoder().encode(body).length > 8192) throw new CommentsRequestError(400, 'body_too_large');
   }
 
-  // What a draft sends is kept until a definitive answer. When the connection is lost, the comment may
-  // be recorded or not: posted again, the same draft has the same ids, so the server records it once.
-  const drafts = new Map<string, object>();
-  function kept<T extends object>(draft: string, build: () => T): T {
-    const built = drafts.get(draft) as T | undefined ?? build();
-    drafts.set(draft, built);
-    return built;
-  }
-  async function once(draft: string, send: () => Promise<void>): Promise<void> {
+  // What a draft sends is kept until a definitive answer, with the content
+  // of its first request. When the connection is lost, the comment may be
+  // recorded or not: posted again with identical content, the same draft
+  // replays its ids and the server records it once. When the content has
+  // changed (new version, new frame size, moved block, edited text), the
+  // server would refuse those ids as a conflict, so the listing decides
+  // first: a kept commentId already there reads as sent, an absent one is
+  // posted with fresh ids, and an unreadable listing sends nothing, keeps
+  // the entry (`keepRetry`) and surfaces the ordinary failure message.
+  // The map belongs to the Reader, not to this client, so a lost answer
+  // followed by a republication stays covered.
+  const drafts = keptDrafts;
+  type KeptCreate = { annotationId: string; threadId: string; commentId: string; width: number; height: number; content?: string };
+  type KeptReply = { commentId: string; content: string };
+  async function once<T>(draft: string, send: () => Promise<T>): Promise<T> {
     try {
-      await send();
+      const result = await send();
+      drafts.delete(draft);
+      return result;
     } catch (error) {
+      if ((error as { keepRetry?: boolean })?.keepRetry) throw error;
       if (error instanceof CommentsRequestError && error.status < 500) drafts.delete(draft);
       throw error;
     }
-    drafts.delete(draft);
   }
 
-  async function create(payload: ReaderPost, draft: string): Promise<void> {
-    checkBodySize(payload.body);
-    const { annotationId, threadId, commentId, width, height } = kept(draft, () => ({
-      annotationId: crypto.randomUUID(), threadId: crypto.randomUUID(), commentId: crypto.randomUUID(),
-      width: Math.max(1, payload.reviewAnchor?.context.width ?? Math.floor(window.innerWidth)), height: Math.max(1, payload.reviewAnchor?.context.height ?? Math.floor(window.innerHeight)),
-    }));
-    const annotation = {
+  async function landedRow(commentId: string): Promise<ReaderRow | undefined> {
+    try {
+      const rows = await list();
+      return rows.find(row => row.id === commentId);
+    } catch (cause) {
+      const failure = cause instanceof Error ? cause : new CommentsRequestError(503);
+      Object.assign(failure, { keepRetry: true });
+      throw failure;
+    }
+  }
+
+  // Fallback retry identity for payloads that carry no draft key (the legacy
+  // capture): version and frame size are stripped so a republication or a
+  // rotation still finds the kept entry; the stored content fingerprint
+  // then decides between replay and the listing check above.
+  function stableCreateDraft(payload: ReaderPost): string {
+    let sectionKey: unknown = payload.sectionKey;
+    try {
+      const decoded = decodeAnchor(payload.sectionKey);
+      if (decoded?.t === 'element') sectionKey = ['element', decoded.sel, decoded.aid ?? null];
+    } catch { /* Keep the raw key for a form the codec does not read. */ }
+    const anchor = payload.reviewAnchor
+      ? { ...payload.reviewAnchor, context: { ...payload.reviewAnchor.context, version: '', width: 0, height: 0 } } : undefined;
+    return JSON.stringify(['create-fallback', sectionKey, anchor]);
+  }
+
+  // Use only a committed, matching revision. Old servers without the full
+  // receipt fall back to the ordinary list, never a second creation.
+  async function commit(thread: AssembledThread, content: {commentId:string;body:{text:string}}) {
+    const saved = await post('/',envelope('comment',content.commentId,content)) as unknown as CommentRevisionRecord;
+    const registration = saved?.provenance?.registration;
+    if (saved?.kind !== 'comment-revision' || saved.commentId !== content.commentId ||
+        saved.threadId !== thread.threadId || saved.body?.text !== content.body.text || saved.parentCommentId !== null ||
+        saved.link?.sequence !== 1 || saved.link?.previousHash !== null ||
+        saved.body?.codec?.format !== context.bodyCodec.format || saved.body?.codec?.codecId !== context.bodyCodec.codecId ||
+        saved.body?.codec?.specDigest !== context.bodyCodec.specDigest ||
+        JSON.stringify(saved.body?.codec?.extensions) !== JSON.stringify(context.bodyCodec.extensions) ||
+        saved.scope?.tenantId !== context.scope.tenantId || saved.scope.workspaceId !== context.scope.workspaceId ||
+        !thread.structureHash || !thread.annotationHash || saved.structureRevision?.id !== thread.threadId ||
+        saved.structureRevision.hash !== thread.structureHash || saved.annotationPin?.annotationId !== thread.annotationId ||
+        saved.annotationPin.revisionHash !== thread.annotationHash || typeof saved.hash !== 'string' || !saved.hash ||
+        registration?.principal !== context.principal || !Number.isFinite(registration.registeredAt)) return;
+    const row = {commentId:saved.commentId,threadId:saved.threadId,parentCommentId:saved.parentCommentId,
+      sectionKey:thread.sectionKey,text:saved.body.text,annotationHash:thread.annotationHash,structureHash:thread.structureHash};
+    const meta = {principal:registration.principal,registeredAt:registration.registeredAt,editedAt:null,hash:saved.hash,
+      attribution:saved.provenance.attribution,headRegisteredAt:registration.registeredAt};
+    const [result] = rowsFor([{...thread,rows:[row]}],new Map([[row.commentId,meta]]));
+    if (!result) return;
+    // An older listing must not discard the new reply and edit pins.
+    lastList++;
+    comments.set(row.commentId,meta);
+    const previous = threads.get(thread.threadId)?.rows ?? [];
+    threads.set(thread.threadId,{...thread,rows:[...previous.filter(r=>r.commentId!==row.commentId),row]});
+    return result;
+  }
+
+  async function create(payload: ReaderPost, draft: string) {
+    const buildAnnotation = async ({ annotationId, width, height }: KeptCreate) => ({
       annotationId,
       primary: { resource, source },
       secondary: [],
@@ -311,7 +436,22 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       }],
       body: { text: 'pin', codec: context.bodyCodec },
       provenance: { attribution: context.attribution },
+    });
+    let entry = drafts.get(draft) as KeptCreate | undefined;
+    if (entry && entry.content !== JSON.stringify([await buildAnnotation(entry), payload.body])) {
+      const landed = await landedRow(entry.commentId);
+      if (landed?.body === payload.body) return landed;
+      entry = undefined;
+    }
+    checkBodySize(payload.body);
+    entry ??= {
+      annotationId: crypto.randomUUID(), threadId: crypto.randomUUID(), commentId: crypto.randomUUID(),
+      width: Math.max(1, payload.reviewAnchor?.context.width ?? Math.floor(window.innerWidth)), height: Math.max(1, payload.reviewAnchor?.context.height ?? Math.floor(window.innerHeight)),
     };
+    const { annotationId, threadId, commentId } = entry;
+    const annotation = await buildAnnotation(entry);
+    entry.content = JSON.stringify([annotation, payload.body]);
+    drafts.set(draft, entry);
     const annotationRecord = await post('/annotations', envelope('annotation', annotationId, annotation));
     const thread = {
       threadId, trigger: 'initial-registration', primary: { resource, source }, annotationId,
@@ -325,31 +465,47 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       body: { text: payload.body, codec: context.bodyCodec },
       provenance: { attribution: context.attribution },
     };
-    await post('/', envelope('comment', commentId, comment));
+    return commit({threadId,annotationId,sectionKey:payload.sectionKey,releaseId:context.releaseId,rows:[],
+      annotationHash:comment.annotationPin.revisionHash,structureHash:comment.structureRevision.hash,
+      reviewAnchor:payload.reviewAnchor},comment);
   }
 
-  async function reply(threadId: string, body: string, draft: string): Promise<void> {
-    checkBodySize(body);
+  async function reply(threadId: string, body: string, draft: string) {
     const thread = threads.get(threadId);
-    if (!thread) throw new CommentsRequestError(404, 'not_found');
-    const comment = kept(draft, () => ({
-      threadId, commentId: crypto.randomUUID(), parentCommentId: null,
+    if (!thread) {
+      const failure = new CommentsRequestError(404, 'not_found');
+      Object.assign(failure, { keepRetry: true });
+      throw failure;
+    }
+    const build = (commentId: string) => ({
+      threadId, commentId, parentCommentId: null,
       structureRevision: { id: threadId, hash: thread.structureHash },
       annotationPin: { annotationId: thread.annotationId, revisionHash: thread.annotationHash },
       body: { text: body, codec: context.bodyCodec },
       provenance: { attribution: context.attribution },
-    }));
-    await post('/', envelope('comment', comment.commentId, comment));
+    });
+    let entry = drafts.get(draft) as KeptReply | undefined;
+    if (entry && entry.content !== JSON.stringify(build(entry.commentId))) {
+      const landed = await landedRow(entry.commentId);
+      if (landed?.body === body) return landed;
+      entry = undefined;
+    }
+    checkBodySize(body);
+    entry ??= { commentId: crypto.randomUUID(), content: '' };
+    const comment = build(entry.commentId);
+    entry.content = JSON.stringify(comment);
+    drafts.set(draft, entry);
+    return commit(thread,comment);
   }
 
-  async function edit(commentId: string, body: string): Promise<void> {
+  async function edit(commentId: string, body: string): Promise<ReaderRow | undefined> {
     checkBodySize(body);
     const meta = comments.get(commentId);
     const thread = [...threads.values()].find(({ rows }) => rows.some((row) => row.commentId === commentId));
     const row = thread?.rows.find((entry) => entry.commentId === commentId);
     if (!meta || !thread || !row) throw new CommentsRequestError(404, 'not_found');
     if (row.text === body) return;
-    await post(`/${encodeURIComponent(commentId)}/revisions`, {
+    const saved = await post(`/${encodeURIComponent(commentId)}/revisions`, {
       scope: context.scope, decisionRef: '', expected: { kind: 'revision', revisionHash: meta.hash },
       // The same text on the same revision replays; another text is another command.
       idempotencyKey: `edit:${commentId}:${meta.hash}:${await sha256(body) ?? crypto.randomUUID()}`,
@@ -361,6 +517,26 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         provenance: { attribution: context.attribution },
       },
     });
+    return applyRevision(thread, meta, commentId, body, saved);
+  }
+
+  function applyRevision(thread: AssembledThread, meta: CommentMeta, commentId: string, body: string, saved: Record<string, unknown>) {
+    const provenance = saved?.provenance as { attribution?: unknown; registration?: { registeredAt?: unknown } } | undefined;
+    const registeredAt = provenance?.registration?.registeredAt;
+    const headRegisteredAt = typeof registeredAt === 'number' && Number.isFinite(registeredAt) ? registeredAt : undefined;
+    const nextMeta: CommentMeta = {
+      ...meta,
+      editedAt: headRegisteredAt ?? Date.now(),
+      headRegisteredAt: headRegisteredAt ?? meta.headRegisteredAt,
+      attribution: provenance?.attribution ?? meta.attribution,
+      ...(typeof saved?.hash === 'string' && saved.hash ? { hash: saved.hash } : {}),
+    };
+    lastList++;
+    comments.set(commentId, nextMeta);
+    const nextThread = { ...thread, rows: thread.rows.map((entry) => entry.commentId === commentId ? { ...entry, text: body } : entry) };
+    threads.set(thread.threadId, nextThread);
+    const [result] = rowsFor([nextThread], new Map([[commentId, nextMeta]]));
+    return result;
   }
 
   async function remove(commentId: string): Promise<void> {
@@ -368,6 +544,38 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       scope: context.scope, objectKind: 'comment', objectId: commentId, action: 'tombstone', archiveKind: null,
       reason: null, decisionRef: '', idempotencyKey: `delete:${commentId}`, expected: CREATION,
     });
+  }
+
+  // The site revision route records an unchanged AI revision as an approval.
+  // Keep the server contract here and send the site's ordinary attribution.
+  async function approve(commentId: string, revision: string, body: string): Promise<ReaderRow | undefined> {
+    const meta = comments.get(commentId);
+    const thread = [...threads.values()].find(({ rows }) => rows.some(row => row.commentId === commentId));
+    const row = thread?.rows.find(entry => entry.commentId === commentId);
+    if (!meta || !thread || !row || meta.hash !== revision || row.text !== body) {
+      throw new CommentsRequestError(409, 'conflict');
+    }
+    if (!context.canComment || meta.principal !== context.principal || originOf(meta.attribution) !== 'ai') {
+      throw new CommentsRequestError(403, 'denied');
+    }
+    if (closedThreads.get(thread.threadId)) throw new CommentsRequestError(409, 'thread_closed');
+    checkBodySize(body);
+    const saved = await post(`/${encodeURIComponent(commentId)}/revisions`, {
+      scope: context.scope, decisionRef: '', expected: { kind: 'revision', revisionHash: revision },
+      idempotencyKey: `approve:${commentId}:${revision}`,
+      content: {
+        commentId, threadId: thread.threadId, parentCommentId: null,
+        structureRevision: { id: thread.threadId, hash: thread.structureHash },
+        annotationPin: { annotationId: thread.annotationId, revisionHash: thread.annotationHash },
+        body: { text: body, codec: context.bodyCodec },
+        provenance: { attribution: context.attribution },
+      },
+    });
+    return applyRevision(thread, meta, commentId, body, saved);
+  }
+
+  async function setFollowStopped(stopped: boolean): Promise<void> {
+    await post('/follow', { stopped });
   }
 
   async function setClosed(threadId: string, closed: boolean): Promise<void> {
@@ -393,13 +601,18 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   }
 
   return {
-    context, list: (awaited = () => true) => retryCommentRead(list, awaited), edit, remove, setClosed,
+    approve,
+    context, list: listAgain, edit, remove, setClosed, setFollowStopped,
     create: (payload) => {
-      const draft = JSON.stringify(['create', payload.sectionKey, payload.body, payload.reviewAnchor]);
+      const draft = payload.draftKey ? createRetryKey(payload.draftKey) : stableCreateDraft(payload);
       return once(draft, () => create(payload, draft));
     },
     reply: (threadId, body) => {
-      const draft = JSON.stringify(['reply', threadId, body]);
+      const draft = JSON.stringify(['reply', threadId]);
+      // Check the thread before once(): without a known thread no request
+      // is made, so the kept ids must survive for the next press instead
+      // of being dropped with a synthetic 404.
+      if (!threads.get(threadId)) return Promise.reject(new CommentsRequestError(404, 'not_found'));
       return once(draft, () => reply(threadId, body, draft));
     },
   };

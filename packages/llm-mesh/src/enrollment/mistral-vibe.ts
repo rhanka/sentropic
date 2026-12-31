@@ -64,7 +64,6 @@ interface StoredSession {
   processId: string;
   pollUrl: string;
   signInUrl: string;
-  codeVerifier: string;
   credential?: PreparedCredential;
 }
 
@@ -151,7 +150,6 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
       processId,
       pollUrl,
       signInUrl,
-      codeVerifier,
     });
 
     return { kind: 'authorization-url', enrollmentId, url: signInUrl, expiresAt };
@@ -163,14 +161,16 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
   ): Promise<CompletedEnrollment> {
     const entry = this.sessions.get(enrollmentId);
     if (!entry) {
-      throw new Error(`Mistral Vibe enrollment session ${enrollmentId} not found`);
+      throw new Error(`Mistral Vibe enrollment session ${enrollmentId} not found or cancelled`);
     }
-
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const assertActive = () => {
       if (entry.state.cancelledAt) {
         throw new Error(`Mistral Vibe enrollment session ${enrollmentId} was cancelled`);
       }
+    };
 
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      assertActive();
       const response = await this.fetchFn(entry.pollUrl, {
         headers: { accept: 'application/json' },
       });
@@ -209,7 +209,9 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
         throw new Error(`Mistral Vibe sign-in poll returned unexpected status "${status}"`);
       }
 
+      assertActive();
       const credential = await this.exchange(entry, payload.exchange_token);
+      assertActive();
       entry.credential = credential;
       entry.state.consumedAt = new Date().toISOString();
 
@@ -231,7 +233,7 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({
         exchange_token: exchangeToken,
-        code_verifier: entry.codeVerifier,
+        code_verifier: entry.state.pkceVerifier,
       }),
     });
 
@@ -282,7 +284,10 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
   async cancel(enrollmentId: string): Promise<void> {
     const entry = this.sessions.get(enrollmentId);
     if (entry) {
+      this.sessions.delete(enrollmentId);
       entry.state.cancelledAt = new Date().toISOString();
+      entry.state.pkceVerifier = '';
+      delete entry.credential;
     }
   }
 }

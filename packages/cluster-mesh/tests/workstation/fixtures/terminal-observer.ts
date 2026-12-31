@@ -9,7 +9,8 @@ export const open = (ch: number, afterSeq: number | null = null, receivedSegByte
 export const segment = 16_384;
 export const reset = '\x18\x1bc\x1b[?2026h';
 
-export function observer(input?: TerminalBridgeOptions['input'], coalesceMs = 0) {
+export function observer(input?: TerminalBridgeOptions['input'], coalesceMs = 0,
+  overrides: Pick<TerminalBridgeOptions, 'conversation'> & { catalogue?: Partial<TerminalBridgeOptions['catalogue']> } = {}) {
   const target = { id: 'demo', generation: 'g', incarnation: 'i' };
   const state = { ...target, status: 'running', latestSeq: 8, cols: 80, rows: 2, holderKind: 'none' as const,
     pid: 42, startedAt: 123, controlled: false, exit: null, stopSignal: null };
@@ -42,8 +43,9 @@ export function observer(input?: TerminalBridgeOptions['input'], coalesceMs = 0)
       try { send(); } finally { gated = false; }
       return { allowed: true };
     },
+    ...overrides.catalogue,
   };
-  const bridge = createTerminalBridge({ catalogue, input, connectNativeClient: async () => client, coalesceMs });
+  const bridge = createTerminalBridge({ catalogue, input, conversation: overrides.conversation, connectNativeClient: async () => client, coalesceMs });
   onTestFinished(() => bridge.dispose());
 
   async function page(ch = 2, records = 8, after: number | null = null, received = 0) {

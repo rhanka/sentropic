@@ -27,7 +27,12 @@ import type {
   TerminalInputModule,
   TerminalLeaseReleaseReport
 } from "./terminal-input.js";
-import type { ConversationModule } from "../../../../conversation/index.js";
+import type { ConversationChannel, ConversationFiles, ConversationModule } from "../../../../conversation/index.js";
+import { sessionAttachmentTypes } from "../../../../conversation/session-file-text.js";
+import {
+  SESSION_FILE_MAX_BYTES, SESSION_FILE_MAX_COUNT, type SessionFileReply, type SessionFilesOption,
+} from "../../../../../trunk/index.js";
+import type { SessionFileStore } from "./file-store.js";
 import { readRoot } from "../../../../conversation/adapters/registry.js";
 import type { Cli, Root } from "../../../../conversation/adapters/contract.js";
 import { boundedTerminalPaint, type HistoryPage, type ScreenFrame } from "../../../../terminal/screen-shadow.js";
@@ -77,6 +82,7 @@ export interface NativeObserverSessionState {
   readonly holderKind?: "none" | "human" | "automation" | "remote";
   readonly controllerEpoch?: number;
   readonly lastHumanActivityAt?: number | null;
+  readonly writeIfSeq?: 1;
 }
 
 export interface NativeObserverAttachment {
@@ -120,6 +126,7 @@ export interface NativeTerminalObserverClient {
   readOutput(id: string, afterSeq: number, timeoutMs?: number): Promise<NativeObserverReplay>;
   /** Optional read-only calls. Older hosts only support retained replay. */
   snapshot?(id: string, timeoutMs?: number): Promise<NativeObserverScreen>;
+  readonly writeIfSeq?: (...args: never[]) => unknown;
   readHistory?(id: string, options: { readonly count: number }, timeoutMs?: number): Promise<NativeHistory>;
   close(): void;
 }
@@ -157,6 +164,7 @@ export interface TerminalBridgeOptions {
   readonly input?: TerminalInputModule;
   /** Sends the conversation of a shared session. Absent: a watch is left unanswered. */
   readonly conversation?: ConversationModule;
+  readonly fileStore?: SessionFileStore;
   /**
    * The agent's own closure, asked before a channel opens and told about every
    * one that does.
@@ -184,6 +192,12 @@ export interface TerminalBridge extends TrunkTerminalConsumer {
    * caller; nothing else may close channels behind the bridge's back.
    */
   revokeLocal(sid: string, current?: StoredShareOptInEntry): readonly number[];
+  /**
+   * Recheck every open channel now and close the refused ones with their
+   * notice (`err` plus `term.close`). The trunk client calls this before
+   * cutting its own link on a disabled stop, so the notice still leaves.
+   */
+  closeWithdrawnChannels(): void;
   /** The channels currently open for `sid`, for the closure record. */
   openChannels(sid: string): readonly number[];
   /** Includes readers parked during a socket change. */
@@ -305,6 +319,7 @@ interface ChannelState {
   pid?: number;
   cliHost?: Cli | null;
   conversationRoot?: Root | null;
+  files?: { key: symbol; queued: number; cancelled: number; upload?: string; finished?: string; chain: Promise<void> };
   startedAt?: number;
   nativeId?: string;
   socketPath?: string;
@@ -367,6 +382,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   const onAudit = options.onAudit;
   const input = options.input;
   const conversation = options.conversation;
+  const fileStore = options.fileStore;
   const shareRevocation = options.shareRevocation;
 
   const channels = new Map<number, ChannelState>();
@@ -377,6 +393,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     // The first poll after reconnect can see an exit before a channel reopens.
     if (ev.reason === "exit" && ev.generation && ev.incarnation) {
       input?.onSuspendedExit?.(ev.sid, ev.generation, ev.incarnation);
+    }
+    if (ev.reason === "exit" || ev.reason === "excluded") {
+      fileStore?.withdraw(ev.sid, undefined, ev.generation, ev.incarnation);
     }
     for (const chState of [...channels.values()]) {
       if (chState.closed || chState.sid !== ev.sid) continue;
@@ -429,6 +448,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   function teardownChannelLocal(chState: ChannelState, reason: TerminalChannelCloseReason): void {
     if (chState.closed) return;
     chState.closed = true;
+    if (chState.files) fileStore?.drop(chState.files.key);
     chState.cancelScreenRead?.();
     if (chState.attachedToInput) {
       input?.onChannelClose(chState.ch, reason);
@@ -457,15 +477,101 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       outputBoundary: () => !chState.closed && chState.inputAfterSeq !== null &&
         chState.assembler!.lastSentSeq >= chState.inputAfterSeq ? chState.inputAfterSeq : null,
       sid: chState.sid,
+      cliHost: chState.cliHost,
       nativeId: chState.nativeId,
       socketPath: chState.socketPath,
       generation: chState.generation,
       incarnation: chState.incarnation,
+      pid: chState.pid,
+      startedAt: chState.startedAt,
       ...(chState.open.shareRevision !== undefined
         ? { shareRevision: chState.open.shareRevision }
         : {}),
       ctx: chState.ctx
     });
+  }
+
+  function conversationFiles(channel: ChannelState, shareRevision: string, generation: string, incarnation: string): ConversationFiles {
+    const { ch, sid, cliHost, ctx } = channel;
+    const types = sessionAttachmentTypes(cliHost);
+    const queue = channel.files ??= { key: Symbol(), queued: 0, cancelled: 0, chain: Promise.resolve() };
+    const current = () => !disposed && !channel.closed && channels.get(ch) === channel;
+    const offer = (): SessionFilesOption | undefined => {
+      if (!current() || !input || !cliHost || !types || !fileStore?.ready(shareRevision) ||
+          !catalogue.withLiveChatAllowed?.(sid, shareRevision, () => {}, cliHost).allowed) return;
+      return { types, maxFiles: SESSION_FILE_MAX_COUNT, maxBytes: SESSION_FILE_MAX_BYTES };
+    };
+    const send = (reply: SessionFileReply) => ctx.sendMeasured({ t: "x-sx-file", ch, ...reply }, current);
+    return {
+      offer,
+      receive(record, offered, controlAllowed) {
+        const { upload } = record;
+        const finish = () => {
+          queue.finished = upload;
+          queue.cancelled++;
+        };
+        if (record.kind === "drop") {
+          if (queue.upload === upload) finish();
+          fileStore?.drop(queue.key, upload);
+          return;
+        }
+        if (record.n !== 0 && queue.finished === upload) return;
+        if (!offered || !fileStore || !types || !cliHost || !input) {
+          send({ kind: "refused", upload, reason: "file-type" });
+          return;
+        }
+        if (!controlAllowed || ctx.fileControlAllowed?.() === false) {
+          if (queue.upload === upload) finish();
+          fileStore.drop(queue.key, upload);
+          send({ kind: "refused", upload, reason: "not-controller" });
+          return;
+        }
+        if (queue.queued >= 16 || (queue.queued > 0 && queue.upload !== upload)) {
+          if (queue.upload === upload) finish();
+          fileStore.drop(queue.key, upload);
+          send({ kind: "refused", upload, reason: "file-cut" });
+          return;
+        }
+        queue.queued++;
+        queue.upload = upload;
+        if (record.n === 0 && queue.finished === upload) queue.finished = undefined;
+        const cancelled = queue.cancelled;
+        const active = () => current() && queue.cancelled === cancelled;
+        queue.chain = queue.chain.then(async () => {
+          if (!active()) return;
+          const first = record.n === 0 && "size" in record ? record : fileStore.grant(queue.key, upload);
+          if (!first) {
+            finish();
+            send({ kind: "refused", upload, reason: "file-cut" });
+            return;
+          }
+          const { epoch, grantExpiresAtMs } = first;
+          let liveControl = true;
+          const authorized = await input.withChatLease(ch, {
+            sid, epoch, grantExpiresAtMs, operation: "sx.input", fileTool: cliHost,
+          }, () => {
+            if (!active()) return;
+            liveControl = ctx.fileControlAllowed?.() !== false;
+            if (!liveControl) return;
+            for (const reply of fileStore.piece(queue.key, { sid, shareRevision, generation, incarnation, epoch }, record, types)) {
+              if (reply.kind !== "got") finish();
+              send(reply);
+            }
+          });
+          if ((!authorized || !liveControl) && active()) {
+            finish();
+            fileStore.drop(queue.key, upload);
+            const allowed = catalogue.withShareAllowed(sid, () => {}, { shareRevision }).allowed;
+            send({ kind: "refused", upload, reason: allowed ? "not-controller" : "excluded" });
+          }
+        }).catch(() => {
+          if (!active()) return;
+          finish();
+          fileStore.drop(queue.key, upload);
+          send({ kind: "refused", upload, reason: "file-cut" });
+        }).finally(() => { queue.queued--; });
+      },
+    };
   }
 
   function abortChannelWithErr(
@@ -1087,7 +1193,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     chState.pid = rawState.pid;
     chState.startedAt = rawState.startedAt;
     chState.cliHost = resolved.cliHost;
-    if (conversation && resolved.cliHost && resolved.cliHost !== "claude" && chState.open.shareRevision &&
+    if (conversation && resolved.cliHost && chState.open.shareRevision &&
         isSafePosInt(rawState.pid) && resolved.pid === rawState.pid && resolved.startedAt === rawState.startedAt) {
       const identity = captureShareIdentity(resolved, chState.open.shareRevision);
       chState.conversationRoot = await readRoot(chState.sid, identity, rawState.pid);
@@ -1187,6 +1293,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
      * channels so output ends where the acknowledgement says it does.
      */
     revokeLocal(sid, current): readonly number[] {
+      fileStore?.withdraw(sid, current?.shareRevision);
       const closed: number[] = [];
       for (const chState of [...channels.values()]) {
         if (chState.closed || chState.sid !== sid) continue;
@@ -1198,6 +1305,14 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       conversation?.withdraw(sid, current &&
         captureShareIdentity({ sid, generation: current.hostGeneration, incarnation: current.incarnation }, current.shareRevision));
       return closed;
+    },
+
+    closeWithdrawnChannels(): void {
+      for (const chState of [...channels.values()]) {
+        if (chState.closed || !chState.openedSent) continue;
+        const shareRes = catalogue.withShareAllowed(chState.sid, () => {}, shareFrame(chState.open));
+        if (!shareRes.allowed) abortChannelWithErr(chState, shareRes.reason, false, true);
+      }
     },
 
     openChannels(sid: string): readonly number[] {
@@ -1370,13 +1485,13 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       }
     },
 
-    onConversationWatch(ch: number, record: TrunkConversationRecord): void {
+    onConversationWatch(ch: number, record: TrunkConversationRecord, changeAllowed?: boolean): void {
       const chState = channels.get(ch);
       const shareRevision = chState?.open.shareRevision;
       if (disposed || !conversation || !catalogue.conversationHandoff || !chState?.openedSent || chState.closed || !shareRevision ||
           !chState.generation || !chState.incarnation || (chState.cliHost === "claude" && !isSafePosInt(chState.pid))) return;
       const { generation, incarnation } = chState;
-      conversation.watch({
+      const channel: ConversationChannel = {
         ch,
         sid: chState.sid,
         pid: chState.pid ?? 0,
@@ -1387,13 +1502,34 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           (binding => catalogue.captureBindingAllowed!(chState.sid, shareRevision, binding)),
         captureInstalled: catalogue.captureInstalled &&
           (binding => catalogue.captureInstalled!(chState.sid, shareRevision, binding)),
+        claudeChange: chState.cliHost === "claude" && input ? {
+          now: () => input.changeNow(),
+          busy: () => input.changeBusy(chState.sid),
+          begin: (order, binding, current, run) => input.beginChange(ch, order, binding, current, run),
+          observe: async () => {
+            const { client, nativeId } = chState;
+            if (!client?.snapshot || !client.writeIfSeq) return "no-guard";
+            if (!nativeId || chState.closed) return null;
+            const shot = await client.snapshot(nativeId, 750).catch(() => null);
+            if (!shot) return null;
+            const state = shot.state;
+            if (chState.closed || client !== chState.client || shot.generation !== generation ||
+                shot.incarnation !== incarnation || state?.id !== nativeId || state.generation !== generation ||
+                state.incarnation !== incarnation || state.pid !== chState.pid || state.startedAt !== chState.startedAt ||
+                !validateLh04State(state)) return null;
+            if (state.writeIfSeq !== 1) return "no-guard";
+            if (state.latestSeq !== shot.latestSeq || state.lastHumanActivityAt === undefined) return null;
+            return { latestSeq: shot.latestSeq, frame: shot.frame,
+              lastHumanActivityAt: state.lastHumanActivityAt, wallNow: clock.now() };
+          },
+        } : undefined,
         withLease: chState.cliHost !== "claude" || !catalogue.answersAllowed?.(shareRevision) ? undefined : async (answer, publish) => {
           const { epoch, grantExpiresAtMs, decision } = answer;
           if (!input || !epoch || !grantExpiresAtMs || disposed || chState.closed || channels.get(ch) !== chState) return false;
           return input.withChatLease(ch, {
             sid: chState.sid, epoch, grantExpiresAtMs, operation: "sx.permission",
             decision: decision === "allow" ? "allow-once" : "deny"
-          }, publish);
+          }, (_lease, remainingMs) => publish(remainingMs));
         },
         allowed: async source => !chState.closed && await chState.ctx.authorized() && !chState.closed &&
           await catalogue.conversationAllowed?.(chState.sid, shareRevision, generation, incarnation, chState.cliHost, source) === true &&
@@ -1401,7 +1537,10 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         handoff: catalogue.conversationHandoff(chState.sid, shareRevision, generation, incarnation,
           async () => !chState.closed && await chState.ctx.authorized() && !chState.closed, chState.cliHost),
         send: (event, current) => (chState.closed ? 0 : chState.ctx.sendMeasured(event, current))
-      }, record);
+      };
+      if (record.t === "x-sx-options" || record.t === "x-sx-file") {
+        conversation.watch(channel, record, changeAllowed, conversationFiles(chState, shareRevision, generation, incarnation));
+      } else conversation.watch(channel, record, changeAllowed);
     },
 
     onClose(ch: number, reason: "peer-close" | "link"): void {
@@ -1424,6 +1563,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     },
 
     async stopConversations() {
+      for (const channel of channels.values()) if (channel.files) fileStore?.drop(channel.files.key);
+      fileStore?.clean();
       await conversation?.dispose();
     },
 
@@ -1435,6 +1576,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         teardownChannelLocal(chState, "dispose");
       }
       input?.dispose();
+      fileStore?.close();
       void conversation?.dispose();
       rangeIndex.clear();
     }

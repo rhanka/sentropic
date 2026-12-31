@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -5,12 +6,76 @@ import * as transcript from '../../../src/workstation/conversation/snapshot.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
+import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
 import { clearShareOptIn, resolveShareAllowlistFilePath, setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { transcriptProof } from '../../../src/workstation/local/h2a/runtime/remote-agent/resume-shares.js';
 import { shared, until } from './broker.js';
 import { answer, fakeClaude, turnEnd, user } from './fixtures.js';
 import { host, piece } from './plugin-host.js';
 import { wait } from './reader.js';
+import { rewriteStatus, rewrites, statusPath } from './status-rewrite.js';
+
+// The catalogue also samples the row for summaries. Race the watch's read.
+const inWatchTick = new AsyncLocalStorage<boolean>();
+const readingWatch = () => inWatchTick.getStore() === true;
+
+async function pinnedStream() {
+  const context = await shared(true, { name: 'previous longer status row', status: 'idle', pinnedAnonymous: true });
+  const { catalogue, claude, sid, native, revision, findSession, onClose } = context;
+  const stream = new ConversationStream('pinned', sid, { now: Date.now, findSession, onWithdrawn: onClose });
+  onTestFinished(() => stream.close());
+  const args = [sid, revision, native.generation, native.incarnation] as const;
+  const sent = vi.fn<Parameters<ConversationStream['attach']>[0]['send']>(() => 1);
+  const handoff = vi.fn(catalogue.conversationHandoff(...args, async () => true, 'claude'));
+  expect(stream.attach({
+    ch: 2, sid, pid: claude.pid, identity: stream.identity, send: sent,
+    allowed: source => catalogue.conversationAllowed(...args, 'claude', source),
+    handoff,
+  }, { v: 1, t: 'x-sx-watch', s: 1, ch: 2, sid, producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 }, false)).toBe(true);
+  await stream.tick();
+  expect(sent).toHaveBeenCalled();
+  sent.mockClear();
+  return { ...context, stream, sent, handoff };
+}
+
+it.each(rewrites)('delivers the next event on the same pinned watch after %s', async kind => {
+  const { claude, stream, sent, onClose } = await pinnedStream();
+  const producer = stream.producer;
+  const race = rewriteStatus(claude, kind, readingWatch);
+  claude.append(user('u2', 'after the rewrite'));
+  await inWatchTick.run(true, () => stream.tick());
+  expect(race.mock.calls.filter(([file]) => file.path === statusPath(claude)).length).toBeGreaterThan(1);
+  expect(JSON.stringify(sent.mock.calls)).toContain('after the rewrite');
+  expect(stream.producer).toBe(producer);
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it('delivers a buffered event when the pinned send handoff rereads the replaced status row', async () => {
+  const { claude, stream, sent, onClose, handoff } = await pinnedStream();
+  const enqueue = handoff.getMockImplementation()!;
+  handoff.mockImplementationOnce(async (...args) => {
+    const race = rewriteStatus(claude, 'rename', readingWatch);
+    try { await enqueue(...args); }
+    finally { race.mockRestore(); }
+  });
+  claude.append(user('u2', 'buffered during the rewrite'));
+  await inWatchTick.run(true, () => stream.tick());
+  expect(handoff).toHaveBeenCalled();
+  expect(JSON.stringify(sent.mock.calls)).toContain('buffered during the rewrite');
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it.each(['', '{'])('refuses a pinned watch within one poll when the row stays unreadable (%j)', async contents => {
+  const { claude, stream, sent, onClose } = await pinnedStream();
+  writeFileSync(statusPath(claude), contents);
+  claude.append(user('u2', 'do not send'));
+  const start = performance.now();
+  await stream.tick();
+  expect(performance.now() - start).toBeLessThan(250);
+  expect(sent).not.toHaveBeenCalled();
+  expect(onClose).toHaveBeenCalledExactlyOnceWith('access-refused');
+});
 
 it('refuses a fresh Claude watch on a held terminal when the pinned owner misses a poll', async () => {
   const { broker, catalogue, claude, native, readNativeInventory, revision, sid, watch } =
@@ -93,9 +158,14 @@ it.each([
   claude.append(user('open', 'go', { promptId: 'prompt-1' }));
   const plugin = host(-1, false, join(claude.env.HOME, '.config'));
   plugin.setClock(Date.now); // Match the paired reader's lease clock.
+  const enterWait = () => claude.setSession({ name: 'Pinned', status: 'waiting', waitingFor: 'permission prompt',
+    statusUpdatedAt: Date.now() });
   const digest = () => existsSync(plugin.file('want')) ? readFileSync(plugin.file('want'), 'utf8') : '';
+  const admittedMarker = () => digest().endsWith('?') &&
+    statSync(plugin.file('lease'), { throwIfNoEntry: false })?.size === 0 &&
+    Math.ceil(statSync(plugin.file('want')).mtimeMs) < Date.now();
   watch();
-  await until(() => digest().endsWith('?') && Math.ceil(statSync(plugin.file('want')).mtimeMs) < Date.now());
+  await until(admittedMarker);
   const oldDigest = digest();
   const oldText = 'queued preview from the original grant ';
   const oldApproval = 'old-grant-file.txt';
@@ -157,12 +227,12 @@ it.each([
   onTestFinished(() => readerSpy.mockRestore());
   broker.say({ t: 'x-sx-watch', ch: 3, sid, producer: null, afterCliSeq: 0,
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
-  await until(() => digest().endsWith('?') && digest() !== oldDigest);
+  await until(() => admittedMarker() && digest() !== oldDigest);
 
   if (kind === 'preview') {
     plugin.engine.session.info = info;
   } else {
-    claude.setSession({ status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: Date.now() });
+    enterWait();
     plugin.state();
   }
   release();
@@ -175,12 +245,12 @@ it.each([
   expect.soft(JSON.stringify(events())).not.toContain(oldText.trim());
   expect.soft(JSON.stringify(events())).not.toContain(oldApproval);
   expect.soft(events().some(row => row.metadata?.toolName === 'Edit')).toBe(false);
-  await until(() => Math.ceil(statSync(plugin.file('want')).mtimeMs) < Date.now());
+  await until(admittedMarker);
   await plugin.run([piece('fresh preview after renewal ')]);
   await until(() => events().some(row => row.delta === 'fresh preview after renewal '));
   if (kind === 'permission') {
-    await until(() => Math.ceil(statSync(plugin.file('want')).mtimeMs) < Date.now());
-    claude.setSession({ status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: Date.now() });
+    await until(admittedMarker);
+    enterWait();
     plugin.permission();
     plugin.state();
     await plugin.advance(1000); // Run the hook's delayed publish retry on the fake clock.
@@ -288,6 +358,23 @@ it('retries a stable refusal after a minute and reads grants again', async () =>
     expect(starts).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(60_000);
     expect(starts).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+  await until(() => broker.of('cat.snapshot.end').length === 3);
+  expect(broker.of('cat.snapshot.end')[2]!.totalRows).toBe(0);
+});
+
+it('sends a list made to fit by withdrawal without waiting for the retry minute', async () => {
+  const { broker, sid, where, starts, fail, recover } = await watched();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    fail();
+    expect(clearShareOptIn(sid, where).ok).toBe(true);
+    // The refused list itself is unchanged, but with its only row withdrawn
+    // the filtered list is empty and fits, so the watch restarts at once
+    // instead of waiting for the retry timer (not advanced here).
+    recover(1);
+    expect(starts).toHaveBeenCalledTimes(2);
+    expect(broker.of('err')).toHaveLength(1);
   } finally { vi.useRealTimers(); }
   await until(() => broker.of('cat.snapshot.end').length === 3);
   expect(broker.of('cat.snapshot.end')[2]!.totalRows).toBe(0);

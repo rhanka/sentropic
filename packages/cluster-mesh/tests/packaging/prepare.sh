@@ -403,7 +403,7 @@ node -e 'const fs = require("fs"); const cm = JSON.parse(fs.readFileSync(process
   pkg.dependencies = { "@sentropic/cluster-mesh": "file:" + process.argv[3], ...cm.peerDependencies, hono: cm.dependencies.hono };
   // The optional Bash engine is qualified separately with its supplied archive.
   delete pkg.dependencies["@sentropic/bash"];
-  // TEMPORARY (BRP5-EX2, GHSA-wp8c-jm64-5g84): engram 0.36.0 pins parse5 7.3.0, no longer served by the frozen registry.
+  // TEMPORARY (BRP5-EX2, GHSA-wp8c-jm64-5g84): engram 0.38.0 pins parse5 7.3.0, no longer served by the frozen registry.
   // Remove once engram publishes a release on parse5 >= 8.1.1; real consumers still resolve 7.3.0 until then.
   pkg.overrides = { "@sentropic/engram": { parse5: "8.1.1" } };
   fs.writeFileSync(dir + "/package.json", JSON.stringify(pkg, null, 2));' "$(pwd)" "$work/latest" "$tgz"

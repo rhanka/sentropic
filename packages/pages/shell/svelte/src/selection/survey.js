@@ -21,9 +21,9 @@ export function* walk(view){
     if(!node){ stack.pop(); continue }
     const index=(level.counts.get(node.localName)||0)+1
     level.counts.set(node.localName,index)
-    if(!level.slot) view.positions.set(node,index)
     let item
     if(visible(node)){
+      if(!level.slot) view.positions.set(node,index)
       if(node.localName==='table') yield* tableGrid(node,view.tables)
       item=yield* measurement(view,node,true)
       if(item?.role!=='img' && item?.role!=='button' && (node.firstElementChild || node.shadowRoot || node.localName==='slot')) enter(node)
@@ -56,7 +56,10 @@ export function survey(root,batch,complete,visit=walk){
           complete(view,items)
           return
         }
-        if(++count>200000) throw new RangeError('Document budget')
+        // Keep work and memory budgets independent. A skipped sibling
+        // consumes a visit but no descriptor in the host's index.
+        count++
+        if(count>1_000_000 || view.items.length>200000) throw new RangeError('Document budget')
         if(step.value) items.push(step.value)
         if(items.length===96){
           batch(items)

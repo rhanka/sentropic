@@ -10,6 +10,25 @@ const YAML = createRequire(path.join(process.env.CI_EXPECTED_TOOL_DIR, 'package.
 const workflow = YAML.parse(fs.readFileSync('.github/workflows/ci.yml', 'utf8'));
 const context = { changes: { global: 'true' }, event: 'pull_request', ref: 'refs/pull/79/merge' };
 
+test('the PostgreSQL Pages lane produces the public access browser artifact', () => {
+  const steps = workflow.jobs['test-api-unit-integration'].steps;
+  const run = steps.find((step) => step.run?.includes('test-pages-db'));
+  assert.equal(run.if, "matrix.suite == 'pages-postgres'");
+  assert.match(run.run.trimEnd(), /PAGES_PUBLIC_ACCESS_SCREENSHOTS=1 PAGES_FOLLOW_SCREENSHOTS=1 ENV=test-ci-pages$/);
+  const upload = steps.find((step) => step.with?.name === 'public-access-screenshots');
+  assert.ok(steps.indexOf(run) < steps.indexOf(upload));
+  assert.equal(upload.if, "${{ !cancelled() && matrix.suite == 'pages-postgres' }}");
+  assert.match(upload.uses, /^actions\/upload-artifact@/);
+  assert.equal(upload.with.path, 'tmp/pages-db/test-ci-pages-public-access-screenshots/**/*.png');
+  assert.equal(upload.with.overwrite, true);
+  assert.equal(upload.with['if-no-files-found'], 'error');
+  const followUpload = steps.find((step) => step.with?.name === 'comment-follow-screenshots');
+  assert.ok(steps.indexOf(run) < steps.indexOf(followUpload));
+  assert.equal(followUpload.if, "${{ !cancelled() && matrix.suite == 'pages-postgres' }}");
+  assert.equal(followUpload.with.path, 'tmp/pages-db/test-ci-pages-comment-follow-screenshots/**/*.png');
+  assert.equal(followUpload.with['if-no-files-found'], 'error');
+});
+
 test('should keep CI candidate producers and consumers independent of the deployment registry', () => {
   for (const [name, job] of Object.entries(workflow.jobs)) {
     if (['publish-api-image', 'publish-ui-image', 'deploy-preprod'].includes(name)) continue;
@@ -175,7 +194,7 @@ test('should keep every selected scan, matrix member and UI child in the final v
   const expected = workflowExpected(workflow, context);
   const good = expected.filter(row => row.selected).map(row => ({ job: row.job, conclusion: 'success' }));
   assert.equal(evaluateExpected({ expected, executed: good }).ok, true);
-  for (const [id, count] of [['test-api-unit-integration', 27], ['api-static', 4], ['validate-cluster-mesh', 10]]) {
+  for (const [id, count] of [['test-api-unit-integration', 28], ['api-static', 4], ['validate-cluster-mesh', 10]]) {
     assert.equal(good.filter(row => row.job.startsWith(id + ' (')).length, count);
     for (const join of ['ci-gate', 'ci-capacity-receipts']) assert.ok(workflow.jobs[join].needs.includes(id));
   }
@@ -226,8 +245,8 @@ test('source dispatch matches affected files and rejects incomplete publication 
   const { sourceMatrices, sourceOutputs, sourceName, sourceProblems, publicationProblems } = await import('./source-matrices.mjs');
   const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
   const { reconcileRun } = await import('./ci-expected-results.mjs');
-  for (const [file, count] of [['api/src/index.ts', 22], ['packages/remote/package.json', 31],
-    ['packages/pages/server/router.ts', 25], ['apps/joint/src/main.ts', 31], ['README.md', 0]]) {
+  for (const [file, count] of [['api/src/index.ts', 22], ['packages/remote/package.json', 32],
+    ['packages/pages/server/router.ts', 26], ['apps/joint/src/main.ts', 32], ['README.md', 0]]) {
     const changes = await lanesForFiles(process.cwd(), [file]);
     const selected = workflowExpected(workflow, { ...context, changes })
       .filter(row => row.selected && /^(api-static|test-api-unit-integration) \(/.test(row.job));

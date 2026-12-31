@@ -7,7 +7,7 @@ export type Item = ElementRef & { box: Box };
 import { isSafeSelector, isValidStableId, tryEncodeAnchor } from '@sentropic/design-system-review-core';
 export type Pick = { anchor: ReviewAnchor; box: Box; keys: string[]; choices: ElementRef[]; near?: Item[] };
 type Result = { type: 'pick' } & Pick | { type: 'hover'; box: Box; item: ElementRef } |
-  { type: 'invalid' | 'cancel' | 'limited' | 'pending' } | { type: 'view'; items: Item[]; limited: boolean } | { type: 'ready' };
+  { type: 'invalid' | 'cancel' | 'limited' | 'pending' } | { type: 'view'; items: Item[]; limited: boolean; held?: boolean } | { type: 'ready' };
 type Batch = {type:'index'; revision:number; offset:number; refs:ElementRef[]; done:boolean};
 
 function box(value: unknown): value is Box {
@@ -15,6 +15,9 @@ function box(value: unknown): value is Box {
   return Object.values(value).every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1e7) &&
     Number(value.width) > 0 && Number(value.height) > 0;
 }
+
+// A frame can have a fractional size. The reader and the page then round it each in its own way, one pixel apart.
+const sameSize = (inside: number, outside: number) => Math.abs(inside - outside) <= 1;
 
 export function parseSelection(input: unknown, version: string, serial: number | null, tool: Tool,
   width: number, height: number, watch: number | null = null): Result | Batch | undefined {
@@ -28,9 +31,13 @@ export function parseSelection(input: unknown, version: string, serial: number |
       data.type === 'index' && data.serial === watch && Number.isSafeInteger(data.revision) &&
       Number.isSafeInteger(data.offset) && typeof data.done === 'boolean' && Array.isArray(data.refs) &&
       data.refs.length <= 96 && data.refs.every(ref => elementRef(ref))) return data as Batch;
-  if (watch !== null && fields(data, ['type','items','serial'], ['limited']) && data.type === 'view' && data.serial === watch) {
-    if (data.limited === true && Array.isArray(data.items) && !data.items.length) return { type:'view', items:[], limited:true };
-    if (data.limited === undefined && Array.isArray(data.items) && data.items.length <= 1000 &&
+  if (watch !== null && fields(data, ['type','items','serial'], ['limited','held']) && data.type === 'view' && data.serial === watch) {
+    if (data.limited === true && data.held === undefined && Array.isArray(data.items) && !data.items.length) return { type:'view', items:[], limited:true };
+    // A held view only refreshes the boxes of the previous tracked set while
+    // its replacement index is rebuilt. It must never settle the watch.
+    if (data.held === true && data.limited === undefined && Array.isArray(data.items) && data.items.length <= 1000 &&
+        data.items.every(i => box(i?.box) && elementRef(i, ['box']))) return { type: 'view', items: data.items, limited:false, held:true };
+    if (data.held === undefined && data.limited === undefined && Array.isArray(data.items) && data.items.length <= 1000 &&
         data.items.every(i => box(i?.box) && elementRef(i, ['box']))) return { type: 'view', items: data.items, limited:false };
     return;
   }
@@ -43,7 +50,7 @@ export function parseSelection(input: unknown, version: string, serial: number |
   if (type !== 'pick' || !fields(data,['type','serial','anchor','box','choices','targets'],['near']) || !validAnchor(anchor, version) ||
       (near !== undefined && (!Array.isArray(near) || near.length>64 || !near.every(i=>box(i?.box) && elementRef(i,['box'])))) ||
       (anchor.kind !== tool && !(tool === 'block' && anchor.kind === 'text')) ||
-      anchor.context.width !== width || anchor.context.height !== height ||
+      !sameSize(anchor.context.width,width) || !sameSize(anchor.context.height,height) ||
       new TextEncoder().encode(encodePin(anchor)).length > 8192 ||
       !Array.isArray(choices) || choices.length > 12 || !choices.every(ref => elementRef(ref))) return;
   if (!Array.isArray(targets) || targets.length !== Math.max(1,choices.length)) return;
@@ -66,8 +73,9 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
   const { port1, port2 } = new MessageChannel();
   let ready = false, closed = false, counter = 0;
   let serial: number | null = null, watch: number | null = null;
+  let beforeDraft: {width:number;height:number} | undefined;
   let tool: Tool = 'block';
-  let revision = 0, saved: ElementRef[] = [];
+  let revision = 0, saved: ElementRef[] = [], sentWatch: string | undefined;
   let collect: ReturnType<typeof collectCandidates> | undefined;
   let probe: { serial: number; finish: (alive: boolean) => void } | undefined;
   port1.onmessage = event => {
@@ -76,7 +84,14 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
       probe.finish(true);
       return;
     }
-    const result = parseSelection(event.data, version, serial, tool, frame.clientWidth, frame.clientHeight, watch);
+    const width = frame.clientWidth, height = frame.clientHeight;
+    let result = parseSelection(event.data, version, serial, tool, width, height, watch);
+    // Opening the sheet changes the frame height. A second block pick
+    // already in flight can still reference the preceding, checked viewport.
+    if (!result && beforeDraft && width === beforeDraft.width && height !== beforeDraft.height) {
+      const queued = parseSelection(event.data,version,serial,tool,width,beforeDraft.height);
+      if (queued?.type === 'pick') result = queued;
+    }
     if (!result || (result.type === 'ready') === ready) return;
     if (result.type === 'pending') collect = undefined;
     if (result.type === 'index') {
@@ -93,11 +108,15 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
       return;
     }
     if (result.type === 'ready') ready = true;
-    if (result.type === 'pick' || result.type === 'cancel') stop();
+    if (result.type === 'pick' && tool === 'block') beforeDraft ??= {width,height};
+    // Keep accepting subsequent block choices until the editor takes over.
+    if (result.type === 'cancel' || (result.type === 'pick' && tool !== 'block')) stop();
     receive(result);
   };
   target?.postMessage('pages.selection.v1', targetOrigin, [port2]);
   function stop() {
+    if (serial === null) return;
+    beforeDraft = undefined;
     serial = null;
     port1.postMessage({ type: 'stop' });
   }
@@ -122,17 +141,25 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
     arm(kind: Tool, locale: string) {
       if (!ready || closed) return;
       tool = kind;
+      beforeDraft = undefined;
       serial = ++counter;
       port1.postMessage({ type: 'arm', kind, serial, locale, version, theme: document.documentElement.dataset.colorMode ?? 'light' });
     },
     stop,
     watch(enabled: boolean, refs: ElementRef[] = []) {
       saved = refs;
+      // A refetch that only rebuilt the same anchor list (an edit, a reply
+      // or a resolve) must not restart the frame index: the tracked set it
+      // already holds is still the answer for these refs.
+      const key = JSON.stringify([enabled,refs]);
+      if (key === sentWatch && (enabled ? watch !== null : watch === null)) return;
+      sentWatch = key;
       collect = undefined;
       watch = enabled ? ++counter : null;
       port1.postMessage({type:'watch',enabled,serial:watch});
     },
     reveal(index: number, fraction?: number) { port1.postMessage({type:'reveal',index,fraction,serial:watch,revision}); },
+    revealPage() { port1.postMessage({type:'revealPage'}); },
     close() {
       probe?.finish(false);
       closed = true;

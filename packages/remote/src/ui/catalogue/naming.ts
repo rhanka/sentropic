@@ -23,17 +23,18 @@ export interface SessionSummary {
 }
 export type SessionRow = CatalogueRow & {
   readonly summary?: SessionSummary;
-  // Optional display metadata. Never infer membership from a label.
-  readonly portfolioId?: string;
-  readonly portfolioName?: string;
-  readonly parentSid?: string;
-  readonly role?: string;
 };
 
 /** An explicit role or session name can precede a distinct conversation title. */
-export function captionOf(row: SessionRow, title: string) {
+export function captionOf(row: SessionRow, title: string, named: SessionRow) {
   const role = readable(row.role);
   const subject = readable(row.summary?.name, row.sid);
+  if (isConductor(role)) {
+    const repository = workspaceOf(row) || workspaceOf(named);
+    const heading = givenOf(row) || givenOf(named) || subject || readable(named.summary?.name, named.sid);
+    if (!repository) return { name: heading || title, subject: '' };
+    return { name: repository, subject: same(repository, heading) ? '' : heading, repository: true };
+  }
   const name = role || readable(row.name, row.sid);
   if (name && subject && !same(name, subject) && (role || name === title)) return { name, subject };
   if (role && !same(role, title)) return { name: role, subject: title };
@@ -91,8 +92,16 @@ const same = (left: string, right: string) => {
   return fold(left) !== '' && fold(left) === fold(right);
 };
 
+export const isConductor = (role = '') => role.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase() === 'conductor';
+
 export const workspaceOf = (row: SessionRow) =>
   readable(row.workspaceName, row.workspaceId) || readable(row.workspaceLabel, row.workspaceId);
+
+/** Where a session stands on its workstation: its portfolio, then its repository. Nothing without a portfolio. */
+export function placeOf(row: SessionRow): string {
+  const portfolio = readable(row.portfolioName, row.portfolioId);
+  return portfolio && [portfolio, workspaceOf(row)].filter(Boolean).join(' › ');
+}
 
 /** Claude, Codex… and any other tool as its workstation names it. */
 export function agentOf(row: SessionRow): string {
@@ -115,16 +124,22 @@ export function hourOf(doc: Document, time: string | number | undefined, now = n
 /** The hour a session started. */
 export const startOf = (doc: Document, row: SessionRow, now?: Date) => hourOf(doc, row.startedAt, now);
 
+/** The name that a person gave to a session. One that only repeats the workspace or the tool is not one. */
+function givenOf(row: SessionRow): string {
+  const name = readable(row.name, row.sid);
+  return same(name, workspaceOf(row)) || same(name, agentOf(row)) ? '' : name;
+}
+/** Whether a row names its session by itself, without its workspace or its start. */
+export const titled = (row: SessionRow) => !!(givenOf(row) || readable(row.summary?.name, row.sid));
+
 /**
  * The one name of a session: the one a person gave, else the title of its conversation, else its
- * workspace, else the time it started. A name that only repeats the workspace or the tool is
- * not one, and no identifier is ever shown (R1).
+ * workspace, else the time it started. No identifier is ever shown (R1).
  */
 export function titleOf(doc: Document, row: SessionRow, now?: Date): { readonly title: string; readonly given: boolean } {
   const workspace = workspaceOf(row);
-  const agent = agentOf(row);
-  const name = readable(row.name, row.sid);
-  if (name && !same(name, workspace) && !same(name, agent)) return { title: name, given: true };
+  const name = givenOf(row);
+  if (name) return { title: name, given: true };
   const start = startOf(doc, row, now);
   return { given: false, title: readable(row.summary?.name, row.sid) || workspace ||
     (start ? t(doc, 'sessions.startedAt', { time: start }) : t(doc, 'sessions.unnamed')) };

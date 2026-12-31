@@ -130,13 +130,13 @@ test('should expose a prospective contracts lock only after publication or with 
 test('should serve an optional peer exact pin absent from the workspace lock from the recorded universe', async () => {
   const root = new URL('../../', import.meta.url).pathname;
   const rootLock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
-  // The qualified optional peer @sentropic/engram@0.36.0 (recorded in the workspace lock) pins
+  // The qualified optional peer @sentropic/engram@0.38.0 (recorded in the workspace lock) pins
   // @sentropic/mcp-platform exactly, while the workspace lock only links the 0.4.4 workspace.
   // It nests under the cluster-mesh workspace: the published cluster-mesh that
   // packages/remote installs still declares an older engram peer, so the root slot is refused.
   const engram = rootLock.packages['packages/cluster-mesh/node_modules/@sentropic/engram'];
   assert.equal(rootLock.packages['node_modules/@sentropic/engram'], undefined);
-  assert.equal(engram.version, '0.36.0');
+  assert.equal(engram.version, '0.38.0');
   assert.equal(engram.peerDependencies['@sentropic/mcp-platform'], '0.4.4');
   assert.equal(rootLock.packages['node_modules/@sentropic/mcp-platform']?.link, true, 'workspace lock only links the workspace version');
   assert.ok(!Object.entries(rootLock.packages).some(([loc, r]) => loc.includes('node_modules/') && loc.includes('mcp-platform') && r.version === '0.4.4'), 'no installed mcp-platform 0.4.4 anywhere in the workspace lock');
@@ -315,7 +315,7 @@ test('should install the locked transitive version even when upstream publishes 
 test('should keep reviewed exemptions owned and unexpired', () => {
   const root = new URL('../../', import.meta.url);
   const policy = JSON.parse(fs.readFileSync(new URL('.security/ci-lockfile-policy.json', root)));
-  for (const id of ['shared-node-tag', 'h2a-verbatim-port-npm-strings']) {
+  for (const id of ['h2a-verbatim-port-npm-strings']) {
     const entry = policy[id];
     assert.ok(entry?.owner, `${id} owner`);
     assert.match(entry.review_by, /^\d{4}-\d{2}-\d{2}T00:00:00Z$/, `${id} UTC expiry`);
@@ -330,6 +330,9 @@ test('should keep reviewed exemptions owned and unexpired', () => {
   // candidate-archives was reclassified as a permanent structural boundary under
   // owner option C; it must stay absent from the policy.
   assert.equal(policy['candidate-archives'], undefined, 'candidate-archives reclassified as a permanent boundary');
+  // shared-node-tag was removed once the shared image default was pinned by digest.
+  assert.equal(policy['shared-node-tag'], undefined, 'shared-node-tag removed: the shared image is pinned');
+  assert.match(fs.readFileSync(new URL('Makefile', root), 'utf8'), /^export LLM_MESH_NODE_IMAGE \?= \S+@sha256:[a-f0-9]{64}$/m);
   // maintenance-targets, l5-snapshot and lock-authoring were removed once all
   // authoring moved behind the single guarded command; they must stay absent.
   for (const id of ['maintenance-targets', 'l5-snapshot', 'lock-authoring']) {

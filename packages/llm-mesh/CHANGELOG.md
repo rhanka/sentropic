@@ -1,8 +1,26 @@
 # Changelog
 
-## 0.38.23
+## 0.38.24
 
 - Support owner-scoped direct Mistral API key enrollment and exact-model routing for stp.
+
+## 0.38.23
+
+- Count the cached prompt of a Claude Code run in the input tokens, as on the
+  direct path. Only the new part was counted: a real run reported 5 tokens
+  instead of 4,080.
+- Add Claude Opus 5.6 and Claude Sonnet 5.6 to the model catalogue.
+
+## 0.38.22
+
+- Add browser PKCE enrollment and renewal for applications authorized by
+  Anthropic for direct inference. All provider requests use HTTP.
+- Add `createDirectAccounts` for Claude and Mistral Vibe to the Node entry
+  and `ClaudeDirectRuntimeClient` to the core SDK. Messages generation,
+  streaming and tool use go directly to Anthropic. The CLI probe returns
+  a usage receipt and omits model output.
+- The publication started on 28 December 2026 was interrupted; this version
+  is published together with cluster-mesh 0.55.10.
 
 ## 0.38.21
 

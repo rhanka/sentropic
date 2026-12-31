@@ -69,7 +69,7 @@ spec:
             - secretRef:
                 name: oauth-service-client-registration
           resources:
-            # Thin one-shot (mirrors 36-oauth-register-client sizing): connect+upsert+exit.
+            # Thin one-shot: connect+upsert+exit.
             requests:
               cpu: 60m
               memory: 192Mi

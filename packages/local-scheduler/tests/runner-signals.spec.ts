@@ -81,6 +81,31 @@ describe('runner contention, SIGTERM interruption, and log rotation', () => {
     expect(res.witness?.durationMs).toBe(42);
   });
 
+  it('handles a stop that arrives before the child exists -> witness interrupted, child gone, lock released', async () => {
+    const stateDir = makeStateDir();
+    const script = path.join(stateDir, 'early.mjs');
+    writeFileSync(script, 'setInterval(() => {}, 1000);\n', { mode: 0o600 });
+    const running = () => readdirSync('/proc').filter((pid) => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(script); } catch { return false; } });
+    for (const [signal, exitCode] of [['SIGTERM', 143], ['SIGINT', 130]] as const) {
+      const adapter = createFakeSchedulerAdapter({ stateDir });
+      const { manifest } = await adapter.enable({
+        v: 1, taskId: 'early', owner: 'h2a', description: 'early stop', schedule: { onCalendar: 'daily', persistent: true },
+        command: { bin: process.execPath, args: [script] }, timeoutMs: 5_000, killGraceMs: 1_000,
+      }, { runner: { bin: process.execPath, args: [script] }, allowedBins: [process.execPath], allowedScripts: [script], stateDir });
+      const before = process.listenerCount(signal);
+      // From before the child until the witness is written. A refusal here ends the run with exit code 70.
+      const listening = () => { if (process.listenerCount(signal) !== before + 1) throw new Error(`${signal} would end the runner here`); };
+      const res = await runScheduledTaskInternal(manifest, { allowedBins: [process.execPath], allowedScripts: [script], stateDir }, {
+        hostPidGuard: () => undefined,
+        hooks: { beforePreSpawnRewrite: () => { listening(); process.emit(signal, signal); }, beforeWitnessWrite: listening },
+      });
+      expect(res).toMatchObject({ outcome: 'interrupted', exitCode, witness: { signal, consecutiveFailures: 0 } });
+      expect(running()).toEqual([]);
+      expect(existsSync(path.join(stateDir, 'locks', 'early.lock'))).toBe(false);
+      expect(process.listenerCount(signal)).toBe(before);
+    }
+  });
+
   it('truncates UTF-8 safely and rotates logs preserving 0600 mode', () => {
     const stateDir = makeStateDir();
     const logPath = path.join(stateDir, 'runs.log');

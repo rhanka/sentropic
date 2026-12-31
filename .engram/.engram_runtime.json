@@ -2,9 +2,9 @@
   "runtime": "typescript",
   "version": "0.4.24",
   "node": "/usr/bin/node",
-  "script": "/home/antoinefa/.npm-global/lib/node_modules/engram/dist/skill-runtime.js",
-  "module": "/home/antoinefa/.npm-global/lib/node_modules/engram/dist/index.js",
-  "cli": "/home/antoinefa/.npm-global/lib/node_modules/engram/dist/cli.js",
+  "script": "/home/antoinefa/.npm-global/lib/node_modules/@sentropic/engram/dist/skill-runtime.js",
+  "module": "/home/antoinefa/.npm-global/lib/node_modules/@sentropic/engram/dist/index.js",
+  "cli": "/home/antoinefa/.npm-global/lib/node_modules/@sentropic/engram/dist/cli.js",
   "paths": {
     "root": "/home/antoinefa/src/entropiq",
     "stateDir": "/home/antoinefa/src/entropiq/.engram",

@@ -15,6 +15,8 @@ import { commentPages } from '../server/comments/read.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
 import { commentsClient } from './fixtures/v0/comments-client.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
+import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION,
+  PAGE_ATTRIBUTION } from '../core/src/review/origin.ts';
 import { publishAndRead, readPublishedPage, site, testHtml } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -23,7 +25,7 @@ const version = randomUUID();
 const row = (n: number, extra: Partial<ArtifactCommentRow> = {}): ArtifactCommentRow => ({
   commentId: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, threadId: 'aaaaaaaa-0000-4000-8000-000000000001',
   anchor: encodeAnchor({ t: 'element', sel: 'h1:nth-of-type(1)', aid: 'heading', v: version }), threadReleaseId: version,
-  principal: 'secret-principal', isOwner: false, attribution: { variant: 'human' }, createdAt: at + n * 60_000, editedAt: null,
+  principal: 'secret-principal', isOwner: false, attribution: PAGE_ATTRIBUTION, createdAt: at + n * 60_000, editedAt: null,
   archived: false, body: `text ${n}`, ...extra });
 const input = (rows: ArtifactCommentRow[], extra: Partial<CommentsExport> = {}): CommentsExport => ({
   page: { id: randomUUID(), title: 'Page', url: 'https://pages.example/p/x', currentVersion: version }, versions: new Map([[version, '2026-12-20T10:00:00.000Z']]),
@@ -110,7 +112,7 @@ test('identifiers and selectors can be copied from the Markdown file as they are
 test('the files name the state, the version, the place and the edit, and never the account', () => {
   const rows = [row(3, { threadId: 'bbbbbbbb-0000-4000-8000-000000000002', archived: true, threadReleaseId: randomUUID(),
     anchor: encodeAnchor({ t: 'text', q: { exact: 'the quoted words', prefix: '', suffix: '' }, v: version }) }),
-  row(2, { principal: 'other-principal', attribution: { variant: 'ai' } }), row(1, { editedAt: at + 3_600_000 })];
+  row(2, { principal: 'other-principal', attribution: AI_ATTRIBUTION }), row(1, { editedAt: at + 3_600_000 })];
   const json = commentsJson(input(rows, { truncated: true }));
   const { threads, truncated, counts } = JSON.parse(json);
   assert.deepEqual([truncated, counts], [true, { threads: 2, comments: 3 }]);
@@ -121,8 +123,33 @@ test('the files name the state, the version, the place and the edit, and never t
     [['Ada', 'text 1', '2026-12-23T15:05:00.000Z', false], ['Membre', 'text 2', null, true]]);
   const markdown = commentsMarkdown(input(rows, { truncated: true }));
   for (const expected of ['## Fil 1 (ouvert)', '## Fil 2 (fermé)', 'version actuelle', 'ancienne version', 'the quoted words',
-    '### Ada, 2026-12-23 14:06 UTC, modifié le 2026-12-23 15:05 UTC', '(par un agent)', 'Fichier incomplet']) assert.ok(markdown.includes(expected), expected);
+    '### Ada, 2026-12-23 14:06 UTC, modifié le 2026-12-23 15:05 UTC', '(écrit par une IA, pas encore validé)', 'Fichier incomplet']) assert.ok(markdown.includes(expected), expected);
   for (const file of [json, markdown]) assert.doesNotMatch(file, /principal/);
+});
+
+test('the files word each origin and carry origin and approval as JSON fields', () => {
+  const approvedAt = at + 7_200_000;
+  const rows = [row(1), row(2, { attribution: AI_ATTRIBUTION }),
+    row(3, { attribution: AI_APPROVED_SAME_TEXT_ATTRIBUTION, editedAt: approvedAt }),
+    row(4, { attribution: AI_APPROVED_NEW_TEXT_ATTRIBUTION, editedAt: approvedAt }),
+    row(5, { attribution: { variant: 'ai', assertionClass: 'human-approved', evidence: 'bogus' } })];
+  const parsed = JSON.parse(commentsJson(input(rows)));
+  const comments = parsed.threads[0].comments;
+  assert.deepEqual(comments.map(({ origin }: Record<string, unknown>) => origin),
+    ['page', 'ai', 'ai_approved', 'ai_approved', 'unknown']);
+  assert.deepEqual(comments.map(({ writtenByAgent }: Record<string, unknown>) => writtenByAgent),
+    [false, true, true, true, true]);
+  assert.deepEqual(comments.map(({ approval }: Record<string, unknown>) => approval), [null, null,
+    { by: 'Ada', at: '2026-12-23T16:05:00.000Z', sameText: true },
+    { by: 'Ada', at: '2026-12-23T16:05:00.000Z', sameText: false }, null]);
+  assert.equal(parsed.format, 'sentropic-pages-comments/v1');
+  const markdown = commentsMarkdown(input(rows));
+  assert.equal(markdown.includes('(écrit sur la page)'), false, 'nothing for a person');
+  for (const expected of ['Sans mention, un commentaire a été écrit sur la page', '(écrit par une IA, pas encore validé)',
+    '(écrit par une IA, validé par Ada le 2026-12-23 16:05 UTC)',
+    '(écrit par une IA, modifié et validé par Ada le 2026-12-23 16:05 UTC)', '(origine inconnue)'])
+    assert.ok(markdown.includes(expected), expected);
+  assert.equal(markdown.match(/modifié le/g)?.length ?? 0, 0, 'an approved heading carries its date once');
 });
 
 test('reading keeps the newest comments within the row and text bounds, one listing page at a time', async () => {
@@ -154,7 +181,7 @@ test('reading keeps the newest comments within the row and text bounds, one list
     assert.equal(thread.closed, thread.threadId === 't3');
   }
   assert.equal(seen.length, 100);
-  assert.deepEqual([calls, peak], [20 + 100, 8]);
+  assert.deepEqual([calls, peak], [20 + 100, 3]);
 });
 
 test('a listing that never ends stops at the deadline, and its place is free', async () => {
@@ -289,9 +316,9 @@ test('a reader downloads the comments of a page, and only a reader',
     const file = JSON.parse(json.body);
     assert.deepEqual(file.page, { id: artifactId, title: 'Pages smoke', url: `${site}/p/${artifactId}`, currentVersion: releaseId });
     assert.deepEqual(file.threads.map(({ state, version: v, comments }: Record<string, any>) =>
-      [state, v.id, v.current, !!v.publishedAt, comments.map(({ text, author, editedAt }: Record<string, unknown>) => [text, author, !!editedAt])]), [
-      ['open', releaseId, true, true, [['after the edit', 'Ada Owner', true]]],
-      ['closed', releaseId, true, true, [['in a closed thread', 'Ada Owner', false]]]]);
+      [state, v.id, v.current, !!v.publishedAt, comments.map(({ text, author, origin, editedAt }: Record<string, unknown>) => [text, author, origin, !!editedAt])]), [
+      ['open', releaseId, true, true, [['after the edit', 'Ada Owner', 'page', true]]],
+      ['closed', releaseId, true, true, [['in a closed thread', 'Ada Owner', 'page', false]]]]);
     const markdown = await guest.get('/export?format=markdown');
     assert.equal(markdown.status, 200);
     assert.match(String(markdown.headers['content-type']), /^text\/markdown/);

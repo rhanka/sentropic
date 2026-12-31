@@ -1,0 +1,95 @@
+{
+  "one-del-low": {
+    "cursor": {
+      "x": 7,
+      "y": 1
+    },
+    "rows": [
+      "────────────────────────────────────────────────────────────────────────────────",
+      "❯ /mode\u001b[0;7m \u001b[0m\u001b[K",
+      "\u001b[0;38;5;244m────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "  \u001b[0;38;5;153m❯ /\u001b[0;1;38;5;153mmode\u001b[0;38;5;153ml                      Switch \u001b[0;1;38;5;153mmode\u001b[0;38;5;153ml (currently Sonnet 5.6)\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m \u001b[0m \u001b[0;38;5;248m/auto-\u001b[0;1mmode\u001b[0;38;5;248m-setup\u001b[0m            \u001b[0;38;5;248mTeach\u001b[0m \u001b[0;38;5;248mauto\u001b[0m \u001b[0;1mmode\u001b[0m \u001b[0;38;5;248mabout\u001b[0m \u001b[0;38;5;248myour\u001b[0m \u001b[0;38;5;248menvironment\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m \u001b[0m \u001b[0;38;5;248m/code-review\u001b[0m                \u001b[0;38;5;248mReview the current diff or a PR for bugs\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m \u001b[0m \u001b[0;38;5;248m/update-config\u001b[0m              \u001b[0;38;5;248mChange\u001b[0m \u001b[0;38;5;248msettings:\u001b[0m \u001b[0;38;5;248mhooks,\u001b[0m \u001b[0;38;5;248mpermissions,\u001b[0m\u001b[K",
+      "                                \u001b[0;38;5;248menvironment\u001b[0m \u001b[0;38;5;248mvariables\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m \u001b[0m \u001b[0;38;5;248m/effort     \u001b[0m                \u001b[0;38;5;248mSet the \u001b[0;1mmode\u001b[0;38;5;248ml's effort level\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m \u001b[0m \u001b[0;38;5;248m/doctor\u001b[0m                     \u001b[0;38;5;248mHealth-check your setup and fix issues:\u001b[0m\u001b[K",
+      "                                \u001b[0;38;5;248minstallation, unused extensions, duplicated o…\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m \u001b[0m \u001b[0;38;5;248m/loop      \u001b[0m                 \u001b[0;38;5;248mRepeat a prompt\u001b[0m \u001b[0;38;5;248mor command on\u001b[0m \u001b[0;38;5;248man interval\u001b[0m\u001b[K",
+      "                                \u001b[0;38;5;248m(e.g. /loop 5m /foo)\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m  /claude-api                 Build\u001b[0m \u001b[0;38;5;248mand debug apps that use the Claude API\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m  /fast                       Toggle fast \u001b[0;1mmode\u001b[0;38;5;248m (Opus 5.5)\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m  /status                     Show version, account, \u001b[0;1mmode\u001b[0;38;5;248ml, MCP servers, and\u001b[0m\u001b[K",
+      "                                \u001b[0;38;5;248msetup warnings\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m  /plan                       Turn on plan \u001b[0;1mmode\u001b[0;38;5;248m or view the plan\u001b[0m\u001b[K"
+    ]
+  },
+  "list-max": {
+    "cursor": {
+      "x": 2,
+      "y": 10
+    },
+    "rows": [
+      "────────────────────────────────────────────────────────────────────────────────",
+      "  \u001b[0;1mSelect model\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248mYour pick is the default\u001b[0m \u001b[0;38;5;248mfor\u001b[0m \u001b[0;38;5;248mnew sessions. For other models, use --model.\u001b[0m\u001b[K",
+      "\u001b[K",
+      "    \u001b[0;38;5;248m1. \u001b[0mDefault (recommended)  \u001b[0;38;5;248mUse the default model (currently \u001b[0;38;5;174mOpus 5.6\u001b[0;38;5;248m) · \u001b[0m\u001b[K",
+      "                              \u001b[0;38;5;248m$4/$20 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m2. \u001b[0mOpus                   \u001b[0;38;5;174mOpus 5.6\u001b[0;38;5;248m · For complex work and everyday tasks ·\u001b[0m\u001b[K",
+      "                              \u001b[0;38;5;248m$4/$20 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m3. \u001b[0mFable                  \u001b[0;38;5;248mFable 5.2 · For your toughest challenges · \u001b[0m\u001b[K",
+      "                              \u001b[0;38;5;248m$8/$40 per Mtok\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;153m❯\u001b[0m \u001b[0;38;5;248m4. \u001b[0;38;5;114mSonnet\u001b[0m \u001b[0;38;5;114m✔\u001b[0m               \u001b[0;38;5;248mSonnet 5.6 · Most efficient for simpler tasks · \u001b[0m\u001b[K",
+      "                              \u001b[0;38;5;248m$2/$10 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m5. \u001b[0mHaiku                  \u001b[0;38;5;248mHaiku 5.5 · Fastest for quick answers · \u001b[0m\u001b[K",
+      "                              \u001b[0;38;5;248m$0.10/$0.50 per Mtok ($0.50/$2.50 for prompts \u001b[0m\u001b[K",
+      "                              \u001b[0;38;5;248mover 100k)\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;174m◈\u001b[0;38;5;248m Max\u001b[0m \u001b[0;38;5;248meffort\u001b[0m \u001b[0;38;5;248m←/→\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248madjust\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248mMay\u001b[0m \u001b[0;38;5;248muse\u001b[0m \u001b[0;38;5;248mexcessive\u001b[0m \u001b[0;38;5;248mtokens\u001b[0m \u001b[0;38;5;248mresulting\u001b[0m \u001b[0;38;5;248min\u001b[0m \u001b[0;38;5;248mlong\u001b[0m \u001b[0;38;5;248mresponse\u001b[0m \u001b[0;38;5;248mtimes\u001b[0m \u001b[0;38;5;248mor\u001b[0m \u001b[0;38;5;248moverthinking.\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248mUse\u001b[0m \u001b[0;38;5;248msparingly\u001b[0m \u001b[0;38;5;248mfor\u001b[0m \u001b[0;38;5;248mthe\u001b[0m \u001b[0;38;5;248mhardest\u001b[0m \u001b[0;38;5;248mtasks.\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m↑/↓\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248mnavigate\u001b[0m \u001b[0;38;5;248m·\u001b[0m \u001b[0;38;5;248ms\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248muse\u001b[0m \u001b[0;38;5;248mthis\u001b[0m \u001b[0;38;5;248msession\u001b[0m \u001b[0;38;5;248monly\u001b[0m \u001b[0;38;5;248m·\u001b[0m \u001b[0;38;5;248menter\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248msave\u001b[0m \u001b[0;38;5;248m·\u001b[0m \u001b[0;38;5;248mesc\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248mcancel\u001b[0m\u001b[K"
+    ]
+  },
+  "slider-max": {
+    "cursor": {
+      "x": 0,
+      "y": 11
+    },
+    "rows": [
+      "────────────────────────────────────────────────────────────────────────────────",
+      "  \u001b[0;1mEffort\u001b[0m\u001b[K",
+      "\u001b[K",
+      "         Faster                             Smarter\u001b[K",
+      "         \u001b[0;38;5;248m────────────────────────────────────────\u001b[0;1m▲\u001b[0;38;5;248m─\u001b[0m      \u001b[0;1mUltracode\u001b[0m  \u001b[0;38;5;248moff\u001b[0m\u001b[K",
+      "         \u001b[0;38;5;248mlow\u001b[0m     \u001b[0;38;5;248mmedium\u001b[0m     \u001b[0;38;5;248mhigh\u001b[0m     \u001b[0;38;5;248mxhigh\u001b[0m      \u001b[0;1;38;5;146mma\u001b[0;1;38;5;182mx\u001b[0m      \u001b[0;38;5;248mtab to toggle\u001b[0m\u001b[K",
+      "\u001b[K",
+      "   \u001b[0;38;5;248mMay use excessive tokens resulting in long response times or overthinking. \u001b[0m\u001b[K",
+      "   \u001b[0;38;5;248mUse sparingly for the hardest tasks.\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m←/→\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248madjust\u001b[0m \u001b[0;38;5;248m·\u001b[0m \u001b[0;38;5;248menter\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248muse\u001b[0m \u001b[0;38;5;248mthis\u001b[0m \u001b[0;38;5;248msession\u001b[0m \u001b[0;38;5;248monly\u001b[0m \u001b[0;38;5;248m·\u001b[0m \u001b[0;38;5;248mesc\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248mcancel\u001b[0m\u001b[K"
+    ]
+  },
+  "confirm": {
+    "cursor": {
+      "x": 2,
+      "y": 7
+    },
+    "rows": [
+      "\u001b[0;38;5;220m────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "  \u001b[0;1;38;5;220mSwitch model?\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248mYour next response will be slower and use more tokens\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  This conversation is cached for the current model. Switching to \u001b[0;1mFable 5.2\u001b[0m\u001b[K",
+      "  means the full history gets re-read.\u001b[K",
+      "    \u001b[K",
+      "  \u001b[0;38;5;153m❯\u001b[0m \u001b[0;38;5;248m1. \u001b[0;38;5;153mYes, switch to Fable 5.2\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m2. \u001b[0mNo, go back\u001b[K",
+      "                              \u001b[K",
+      "  \u001b[0;38;5;248menter to confirm · esc to cancel\u001b[0m\u001b[K"
+    ]
+  }
+}

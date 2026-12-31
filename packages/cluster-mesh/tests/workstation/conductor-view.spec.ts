@@ -208,7 +208,7 @@ it('projects the proved Muse terminal through serve and CLI while ignoring a sib
   expect(proc.environments).toEqual([`/proc/${wrapper}/environ`]);
   expect(process.kill).not.toHaveBeenCalled();
   const gitCalls = vi.mocked(spawnSync).mock.calls.filter(([exe]) => exe === 'git');
-  expect(gitCalls.map(([, args]) => (args as string[])[2])).toEqual(['rev-parse', 'rev-list']);
+  expect(gitCalls.map(([, args]) => (args as string[]).find((arg) => arg === 'rev-parse' || arg === 'log'))).toEqual(['rev-parse', 'log']);
 });
 
 it('requires keeper evidence even when a terminal is recorded', () => {

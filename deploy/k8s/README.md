@@ -422,7 +422,7 @@ and its network policy are deleted, not migrated.
 ## Postgres backup (operator side)
 
 Nightly `pg_dump` to SCW Object Storage via the `70-pgbackup-cronjob.yaml`
-CronJob (`15 2 * * *`). S3 creds + bucket come from the `sentropic-pgbackup`
+CronJob (03:45 America/Toronto). S3 creds + bucket come from the `sentropic-pgbackup`
 SealedSecret (`07-*`); each dump is written to a file, `test -s`-checked (no
 empty-dump masking), gzipped, then uploaded to
 `s3://$S3_BUCKET/<db>/<ts>.sql.gz` for `db` in `app`, `pages`, `remote`. The

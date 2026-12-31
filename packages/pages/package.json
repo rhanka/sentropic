@@ -21,8 +21,8 @@
     "@aws-sdk/client-s3": "3.1053.0",
     "@aws-sdk/s3-request-presigner": "3.1053.0",
     "@hono/node-server": "2.1.13",
-    "@sentropic/artifacts": "0.2.34",
-    "@sentropic/cluster-mesh": "0.45.0",
+    "@sentropic/artifacts": "0.2.38",
+    "@sentropic/cluster-mesh": "0.57.0",
     "@sentropic/comments": "0.4.0",
     "@sentropic/design-system-review-core": "0.2.2",
     "@sentropic/design-system-svelte": "0.75.1",
@@ -53,7 +53,8 @@
     },
     "@sentropic/cluster-mesh": {
       "@sentropic/design-system-svelte": "$@sentropic/design-system-svelte",
-      "@modelcontextprotocol/sdk": "$@modelcontextprotocol/sdk"
+      "@modelcontextprotocol/sdk": "$@modelcontextprotocol/sdk",
+      "@hono/node-server": "2.1.13"
     }
   }
 }

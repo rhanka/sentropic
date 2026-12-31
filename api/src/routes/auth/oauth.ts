@@ -18,6 +18,7 @@ import { createOauthStateStoreAdapter } from '../../services/auth/oauth-state-ad
 import { createOAuthRefreshAdapter } from '../../services/auth/oauth-refresh-adapter';
 import { authHonoCookiePort } from '../../services/auth/session-adapter';
 import { deriveDisplayNameFromEmail } from '../../utils/display-name';
+import { numericCode } from '../../utils/numeric-code';
 import { countCmUsersWithRole } from '../../services/identity/cm-users';
 import { createCmOAuthTenantPort } from '../../services/identity/cm-oauth-tenancy';
 import { cmAuthSessionService } from '../../services/identity/cm-session-facade';
@@ -83,6 +84,8 @@ export const createSentropicOAuthOptions = (request?: Request) => ({
   registerUrl: `${resolveOAuthUiBaseUrl(request)}/auth/register`,
   ports: getSentropicOAuthPorts(),
   serviceAccessTokenTtlSeconds: env.OAUTH_SERVICE_ACCESS_TOKEN_TTL_SEC,
+  // Two hours to create an account and sign in: as long as Pages keeps the page to open.
+  signInTtlSeconds: 2 * 60 * 60,
   stateCodec: createSentropicOAuthStateCodec(),
 });
 
@@ -200,8 +203,7 @@ const createSentropicOAuthPorts = (source: NodePgDatabase = rootDb, boundPorts?:
   tenant: createCmOAuthTenantPort(transaction),
   random: {
     bytes: (length) => new Uint8Array(randomBytes(length)),
-    numericCode: (length) =>
-      Array.from({ length }, () => Math.floor(Math.random() * 10).toString()).join(''),
+    numericCode,
     token: (bytes) => randomBytes(bytes).toString('base64url'),
     uuid: randomUUID,
   },

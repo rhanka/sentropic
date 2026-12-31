@@ -29,7 +29,9 @@ metadata:
     app.kubernetes.io/name: sentropic
     app.kubernetes.io/component: pgbackup
 spec:
-  schedule: "15 2 * * *"
+  # Daily at 03:45 Toronto time, in summer and winter.
+  schedule: "45 3 * * *"
+  timeZone: America/Toronto
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3

@@ -696,12 +696,13 @@
       "description": "Surveillez et gérez la queue de traitement des jobs.",
       "refresh": "Actualiser",
       "purging": "Purge…",
-      "purgePending": "Purger en attente ({count})",
-      "purgeProcessing": "Purger en cours ({count})",
-      "purgeAll": "Tout purger ({count})",
-      "confirmPurgePending": "Êtes-vous sûr de vouloir purger tous les jobs en attente ? Cette action est irréversible.",
-      "confirmPurgeProcessing": "Êtes-vous sûr de vouloir purger tous les jobs en cours (probablement bloqués) ? Cette action est irréversible.",
-      "confirmPurgeAll": "Êtes-vous sûr de vouloir purger TOUS les jobs de la queue ? Cette action est irréversible.",
+      "purgePending": "Supprimer les travaux en attente ({count})",
+      "purgeProcessing": "Supprimer les travaux en cours depuis plus de 2 h",
+      "purgeAll": "Supprimer tous les travaux ({count})",
+      "confirmPurgePending": "Supprimer les travaux en attente de cet espace ? Ses travaux en cours continuent. Cette action est irréversible.",
+      "confirmPurgeProcessing": "Arrêter et supprimer les travaux de cet espace en cours depuis plus de deux heures ? Cette action est irréversible.",
+      "confirmPurgeAll": "Arrêter les travaux en cours de cet espace et supprimer tous ses travaux, y compris terminés et en échec ? Cette action est irréversible.",
+      "purged": "Travaux de cet espace supprimés : {count}",
       "errors": {
         "purge": "Erreur lors de la purge de la queue"
       }
@@ -772,18 +773,6 @@
         "reset": "Échec de la réinitialisation de la configuration",
         "delete": "Échec de la suppression de la configuration",
         "save": "Échec de l'enregistrement de la configuration"
-      }
-    },
-    "admin": {
-      "resetDescription": "Cette section permet de réinitialiser complètement l'application. Toutes les données (entreprises, dossiers, initiatives) seront définitivement supprimées.",
-      "confirmResetAll": "Êtes-vous sûr de vouloir supprimer TOUTES les données ? Cette action est irréversible.",
-      "reset": "Supprimer toutes les données",
-      "resetting": "Suppression en cours…",
-      "toast": {
-        "resetDone": "Toutes les données ont été supprimées avec succès !"
-      },
-      "errors": {
-        "reset": "Erreur lors de la suppression des données"
       }
     }
   },
@@ -1054,9 +1043,10 @@
         "active": "{count} job(s) en cours",
         "failed": "{count} job(s) en échec"
       },
-      "confirmPurgeMine": "Êtes-vous sûr de vouloir supprimer TOUS vos jobs ? Cette action est irréversible.",
+      "confirmPurgeMine": "Arrêter les travaux en cours de cet espace et supprimer tous ses travaux, y compris terminés et en échec ? Cette action est irréversible.",
       "confirmPurgeAllGlobal": "Êtes-vous sûr de vouloir supprimer TOUS les jobs (global) ? Cette action est irréversible.",
-      "purgeMine": "Supprimer tous mes jobs",
+      "purgeMine": "Supprimer tous les travaux de cet espace",
+      "purged": "Travaux de cet espace supprimés : {count}",
       "purgeAllGlobal": "Supprimer tous les jobs (global)",
       "errors": {
         "purgeMine": "Erreur lors de la suppression de vos jobs",

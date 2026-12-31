@@ -702,6 +702,40 @@ export const modelProfiles = [
       },
     },
   },
+  // Verified 2026-12-30 against the Anthropic platform docs: Opus 5.6 and Sonnet 5.6 have
+  // the limits and the five efforts of the 5.5 family. There is no Haiku 5.6.
+  {
+    providerId: 'anthropic',
+    modelId: 'claude-opus-5-6',
+    label: 'Opus 5.6',
+    reasoningTier: 'advanced',
+    defaultTaskHints: ['chat', 'structured', 'summary'],
+    capabilities: {
+      ...modelCapabilities('anthropic', 'advanced', { vision: true }),
+      contextWindowTokens: 1_000_000,
+      maxOutputTokens: 128_000,
+      reasoning: {
+        ...modelCapabilities('anthropic', 'advanced', { vision: true }).reasoning,
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      },
+    },
+  },
+  {
+    providerId: 'anthropic',
+    modelId: 'claude-sonnet-5-6',
+    label: 'Sonnet 5.6',
+    reasoningTier: 'advanced',
+    defaultTaskHints: ['chat', 'structured'],
+    capabilities: {
+      ...modelCapabilities('anthropic', 'advanced', { vision: true }),
+      contextWindowTokens: 1_000_000,
+      maxOutputTokens: 128_000,
+      reasoning: {
+        ...modelCapabilities('anthropic', 'advanced', { vision: true }).reasoning,
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      },
+    },
+  },
   {
     providerId: 'anthropic',
     modelId: 'claude-fable-5',

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Alert, Button, Input } from '@sentropic/design-system-svelte';
   import { sitePages } from './api.ts';
-  import { translate } from './locale.ts';
+  import { locale, translate } from './locale.ts';
   import PageUploadFile, { uploadFileError } from './PageUploadFile.svelte';
 
   let { pageId, pageTitle, expectedCurrentReleaseId, busy = $bindable(false), onpublished }: {
@@ -25,7 +25,7 @@
     busy = true;
     error = '';
     try {
-      await sitePages.publish(title, file, key, { pageId, expectedCurrentReleaseId });
+      await sitePages.publish(title, file, key, { pageId, expectedCurrentReleaseId }, $locale);
       onpublished();
     } catch (cause) {
       error = cause instanceof Error ? cause.message : $translate('Impossible de publier la nouvelle version.', 'The new version could not be published.');

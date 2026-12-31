@@ -12,6 +12,7 @@ export type BrokerEvent =
   | 'term-ctl-intent' | 'term-ctl-outcome'
   | 'term-in-intent' | 'term-in-outcome'
   | 'sx-input-intent' | 'sx-input-outcome'
+  | 'sx-file-intent' | 'sx-file-outcome'
   | 'sx-permission-intent' | 'sx-permission-outcome'
   | 'term-resize-intent' | 'term-resize-outcome'
   | 'term-stop-intent' | 'term-stop-outcome'

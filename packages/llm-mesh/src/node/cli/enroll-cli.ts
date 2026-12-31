@@ -7,6 +7,7 @@
 
 import {
   defaultWriters,
+  isDirectProvider,
   EXIT_CODES,
   fail,
   openKeyringForCli,
@@ -16,6 +17,7 @@ import {
   type ParsedArgs,
 } from './enroll-args.js';
 import { runEnroll } from './enroll-command.js';
+import { runDirectAccount } from './enroll-direct.js';
 import type { ReasoningEffort } from '../../generation.js';
 import { runList } from './list-accounts.js';
 import { probeCloudCode } from './probe-cloud-code.js';
@@ -32,15 +34,16 @@ export const runProbe = async (
   if (args.missingValueFlags?.length) {
     return fail(writers, EXIT_CODES.usage, `flag '--${args.missingValueFlags[0]}' requires a non-empty value`);
   }
-  if (args.provider !== 'muse-code' && args.provider !== 'cloud-code') {
-    return fail(writers, EXIT_CODES.usage, `provider '${args.provider}' has no probe; expected 'muse-code' or 'cloud-code'`);
+  if (args.provider !== 'muse-code' && args.provider !== 'cloud-code' && !isDirectProvider(args.provider)) {
+    return fail(writers, EXIT_CODES.usage, 'probe requires --provider muse-code, cloud-code or claude-code or mistral-vibe');
   }
   if (!args.keyringDir) return fail(writers, EXIT_CODES.usage, 'missing --keyring-dir <dir>');
   if (!args.account) return fail(writers, EXIT_CODES.usage, 'missing --account <id>');
   const effort = args.effort ?? 'low';
-  if (!KNOWN_EFFORTS.has(effort)) {
+  if (!KNOWN_EFFORTS.has(effort) || (args.provider === 'claude-code' && effort === 'none')) {
     return fail(writers, EXIT_CODES.usage, `unknown --effort '${effort}'`);
   }
+  if (isDirectProvider(args.provider)) return runDirectAccount(args, deps);
   const opened = openKeyringForCli(args.provider, args.keyringDir, args.keyringKeyEnv, env);
   if (!opened.keyring) return fail(writers, EXIT_CODES.keyringKey, opened.error ?? 'key error');
   const { keyring } = opened;

@@ -144,7 +144,7 @@ test('excluded and replaced rows have no usable selection handle', async t => {
   assert.doesNotMatch(f.root.innerHTML, new RegExp(work.sid), 'no identifier of the workstation is on the page');
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...work, excluded: true }], removes: [] });
   prior.click();
-  assert.match(list.textContent!, /Sharing off/);
+  assert.match(list.textContent!, /Not shared/);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 4, nodeId: 'desk', upserts: [{ ...work, workStatus: 'paused' }], removes: [] });
   const restored = openConversation(f.root, 'Build review');
   assert.equal(idOf(), id, 'the same share of the same process');
@@ -173,7 +173,7 @@ test('the list marks what was said since a session was open, and holds its place
   update({ ...other, summary: { lastLine: 'Which version?', state: 'waiting' } });
   assert.match(row('Release notes'), /Which version\?.*New activity$/);
   assert.equal(signOf(button(list, 'Release notes')), 'waiting for your answer');
-  const order = () => [...list.querySelectorAll('[data-session-id]')].map((item: any) => item.getAttribute('aria-label'));
+  const order = () => [...list.querySelectorAll('[data-session-id]')].map((item: any) => item.getAttribute('aria-label').split(' · ')[0]);
   assert.deepEqual(order(), ['Build review', 'Release notes']);
   list.dispatchEvent(new f.window.Event('pointerleave'));
   assert.deepEqual(order(), ['Release notes', 'Build review']);
@@ -196,13 +196,13 @@ test('a session that ends keeps its row and its last words, says so, and does no
   socket.emit(snapshotPart(1, 'desk', 'a', [{ ...work, summary: { ...summary, activity: 'working' } } as typeof work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
   assert.equal(sessionText(row()), 'Build reviewOpus 5.6context left: 62%messages waiting:\u00a02Tests pass');
-  assert.match(legend()!, /^Gateway, messages .* not live\.$/);
+  assert.match(legend()!, /^Gateway, messages .* not live\.\nOnly shared sessions can be opened here\.$/);
   openConversation(f.root, 'Build review').click();
   socket.emit(opened);
   change(3, { operable: false, workStatus: 'done', summary: { ...summary, activity: 'finished', state: 'unknown' } });
   assert.match(f.root.querySelector('aside [role="status"]')!.textContent!, /“Build review” ended/);
   assert.equal(f.surfaces[0].disposed, true);
-  assert.deepEqual([signOf(row()), sessionText(row()), legend()], ['finished', 'Build reviewOpus 5.6Tests pass', undefined], 'nothing more is left of it');
+  assert.deepEqual([signOf(row()), sessionText(row()), legend()], ['finished', 'Build reviewOpus 5.6Tests pass', 'Only shared sessions can be opened here.'], 'nothing more is left of it');
   assert.equal(row().getAttribute('aria-disabled'), 'true');
   row().click();
   assert.throws(() => openConversation(f.root, 'Build review'));
@@ -224,7 +224,7 @@ test('the conversation is headed by the name of the list, never by an identifier
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [row]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  openConversation(f.root, 'Weekly report').click();
+  f.root.querySelector<HTMLButtonElement>('.repo + ul [data-session-id]')!.click();
   socket.emit({ ...opened, sid });
   const heading = f.root.querySelector<HTMLElement>('.remote-name')!;
   assert.deepEqual([heading.textContent, heading.title], ['Weekly report', 'Weekly report']);
@@ -288,6 +288,7 @@ test('an empty list always says why, and what to do next', async t => {
   socket.emit({ ...snapshotEnd(1, 'desk', 'a'), ...nothing });
   assert.ok(said().endsWith(restart));
   assert.equal(panel.querySelector('code')!.textContent, "h2a remote on 'SESSION_NAME' --confirm on");
+  assert.equal(button(panel, 'Copy').textContent, 'Copy');
 
   // Its workstation leaves: what it shared stays on screen, and nothing opens on it.
   socket.emit(snapshotPart(2, 'desk', 'b', [work]));
@@ -321,23 +322,30 @@ test('published parents nest only within one workstation and workspace, regardle
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const [socket] = f.sockets;
   socket.ready();
-  const base = { ...work, workspaceId: 'repo', workspaceName: 'Project', portfolioId: 'p', portfolioName: 'Library' };
+  const base = { ...work, workspaceId: 'repo', workspaceName: 'Project', repoId: 'repo-a', portfolioId: 'p', portfolioName: 'Library' };
   const rows = [
     { ...base, sid: 'child', name: 'Read', role: 'reviewer', parentSid: work.sid },
     { ...base, role: 'conductor' },
-    { ...base, sid: 'other', name: 'Elsewhere', workspaceId: 'other', parentSid: work.sid },
+    { ...base, sid: 'other', name: 'Elsewhere', repoId: 'repo-b', parentSid: work.sid },
     { ...base, sid: 'loop', name: 'Self', parentSid: 'loop' },
+    { ...base, sid: 'untitled', name: 'Annex', workspaceName: 'Annex', repoId: 'repo-c', role: 'conductor' },
   ];
   socket.emit(snapshotPart(1, 'desk', 'a', rows));
   socket.emit({ ...snapshotEnd(2, 'desk', 'a'), totalRows: rows.length });
-  const parent = button(f.root, 'conductor · Build review').closest('[data-row]')!;
+  const parent = button(f.root, 'Project · Build review').closest('[data-row]')!;
   assert.ok(parent.contains(button(f.root, 'reviewer · Read')));
   assert.ok(!parent.contains(button(f.root, 'Elsewhere')));
   assert.ok(button(f.root, 'Self'));
   assert.ok(button(f.root, 'Library'));
   assert.doesNotMatch(f.root.textContent!, /Shared sessions/);
   button(f.root, 'reviewer · Read').click();
-  assert.equal(f.root.querySelector('.remote-name')?.getAttribute('title'), 'reviewer · Read');
+  assert.equal(f.root.querySelector('.remote-name')?.getAttribute('title'), 'reviewer · Read\nLibrary › Project');
+  button(f.root, 'Project · Build review').click();
+  assert.equal(f.root.querySelector('.remote-name > strong')?.textContent, 'Project');
+  assert.equal(f.root.querySelector('.remote-name > span')?.textContent, ' · Build review');
+  button(f.root, 'Annex').click();
+  assert.equal(f.root.querySelector('.remote-name > strong')?.textContent, 'Annex');
+  assert.equal(f.root.querySelector('.remote-name > span')?.textContent, '');
 });
 
 test('Decisions opens only shared waiting sessions and folds on the last resolution', async t => {

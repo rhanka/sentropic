@@ -1176,7 +1176,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   {
     name: "h2a_remote_off",
     description:
-      "Remote-control off (safe direction). Stops sharing one session from the site via the same service as the `h2a remote off` CLI verb; enabled by default (`H2A_REMOTE_CONTROL=0` disables it). Never run `h2a remote up`, `h2a remote on` or `h2a cluster enroll` — those are terminal-only verbs for the human at the terminal.",
+      "Remote-control off (safe direction). Stops sharing one session from the site via the same service as the `h2a remote off` CLI verb (under an older Remote agent it stops every shared session instead, and the answer then has `stoppedAll: true`); enabled by default (`H2A_REMOTE_CONTROL=0` disables it). Never run `h2a remote up`, `h2a remote on` or `h2a cluster enroll` — those are terminal-only verbs for the human at the terminal.",
     inputSchema: {
       type: "object",
       properties: {

@@ -1,12 +1,25 @@
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { createCatalogueProjector } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
 import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { createRemoteUpNativeEffects } from '../../src/workstation/local/h2a/runtime/remote-agent/up-native-effects.js';
 import { clearShareOptIn, nativeCatalogueSid, setShareOptIn, withShareGateDecision } from '../../src/workstation/link/index.js';
 import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
-import { rollingLink } from './fixtures/rolling-link.js';
+import { disableRemoteControlServing } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
+import { epoch, rollingLink } from './fixtures/rolling-link.js';
 import { observer, open, tick } from './fixtures/terminal-observer.js';
+
+const disk = vi.hoisted(() => ({ fsyncs: 0 }));
+vi.mock('node:fs', async original => {
+  const fs = await original<typeof import('node:fs')>();
+  return {
+    ...fs,
+    fsyncSync(fd: number) {
+      disk.fsyncs++;
+      return fs.fsyncSync(fd);
+    }
+  };
+});
 
 const credit = { ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 };
 
@@ -151,4 +164,85 @@ it.each(['term.gap', 'term.opened'])('never sends output if the link refuses %s'
   expect(refused).toBe(true);
   expect(sent.filter(t => t.startsWith('term.'))).toEqual(kind === 'term.opened' ? ['term.gap'] : []);
   expect(bridge.activeChannelCount()).toBe(0);
+});
+
+it('sends the withdrawal notice without a disk flush', async () => {
+  const { bridge, catalogue } = observer();
+  const box = createRemoteAgentSandbox();
+  const { send, sent } = await rollingLink({ terminalConsumer: bridge }, 120_000, box);
+  const sid = nativeCatalogueSid('demo');
+  const grant = { configDir: box.configDir, env: box.env, sid, hostGeneration: 'g', incarnation: 'i' };
+  const share = setShareOptIn(grant);
+  if (!share.ok) throw new Error(share.message);
+  catalogue.withShareAllowed = (_, enqueue, frame) => withShareGateDecision({ ...grant, ...frame }, enqueue);
+  send('term.open', { ch: 2, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: share.entry.shareRevision });
+  send('credit', credit);
+  for (let i = 0; i < 50 && !sent.includes('term.opened'); i++) await tick();
+  expect(sent).toContain('term.opened');
+  expect(clearShareOptIn(sid, grant).ok).toBe(true);
+  disk.fsyncs = 0;
+  for (let i = 0; i < 200 && !sent.includes('term.close'); i++) await new Promise(r => setTimeout(r, 10));
+  const afterOpened = sent.slice(sent.indexOf('term.opened') + 1);
+  expect(afterOpened.indexOf('err')).toBeGreaterThanOrEqual(0);
+  expect(afterOpened.indexOf('term.close')).toBeGreaterThan(afterOpened.indexOf('err'));
+  expect(disk.fsyncs).toBe(0);
+  expect(bridge.activeChannelCount()).toBe(0);
+});
+
+it('closes withdrawn channels with their notice on recheck', async () => {
+  const { bridge, page, withdraw } = observer();
+  const { heard, types } = await page(2);
+  withdraw();
+  bridge.closeWithdrawnChannels();
+  expect(types().slice(-2)).toEqual(['err', 'term.close']);
+  expect(heard.find(r => r.t === 'err')).toMatchObject({ code: 'excluded' });
+  expect(bridge.activeChannelCount()).toBe(0);
+});
+
+it('rechecks channels before the link cuts itself when serving stops', async () => {
+  const { bridge, withdraw } = observer();
+  const box = createRemoteAgentSandbox();
+  vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
+  try {
+    const { client, send, sent, renew } = await rollingLink({ terminalConsumer: bridge }, 120_000, box);
+    send('term.open', { ch: 2, sid: 'session', mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: 'rev' });
+    send('credit', credit);
+    for (let i = 0; i < 50 && !sent.includes('term.opened'); i++) await tick();
+    expect(sent).toContain('term.opened');
+    withdraw();
+    disableRemoteControlServing(box.root, epoch);
+    // The fixture endpoint is legacy /trunk, so no PairingRenewal retry exists
+    // (trunk-client only creates one for /trunk/v1); the site's next
+    // authority.renew is the running-link path that rechecks serving
+    // (#qualifyClock -> #renewalEnabled -> disabled cut).
+    renew(9800);
+    await tick();
+    expect(sent.slice(-2)).toEqual(['err', 'term.close']);
+    expect(client.getState()).toBe('disabled');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('sends the withdrawal notice after an automatic agent loses its permission', async () => {
+  const { bridge, withdraw } = observer();
+  let selected = true;
+  const { client, send, sent, advance, renew } = await rollingLink({
+    terminalConsumer: bridge,
+    automatic: { selected: () => selected, bootDeadline: 1_000_000 },
+    clockSampler: { sample: async () => ({ ok: true, sample: { utcMs: epoch, bootTimeMs: 100_000, utcErrorBoundMs: 10 } }) },
+  });
+  renew(7800);
+  await tick();
+  send('term.open', { ch: 2, sid: 'session', mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: 'rev' });
+  send('credit', credit);
+  for (let i = 0; i < 50 && !sent.includes('term.opened'); i++) await tick();
+  expect(sent).toContain('term.opened');
+  withdraw();
+  selected = false;
+  // The kill watchdog is the next cut: it must close the channel with its
+  // notice before tearing the link down, even without permission to serve.
+  advance(500);
+  expect(sent.slice(-2)).toEqual(['err', 'term.close']);
+  expect(client.getState()).toBe('disabled');
 });

@@ -45,7 +45,7 @@ describe('workspaces_list host tool dispatch', () => {
       .toEqual(['artifacts_ensure', 'artifacts_get', 'artifacts_list', 'artifacts_publish', 'workspaces_list']);
     expect([...(await transport.ready).tools.keys()])
       .toEqual(['artifacts_ensure', 'artifacts_get', 'artifacts_list', 'artifacts_publish']);
-    expect(APP_P1_MANIFEST_DIGEST).toBe('3e0fe61279b5491b4af22a29b2fe1baac5d786ea29995b3c40fbd8134f9539c8');
+    expect(APP_P1_MANIFEST_DIGEST).toBe('ab0be04fee245fd227714e448682fb0d106b41cf77e6ba633e60483f61496d6a');
     expect(ports.workspaces).not.toHaveBeenCalled();
   });
 

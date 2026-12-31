@@ -9,7 +9,7 @@ the deploy contract in [`../../README.md`](../../README.md).
 | --- | --- | --- |
 | StatefulSet | `remote-postgres` | 1 replica, `postgres:17-alpine` by digest, PVC `data-remote-postgres-0` 5Gi RWO on the default class |
 | Service | `remote-postgres` | ClusterIP, 5432, reachable in the namespace only |
-| CronJob | `remote-pgbackup` | daily 02:30 UTC; the `dump` initContainer runs `pg_dump -Fc` on `postgres:17-alpine`, the server's own major version, proves the archive reads back whole and records its size, its sha256 and the per-table row counts — all of them in the dump's own exported snapshot; the `backup` container is the pinned toolbox, uploads `remote-<UTC stamp>-<job pod>.dump` plus its `.manifest`, and keeps the 14 newest dumps; a run is a single pod, and a finished one is deleted with its Job an hour later |
+| CronJob | `remote-pgbackup` | daily at 04:00 America/Toronto; the `dump` initContainer runs `pg_dump -Fc` on `postgres:17-alpine`, the server's own major version, proves the archive reads back whole and records its size, its sha256 and the per-table row counts — all of them in the dump's own exported snapshot; the `backup` container is the pinned toolbox, uploads `remote-<UTC stamp>-<job pod>.dump` plus its `.manifest`, and keeps the 14 newest dumps; a run is a single pod, and a finished one is deleted with its Job an hour later |
 
 The pod carries `app.kubernetes.io/component: postgres`, which is what the
 platform `postgres-ingress` NetworkPolicy selects: TCP 5432 in from pods labelled
@@ -89,7 +89,7 @@ pod is running, so do their limits: `500m + 500m + 500m + 500m` is 2000m of the 
 CPU limit, exactly the quota, and 1792Mi of the 2Gi memory limit. A migration pod
 in flight at that instant makes the CPU limit `2250m` of 2, and the second backup
 pod then waits for it to finish. That, not the retention accounting, is why the
-manual proof belongs outside the 02:30 UTC window; the retention logic of both
+manual proof belongs outside the 04:00 Toronto window; the retention logic of both
 runs is safe when they do overlap.
 
 ## Secrets
@@ -268,7 +268,7 @@ finds it gone and the previous bullet covers it. One race is left and it is not 
 data risk: a run that listed before the other uploaded can see 15 keys in its
 final listing and fail that count assertion — nothing younger than its cutoff was
 deleted, and the next schedule trims the extra key. Keep the manual proof out of
-the 02:30 UTC window, for that reason and for the one given in
+the 04:00 Toronto window, for that reason and for the one given in
 [Quota fit](#quota-fit).
 
 Verify the objects with any S3 client. The Secret's key names map to what `s5cmd`
@@ -309,7 +309,7 @@ can prove it accepts what this Job asks of it: the family listing
 `s3 ls "s3://$S3_BUCKET/${S3_PREFIX}<key>"` that supplies the size when the family
 listing carries none, and `rm` of an older key. Qualifying those three live with
 that key is part of the preprod activation checklist: the operator runs them on
-the first apply, instead of leaving a scheduled run at 02:30 UTC to discover a
+the first apply, instead of leaving a scheduled run at 04:00 Toronto time to discover a
 policy that refuses one. Run both listing forms by hand — the second with a real
 key taken from the first — then the manual backup above:
 

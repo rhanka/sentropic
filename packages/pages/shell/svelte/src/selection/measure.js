@@ -39,8 +39,12 @@ function readLabel(item,steps){
 }
 
 export async function finishLabels(view,signal){
+  // Bound total slices as well as work per slice. Never save a truncated
+  // descriptor that would match different text on replay.
+  let remaining=8
   for(const [item,steps] of view.pending){
     do {
+      if (!remaining--) return false
       await new Promise(resolve=>setTimeout(resolve,0))
       if(signal.aborted || view.root!==document.body || !item.node.isConnected) return false
     } while(!readLabel(item,steps))

@@ -1690,6 +1690,10 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   for (const event of nodeToApp.slice(2, 6)) emit(event);
   // The first turns show together, after a moment of quiet.
   await new Promise(resolve => setTimeout(resolve, QUIET_MS + 20));
+  for (let turn = 0; turn < 40 && !f.root.querySelector('[data-role=user] .st-chatMessage__text'); turn += 1) {
+    await paint();
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
   await paint();
   assert.equal(input.value, '');
   assert.equal(f.root.querySelector('[data-role=user] .st-chatMessage__text')?.textContent, text);
@@ -1739,7 +1743,7 @@ test('mobile UI through HTTP and the controlled broker answers a command once, a
   const quiet = async () => { await new Promise(resolve => setTimeout(resolve, QUIET_MS + 20)); await paint(); };
   const [socket] = f.sockets;
   socket.ready();
-  socket.emit(snapshotPart(1, 'desk', 's', [{ ...work, sid }]));
+  socket.emit(snapshotPart(1, 'desk', 's', [{ ...work, sid, cliHost: 'claude' }]));
   socket.emit(snapshotEnd(2, 'desk', 's'));
   openConversation(f.root, work.name!).click();
   socket.emit({ ...opened, sid, chatViewRef: ref });

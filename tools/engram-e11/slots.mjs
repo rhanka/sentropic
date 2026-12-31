@@ -32,7 +32,7 @@ export function slots({ receipt: r, engram, mesh, source, c6, locks, driver, ci,
 export const handoff = {
   finalManifest: { status: 'PENDING', owner: 'gr-conductor', reason: 'Candidate slots resolved; final acceptance requires reserved stable bytes and release/receiving ACKs.' },
   publishedBytes: { status: 'PENDING', reason: 'No publication authorized; re-download exact final versions and verify archive/integrity/contract bytes.' },
-  producerC9: { status: 'PENDING', owner: 'Engram producer via gr-conductor', reason: 'Explicit C9 ACK must name final tuple SHA-256, C6 declaration hash and 1.0.0 supersession dff737ced37d801ef48bb4d7088fc4fbc92021d21fe2034ff33ea643b49bec28 → dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee (additive intentHash, #821).' },
+  producerC9: { status: 'PENDING', owner: 'Engram producer via gr-conductor', reason: 'Explicit C9 ACK must name final tuple SHA-256, C6 declaration hash and 1.0.0 supersession dff737ced37d801ef48bb4d7088fc4fbc92021d21fe2034ff33ea643b49bec28 → dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee (additive intentHash, #821), then dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee → 56225f52c736ecc90ffe25dca7fee7cce144f75bf43bed4c7ab5190b79dd3cd9 (rename).' },
   receiving: { status: 'PENDING', owner: 'Sentropic/L5 receiver', reason: 'Independent receiving ACK must identify the identical final tuple and installed locks.' },
   reservation: { status: 'PENDING', version: '0.24.0', reason: 'Recheck registry availability and release authority immediately before finalization.' },
   mainPr: { status: 'PENDING', reason: 'Conductor prepares final main PR, exact-head CI and CI-only publication after acceptance.' },

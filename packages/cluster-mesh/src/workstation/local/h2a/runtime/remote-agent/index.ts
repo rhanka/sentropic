@@ -86,6 +86,7 @@ export {
   presenceCatalogueSid,
   type ProjectJoinedRowInput
 } from "./catalogue.js";
+export { rowAbilities, type RowAbilities, type RowFacts } from "./row-abilities.js";
 export {
   catalogueRowsEqual,
   planCatalogueUpdate,

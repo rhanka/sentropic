@@ -20,10 +20,10 @@ const atLeast = (version: string, floor: string): boolean => {
 };
 
 test('comments runtime dependencies live in the single Pages package', () => {
-  assert.equal(manifest.dependencies['@sentropic/cluster-mesh'], '0.45.0');
+  assert.equal(manifest.dependencies['@sentropic/cluster-mesh'], '0.57.0');
   assert.equal(manifest.dependencies['@sentropic/comments'], '0.4.0');
   assert.equal(manifest.dependencies.pg, '8.23.1');
-  assert.equal(lock.packages['node_modules/@sentropic/cluster-mesh']?.version, '0.45.0');
+  assert.equal(lock.packages['node_modules/@sentropic/cluster-mesh']?.version, '0.57.0');
   assert.equal(lock.packages['node_modules/@sentropic/comments']?.version, '0.4.0');
 });
 
@@ -47,6 +47,7 @@ test('mcp-auth and jose satisfy the cluster-mesh module catalog (mcp-auth >=0.2.
     '@sentropic/cluster-mesh': {
       '@sentropic/design-system-svelte': '$@sentropic/design-system-svelte',
       '@modelcontextprotocol/sdk': '$@modelcontextprotocol/sdk',
+      '@hono/node-server': '2.1.13',
     },
   });
 });

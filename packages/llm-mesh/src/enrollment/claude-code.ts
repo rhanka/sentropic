@@ -1,4 +1,5 @@
 import type { ConfigResolver } from '../service/facade.js';
+import { createHash } from 'node:crypto';
 import { generateNonce, generatePkcePair } from './pkce.js';
 import type {
   CompleteEnrollmentInput,
@@ -38,6 +39,23 @@ const BUNDLED_PROFILE: ClaudeOAuthProfile = {
   source: 'https://registry.npmjs.org/@anthropic-ai/claude-code/2.1.296',
 };
 const failure = (reason: string): Error => new Error(`Claude enrollment: ${reason}; reauthenticate`);
+
+/** Public client registration for the manual PKCE flow. No native client fallback. */
+export function claudeDirectProfile(clientId: string) {
+  if (typeof clientId !== 'string' || !/^[A-Za-z0-9._-]{3,128}$/.test(clientId)
+    || clientId.toLowerCase() === BUNDLED_PROFILE.clientId) throw failure('a dedicated application client ID is required');
+  return {
+    id: 'claude-direct-v1-' + createHash('sha256').update(clientId).digest('hex'),
+    clientId,
+    authorizationUrl: BUNDLED_PROFILE.authorizationUrl,
+    tokenUrl: BUNDLED_PROFILE.tokenUrl,
+    redirectUri: BUNDLED_PROFILE.redirectUri,
+    authorizationScopes: ['user:inference'],
+    refreshScopes: ['user:inference'],
+    requiredScopes: ['user:inference'],
+    source: 'https://platform.claude.com/docs/en/api/messages',
+  };
+}
 // Only local preparation failures may permit replaying the same refresh grant.
 export class ClaudeRefreshPreparationError extends Error {
   constructor() { super('Claude refresh preparation failed; retry later'); }

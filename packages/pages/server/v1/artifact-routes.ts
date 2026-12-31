@@ -6,11 +6,20 @@ import { McpAuthError, type McpAuth } from '@sentropic/mcp-auth';
 import { userKeyFor } from '../adapters/s3.ts';
 import type { SiteActor } from '../ports.ts';
 import { largeBodyBytes, maxEditedOtherBytes, maxEditedTextBytes } from '../body-admission.ts';
+import { setAccessTool } from './access-tool.ts';
 import type { createPagesArtifactApplication } from './artifact-application.ts';
 import { deleteConfirmationPath } from './delete-confirmation.ts';
-import { COMMENTS_LIST_TOOL_NAME, commentsListTool, commentsWriteTools, runCommentsList, runCommentsWrite,
-  type ArtifactComments, type CommentsWriteToolName } from './comments-tool.ts';
+import { COMMENTS_FOLLOW_TOOL_NAME, COMMENTS_LIST_TOOL_NAME, commentsFollowTool, commentsListTool, commentsWriteTools,
+  runCommentsFollow, runCommentsList, runCommentsWrite,
+  type ArtifactComments, type CommentsFollowPort, type CommentsWriteToolName } from './comments-tool.ts';
+import { deletePage } from './delete-page.ts';
+import { domainLanguage } from './domain-messages.ts';
+import { domainTools, getDomainTool, isDomainTool } from './domain-tool-definitions.ts';
+import { runDomainTool, type DomainTools } from './domain-tools.ts';
+import { inviteTools, isInviteTool, runInviteTool, type PageInvitations } from './invite-tool.ts';
 import { verifyPagesMcpActor } from './mcp-auth.ts';
+import type { PublicPages } from './public-pages.ts';
+import { runVisibilityTool, visibilityTool, withVisibility } from './visibility-tool.ts';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const uploadIdPattern = new RegExp(`^${uuid}$`);
@@ -20,6 +29,21 @@ export const pagesMcpPath = '/api/v1/mcp/apps/pages';
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const readScope = 'pages:artifacts:read';
 const writeScope = 'pages:artifacts:write';
+const simpleCycleInstructions = 'Pages publishes web pages. Existing page: call artifacts_list, take its artifactId and currentReleaseId. '
+  + 'New page: artifacts_ensure with a new bindingName and a title; the same bindingName returns the same page. '
+  + 'First version: artifacts_publish with files (one named index.html) and expectedCurrentReleaseId: null, then give the user the stableUrl of the answer. '
+  + 'Change: artifacts_get_source, then artifacts_publish with edits (or all files) and expectedCurrentReleaseId = the releaseId just read. '
+  + 'Go back: artifacts_list_versions, then artifacts_revert with targetReleaseId and expectedCurrentReleaseId = currentReleaseId. '
+  + 'Delete: artifacts_delete with expectedCurrentReleaseId = currentReleaseId answers confirmation_required. '
+  + 'Give managementUrl to the user and wait: only the user may open it and approve, never you, even with a browser tool. '
+  + 'When the user says it is done, repeat the same call with the same idempotencyKey plus confirmationRef. '
+  + 'confirmation_invalid: not approved yet, or an argument changed. '
+  + 'confirmation_expired: repeat without confirmationRef to get a new link. '
+  + 'Lost answer: repeat the identical call with the same idempotencyKey. '
+  + 'conflict or confirmation_stale: read again, then use a new idempotencyKey. '
+  + 'access_denied on every call: ask the user to sign in once on the Pages site. '
+  + 'After each publication, do what `listening` says, so that the owner\'s comments reach you. '
+  + 'When the user asks you to process the comments of a page, call artifacts_comments_list with waiting: true, act, then answer each thread with its `seen`.';
 
 type Application = ReturnType<typeof createPagesArtifactApplication>;
 type Actor = SiteActor & { scopes: readonly string[] };
@@ -32,7 +56,7 @@ export type ReadJson = <T>(take: (input: Record<string, unknown>, again: () => v
 export type PagesArtifactHost = Pick<Application, 'profile' | 'confirmation' | 'upload'> & {
   storageScopeId: string;
   actor(request: Request): Promise<Actor | null>;
-  invoke(tool: ArtifactsToolName, args: unknown, actor: Actor): ReturnType<ArtifactApp['execute']>;
+  invoke(tool: ArtifactsToolName, args: unknown, actor: Actor, listVisibility?: boolean): ReturnType<ArtifactApp['execute']>;
 };
 
 const error = (status: number, code: string) => Response.json({ code }, { status });
@@ -60,22 +84,76 @@ function storageNeed(name: unknown, input: unknown): StorageNeed | undefined {
   }
 }
 
+const publishTools = new Set(['artifacts_publish', 'artifacts_publish_bundle',
+  'artifacts_publish_bundle_v2', 'artifacts_revert']);
+const listeningThen = {
+  on: 'If session is you, keep the command running, or start it again if it has ended. ' +
+    'If not, leave the other one in place unless the user asks.',
+  quiet: 'Start the command now, in the background. When it prints a public key, call artifacts_comments_follow with it. ' +
+    'When it ends, do what its last line says. No terminal: nothing to start.',
+  nobody: 'Start the command now, in the background. When it prints a public key, call artifacts_comments_follow with it. ' +
+    'When it ends, do what its last line says. No terminal: nothing to start.',
+  stopped: 'The owner stopped the sending on the page. Start nothing, and tell the user.',
+} as const;
+
+/**
+ * Adds `listening` to the answers of the four tools that publish, for the page
+ * owner alone, in the manner of withVisibility. A state that cannot be read
+ * leaves the answer unchanged: it never fails a publication.
+ */
+export async function withListening(tool: string, outcome: Awaited<ReturnType<ArtifactApp['execute']>>,
+  follow: CommentsFollowPort, actor: SiteActor, site: string) {
+  if (!outcome.ok || !publishTools.has(tool) || !follow.listeningFor) return outcome;
+  const body = outcome.result.body as Record<string, unknown> & { artifactId?: unknown };
+  if (typeof body?.artifactId !== 'string') return outcome;
+  const artifactId = body.artifactId;
+  const display = await follow.listeningFor(artifactId, actor).catch(() => null);
+  if (!display) return outcome;
+  const listening = {
+    state: display.state, session: display.session,
+    lastSeen: display.lastSeen === null ? null : new Date(display.lastSeen).toISOString(),
+    command: `cluster-mesh pages follow --site ${site} --page ${artifactId} --as <your instance> --once`,
+    then: listeningThen[display.state],
+  };
+  return { ...outcome, result: { ...outcome.result, body: { ...body, listening } } };
+}
+
 export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false,
-  mcpAuth: McpAuth | null = null, comments: ArtifactComments | null = null) {
+  mcpAuth: McpAuth | null = null, comments: ArtifactComments | null = null,
+  invitations: PageInvitations | null = null, publicPages: PublicPages | null = null,
+  follow: CommentsFollowPort | null = null, domains: DomainTools | null = null) {
   const uploadPageEnabled = (name: ArtifactsToolName) => browserUpload || name !== 'artifacts_create_upload_page';
   const allowedDuringCutover = (name: ArtifactsToolName) =>
     scopeFor(name) === readScope && name !== 'artifacts_lookup_people';
   const manifest = createArtifactsManifest({ profile: host.profile, displayName: 'Pages' });
+  // The Pages profile requires the compare-and-swap release on these three tools; the listed schema says so here only.
+  const casRequired = new Set(['artifacts_publish', 'artifacts_delete', 'artifacts_revert']);
+  // Pages-local descriptions for clients that ignore `instructions`; the shared definitions stay frozen.
+  const localDescriptions: Partial<Record<ArtifactsToolName, string>> = {
+    artifacts_ensure: 'Pages: create a new page or find the existing page with the same bindingName. '
+      + 'Give bindingName and idempotencyKey; a new page also takes a title. The same bindingName returns the same page; '
+      + 'if that page was deleted the answer is gone: use a new bindingName.',
+    artifacts_delete: 'Pages: ask to permanently delete a page. Call with artifactId, expectedCurrentReleaseId '
+      + '(the current release) and idempotencyKey: the answer is confirmation_required with a managementUrl. '
+      + 'Give that URL to the user and wait: only the user may open it and approve, never you, even with a browser tool. '
+      + 'When the user says it is done, repeat the same call with the same idempotencyKey plus confirmationRef.',
+  };
   const tools = new Map((manifest.tools as readonly { name: ArtifactsToolName }[]).map(({ name }) => {
-    const { description, inputSchema, outputSchema, mutability } = ARTIFACTS_TOOL_DEFINITIONS[name];
-    return [name, { name, description, inputSchema, outputSchema, annotations: {
+    const { outputSchema, mutability } = ARTIFACTS_TOOL_DEFINITIONS[name];
+    const base = name === 'artifacts_set_access' ? setAccessTool : ARTIFACTS_TOOL_DEFINITIONS[name];
+    const { inputSchema } = base;
+    const description = localDescriptions[name] ?? base.description;
+    const listedSchema = casRequired.has(name) ? { ...inputSchema,
+      required: [...new Set([...(inputSchema.required as string[] ?? []), 'expectedCurrentReleaseId'])] } : inputSchema;
+    return [name, { name, description, inputSchema: listedSchema, outputSchema, annotations: {
       readOnlyHint: mutability === 'read-only', destructiveHint: name === 'artifacts_delete',
     } }] as const;
   }));
 
   // Pages-local tools. The list is read-only, so it stays available during the read-only cutover; the others do not.
-  const commentTools = new Map<string, { name: string }>([commentsListTool, ...commentsWriteTools].map((tool) => [tool.name, tool]));
-  const commentScope = (name: string) => name === COMMENTS_LIST_TOOL_NAME ? readScope : writeScope;
+  const localTools = new Map<string, { name: string }>([commentsListTool, commentsFollowTool, ...commentsWriteTools,
+    ...inviteTools, ...(publicPages ? [visibilityTool] : [])].map((tool) => [tool.name, tool]));
+  const localScope = (name: string) => name === COMMENTS_LIST_TOOL_NAME || name === getDomainTool ? readScope : writeScope;
 
   // The place for large bodies also covers bytes read from the storage. A call whose files are known to
   // be small does without it, so that it never waits: a small staged file, a revert to a small release or
@@ -146,18 +224,23 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     const reply = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
     const version = request.headers.get('mcp-protocol-version');
     if (version && !protocolVersions.includes(version)) return error(400, 'invalid_protocol_version');
+    const language = domainLanguage(request.headers.get('accept-language'));
+    const availableDomains = domains && publicPages ? domainTools(language) : [];
     switch (message.method) {
       case 'initialize': return reply({ protocolVersion: typeof args.protocolVersion === 'string' &&
         protocolVersions.includes(args.protocolVersion) ? args.protocolVersion : protocolVersions[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'pages', version: manifest.version } });
+      capabilities: { tools: {} }, instructions: simpleCycleInstructions,
+      serverInfo: { name: 'pages', version: manifest.version } });
       case 'ping': return reply({});
-      case 'tools/list': return reply({ tools: [...tools.values(), ...commentTools.values()].filter(({ name }) => commentTools.has(name) ?
-        actor.scopes.includes(commentScope(name)) && (!readOnly || commentScope(name) === readScope) :
-        actor.scopes.includes(scopeFor(name as ArtifactsToolName)) && (!readOnly || allowedDuringCutover(name as ArtifactsToolName)) &&
-        uploadPageEnabled(name as ArtifactsToolName)) });
+      case 'tools/list': return reply({ tools: [
+        ...[...tools.values()].filter(({ name }) => actor.scopes.includes(scopeFor(name)) &&
+          (!readOnly || allowedDuringCutover(name)) && uploadPageEnabled(name)),
+        ...[...localTools.values(), ...availableDomains].filter(({ name }) =>
+          actor.scopes.includes(localScope(name)) && (!readOnly || localScope(name) === readScope)),
+      ] });
       case 'tools/call': {
-        if (typeof args.name === 'string' && commentTools.has(args.name)) {
-          const scope = commentScope(args.name);
+        if (typeof args.name === 'string' && (localTools.has(args.name) || availableDomains.some(({ name }) => name === args.name))) {
+          const scope = localScope(args.name);
           if (!actor.scopes.includes(scope)) {
             if (mcpAuth) {
               return mcpAuth.challenge(new McpAuthError(403, 'insufficient_scope',
@@ -166,8 +249,20 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
             return error(403, 'insufficient_scope');
           }
           if (readOnly && scope === writeScope) return error(503, 'pages_read_only');
-          const deps = { get: (artifactId: string) => host.invoke('artifacts_get', { artifactId }, actor), comments, signal: request.signal };
-          const outcome = await (args.name === COMMENTS_LIST_TOOL_NAME ? runCommentsList(args.arguments ?? {}, actor, deps)
+          // The tool above already passed its own scope gate; artifacts_get alone would refuse
+          // a write-only token before its write permission can be read.
+          const readingActor = actor.scopes.includes(readScope) ? actor : { ...actor, scopes: [...actor.scopes, readScope] };
+          const get = (artifactId: string) => host.invoke('artifacts_get', { artifactId }, readingActor);
+          const deps = { get, comments, follow, signal: request.signal };
+          const site = new URL(request.url).origin;
+          const outcome = await (isInviteTool(args.name)
+            ? runInviteTool(args.name, args.arguments ?? {}, actor, { get, invitations, site })
+            : domains && publicPages && isDomainTool(args.name) ? runDomainTool(args.name, args.arguments ?? {}, actor, {
+              get, checkAccount: () => host.invoke('artifacts_list', { limit: 1 }, readingActor), domains, publicPages, language,
+            })
+            : publicPages && args.name === visibilityTool.name ? runVisibilityTool(args.arguments ?? {}, actor, publicPages, site)
+            : args.name === COMMENTS_LIST_TOOL_NAME ? runCommentsList(args.arguments ?? {}, actor, deps)
+            : args.name === COMMENTS_FOLLOW_TOOL_NAME ? runCommentsFollow(args.arguments ?? {}, actor, deps)
             : runCommentsWrite(args.name as CommentsWriteToolName, args.arguments ?? {}, actor, deps));
           return reply({ isError: !outcome.ok, structuredContent: outcome.body,
             content: [{ type: 'text', text: JSON.stringify(outcome.body) }] });
@@ -186,7 +281,9 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         const refused = need && await claimStorage(need, actor, turn);
         if (refused) return refused;
         const input = need ? await read(({ params }) => (params as Record<string, unknown>).arguments) : args.arguments;
-        const result = await host.invoke(name, input ?? {}, actor);
+        const answered = await host.invoke(name, input ?? {}, actor);
+        const visible = publicPages ? await withVisibility(name, answered, publicPages, userKeyFor(actor.iss, actor.sub)) : answered;
+        const result = follow ? await withListening(name, visible, follow, actor, new URL(request.url).origin) : visible;
         const projected = projectArtifactHttpOutcome(result, true).body;
         return reply({ isError: !result.ok, structuredContent: projected,
           content: [{ type: 'text', text: JSON.stringify(projected) }] });
@@ -320,6 +417,11 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       return mcp(request, actor, read, turn);
     }
     const actor = await host.actor(request);
+    // A person who opens the link, or presses its button, gets a page. The site posts to the same address and reads the status.
+    if (confirmationMatch && (method === 'GET' || (method === 'POST' && request.headers.get('sec-fetch-dest') === 'document'))) {
+      return deletePage(host.confirmation, confirmationMatch[1], { method, path, actor, readOnly,
+        language: request.headers.get('accept-language') });
+    }
     if (!actor) return path === pagesMcpPath
       ? new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } }) : error(401, 'unauthorized');
     if (path === pagesMcpPath) {
@@ -330,20 +432,9 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       if (!actor.scopes.includes(writeScope)) return error(403, 'forbidden');
       if (readOnly) return error(503, 'pages_read_only');
       if (uploadMatch) return browserUpload ? upload(request, actor, uploadMatch, read, turn) : error(503, 'browser_upload_unavailable');
-      const ref = confirmationMatch![1];
-      const actorId = userKeyFor(actor.iss, actor.sub);
-      if (method === 'POST') return await host.confirmation.approve(ref, actorId)
+      if (method !== 'POST') return error(405, 'method_not_allowed');
+      return await host.confirmation.approve(confirmationMatch![1], userKeyFor(actor.iss, actor.sub))
         ? new Response(null, { status: 204 }) : error(404, 'not_found');
-      if (method !== 'GET') return error(405, 'method_not_allowed');
-      const challenge = await host.confirmation.read(ref, actorId);
-      if (!challenge) return error(404, 'not_found');
-      return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Confirm page deletion</title>
-        <main><h1>Delete this page?</h1><p>Page <code>${challenge.artifactId}</code></p>
-        <p>This permanently removes access to the page and all its versions.</p>
-        <form method="post"><button>Confirm deletion</button></form></main></html>`, {
-        headers: { 'Content-Type': 'text/html; charset=utf-8',
-          'Content-Security-Policy': "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" },
-      });
     }
     if (method !== (name === 'artifacts_get' ? 'GET' : 'POST')) return error(405, 'method_not_allowed');
     if (!actor.scopes.includes(scopeFor(name))) return error(403, 'forbidden');
@@ -359,7 +450,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     const refused = need && await claimStorage(need, actor, turn);
     if (refused) return refused;
     const input = need ? await read(({ workspaceRef: _checked, ...given }) => given) : args;
-    const result = projectArtifactHttpOutcome(await host.invoke(name, input, actor), true);
+    const result = projectArtifactHttpOutcome(await host.invoke(name, input, actor,
+      name === 'artifacts_list' && publicPages !== null), true);
     return Response.json(result.body, { status: result.status });
   };
 }

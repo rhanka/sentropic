@@ -46,6 +46,8 @@ const CLASSIFIED: Readonly<Record<string, Kind>> = {
   'trunk/labels.ts#sanitizeTrunkLabel': 'detached',
   'trunk/labels.ts#trunkLabelJcsBytes': 'detached',
   'trunk/labels.ts#trunkLabelUtf8Bytes': 'detached',
+  // The byte bound canonicalizes the input by sorting a fresh key array. No owner edge.
+  'trunk/claude-change.ts#isClaudeFrame': 'detached',
   // link.ts — the owner's own commands.
   'trunk/link.ts#createTrunkLinkOwner': 'owner-command',
   'trunk/link.ts#TrunkLinkOwner.applyCredit': 'owner-command',
@@ -571,17 +573,42 @@ describe('RM-C §8 operational ownership closure', () => {
       'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#sanitizeTrunkLabel,TrunkCatalogueSourceRow [static-import]',
       'workstation/catalogue-privacy/types.ts -> trunk/index.ts#TrunkCatalogueSourceRow [static-import]',
       'workstation/conversation/adapters/contract.ts -> trunk/index.ts#SxData,SxDelivery,SxPermission [static-import]',
-      'workstation/conversation/answers.ts -> trunk/index.ts#SxDelivery,SxPermission [static-import]',
+      // Phone replies reuse the standard SX validation and canonical byte limit.
+      'workstation/conversation/answers.ts -> trunk/index.ts#isSxRecord,TRUNK_DAY1_RECORD_MAX_BYTES,trunkRecordJcsBytes,SxDelivery,SxPermission [static-import]',
       'workstation/conversation/approval.ts -> trunk/index.ts#SxApproval [static-import]',
+      // The change coordinator builds station replies and consumes orders using the shared wire contract.
+      'workstation/conversation/claude-change.ts -> trunk/claude-change.ts#claudeLabels,claudeOff,ClaudeDoubt,ClaudeFinal,ClaudeName,ClaudeOrder,ClaudeRefusal,ClaudeState,ClaudeToken [static-import]',
+      // Profile parsing uses the contract’s supported model names.
+      'workstation/conversation/claude-profile.ts -> trunk/claude-change.ts#claudeNames,ClaudeName [static-import]',
       'workstation/conversation/claude-turns.ts -> trunk/index.ts#SxData [static-import]',
       'workstation/conversation/history.ts -> trunk/index.ts#validateTrunkEnvelope,trunkRecordJcsBytes,TRUNK_DAY1_RECORD_MAX_BYTES [static-import]',
-      'workstation/conversation/index.ts -> trunk/index.ts#isSxRecord,isSxWatch [static-import]',
+      // Conversation ingress validates Claude frames before dispatch.
+      'workstation/conversation/index.ts -> trunk/index.ts#isClaudeFrame,isSessionFileRequest,isSessionOptionsQuery,isSxRecord,isSxWatch,SessionFileRequest,SessionFilesOption [static-import]',
       'workstation/conversation/journal.ts -> trunk/index.ts#acceptsSxWatch,isSxRecord,SxPermission,SxQualification,SxWatch,TRUNK_DAY1_RECORD_MAX_BYTES,trunkRecordJcsBytes [static-import]',
-      'workstation/conversation/stream.ts -> trunk/index.ts#SxPermission,SxWatch [static-import]',
+      'workstation/conversation/session-file-text.ts -> trunk/index.ts#SESSION_FILE_TEXT_BYTES,TRUNK_TERM_IN_MAX_RAW_BYTES,SessionFileRefusal,SessionFileType [static-import]',
+      // The session stream routes typed Claude queries and orders to the station coordinator.
+      'workstation/conversation/stream.ts -> trunk/index.ts#ClaudeInbound,SxPermission,SxWatch [static-import]',
       'workstation/conversation/wait-notices.ts -> trunk/index.ts#SxPermission [static-import]',
-      'workstation/conversation/wire-screen.ts -> trunk/index.ts#isSxRecord,sanitizeTrunkLabel,SxEvent [static-import]',
+      // Screen output validates outgoing station frames before publishing.
+      'workstation/conversation/wire-screen.ts -> trunk/claude-change.ts#isClaudeFrame [static-import]',
+      'workstation/conversation/wire-screen.ts -> trunk/index.ts#isSessionFileResponse,isSessionOptionsState,isSxRecord,sanitizeTrunkLabel,trunkLabelJcsBytes,trunkLabelUtf8Bytes,SxEvent [static-import]',
       'workstation/conversation/wire-text.ts -> trunk/index.ts#SxData,SxEvent [static-import]',
       'workstation/link/node-adapter.ts -> trunk/index.ts#createTrunkLinkOwner,TrunkAttachmentScope,TrunkInboundResult,TrunkLinkCapability,TrunkLinkOwner,TrunkLinkPhase,TrunkLinkTermination,TrunkOutboundResult,TrunkTransport [static-import]',
+      'workstation/local/h2a/runtime/remote-agent/file-directory.ts -> trunk/index.ts#sessionFileId,sessionFileName [static-import]',
+      'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SESSION_FILE_MAX_BYTES,SESSION_FILE_MAX_COUNT,SESSION_FILE_PIECE_BYTES,SESSION_IMAGE_MAX_BYTES,SessionFilePiece,SessionFileRefusal,SessionFileReply,SessionFileStart,SessionFileType [static-import]',
+      'workstation/local/h2a/runtime/remote-agent/file-types.ts -> trunk/index.ts#SessionFileType [static-import]',
+      'workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts -> trunk/index.ts#SESSION_FILE_MAX_BYTES,SESSION_FILE_MAX_COUNT,SessionFileReply,SessionFilesOption [static-import]',
+      // Type only: the terminal input adapter uses the shared order, outcome and refusal types.
+      'workstation/local/h2a/runtime/remote-agent/terminal-input.ts -> trunk/claude-change.ts#ClaudeFinal,ClaudeOrder,ClaudeRefusal [static-import]',
+      // The trunk client recognizes validated Claude frames for relay.
+      'workstation/local/h2a/runtime/remote-agent/trunk-client.ts -> trunk/claude-change.ts#isClaudeFrame [static-import]',
+      // The relay contract uses the shared frame validator and byte bound.
+      'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/claude-change.ts#CLAUDE_FRAME_BYTES,isClaudeFrame [static-import]',
+      'workstation/local/h2a/runtime/remote-agent/types.ts -> trunk/index.ts#sessionFileId [static-import]',
+      // The portfolio record keeps its names within the bounds of the row labels.
+      'workstation/portfolio/record.ts -> trunk/index.ts#trunkLabelJcsBytes,trunkLabelUtf8Bytes,TRUNK_LABEL_MAX_JCS_BYTES,TRUNK_LABEL_MAX_UTF8_BYTES [static-import]',
+      // The picker maps terminal rows to the contract’s model names and effort tokens.
+      'workstation/terminal/claude-picker.ts -> trunk/claude-change.ts#claudeLabels,claudeNames,ClaudeName,ClaudeToken [static-import]',
     ]);
     // A reference that looks operational must resolve; a broken one is a hole.
     expect(MODEL.unresolved.map((reference) =>

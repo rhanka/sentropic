@@ -1,3 +1,4 @@
+import { isClaudeFrame } from "../../../../../trunk/claude-change.js";
 /**
  * LH-07 outbound trunk client.
  *
@@ -231,6 +232,8 @@ export interface TrunkCatalogueSource {
   stopWatch(): void;
   applyRevokedInstances(ids: readonly string[]): void;
   setInstanceStatus(instanceId: string, status: "live" | "revoked"): void;
+  /** Sids whose share is currently admitted; null when unreadable. Absent sources do not filter. */
+  currentShareSids?(): readonly string[] | null;
 }
 
 export interface TrunkChannelContext {
@@ -242,6 +245,7 @@ export interface TrunkChannelContext {
   /** Like `sendControl`, but answers the encoded bytes of the record. Zero: not sent. */
   sendMeasured(record: Record<string, unknown>, current: Current): number;
   authorized(): Promise<boolean>;
+  fileControlAllowed?(): boolean;
   close(): void;
 }
 
@@ -267,10 +271,12 @@ export interface TrunkTerminalConsumer {
   onCredit?(ch: number, available: CreditAvailability): void;
   onRecord?(ch: number, record: TrunkTerminalRecord): void;
   /** The site asks for the conversation of an open channel, or grants more credit. */
-  onConversationWatch?(ch: number, record: TrunkConversationRecord): void;
+  onConversationWatch?(ch: number, record: TrunkConversationRecord, changeAllowed?: boolean): void;
   /** Stop readers synchronously and report when their file operations finish. */
   stopConversations?(): Promise<void>;
   releaseAllLeases?(budgetMs: number): Promise<unknown>;
+  /** Close every open channel whose share is gone, with its notice, before this link is cut. */
+  closeWithdrawnChannels?(): void;
   onClose?(ch: number, reason: "peer-close" | "link"): void;
   onLinkLost?(info: { readonly linkGeneration: number; readonly reason: string; readonly at: number }): void;
   onLinkTerminated?(info: { readonly cause: TrunkLinkTerminationCause; readonly at: number }): void;
@@ -309,7 +315,7 @@ export interface TrunkContractProvider {
   readonly maxTermOutRawBytes?: number;
   readonly maxRecordBytes?: number;
   encodeFrame(record: TrunkRecord | Record<string, unknown>): Uint8Array;
-  decodeFrame(frame: Uint8Array | string): { readonly ok: true; readonly record: TrunkRecord; readonly encodedBodyBytes: number } | { readonly ok: false; readonly code: string };
+  decodeFrame(frame: Uint8Array | string): { readonly ok: true; readonly record: TrunkRecord; readonly encodedBodyBytes: number } | { readonly ok: false; readonly code: string; readonly discardedSequence?: number };
   canonicalAuthBytes(payload: TrunkAuthPayload): Uint8Array;
   canonicalInstanceBindBytes(payload: TrunkInstanceBindPayload): Uint8Array;
   canonicalStateRecordBytes(record: unknown): Uint8Array;
@@ -329,6 +335,7 @@ export interface TrunkContractProvider {
           readonly rows: readonly CatalogueSessionRow[];
           readonly truncatedRows: number;
           readonly cursor: unknown;
+          readonly excludeSids?: readonly string[];
           readonly nextCatSeq: number;
           readonly nextSeq: number;
         }
@@ -338,6 +345,7 @@ export interface TrunkContractProvider {
           readonly removes: readonly string[];
           readonly upserts: readonly CatalogueSessionRow[];
           readonly cursor: unknown;
+          readonly excludeSids?: readonly string[];
           readonly nextCatSeq: number;
           readonly nextSeq: number;
         }
@@ -602,6 +610,8 @@ type InFlightCatalogueSeries =
       readonly snapId: string;
       readonly projection: CatalogueProjection;
       cursor: unknown;
+      readonly sentSids: Set<string>;
+      sentEndTruncatedRows?: number;
     }
   | {
       readonly mode: "delta";
@@ -609,6 +619,8 @@ type InFlightCatalogueSeries =
       readonly removes: readonly string[];
       readonly upserts: readonly CatalogueSessionRow[];
       cursor: unknown;
+      readonly sentSids: Set<string>;
+      sentEndTruncatedRows?: number;
     };
 
 interface PendingAuthoritySnapshot {
@@ -1616,7 +1628,9 @@ export class TrunkClient {
     }
     // The last test and socket handoff run in one turn, inside the registered
     // send. Never queue a protected frame or spend its sequence on cancellation.
-    if ((current || guard === "catalogue") && !this.#mayServeAutomatically(conn)) return false;
+    // The notice carries no session content: it may still leave once an automatic agent has lost its permission.
+    const notice = partial.t === "err" || partial.t === "term.close";
+    if (!notice && (current || guard === "catalogue") && !this.#mayServeAutomatically(conn)) return false;
     if (current && this.#instanceManager?.isRegistryCorrupt()) return false;
     if (partial.t === "x-workstation-name" && (partial.ch !== 0 || !conn.watching ||
         typeof partial.name !== "string" ||
@@ -1655,6 +1669,11 @@ export class TrunkClient {
 
     const decoded = this.#opts.contract.decodeFrame(frame);
     if (!decoded.ok) {
+      if (conn.phase === "ready" && decoded.code === "invalid-claude-frame" &&
+          decoded.discardedSequence === conn.expectedInboundSeq) {
+        conn.expectedInboundSeq += 1;
+        return;
+      }
       this.#closeProtocolError(conn, decoded.code);
       return;
     }
@@ -1755,14 +1774,24 @@ export class TrunkClient {
       return;
     }
 
+    if (rec.t === "x-sx-claude") {
+      if (conn.phase === "ready" && !conn.queryWait && !conn.catalogueInvalid &&
+          conn.activeChannels.has(rec.ch) && isClaudeFrame(rec, "site-to-station")) {
+        this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec, !this.#pairing?.stepUpRequired);
+      }
+      return;
+    }
+
     // A probe accepts only the hello, the answer or a handshake refusal.
     if (rec.t.startsWith("x-") && !conn.queryWait) {
       if (rec.ch >= 2 && !conn.activeChannels.has(rec.ch)) {
         return this.#handleUnallocatedChannel(conn, rec);
       }
-      if ((rec.t === "x-sx-watch" || rec.t === "x-sx-history") && rec.ch >= 2 &&
+      if ((rec.t === "x-sx-watch" || rec.t === "x-sx-history" || rec.t === "x-sx-options" || rec.t === "x-sx-file") && rec.ch >= 2 &&
           conn.phase === "ready" && !conn.catalogueInvalid) {
-        this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec as TrunkConversationRecord);
+        if (rec.t === "x-sx-file") {
+          this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec, !this.#pairing?.stepUpRequired);
+        } else this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec as TrunkConversationRecord);
       }
       return;
     }
@@ -2679,6 +2708,8 @@ export class TrunkClient {
       sendMeasured: (record, current) =>
         active() && this.#sendRecord(conn, { ...record, ch }, { conversation: () => active() && current() }) ? conn.lastBodyBytes : 0,
       authorized: async () => active() && await this.#mayReadConversation(conn) && active(),
+      fileControlAllowed: () => active() && !this.#pairing?.stepUpRequired && !conn.catalogueInvalid &&
+        !conn.queryWait && this.#mayServeAutomatically(conn),
       close: () => { if (active()) this.closeChannel(ch); }
     };
 
@@ -2777,6 +2808,25 @@ export class TrunkClient {
     this.#pumpCatalogue(conn);
   }
 
+  // What the site holds after a series: only the rows actually sent. A row
+  // excluded from the unsent remainder was never delivered, so the next
+  // plan neither sends nor removes it; a row sent before its withdrawal
+  // stays in the delivered set so the next plan removes it.
+  #catalogueDeliveredAfter(series: InFlightCatalogueSeries, previous: CatalogueProjection | null): CatalogueProjection {
+    if (series.mode === "snapshot") {
+      return {
+        rows: series.projection.rows.filter(row => series.sentSids.has(row.sessionId)),
+        truncatedRows: series.sentEndTruncatedRows ?? series.projection.truncatedRows
+      };
+    }
+    const rows = new Map((previous?.rows ?? []).map(row => [row.sessionId, row]));
+    for (const sid of series.removes) rows.delete(sid);
+    for (const row of series.upserts) {
+      if (series.sentSids.has(row.sessionId)) rows.set(row.sessionId, row);
+    }
+    return { rows: [...rows.values()], truncatedRows: previous?.truncatedRows ?? series.projection.truncatedRows };
+  }
+
   #pumpCatalogue(conn: ActiveConnectionState): void {
     const contract = this.#opts.contract;
     if (!contract) return;
@@ -2791,12 +2841,40 @@ export class TrunkClient {
       if (conn.latest === null) {
         return;
       }
+      let latest: CatalogueProjection = conn.latest;
+
+      // Re-read admissions before every send: a list held for credit, or
+      // the unsent remainder of a series, must not carry a withdrawn row.
+      const shareSids = this.#opts.catalogue.currentShareSids?.();
+      const admitted = shareSids === undefined ? undefined : new Set(shareSids ?? []);
+      let excludeSids: readonly string[] | undefined;
+      if (admitted !== undefined) {
+        const keptRows = latest.rows.filter(row => admitted.has(row.sessionId));
+        if (keptRows.length !== latest.rows.length) latest = { rows: keptRows, truncatedRows: 0 };
+        // A failed read sends the empty list this once, but the kept rows
+        // stay for the next attempt instead of being forgotten for good.
+        if (shareSids !== null) conn.latest = latest;
+        excludeSids = [...new Set((conn.inFlight?.projection.rows ?? []).map(row => row.sessionId))]
+          .filter(sid => !admitted.has(sid));
+      }
 
       if (conn.inFlight === null) {
-        const sameRefusal = conn.refused !== null && planCatalogueUpdate(conn.refused, conn.latest).kind === "none";
+        const sameRefusal = conn.refused !== null && planCatalogueUpdate(conn.refused, latest).kind === "none";
+        // Withdrawn rows alone must not re-announce a refusal: filtering
+        // conn.refused by the same shares as `latest` above (a failed
+        // read counts as the empty set) must leave `latest` itself.
+        let refusedAfterWithdrawal = conn.refused;
+        if (refusedAfterWithdrawal !== null && admitted !== undefined) {
+          const keptRows = refusedAfterWithdrawal.rows.filter(row => admitted.has(row.sessionId));
+          if (keptRows.length !== refusedAfterWithdrawal.rows.length) {
+            refusedAfterWithdrawal = { rows: keptRows, truncatedRows: 0 };
+          }
+        }
+        const sameRefusalAfterWithdrawal = refusedAfterWithdrawal !== null &&
+          planCatalogueUpdate(refusedAfterWithdrawal, latest).kind === "none";
         if (sameRefusal && conn.catalogueRetry !== undefined) return;
 
-        const plan = planCatalogueUpdate(conn.delivered, conn.latest);
+        const plan = planCatalogueUpdate(conn.delivered, latest);
         if (plan.kind === "none") {
           return;
         }
@@ -2804,22 +2882,22 @@ export class TrunkClient {
         if (plan.kind === "snapshot") {
           const snapId = randomUUID();
           let metrics: { partCount: number; totalEncodedBytes: number };
-          try { metrics = contract.planCatalogueSnapshot({ nodeId: this.#opts.enrolment.nodeId, snapId, rows: conn.latest.rows, truncatedRows: conn.latest.truncatedRows }); }
+          try { metrics = contract.planCatalogueSnapshot({ nodeId: this.#opts.enrolment.nodeId, snapId, rows: latest.rows, truncatedRows: latest.truncatedRows }); }
           catch { metrics = { partCount: CATALOGUE_SNAPSHOT_MAX_PARTS + 1, totalEncodedBytes: CATALOGUE_SNAPSHOT_MAX_BYTES + 1 }; }
           if (
             metrics.partCount > CATALOGUE_SNAPSHOT_MAX_PARTS ||
             metrics.totalEncodedBytes > CATALOGUE_SNAPSHOT_MAX_BYTES
           ) {
             conn.delivered = null;
-            conn.refused = conn.latest;
+            conn.refused = latest;
             // A transient planning failure can leave an unchanged list silent.
             if (conn.catalogueRetry !== undefined) this.#opts.clock.clearTimeout(conn.catalogueRetry);
             conn.catalogueRetry = this.#opts.clock.setTimeout(() => {
               conn.catalogueRetry = undefined;
               if (this.#activeConn === conn && conn.refused && !this.#fenceIfExpired(conn)) this.#pumpCatalogue(conn);
             }, 60_000);
-            // Keep retrying silently until the projection changes or fits.
-            if (sameRefusal) return;
+            // Keep retrying silently until the projection changes beyond withdrawals or fits.
+            if (sameRefusal || sameRefusalAfterWithdrawal) return;
             // The peer retires every chat receiver on this error. End the
             // readers synchronously, leaving terminal channels and credit alone.
             if (!conn.catalogueInvalid) {
@@ -2848,16 +2926,18 @@ export class TrunkClient {
           conn.inFlight = {
             mode: "snapshot",
             snapId,
-            projection: conn.latest,
-            cursor: null
+            projection: latest,
+            cursor: null,
+            sentSids: new Set<string>()
           };
         } else {
           conn.inFlight = {
             mode: "delta",
-            projection: conn.latest,
+            projection: latest,
             removes: plan.removes,
             upserts: plan.upserts,
-            cursor: null
+            cursor: null,
+            sentSids: new Set<string>()
           };
         }
       }
@@ -2874,6 +2954,7 @@ export class TrunkClient {
               rows: series.projection.rows,
               truncatedRows: series.projection.truncatedRows,
               cursor: series.cursor,
+              ...(excludeSids !== undefined ? { excludeSids } : {}),
               nextCatSeq,
               nextSeq
             })
@@ -2883,12 +2964,13 @@ export class TrunkClient {
               removes: series.removes,
               upserts: series.upserts,
               cursor: series.cursor,
+              ...(excludeSids !== undefined ? { excludeSids } : {}),
               nextCatSeq,
               nextSeq
             });
 
       if (!prepared) {
-        conn.delivered = series.projection;
+        conn.delivered = this.#catalogueDeliveredAfter(series, conn.delivered);
         conn.inFlight = null;
         continue;
       }
@@ -2899,10 +2981,17 @@ export class TrunkClient {
       const sent = this.#sendRecord(conn, prepared.record as unknown as Record<string, unknown>, "catalogue");
       if (!sent) return;
       conn.credit.recordSentOutput(1, prepared.encodedBytes);
+      if (prepared.record.t === "cat.snapshot.part") {
+        for (const row of prepared.record.rows) series.sentSids.add(String(row.sid));
+      } else if (prepared.record.t === "cat.snapshot.end") {
+        series.sentEndTruncatedRows = prepared.record.truncatedRows;
+      } else if (prepared.record.t === "cat.delta") {
+        for (const row of prepared.record.upserts) series.sentSids.add(String(row.sid));
+      }
       conn.catSeq = nextCatSeq;
       if (prepared.record.t === "cat.snapshot.end") conn.catalogueInvalid = false;
       if (prepared.nextCursor === null || prepared.nextCursor === undefined) {
-        conn.delivered = series.projection;
+        conn.delivered = this.#catalogueDeliveredAfter(series, conn.delivered);
         conn.inFlight = null;
       } else {
         series.cursor = prepared.nextCursor;
@@ -2937,6 +3026,7 @@ export class TrunkClient {
         }
         if (!isRemoteControlEnabled(env) || this.#opts.automatic?.selected() === false) {
           if (readRemoteControlServingState(this.#opts.root).reason === "down" && this.#drainDownThroughWorker()) return;
+          this.#opts.terminalConsumer?.closeWithdrawnChannels?.();
           this.#terminalStopped = true;
           this.#clearReconnectTimer();
           this.#teardownConnection(conn, "remote-control-disabled", { notifyLoss: false });
@@ -3029,6 +3119,9 @@ export class TrunkClient {
     if (state === "revoked") this.#renewalFailure = "enrolment-revoked";
     if (state === "hard-expired") this.#renewalFailure = this.#expiryReason();
     if (state === "killed" || state === "disabled") this.#renewalFailure = undefined;
+    // On a disabled cut the notice must leave before the link does: let the
+    // bridge close every channel whose share is gone, with its notice.
+    if (state === "disabled" && conn && !conn.closed) this.#opts.terminalConsumer?.closeWithdrawnChannels?.();
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
     // A terminal cause is a DECIDED end -- superseded, revoked, killed, stopped

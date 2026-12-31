@@ -4,6 +4,7 @@ import { above, distinct, joined, projection, tellsAgain } from './model.ts';
 import type { Message, Permission, Projection } from './model.ts';
 import { connectChat } from './reader.ts';
 import type { ChatEvent, FeedState, Fields } from './reader.ts';
+import { fileOffer, type FileOffer } from './files.ts';
 
 export const QUALIFIED = 'installed-qualified';
 // A card keeps a link to the live source so a gesture cannot cross revisions.
@@ -13,6 +14,8 @@ export const revisionOf = (request: Permission) => revisions.get(request)?.();
 export const QUIET_MS = 150;
 const FIRST_MS = 1000;
 export const LONGEST_MS = 3000;
+/** The longest wait for what was written before: the workstation says a place, and the site can hold fewer events than that. */
+export const OWED_MS = 15_000;
 /** Another view can follow the one that the site closes. Until then nothing is erased. */
 export const CLOSED_MS = 3000;
 /** The older pages that one gesture can ask for, when the first ones are already on screen. */
@@ -27,6 +30,12 @@ interface Options {
   changed(): void;
   /** Each status and each receipt, once. */
   receipt(data: Fields): void;
+  /** A new message of the person has just come, live: no older page and no reading that is told again. */
+  said?(text: string, key: string): void;
+  /** A typed send left while the first reading was still buffered. */
+  trackEarlyEcho?(): boolean;
+  /** Where an identified input entered the transcript, even when read again. */
+  directEcho?(inputId: string, key: string): void;
 }
 
 /**
@@ -34,13 +43,15 @@ interface Options {
  * or a long absence the site tells the last turns again, and they take the place of the former ones at
  * once, under the older turns that are already read.
  */
-export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
+export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEarlyEcho, directEcho }: Options) {
   let state: FeedState = 'connecting';
   let view: string | undefined;
   // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
   // former one counts: another program can be there by now, and the site forgot these handles.
   let word: Fields | undefined;
+  let files: FileOffer | undefined;
   let generation = 0;
+  let place = {};
   // A complete replay may contain the same handle and revision. It must not
   // inherit a gesture still waiting for the previous view's control grant.
   const offerVersion = () => generation + '/' + (Number.isSafeInteger(word?.revision) ? word!.revision : '');
@@ -54,6 +65,13 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   let incoming: Projection | undefined;
   let quiet: ReturnType<typeof setTimeout> | undefined;
   let limit: ReturnType<typeof setTimeout> | undefined;
+  // The announced history still to come, even after the composer stops waiting for it.
+  let historyRemaining = 0;
+  // How many of those events still hold the composer closed.
+  let owed = 0;
+  let begun = false;
+  let overdue: ReturnType<typeof setTimeout> | undefined;
+  let owedLimit: ReturnType<typeof setTimeout> | undefined;
 
   // Above the live turns: the older pages of this view, and above them what was read before it.
   let earlier: ReturnType<typeof above> = { messages: [], near: true, shown: [] };
@@ -101,6 +119,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     if (!incoming) return;
     const shown = messages();
     const told = incoming.messages;
+    // The end of the conversation is still on its way: its turns would scroll by.
+    if (owed && (!forced || !told.length)) return;
     // An empty reading never erases a conversation. It is one once the source had the time to speak.
     if (!told.length && (shown.length || !incoming.capabilities || !forced)) return;
     // It has not come back yet to the last words on screen: drawn without them, a person would lose the line that they read.
@@ -118,11 +138,32 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   function settle() {
     clearTimeout(quiet);
     quiet = setTimeout(() => replace(false), QUIET_MS);
-    limit ??= setTimeout(() => { limit = undefined; replace(true); }, messages().length ? LONGEST_MS : FIRST_MS);
+    if (limit !== undefined) return;
+    limit = setTimeout(() => { limit = undefined; replace(true); changed(); }, owed || messages().length ? LONGEST_MS : FIRST_MS);
+    changed();
   }
 
-  function apply(event: ChatEvent) {
+  /** Without one more of them for a while, nobody waits for the others. A live event looks like one of them: it never moves the limit. */
+  function owe(count: number) {
+    clearTimeout(overdue);
+    owed = count;
+    if (!owed) {
+      clearTimeout(owedLimit);
+      owedLimit = undefined;
+      return;
+    }
+    const giveUp = () => { owe(0); replace(true); changed(); };
+    overdue = setTimeout(giveUp, LONGEST_MS);
+    owedLimit ??= setTimeout(giveUp, OWED_MS);
+  }
+
+  function apply(event: ChatEvent, liveUserMessage = false) {
     const { state, approvalId } = event.type === 'status' ? event.data : {};
+    if (state === 'session_options') {
+      files = fileOffer(event.data);
+      changed();
+      return;
+    }
     if (state === 'approval_offers') {
       const { approvalIds: ids } = event.data;
       const cards = (incoming ?? live).messages.flatMap(({ blocks }) => blocks.flatMap(block =>
@@ -137,19 +178,40 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     if (state === 'approval_required' && typeof approvalId === 'string') handles.add(approvalId);
     // What was told to a former view, and is told again to this one, counts from now on.
     if (!(incoming ?? live).apply(event)) { if (state) changed(); return; }
-    if (event.type === 'status') receipt(event.data);
+    // The first word of a new reading gives their number. A later one comes behind them.
+    if (state === 'capabilities') {
+      if (!begun) historyRemaining = Math.max(0, Number(event.data.liveBoundary ?? 1) - 1);
+      owe(begun ? 0 : historyRemaining);
+      begun = true;
+      // The time to wait counts from this word.
+      if (owed) { clearTimeout(limit); limit = undefined; }
+    } else if (!event.streamId.startsWith('view:')) {
+      begun = true;
+      if (historyRemaining) historyRemaining--;
+      if (owed) owe(historyRemaining);
+    }
+    if (state === 'user_message' && typeof event.data.inputId === 'string') {
+      directEcho?.(event.data.inputId, 'user:' + event.streamId);
+    }
+    if (event.type === 'status' && (state !== 'user_message' || liveUserMessage)) receipt(event.data);
     if (incoming) settle(); else changed();
+    return true;
   }
 
   function forgetWord() {
     generation++;
+    place = {};
     word = undefined;
+    files = undefined;
     handles = new Set();
   }
 
   function erase() {
     clearTimeout(closing);
     clearTimers();
+    owe(0);
+    historyRemaining = 0;
+    begun = false;
     forgetPages();
     forgetWord();
     earlier = { messages: [], near: true, shown: [] };
@@ -169,6 +231,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     state(value: FeedState) {
       clearTimeout(closing);
       if (value === 'closed') closing = setTimeout(() => { erase(); state = 'closed'; changed(); }, CLOSED_MS);
+      if (value === 'offline') place = {};
       state = value === 'closed' ? 'offline' : value;
       empty ||= value === 'unavailable' && !messages().length;
       changed();
@@ -178,20 +241,36 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       keepPages();
       if (!continued) {
         // The same turns told again, and nothing else: the thread does not move.
-        if (live.continues(events)) { clearTimers(); incoming = undefined; } else incoming = projection(truncated && events.length > 0);
+        if (live.continues(events)) { clearTimers(); incoming = undefined; } else {
+          incoming = projection(truncated && events.length > 0);
+          owe(0);
+          historyRemaining = 0;
+          begun = false;
+        }
       }
       for (const event of events) apply(event);
       if (incoming) settle();
     },
-    apply,
+    apply(event: ChatEvent, live: boolean) {
+      const key = 'user:' + event.streamId;
+      const fresh = live && !owed && event.type === 'status' && event.data.state === 'user_message' &&
+        !messages().some(message => message.key === key) && !incoming?.messages.some(message => message.key === key);
+      const pastHistory = historyRemaining === 0;
+      const identified = typeof event.data.inputId === 'string';
+      if (apply(event, fresh && identified) && fresh && pastHistory && !identified && event.data.truncated !== true && (!incoming || trackEarlyEcho?.())) {
+        said?.(String((event.data.message as Fields).content), key);
+      }
+    },
     receipt,
   };
 
+  /** A reading that told no turn in its time stays ready for the first one. Nobody waits for it. */
+  const awaited = () => incoming !== undefined && (incoming.messages.length > 0 || limit !== undefined || owed > 0);
   const older = (): OlderState => {
     const [top] = messages();
     if (!top || top.key === first) return 'none';
     if (answer === 'refused') return 'refused';
-    if (state !== 'live' || incoming || before === null) return 'none';
+    if (state !== 'live' || awaited() || before === null) return 'none';
     if (asking && shown) return 'loading';
     return answer ?? (before === undefined ? 'unknown' : 'offered');
   };
@@ -244,8 +323,10 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
           break;
         }
         before = page.before;
-        if (!page.messages.length) continue;
-        pages = [page.messages, ...pages];
+        // Beside a reading without a turn, the site does not know what is on screen: its page can hold a part of it.
+        const turns = incoming ? page.messages.filter(({ key }) => !live.messages.some((message) => message.key === key)) : page.messages;
+        if (!turns.length) continue;
+        pages = [turns, ...pages];
         if (earlier.messages.length) earlier = above(earlier.shown, joined([...pages, live.messages]));
         if (!earlier.messages.length && (!covered || messages()[0].key !== top.key)) break;
       }
@@ -253,10 +334,13 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       changed();
     },
     get messages() { return messages(); },
+    /** Another object as soon as the conversation is read again. */
+    get place() { return place; },
     /** The last message that came, also when it is not on screen yet. */
     get last() { return (incoming?.messages.length ? incoming : live).messages.at(-1); },
     get older() { return older(); },
     get capabilities() { return (incoming ?? live).capabilities; },
+    get files() { return state === 'live' || state === 'unavailable' ? files : undefined; },
     /** Whether this request can be answered here: the workstation shows its requests whole and takes the answers, and the site has this handle. */
     takes(request: Permission) {
       const { card, expiresAt } = request;
@@ -272,6 +356,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     get coming() { return limit !== undefined; },
     /** Some of them have come, and the screen does not show them yet. */
     get unseen() { return incoming !== undefined && incoming.messages.length > 0; },
+    /** What was written before still comes, also when a part of it is on screen: its last turn is not the one of now. */
+    get catchingUp() { return owed > 0; },
     /** Before the first word of the source, `connecting`. */
     get state(): FeedState {
       const { capabilities } = this;

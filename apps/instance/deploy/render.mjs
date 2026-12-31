@@ -1,8 +1,11 @@
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { readRemoteConfig } from '../../../packages/remote/src/config/startup.ts';
-import { decode, parseConfig } from '../config.ts';
+import { parsePagesPublicSettings } from '../../../packages/pages/server/validation.ts';
+import { parseReadPolicy } from '../../../packages/cluster-mesh/src/security/read-policy.ts';
+import { anyDomain, decode, parseConfig } from '../config.ts';
 import { remoteSettings } from '../uses/remote.ts';
+import { filesPart, readNginxFiles } from './files.mjs';
 import { migration } from './migration.mjs';
 import { rollout } from './rollout.mjs';
 
@@ -33,25 +36,36 @@ function flags(args) {
 
 const fields = ['REMOTE_OWNER_USER_ID', 'REMOTE_AUTH_ALLOWED_USER_IDS', 'REMOTE_PINNED_NODE_ID',
   'REMOTE_V1_EXPIRES_AT', 'REMOTE_UTC_ERROR_BOUND_MS'];
+const reportField = 'PAGES_REPORT_CONTACT';
+const policyField = 'PAGES_PUBLIC_READS_JSON';
+const domainsField = 'PAGES_OWN_DOMAINS';
 const placeholder = /(?:^|[._@-])(?:staged|gate|example|placeholder|dummy|change[-_]?me|replace[-_]?me|todo|tbd|from-the-receipt)(?:$|[._@-])|^0[-0]*$/i;
 
 function activation({ values, tier, rehearsal }) {
   let input;
   try { input = decode(readFileSync(values, 'utf8')); } catch { throw new Invalid('values'); }
   check(input && typeof input === 'object' && !Array.isArray(input), 'values');
-  for (const key of Object.keys(input)) check(fields.includes(key), /^[A-Za-z_]\w*$/.test(key) ? key : 'values');
+  for (const key of Object.keys(input)) check(fields.includes(key) || key === reportField || key === domainsField,
+    /^[A-Za-z_]\w*$/.test(key) ? key : 'values');
   for (const key of fields) {
     check(typeof input[key] === 'string' && input[key].trim(), key);
     if (!rehearsal) check(!placeholder.test(input[key]), key);
   }
   check(input.REMOTE_AUTH_ALLOWED_USER_IDS === input.REMOTE_OWNER_USER_ID, 'REMOTE_AUTH_ALLOWED_USER_IDS');
   if (tier === 'preprod') check(input.REMOTE_UTC_ERROR_BOUND_MS === '100', 'REMOTE_UTC_ERROR_BOUND_MS');
-  return Object.fromEntries(fields.map(key => [key, input[key]]));
+  const contact = input[reportField];
+  if (contact !== undefined) {
+    check(typeof contact === 'string' && contact.trim(), reportField);
+    if (!rehearsal) check(!placeholder.test(contact), reportField);
+  }
+  const ownDomains = input[domainsField];
+  check(ownDomains === undefined || ownDomains === 'pages-domains-' + tier, domainsField);
+  return { controlValues: Object.fromEntries(fields.map(key => [key, input[key]])), contact, ownDomains };
 }
 
 function bundle(options) {
   const { tier, digest } = options;
-  const values = activation(options);
+  const { controlValues, contact, ownDomains } = activation(options);
   const preprod = tier === 'preprod';
   const example = preprod ? 'preproduction' : 'production';
   const data = decode(readFileSync(new URL('../examples/' + example + '.json', import.meta.url), 'utf8'));
@@ -61,9 +75,23 @@ function bundle(options) {
   control.hosts = [prefix + 'remote.sent-tech.ca'];
   Object.assign(control.options, {
     REMOTE_MESH_ID: 'remote-' + tier, REMOTE_TENANT_ID: 'sentropic',
-    REMOTE_OIDC_ISSUER: issuer, REMOTE_OIDC_CLIENT_ID: 'remote', ...values,
+    REMOTE_OIDC_ISSUER: issuer, REMOTE_OIDC_CLIENT_ID: 'remote', ...controlValues,
   });
   site.options.OIDC_ISSUER = issuer;
+  try {
+    const policyFile = new URL('./public-reads/pages-public-content.v1.json', import.meta.url);
+    site.options[policyField] = JSON.stringify(parseReadPolicy(decode(readFileSync(policyFile, 'utf8'))));
+  } catch { throw new Invalid(policyField); }
+  if (site.options.PAGES_PUBLIC_BASE && site.options.PAGES_PUBLIC_BASE !== site.hosts[0]) {
+    site.options[reportField] = contact;
+    try { parsePagesPublicSettings(site.hosts[0], site.options); }
+    catch { throw new Invalid(reportField); }
+  }
+  if (ownDomains) {
+    site.options[domainsField] = ownDomains;
+    site.hosts.push(anyDomain);
+    site.refusedDomains = ['sent-tech.ca'];
+  }
   const text = JSON.stringify(data);
   const config = parseConfig(text);
   // Use the same identifier, UTC and 14-day activation checks as the SQL-backed broker.
@@ -77,9 +105,14 @@ function bundle(options) {
     throw new Invalid(field ?? 'config');
   }
   const namespace = 'sentropic-apps-remote-' + tier;
+  let files;
+  try {
+    const texts = readNginxFiles(tier);
+    files = texts ? filesPart(namespace, texts, dirname(config.modules[1].relay.socketPath)) : undefined;
+  } catch { throw new Invalid('files'); }
   return {
-    'migration.yaml': migration(namespace, config.migrations),
-    'rollout.yaml': rollout(namespace, digest, text, config),
+    'migration.yaml': migration(namespace, config.migrations, Boolean(ownDomains)),
+    'rollout.yaml': rollout(namespace, digest, text, config, files),
   };
 }
 

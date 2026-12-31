@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
+const chatUiVersion = JSON.parse(readFileSync('packages/chat-ui/package.json')).version;
+
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'chat-ui-image-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -80,8 +82,7 @@ function candidate(t, version) {
 }
 
 test('Remote accepts a guarded dist archive at the checkout version, including an unpublished version', t => {
-  const version = JSON.parse(readFileSync('packages/chat-ui/package.json')).version;
-  for (const expected of [version, '1.5.0']) {
+  for (const expected of [chatUiVersion, '9.99.0']) {
     const { cwd, pack, install, target } = candidate(t, expected);
     pack();
     const result = install();
@@ -92,7 +93,7 @@ test('Remote accepts a guarded dist archive at the checkout version, including a
 });
 
 test('Remote refuses tampering, stale pins, wrong package identities and bundled dependencies', t => {
-  const { pack, write, install } = candidate(t, '1.5.0');
+  const { pack, write, install } = candidate(t, chatUiVersion);
   pack();
   write('page/chat-ui.tgz', 'tampered');
   assert.match(install().stderr, /SHA-256/);

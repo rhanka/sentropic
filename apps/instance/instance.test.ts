@@ -18,6 +18,7 @@ import { serve } from './host.ts';
 import { probePath } from './relay.ts';
 import { onSigterm } from './shutdown.ts';
 import type { Entry } from './registry.ts';
+import { pages } from './uses/pages.ts';
 
 const port = randomInt(20000, 25998);
 const host = { health: port + 1, cpuMilli: 100, memoryMi: 128 };
@@ -61,6 +62,24 @@ const fake: Entry = {
 };
 const registry = new Map([['fake', fake], ['unused', { ...fake, load: async () => { throw Error('disabled'); } }]]);
 const parse = (data: unknown) => parseConfig(JSON.stringify(data), registry);
+
+test('Pages claims just the site pair or both configured host pairs', () => {
+  const siteHost = 'preprod.pages.sent-tech.ca';
+  const publicBase = 'preprod.pages-sent-tech.ca';
+  const siteHosts = [siteHost, '{uuid}.' + siteHost];
+  const hosts = [...siteHosts, publicBase, '{uuid}.' + publicBase];
+  const baseOptions = { OIDC_ISSUER: 'https://idp.example.test', PAGES_ARTIFACTS: 'on' };
+  const options = { ...baseOptions, PAGES_PUBLIC_BASE: publicBase, PAGES_REPORT_CONTACT: 'reports@example.test' };
+  const derived = { PUBLIC_URL: 'https://' + siteHost, PAGES_RAW_BASE: siteHost, PAGES_COMMENTS: 'on' };
+  assert.deepEqual(pages.parse({ ...baseOptions, PAGES_PUBLIC_BASE: siteHost }, siteHosts, '/'),
+    { ...baseOptions, PAGES_PUBLIC_BASE: siteHost, ...derived });
+  assert.deepEqual(pages.parse(options, hosts, '/'), { ...options, ...derived });
+  assert.throws(() => pages.parse(baseOptions, hosts, '/'));
+  assert.throws(() => pages.parse(options, siteHosts, '/'));
+  assert.throws(() => pages.parse(options, [...siteHosts, publicBase, 'other.example.test'], '/'));
+  assert.throws(() => pages.parse({ ...options, PAGES_REPORT_CONTACT: '' }, hosts, '/'));
+});
+
 test('closed config, redaction, duplicate keys and references before loading', () => {
   for (const patch of [{ version: 2 }, { secret: true }, { modules: [] }, { host: { ...host, health: port } },
   { migrations: [{ id: 'missing', target: 'secret' }] }]) assert.throws(() => parse({ ...file, ...patch }));
@@ -111,6 +130,53 @@ test('shared listener, raw target, streaming, upgrade, private health and drain'
   assert.equal(loads, 3);
   await app.close();
   assert.equal(closes, 3);
+});
+
+test('{domain} is tried last, for one module, and never takes a name of the platform', async t => {
+  const open = { ...second, hosts: ['{domain}', 'pages.example.test', '{uuid}.pages.example.test'],
+    refusedDomains: ['Example.test.', 'one.test'] };
+  const third = { ...second, id: 'three', hosts: ['control.example.test'], port: port + 2 };
+  for (const other of [third, { ...third, port }, { ...third, port, mount: '/b' }])
+    assert.throws(() => parse({ ...file, modules: [{ ...open, mount: other.mount === '/b' ? '/a' : '/' },
+      { ...other, hosts: ['{domain}'], refusedDomains: ['example.test'] }] }), /hosts/);
+  for (const name of ['{domain}.example.test', 'www.{domain}', '{domain}{uuid}', '{Domain}'])
+    assert.throws(() => parse({ ...file, modules: [{ ...second, hosts: [name] }] }), /hosts/);
+  assert.throws(() => parse({ ...file, modules: [{ ...open, hosts: ['{domain}', '{domain}'] }] }), /hosts/);
+  // The list goes with {domain}, is made of names, and covers each host of the instance.
+  for (const modules of [[{ ...open, refusedDomains: undefined }], [{ ...second, refusedDomains: ['example.test'] }],
+    ...[[], 'example.test', ['test'], ['https://example.test'], [7], ['pages.example.test', 'one.test']]
+      .map(refusedDomains => [{ ...open, refusedDomains }, slot, third])])
+    assert.throws(() => parse({ ...file, modules }), /invalid (modules fields|modules\.|refusedDomains)/);
+  assert.deepEqual(parse({ ...file, modules: [open, slot, third] }).modules[0].refusedDomains, ['example.test', 'one.test']);
+  // {domain} comes first in the file: the order of the file must not matter.
+  const app = await serve(parse({ ...file, modules: [open, slot, third] }));
+  t.after(() => app.close());
+  const id = '01234567-1234-1234-1234-123456789abc';
+  for (const name of ['www.other.test', 'other.test', 'xn--caf-dma.test', id + '.other.test', 'www.other.test:' + port,
+    'pages.example.test', id + '.pages.example.test']) assert.match(await wire(name), /two\/x\?a/, name);
+  for (const name of ['one.test', id + '.one.test']) assert.match(await wire(name), /one\/x\?a/, name);
+  const long = ('a'.repeat(63) + '.').repeat(4);
+  for (const name of ['control.example.test', 'example.test', 'new.example.test', 'x.pages.example.test', 'www.one.test',
+    'localhost', '127.0.0.1', '[::1]', 'other.test.', 'Other.test', 'other.0a', '-a.test', 'a..test', 'a_b.test', '*.other.test',
+    '{domain}', '{uuid}.other.test', 'a'.repeat(64) + '.test', long + 'test', ''])
+    assert.match(await wire(name), /^HTTP\/1.1 4/, name);
+  assert.match(await wire('www.other.test', '/x', '', 'GET', port + 2), /^HTTP\/1.1 421/);
+  assert.equal(await wire('www.other.test', '/ws', 'Upgrade: websocket\r\n'), 'accepted hello');
+  assert.match(await wire('www.other.test', '/assets/instance-contract.json'), /^HTTP\/1.1 404/);
+});
+
+test('the Pages slot requires its own domains host, namespace and public base together', () => {
+  const site = 'pages.sent-tech.ca';
+  const fixed = [site, '{uuid}.' + site];
+  const open = [...fixed, '{domain}'];
+  const base = { OIDC_ISSUER: 'https://issuer.example', PAGES_ARTIFACTS: 'on', PAGES_PUBLIC_BASE: site };
+  const enabled = { ...base, PAGES_OWN_DOMAINS: 'pages-domains-prod' };
+  assert.doesNotThrow(() => pages.parse(base, fixed, '/'));
+  assert.doesNotThrow(() => pages.parse(enabled, open, '/'));
+  assert.throws(() => pages.parse(enabled, fixed, '/'));
+  assert.throws(() => pages.parse(base, open, '/'));
+  const { PAGES_PUBLIC_BASE: _publicBase, ...withoutBase } = enabled;
+  assert.throws(() => pages.parse(withoutBase, open, '/'));
 });
 
 test('disjoint mounts share a host, shadowing and missing migrations fail', async t => {

@@ -16,8 +16,10 @@ export async function publish(kind, env = process.env, fetchImpl = fetch) {
   if (!/^[a-f0-9]{6}$/.test(tag)) throw Error('Publication requires an immutable content tag');
   const ref = `${env.REGISTRY}/sentropic-${kind}:${tag}`;
   const receipt = JSON.parse(readFileSync(`${kind}-image.json`, 'utf8'));
-  if (receipt.ref !== ref || receipt.sourceSha !== env.GITHUB_SHA || receipt.runId !== env.GITHUB_RUN_ID
-    || receipt.kind !== kind || String(receipt.producer.attempt) !== env.GITHUB_RUN_ATTEMPT) throw Error('Stale tested image receipt');
+  // Rerunning only the failed jobs keeps the image that an earlier attempt of this run built and tested.
+  const attempt = String(receipt.producer.attempt);
+  if (receipt.ref !== ref || receipt.sourceSha !== env.GITHUB_SHA || receipt.runId !== env.GITHUB_RUN_ID || receipt.kind !== kind
+    || !/^[1-9][0-9]*$/.test(attempt) || !(Number(attempt) <= Number(env.GITHUB_RUN_ATTEMPT))) throw Error('Stale tested image receipt');
   if (!/^sha256:[a-f0-9]{64}$/.test(receipt.configDigest ?? '')) throw Error('Missing tested config digest');
   if (docker('image', 'inspect', ref, '--format', '{{.Id}}') !== receipt.imageId) throw Error('Loaded image differs from tested bytes');
   const remote = spawnSync('docker', ['manifest', 'inspect', ref], { encoding: 'utf8' });

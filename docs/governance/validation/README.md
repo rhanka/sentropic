@@ -3,7 +3,7 @@
 Historical evidence. See [r11 validation](r11.md) for the current portable and owner corrections.
 
 Portable SHA-256:
-`80a46eadca1b5b82250f4a599b7233c6feda68e10faa04f836856708b1f6556c`.
+`abdb1cc88a7b837d75a79051ab4138cf9f1192fb8fab2ec2f14958bce642b5a2`.
 
 The checks below ran in isolated Node 24 / Playwright 1.63.0 containers, using
 `make -C docs/governance/kit … ENV=test-governance-contract`.

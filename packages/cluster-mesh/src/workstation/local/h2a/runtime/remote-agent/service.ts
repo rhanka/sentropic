@@ -29,12 +29,14 @@ import { readRemoteControlKillFlag, remoteControlKillFlagFile } from "../../../.
 import { cancelAutomaticStart } from "../../../remote-setting.js";
 import { cliHost } from "../../../../conversation/adapters/registry.js";
 import type { Cli } from "../../../../conversation/adapters/contract.js";
-import { captureProof } from "./conversation-consent.js";
+import { CAPTURE_TOOLS, captureProof } from "./conversation-consent.js";
 import { listPresenceWithDiagnostics } from "../local-files/presence.js";
 import { claudeProof, sameOwner, type FindClaude } from "./resume-shares.js";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import { invalidateRunnerAuthority, readBootMs } from "./runner-authority-store.js";
+import { AttachmentDirectory } from "./file-directory.js";
+import { attachmentShare } from "./file-store.js";
 
 import {
   isRemoteControlEnabled,
@@ -48,10 +50,11 @@ import { readLinkStatusFile, writeLinkStatusFile, RESUME_HOLD_OFF_MS, type Trunk
 import { readShareAllowlist, reserveShareRevision, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from "./share-allowlist.js";
 import { ANSWER_NOTICE, askConversationConsent, HISTORY_CONSENT, MASKING_NOTICE, type ConversationAnswer } from "../../../../conversation/consent.js";
 import { runnerMayBeRunning } from "./runner-control.js";
-import { acquireRunnerLock } from "./runner-lock.js";
+import { acquireRunnerLock, outdatedAgent, outdatedAgentMessage } from "./runner-lock.js";
 import { clearTrunkPongAnchor, obsoletePongAnchor, readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
-import { revokeAllSessionShares, revokeSessionShare } from "./share-revocation.js";
+import { previewEverySession, shareEverySession } from "./share-all.js";
+import { revokeAllSessionShares, revokeSessionShare, stopAllShares, stopAllSharesForOlderAgent } from "./share-revocation.js";
 import {
   disableRemoteControlServing,
   withServingLock,
@@ -322,7 +325,22 @@ function upWaitNotice(options: RemoteControlRunOptions): string | undefined {
 // while the worker still owns the slot.
 function downReport(options: ExclusionsLocationOptions): RemoteControlResult {
   let stopped: boolean | undefined;
-  const confirmed = () => stopped ??= !runnerMayBeRunning(options);
+  const confirmed = () => {
+    if (stopped !== undefined) return stopped;
+    stopped = !runnerMayBeRunning(options);
+    const runtime = (options.env ?? process.env).XDG_RUNTIME_DIR;
+    if (stopped && runtime) {
+      try {
+        const directory = new AttachmentDirectory(runtime);
+        if (existsSync(directory.root)) {
+          const live = readShareAllowlist(options);
+          if (live.ok) directory.retained(new Set(live.file.entries.map(entry => attachmentShare(entry.shareRevision))),
+            Date.now(), new Set());
+        }
+      } catch { /* An unavailable private directory is rechecked by the next agent. */ }
+    }
+    return stopped;
+  };
   return {
     verb: "down",
     get ok() { return confirmed(); },
@@ -363,13 +381,20 @@ export type RemoteControlResult =
       readonly entryRemoved?: boolean;
       readonly acked?: boolean;
       readonly ackWaitMs?: number;
+      /** `off` with `all`, or under an older agent: every shared session was stopped. */
+      readonly stoppedAll?: boolean;
+      /** With `stoppedAll`: how many sessions were shared. */
+      readonly stoppedCount?: number;
+      readonly message?: string;
+      /** `on` / `off` with `all`: `message` is the whole plain text to print. */
+      readonly all?: true;
       readonly generation?: string;
       readonly incarnation?: string;
       readonly enforcement?: RemoteShareEnforcement;
       readonly status?: RemoteControlStatus;
       readonly line?: string;
     }
-  | { readonly ok: false; readonly verb: string; readonly reason: string; readonly message: string };
+  | { readonly ok: false; readonly verb: string; readonly reason: string; readonly message: string; readonly all?: true };
 
 /**
  * REVUE PR #691 P0-2: what the production `up` entry point must supply for the
@@ -400,6 +425,8 @@ export interface RemoteControlRunOptions {
   readonly confirm?: string;
   readonly liveChat?: boolean;
   readonly session?: string;
+  /** `on` / `off`: every running session of this workstation. Never with `session`. `on` without `confirm` only shows the list. */
+  readonly all?: boolean;
   /** `on` with live chat: ask for the conversation agreement. Defaults to the local terminal. */
   readonly askConversation?: (session: string, tool: Cli) => Promise<ConversationAnswer>;
   /** `up`: is the per-account agent already running? */
@@ -504,6 +531,96 @@ function nativeShareTool(owner: RemoteNativeSessionSnapshot, root?: string): Cli
   } catch { return null; }
 }
 
+async function stopAllSharesBecauseOlderAgent(
+  options: RemoteControlRunOptions,
+  env: Readonly<Record<string, string | undefined>>
+): Promise<RemoteControlResult> {
+  const before = readShareAllowlist(options);
+  const entryRemoved = before.ok && options.session !== undefined &&
+    before.file.entries.some((entry) => entry.sid === options.session);
+  const stopped = await stopAllSharesForOlderAgent({
+    root: options.root,
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    env,
+    ...(options.ackTimeoutMs !== undefined ? { ackTimeoutMs: options.ackTimeoutMs } : {})
+  });
+  if (!stopped.ok) {
+    let latch = "Remote serving is blocked until you run `h2a remote up --confirm up`.";
+    try {
+      disableRemoteControlServing(options.root);
+    } catch {
+      latch = "Remote serving could not be blocked either.";
+    }
+    return { ok: false, verb: "off", reason: stopped.reason, message: `h2a remote off: ${stopped.message}${/[.!?]$/.test(stopped.message) ? "" : "."} ${latch}` };
+  }
+  const confirmed = stopped.acked && !stopped.stepFailed;
+  if (!confirmed) {
+    try {
+      disableRemoteControlServing(options.root);
+    } catch (err) {
+      return {
+        ok: false,
+        verb: "off",
+        reason: "share-allowlist-unavailable",
+        message: `h2a remote off: every shared session was stopped because the running Remote agent is an older version and cannot stop one alone, but the fail-closed marker could not be written (${
+          err instanceof Error ? err.message : String(err)
+        })`
+      };
+    }
+  }
+  const sessions = `${stopped.revoked} shared session${stopped.revoked === 1 ? "" : "s"}`;
+  return {
+    ok: true,
+    verb: "off",
+    state: "ok",
+    sessionId: options.session,
+    entryRemoved,
+    acked: stopped.acked,
+    ackWaitMs: stopped.ackWaitMs,
+    enforcement: confirmed ? "committed" : "committed-cleanup-unconfirmed",
+    stoppedAll: true,
+    stoppedCount: stopped.revoked,
+    message: `h2a remote off: every shared session was stopped (${sessions})${options.all ? ". The running Remote agent is an older version"
+      : " because the running Remote agent is an older version and cannot stop one alone"}; sharing stays unavailable until Remote is restarted.${
+      confirmed ? "" : " The stop is not fully confirmed (unconfirmed), so Remote serving is blocked until you run `h2a remote up --confirm up`."
+    }`
+  };
+}
+
+/** `off --all`: asks nothing. An older agent takes the path of `off <session>`. */
+async function stopEverySession(
+  options: RemoteControlRunOptions,
+  env: Readonly<Record<string, string | undefined>>
+): Promise<RemoteControlResult> {
+  if (outdatedAgent(options)) return stopAllSharesBecauseOlderAgent(options, env);
+  const running = () => runnerMayBeRunning({ ...options, env });
+  // With no agent there is no answer to wait for: the empty list is the stop.
+  const stopped = await stopAllShares({ ...options, env,
+    ackTimeoutMs: running() ? options.ackTimeoutMs : 0 });
+  const confirmed = stopped.ok && !stopped.stepFailed && (stopped.acked || !running());
+  let blocked = "Remote is blocked until you run h2a remote down, then h2a remote up --confirm up.";
+  let latched = true;
+  if (!confirmed) {
+    try {
+      disableRemoteControlServing(options.root);
+    } catch {
+      latched = false;
+      blocked = "Remote could not be blocked either. Run h2a remote down now.";
+    }
+  }
+  if (!stopped.ok) {
+    return { ok: false, verb: "off", reason: stopped.reason, message: `The share list could not be emptied (${stopped.message}). ${blocked}` };
+  }
+  const count = stopped.revoked === 0 ? "No session was shared." : `Stopped sharing ${stopped.revoked} session${stopped.revoked === 1 ? "" : "s"}.`;
+  const message = confirmed ? count : `${count}\n${
+    stopped.acked ? "The stop is not fully confirmed." : "The agent did not confirm."} ${blocked}`;
+  if (!latched) return { ok: false, verb: "off", reason: "share-allowlist-unavailable", message };
+  return {
+    ok: true, verb: "off", state: "ok", entryRemoved: stopped.revoked > 0, acked: stopped.acked, ackWaitMs: stopped.ackWaitMs,
+    enforcement: confirmed ? "committed" : "committed-cleanup-unconfirmed", stoppedAll: true, stoppedCount: stopped.revoked, message
+  };
+}
+
 async function remoteOff(
   options: RemoteControlRunOptions,
   env: Readonly<Record<string, string | undefined>>
@@ -532,6 +649,9 @@ async function remoteOff(
       message: "h2a remote off: invalid-session: the opt-in target must be a canonical catalogue sid"
     };
   }
+  if (outdatedAgent(options)) {
+    return stopAllSharesBecauseOlderAgent(options, env);
+  }
   const result = await revokeSessionShare({
     root: options.root,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
@@ -539,6 +659,9 @@ async function remoteOff(
     sid,
     ...(options.ackTimeoutMs !== undefined ? { ackTimeoutMs: options.ackTimeoutMs } : {})
   });
+  if (!result.ok && result.reason === "agent-outdated") {
+    return stopAllSharesBecauseOlderAgent(options, env);
+  }
   if (!result.ok) {
     // A failed commit or missing confirmation both require the serving latch.
     try {
@@ -581,6 +704,12 @@ async function remoteOn(
   options: RemoteControlRunOptions,
   env: Readonly<Record<string, string | undefined>>
 ): Promise<RemoteControlResult> {
+  // First, before the latch, the inventory and any prompt (SPEC §2.3): an
+  // older running agent cannot read what `on` may write, so nothing changes.
+  const outdatedOn = outdatedAgent(options);
+  if (outdatedOn) {
+    return { ok: false, verb: "on", reason: "agent-outdated", message: outdatedAgentMessage("on", outdatedOn) };
+  }
   // A latched runner serves nothing: `on` cannot re-enable it, only a fresh
   // interactive `up` after verified native denial can.
   const serving = readRemoteControlServingState(options.root);
@@ -615,7 +744,7 @@ async function remoteOn(
   const reservation = reserveShareRevision();
   const shareRevision = reservation.revision;
   const candidates = liveChat && identity.tool !== "claude" ? await Promise.all(
-    (identity.tool ? [identity.tool] : ["codex", "gemini", "agy", "vibe", "muse", "opencode"] as const)
+    (identity.tool ? [identity.tool] : CAPTURE_TOOLS)
       .map(async tool => ({ tool, proof: await captureProof(tool, sid, owner, shareRevision) }))
   ) : [];
   const matches = candidates.filter(item => item.proof);
@@ -690,6 +819,11 @@ function checkRemoteControlDispatchGate(
   };
 }
 
+function refuseAllWithSession(verb: string, options: RemoteControlRunOptions): Extract<RemoteControlResult, { ok: false }> | null {
+  return options.session === undefined ? null : { ok: false, verb, reason: "invalid-session",
+    message: `h2a remote ${verb}: invalid-session (--all and a session name cannot be used together)` };
+}
+
 /**
  * Run one remote-control verb against the shared service.
  */
@@ -705,6 +839,9 @@ export function runRemoteControlVerb(
       message: remoteControlUnknownMessage(verb)
     };
   }
+  // First, so that every answer to `all` says so.
+  if (options.all === true && (verb === "off" || verb === "on")) return { ...(refuseAllWithSession(verb, options) ?? {
+    ok: false, verb, reason: "async-required", message: `h2a remote ${verb}: runRemoteControlVerbAsync is required` }), all: true };
   const env = options.env ?? process.env;
   const gateRefusal = checkRemoteControlDispatchGate(verb, env);
   if (gateRefusal !== null) return gateRefusal;
@@ -857,9 +994,22 @@ export async function runRemoteControlVerbAsync(
   if (verb !== "off" && verb !== "on") {
     return runRemoteControlVerb(verb, options);
   }
+  const result = await runSharingVerb(verb, options);
+  return options.all === true ? { ...result, all: true } : result;
+}
+
+async function runSharingVerb(verb: "on" | "off", options: RemoteControlRunOptions): Promise<RemoteControlResult> {
   const env = options.env ?? process.env;
   const gateRefusal = checkRemoteControlDispatchGate(verb, env);
   if (gateRefusal !== null) return gateRefusal;
+  if (options.all === true) {
+    const conflict = refuseAllWithSession(verb, options);
+    if (conflict) return conflict;
+    if (verb === "on" && options.confirm !== verb) {
+      const preview = await previewEverySession({ ...options, env });
+      return preview.ok ? { ...preview, verb, state: "ok" } : { ...preview, verb };
+    }
+  }
   if ((REMOTE_CONTROL_GATED_VERBS as readonly string[]).includes(verb)) {
     const interactive = options.isInteractive ?? defaultIsInteractive();
     if (!interactive || options.confirm !== verb) {
@@ -872,6 +1022,11 @@ export async function runRemoteControlVerbAsync(
           `confirmation (--confirm ${verb}); site-side approval is the human boundary`
       };
     }
+  }
+  if (options.all === true) {
+    if (verb === "off") return stopEverySession(options, env);
+    const shared = await shareEverySession({ ...options, env });
+    return shared.ok ? { ...shared, verb, state: "ok" } : { ...shared, verb };
   }
   if (!validateSessionTarget(options.session)) {
     return {

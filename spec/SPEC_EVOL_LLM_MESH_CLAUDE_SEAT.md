@@ -1,5 +1,36 @@
 # Claude subscription accounts as llm-mesh seats
 
+## BR-77 direct application enrollment, 2026-12-28
+
+The direct SDK path is separate from the historical CLI bridge below.
+`createDirectAccounts` shares owner-bound acquisition, encrypted persistence,
+reservation release and the optional mesh probe with Mistral Vibe. Vibe uses
+its own sign-in polling and exchange. Claude uses a dedicated application ID,
+the existing PKCE provider and the manual callback. The profile requests only
+`user:inference` and binds its version to the public client ID. The service
+checks that version, browser origin, owner, account and provider before
+refresh. It rejects native-client and imported grants for direct calls.
+
+The SDK requires a provider-approved registration for this exact authorization
+and renewable inference grant. Public [Sign in with Claude scopes](https://platform.claude.com/docs/en/manage-claude/oauth-apps/sign-in-with-claude-scopes-tokens-and-claims)
+do not include inference. No generally available registration or live
+subscription entitlement is claimed. The constraints under Terms of use
+continue to apply.
+
+`ClaudeDirectRuntimeClient` sends HTTPS POST requests to
+`https://api.anthropic.com/v1/messages` with a Bearer token, Anthropic
+[API version `2026-10-21`](https://platform.claude.com/docs/en/api/versioning)
+and the mesh user agent. The [Messages response](https://platform.claude.com/docs/en/api/messages/create)
+identifies the model. The direct catalog uses [pinned model IDs](https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions)
+from Claude 4.6 onward, including `claude-sonnet-5`. A different returned ID
+is a protocol error. It supports bounded JSON and SSE, function tools,
+usage, cancellation and sanitized failures. It rejects unsupported request
+features before inference. There is no subprocess, key fallback, redirect or
+automatic replay. Tests use an encrypted temporary keyring and fake HTTP
+providers. Real authorization and model availability remain unverified.
+
+## Historical Claude Code bridge
+
 Design approved; LOT 1 completed and cross-reviewed APPROVE per conductor; LOT 2 mesh build authorized, 2026-09-26. Repository observation baseline: `origin/main` at `1dfbc69ca8f8ac116efbb3095f71b62064a5821e`. Browser enrollment remains the primary acceptance criterion. LOT 2 independent implementation review, h2a runner/live qualification and release remain separate; this build has no version bump.
 
 Evidence convention: repository observations cite `file:line` at the baseline above. Every external claim is labeled **verified (source)** or **unverified**. Verified package behavior means inspected public package bytes, not a live provider test, a supported third-party API contract, or proof about every subsequent CLI release. Decisions D1–D8 below are design choices, not external facts.

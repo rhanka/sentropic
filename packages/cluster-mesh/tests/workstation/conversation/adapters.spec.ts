@@ -71,6 +71,29 @@ it.each(['codex', 'vibe', 'gemini', 'agy', 'muse', 'opencode'] as const)(
     stream.close();
   });
 
+it('reads its pages with the polled reader, which the registry keeps beside the fresh one', async () => {
+  const { stream, adapter, records } = fixture(true, true, 'muse');
+  const { probe, open } = adapter;
+  const fresh = vi.fn<Adapter['probe']>(async () => ({ state: 'refused' }));
+  const polling = new ConversationStream(root.identity, root.sid, {
+    adapterFor: async () => ({ cli: 'muse', probe: fresh, open, polled: { cli: 'muse', probe, open } }),
+    cliHost: 'muse', inspectRoot: async () => root, installed: () => true, now: () => 1, onWithdrawn: vi.fn(),
+  });
+  stream.close();
+  const watch = { v: 1, t: 'x-sx-watch', s: 1, ch: 3, sid: root.sid, producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131072 } as const;
+  expect(polling.attach({ ...root, root, ch: 3, cliHost: 'muse', allowed: () => true,
+    handoff: async dispatch => dispatch(() => true),
+    send(record) { records.push(record); return Buffer.byteLength(JSON.stringify(record)); } }, watch, false)).toBe(true);
+  await polling.tick();
+  expect(probe).toHaveBeenCalled();
+  expect(fresh).not.toHaveBeenCalled();
+  polling.close();
+  const registry = createRegistry();
+  expect((await registry('muse'))?.polled?.cli).toBe('muse');
+  expect((await registry('codex'))?.polled).toBeUndefined();
+});
+
 it('selects only known hosts and loads each adapter present in the tree', async () => {
   const registry = createRegistry();
   expect(cliHost('../../other')).toBeNull();
@@ -155,4 +178,22 @@ it('pages older history without moving the live watermark or reopening a wait', 
   expect(records.at(-1)?.event.data).toMatchObject({ status: 'user_message', metadata: { text: 'Older question.' } });
   expect(JSON.stringify(records)).not.toContain('private-before');
   stream.close();
+});
+
+it('answers a Claude picker query and order on another tool without reserving the terminal', async ({ onTestFinished }) => {
+  const { stream, channel, records } = fixture();
+  onTestFinished(() => stream.close());
+  await stream.tick();
+  const begin = vi.fn();
+  Object.assign(channel, { claudeChange: { begin } });
+  const envelope = { t: 'x-sx-claude', v: 1, ch: channel.ch, sid: channel.sid } as const;
+  await stream.claude({ ...envelope, s: 2, kind: 'query' }, true);
+  const orderId = '1:00000000-0000-4000-8000-000000000001';
+  await stream.claude({ ...envelope, s: 3, kind: 'order', orderId, epoch: 1, grantExpiresAtMs: 30_000,
+    capRevision: 1, action: { inspect: true } }, true);
+  expect(records.slice(-2)).toMatchObject([
+    { t: envelope.t, kind: 'state', value: { availability: 'unavailable', reason: 'tool' } },
+    { t: envelope.t, kind: 'result', receipt: { orderId, disposition: 'refused', reason: 'tool' } },
+  ]);
+  expect(begin).not.toHaveBeenCalled();
 });

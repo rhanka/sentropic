@@ -23,6 +23,7 @@ import { dirname, join } from "node:path";
 import { ensureDurableDirectory, replaceDurably } from "../identity/durable.js";
 import {
   clearShareOptIn,
+  emptyShareAllowlist,
   revokeAllShareOptIns,
   type ShareAllowlistOptions,
   type ShareRevokeAllResult
@@ -37,6 +38,8 @@ import {
  * still applies when no ack arrives inside this budget (see serving-state).
  */
 export const SHARE_REVOCATION_ACK_TIMEOUT_MS = 2_000 as const;
+/** Stopping every session can close every terminal of a loaded workstation before the one answer, whatever the agent's age. */
+export const SHARE_REVOCATION_ALL_ACK_TIMEOUT_MS = 10_000 as const;
 /** How often the signal file is polled while waiting for the acknowledgement. */
 export const SHARE_REVOCATION_POLL_INTERVAL_MS = 10 as const;
 /** How often a running agent looks for a revocation signal. */
@@ -313,7 +316,7 @@ export type ShareRevocationResult =
     }
   | {
       readonly ok: false;
-      readonly reason: "invalid-session" | "share-allowlist-unavailable" | "deny-unconfirmed";
+      readonly reason: "invalid-session" | "share-allowlist-unavailable" | "deny-unconfirmed" | "agent-outdated";
       readonly message: string;
     };
 
@@ -345,6 +348,65 @@ export function revokeAllSessionShares(options: RevokeSessionShareOptions): Shar
     typeShareRevocationSignal({ seq, at: seq, scope: options.scope ?? "default", all: true })
   );
   return result;
+}
+
+export type ShareStopAllResult =
+  | {
+      readonly ok: true;
+      readonly revoked: number;
+      readonly acked: boolean;
+      readonly ackWaitMs: number;
+      readonly signalPath: string;
+      readonly stepFailed: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "share-allowlist-unavailable" | "deny-unconfirmed";
+      readonly message: string;
+    };
+
+export function stopAllSharesForOlderAgent(options: RevokeSessionShareOptions): Promise<ShareStopAllResult> {
+  return stopAllShares(options, "older");
+}
+
+/** Empty the list, signal the agent, then wait for its answer to this signal. */
+export async function stopAllShares(
+  options: RevokeSessionShareOptions, reader: "current" | "older" = "current"
+): Promise<ShareStopAllResult> {
+  const sleep = options.sleep ?? defaultSleep;
+  const scope = options.scope ?? "default";
+  const signalPath = resolveShareRevocationSignalPath({ root: options.root });
+  const emptied = emptyShareAllowlist(options, reader);
+  if (!emptied.ok && emptied.reason !== "deny-unconfirmed") return emptied;
+  const stepFailed = !emptied.ok;
+  const seq = Date.now();
+  const signalled = writeRevocationRecord(
+    signalPath,
+    typeShareRevocationSignal({ seq, at: seq, scope, all: true })
+  );
+  if (!signalled) {
+    return { ok: true, revoked: emptied.revoked, acked: false, ackWaitMs: 0, signalPath, stepFailed: true };
+  }
+  const ackPath = resolveShareRevocationAckPath({ root: options.root, scope });
+  const startedAt = Date.now();
+  const deadline = startedAt + (options.ackTimeoutMs ?? SHARE_REVOCATION_ALL_ACK_TIMEOUT_MS);
+  const pollMs = options.pollMs ?? SHARE_REVOCATION_POLL_INTERVAL_MS;
+  for (;;) {
+    const ack = readJsonFile<ShareRevocationAck>(ackPath);
+    if (
+      ack !== null &&
+      ack.t === "revoked" &&
+      ack.sys === "ack" &&
+      ack.seq === seq &&
+      ack.all === true &&
+      ack.sid === undefined
+    ) {
+      return { ok: true, revoked: emptied.revoked, acked: true, ackWaitMs: Date.now() - startedAt, signalPath, stepFailed };
+    }
+    if (Date.now() >= deadline) break;
+    await sleep(pollMs);
+  }
+  return { ok: true, revoked: emptied.revoked, acked: false, ackWaitMs: Date.now() - startedAt, signalPath, stepFailed };
 }
 
 /**

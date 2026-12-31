@@ -20,7 +20,7 @@ spec:
       match: 'Host(`site.invalid`) && PathRegexp(`^/(api/(workspaces_(create|list|shared_with_me|members_(list|add|update|remove))|artifacts_(list|ensure|create_upload(_page)?|commit_upload|list_assets|get(_source)?|delete|set_access|lookup_people|list_access|publish(_bundle(_v2)?)?|list_versions|revert|revoke_reader_consent))|tenants/pages/membership/(request|status))$`)'
       services: *site-api
     - kind: Rule
-      match: 'Host(`site.invalid`) && PathRegexp(`^/(admin|upload|api/comments|api/v1/mcp/apps/pages|enrolment/v1|[.]well-known/oauth-protected-resource)(/|$)`)'
+      match: 'Host(`site.invalid`) && PathRegexp(`^/(admin|upload|api/follow|api/comments|api/v1/mcp/apps/pages|enrolment/v1|[.]well-known/oauth-protected-resource)(/|$)`)'
       services: *site-api
     - kind: Rule
       match: 'Host(`site.invalid`) && PathRegexp(`^/api/v1/artifacts/(upload/[0-9a-f-]{36}(/exchange|/files(/[0-9a-f-]{36}/commit)?)?|control/delete-confirmations/[0-9a-f-]{36})$`)'

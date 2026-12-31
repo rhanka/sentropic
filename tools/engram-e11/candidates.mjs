@@ -16,8 +16,8 @@ export const candidate = {
   anchors: {
     // Campaign identities are bound by the generated tuple's files map.
     // CI reruns create their own logs/locks; they never overwrite a tuple.
-    'neutral-contract-1.0.0.jcs.json': '55f8d4572db7100e4dba0a135331cdeb1186458711f0c7202e5f0cd93a6dc759',
-    'source/tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json': '1c96bada2a749155f29aae763fa73ea6379c385d619f70614110f59b6b10b730',
+    'neutral-contract-1.0.0.jcs.json': '726dea02bc7d8ae54fcd0be726a37a3d09df35f93637c293ef8e78c616965368',
+    'source/tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json': 'dfed19ebea1a11e2f3899ae13149dca293cf609b82d32366befdf29ba7f6d659',
   },
 };
 export const profileNames = ['atomic-units-v1', 'immutable-chains-v1', 'immutable-boundaries-v1', 'scope-outbox-v1', 'fenced-writers-v1'];
