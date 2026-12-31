@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
-import { activateWithSiteInFront, advanceQuietTime, button, installFixtureClock, teachControls, visible } from './candidate-fixture.mjs';
+import { activateWithSiteInFront, advanceQuietTime, button, exactPre, installFixtureClock, teachControls, visible } from './candidate-fixture.mjs';
 
 export const conversations = panel => panel.getByLabel('Conversations', { exact: true });
 export const fixtureState = site => site.evaluate(() => window.synthetic.state());
 
 export async function finishAnswer(panel, site, text) {
   await site.evaluate(answer => window.synthetic.finish(answer), text);
-  await visible(panel, text);
+  await exactPre(panel, text).first().waitFor();
   await advanceQuietTime(site);
   await visible(panel, 'Terminée.');
-  await panel.locator('article').getByText(text, { exact: true }).waitFor();
+  await exactPre(panel.locator('article'), text).waitFor();
 }
 
 export async function exerciseSite(context, panel, worker, config) {

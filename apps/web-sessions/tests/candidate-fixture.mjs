@@ -8,6 +8,8 @@ import { fixturePage, sites } from './pages/candidate.mjs';
 const shortWait = 1_800;
 export const button = (page, name) => page.getByRole('button', { name, exact: true });
 export const visible = (page, text) => page.getByText(text, { exact: true }).first().waitFor();
+export const exactPre = (scope, text) =>
+  scope.locator('pre').filter({ hasText: new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) });
 
 export async function activateWithSiteInFront(panel, name) {
   // The test panel is a background tab when an action needs the site to stay active.
