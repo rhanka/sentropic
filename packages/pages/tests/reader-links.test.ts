@@ -107,7 +107,7 @@ test('a site page address uses the links between pages confirmation', { timeout:
   const { page, context, frame } = await open(t, `<a href="${site}/p/${B}#part">Other page</a>`);
   await frame.getByRole('link', { name: 'Other page' }).click();
   await page.getByRole('button', { name: 'Valider' }).waitFor();
-  assert.match(await page.locator('.reader-navigation').textContent() ?? '', new RegExp(B));
+  assert.match(await page.getByRole('alertdialog', { name: /Ouvrir cette page \?|Open this page\?/ }).textContent() ?? '', new RegExp(B));
   assert.equal(page.url(), reader);
   assert.equal(context.pages().length, 1);
 });

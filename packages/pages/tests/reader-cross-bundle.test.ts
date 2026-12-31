@@ -64,14 +64,14 @@ const commentScope = { tenantId: 't1', workspaceId: 'w1' };
 // comments mount are answered by the fixture. Two artifacts are enough to prove
 // the contract: A asks, B is the destination, C is a competing request.
 async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
-  { clock = false, hash = '', destinations, width, holdAsset }: {
-    clock?: boolean; hash?: string; width?: number;
+  { clock = false, hash = '', destinations, width, holdAsset, locale = 'fr-FR' }: {
+    clock?: boolean; hash?: string; width?: number; locale?: string;
     destinations?: (id: string) => ReaderDestinations | Promise<ReaderDestinations>;
     holdAsset?: Promise<void>;
   } = {}) {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
-  const page = await browser.newPage({ locale: 'fr-FR', ...(width && { viewport: { width, height: 900 } }) });
+  const page = await browser.newPage({ locale, ...(width && { viewport: { width, height: 900 } }) });
   page.setDefaultTimeout(20_000);
   const shell = createShell(site, rawBase, 'v0');
   const visits = new Map<string, number>();
@@ -83,7 +83,7 @@ async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
     await page.addInitScript(() => {
       if (window !== top) return;
       const observer = new MutationObserver(() => {
-        if (!document.querySelector('.reader-navigation')) return;
+        if (!document.querySelector('[role="alertdialog"]')) return;
         observer.disconnect();
         console.debug('Reader confirmation ready');
       });
@@ -147,7 +147,8 @@ async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
 
 const frame = (page: Page) => page.locator('iframe.published-page');
 const bundle = (page: Page, heading: string) => page.frameLocator('iframe.published-page').getByRole('heading', { name: heading });
-const confirmation = (page: Page) => page.locator('.reader-navigation');
+const confirmation = (page: Page) => page.getByRole('alertdialog', { name: /^(Ouvrir cette page \?|Open this page\?)$/ });
+const unavailable = (page: Page) => page.locator('.reader-navigation');
 const confirmationText = async (page: Page) => (await confirmation(page).textContent()) ?? '';
 
 // The frame's own URL: the source attribute freezes at mount, the document URL
@@ -196,47 +197,70 @@ test('links between pages keep the passage through Back', { timeout: 60_000 }, a
 
 for (const width of [390, 1440]) {
   test(`links between pages confirmation at ${width}px`, { timeout: 60_000 }, async (t) => {
-    const title = 'Garden guide to planting, pruning and caring for fruit trees through the seasons';
+    const title = `Garden guide to resilient fruit trees in ${'Intercontinental'.repeat(12)}`;
+    const author = 'Morgan Alexandra Green Montgomery Henderson Westmoreland';
     const { page, trail } = await openBundles(t, { [A]: { html: pageLinks } }, { width, destinations: (to): ReaderDestinations =>
-      to === B ? { [B]: { title, author: 'Morgan Green', sameOwner: false } } : {} });
+      to === B ? { [B]: { title, author, sameOwner: false } } : {} });
     const content = page.frameLocator('iframe.published-page');
     const observeNotice = () => page.evaluate(() => {
       let arrived = 0;
       addEventListener('message', (event) => { if (event.data?.type === 'pages.navigate.v1') arrived = performance.now(); });
       new MutationObserver(() => {
-        const bar = document.querySelector<HTMLElement>('.reader-navigation');
-        if (bar && !bar.dataset.elapsed) bar.dataset.elapsed = String(performance.now() - arrived);
+        const notice = document.querySelector<HTMLElement>('[role="alertdialog"], .reader-navigation');
+        if (notice && !notice.dataset.elapsed) notice.dataset.elapsed = String(performance.now() - arrived);
       }).observe(document.body, { childList: true, subtree: true });
     });
     await observeNotice();
-    await content.getByRole('button', { name: 'Open after three seconds' }).click();
-    const bar = confirmation(page);
-    const announcement = bar.getByRole('status');
-    await announcement.getByRole('heading', { name: `Ouvrir la page ${title} (Morgan Green) ?` }).waitFor();
-    assert.equal(await announcement.getAttribute('aria-live'), 'polite');
+    await frame(page).waitFor();
     const height = (await frame(page).boundingBox())!.height;
-    const elapsed = Number(await bar.getAttribute('data-elapsed'));
+    await content.getByRole('button', { name: 'Open after three seconds' }).click();
+    const dialog = confirmation(page);
+    await dialog.getByRole('heading', { name: 'Ouvrir cette page ?' }).waitFor();
+    const elapsed = Number(await dialog.getAttribute('data-elapsed'));
     assert.ok(elapsed >= 1490, `confirmation appeared after ${elapsed} ms`);
-    for (const name of ['Valider', 'Annuler']) {
-      assert.ok(await bar.getByRole('button', { name }).evaluate((button) => {
-        const { x, y, width, height } = button.getBoundingClientRect();
-        return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
-      }), `${name} is visible at ${width}px`);
-    }
+    assert.equal((await frame(page).boundingBox())!.height, height);
+    const box = (await dialog.boundingBox())!;
+    assert.ok(Math.abs(box.x + box.width / 2 - width / 2) < 1);
+    assert.ok(Math.abs(box.y + box.height / 2 - 450) < 1);
+    const accept = dialog.getByRole('button', { name: 'Valider', exact: true });
+    const cancel = dialog.getByRole('button', { name: 'Annuler', exact: true });
+    await accept.click({ trial: true });
+    await cancel.click({ trial: true });
+    assert.ok((await accept.boundingBox())!.x < (await cancel.boundingBox())!.x);
+    await cancel.and(page.locator(':focus')).waitFor();
+    assert.ok(await dialog.getByText(title, { exact: true }).evaluate((element) => {
+      const lineHeight = parseFloat(getComputedStyle(element).lineHeight);
+      return element.scrollHeight > element.clientHeight && element.clientHeight <= 3 * lineHeight + 1 &&
+        element.scrollWidth <= element.clientWidth;
+    }), 'the title wraps and clamps to three lines');
+    assert.ok(await dialog.getByText(`Par ${author}`, { exact: true }).evaluate((element) => {
+      const style = getComputedStyle(element);
+      return element.scrollWidth > element.clientWidth && element.clientHeight <= parseFloat(style.lineHeight) + 1 && style.textOverflow === 'ellipsis';
+    }), 'the author truncates on a separate line');
+    const session = await page.context().newCDPSession(page);
+    const { nodes } = await session.send('Accessibility.getFullAXTree');
+    await session.detach();
+    assert.equal(nodes.find((node) => node.role?.value === 'alertdialog')?.description?.value, `${title} Par ${author}`);
     const shotDir = process.env.PAGES_PASSAGE_SCREENSHOTS;
-    if (shotDir) await page.screenshot({ path: join(shotDir, `passage-links-${width}.png`) });
-    await bar.getByRole('button', { name: 'Annuler' }).click();
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme });
+      await page.locator(`html[data-color-mode="${colorScheme}"]`).waitFor();
+      if (shotDir) await page.screenshot({ path: join(shotDir, `passage-links-${width}-${colorScheme}.png`) });
+    }
+    await cancel.click();
     await content.getByRole('button', { name: 'Vers B' }).click();
     await delay(200);
     assert.equal(trail.filter((item) => item.startsWith('destinations ')).length, 1);
-    assert.equal(await bar.count(), 0);
+    assert.equal(await dialog.count(), 0);
 
     await page.reload({ waitUntil: 'domcontentloaded' });
     await content.getByRole('link', { name: 'Other volume' }).waitFor();
     await observeNotice();
     await content.getByRole('link', { name: 'Other volume' }).click();
-    await bar.getByText('Cette page n’est pas accessible.').waitFor();
-    assert.equal((await frame(page).boundingBox())!.height, height);
+    const bar = unavailable(page);
+    const announcement = bar.getByRole('status');
+    await announcement.getByText('Cette page n’est pas accessible.').waitFor();
+    assert.equal(await announcement.getAttribute('aria-live'), 'polite');
     const noticeDelay = Number(await bar.getAttribute('data-elapsed'));
     assert.ok(Math.abs(noticeDelay - elapsed) <= 50, `${elapsed} ms versus ${noticeDelay} ms`);
     assert.equal(await bar.getByRole('button', { name: 'Valider' }).count(), 0);
@@ -281,7 +305,7 @@ test('an overlong passage shows the closed notice', { timeout: 60_000 }, async (
   const { page, trail } = await openBundles(t, { [A]: { html: pageLinks } },
     { destinations: () => ({ [B]: { sameOwner: true } }) });
   await page.frameLocator('iframe.published-page').getByRole('link', { name: 'Long passage' }).click();
-  await confirmation(page).getByText('Cette page n’est pas accessible.').waitFor();
+  await unavailable(page).getByText('Cette page n’est pas accessible.').waitFor();
   assert.ok(!trail.some((item) => item.startsWith('destinations ')));
   assert.equal(page.url(), destination(A));
 });
@@ -295,7 +319,7 @@ for (const available of [true, false]) {
     const draft = page.getByRole('textbox', { name: 'Page entière' });
     await draft.fill('A note to finish');
     await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
-    const bar = confirmation(page);
+    const bar = available ? confirmation(page) : unavailable(page);
     const warning = bar.getByText('Votre texte non envoyé sera perdu.');
     if (available) {
       await warning.waitFor();
@@ -313,10 +337,11 @@ for (const available of [true, false]) {
 
 test('links between pages use confirmation when the lookup runs out of time', { timeout: 60_000 }, async (t) => {
   const { page } = await openBundles(t, { [A]: { html: pageLinks } },
-    { destinations: async () => { await delay(2000); return { [B]: { sameOwner: true } }; } });
+    { locale: 'en-US', destinations: async () => { await delay(2000); return { [B]: { sameOwner: true } }; } });
   await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
-  await confirmation(page).getByRole('button', { name: 'Valider' }).waitFor();
-  assert.ok((await confirmationText(page)).includes(B));
+  const dialog = page.getByRole('alertdialog', { name: 'Open this page?' });
+  await dialog.getByText(B, { exact: true }).waitFor();
+  assert.deepEqual(await dialog.locator('.reader-navigation-details p').allTextContents(), [B]);
   assert.equal(page.url(), destination(A));
 });
 
@@ -407,7 +432,11 @@ test('cancel-stays-put', { timeout: 90_000 }, async (t) => {
   await confirmation(page).waitFor();
   // The confirmation takes the keyboard: focus is on the safe choice, never on
   // the button that leaves the page.
-  assert.equal(await cancel.evaluate((element) => element === document.activeElement), true, 'focus did not land on Annuler');
+  await cancel.and(page.locator(':focus')).waitFor();
+  await page.keyboard.press('Tab');
+  await confirmation(page).getByRole('button', { name: 'Valider' }).and(page.locator(':focus')).waitFor();
+  await page.keyboard.press('Tab');
+  await cancel.and(page.locator(':focus')).waitFor();
   // Escape cancels it, and focus goes back to the page the reader was reading.
   await page.keyboard.press('Escape');
   await confirmation(page).waitFor({ state: 'detached' });
@@ -444,7 +473,7 @@ test('pending-request-cannot-replace-target', { timeout: 90_000 }, async (t) => 
   await controls.getByRole('button', { name: 'Vers B' }).click();
   await confirmation(page).waitFor();
   // A second request while one is pending never retargets the confirmation.
-  await controls.getByRole('button', { name: 'Vers C' }).click();
+  await controls.getByRole('button', { name: 'Vers C' }).evaluate((button: HTMLButtonElement) => button.click());
   await delay(500);
   assert.equal(await confirmation(page).count(), 1);
   const text = await confirmationText(page);
@@ -480,7 +509,7 @@ test('stale-confirmation-rejected', { timeout: 90_000 }, async (t) => {
     await page.clock.fastForward(1_000);
     await delay(50);
   }
-  await reload.click();
+  await reload.evaluate((button: HTMLButtonElement) => button.click());
   await confirmation(page).waitFor({ state: 'detached' });
   await delay(500);
   assert.equal(page.url(), destination(A));
