@@ -90,29 +90,17 @@ export async function advanceQuietTime(site) {
   });
 }
 
-export async function stopWorker(context, page, extensionOrigin) {
-  const cdp = await context.newCDPSession(page);
-  try {
-    const versions = new Map();
-    let stopped;
-    cdp.on('ServiceWorker.workerVersionUpdated', ({ versions: updates }) => {
-      for (const version of updates) {
-        if (version.scriptURL === extensionOrigin + 'worker.js') versions.set(version.versionId, version);
-        if (versions.get(version.versionId)?.runningStatus === 'stopped') stopped?.();
-      }
-    });
-    await cdp.send('ServiceWorker.enable');
-    const running = [...versions.values()].find(version => version.runningStatus === 'running');
-    assert.ok(running, 'The extension worker is running before the browser stops it');
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(Error('Chromium did not stop the extension worker')), shortWait);
-      stopped = () => { clearTimeout(timer); resolve(); };
-      cdp.send('ServiceWorker.stopWorker', { versionId: running.versionId }).catch(error => {
-        clearTimeout(timer);
-        reject(error);
-      });
-    });
-  } finally { await cdp.detach(); }
+export async function stopWorker(context, script) {
+  const internals = await context.newPage();
+  await internals.goto('chrome://serviceworker-internals/');
+  const version = internals.locator('.serviceworker-version').filter({
+    has: internals.getByText(script, { exact: true }),
+  });
+  const status = version.locator('.serviceworker-running-status');
+  await visible(status, 'RUNNING');
+  await version.locator('[data-command="stop"]').click();
+  await visible(status, 'STOPPED');
+  return { internals, status };
 }
 
 // Inspect the closed teaching overlay in Chromium, then pick each control with trusted mouse input.

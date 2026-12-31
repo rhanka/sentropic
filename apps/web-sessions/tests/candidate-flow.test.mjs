@@ -56,10 +56,11 @@ async function approveRule(context, panel, openPanel, worker, source, destinatio
     return turn?.text === 'Réponse en cours.' && turn.state === 'running';
   }, source.id, { polling: 25 });
   await panel.close();
-  await stopWorker(context, source.site, new URL('.', worker.url()).href);
+  const { internals, status } = await stopWorker(context, worker.url());
   const proposal = 'Vérifie le programme.';
   const answer = `Transmission proposée.\n${tag} ${proposal} [[/h2a]]`;
   await source.site.evaluate(text => window.synthetic.continueAnswer(text), 'La réponse reprend.');
+  await visible(status, 'RUNNING');
   await source.site.evaluate(text => window.synthetic.finish(text), answer);
   await advanceQuietTime(source.site);
   panel = await openPanel();
@@ -69,6 +70,7 @@ async function approveRule(context, panel, openPanel, worker, source, destinatio
   const recoveredRule = panel.locator('details section').filter({ hasText: 'Essai ChatGPT' });
   await visible(recoveredRule, 'Me demander');
   await visible(recoveredRule, proposal);
+  await internals.close();
   assert.deepEqual(await fixtureState(destination.site), original);
   await button(recoveredRule, 'Envoyer').click();
   await approve(panel);
