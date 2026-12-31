@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -86,13 +87,16 @@ it('isolates the writer and serves only an authorized direct Mistral account', a
   }
 });
 
-const { loadBash } = await import('../../../../src/workstation/agent-terminal/hands/bash-port.js');
-const bashAvailable = await loadBash().then(() => true, (error: NodeJS.ErrnoException) => {
-  if (['ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND', 'ERR_LOAD_URL'].includes(error.code ?? '')) return false;
-  throw error;
-});
+function hasBashPeer(): boolean {
+  try {
+    return findPackageJSON('@sentropic/bash', import.meta.url) !== undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ERR_MODULE_NOT_FOUND') return false;
+    throw error;
+  }
+}
 
-it.skipIf(!bashAvailable)('runs two offline bash tool rounds through the real stp and the private service', async () => {
+it.skipIf(!hasBashPeer())('runs two offline bash tool rounds through the real stp and the private service', async () => {
   const base = await mkdtemp(join(tmpdir(), 'stp-pipe-'));
   const stateDir = join(base, 'service'), folder = join(base, 'work');
   const model = 'mistral-medium-3.5';
