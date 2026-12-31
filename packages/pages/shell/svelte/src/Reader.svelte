@@ -289,6 +289,10 @@
   // until it is closed for good: a late alive reply restores it as the bound
   // channel (see reviveSuperseded).
   let navSuperseded: NavigationFrame | undefined;
+  // The transfer whose arrival probe is in flight, when it is: only this first
+  // candidate may be adopted on that probe, and load-time adoption leaves it
+  // to the probe that is already running.
+  let navArrival: { port: MessagePort } | undefined;
   let lastProof = 0;
   let lastSpentAt = 0;
   let proofBank: { counter: number; expiresAt: number }[] = [];
@@ -326,6 +330,7 @@
       navFrame = undefined;
       navSuperseded?.close();
       navSuperseded = undefined;
+      navArrival = undefined;
       navBinding = undefined;
       navCandidate?.port.close();
       navCandidate = undefined;
@@ -688,6 +693,7 @@
     navFrame = undefined;
     navSuperseded?.close();
     navSuperseded = undefined;
+    navArrival = undefined;
     navBinding = undefined;
     navCandidate?.port.close();
     navCandidate = undefined;
@@ -977,9 +983,11 @@
 
   // The injected script transfers one end of its channel at parse time. Adopt it at
   // once when nothing is bound to this window yet (the first document, or a remounted
-  // frame element); while a channel is bound to this window, stash the transfer
-  // unlistened as the candidate for the next document, to adopt only once that
-  // document's load proves the bound channel dead.
+  // frame element). While a channel is bound to this window, the transfer is the next
+  // document's candidate only if the bound channel no longer answers: probe it on
+  // arrival, close transfers that arrive while it answers, and adopt only the first
+  // transfer seen while that probe runs, so a new document binds its parse-time
+  // channel ahead of its own scripts instead of waiting for its load event.
   function offerFrameBind(event: MessageEvent) {
     if (!event.isTrusted || event.data !== 'pages.navigation.v1') return;
     const access = gate;
@@ -988,12 +996,35 @@
     const source = event.source as Window | null;
     if (!source) return;
     const win = publishedFrame?.contentWindow as Window | undefined;
-    if (win && source !== win) return;
+    if (win && source !== win) { port.close(); return; }
     const stash = () => {
       navCandidate?.port.close();
       navCandidate = { frame: source, targetOrigin: access.targetOrigin, releaseId: access.releaseId, port };
     };
-    if (navFrame && navBinding?.frame === source) { stash(); return; }
+    if (navFrame && navBinding?.frame === source) {
+      const bound = navFrame;
+      const frame = publishedFrame;
+      if (!frame || frame.contentWindow !== source) { stash(); return; }
+      if (navArrival) { port.close(); return; }
+      navCandidate?.port.close();
+      navCandidate = { frame: source, targetOrigin: access.targetOrigin, releaseId: access.releaseId, port };
+      navArrival = { port };
+      void bound.retained(frame).then((alive) => {
+        if (navArrival?.port === port) navArrival = undefined;
+        if (alive) {
+          if (navCandidate?.port === port) navCandidate = undefined;
+          port.close();
+          return;
+        }
+        if (navCandidate?.port !== port || navFrame !== bound || disposed) { port.close(); return; }
+        const now = gate;
+        if (!now || now.targetOrigin !== access.targetOrigin || now.releaseId !== access.releaseId
+          || publishedFrame?.contentWindow !== source) { port.close(); return; }
+        navCandidate = undefined;
+        adoptFrame(frame, port, now, bound);
+      });
+      return;
+    }
     const frame = publishedFrame;
     if (!frame || frame.contentWindow !== source) { stash(); return; }
     navCandidate?.port.close();
@@ -1035,9 +1066,10 @@
     resetProofs();
   }
 
-  // Keep the bound channel while this exact window, origin and release hold it. Only a
-  // load-time check (probe) may retire it, and only for the stashed candidate of the
-  // document that replaced it; a renewal activation never probes.
+  // Keep the bound channel while this exact window, origin and release hold it. A
+  // load-time check (probe) may retire it only for the candidate of the document
+  // that replaced it, and a renewal activation never probes. The first document
+  // of a frame element is never probed at load: its channel bound at transfer.
   async function ensureNavigationFrame(frame: HTMLIFrameElement, probe: boolean) {
     const access = gate;
     const win = frame.contentWindow;
@@ -1045,7 +1077,8 @@
     const binding = navBinding;
     if (navFrame && binding && binding.frame === win && binding.targetOrigin === access.targetOrigin
       && binding.releaseId === access.releaseId) {
-      if (!probe || await navFrame.retained(frame)) return;
+      if (!probe) return;
+      if (await navFrame.retained(frame)) return;
       if (disposed || publishedFrame !== frame) return;
       // A silent channel with no candidate transfer behind it is a stall, not a
       // replaced document (a replacement transfers at parse, before its load):
@@ -1053,18 +1086,29 @@
       const stash = navCandidate;
       if (!stash || stash.frame !== win || stash.targetOrigin !== access.targetOrigin
         || stash.releaseId !== access.releaseId) return;
+      // The arrival probe for this candidate is already running: it adopts the
+      // candidate, keeping the silent channel open for a late reply.
+      if (navArrival?.port === stash.port) return;
+      navCandidate = undefined;
+      adoptFrame(frame, stash.port, access, navFrame);
+      return;
     }
-    navFrame?.close();
-    navFrame = undefined;
-    navBinding = undefined;
-    resetProofs();
-    lastProof = 0;
+    // No channel is bound to this window, origin and release: adopt the stashed
+    // candidate for it, if any, closing whatever was bound before.
     const stash = navCandidate;
     if (stash && stash.frame === win && stash.targetOrigin === access.targetOrigin
       && stash.releaseId === access.releaseId) {
       navCandidate = undefined;
       adoptFrame(frame, stash.port, access);
+      return;
     }
+    navFrame?.close();
+    navFrame = undefined;
+    navSuperseded?.close();
+    navSuperseded = undefined;
+    navBinding = undefined;
+    resetProofs();
+    lastProof = 0;
   }
 
   function reloadPublishedFrame() {
@@ -1112,7 +1156,7 @@
     const access = gate;
     const id = access?.artifactId ?? artifactId;
     if (disposed) return;
-    void ensureNavigationFrame(frame, true);
+    void ensureNavigationFrame(frame, !initialDocument);
     if (!reading || !id) {
       // Reader not yet activated (or no page id): threads are not loaded
       // yet, not failed. Keep the header on loading; a later frame load
