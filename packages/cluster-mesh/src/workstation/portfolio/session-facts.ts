@@ -1,10 +1,11 @@
 /** The private facts of the live sessions, kept in memory and read beside the list: the list never waits for them. */
 import { createHmac, randomBytes } from 'node:crypto';
 import { findClaudeSession } from '../conversation/claude-session.js';
+import { resolveLocalRepoPlacement } from '../local/h2a/runtime/onboarding-core.js';
 import { PLACEMENT_MAX_ROWS, type SessionFacts } from './placement.js';
 import type { PortfolioRecord } from './record.js';
 import { readParents } from './register.js';
-import { seatBindings } from './seats-git.js';
+import { cachedGitBindings } from './seats-git.js';
 import { readToolFolder } from './tool-process.js';
 import { digestUlid } from './ulid.js';
 
@@ -32,7 +33,7 @@ const BATCH = 8;
 /** Keep one instance for the life of the list. */
 export class SessionFactsReader {
   private readonly key = randomBytes(32);
-  private readonly bind = seatBindings(undefined, 'catalogue');
+  private readonly bind = cachedGitBindings(resolveLocalRepoPlacement);
   private readonly live = new Map<string, Live>();
   private parents: ReadonlyMap<string, string> = new Map();
   private registerAt = -Infinity;

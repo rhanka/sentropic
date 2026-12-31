@@ -402,7 +402,9 @@ export function createCatalogueProjector(
       // A list that does not name the tool for a moment takes nothing from the agreement.
       const tool = cliHost(toolOf(row)) ?? agreed;
       const over = finished.matches(row) || row.instanceStatus === "revoked";
-      return { ...row, ...placed.get(row.sessionId), ...rowAbilities({
+      const placement = placed.get(row.sessionId);
+      const workspaceLabel = placement?.workspaceLabel ?? row.workspaceLabel ?? (placement?.repoId ? "Repository" : undefined);
+      return { ...row, ...placement, ...(workspaceLabel === undefined ? {} : { workspaceLabel }), ...rowAbilities({
         shared, tool, running: over ? false : row.operable || undefined,
         agreed: agreed !== undefined && agreed === tool,
         proven: tool === "claude" ? allowed : allowed && installed,

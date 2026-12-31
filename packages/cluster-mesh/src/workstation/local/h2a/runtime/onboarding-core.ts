@@ -1268,22 +1268,38 @@ export function resolveLocalRepoBinding(targetPath: string, machineId: string, e
   return step.value;
 }
 
+function runScrubbedGitAsync(target: string, args: string[], signal: AbortSignal): Promise<string | undefined> {
+  return new Promise(resolve => {
+    const child = execFile("git", ["-C", target, ...args], {
+      env: scrubGitEnv(process.env), signal, timeout: TRUST_GIT_TIMEOUT_MS, killSignal: "SIGKILL", windowsHide: true,
+    }, (error, stdout) => resolve(error ? undefined : stdout));
+    child.stdin?.end();
+  });
+}
+
 export async function resolveLocalRepoBindingAsync(targetReal: string, machineId: string, signal: AbortSignal) {
   if (!machineId) return undefined;
-  const env = scrubGitEnv(process.env);
   const steps = repoBinding(targetReal, machineId);
   let step = steps.next();
-  while (!step.done) {
-    const args = step.value;
-    const output = await new Promise<string | undefined>(resolve => {
-      const child = execFile("git", ["-C", targetReal, ...args], {
-        env, signal, timeout: TRUST_GIT_TIMEOUT_MS, killSignal: "SIGKILL", windowsHide: true,
-      }, (error, stdout) => resolve(error ? undefined : stdout));
-      child.stdin?.end();
-    });
-    step = steps.next(output);
-  }
+  while (!step.done) step = steps.next(await runScrubbedGitAsync(targetReal, step.value, signal));
   return step.value;
+}
+
+/** Catalogue grouping needs the local Git directories, including before a first commit. */
+export async function resolveLocalRepoPlacement(targetReal: string, signal: AbortSignal) {
+  const info = await runScrubbedGitAsync(targetReal,
+    ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"], signal);
+  const lines = info?.replace(/\r?\n$/, "").split(/\r?\n/) ?? [];
+  if (lines.length !== 3 || !lines.every(isAbsolute)) return;
+  const common = safeRealpath(lines[1]!);
+  const gitDir = safeRealpath(lines[2]!);
+  if (!common || !gitDir) return;
+  const isLinkedWorktree = common !== gitDir;
+  const worktrees = isLinkedWorktree
+    ? await runScrubbedGitAsync(targetReal, ["worktree", "list", "--porcelain", "-z"], signal) : undefined;
+  const main = isLinkedWorktree ? /^worktree (.+)/s.exec(worktrees?.split("\0", 1)[0] ?? "")?.[1] : lines[0];
+  const repoMainRoot = main && isAbsolute(main) ? safeRealpath(main) : undefined;
+  if (repoMainRoot) return { gitCommonDir: common, repoMainRoot, isLinkedWorktree };
 }
 
 function* repoBinding(targetReal: string, machineId: string): Generator<string[], LocalRepoBinding | undefined, string | undefined> {

@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import {
-  readTrustMachineId, resolveLocalRepoBindingAsync, safeRealpath, type LocalRepoBinding,
+  readTrustMachineId, resolveLocalRepoBindingAsync, safeRealpath,
 } from '../local/h2a/runtime/onboarding-core.js';
 
 const CACHE_SIZE = 512;
@@ -53,8 +53,13 @@ function gitStamp(folder: string): string | undefined {
   }
 }
 
-export function seatBindings(resolve = resolveLocalRepoBindingAsync, machine = readTrustMachineId() ?? '') {
-  const bindings = new Map<string, { stamp: string; binding: LocalRepoBinding }>();
+export function seatBindings(resolve = resolveLocalRepoBindingAsync) {
+  const machine = readTrustMachineId() ?? '';
+  return cachedGitBindings((folder, signal) => resolve(folder, machine, signal));
+}
+
+export function cachedGitBindings<Binding>(resolve: (folder: string, signal: AbortSignal) => Promise<Binding | undefined>) {
+  const bindings = new Map<string, { stamp: string; binding: Binding }>();
   let active = 0;
   const waiting: (() => void)[] = [];
   return async (path: string, signal: AbortSignal) => {
@@ -72,7 +77,7 @@ export function seatBindings(resolve = resolveLocalRepoBindingAsync, machine = r
     else active++;
     try {
       signal.throwIfAborted();
-      const binding = await resolve(folder, machine, signal);
+      const binding = await resolve(folder, signal);
       if (stamp !== gitStamp(folder)) return;
       if (binding && stamp !== undefined) {
         if (bindings.size >= CACHE_SIZE) bindings.delete(bindings.keys().next().value!);
