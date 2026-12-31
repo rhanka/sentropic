@@ -1,0 +1,67 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: answers given in the panel: one option; one option with a text; two options where several are allowed; a text alone.
+# Expected: read, imported into an empty store, exported: the same text, without these lines.
+# The panel shows two questions. On the first, one answer on each of two options. On the second, one answer on two options, and a remark that chooses nothing.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 7aa91f21-03fc-4f8f-9722-a1498ae2bc5c
+    created: 2027-03-23T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: bc26df18-9fc6-4bf4-8cce-8061bbe5ff2c
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-23T08:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-t8w2ka"
+            words: "Yes, every Friday"
+      - id: 767f69ec-5f4d-474a-ba06-6b65c906101f
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-23T09:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-m5c9zr"
+            words: "Yes, from April to September"
+        text: "In winter nobody comes after four."
+  - id: 1aa7dad2-2c55-4051-b627-21d70767c621
+    created: 2027-03-23T10:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-unq51j"
+      quote: "Who pays for the second bin?"
+      label: "2. Compost, question 1"
+    messages:
+      - id: 3f413bb7-2dc0-421a-b334-21030ff30a42
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-23T10:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-c9k4wf"
+            words: "The garden fund"
+          - id: "gdn-r2z7ov"
+            words: "The members who compost"
+        text: "Half each."
+      - id: ea1c70fa-a764-4e2f-b580-50e047263c29
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-23T10:30:00.000Z
+        rev: 1
+        text: "Ask the town first."
