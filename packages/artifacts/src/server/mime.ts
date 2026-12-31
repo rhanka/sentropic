@@ -83,7 +83,8 @@ const MAGIC_BYTES: Readonly<Record<string, readonly (readonly number[])[]>> = Ob
   'image/jpeg': [[0xff, 0xd8, 0xff]],
   'image/gif': [[0x47, 0x49, 0x46, 0x38, 0x37, 0x61], [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]],
   'image/webp': [[0x52, 0x49, 0x46, 0x46]], // RIFF....WEBP checked below
-  'image/avif': [[0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66]], // ftypavif
+  // image/avif and video/mp4 have no byte-0 entry: an ISO-BMFF file starts
+  // with a 4-byte box size, so `ftyp` sits at byte 4 (isAvif / isMp4 below).
   'image/x-icon': [[0x00, 0x00, 0x01, 0x00]],
   'application/pdf': [[0x25, 0x50, 0x44, 0x46, 0x2d]], // %PDF-
   'font/woff': [[0x77, 0x4f, 0x46, 0x46]], // wOFF
@@ -91,7 +92,6 @@ const MAGIC_BYTES: Readonly<Record<string, readonly (readonly number[])[]>> = Ob
   'application/wasm': [[0x00, 0x61, 0x73, 0x6d]], // \0asm
   'font/ttf': [[0x00, 0x01, 0x00, 0x00]],
   'font/otf': [[0x4f, 0x54, 0x54, 0x4f]], // OTTO
-  'video/mp4': [[0x66, 0x74, 0x79, 0x70]], // ftyp (brand checked loosely: isom/iso2/mp41/mp42/avc1/dash/msdh/m4v...)
   'video/webm': [[0x1a, 0x45, 0xdf, 0xa3]], // EBML
 });
 
@@ -106,17 +106,27 @@ function isWebp(bytes: Uint8Array): boolean {
     hasMagic(bytes.subarray(8), [0x57, 0x45, 0x42, 0x50]);
 }
 
+/**
+ * Major brand (bytes 8-11) of an ISO-BMFF ftyp box, brands being accepted
+ * whatever their case (`M4A `, `M4V `). A real file starts with the 4-byte
+ * box size, so `ftyp` sits at byte 4 — never at byte 0. Undefined when the
+ * bytes carry no ftyp box at byte 4.
+ */
+function isoBmffBrand(bytes: Uint8Array): string | undefined {
+  if (bytes.length < 12 || !hasMagic(bytes.subarray(4), [0x66, 0x74, 0x79, 0x70])) return undefined;
+  return String.fromCharCode(...bytes.subarray(8, 12)).toLowerCase();
+}
+
 /** True for an ISO-BMFF ftyp box whose major brand is an mp4 family brand. */
 function isMp4(bytes: Uint8Array): boolean {
-  if (!hasMagic(bytes, [0x66, 0x74, 0x79, 0x70]) || bytes.length < 12) return false;
-  const brand = String.fromCharCode(...bytes.subarray(8, 12));
-  return /^(isom|iso2|mp41|mp42|mp4v|avc1|dash|msdh|msix|m4v|m4a|3gp)/.test(brand);
+  const brand = isoBmffBrand(bytes);
+  return brand !== undefined &&
+    /^(isom|iso2|mp41|mp42|mp4v|avc1|dash|msdh|msix|m4v|m4a|3gp)/.test(brand);
 }
 
 /** True for an ISO-BMFF ftyp box whose major brand is avif/avis. */
 function isAvif(bytes: Uint8Array): boolean {
-  if (!hasMagic(bytes, [0x66, 0x74, 0x79, 0x70]) || bytes.length < 12) return false;
-  const brand = String.fromCharCode(...bytes.subarray(8, 12));
+  const brand = isoBmffBrand(bytes);
   return brand === 'avif' || brand === 'avis';
 }
 

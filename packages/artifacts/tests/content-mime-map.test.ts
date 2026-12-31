@@ -76,3 +76,38 @@ describe('mapped byte validation', () => {
       new Uint8Array([0x0a, 0x03, 0x08, 0x96, 0x01]))).not.toThrow();
   });
 });
+
+// A real ISO-BMFF file: 4-byte box size, `ftyp` at byte 4, major brand at byte 8.
+const isoBmff = (brand: string): Uint8Array => {
+  const bytes = new Uint8Array(16);
+  bytes.set([0, 0, 0, 0x18], 0);
+  bytes.set(new TextEncoder().encode('ftyp'), 4);
+  bytes.set(new TextEncoder().encode(brand), 8);
+  return bytes;
+};
+
+describe('ISO-BMFF magic (mp4, avif)', () => {
+  it.each([
+    ['video/mp4', 'isom'],
+    ['video/mp4', 'M4A '],
+    ['video/mp4', 'M4V '],
+    ['image/avif', 'avif'],
+  ])('accepts a real %s header with brand %j', (mime, brand) => {
+    expect(() => validateFileBytes(mime, isoBmff(brand))).not.toThrow();
+  });
+
+  it('refuses `ftyp` at byte 0 (the old bogus layout)', () => {
+    const bogus = new Uint8Array(16);
+    bogus.set(new TextEncoder().encode('ftyp'), 0);
+    bogus.set(new TextEncoder().encode('isom'), 8);
+    expect(() => validateFileBytes('video/mp4', bogus)).toThrow();
+    expect(() => validateFileBytes('image/avif', bogus)).toThrow();
+  });
+
+  it('refuses an unknown major brand', () => {
+    expect(() => validateFileBytes('video/mp4', isoBmff('xxxx'))).toThrow();
+    expect(() => validateFileBytes('video/mp4', isoBmff('avif'))).toThrow();
+    expect(() => validateFileBytes('image/avif', isoBmff('isom'))).toThrow();
+    expect(() => validateFileBytes('image/avif', isoBmff('xxxx'))).toThrow();
+  });
+});

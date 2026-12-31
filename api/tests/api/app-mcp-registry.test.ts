@@ -20,7 +20,7 @@ function fixture() {
   };
   return { artifacts, execute, createInvocation, selection: ['sentropic.artifacts'],
     configurations: { 'sentropic.artifacts': {} }, bindings: {}, compatibility: {
-      'sentropic.artifacts': { manifestDigest: 'ab0be04fee245fd227714e448682fb0d106b41cf77e6ba633e60483f61496d6a' },
+      'sentropic.artifacts': { manifestDigest: 'c569a8eadbe0d98089ebdcb9177448cb7e59777c93c4ba371e8582fc9edb32f2' },
     } };
 }
 
@@ -109,18 +109,18 @@ describe('app MCP registry compilation', () => {
     expect(input.createInvocation).not.toHaveBeenCalled();
   });
 
-  it('should pin the artifacts 0.2.39 APP-P1 digest on the production construction path', () => {
+  it('should pin the artifacts 0.2.40 APP-P1 digest on the production construction path', () => {
     const input = fixture();
     // Exactly what compileAppMcpRegistry hashes: the provider manifest built from the
     // frozen profile plus the product invocation scope.
     const manifest = createArtifactsManifest({ ...input.artifacts, invocationScope: 'mcp:tools:invoke' });
-    expect(manifest.version).toBe('0.2.39');
+    expect(manifest.version).toBe('0.2.40');
     expect(computeManifestDigest(manifest)).toBe(APP_P1_MANIFEST_DIGEST);
-    expect(APP_P1_MANIFEST_DIGEST).toBe('ab0be04fee245fd227714e448682fb0d106b41cf77e6ba633e60483f61496d6a');
+    expect(APP_P1_MANIFEST_DIGEST).toBe('c569a8eadbe0d98089ebdcb9177448cb7e59777c93c4ba371e8582fc9edb32f2');
     // Provider identity belongs to the canonical manifest, so restoring the superseded
     // version must reproduce the digest it replaced: every other field is unchanged.
-    expect(computeManifestDigest({ ...manifest, version: '0.2.38' }))
-      .toBe('076a1e91fbc6ad4f9cbb38ded7d4308dec0de3231031d42f78886119d2c1a7a5');
+    expect(computeManifestDigest({ ...manifest, version: '0.2.39' }))
+      .toBe('ab0be04fee245fd227714e448682fb0d106b41cf77e6ba633e60483f61496d6a');
   });
 
   it('should refuse the superseded artifacts 0.2.8 compatibility receipt', async () => {
