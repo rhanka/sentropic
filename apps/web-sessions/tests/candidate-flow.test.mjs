@@ -8,7 +8,7 @@ const comment = 'Expliquez les heures d’ouverture.';
 const approve = panel => button(panel.getByRole('dialog'), 'Valider').click();
 
 async function singleNewMessage(site, before) {
-  await site.waitForFunction(count => window.synthetic.state().messages.length > count, before.messages.length);
+  await site.waitForFunction(count => window.synthetic.state().messages.length > count, before.messages.length, { polling: 25 });
   const after = await fixtureState(site);
   const sent = after.messages.at(-1);
   assert.deepEqual(after.messages, [...before.messages, sent]);

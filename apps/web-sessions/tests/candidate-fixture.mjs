@@ -9,6 +9,14 @@ const shortWait = 1_800;
 export const button = (page, name) => page.getByRole('button', { name, exact: true });
 export const visible = (page, text) => page.getByText(text, { exact: true }).first().waitFor();
 
+export async function activateWithSiteInFront(panel, name) {
+  // The test panel is a background tab when an action needs the site to stay active.
+  const control = button(panel, name);
+  await control.waitFor();
+  assert.ok(await control.isEnabled(), `${name} is enabled`);
+  await control.press('Enter');
+}
+
 export async function runCandidate(run) {
   const temp = await mkdtemp(join(tmpdir(), 'web-sessions-flow-'));
   const extension = join(temp, 'extension');
@@ -75,7 +83,7 @@ export async function advanceQuietTime(site) {
 
 // Inspect the closed teaching overlay in Chromium, then pick each control with trusted mouse input.
 export async function teachControls(panel, site, cdp, config) {
-  await button(panel, 'Montrer au plugin').click();
+  await activateWithSiteInFront(panel, 'Montrer au plugin');
   await visible(panel, 'Sélectionnez les commandes dans l’onglet de la conversation.');
   await site.bringToFront();
   await site.evaluate(() => window.synthetic.showStop(true));
@@ -104,5 +112,5 @@ export async function teachControls(panel, site, cdp, config) {
   await overlayButton(0);
   await site.evaluate(() => window.synthetic.showStop(false));
   const origin = new URL(config.address).origin + '/*';
-  await panel.waitForFunction(async pattern => !!(await chrome.storage.local.get('recipes')).recipes?.[pattern], origin);
+  await panel.waitForFunction(async pattern => !!(await chrome.storage.local.get('recipes')).recipes?.[pattern], origin, { polling: 25 });
 }

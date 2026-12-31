@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { advanceQuietTime, button, installFixtureClock, teachControls, visible } from './candidate-fixture.mjs';
+import { activateWithSiteInFront, advanceQuietTime, button, installFixtureClock, teachControls, visible } from './candidate-fixture.mjs';
 
 export const conversations = panel => panel.getByLabel('Conversations', { exact: true });
 export const fixtureState = site => site.evaluate(() => window.synthetic.state());
@@ -16,7 +16,7 @@ export async function exerciseSite(context, panel, worker, config) {
   const site = await context.newPage();
   await site.goto(config.address);
   await site.bringToFront();
-  await button(panel, `Activer ${config.name}`).click();
+  await activateWithSiteInFront(panel, `Activer ${config.name}`);
   await visible(panel, 'Site activé');
   await installFixtureClock(worker, config.address);
   if (config.teach) {
@@ -25,7 +25,7 @@ export async function exerciseSite(context, panel, worker, config) {
   }
 
   await site.bringToFront();
-  await button(panel, 'Ajouter conversation').click();
+  await activateWithSiteInFront(panel, 'Ajouter conversation');
   await panel.getByLabel('Nom', { exact: true }).waitFor();
   // The test opens the panel as a separate tab. The site only needs focus until identification.
   await panel.bringToFront();
