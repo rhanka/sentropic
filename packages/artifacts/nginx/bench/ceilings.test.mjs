@@ -21,9 +21,11 @@ const hold = (letter) => new Promise((resolve, reject) => {
 });
 /** Opens a transfer and stops reading after the first bytes, while the store goes on sending. */
 const gzip = process.env.GZIP_MEMORY === '1';
+const gzipHeaders = { 'Accept-Encoding': 'gzip' };
 const stall = (letter) => new Promise((resolve, reject) => {
   const req = http.get({ host: 'nginx', port: 8082, path: path(letter, gzip ? 'gzip-flood.html' : 'flood'),
-    headers: gzip ? { 'Accept-Encoding': 'gzip' } : {}, agent: false }, (res) => {
+    headers: gzip ? gzipHeaders : {}, agent: false }, (res) => {
+    if (gzip && res.statusCode === 503) return res.on('error', reject).on('end', () => resolve(null)).resume();
     if (res.statusCode !== 200 || res.headers['content-encoding'] !== (gzip ? 'gzip' : undefined)) {
       res.destroy();
       return reject(new Error(JSON.stringify(res.headers)));
@@ -65,21 +67,36 @@ test('T8 all accounts: 500 transfers are served, the 501st is refused', async ()
   await release(all);
 });
 
-test('T8 500 slow visitors keep all transfers alive', async () => {
+test('T8 500 slow visitors exercise the location ceiling', async () => {
   const all = [];
+  const expected = gzip ? 350 : 500;
+  let refused = 0;
   try {
-    // Keep all 500 bodies open together. Space out their TLS handshakes at 200m.
+    // Space out the TLS handshakes at 200m.
     const batch = gzip ? 10 : 250;
     for (const account of ['1', '2']) {
       for (let opened = 0; opened < 250; opened += batch) {
         const results = await Promise.allSettled(Array.from({ length: batch }, () => stall(account)));
-        all.push(...results.filter(result => result.status === 'fulfilled').map(result => result.value));
+        for (const result of results) {
+          if (result.status === 'fulfilled' && result.value) all.push(result.value);
+          if (result.status === 'fulfilled' && result.value === null) refused++;
+        }
         const refusal = results.find(result => result.status === 'rejected');
         if (refusal) throw refusal.reason;
       }
     }
-    for (let i = 0; i < 5; i++) { await sleep(1000); assert.equal(await held(), 500); }
+    assert.equal(all.length, expected);
+    assert.equal(refused, 500 - expected);
+    console.log(`Slow readers: ${all.length} admitted, ${refused} refused`);
+    for (let i = 0; i < 5; i++) { await sleep(1000); assert.equal(await held(), expected); }
     assert.equal((await ask('/livez', { port: 9092 })).status, 204);
+    if (gzip) {
+      same(await ask(path('2', 'gzip-flood.html'), { headers: gzipHeaders }), REFUSAL);
+      await through('/file/double/ok', FILES['file.txt']);
+      await release([all.pop()]);
+      all.push(await stall('2'));
+      assert.equal(await held(), expected);
+    }
     await release(all);
   } finally {
     all.forEach(req => req.destroy());

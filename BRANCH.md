@@ -56,6 +56,8 @@
 - [ ] Check raw-stream, raw-stream-http and public-serve.
 - [x] Return structured invalid-bundle errors and localize them on the three screens.
 - [x] Keep the legacy staging copy and the ZIP adapter's diagnostic wording for existing consumers.
+- [x] Merge the Artifacts gzip changes into the Pages branch.
+- [ ] Compare a compressed private page and the size boundary through both real file doors.
 - [ ] Check v0-ports, v0-server, page-list, static-page and plain-screens.
 - [x] Open the merge-train draft before remote qualification.
 - [ ] Record CI evidence.

@@ -65,7 +65,7 @@ measure() {
     case "$BENCH_PHASE" in ceilings|gzip_memory) echo "FAIL $BENCH_PHASE memory.peak unreadable"; failed=1;; esac
     return 0
   fi
-  if [ "$BENCH_PHASE" = gzip_memory ]; then limit=256; fi
+  if [ "$BENCH_PHASE" = gzip_memory ]; then limit=210; fi
   peak=$(cat "$group/memory.peak")
   echo "MEASURE $BENCH_PHASE $*: memory peak $peak bytes ($((peak >> 20)) MiB), $(grep -h -E '^(oom_kill|usage_usec|throttled_usec) ' "$group/memory.events" "$group/cpu.stat" | tr '\n' ' ')"
   check "$BENCH_PHASE memory below $limit MiB" test "$peak" -lt "$((limit * 1024 * 1024))"
