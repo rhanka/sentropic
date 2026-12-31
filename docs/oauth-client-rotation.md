@@ -119,31 +119,38 @@ Per tier:
    ```
 
    `refresh:true` adds the `offline_access` scope and the `refresh_token`
-   grant. A second entry (for example Claude) is added the same way, with its
-   confirmed document URL and callback. Scopes outside the two Pages scopes
-   are refused. Restart/redeploy the api so discovery picks the value up: a
-   non-empty parseable allowlist advertises
-   `client_id_metadata_document_supported`; empty or invalid does not.
+   grant, and requires the document to grant `refresh_token` itself. A second
+   entry (for example Claude) is added the same way, with its confirmed
+   document URL and callback. Scopes outside the two Pages scopes, non-443
+   ports, comma-bearing URIs and resources other than the Pages path are
+   refused. A malformed allowlist fails api startup. Do not restart the api
+   yet: step 3 provisions the rows first, and only then does a non-empty
+   allowlist advertise `client_id_metadata_document_supported` (step 4).
 3. Run the provisioning entry against the tier database: in the api image,
    `node dist/scripts/oauth-provision-client-documents.js` (the registration
    Job shape in `deploy/k8s/base/36-oauth-register-client-job.yaml` with this
    command; locally in `api/`, `npm run oauth:provision-client-documents`).
    The pod needs the tier database env plus egress to postgres and to the
    document hosts on 443. Run it after step 2 and again on a schedule (for
-   example daily) so checks stay recent. Output is one line per client:
-   `create`, `revalidate`, `promote`, `adopt`, `review_required`,
+   example daily) so checks stay recent: managed clients stop being spent
+   once their last successful check is over seven days old. Output is one
+   line per client: `create`, `revalidate`, `promote`, `review_required`,
    `refuse_unmanaged` or `disable`; the run exits non-zero when any client
-   fails, and a failed fetch leaves that client's row untouched.
-4. If a run reports `review_required`, the document changed since the last
+   fails. Every run also narrows off managed rows whose entry left the
+   allowlist or whose fetch or validation failed, revoking their consents,
+   codes and token rows (a withdrawn row's digest stamp is cleared).
+4. Restart/redeploy the api so discovery picks the value up.
+5. If a run reports `review_required`, the document changed since the last
    check: review its redirect URIs, grant types and auth methods, update the
    allowlist entry if the change is approved, then rerun with
    `OAUTH_CIMD_PROMOTE_DIGEST=<digest printed in the output>`. If it reports
-   `refuse_unmanaged`, a hand-made row already uses that client id: rerun with
-   `OAUTH_CIMD_ADOPT_CLIENT_ID=<client id>` plus the same digest variable; the
-   run prints the policy differences before adopting the row.
-5. To withdraw a client: remove its entry from the allowlist (and from the
-   api environment), then run the entry once with `--disable-withdrawn`; the
-   managed row is narrowed off with the switch-off values above.
+   `refuse_unmanaged`, a hand-made row already uses that client id: remove
+   that row through the normal registration path first (this pilot never
+   adopts a static row), then rerun.
+6. To withdraw a client: remove its entry from the allowlist (and from the
+   api environment), then run the entry once; the managed row is narrowed
+   off with the switch-off values above and its grants are revoked.
+   Re-adding the entry later needs a promoted digest (step 5).
 
 ## Account approval (governed Job path, `cm-account-approve-job`)
 
