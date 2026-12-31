@@ -42,10 +42,10 @@
   - [x] `manifest.webmanifest` in shell assets: name Sentropic Pages, short_name Pages, id/start_url/scope `/`, standalone, Entropic light surface colours, icons 192 + 512 + 512 maskable.
   - [x] PNG icons rasterised from `SENT-logo-squared.svg` on opaque white, each under 20 KB; build copies them (and the manifest) into `dist`.
   - [x] `host.ts`: serve `/manifest.webmanifest` and the icons via `shellFiles` with the same headers as other shell assets; CSP gains `manifest-src 'self'` appended (without it the manifest fetch falls back to `default-src 'none'`); list head gains manifest link, apple-touch-icon 180, apple title, light/dark theme-color and `viewport-fit=cover`; a published page (`/p/<id>` or its own host) keeps the plain head so `Reader.svelte` keeps its own favicon.
-- [ ] **Lot 2 — Safe areas**
-  - [ ] Header `.st-appHeader` padded by `env(safe-area-inset-*)`; bottom flow bar and reader feedback lifted by `env(safe-area-inset-bottom)`.
-- [ ] **Lot 3 — Tests**
-  - [ ] New `packages/pages/tests/installability.test.ts`: manifest valid and served with its type to a signed-out visitor (shell render needs no actor), icons exist with real size and under 20 KB, head tags on the list and absent on a page, `/raw` unchanged (no shell file serves there).
-  - [ ] Syntax check with `node --check --experimental-strip-types`; `make scope-check` before each commit.
+- [x] **Lot 2 — Safe areas**
+  - [x] Header `.st-appHeader` padded by `env(safe-area-inset-*)`; bottom flow bar and reader feedback lifted by `env(safe-area-inset-bottom)`.
+- [x] **Lot 3 — Tests**
+  - [x] New `packages/pages/tests/installability.test.ts`: manifest valid and served with its type to a signed-out visitor (shell render needs no actor), icons exist with real size and under 20 KB, head tags on the list and absent on a page, `/raw` unchanged (no shell file serves there).
+  - [x] Syntax check with `node --check --experimental-strip-types`; `make scope-check` before each commit.
 - [ ] **Lot 4 — PR**
   - [ ] One DRAFT pull request (at most 4 pushes), read its CI run and correct real failures; never merge.
