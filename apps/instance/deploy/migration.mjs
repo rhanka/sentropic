@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import { checkSql, installSql } from '../../../packages/pages/server/v1/migrations/deploy.ts';
+import { checkSql, installSql, ownDomainMigration } from '../../../packages/pages/server/v1/migrations/deploy.ts';
 
 const source = path => readFileSync(new URL('../../../packages/remote/deploy/' + path, import.meta.url), 'utf8');
 const order = [{ id: 'control', target: 'remote-migration' }, { id: 'site', target: 'pages-migration' }];
@@ -54,7 +54,7 @@ function pagesJob(namespace, name, image, sql) {
   };
 }
 
-export function migration(namespace, migrations) {
+export function migration(namespace, migrations, ownDomains = false) {
   if (!migrations.length) return;
   if (!isDeepStrictEqual(migrations, order)) throw Error('migrations');
   const base = name => replaceOnce(source('k8s/base/' + name + '.yaml'), '\nmetadata:\n',
@@ -63,7 +63,10 @@ export function migration(namespace, migrations) {
   const remoteSql = sqlMap('remote-sql-', namespace, Object.fromEntries(scripts.map(file => [file, source('sql/' + file)])));
   const job = replaceOnce(base('migration-job'), 'name: remote-sql\n', 'name: ' + remoteSql.metadata.name + '\n');
   const [, image] = /^ *image: (postgres:\S+@sha256:[a-f0-9]{64})$/m.exec(job);
-  const pagesSql = sqlMap('pages-sql-', namespace, { 'install.sql': installSql, 'check.sql': checkSql });
+  // The release renderer runs directly from the pinned source checkout.
+  const domainSql = new URL('../../../packages/cluster-mesh/assets/storage/postgres/domains/001-domains.sql', import.meta.url);
+  const sql = ownDomains ? ownDomainMigration(domainSql) : { installSql, checkSql };
+  const pagesSql = sqlMap('pages-sql-', namespace, { 'install.sql': sql.installSql, 'check.sql': sql.checkSql });
   return [
     base('networkpolicy-job').trimEnd(), JSON.stringify(remoteSql), job.trimEnd(),
     JSON.stringify(pagesSql), JSON.stringify(pagesJob(namespace, order[1].target, image, pagesSql.metadata.name)),

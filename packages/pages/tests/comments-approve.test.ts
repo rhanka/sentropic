@@ -63,6 +63,9 @@ test('approval preserves drafts and reports success, failure and changed text fo
     await page.locator('button.summary').filter({ hasText: 'When does the workshop begin?' }).click();
     await draft.fill('Keep my reply\nand its line break.');
     const doors = page.locator(`[data-comment-id="${doorsId}"]`);
+    const doorsByline = async () => doors.locator('.byline strong').innerText();
+    assert.match(await doorsByline(), /agent/, 'the agent signs its own message, not the person');
+    assert.notEqual(await doorsByline(), 'You');
     const approve = doors.getByRole('button', { name: approveName });
     assert.equal((await approve.boundingBox())?.height, 36);
     const doorsRevision = `**/api/comments/${artifactId}/${doorsId}/revisions`;
@@ -92,6 +95,8 @@ test('approval preserves drafts and reports success, failure and changed text fo
     await approve.focus();
     await page.keyboard.press('Enter');
     await doors.getByTitle(/Written by an AI, approved by you on/).waitFor();
+    assert.match(await doorsByline(), /agent/, 'an approved agent message still signs the agent');
+    assert.notEqual(await doorsByline(), 'You');
     await doors.getByRole('button', { name: 'Edit comment' }).and(page.locator(':focus')).waitFor();
     assert.equal(await doors.getByText('edited', { exact: true }).count(), 0);
     assert.equal(await approve.count(), 0);

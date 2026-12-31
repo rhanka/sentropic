@@ -1615,7 +1615,7 @@ test('should draw a sign that no one sees apart from the same letters typed in t
   await page.screenshot({ path: '/shots/phone-answer-signs.png', animations: 'disabled' });
 });
 
-for (const width of [1440, 390]) test('should preserve the role and the focused text position at ' + width, async t => {
+for (const width of [1440, 390]) test('should show the repository and preserve the focused text position at ' + width, async t => {
   const { live, page } = await liveBrowser(t, {}, 'fr-CA', 'light', { viewport: { width, height: 844 }, hasTouch: width === 390 });
   await relay(page, { 'shell-1': { role: 'conductor' } });
   await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'ds' }, menuReview());
@@ -1629,7 +1629,7 @@ for (const width of [1440, 390]) test('should preserve the role and the focused 
   for (const mode of ['light', 'dark']) {
     await page.evaluate(value => document.documentElement.dataset.colorMode = value, mode);
     const title = page.locator('.remote-name');
-    assert.equal(await title.getAttribute('title'), 'conductor · ds');
+    assert.equal(await title.getAttribute('title'), 'Live Workspace · ds');
     assert.ok(await title.evaluate(node => Array.from(node.children).every(part => part.scrollWidth <= part.clientWidth)));
     await field.blur();
     const box = await field.boundingBox();

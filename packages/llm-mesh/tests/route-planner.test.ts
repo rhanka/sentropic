@@ -947,7 +947,7 @@ describe('opaque route planner', () => {
       council: {
         ...DEFAULT_MODEL_EQUIVALENCE_COUNCIL,
         groups: [{
-          id: 'gemini-flash', intent: 'fast', expiresAt: '2027-01-01T00:00:00Z',
+          id: 'gemini-flash', intent: 'fast', expiresAt: '2099-12-31T00:00:00Z',
           evidence: [{
             suite: 'fixture', artifact: 'fixture.json', measuredAt: '2026-08-01T00:00:00Z',
             dimensions: { quality: 'equivalent' },

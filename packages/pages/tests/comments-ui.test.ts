@@ -288,7 +288,7 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await frHeading.click();
     const frComposer = frPage.getByRole('dialog', { name: 'Nouveau commentaire' });
     await frComposer.getByPlaceholder(/Rédigez le commentaire/).waitFor({ timeout: 15_000 });
-    assert.equal(await frComposer.getByText('Tu', { exact: true }).count(), 1);
+    assert.equal(await frComposer.getByText('Moi', { exact: true }).count(), 1);
     assert.equal(await frComposer.getByRole('button', { name: 'Publier', exact: true }).count(), 1);
     await frComposer.getByRole('button', { name: 'Annuler', exact: true }).click();
     // Nothing English is left in the comments: list, thread, reply, close, badge and accessible names.

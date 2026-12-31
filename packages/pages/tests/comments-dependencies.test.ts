@@ -20,10 +20,10 @@ const atLeast = (version: string, floor: string): boolean => {
 };
 
 test('comments runtime dependencies live in the single Pages package', () => {
-  assert.equal(manifest.dependencies['@sentropic/cluster-mesh'], '0.55.9');
+  assert.equal(manifest.dependencies['@sentropic/cluster-mesh'], '0.57.0');
   assert.equal(manifest.dependencies['@sentropic/comments'], '0.4.0');
   assert.equal(manifest.dependencies.pg, '8.23.1');
-  assert.equal(lock.packages['node_modules/@sentropic/cluster-mesh']?.version, '0.55.9');
+  assert.equal(lock.packages['node_modules/@sentropic/cluster-mesh']?.version, '0.57.0');
   assert.equal(lock.packages['node_modules/@sentropic/comments']?.version, '0.4.0');
 });
 

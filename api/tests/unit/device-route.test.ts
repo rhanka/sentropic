@@ -2,16 +2,20 @@ import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const doubles = vi.hoisted(() => ({
+  approveDeviceCode: vi.fn(),
   completeDeviceAttachment: vi.fn(),
   createSession: vi.fn(),
   ensureDeviceAttachmentAvailable: vi.fn(),
   pollDeviceCode: vi.fn(),
   selectLimit: vi.fn(),
+  validateSession: vi.fn(),
 }));
+
+vi.mock('../../src/config/env', () => ({ env: { DISABLE_RATE_LIMIT: undefined } }));
 
 vi.mock('../../src/services/session-manager', () => ({
   createSession: doubles.createSession,
-  validateSession: vi.fn(),
+  validateSession: doubles.validateSession,
 }));
 
 vi.mock('../../src/services/cluster-mesh-adapter', () => ({
@@ -19,7 +23,7 @@ vi.mock('../../src/services/cluster-mesh-adapter', () => ({
     completeDeviceAttachment: doubles.completeDeviceAttachment,
     ensureDeviceAttachmentAvailable: doubles.ensureDeviceAttachmentAvailable,
     devices: {
-      approveDeviceCode: vi.fn(),
+      approveDeviceCode: doubles.approveDeviceCode,
       issueDeviceCode: vi.fn(),
       pollDeviceCode: doubles.pollDeviceCode,
     },
@@ -39,6 +43,7 @@ vi.mock('../../src/db/client', () => ({
 import { sessionDeviceHandlers } from '../../src/routes/namespaces/session-device';
 
 const deviceRouter = new Hono().post('/poll', sessionDeviceHandlers.poll);
+const approveRouter = new Hono().post('/approve', sessionDeviceHandlers.approve);
 
 describe('device enrollment route', () => {
   beforeEach(() => {
@@ -56,6 +61,8 @@ describe('device enrollment route', () => {
       expiresAt: new Date('2026-08-16T00:00:00Z'),
     });
     doubles.selectLimit.mockResolvedValue([]);
+    doubles.validateSession.mockResolvedValue({ userId: 'approver-1', role: 'editor' });
+    doubles.approveDeviceCode.mockReturnValue({ ok: true });
   });
 
   it('does not attach an approved workstation when the user lookup returns no row', async () => {
@@ -86,5 +93,40 @@ describe('device enrollment route', () => {
     expect(doubles.pollDeviceCode).not.toHaveBeenCalled();
     expect(doubles.createSession).not.toHaveBeenCalled();
     expect(doubles.completeDeviceAttachment).not.toHaveBeenCalled();
+  });
+
+  it('refuses the 11th device approval for one account in 10 minutes', async () => {
+    doubles.validateSession.mockResolvedValue({ userId: 'approver-limit', role: 'editor' });
+    const approve = () => approveRouter.request('/approve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: 'session=token' },
+      body: JSON.stringify({ user_code: 'PAIR-ABCD' }),
+    });
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      expect((await approve()).status).toBe(200);
+    }
+    const refused = await approve();
+    expect(refused.status).toBe(429);
+    const body = await refused.json();
+    expect(body.error.code).toBe('rate_limited');
+    expect(body.error.retryAfterSeconds).toBeGreaterThan(0);
+    expect(body.error.retryAfterSeconds).toBeLessThanOrEqual(600);
+    expect(refused.headers.get('retry-after')).toBe(String(body.error.retryAfterSeconds));
+    expect(doubles.approveDeviceCode).toHaveBeenCalledTimes(10);
+
+    doubles.validateSession.mockResolvedValue({ userId: 'approver-other', role: 'editor' });
+    expect((await approve()).status).toBe(200);
+    expect(doubles.approveDeviceCode).toHaveBeenCalledTimes(11);
+  });
+
+  it('does not count approvals without a valid session', async () => {
+    doubles.validateSession.mockResolvedValue(null);
+    const response = await approveRouter.request('/approve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: 'session=bad' },
+      body: JSON.stringify({ user_code: 'PAIR-ABCD' }),
+    });
+    expect(response.status).toBe(401);
+    expect(doubles.approveDeviceCode).not.toHaveBeenCalled();
   });
 });

@@ -84,6 +84,14 @@ export function rollout(namespace, digest, text, { hash, host, modules: [control
     livenessProbe: { httpGet, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3 },
   };
   const worker = container(site, pages, site.limits, site.requests);
+  if (site.options.PAGES_OWN_DOMAINS) {
+    const name = 'pages-domain-routes';
+    volumes.push({ name, projected: { defaultMode: 0o440, sources: [
+      { serviceAccountToken: { expirationSeconds: 3600, path: 'token' } },
+      { configMap: { name: 'kube-root-ca.crt', items: [{ key: 'ca.crt', path: 'ca.crt' }] } },
+    ] } });
+    worker.volumeMounts.push({ name, mountPath: '/var/run/secrets/kubernetes.io/serviceaccount', readOnly: true });
+  }
   if (nginx) volumes.push(...nginx.volumes);
   const deployment = {
     apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'remote', namespace },

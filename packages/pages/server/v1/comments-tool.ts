@@ -181,7 +181,7 @@ export function argumentsOf(raw: unknown, allowed: readonly string[]): Record<st
 export const isUuid = (value: unknown): value is string => typeof value === 'string' && new RegExp(uuid).test(value);
 
 /** The refusal of a page the account may not write; null when it may. Same answer as an unknown page. */
-async function refusal(artifactId: string, deps: Pick<CommentsToolDeps, 'get'>): Promise<CommentsToolOutcome | null> {
+export async function refusal(artifactId: string, deps: Pick<CommentsToolDeps, 'get'>): Promise<CommentsToolOutcome | null> {
   const target = await deps.get(artifactId);
   if (!target.ok) return { ok: false, body: projectArtifactHttpOutcome(target, true).body };
   return (target.result.body as { permissions?: { write?: boolean } }).permissions?.write === true ? null : notFound();

@@ -21,6 +21,15 @@ export function parsePagesPublicSettings(siteHost: string, env: Record<string, s
   return { publicBase, separateBase, reportContact };
 }
 
+export function parsePagesOwnDomains(env: Record<string, string | undefined>, domainHost: boolean) {
+  const namespace = env.PAGES_OWN_DOMAINS;
+  if (domainHost !== (namespace !== undefined) ||
+      (namespace !== undefined && (!labels.test(namespace) || env.PAGES_PUBLIC_BASE === undefined))) {
+    throw new Error('PAGES_OWN_DOMAINS');
+  }
+  return namespace;
+}
+
 export function endpoint(name: string, value: string, kind: 's3' | 'mcp') {
   const url = URL.parse(value);
   if (!url || !/^https?:\/\//.test(value) || url.username || url.password || url.hash ||

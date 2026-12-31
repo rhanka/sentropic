@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { checkSql, installSql } from '../server/v1/migrations/deploy.ts';
+import { checkSql, installSql, ownDomainMigration } from '../server/v1/migrations/deploy.ts';
 import { createDeployDatabase } from './fixtures/v0/deploy-database.ts';
 
 const live = { skip: !process.env.DATABASE_URL && 'Run test-pages-db' };
@@ -44,4 +44,31 @@ test('the step keeps the rows of an existing database, a second run changes noth
     await owner.query(installSql);
     await server.query(checkSql);
   }
+});
+
+test('the Pages migration installs the published domain store and the runtime can move a claim', live, async (t) => {
+  const { createDomainRegister, createPostgresDomainsStore } = await import('@sentropic/cluster-mesh/domains');
+  const { owner, server } = await createDeployDatabase(t, 'pages_domain_migration');
+  const migration = ownDomainMigration();
+  await owner.query(migration.installSql);
+  await owner.query(migration.installSql);
+  await server.query(migration.checkSql);
+  const store = createPostgresDomainsStore({ schema: 'pages_app', executor: { execute: ({ text, values }) =>
+    server.query(text, [...values]) } });
+  const name = 'www.example.com';
+  let label = '', now = Date.now();
+  const register = createDomainRegister({ store, scope: 'pages-test', refused: [], clock: () => new Date(now),
+    dns: { look: async () => ({ status: 'answered', address: 'right', labels: [label],
+      ipv6Elsewhere: false, certificateAllowed: true, seen: [] }) } });
+  const [first, second] = await Promise.all([register.ask({ accountId: 'first', target: 'page:1', name }),
+    register.ask({ accountId: 'second', target: 'page:2', name })]);
+  assert.notEqual(first.domain.label, second.domain.label);
+  assert.deepEqual(await register.held(), []);
+  now += 21_000;
+  label = first.domain.label;
+  assert.equal((await register.check(first.domain.id))?.state, 'waiting_certificate');
+  label = second.domain.label;
+  assert.equal((await register.check(second.domain.id))?.state, 'waiting_certificate');
+  assert.equal((await register.list('first'))[0]?.endReason, 'moved');
+  assert.deepEqual((await register.held()).map((domain) => domain.target), ['page:2']);
 });

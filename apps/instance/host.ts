@@ -383,7 +383,7 @@ export async function serve(config: Config, {
         const name = authority(req, port);
         if (!name || name.includes('{')) return 421;
         const group = groups.find(([pattern]) => matches(pattern, name))?.[1] ??
-          (open && isOwnDomain(name, open[0].refusedDomains) ? open : undefined);
+          (open && isOwnDomain(name, open[0]) ? open : undefined);
         if (!group) return 421;
         const path = req.url!.split('?', 1)[0];
         const slot = group.find(s => s.mount === '/' || path === s.mount || path.startsWith(s.mount + '/'));

@@ -16,6 +16,9 @@ function box(value: unknown): value is Box {
     Number(value.width) > 0 && Number(value.height) > 0;
 }
 
+// A frame can have a fractional size. The reader and the page then round it each in its own way, one pixel apart.
+const sameSize = (inside: number, outside: number) => Math.abs(inside - outside) <= 1;
+
 export function parseSelection(input: unknown, version: string, serial: number | null, tool: Tool,
   width: number, height: number, watch: number | null = null): Result | Batch | undefined {
   if (typeof input !== 'string' || input.length > 510000) return;
@@ -47,7 +50,7 @@ export function parseSelection(input: unknown, version: string, serial: number |
   if (type !== 'pick' || !fields(data,['type','serial','anchor','box','choices','targets'],['near']) || !validAnchor(anchor, version) ||
       (near !== undefined && (!Array.isArray(near) || near.length>64 || !near.every(i=>box(i?.box) && elementRef(i,['box'])))) ||
       (anchor.kind !== tool && !(tool === 'block' && anchor.kind === 'text')) ||
-      anchor.context.width !== width || anchor.context.height !== height ||
+      !sameSize(anchor.context.width,width) || !sameSize(anchor.context.height,height) ||
       new TextEncoder().encode(encodePin(anchor)).length > 8192 ||
       !Array.isArray(choices) || choices.length > 12 || !choices.every(ref => elementRef(ref))) return;
   if (!Array.isArray(targets) || targets.length !== Math.max(1,choices.length)) return;

@@ -11,6 +11,22 @@ Keep the existing entries first. In `sentropic-apps`, update the tier's hosts in
 
 ## Platform
 
+For own domains, set `PAGES_OWN_DOMAINS=pages-domains-preprod` in the preproduction render values. Use
+`pages-domains-prod` in production after the preproduction trial. The renderer adds `{domain}` to the existing
+Pages host array and sets `refusedDomains` to `["sent-tech.ca"]` in both tiers. The slot must have
+`PAGES_PUBLIC_BASE` with its tier's value above. Update the deployment validator to accept these fields
+together. Omit the option to keep own domains disabled.
+The renderer adds the domain register to the Pages database migration and projects a one-hour token and the
+Kubernetes CA into the Pages worker. The deployment validator must accept this exact volume and mount for the
+worker when own domains are enabled. Keep automatic service account token mounting disabled.
+
+Before enabling the option, provision the route namespace and quota, the Pages service alias, the
+`own-domains` issuer, and the admission guard. Grant the `remote` service account list, create and delete
+on Ingresses in that namespace after the guard is in place. Allow Pages to reach the Kubernetes API.
+Names of the platform are refused. Check one preproduction route with the staging issuer before using the
+live issuer. Verify wildcard DNS below the Pages site host. The DNS target for an own name is the label
+returned by the tool under that tier's site host.
+
 Activate the Cloudflare zone for `pages-sent-tech.ca`, delegate its assigned name servers, and scope the cert-manager Cloudflare DNS-01 token and the `letsencrypt-prod` solver to that zone. Point DNS-only records for the exact and wildcard names below to the platform ingress.
 
 | Namespace | `pages-public-root` | `pages-public-content` | Certificate SANs |
@@ -35,3 +51,4 @@ Collect the instance and nginx `pages.read` JSON from stdout in the restricted c
 3. Verify public and private log fields, a HEAD, a range, an aborted transfer, a burst of 60 files, rate and busy responses, and one log per response. Confirm zero worker requests for early refusals. Promote the checked image and matching policy to production once these checks pass and the reporting mailbox is monitored.
 4. For an immediate stop, withdraw `pages-public-content` and render `paused: true` for a durable stop. Keep the reporting root available. For rollback, disable verified address use first and restore the last compatible image, policy and route together. Apply the whole former `rollout.yaml`, never the image alone: an image that does not know `PAGES_PUBLIC_READS_JSON` refuses to start with it. Keep the wildcard withdrawn while a protected release is unavailable.
 5. `PAGES_FOLLOW_SENDING=off` stops what Pages sends to the listening agents. Only the exact value `off` stops it: any other value leaves it on. The deployment repository must accept the name before a tier sets it. An image that does not know this name refuses to start with it, so a rollback also applies the whole former `rollout.yaml`.
+6. A click on a link of a page opens it at once. `PAGES_CONFIRM_LINKS=on` makes the reader ask first, for the other pages and for the other sites alike. Only the exact value `on` does it. The deployment repository must accept the name before a tier sets it, and an image that does not know it refuses to start with it.

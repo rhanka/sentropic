@@ -22,10 +22,11 @@
   import type { PeekRequest } from '../../../core/src/header-contract.ts';
   import { createDraftStore, type OrphanDraft, type ParkedDraft } from './selection/drafts.ts';
 
-  // A pending `pages.navigate.v1` request keeps the exact binding it was read
+  // A link that waits for an answer keeps the exact binding it was read
   // from, so an explicit confirm can prove the request still holds before the
-  // shell leaves the page for the configured site.
-  type PendingNavigation = { request: NavigationRequest; frame: Window; targetOrigin: string; releaseId: string };
+  // shell opens it: another page (`request`) or another site (`url`).
+  type LinkTarget = { request: NavigationRequest; url?: undefined } | { url: string; request?: undefined };
+  type PendingNavigation = LinkTarget & { losesText: boolean; frame: Window; targetOrigin: string; releaseId: string };
 
   let { gate = $bindable(), accountReady, onLegacyAccount, panelOpen = $bindable(false),
     openThreadCount = $bindable<number | null | 'unavailable'>(null),
@@ -157,7 +158,14 @@
   const canModerate = $derived(reviewAccess?.canModerate === true && reviewAccess.lifecycle);
   const currentUser = $derived({
     actorId: reviewAccess?.principal ?? '', kind: 'human' as const,
-    displayLabel: $translate('Tu', 'You'), color: '#64748b',
+    displayLabel: $translate('Moi', 'You'), color: '#64748b',
+  });
+  // The session account's own name (the one the site header shows), used as
+  // the own-author label when /labels omits the own principal, so my avatar
+  // carries my initials instead of « Moi »/« You ». Never an e-mail.
+  const ownName = $derived.by(() => {
+    const name = account?.displayName?.trim();
+    return name && !name.includes('@') ? name : undefined;
   });
   // Keep the header badge on the distinct open threads of the listing, but
   // report null (loading) until the first listing settles: the pre-listing
@@ -321,26 +329,41 @@
     if (target && gate) target.location.replace(publishedFrameUrl(gate.targetOrigin, location.hash, standalone) + (location.hash.length > 1 ? '' : '#'));
   }
 
-  // Shell-owned confirmation for the cross-bundle navigation a published
-  // artifact posts (`pages.navigate.v1`). The frame never moves the tab: a
-  // bound request only arms a confirmation naming its destination.
+  // The frame never moves the tab: it posts `pages.navigate.v1`, and a click
+  // opens the page it names. A script of the page gets nothing without a click
+  // (user activation reaches the shell). The shell asks only when a text that
+  // was not sent would be lost, or when the instance wants a question.
   function offerNavigation(event: MessageEvent) {
     const frame = publishedFrame?.contentWindow;
     const request = readNavigationRequest(event, { frame, targetOrigin: gate?.targetOrigin, reading });
     if (!request || !frame || !gate) return;
+    openTarget({ request }, frame);
+  }
+
+  function openTarget(target: LinkTarget, frame: Window) {
     // One pending confirmation at a time: a later request cannot replace the
     // destination the reader is already being asked to accept.
-    if (pendingNavigation) return;
-    pendingNavigation = { request, frame, targetOrigin: gate.targetOrigin, releaseId: gate.releaseId };
+    if (!gate || pendingNavigation || navigator.userActivation?.isActive !== true) return;
+    const losesText = target.request !== undefined && drafts.hasText();
+    if (gate.confirmLinks || losesText) {
+      pendingNavigation = { ...target, losesText, frame, targetOrigin: gate.targetOrigin, releaseId: gate.releaseId };
+    } else openNow(target);
+  }
+
+  function openNow({ request, url }: LinkTarget) {
+    // Destination authorization and consent run on the destination page; the
+    // shell only opens the configured site, in this same tab, with no query.
+    if (request) location.assign(destinationHref(request));
+    else window.open(url, '_blank', 'noopener,noreferrer');
   }
 
   // A link of the page to another site opens in a new tab. The frame has no popups; the reader opens the tab, without
   // `opener` or referrer, so the other site learns nothing of the page. A click in the frame counts as a click here
   // (user activation), and opening the tab uses it up: a script of the page gets no tab without a click, and one at most.
   function openLink(event: MessageEvent) {
-    const url = readLinkRequest(event, { frame: publishedFrame?.contentWindow, targetOrigin: gate?.targetOrigin, reading }, location.hostname);
-    if (!url || navigator.userActivation?.isActive !== true) return;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    const frame = publishedFrame?.contentWindow;
+    const url = readLinkRequest(event, { frame, targetOrigin: gate?.targetOrigin, reading }, location.hostname);
+    if (url && frame) openTarget({ url }, frame);
   }
 
   function confirmNavigation() {
@@ -352,9 +375,7 @@
     // frame that is mounted now.
     if (!pending || !reading || !gate) return;
     if (frame !== pending.frame || gate.targetOrigin !== pending.targetOrigin || gate.releaseId !== pending.releaseId) return;
-    // Destination authorization and consent run on the destination page; the
-    // shell only opens the configured site, in this same tab, with no query.
-    location.assign(destinationHref(pending.request));
+    openNow(pending);
   }
 
   // The URL parser trims trailing spaces from its input, so a fragment authored
@@ -912,7 +933,7 @@
         if (!awaited()) return;
         if (context.releaseId === access.releaseId) {
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
-          commentsClient = openReaderComments(id, access.releaseId, context, retryDrafts);
+          commentsClient = openReaderComments(id, access.releaseId, { ...context, principalLabel: ownName }, retryDrafts);
           followState = normalizeFollow(context.follow);
           if (followState || normalizeWrites(context.writes) !== null) {
             followPoll?.stop();
@@ -993,6 +1014,7 @@
           return;
         }
         onLegacyAccount(current.account);
+        account = current.account;
         id = current.artifactId;
       }
       const access = await pages.readerGate();
@@ -1109,10 +1131,13 @@
         </Notification></div>
       {/if}
       {#if pendingNavigation}
-        {@const request = pendingNavigation.request}
-        <!-- Shell-owned confirmation: the destination is named by its artifact
-          UUID, and nothing leaves this page until the reader accepts it. -->
-        <div class="reader-navigation" bind:this={navigationNotice}><Notification title={artifactId ? $translate('Ouvrir la page ' + request.artifactId + ' ?', 'Open page ' + request.artifactId + '?') : 'Open page ' + request.artifactId + '?'}>
+        {@const { request, url, losesText } = pendingNavigation}
+        <!-- Shell-owned question: it names the page or the site, or the text
+          that would be lost, and nothing opens until the reader accepts it. -->
+        <div class="reader-navigation" bind:this={navigationNotice}><Notification title={losesText
+          ? $translate('Votre texte non envoyé sera perdu. Ouvrir l’autre page ?', 'Your unsent text will be lost. Open the other page?')
+          : request ? $translate('Ouvrir la page ' + request.artifactId + ' ?', 'Open page ' + request.artifactId + '?')
+          : $translate('Ouvrir ' + new URL(url!).host + ' ?', 'Open ' + new URL(url!).host + '?')}>
           {#snippet actions()}
             <DialogActions onaccept={confirmNavigation} ondismiss={cancelNavigation} />
           {/snippet}

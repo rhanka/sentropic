@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.39
+
+- Add a private nginx location for gzip-eligible whole text files.
+
 ## 0.2.38
 
 - Add the private-files proxy modules: the sixty-second signed GET signer confined to its storage

@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/artifacts",
-  "version": "0.2.38",
+  "version": "0.2.39",
   "description": "Generic configurable artifacts MCP and artifact service: StorageScope/Artifact/Binding/Release model, canonical manifests, object authorization, idempotent intents (spec-v8 §9).",
   "type": "module",
   "license": "Apache-2.0",
@@ -274,6 +274,7 @@
     "LICENSE",
     "nginx/nginx.conf",
     "nginx/private-files.conf",
+    "nginx/private-object.conf",
     "nginx/installation.example.conf",
     "nginx/contract-vectors.json",
     "nginx/README.md"

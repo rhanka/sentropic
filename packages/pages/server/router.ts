@@ -40,9 +40,11 @@ import type { createPagesModeration } from './v1/moderation.ts';
 import type { FollowAddressInput, FollowService } from './v1/follow-service.ts';
 import type { PublicPages } from './v1/public-pages.ts';
 import { publicNotFound } from './v1/public-root.ts';
+import type { PagesDomains } from './v1/own-domains.ts';
 import { visibilityError, visibilityPage, visibilityPath, wantsVisibilityJson } from './v1/visibility-page.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
+const ownControls = new Set([...rawControls, '_reader', 'p', 'mcp', 'healthz', 'readyz']);
 // @sentropic/design-system-review-core 0.2.2, ./agent export (22,754 bytes).
 const readerAgentDigest = '6e6aecdcbb531c6fb2d65740f07a8e9b7877015ace60f681e8e4db6df7d0cdc5';
 const nonceCookie = '__Host-artifacts_nonce';
@@ -433,14 +435,15 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     return Response.json({ nonce }, { headers: { 'Set-Cookie': rawCookie(nonceCookie, nonce) } });
   }
 
-  function fileHeaders(result: { status: number; headers: Record<string, string> }, view: 'reader' | 'neutral' | 'separate' = 'reader') {
+  type FileView = 'reader' | 'neutral' | 'separate' | 'own';
+  function fileHeaders(result: { status: number; headers: Record<string, string> }, view: FileView = 'reader') {
     const neutral = view !== 'reader';
     const headers = new Headers(result.headers);
-    if (neutral) headers.set('X-Robots-Tag', 'noindex');
+    if (neutral && view !== 'own') headers.set('X-Robots-Tag', 'noindex');
     const page = isPageType(headers.get('Content-Type') ?? '');
     if (page) {
       headers.delete('X-Frame-Options');
-      headers.set('Content-Security-Policy', neutral ? neutralCsp(site, view === 'separate') : rawCsp(site));
+      headers.set('Content-Security-Policy', neutral ? neutralCsp(site, view !== 'neutral') : rawCsp(site));
       if (!neutral && result.status === 200) headers.delete('Content-Length');
     }
     return { headers, page };
@@ -468,7 +471,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
    * bytes alone, for a visitor without an account.
    */
   async function fileAnswer(method: string, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal,
-    view: 'reader' | 'neutral' | 'separate' = 'reader') {
+    view: FileView = 'reader', stillOwn?: () => boolean) {
     if (!result) return;
     const neutral = view !== 'reader';
     let { stream } = result;
@@ -481,12 +484,13 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
         if (!primed) return;
         stream = primed;
         // The last check, once everything before the first byte has been waited for.
-        if (!await result.permitted()) {
+        if (!await result.permitted() || stillOwn?.() === false) {
           await stream.cancel?.();
           return;
         }
         return new StreamedResponse(webBody(stream), { status: result.status, headers });
       }
+      if (stillOwn?.() === false) return;
       if (method === 'HEAD') return new Response(null, { status: result.status, headers });
       return Response.json(result.body, { status: result.status, headers });
     } catch (error) {
@@ -495,18 +499,19 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     }
   }
 
-  /** A file of a neutral page, or nothing when the page is not one. No cookie is read or set. */
+  /** A public file under the policy of its content host. No cookie is read or set. */
   function neutralFile(route: Route, method: string, id: string, { publicPage, rawPublic }: NonNullable<PagesReader['visitors']>,
-    separate = false) {
+    view: Exclude<FileView, 'reader'> = 'neutral', stillOwn?: () => boolean) {
     return whileConnected(route, async (signal) => {
       // A new version can arrive between the decision and the reading: decide again, once.
       for (const last of [false, true]) {
+        if (stillOwn?.() === false) return;
         const page = await publicPage(id);
-        if (page?.visibility !== 'neutral') return;
+        if (!page || (view !== 'own' && page.visibility !== 'neutral')) return;
         const result = await rawPublic(page, { method, path: route.path,
           range: route.req.headers.range, accept: route.req.headers.accept }, signal);
-        const answer = await fileAnswer(method, result, signal, separate ? 'separate' : 'neutral');
-        if (separate && (answer?.status === 200 || answer?.status === 206)) route.served?.(page.releaseId);
+        const answer = await fileAnswer(method, result, signal, view, stillOwn);
+        if (view === 'separate' && (answer?.status === 200 || answer?.status === 206)) route.served?.(page.releaseId);
         if (answer || last || signal.aborted) return answer ?? notFound();
       }
     });
@@ -579,7 +584,10 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     return new Response(method === 'HEAD' ? null : bytes, { headers });
   }
 
-  return async (route: Route, id: string) => {
+  return async (route: Route, id: string, own?: () => boolean) => {
+    const { method } = route.req;
+    const readsFile = method === 'GET' || method === 'HEAD';
+    if (own && !readsFile) return publicNotFound(route.req);
     if (serviceWorker(route)) {
       // Artifact id only: no path, cookie or user identifier. Lists origins that try to register one.
       options.log?.(JSON.stringify({ at: new Date().toISOString(), route: 'raw service worker', status: 404, mode: rawMode, pageId: id }));
@@ -590,13 +598,11 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       return refused;
     }
     const segments = rawSegments(route.path);
-    if (options.separateBase && route.origin === `https://${id}.${options.separateBase}`) {
-      const { method } = route.req;
+    if (own || (options.separateBase && route.origin === `https://${id}.${options.separateBase}`)) {
       const visitors = artifactReader?.visitors;
-      if (!visitors || (method !== 'GET' && method !== 'HEAD') || rawControls.has(segments[0]) || segments[0] === '_reader') {
-        return publicNotFound(route.req);
-      }
-      const answer = await neutralFile(route, method, id, visitors, true);
+      const controls = own ? ownControls : rawControls;
+      if (!visitors || !readsFile || segments[0] === '_reader' || controls.has(segments[0])) return publicNotFound(route.req);
+      const answer = await neutralFile(route, method, id, visitors, own ? 'own' : 'separate', own);
       return answer && answer.status !== 404 ? answer : publicNotFound(route.req);
     }
     if (rawControls.has(segments[0])) return notFound();
@@ -659,6 +665,7 @@ type ArtifactSite = {
   /** The follow address handler and service; absent on the legacy mount. */
   follow?: (input: FollowAddressInput) => Promise<Response>;
   followService?: FollowService;
+  ownDomains?: PagesDomains;
 };
 
 type SiteOptions = {
@@ -669,6 +676,8 @@ type SiteOptions = {
   /** The place for large bodies, given by the program that ends its line when the server closes. */
   admission?: BodyAdmission;
   comments: PagesComments<SiteActor>;
+  /** The reader asks before a link of a page opens; without it, a click opens the link. */
+  confirmLinks?: boolean;
   /** Structured log sink; reader-route refusals are logged here as one JSON line each. */
   log?: (message: string) => void;
 } & ({ legacy: LegacySite } | { v1: ArtifactSite });
@@ -714,6 +723,7 @@ function hourlyBudget(attemptsPerHour: number) {
 
 export function createSiteRouter(options: SiteOptions) {
   const { shell, auth, zip, ready, comments, log } = options;
+  const readerSettings = { ...(comments.enabled && { commentsEnabled: true }), ...(options.confirmLinks && { confirmLinks: true }) };
   const v1 = 'v1' in options ? options.v1 : undefined;
   const legacy = 'legacy' in options ? options.legacy : undefined;
   const mode = v1 ? 'v1' : 'legacy';
@@ -733,7 +743,7 @@ export function createSiteRouter(options: SiteOptions) {
   const countLegacyLookup = hourlyBudget(legacy?.lookupAttemptsPerHour ?? 0);
   const iconCache = createIconCache();
   const artifactsRoute = v1 && createPagesArtifactRoutes(v1.artifacts, readOnly, v1.browserUpload, v1.mcpAuth ?? null, comments, v1.sharing,
-    v1.publicPages, v1.followService ?? null);
+    v1.publicPages, v1.followService ?? null, v1.ownDomains ?? null);
   const readOnlyResponse = () => errorResponse(503, 'pages_read_only');
 
   // One large body at a time, whatever the route. Every caller is signed in before it claims the place.
@@ -945,7 +955,7 @@ export function createSiteRouter(options: SiteOptions) {
     return Response.json({
       principal: userKeyFor(actor.iss, actor.sub),
       consentRequired: !await hasConsent(page, actor), releaseId: page.releaseId, targetOrigin: shell.rawOrigin(page.id),
-      ...(comments.enabled && { commentsEnabled: true }),
+      ...readerSettings,
       canShare: canManage,
       ...(canManage && { owner: { emailHint: maskEmailHint(page.ownerEmail ?? ''), isYou: owner } }),
       page: { title: page.title, author: page.ownerName, createdAt: page.createdAt, canDelete: canManage },
@@ -1108,7 +1118,7 @@ export function createSiteRouter(options: SiteOptions) {
         const requested = query(route).get('pageId');
         if (typeof requested === 'string') note.pageId = requested;
         const gate = await reader.gate(selector(), actor);
-        return gate ? Response.json({ ...gate, ...(comments.enabled && { commentsEnabled: true }) }) : notFound();
+        return gate ? Response.json({ ...gate, ...readerSettings }) : notFound();
       }
       case 'POST /reader-consents/grant': {
         if (readOnly) return readOnlyResponse();

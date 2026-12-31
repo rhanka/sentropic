@@ -125,7 +125,7 @@ if (import.meta.main) test('the private record and workstation seat arrange the 
   assert.partialDeepStrictEqual(row(lead), { ...place, name: 'Water the plants' });
   assert.partialDeepStrictEqual(row(worker), { ...place, name: 'Sharpen the tools' });
   assert.deepEqual([row(worker)!.role, row(other)!.portfolioId, row(other)!.repoId], [undefined, undefined, undefined]);
-  for (const label of ['Orchard', 'conductor · Water the plants', 'Sharpen the tools', 'Count the boats']) {
+  for (const label of ['Orchard', 'garden · Water the plants', 'Sharpen the tools', 'Count the boats']) {
     await desk.until(label, () => desk.shows(label));
   }
   assert.doesNotMatch(JSON.stringify([desk.sent, desk.shown]), /conversation-one|\.workstation-|lanes|harbour/);

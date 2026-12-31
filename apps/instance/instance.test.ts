@@ -165,6 +165,20 @@ test('{domain} is tried last, for one module, and never takes a name of the plat
   assert.match(await wire('www.other.test', '/assets/instance-contract.json'), /^HTTP\/1.1 404/);
 });
 
+test('the Pages slot requires its own domains host, namespace and public base together', () => {
+  const site = 'pages.sent-tech.ca';
+  const fixed = [site, '{uuid}.' + site];
+  const open = [...fixed, '{domain}'];
+  const base = { OIDC_ISSUER: 'https://issuer.example', PAGES_ARTIFACTS: 'on', PAGES_PUBLIC_BASE: site };
+  const enabled = { ...base, PAGES_OWN_DOMAINS: 'pages-domains-prod' };
+  assert.doesNotThrow(() => pages.parse(base, fixed, '/'));
+  assert.doesNotThrow(() => pages.parse(enabled, open, '/'));
+  assert.throws(() => pages.parse(enabled, fixed, '/'));
+  assert.throws(() => pages.parse(base, open, '/'));
+  const { PAGES_PUBLIC_BASE: _publicBase, ...withoutBase } = enabled;
+  assert.throws(() => pages.parse(withoutBase, open, '/'));
+});
+
 test('disjoint mounts share a host, shadowing and missing migrations fail', async t => {
   const other: Entry = {
     ...fake, namespace: '/gw', migration: true, async load() {

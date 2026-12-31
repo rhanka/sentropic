@@ -45,9 +45,14 @@ export function matches(pattern: string, name: string) {
   return parts.length === labels.length && labels.every((p, i) => p === '{uuid}' ? uuid.test(parts[i]) : p === parts[i]);
 }
 export const anyDomain = '{domain}';
-/** Whether {domain} may take a name. The list covers every host of the instance, on any port. */
-export function isOwnDomain(name: string, refused: readonly string[]) {
-  return isDomainName(name) && !isDomainWithin(name, refused);
+/** Whether {domain} may take a name. Fixed hosts are reserved on every port. */
+export function isOwnDomain(name: string, { refusedDomains, ownDomainBase }: Pick<Slot, 'refusedDomains' | 'ownDomainBase'>): boolean {
+  if (!isDomainName(name) || isDomainWithin(name, refusedDomains)) return false;
+  if (!ownDomainBase || !isDomainWithin(name, [ownDomainBase])) return true;
+  const suffix = '.' + ownDomainBase;
+  if (!name.endsWith(suffix)) return false;
+  const child = name.slice(0, -suffix.length);
+  return !child.includes('.') && child !== 'preprod' && !uuid.test(child);
 }
 function overlaps(a: string, b: string) {
   const other = b.split('.');
@@ -109,8 +114,10 @@ function parseSlot(value: unknown, catalog: ReadonlyMap<string, Entry>, replicas
   const bindings = Object.fromEntries(entry.bindings.map(k => [k, id(refs[k], 'bindings.' + k)]));
   let options;
   try { options = entry.parse(record(m.options, 'options'), hosts, mount); } catch { throw Error('invalid options'); }
+  const ownDomainBase = open && use === 'pages'
+    ? (options as { PAGES_PUBLIC_BASE?: string }).PAGES_PUBLIC_BASE?.replace(/^preprod\./, '') : undefined;
   return {
-    id: id(m.id, 'id'), use, mode: m.mode, port: integer(m.port, 'port', 1024, 65535), hosts, refusedDomains, mount,
+    id: id(m.id, 'id'), use, mode: m.mode, port: integer(m.port, 'port', 1024, 65535), hosts, refusedDomains, ownDomainBase, mount,
     relay, requests: requests(m, budget), limits: { ...budget, oldMi }, options, bindings, entry
   };
 }
@@ -159,8 +166,11 @@ export function parseConfig(text: string, catalog = registry) {
   }
   const open = claims.get(anyDomain)?.[0];
   if (open) for (const pattern of claims.keys()) {
-    const name = pattern.replace('{uuid}', 'x');
-    check(!isDomainName(name) || isDomainWithin(name, open.refusedDomains), 'refusedDomains');
+    const name = pattern.replace('{uuid}', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+    // Only a fixed suffix can reserve every possible host of a UUID pattern.
+    const refusedDomains = pattern.includes('{uuid}')
+      ? open.refusedDomains.filter(domain => pattern.endsWith('.' + domain)) : open.refusedDomains;
+    check(!isOwnDomain(name, { ...open, refusedDomains }), 'refusedDomains');
   }
   const migrations = list(data.migrations, 'migrations').map(item => {
     const m = record(item, 'migrations', ['id', 'target']);

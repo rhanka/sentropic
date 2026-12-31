@@ -88,6 +88,20 @@ export function commentDate(at: string, language: 'fr' | 'en', seconds = false) 
   return { day, time };
 }
 
+/** The agent as author of an AI-written message, approved or not. The
+ *  person it answers for is never the author: signed by that person, the
+ *  message would read as written by them (« Moi » is only theirs). */
+export function commentAgentLabel(
+  origin: CommentOrigin | undefined, author: string, language: 'fr' | 'en',
+) {
+  if (origin !== 'ai' && origin !== 'ai_approved') return;
+  const fr = language === 'fr';
+  // The fallback name of the asking person is a pronoun, never a name to prefix.
+  const selfAuthor = author === 'Moi' || author === 'You';
+  return !author ? 'Agent' : selfAuthor ? (fr ? 'Ton agent' : 'Your agent')
+    : (fr ? `Agent de ${author}` : `${author}\u2019s agent`);
+}
+
 export function commentOriginLabel(
   origin: CommentOrigin | undefined, approval: CommentApproval | null | undefined,
   author: string, actorId: string, language: 'fr' | 'en',
@@ -95,10 +109,7 @@ export function commentOriginLabel(
   const fr = language === 'fr';
   if (origin === 'page') return;
   if (origin !== 'ai' && origin !== 'ai_approved') return { text: fr ? 'Origine inconnue' : 'Unknown origin' };
-  // The fallback name of the asking person is a pronoun, never a name to prefix.
-  const selfAuthor = author === 'Tu' || author === 'Vous' || author === 'You';
-  const agent = !author ? 'Agent' : selfAuthor ? (fr ? 'Ton agent' : 'Your agent')
-    : (fr ? `Agent de ${author}` : `${author}\u2019s agent`);
+  const agent = commentAgentLabel(origin, author, language) ?? 'Agent';
   if (origin === 'ai') {
     // Short and visible, for touch screens that never see the title.
     return { text: `${agent} \u00b7 ${fr ? 'non validé' : 'not approved'}`,
