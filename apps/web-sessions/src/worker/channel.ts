@@ -38,7 +38,7 @@ export function createPageChannel() {
     const parsed = new URL(address);
     const provider = providerFor(address);
     const tabs = (await browser.tabs.query({})).filter(tab => {
-      if (tab.id === undefined || !tab.url) return false;
+      if (tab.discarded || tab.id === undefined || !tab.url) return false;
       if (tab.url === address) return true;
       if (provider === 'copilot-web') return false;
       const other = new URL(tab.url);

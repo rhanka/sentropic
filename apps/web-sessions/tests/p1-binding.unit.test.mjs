@@ -2,6 +2,29 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { onPage } from './page-fixture.mjs';
 
+test('a sleeping tab neither blocks its live twin nor gets scripted', async () => {
+  const result = await onPage('', ['worker/channel', 'panel/client'], async () => {
+    const address = 'https://chatgpt.com/c/synthetic';
+    const sleeping = { id: 2, url: address, discarded: true };
+    let tabs = [{ id: 1, url: address }, sleeping];
+    chrome.tabs = { query: async () => tabs };
+    chrome.scripting = { executeScript: async ({ target }) => {
+      if (target.tabId === sleeping.id) throw Error('Sleeping tab must not be scripted');
+      return [{ result: address, documentId: 'live' }];
+    } };
+    const channel = fixture.createPageChannel();
+    const live = await channel.locate({ address });
+    tabs = [sleeping];
+    return [live.tabId, fixture.reasonText(await channel.locate({ address }))];
+  }, () => {
+    Object.defineProperty(navigator, 'language', { value: 'fr-FR' });
+    window.chrome = { permissions: { contains: async () => true }, storage: { local: { get: async () => ({
+      grants: { 'https://chatgpt.com/*': Date.now() + 60_000 },
+    }) } } };
+  });
+  assert.deepEqual(Array.from(result), [1, 'Ouvrez l’onglet de cette conversation.']);
+});
+
 test('adding or teaching an unsaved conversation explains that a first message is needed', async () => {
   const result = await onPage('', ['worker/sessions', 'worker/recipes', 'panel/client'], async () => {
     const channel = { command: async () => { throw Error('unexpected_page_command'); } };

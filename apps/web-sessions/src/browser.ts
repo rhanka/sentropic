@@ -3,7 +3,7 @@ import type { DriveState } from './store/drive.js';
 
 export const siteLeaseMs = 30 * 24 * 60 * 60 * 1000;
 export type SiteGrant = { origin: string; expiresAt: number };
-export type Tab = { id?: number; url?: string; active?: boolean };
+export type Tab = { id?: number; url?: string; active?: boolean; discarded?: boolean };
 export type MessageSender = { id?: string; tab?: Tab; url?: string; origin?: string; frameId?: number; documentId?: string };
 export type RuntimePort = {
   name: string; sender?: MessageSender;
