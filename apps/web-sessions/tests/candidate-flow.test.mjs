@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { conversations, exerciseSite, finishAnswer, fixtureState } from './candidate-conversation.mjs';
-import { button, exactPre, runCandidate, visible } from './candidate-fixture.mjs';
+import { button, runCandidate, visible } from './candidate-fixture.mjs';
 import { sites } from './pages/candidate.mjs';
 
 const comment = 'Expliquez les heures d’ouverture.';
@@ -21,10 +21,9 @@ async function sendOfflineComment(panel, { id, site }) {
   const comments = panel.locator('section').filter({ has: button(panel, 'Ajouter commentaire') }).last();
   await comments.getByLabel('Commentaire', { exact: true }).fill(comment);
   await button(comments, 'Ajouter commentaire').click();
-  const preview = `Commentaires de la page\n\nPage entière\n${comment}`;
-  const prepared = exactPre(comments, preview);
-  await prepared.waitFor();
-  assert.equal(await prepared.textContent(), preview);
+  const preview = `Commentaires sur la page\n\nPage entière\n${comment}`;
+  await visible(comments, preview);
+  assert.equal(await comments.locator('pre').textContent(), preview);
   await comments.getByLabel('Destination', { exact: true }).selectOption(id);
   const before = await fixtureState(site);
   await button(comments, 'Envoyer').click();
