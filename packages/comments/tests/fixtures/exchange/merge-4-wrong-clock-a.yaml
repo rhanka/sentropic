@@ -1,0 +1,28 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: Mina's second edit was made while the clock of the computer said 2019.
+# Expected: a then b, b then a, once or twice: the text of the result file.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 2691b013-6a48-47eb-9d87-44f53af93d29
+    created: 2027-03-12T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-ll4ocx"
+      quote: "paper bags"
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: 47497963-cfcc-4b93-8e5e-d3f65ea6340e
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-12T08:00:00.000Z
+        rev: 3
+        edited: 2019-01-01T00:05:00.000Z
+        text: "Cloth bags are better."
