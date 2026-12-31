@@ -53,8 +53,8 @@
   - [x] Synchronize the mounted frame and the browser-local language preference.
   - [x] Cover message validation and traffic bounds in `reader-locale.test.ts`.
 - [ ] **Lot 3 — Browser qualification and author guide**
-  - [ ] Cover default, reload, account, consent, release change, language and message validation in `artifact-frame.test.ts`.
-  - [ ] Upload `header-language-screenshots` from the Pages reader-frame CI job.
+  - [x] Cover default, reload, account, consent, release change, language and message validation in `artifact-frame.test.ts`.
+  - [ ] Configure the Pages reader-frame CI job to upload `header-language-screenshots`.
   - [ ] Document the declaration and locale messages in `packages/pages/README.md`.
 - [ ] **Lot 4 — Final validation**
   - [ ] Check scope and run the Pages gates in draft PR CI.

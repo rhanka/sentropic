@@ -713,6 +713,94 @@ test('a page can default to detached while the reader choice, release and consen
   }
 });
 
+const languagePreview = Buffer.from(preview.toString()
+  .replace('</article>', '<button type="button" id="page-language">Change page language</button></article>')
+  .replace('</body>', `<script>
+    const shellOrigin = ${JSON.stringify(site)};
+    const root = document.documentElement;
+    const control = document.querySelector('#page-language');
+    const heading = document.querySelector('h1');
+    let messages = 0;
+    function render(locale) {
+      root.lang = locale;
+      heading.textContent = locale === 'fr' ? 'Sentiers du littoral' : 'Paths along the shore';
+      control.textContent = locale === 'fr' ? 'Change to English' : 'Passer en français';
+    }
+    addEventListener('message', event => {
+      const data = event.data;
+      if (event.source !== parent || event.origin !== shellOrigin || !event.isTrusted || event.ports.length ||
+          data?.type !== 'pages.locale.v1' || Object.keys(data).length !== 2 ||
+          (data.locale !== 'fr' && data.locale !== 'en')) return;
+      render(data.locale);
+      root.dataset.localeMessages = String(++messages);
+    });
+    control.addEventListener('click', () => {
+      const next = root.lang === 'fr' ? 'en' : 'fr';
+      render(next);
+      parent.postMessage({ type: 'pages.locale.v1', locale: next }, shellOrigin);
+    });
+  </script></body>`));
+
+test('the shell and published page follow language changes without echoing or accepting excessive traffic', async t => {
+  for (const viewport of headerLanguageWidths) for (const initial of headerLanguageLocales) {
+    await t.test(`${viewport.width} ${initial}`, async t => {
+      const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', viewport, commentsEnabled: false,
+        hasTouch: viewport.width === 390, published: languagePreview,
+        header: { key: headerKey, colorScheme: 'light', setup: async page => {
+          await startInLanguage(page, initial);
+          await page.clock.install();
+        } } });
+      const { content } = headerLocators(page);
+      const root = content.locator('html');
+      const other = initial === 'fr' ? 'en' : 'fr';
+      const name = other === 'en' ? 'English' : 'Français';
+      const expectShell = (locale: string) => page.locator(`html[lang=${locale}]`).waitFor({ state: 'attached' });
+      await content.locator(`html[lang=${initial}][data-locale-messages="1"]`).waitFor({ state: 'attached' });
+      await expectShell(initial);
+
+      if (viewport.width === 390) {
+        await page.getByRole('button', { name: 'Menu', exact: true }).click();
+        await page.getByRole('dialog').getByRole('button', { name, exact: true }).click();
+      } else {
+        await page.getByRole('button', { name: initial === 'fr' ? 'Changer la langue' : 'Change language' }).click();
+        await page.getByRole('menuitem', { name, exact: true }).click();
+      }
+      await content.locator(`html[lang=${other}][data-locale-messages="2"]`).waitFor({ state: 'attached' });
+      await expectShell(other);
+      await captureHeaderLanguage(page, `${viewport.width}-${initial}-header-language`);
+
+      await content.getByRole('button', { name: initial === 'fr' ? 'Passer en français' : 'Change to English' }).click();
+      await expectShell(initial);
+      assert.equal(await root.getAttribute('lang'), initial);
+      assert.equal(await page.evaluate(() => localStorage.getItem('locale')), initial);
+      await page.clock.runFor(350);
+      assert.equal(await root.getAttribute('data-locale-messages'), '2');
+      await captureHeaderLanguage(page, `${viewport.width}-${initial}-page-language`);
+
+      await page.evaluate(() => {
+        addEventListener('message', event => {
+          if (typeof event.data === 'string' && event.data.startsWith('locale-proof-')) {
+            document.documentElement.dataset.localeProof = event.data;
+          }
+        });
+      });
+      const report = (data: unknown[], suffix: string) => root.evaluate((_, { data, origin, suffix }) => {
+        for (const payload of data) parent.postMessage(payload, origin);
+        parent.postMessage('locale-proof-' + suffix, origin);
+      }, { data, origin: site, suffix });
+      const wire = (locale: string) => ({ type: 'pages.locale.v1', locale });
+      await report([{ ...wire(other), extra: 1 }, wire('de'), { type: 'pages.locale.v1' }], 'invalid');
+      await page.locator('html[data-locale-proof="locale-proof-invalid"]').waitFor({ state: 'attached' });
+      assert.equal(await page.locator('html').getAttribute('lang'), initial);
+      await report([wire(other), ...Array.from({ length: 50 }, () => wire(initial))], 'burst');
+      await page.locator('html[data-locale-proof="locale-proof-burst"]').waitFor({ state: 'attached' });
+      assert.equal(await page.locator('html').getAttribute('lang'), other);
+      await page.clock.runFor(350);
+      assert.equal(await root.getAttribute('data-locale-messages'), '2');
+    });
+  }
+});
+
 
 test('header pin uses the stored choice on the first paint, before the gate returns', async t => {
   for (const choice of [null, 'pinned', 'detached'] as const) {
