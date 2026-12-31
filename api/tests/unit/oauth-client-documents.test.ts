@@ -82,12 +82,23 @@ describe('parseOAuthClientDocumentsAllowlist', () => {
     expect(() => entry({ label: '' })).toThrow(/label/);
   });
 
-  it('resolves the discovery opt-in fail-closed', () => {
+  it('resolves the discovery opt-in, and fails loudly on a malformed allowlist', () => {
     const env = { OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_JSON: entryJson() };
     expect(resolveClientIdMetadataDocumentSupported(env)).toBe(true);
     expect(resolveClientIdMetadataDocumentSupported({})).toBe(false);
-    expect(resolveClientIdMetadataDocumentSupported({ OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_JSON: '{broken' })).toBe(false);
     expect(resolveClientIdMetadataDocumentSupported({ OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_JSON: '[]' })).toBe(false);
+    expect(() => resolveClientIdMetadataDocumentSupported({ OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_JSON: '{broken' }))
+      .toThrow(/not valid JSON/);
+  });
+
+  it('refuses non-443 ports, comma-bearing URIs and non-Pages resources', () => {
+    expect(() => entry({ clientId: 'https://chatgpt.com:8443/oauth/client.json' })).toThrow(/port 443/);
+    expect(() => entry({ redirectUris: ['https://chatgpt.com:8443/cb'] })).toThrow(/port 443/);
+    expect(() => entry({ redirectUris: ['https://chatgpt.com/cb,a'] })).toThrow(/comma/);
+    expect(() => entry({ resource: `${RESOURCE},https://other.example/mcp` })).toThrow(/comma/);
+    expect(() => entry({ resource: 'https://preprod.pages.sent-tech.ca/api/v1/mcp' })).toThrow(/Pages resource/);
+    expect(entry({ redirectUris: ['https://chatgpt.com:443/connector_platform_oauth_redirect'] }).redirectUris)
+      .toEqual([REDIRECT]);
   });
 });
 
@@ -132,6 +143,44 @@ describe('validateOAuthClientDocument', () => {
     expect(() => validateOAuthClientDocument(document({ redirect_uris: [] }), entry())).toThrow(/redirect_uris/);
     expect(() => validateOAuthClientDocument(null, entry())).toThrow(/object/);
     expect(() => validateOAuthClientDocument(['x'], entry())).toThrow(/object/);
+  });
+
+  it('accepts RFC 7591 grant_types and the singular auth method', () => {
+    const validated = validateOAuthClientDocument({
+      client_id: CLIENT_ID,
+      grant_types: ['authorization_code', 'refresh_token'],
+      redirect_uris: [REDIRECT],
+      token_endpoint_auth_method: 'none',
+    }, entry({ refresh: true }));
+    expect(validated.grantTypes).toEqual(['authorization_code', 'refresh_token']);
+  });
+
+  it('refuses malformed list fields instead of coercing them', () => {
+    expect(() => validateOAuthClientDocument(document({ grant_types: 'authorization_code' }), entry()))
+      .toThrow(/grant_types must be an array/);
+    expect(() => validateOAuthClientDocument(document({ grant_types: ['authorization_code', 42] }), entry()))
+      .toThrow(/grant_types must be an array/);
+    expect(() => validateOAuthClientDocument(document({ redirect_uris: [REDIRECT, ''] }), entry()))
+      .toThrow(/redirect_uris must be an array/);
+    expect(() => validateOAuthClientDocument(document({ token_endpoint_auth_method: ['none'] }), entry()))
+      .toThrow(/token_endpoint_auth_method must be a non-empty string/);
+  });
+
+  it('refuses a document carrying a secret, and renewal the document does not grant', () => {
+    expect(() => validateOAuthClientDocument(document({ client_secret: 'shh' }), entry()))
+      .toThrow(/client_secret/);
+    expect(() => validateOAuthClientDocument(document(), entry({ refresh: true })))
+      .toThrow(/refresh_token grant/);
+  });
+
+  it('digests every present spelling, so a singular change cannot hide behind a plural', () => {
+    const base = validateOAuthClientDocument(document({
+      token_endpoint_auth_method: 'none', token_endpoint_auth_methods_supported: ['none'],
+    }), entry());
+    const changed = validateOAuthClientDocument(document({
+      token_endpoint_auth_method: 'client_secret_basic', token_endpoint_auth_methods_supported: ['none'],
+    }), entry());
+    expect(changed.digest).not.toBe(base.digest);
   });
 
   it('digests the returned security-relevant fields, order aside', () => {
@@ -204,12 +253,68 @@ describe('fetchOAuthClientDocument', () => {
   });
 
   it('classifies public and non-public addresses', () => {
-    for (const good of ['8.8.8.8', '93.184.216.34', '2606:4700:4700::1111']) {
+    for (const good of ['8.8.8.8', '93.184.216.34', '2606:4700:4700::1111', '2001:4860:4860::8888', '2606:4700:4700::8.8.8.8']) {
       expect(isPublicOAuthClientDocumentAddress(good)).toBe(true);
     }
-    for (const bad of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.1.1', '::1', 'fe80::1', 'fd00::1', 'not-an-ip']) {
+    for (const bad of [
+      '127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.1.1', '::1', 'fe80::1', 'fd00::1', 'not-an-ip',
+      // Every octet is bounded, leading zeros refused.
+      '8.8.8.999', '10.0.0.257', '1.2.3.04',
+      // IPv6 transition/special forms, hex-canonicalized or dotted.
+      '64:ff9b::a9fe:a9fe', '64:ff9b::7f00:1', '64:ff9b::169.254.169.254', '2002:7f00:1::1', '2002:a9fe:a9fe::1',
+      '2001::1', '2001:db8::1', '3fff::1', '5f00::1', '0100::1', '::ffff:127.0.0.1', 'ff02::1',
+    ]) {
       expect(isPublicOAuthClientDocumentAddress(bad)).toBe(false);
     }
+  });
+
+  it('refuses non-443 document URLs before fetching', async () => {
+    let calls = 0;
+    const counting = async (): Promise<OAuthClientDocumentFetchResponse> => {
+      calls += 1;
+      return fakeResponse(document());
+    };
+    await expect(fetchOAuthClientDocument('https://chatgpt.com:8443/oauth/client.json', {
+      fetchImpl: counting, resolveHost: publicResolve,
+    })).rejects.toThrow(/port 443/);
+    await expect(fetchOAuthClientDocument('https://chatgpt.com:6443/oauth/client.json', {
+      fetchImpl: counting, resolveHost: publicResolve,
+    })).rejects.toThrow(/port 443/);
+    expect(calls).toBe(0);
+  });
+
+  it('reads a streamed body within the same bounds', async () => {
+    const payload = JSON.stringify(document());
+    const chunked = (size: number): OAuthClientDocumentFetchResponse => {
+      const chunks = [payload.slice(0, size), payload.slice(size)].map((part) => new TextEncoder().encode(part));
+      let index = 0;
+      return fakeResponse('', {
+        body: {
+          getReader: () => ({
+            cancel: async () => undefined,
+            read: async () => (index < chunks.length
+              ? { done: false, value: chunks[index++] }
+              : { done: true, value: undefined }),
+          }),
+        },
+      });
+    };
+    await expect(fetchOAuthClientDocument(CLIENT_ID, {
+      fetchImpl: async () => chunked(7), resolveHost: publicResolve,
+    })).resolves.toMatchObject({ client_id: CLIENT_ID });
+    await expect(fetchOAuthClientDocument(CLIENT_ID, {
+      fetchImpl: async () => chunked(7), maxBytes: 8, resolveHost: publicResolve,
+    })).rejects.toThrow(/size limit/);
+  });
+
+  it('aborts a fetch that exceeds the timeout', async () => {
+    await expect(fetchOAuthClientDocument(CLIENT_ID, {
+      fetchImpl: (_url, init) => new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+      }),
+      resolveHost: publicResolve,
+      timeoutMs: 5,
+    })).rejects.toThrow(/aborted/);
   });
 });
 
@@ -217,6 +322,7 @@ describe('local policy row and reconcile decisions', () => {
   it('feeds the registration builder local label, resource, scopes and renewal', () => {
     const validated = validateOAuthClientDocument(document({
       client_name: 'Name From The Document',
+      grant_types_supported: ['authorization_code', 'refresh_token'],
       redirect_uris: [REDIRECT, 'https://extra.example/cb'],
     }), entry({ refresh: true }));
     const values = buildOAuthClientRegistration(
@@ -260,12 +366,9 @@ describe('local policy row and reconcile decisions', () => {
       stored: { documentUrl: CLIENT_ID, digest: validated.digest }, validated: changed,
     })).toBe('promote');
     expect(decide({ entry: e, stored: { documentUrl: null, digest: null }, validated })).toBe('refuse_unmanaged');
+    // No adoption: even presenting the digest never takes over a static row.
     expect(decide({
-      adoptClientId: CLIENT_ID, entry: e, promoteDigest: validated.digest,
-      stored: { documentUrl: null, digest: null }, validated,
-    })).toBe('adopt');
-    expect(decide({
-      adoptClientId: CLIENT_ID, entry: e,
+      entry: e, promoteDigest: validated.digest,
       stored: { documentUrl: null, digest: null }, validated,
     })).toBe('refuse_unmanaged');
   });
