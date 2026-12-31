@@ -335,7 +335,8 @@ test('protected-resource metadata answers on the canonical, root and legacy path
   const metadata = mcp.metadata();
   assert.equal(metadata.resource, RESOURCE);
   assert.deepEqual(metadata.authorization_servers, [idp.issuer]);
-  assert.deepEqual(new Set(metadata.scopes_supported), new Set([READ, WRITE]));
+  assert.deepEqual(new Set(metadata.scopes_supported), new Set([READ, WRITE, 'offline_access']));
+  assert.ok(!(pagesMcpScopes as readonly string[]).includes('offline_access'), 'no tool asks for the renewal right');
   assert.deepEqual(metadata.bearer_methods_supported, ['header']);
 
   const canonical = await mcp.handle(new Request(CANONICAL_PRM));

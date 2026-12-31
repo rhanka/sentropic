@@ -44,7 +44,8 @@ export function createPagesMcpAuth({ siteOrigin, oidcIssuer, env = {}, keySource
   const mcp = createMcpAuth({
     resource,
     authorizationServers: [issuer],
-    scopesSupported: [...pagesMcpScopes],
+    // An agent asks for what this document lists. `offline_access` lets it renew its connection; no tool requires it.
+    scopesSupported: [...pagesMcpScopes, 'offline_access'],
     ...(source ? { keySource: source } : {}),
   });
   return { mcp, resource, issuer };
