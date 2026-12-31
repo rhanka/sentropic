@@ -11,7 +11,7 @@ import { projectArtifactHttpOutcome } from '@sentropic/artifacts/http';
 import { validateFileBytes } from '@sentropic/artifacts/server/mime';
 import { defaultTreeAdapter } from 'parse5';
 import type { PageAccessChange } from '../core/src/ports/pages.ts';
-import { assetMime, bundleError, maxReleaseBytes } from '../core/src/ports/profile.ts';
+import { assetMime, bundleError, bundleIssue, InvalidBundle, maxReleaseBytes } from '../core/src/ports/profile.ts';
 import { pageIdPattern, type createShell } from '../shell/svelte/host.ts';
 import { selectionDigest } from '../core/src/review/selection-pin.ts';
 import { noncePattern, readerCookieAge, type ReaderGrantVerifier } from './reader-grant.ts';
@@ -868,6 +868,27 @@ export function createSiteRouter(options: SiteOptions) {
     return pageWrites.runSerialized(id, () => write(id));
   }
 
+  async function readUploadBundle(bytes: Uint8Array, format: string, checkContents: boolean) {
+    const files: ReleaseFile[] = format === 'application/zip'
+      ? await zip.read(bytes)
+      : [{ path: 'index.html', mime: 'text/html', size: bytes.length, bytes }];
+    const issue = bundleIssue(files, true);
+    if (issue) throw new InvalidBundle(issue);
+    const outside = files.find(({ path }) => !releaseMime(path.split('/')));
+    if (outside) throw new InvalidBundle({ reason: 'file-path', path: outside.path, message: 'File path is outside pages-site.v2.' });
+    if (checkContents) for (const { path, mime, bytes } of files) {
+      try { validateFileBytes(mime, bytes); } catch {
+        throw new InvalidBundle({ reason: 'file-content', path, message: 'File content does not match its type.' });
+      }
+    }
+    return files;
+  }
+
+  function refusedBundle(error: unknown) {
+    const issue = error instanceof InvalidBundle ? error.issue : { reason: 'zip', path: null, message: 'ZIP archive is unreadable.' };
+    return Response.json({ code: 'invalid_bundle', ...issue }, { status: 400 });
+  }
+
   async function uploadLegacy(route: Route, actor: SiteActor, store: LegacySite) {
     const { pages } = store;
     if (!actor.emailVerified) return forbidden();
@@ -885,14 +906,9 @@ export function createSiteRouter(options: SiteOptions) {
     const bytes = await body(route.req, ZIP_LIMITS.maxRequestBytes, claimFor(route.req));
     let files: ReleaseFile[];
     try {
-      files = format === 'application/zip'
-        ? await zip.read(bytes)
-        : [{ path: 'index.html', mime: 'text/html', size: bytes.length, bytes }];
-    } catch {
-      return errorResponse(400, 'invalid_bundle');
-    }
-    if (bundleError(files, true) || files.some(({ path }) => !releaseMime(path.split('/')))) {
-      return errorResponse(400, 'invalid_bundle');
+      files = await readUploadBundle(bytes, format, false);
+    } catch (error) {
+      return refusedBundle(error);
     }
     const release = {
       releaseId: randomUUID(), lastPublishedAt: new Date().toISOString(),
@@ -936,15 +952,9 @@ export function createSiteRouter(options: SiteOptions) {
     const bytes = await body(route.req, ZIP_LIMITS.maxRequestBytes, claimFor(route.req));
     let files: ReleaseFile[];
     try {
-      files = format === 'application/zip'
-        ? await zip.read(bytes)
-        : [{ path: 'index.html', mime: 'text/html', size: bytes.length, bytes }];
-      if (bundleError(files, true) || files.some(({ path }) => !releaseMime(path.split('/')))) {
-        return errorResponse(400, 'invalid_bundle');
-      }
-      for (const file of files) validateFileBytes(file.mime, file.bytes);
-    } catch {
-      return errorResponse(400, 'invalid_bundle');
+      files = await readUploadBundle(bytes, format, true);
+    } catch (error) {
+      return refusedBundle(error);
     }
     let artifactId = existingId;
     if (artifactId === null) {
