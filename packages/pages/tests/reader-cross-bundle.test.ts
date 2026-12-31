@@ -22,7 +22,6 @@ const destination = (id: string, hash = '') => `${site}/p/${id}${hash}`;
 // event waits for it, so a document can post its request while that first load
 // is still pending (see request-before-initial-load-survives).
 const SLOW_ASSET = '/slow.svg';
-const SLOW_ASSET_MS = 1_500;
 const SLOW_ASSET_BODY = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
 
 // A's document: every control posts a `pages.navigate.v1` message to the shell,
@@ -65,19 +64,33 @@ const commentScope = { tenantId: 't1', workspaceId: 'w1' };
 // comments mount are answered by the fixture. Two artifacts are enough to prove
 // the contract: A asks, B is the destination, C is a competing request.
 async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
-  { clock = false, hash = '', destinations, width }: {
+  { clock = false, hash = '', destinations, width, holdAsset }: {
     clock?: boolean; hash?: string; width?: number;
     destinations?: (id: string) => ReaderDestinations | Promise<ReaderDestinations>;
+    holdAsset?: Promise<void>;
   } = {}) {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
-  const page = await browser.newPage(width ? { viewport: { width, height: 900 } } : undefined);
+  const page = await browser.newPage({ locale: 'fr-FR', ...(width && { viewport: { width, height: 900 } }) });
   page.setDefaultTimeout(20_000);
   const shell = createShell(site, rawBase, 'v0');
   const visits = new Map<string, number>();
   // Gate reads, consent grants and published loads, in the order they reach the hosts.
   const trail: string[] = [];
-  await page.route('**/*', async (route) => {
+  const notice = holdAsset && page.waitForEvent('console', { predicate: (message) => message.text() === 'Reader confirmation ready' });
+  if (notice) {
+    void notice.catch(() => {});
+    await page.addInitScript(() => {
+      if (window !== top) return;
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('.reader-navigation')) return;
+        observer.disconnect();
+        console.debug('Reader confirmation ready');
+      });
+      observer.observe(document, { childList: true, subtree: true });
+    });
+  }
+  await page.context().route('**/*', async (route) => {
     const request = route.request();
     const { origin, pathname, searchParams } = new URL(request.url());
     const pageId = searchParams.get('pageId');
@@ -119,7 +132,7 @@ async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
     if (pathname === '/_reader/bridge') return route.fulfill({ contentType: 'text/html', body: bridgeHtml });
     // A resource the browser waits for before it fires the frame's `load` event.
     if (pathname === SLOW_ASSET) {
-      await delay(SLOW_ASSET_MS);
+      await holdAsset;
       return route.fulfill({ contentType: 'image/svg+xml', body: SLOW_ASSET_BODY });
     }
     const publishedId = Object.keys(pages).find((id) => origin === originOf(id) && pathname === '/index.html');
@@ -128,8 +141,8 @@ async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
     return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: Object.fromEntries(response.headers) }) : route.abort();
   });
   if (clock) await page.clock.install();
-  await page.goto(destination(A, hash));
-  return { page, trail };
+  await page.goto(destination(A, hash), { waitUntil: 'domcontentloaded' });
+  return { page, trail, notice };
 }
 
 const frame = (page: Page) => page.locator('iframe.published-page');
@@ -153,7 +166,12 @@ const shellState = (page: Page, state: string) => page.locator(`main.reader[data
 const pageLinks = readerLinkScript(site) + aHtml + `
   <a href="${destination(A, '#start')}">Stay in this page</a><p id="start">Start</p>
   <button onclick="setTimeout(() => post({type:'pages.navigate.v1', artifactId:'${B}', hash:'#target'}), 3000)">Open after three seconds</button>
-  <a href="${destination(C)}">Other volume</a>`;
+  <a href="${destination(C)}">Other volume</a>
+  <a href="${destination(B, '#target')}" target="_blank">Open in a new tab</a>
+  <a href="${destination(B, '#target')}">Open the next page</a>
+  <a href="${destination(B, '?view=page#target')}">Link with a query</a>
+  <a href="${destination(B.toUpperCase(), '#target')}">Uppercase address</a>
+  <a href="${destination(B, '#' + 'x'.repeat(2048))}">Long passage</a>`;
 
 test('links between pages keep the passage through Back', { timeout: 60_000 }, async (t) => {
   const { page, trail } = await openBundles(t, { [A]: { html: pageLinks }, [B]: { html: bHtml } },
@@ -162,7 +180,12 @@ test('links between pages keep the passage through Back', { timeout: 60_000 }, a
   await content.getByRole('link', { name: 'Stay in this page' }).click();
   await page.waitForURL(destination(A, '#start'));
   assert.equal(await frameUrl(page, originOf(A) + '/index.html#start'), originOf(A) + '/index.html#start');
+  const lookedUp = page.waitForResponse((response) => new URL(response.url()).pathname === '/reader-destinations')
+    .then(() => performance.now());
+  const left = page.waitForRequest((request) => request.isNavigationRequest() && new URL(request.url()).pathname === `/p/${B}`)
+    .then(() => performance.now());
   await content.getByRole('button', { name: 'Open after three seconds' }).click();
+  assert.ok(await left - await lookedUp < 1350, 'the same-owner link leaves before the confirmation delay');
   await page.waitForURL(destination(B, '#target'));
   await bundle(page, 'Bundle B').waitFor();
   assert.deepEqual(trail.filter((item) => item.startsWith('destinations ')), [`destinations ${A}/${B}`]);
@@ -173,11 +196,11 @@ test('links between pages keep the passage through Back', { timeout: 60_000 }, a
 
 for (const width of [390, 1440]) {
   test(`links between pages confirmation at ${width}px`, { timeout: 60_000 }, async (t) => {
-    let accessible = true;
-    const { page } = await openBundles(t, { [A]: { html: pageLinks } }, { width, destinations: (to) =>
-      accessible && to === B ? { [B]: { title: 'Garden guide', author: 'Morgan Green', sameOwner: false } } : {} });
+    const title = 'Garden guide to planting, pruning and caring for fruit trees through the seasons';
+    const { page, trail } = await openBundles(t, { [A]: { html: pageLinks } }, { width, destinations: (to): ReaderDestinations =>
+      to === B ? { [B]: { title, author: 'Morgan Green', sameOwner: false } } : {} });
     const content = page.frameLocator('iframe.published-page');
-    await page.evaluate(() => {
+    const observeNotice = () => page.evaluate(() => {
       let arrived = 0;
       addEventListener('message', (event) => { if (event.data?.type === 'pages.navigate.v1') arrived = performance.now(); });
       new MutationObserver(() => {
@@ -185,25 +208,39 @@ for (const width of [390, 1440]) {
         if (bar && !bar.dataset.elapsed) bar.dataset.elapsed = String(performance.now() - arrived);
       }).observe(document.body, { childList: true, subtree: true });
     });
+    await observeNotice();
     await content.getByRole('button', { name: 'Open after three seconds' }).click();
     const bar = confirmation(page);
-    await bar.getByText(/Garden guide.*Morgan Green/).waitFor();
+    const announcement = bar.getByRole('status');
+    await announcement.getByRole('heading', { name: `Ouvrir la page ${title} (Morgan Green) ?` }).waitFor();
+    assert.equal(await announcement.getAttribute('aria-live'), 'polite');
     const height = (await frame(page).boundingBox())!.height;
     const elapsed = Number(await bar.getAttribute('data-elapsed'));
     assert.ok(elapsed >= 1490, `confirmation appeared after ${elapsed} ms`);
+    for (const name of ['Valider', 'Annuler']) {
+      assert.ok(await bar.getByRole('button', { name }).evaluate((button) => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      }), `${name} is visible at ${width}px`);
+    }
     const shotDir = process.env.PAGES_PASSAGE_SCREENSHOTS;
     if (shotDir) await page.screenshot({ path: join(shotDir, `passage-links-${width}.png`) });
     await bar.getByRole('button', { name: 'Annuler' }).click();
-    accessible = false;
-    for (const [role, name] of [['button', 'Vers B'], ['link', 'Other volume']] as const) {
-      await content.getByRole(role, { name }).click();
-      await bar.getByText('Cette page n’est pas accessible.').waitFor();
-      assert.equal((await frame(page).boundingBox())!.height, height);
-      const noticeDelay = Number(await bar.getAttribute('data-elapsed'));
-      assert.ok(Math.abs(noticeDelay - elapsed) <= 50, `${elapsed} ms versus ${noticeDelay} ms`);
-      assert.equal(await bar.getByRole('button', { name: 'Valider' }).count(), 0);
-      await bar.getByRole('button').click();
-    }
+    await content.getByRole('button', { name: 'Vers B' }).click();
+    await delay(200);
+    assert.equal(trail.filter((item) => item.startsWith('destinations ')).length, 1);
+    assert.equal(await bar.count(), 0);
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await content.getByRole('link', { name: 'Other volume' }).waitFor();
+    await observeNotice();
+    await content.getByRole('link', { name: 'Other volume' }).click();
+    await bar.getByText('Cette page n’est pas accessible.').waitFor();
+    assert.equal((await frame(page).boundingBox())!.height, height);
+    const noticeDelay = Number(await bar.getAttribute('data-elapsed'));
+    assert.ok(Math.abs(noticeDelay - elapsed) <= 50, `${elapsed} ms versus ${noticeDelay} ms`);
+    assert.equal(await bar.getByRole('button', { name: 'Valider' }).count(), 0);
+    await bar.getByRole('button', { name: 'Fermer' }).click();
     assert.equal(page.url(), destination(A));
   });
 }
@@ -214,14 +251,6 @@ test('links between pages use confirmation when the lookup runs out of time', { 
   await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
   await confirmation(page).getByRole('button', { name: 'Valider' }).waitFor();
   assert.ok((await confirmationText(page)).includes(B));
-  assert.equal(page.url(), destination(A));
-});
-
-test('links between pages without a click use confirmation without a lookup', { timeout: 60_000 }, async (t) => {
-  const { page, trail } = await openBundles(t, { [A]: { html: slowAHtml } },
-    { destinations: () => ({ [B]: { sameOwner: true } }) });
-  await confirmation(page).getByRole('button', { name: 'Valider' }).waitFor();
-  assert.ok(!trail.some((item) => item.startsWith('destinations ')));
   assert.equal(page.url(), destination(A));
 });
 
@@ -264,11 +293,17 @@ test('request-before-initial-load-survives', { timeout: 90_000 }, async (t) => {
   // own `load` event. That first load is the initial document, not a
   // replacement: the confirmation must survive it, or a slow resource silently
   // drops a destination the reader can already see.
-  const { page } = await openBundles(t, { [A]: { html: slowAHtml }, [B]: { html: bHtml } });
+  const { promise: holdAsset, resolve: release } = Promise.withResolvers<void>();
+  t.after(release);
+  const { page, notice, trail } = await openBundles(t, { [A]: { html: slowAHtml }, [B]: { html: bHtml } },
+    { holdAsset, destinations: () => ({ [B]: { sameOwner: true } }) });
+  await notice;
   await confirmation(page).waitFor();
+  assert.ok(!trail.some((item) => item.startsWith('destinations ')));
   assert.ok((await confirmationText(page)).includes(B), 'confirmation does not name the destination');
   const readyState = () => page.frameLocator('iframe.published-page').locator('html').evaluate(() => document.readyState);
   assert.notEqual(await readyState(), 'complete', 'the fixture resource did not delay the frame load');
+  release();
   // The frame's own load event is what has to preserve the request: wait for it.
   for (let attempt = 0; attempt < 60 && await readyState() !== 'complete'; attempt += 1) await delay(100);
   assert.equal(await readyState(), 'complete', 'the published frame never finished loading');
@@ -310,11 +345,6 @@ test('cancel-stays-put', { timeout: 90_000 }, async (t) => {
   await page.keyboard.press('Escape');
   await confirmation(page).waitFor({ state: 'detached' });
   assert.equal(await frame(page).evaluate((element) => element === document.activeElement), true, 'focus did not return to the published frame');
-  // The explicit button cancels the same way.
-  await controls.getByRole('button', { name: 'Vers B' }).click();
-  await confirmation(page).waitFor();
-  await cancel.click();
-  await confirmation(page).waitFor({ state: 'detached' });
   // The reader is unchanged: same document, same frame, same source.
   assert.equal(page.url(), destination(A));
   assert.equal(await frame(page).getAttribute('src'), source);
