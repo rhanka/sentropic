@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { maxFileBytes, zipEntriesError, type ZipEntry } from '../core/src/ports/profile.ts';
+import { validateFileBytes } from '@sentropic/artifacts/server/mime';
+import { assetMime, bundleError, maxFileBytes, zipEntriesError, type ZipEntry } from '../core/src/ports/profile.ts';
 import { OAUTH_CALLBACK_PATH, LOGOUT_DONE_PATH } from '../server/ports.ts';
 
 const index = { path: 'index.html', size: 1 };
@@ -44,6 +45,27 @@ test('zip entries reject symlinks, special files and encrypted entries', () => {
     assert.match(zipEntriesError([entry]), /regular files and directories/);
   }
   assert.match(zipEntriesError([{ ...index, encrypted: true }]), /Encrypted/);
+});
+
+// mp4 stays refused: the @sentropic/artifacts check reads `ftyp` at byte 0, so it rejects every real mp4.
+test('media files: webm is accepted, mp4 and mp3 stay refused', () => {
+  assert.equal(assetMime('clip.webm'), 'video/webm');
+  assert.equal(assetMime('clip.mp4'), '');
+  assert.equal(assetMime('song.mp3'), '');
+  assert.equal(bundleError([
+    { path: 'index.html', size: 1, mime: 'text/html' },
+    { path: 'extract.webm', size: 10, mime: 'video/webm' },
+  ], true), '');
+  assert.equal(zipEntriesError([index, { path: 'media/extract.WEBM', size: 10 }]), '');
+  assert.match(zipEntriesError([index, { path: 'extract.mp4', size: 1 }]), /File type/);
+  assert.match(zipEntriesError([index, { path: 'song.mp3', size: 1 }]), /File type/);
+});
+
+test('media files: the publish-time magic check reads the webm header', () => {
+  const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, ...Array(12).fill(7)]);
+  assert.doesNotThrow(() => validateFileBytes('video/webm', webm));
+  assert.throws(() => validateFileBytes('video/webm', Buffer.from('not a webm file')), /magic bytes mismatch/);
+  assert.throws(() => validateFileBytes('audio/mpeg', webm), /outside the server ceiling/);
 });
 
 test('zip entries enforce extensions and unique, compatible paths', () => {
