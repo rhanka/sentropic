@@ -1,16 +1,16 @@
-# Feature: Follow the workstation conductor seat
+# Feature: Follow the conductor seat and integrate offline comments
 
 ## Objective
 - [x] Project the read-only conductor seat onto the shared terminal catalogue.
 
 ## Scope / Guardrails
 - [x] Work in `tmp/claude-questions` from `origin/main`.
-- [x] Use temporary fixtures, focused host tests and a draft pull request.
+- [x] Use temporary fixtures, syntax checks on the host and GitHub Actions on the draft pull request.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `packages/comments/**`
-  - [x] `packages/remote/tests/catalogue-ui.test.ts`
+  - [x] `packages/remote/tests/fleet-ui.test.ts`
   - [x] `BRANCH.md`
   - [x] `packages/cluster-mesh/**`
   - [x] `packages/remote/package.json`
@@ -47,9 +47,10 @@
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot JOIN — Comments and conductor**
-  - [ ] Qualify the packed Comments and Mesh pair and validate API image pruning in Actions.
+  - [ ] Add qualification coverage for the packed Comments and Mesh pair.
+  - [ ] Validate API image pruning in Actions.
   - [x] Cover the comments import and damaged-storage review findings.
-  - [ ] Open the conductor in a new conversation from its repository line.
+  - [x] Open the conductor in a new conversation from its repository line.
 - [x] **Lot 0 — Muse fixture**. Synchronize process lifetime in `muse-process.spec.ts`.
 - [x] **Lot R — Workstation**
   - [x] Batch read-only elections with one journal, registry and presence snapshot.
