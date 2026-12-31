@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.10
+
+- Add the opt-in `clientIdMetadataDocumentSupported` well-known option: when a host enables it, the metadata document carries `client_id_metadata_document_supported: true`; by default the document is unchanged. `OauthClientRecord` gains optional metadata-document provenance fields (document URL, digest, last check), absent on static clients.
+
 ## 0.19.9
 
 - Accept `http://127.0.0.1/<path>/{callback-id}` as a registered redirect of a public client: at request time the marker stands for exactly 22 base64url characters. `matchesRegisteredRedirectUri` takes a third argument, `publicClient`, `false` by default.

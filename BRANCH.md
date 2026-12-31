@@ -20,6 +20,9 @@
   - [x] `packages/auth-hono/src/oauth/wellknown-handler.ts`
   - [x] `packages/auth-hono/src/oauth/state-store-types.ts`
   - [x] `packages/auth-hono/package.json`
+  - [x] `packages/auth-hono/CHANGELOG.md`
+  - [x] `package-lock.json`
+  - [x] `api/package-lock.json`
   - [x] `packages/auth-hono/tests/oauth-wellknown.test.ts`
   - [x] `packages/auth-hono/tests/oauth-client-documents.test.ts`
   - [x] `api/src/config/env.ts`
@@ -37,7 +40,7 @@
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
-  - [x] `package-lock.json`, other lockfiles
+  - [x] Other lockfiles besides the two version mirrors listed under Allowed Paths
   - [x] `deploy/**`, `ui/**`, `packages/pages/**`, `e2e/**`
 - [x] **Conditional Paths**:
   - [x] None (the single migration is listed under Allowed Paths).
