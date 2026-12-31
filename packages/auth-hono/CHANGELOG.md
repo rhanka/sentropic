@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.11
+
+- Consent decisions and authorization-code exchanges (plain and offline) revalidate the sealed redirect URI, scopes and resource against the client's current row, and provisioned clients need a metadata-document check no older than seven days. Narrowing or withdrawing a client therefore stops in-flight requests instead of minting under the old policy. Static clients are unaffected while their row is unchanged.
+
 ## 0.19.10
 
 - Add the opt-in `clientIdMetadataDocumentSupported` well-known option: when a host enables it, the metadata document carries `client_id_metadata_document_supported: true`; by default the document is unchanged. `OauthClientRecord` gains optional metadata-document provenance fields (document URL, digest, last check), absent on static clients.
