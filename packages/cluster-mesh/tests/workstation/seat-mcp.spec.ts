@@ -1,8 +1,12 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import { openAccountsMcp } from '../../src/workstation/seat-usage/mcp.js';
-import { projectAccounts } from '../../src/workstation/seat-usage/read.js';
+import { projectAccounts, readAccounts } from '../../src/workstation/seat-usage/read.js';
 import type { Inventory } from '../../src/workstation/seat-usage/model.js';
+import { runAccounts } from '../../src/workstation/seat-usage/command.js';
 
 it('lists only the account reader, enforces the grant and refuses arguments over stdio', async () => {
   const stdin = new PassThrough();
@@ -36,5 +40,48 @@ it('lists only the account reader, enforces the grant and refuses arguments over
     expect((await request('tools/call', { name, arguments: {} })).result.isError).toBe(true);
   } finally {
     await server.close();
+  }
+});
+
+it('numbers aliases per tool and reserves generated names against collisions with shared labels', () => {
+  const seats = (['claude', 'muse', 'muse'] as const).map((tool, index) => ({
+    tool, name: index === 2 ? 'account 1' : 'work', share: index === 2, alias: 10 + 5 * index,
+    checked: null, started: null, issue: null, cells: [], latest: [],
+  }));
+  const inventory: Inventory = { v: 1, serial: 20, seats, active: {}, codexEvent: 0, mcp: true };
+  expect(projectAccounts(inventory, 0, 'mcp').accounts.map(({ tool, name }) => [tool, name]))
+    .toEqual([['claude', 'account 1'], ['muse', 'account 1'], ['muse', 'account 2']]);
+});
+
+it('serves the same projected snapshot through h2a with the local grant and no store writes', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'seat-h2a-'));
+  const state = join(home, 'sentropic', 'mesh');
+  const uid = process.getuid?.() ?? -1;
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('XDG_STATE_HOME', home);
+  try {
+    const { createMcpServer, isCentralLockFreeRead } = await import('../../src/workstation/local/h2a/runtime/mcp/server.js');
+    const server = createMcpServer({ root: join(home, 'h2a') });
+    const name = 'cluster_mesh_accounts';
+    const cli = (...args: string[]) => runAccounts(args, { env: process.env, uid, out: () => {}, err: () => {} });
+    expect(server.listTools().find((tool) => tool.name === name)?.inputSchema.additionalProperties).toBe(false);
+    expect(isCentralLockFreeRead(name)).toBe(true);
+    expect(await server.callTool(name, {})).toMatchObject({ isError: true });
+    expect(await cli('add', 'muse', 'private seat')).toBe(0);
+    expect(await cli('mcp-access', 'on')).toBe(0);
+    const file = join(state, 'seat-usage.json');
+    const before = readFileSync(file, 'utf8');
+    const reply = await server.callTool(name, {});
+    if (!('content' in reply)) throw new Error('Expected an MCP tool result');
+    const snapshot = JSON.parse(reply.content[0].text);
+    expect(snapshot).toEqual(readAccounts(state, uid, Date.parse(snapshot.asOf), 'mcp'));
+    expect(snapshot.accounts[0].name).toBe('account 1');
+    expect(await server.callTool(name, { extra: true })).toMatchObject({ isError: true });
+    expect(readFileSync(file, 'utf8')).toBe(before);
+    expect(await cli('mcp-access', 'off')).toBe(0);
+    expect(await server.callTool(name, {})).toMatchObject({ isError: true });
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
   }
 });

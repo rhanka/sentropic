@@ -2,13 +2,12 @@ import { computeManifestDigest, createMcpRegistry, type RegistryDefinition } fro
 import { createMcpStdioLeaf, type McpStdioLeafOptions } from '../../mcp/stdio.js';
 import { createModuleRegistry } from '../../modules/registry.js';
 import type { readAccounts } from './read.js';
+import { accountsGrantError, accountsTool } from './mcp-tool.js';
 
-const name = 'cluster_mesh_accounts';
+const { name, description, inputSchema: schema } = accountsTool;
 const providerId = 'cluster-mesh-accounts';
 const scope = 'accounts:read';
 const handlerId = `${name}-handler`;
-const schema = { type: 'object', properties: {}, additionalProperties: false };
-const description = 'Read local subscription usage for the workstation owner.';
 const manifest: RegistryDefinition['manifest'] = {
   appId: providerId, providerId, version: '1.0.0', displayName: 'Workstation accounts',
   tools: [{ kind: 'tool', name, description, inputSchema: schema, outputSchema: { type: 'object' },
@@ -43,7 +42,7 @@ export async function openAccountsMcp(read: () => ReturnType<typeof readAccounts
       const output = read();
       const metadata = { auditId: name, redactionClass: 'low' as const };
       return output ? { ...metadata, ok: true, output } : { ...metadata, ok: false,
-        error: { code: 'read_grant_required', message: 'Owner read grant required', retriable: false } };
+        error: accountsGrantError };
     } },
   });
 }
