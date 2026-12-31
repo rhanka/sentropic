@@ -1,0 +1,33 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: two messages with one id.
+# Expected: refused, code duplicate, line 28, field "id".
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 87af699c-1a5b-456a-9e10-f0aa041e92d7
+    created: 2027-03-16T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-ll4ocx"
+      quote: "paper bags"
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: 95c27c56-e055-4b6d-9033-a3d480291814
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-16T08:00:00.000Z
+        rev: 1
+        text: "Brown ones, please."
+      - id: 95c27c56-e055-4b6d-9033-a3d480291814
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-16T08:05:00.000Z
+        rev: 1
+        text: "White ones, please."
