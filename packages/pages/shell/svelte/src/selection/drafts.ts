@@ -31,6 +31,7 @@ export interface DraftStore {
   clear(key: string): void;
   clearAll(): void;
   has(key: string): boolean;
+  hasText(): boolean;
   markKept(): void;
   isKept(key: string): boolean;
   resume(key: string): boolean;
@@ -46,6 +47,7 @@ export function createDraftStore(): DraftStore {
     clear,
     clearAll: () => { drafts.clear(); kept.clear(); },
     has: (key) => drafts.has(key),
+    hasText: () => drafts.size > 0,
     markKept: () => { for (const key of drafts.keys()) kept.add(key); },
     isKept: (key) => kept.has(key),
     resume: (key) => kept.delete(key),

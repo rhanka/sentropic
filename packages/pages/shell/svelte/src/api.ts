@@ -1,4 +1,4 @@
-import type { Account, ArtifactSession, PageAccessChange, PageAccessEntry, PageSummary, PagesApiPort, PeopleLookup, SiteLoginPort } from '../../../core/src/ports/pages.ts';
+import type { Account, ArtifactSession, PageAccessChange, PageAccessEntry, PageSummary, PagesApiPort, PeopleLookup, ReaderDestinations, SiteLoginPort } from '../../../core/src/ports/pages.ts';
 import type { AccessChoice, VisibilityData } from './public-access.ts';
 
 export type SiteAccount = Account & { admin?: boolean; artifacts?: true; readOnly?: boolean; browserUpload?: boolean };
@@ -65,6 +65,11 @@ export function loginUrl() {
   const { pathname, search, hash } = location;
   const fragment = /^\/p\/[^/]+$/.test(pathname) && hash.length <= 1500 ? hash : '';
   return '/auth/login?' + new URLSearchParams({ return_to: pathname + search + fragment });
+}
+
+export function readerDestinations(from: string, to: string[], signal: AbortSignal) {
+  const query = new URLSearchParams({ from, to: to.join(',') });
+  return json<ReaderDestinations>('/reader-destinations?' + query, undefined, signal);
 }
 
 export async function logout() {

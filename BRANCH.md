@@ -45,7 +45,7 @@
 - [ ] **S10** Links between pages.
   - [x] Check pull request 1454 and confirm the main base.
   - [x] Add the reader destination lookup on the site host.
-  - [ ] Update the reader destinations and navigation flow.
+  - [x] Update the reader navigation flow.
   - [ ] Cover `reader-cross-bundle`, `reader-navigation`, `reader-links` and `v0-sharing`.
   - [ ] Qualify the bar at 390 and 1440 pixels and upload screenshots.
 - [ ] **Final validation** Syntax and scoped checks, then the Pages CI lanes.

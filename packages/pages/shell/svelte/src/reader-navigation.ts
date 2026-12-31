@@ -1,3 +1,5 @@
+import type { ReaderDestination } from '../../../core/src/ports/pages.ts';
+
 // Closed validation of the `pages.navigate.v1` message a published artifact
 // posts to the reader shell (DL4a). Pure: no window, no DOM, never throws.
 // DL4b owns the wiring, the confirmation UI and the site-origin prefix.
@@ -101,4 +103,15 @@ export function readLinkRequest(event: IncomingMessage, binding: NavigationBindi
 
 export function destinationPath(request: NavigationRequest): string {
   return `/p/${request.artifactId}${request.hash}`;
+}
+
+export function destinationHref(request: NavigationRequest, origin: string): string {
+  const hash = request.hash.replace(/ +$/, (spaces) => '%20'.repeat(spaces.length));
+  return new URL(destinationPath({ ...request, hash }), origin).href;
+}
+
+export function destinationAction(destination: ReaderDestination | null | undefined, hasDraft: boolean) {
+  if (hasDraft) return 'confirm';
+  if (destination === null) return 'closed';
+  return destination?.sameOwner === true ? 'open' : 'confirm';
 }

@@ -7,8 +7,8 @@
   import { readerAnchorLabel } from './reader-anchor-label.ts';
   import { approveCommentContext, hiddenCharactersMessage, type ApproveComment } from './comment-labels.ts';
   import { sameCommentText } from '../../../core/src/review/origin.ts';
-  import type { Account, ReaderGate } from '../../../core/src/ports/pages.ts';
-  import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
+  import type { Account, ReaderDestination, ReaderGate } from '../../../core/src/ports/pages.ts';
+  import { artifactId, grantPageConsent, loginUrl, pageError, pages, readerDestinations, requestCode, requestStatus, siteLogin } from './api.ts';
   import { locale, translate } from './locale.ts';
   import { controlReaderBridge, type ReaderBridge } from './reader-bridge.ts';
   import { CommentsRequestError, fetchCommentsContext, openReaderComments, retryCommentRead, type ReaderComments, type ReaderRow } from './reader-comments.ts';
@@ -16,7 +16,7 @@
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
   import { createReaderFollow, normalizeFollow, normalizeWrites, type ReaderFollow, type ReaderFollowState } from './reader-follow.ts';
   import { publishedFrameUrl } from './reader-location.ts';
-  import { destinationPath, readLinkRequest, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
+  import { destinationAction, destinationHref, readLinkRequest, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
   import { connectReviewFrame, createUnattachedSource } from './review-frame.ts';
   import { headerReplies, peekLimiter, readHeaderMessage } from './reader-header.ts';
   import type { PeekRequest } from '../../../core/src/header-contract.ts';
@@ -25,7 +25,10 @@
   // A pending `pages.navigate.v1` request keeps the exact binding it was read
   // from, so an explicit confirm can prove the request still holds before the
   // shell leaves the page for the configured site.
-  type PendingNavigation = { request: NavigationRequest; frame: Window; targetOrigin: string; releaseId: string };
+  type PendingNavigation = {
+    request: NavigationRequest; frame: Window; targetOrigin: string; releaseId: string;
+    status: 'checking' | 'confirm' | 'closed'; destination?: ReaderDestination; warnDraft?: boolean;
+  };
 
   let { gate = $bindable(), accountReady, onLegacyAccount, panelOpen = $bindable(false),
     openThreadCount = $bindable<number | null | 'unavailable'>(null),
@@ -263,6 +266,8 @@
   // Raw state: the snapshot holds the published frame's Window, which must
   // never be proxied.
   let pendingNavigation = $state.raw<PendingNavigation | null>(null);
+  let lookupInFlight = false;
+  let departed = false;
   // Load bookkeeping for the mounted published frame (see reviewLoaded). The
   // counter belongs to one frame ELEMENT: a frameKey bump and the release
   // replacement remount both publish a new element, so identity resets it.
@@ -275,7 +280,7 @@
   onMount(() => {
     const onMessage = (event: MessageEvent) => {
       receiveHeaderRequest(event);
-      offerNavigation(event);
+      void offerNavigation(event);
       openLink(event);
       void handleMessage?.(event);
     };
@@ -321,17 +326,41 @@
     if (target && gate) target.location.replace(publishedFrameUrl(gate.targetOrigin, location.hash, standalone) + (location.hash.length > 1 ? '' : '#'));
   }
 
-  // Shell-owned confirmation for the cross-bundle navigation a published
-  // artifact posts (`pages.navigate.v1`). The frame never moves the tab: a
-  // bound request only arms a confirmation naming its destination.
-  function offerNavigation(event: MessageEvent) {
+  async function offerNavigation(event: MessageEvent) {
     const frame = publishedFrame?.contentWindow;
     const request = readNavigationRequest(event, { frame, targetOrigin: gate?.targetOrigin, reading });
-    if (!request || !frame || !gate) return;
-    // One pending confirmation at a time: a later request cannot replace the
-    // destination the reader is already being asked to accept.
-    if (pendingNavigation) return;
-    pendingNavigation = { request, frame, targetOrigin: gate.targetOrigin, releaseId: gate.releaseId };
+    if (!request || !frame || !gate || pendingNavigation || lookupInFlight || departed) return;
+    const binding = { request, frame, targetOrigin: gate.targetOrigin, releaseId: gate.releaseId };
+    if (!artifactId || navigator.userActivation?.isActive !== true) {
+      pendingNavigation = { ...binding, status: 'confirm', warnDraft: request.artifactId !== artifactId && drafts.hasText() };
+      return;
+    }
+    if (request.artifactId === artifactId) {
+      openDestination(request);
+      return;
+    }
+    const pending: PendingNavigation = { ...binding, status: 'checking' };
+    pendingNavigation = pending;
+    lookupInFlight = true;
+    const controller = new AbortController();
+    const deadline = new Promise<void>((resolve) => setTimeout(() => {
+      controller.abort();
+      resolve();
+    }, 1500));
+    const result = readerDestinations(artifactId, [request.artifactId], controller.signal).catch(() => undefined);
+    const [destinations] = await Promise.all([result, deadline]);
+    lookupInFlight = false;
+    if (pendingNavigation !== pending || !navigationIsCurrent(pending)) return;
+    const destination = destinations && Object.hasOwn(destinations, request.artifactId)
+      ? destinations[request.artifactId] : destinations ? null : undefined;
+    const warnDraft = drafts.hasText();
+    const action = destinationAction(destination, warnDraft);
+    if (action === 'open') {
+      pendingNavigation = null;
+      openDestination(request);
+      return;
+    }
+    pendingNavigation = { ...binding, status: action, destination: destination ?? undefined, warnDraft };
   }
 
   // A link of the page to another site opens in a new tab. The frame has no popups; the reader opens the tab, without
@@ -345,25 +374,30 @@
 
   function confirmNavigation() {
     const pending = pendingNavigation;
+    if (pending?.status !== 'confirm' || !navigationIsCurrent(pending)) return;
+    if (pending.request.artifactId !== artifactId && drafts.hasText() && !pending.warnDraft) {
+      pendingNavigation = { ...pending, warnDraft: true };
+      return;
+    }
     pendingNavigation = null;
-    const frame = publishedFrame?.contentWindow;
-    // A stale confirmation never navigates: the reader must still be reading,
-    // on the same release and origin, and the request must come from the very
-    // frame that is mounted now.
-    if (!pending || !reading || !gate) return;
-    if (frame !== pending.frame || gate.targetOrigin !== pending.targetOrigin || gate.releaseId !== pending.releaseId) return;
-    // Destination authorization and consent run on the destination page; the
-    // shell only opens the configured site, in this same tab, with no query.
-    location.assign(destinationHref(pending.request));
+    openDestination(pending.request);
   }
 
-  // The URL parser trims trailing spaces from its input, so a fragment authored
-  // as `#target ` would reach the destination shorn of that space and miss the
-  // element it names. Only those trailing ASCII spaces are percent-encoded;
-  // every other character of the accepted fragment reaches it verbatim.
-  function destinationHref(request: NavigationRequest): string {
-    const hash = request.hash.replace(/ +$/, (spaces) => '%20'.repeat(spaces.length));
-    return new URL(destinationPath({ artifactId: request.artifactId, hash }), location.origin).href;
+  function navigationIsCurrent(pending: PendingNavigation) {
+    return !disposed && reading && gate?.releaseId === pending.releaseId &&
+      gate.targetOrigin === pending.targetOrigin && publishedFrame?.contentWindow === pending.frame;
+  }
+
+  function openDestination(request: NavigationRequest) {
+    const href = destinationHref(request, location.origin);
+    if (request.artifactId === artifactId) {
+      const { hash } = new URL(href);
+      if (hash !== location.hash) history.pushState(history.state, '', location.pathname + location.search + hash);
+      followHash();
+      return;
+    }
+    departed = true;
+    location.assign(href);
   }
 
   function cancelNavigation() {
@@ -379,7 +413,7 @@
   // so a stray Enter cannot navigate. The reference is the confirmation's own
   // bound host, never a document-wide button order.
   $effect(() => {
-    if (!pendingNavigation) return;
+    if (!pendingNavigation || pendingNavigation.status === 'checking') return;
     navigationNotice?.querySelector<HTMLButtonElement>('[data-modal-initial-focus]')?.focus();
   });
 
@@ -389,10 +423,7 @@
   $effect(() => {
     const pending = pendingNavigation;
     if (!pending) return;
-    const frame = publishedFrame?.contentWindow;
-    if (reading && gate && gate.releaseId === pending.releaseId
-      && gate.targetOrigin === pending.targetOrigin && frame === pending.frame) return;
-    pendingNavigation = null;
+    if (!navigationIsCurrent(pending)) pendingNavigation = null;
   });
 
   // A fresh bridge asks for a new nonce after the 30 s cooldown and before the 55 s grant expires.
@@ -445,7 +476,10 @@
   function restored(event: PageTransitionEvent) {
     // The initial pageshow can arrive while the first bridge is receiving
     // its nonce. Remounting it then interrupts the in-flight activation.
-    if (event.persisted) wake();
+    if (event.persisted) {
+      departed = false;
+      wake();
+    }
   }
 
   async function refresh() {
@@ -1080,7 +1114,7 @@
   {/if}
 </svelte:head>
 
-<main class="reader" class:agent-missing={agentBannerShown} class:navigation-pending={pendingNavigation !== null} lang={artifactId ? undefined : 'en'} data-reader-state={readerState}>
+<main class="reader" class:agent-missing={agentBannerShown} class:navigation-pending={pendingNavigation !== null && pendingNavigation.status !== 'checking'} lang={artifactId ? undefined : 'en'} data-reader-state={readerState}>
   {#if error}<Alert class="reader-error" tone="error" title={error} />{/if}
   {#if gate?.consentRequired}
     <!-- No consent screen: the grant is sent on open (admit). Only a read-only
@@ -1108,13 +1142,17 @@
           {/snippet}
         </Notification></div>
       {/if}
-      {#if pendingNavigation}
-        {@const request = pendingNavigation.request}
-        <!-- Shell-owned confirmation: the destination is named by its artifact
-          UUID, and nothing leaves this page until the reader accepts it. -->
-        <div class="reader-navigation" bind:this={navigationNotice}><Notification title={artifactId ? $translate('Ouvrir la page ' + request.artifactId + ' ?', 'Open page ' + request.artifactId + '?') : 'Open page ' + request.artifactId + '?'}>
+      {#if pendingNavigation && pendingNavigation.status !== 'checking'}
+        {@const { status, request, destination, warnDraft } = pendingNavigation}
+        {@const name = destination?.title || request.artifactId}
+        {@const label = destination?.author ? `${name} (${destination.author})` : name}
+        {@const title = status === 'closed'
+          ? $translate('Cette page n’est pas accessible.', 'This page is unavailable.')
+          : artifactId ? $translate(`Ouvrir la page ${label} ?`, `Open page ${label}?`) : `Open page ${label}?`}
+        {@const warning = warnDraft ? ' ' + $translate('Votre texte non envoyé sera perdu.', 'Your unsent text will be lost.') : ''}
+        <div class="reader-navigation" bind:this={navigationNotice}><Notification title={title + warning}>
           {#snippet actions()}
-            <DialogActions onaccept={confirmNavigation} ondismiss={cancelNavigation} />
+            <DialogActions mode={status === 'closed' ? 'message' : 'confirm'} onaccept={confirmNavigation} ondismiss={cancelNavigation} />
           {/snippet}
         </Notification></div>
       {/if}
