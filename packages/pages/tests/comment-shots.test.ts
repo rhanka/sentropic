@@ -128,3 +128,98 @@ test('Pages comment situations, two people, real captures at 390 and 1440 in bot
     const openThread = async (page: Page, question: string) => {
       await page.getByRole('button', { name: /Commentaires/ }).click();
       const summary = panelOf(page).locator('button.summary').filter({ hasText: snippet(question) }).first();
+      await summary.waitFor({ timeout: 30_000 });
+      await summary.click();
+      await panelOf(page).getByText(snippet(question)).first().waitFor({ timeout: 15_000 });
+    };
+    const capture = async (page: Page, base: string, width: number, scheme: string) => {
+      if (!output) return;
+      await page.evaluate(() => document.fonts?.ready).catch(() => undefined);
+      await page.screenshot({ path: join(output, `${base}-${width}-${scheme}.png`), animations: 'disabled' });
+    };
+    // One file per width and theme: reload at that size, open the thread, optional agent menu.
+    const captureSet = async (page: Page, base: string, question: string,
+      opts: { agentMenu?: boolean; before?: () => Promise<void> } = {}) => {
+      let done = 0;
+      for (const scheme of ['light', 'dark'] as const) for (const width of [390, 1440]) {
+        try {
+          if (opts.before) await opts.before();
+          await gotoPage(page, width, scheme);
+          await openThread(page, question);
+          if (opts.agentMenu) {
+            const agent = panelOf(page).getByRole('button', { name: /Agent :/ });
+            await agent.waitFor({ timeout: 15_000 });
+            await agent.click();
+            await panelOf(page).locator('.follow-menu').waitFor({ timeout: 15_000 });
+          }
+          await capture(page, base, width, scheme);
+          done += 1;
+        } catch (e) { console.log(`COMMENT-SHOTS capture failed ${base}-${width}-${scheme}: ${String(e).split('\n')[0]}`); }
+      }
+      return done;
+    };
+    const createThread = async (page: Page, block: string, question: string) => {
+      await gotoPage(page, 1440, 'light');
+      await page.getByRole('button', { name: /Commentaires/ }).click();
+      await page.getByRole('button', { name: 'Bloc', pressed: true, exact: true }).waitFor({ timeout: 30_000 });
+      if (block === 'titre') await frameOf(page).getByRole('heading', { name: 'Cabane de jardin' }).click();
+      else await frameOf(page).locator('p').filter({ hasText: block }).first().click();
+      const composer = page.getByRole('dialog', { name: 'Nouveau commentaire' });
+      await composer.getByPlaceholder(/Rédigez le commentaire/).waitFor({ timeout: 15_000 });
+      await composer.getByRole('textbox').fill(question);
+      await composer.getByRole('button', { name: 'Publier', exact: true }).click();
+      await panelOf(page).getByText(snippet(question)).first().waitFor({ timeout: 15_000 });
+    };
+
+    // 1. Lina asks her AI (Lina's screen, the answer in the thread).
+    try {
+      await createThread(pages.lina, 'contre le mur', Q.linaIa);
+      const threadId = await threadOf(Q.linaIa);
+      const r = threadId && await aiReply('lina', threadId, A.linaIa, 'shots-1');
+      const done = await captureSet(pages.lina, '01-lina-demande-a-son-ia-lina', Q.linaIa);
+      say(`01 ${r && r.isError === false && done === 4 ? 'possible' : 'pas-possible'} lina-ai reply=${JSON.stringify(codeOf(r ?? { status: 'no-thread' }))} captures=${done}/4`);
+    } catch (e) { say(`01 pas-possible setup failed: ${String(e).split('\n')[0]}`); }
+
+    // 2. Noé asks his AI (Noé's screen). His agent is not the owner: the reply is refused.
+    try {
+      await createThread(pages.noe, 'trois mètres sur deux', Q.noeIa);
+      const threadId = await threadOf(Q.noeIa);
+      const r = threadId ? await aiReply('noe', threadId, A.noeIa, 'shots-2') : undefined;
+      const done = await captureSet(pages.noe, '02-noe-demande-a-son-ia-pas-possible-noe', Q.noeIa);
+      say(`02 ${r && r.isError === false ? 'possible' : 'pas-possible'} noe-ai code=${JSON.stringify(codeOf(r ?? { status: 'no-thread' }))} captures=${done}/4`);
+    } catch (e) { say(`02 pas-possible setup failed: ${String(e).split('\n')[0]}`); }
+
+    // 3. Noé wants Lina's AI: direct attempt refused, then Lina relays through her AI.
+    try {
+      await createThread(pages.noe, 'commence en avril', Q.relais);
+      const threadId = await threadOf(Q.relais);
+      const direct = threadId ? await aiReply('noe', threadId, A.noeIa, 'shots-3-direct') : undefined;
+      const relay = threadId ? await aiReply('lina', threadId, A.relais, 'shots-3-relay') : undefined;
+      const doneNoe = await captureSet(pages.noe, '03-noe-veut-lia-de-lina-noe', Q.relais);
+      const doneLina = await captureSet(pages.lina, '03-noe-veut-lia-de-lina-lina', Q.relais);
+      say(`03 ${relay && relay.isError === false ? 'possible' : 'pas-possible'} direct-noe code=${JSON.stringify(codeOf(direct ?? { status: 'no-thread' }))} lina-relay code=${JSON.stringify(codeOf(relay ?? { status: 'no-thread' }))} captures=${doneNoe + doneLina}/8`);
+    } catch (e) { say(`03 pas-possible setup failed: ${String(e).split('\n')[0]}`); }
+
+    // 4. Two AIs in one thread: hers answers, his own AI cannot add a second answer.
+    try {
+      await createThread(pages.noe, 'titre', Q.deuxIa);
+      const threadId = await threadOf(Q.deuxIa);
+      const hers = threadId ? await aiReply('lina', threadId, A.deuxIa, 'shots-4-lina') : undefined;
+      const his = threadId ? await aiReply('noe', threadId, A.noeDeux, 'shots-4-noe') : undefined;
+      const doneLina = await captureSet(pages.lina, '04-deux-ia-dans-un-fil-pas-possible-lina', Q.deuxIa);
+      const doneNoe = await captureSet(pages.noe, '04-deux-ia-dans-un-fil-pas-possible-noe', Q.deuxIa);
+      say(`04 ${his && his.isError === false ? 'possible' : 'pas-possible'} lina-ai code=${JSON.stringify(codeOf(hers ?? { status: 'no-thread' }))} noe-ai code=${JSON.stringify(codeOf(his ?? { status: 'no-thread' }))} captures=${doneLina + doneNoe}/8`);
+    } catch (e) { say(`04 pas-possible setup failed: ${String(e).split('\n')[0]}`); }
+
+    // 5. The AI is away (key accepted, no signed question yet), then comes back and answers.
+    try {
+      await createThread(pages.lina, 'commence en avril', Q.attente);
+      const accepted = await tool('lina', 'follow', { key: followKey });
+      const away = await captureSet(pages.lina, '05-ia-absente-puis-de-retour-attente-lina', Q.attente, { agentMenu: true });
+      const beat = await heartbeat();
+      const threadId = await threadOf(Q.attente);
+      const r = threadId ? await aiReply('lina', threadId, A.attente, 'shots-5') : undefined;
+      const back = await captureSet(pages.lina, '05-ia-absente-puis-de-retour-reponse-lina', Q.attente,
+        { agentMenu: true, before: async () => { await heartbeat(); } });
+      say(`05 ${accepted.isError === false && r && r.isError === false ? 'possible' : 'pas-possible'} follow=${JSON.stringify(codeOf(accepted))} heartbeat=${beat} reply=${JSON.stringify(codeOf(r ?? { status: 'no-thread' }))} captures=${away + back}/8`);
+    } catch (e) { say(`05 pas-possible setup failed: ${String(e).split('\n')[0]}`); }
