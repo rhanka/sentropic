@@ -63,7 +63,7 @@ export interface ExecOptions {
   timeoutMs: number;
 }
 
-interface BashPackage {
+export interface BashPackage {
   decodeBytesToUtf8(bytes: string): string;
   Bash: new (options: BashOptions) => {
     exec(script: string, options: ExecOptions): Promise<{ stdout: string; stderr: string; exitCode: number; env: Record<string, string>; stdoutKind?: 'text' | 'bytes' }>;

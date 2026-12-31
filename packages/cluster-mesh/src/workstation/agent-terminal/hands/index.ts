@@ -2,6 +2,7 @@
 import type { Hand } from '../types.js';
 import { createClosedSpace, type ClosedSpaceOptions } from './closed-space.js';
 import { createBashHand } from './bash.js';
+import type { BashPackage } from './bash-port.js';
 import { createCommandHand } from './command.js';
 import { createCreateHand, createEditHand } from './editing.js';
 import { openFolder } from './folder.js';
@@ -16,6 +17,7 @@ export interface HandsOptions {
   /** Refuses hard links too, for a session that reads without a question. */
   readonly single?: boolean;
   readonly closedSpace?: ClosedSpaceOptions;
+  readonly bash?: BashPackage;
 }
 
 export interface Hands {
@@ -28,7 +30,9 @@ export interface Hands {
 export function createHands(options: HandsOptions): Hands {
   const folder = openFolder(options.folder, options.closedSpace?.home, options.single), ledger: ReadLedger = new Map();
   const closedSpace = createClosedSpace(folder, options.closedSpace);
-  const reading = [createListHand(folder), createReadHand(folder, ledger), createSearchHand(folder), createGitHand(folder, closedSpace), createBashHand(folder, options.closedSpace)];
+  const reading = [createListHand(folder), createReadHand(folder, ledger), createSearchHand(folder), createGitHand(folder, closedSpace)];
+  const { bash } = options;
+  if (bash) reading.push(createBashHand(folder, options.closedSpace, async () => bash));
   const acting = options.canAct
     ? [createEditHand(folder, ledger), createCreateHand(folder, ledger), createCommandHand(folder.root, closedSpace, options.closedSpace?.env?.PATH)] : [];
   return { hands: [...reading, ...acting], root: folder.root };

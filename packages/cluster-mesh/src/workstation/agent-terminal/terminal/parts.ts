@@ -25,6 +25,7 @@ export interface TerminalParts {
   /** Why the owner is not known to be here, for example inside another agent. stp then only reads and searches. */
   readonly absent: string | null;
   readonly sandboxedShell?: boolean;
+  readonly offlineBash?: boolean;
   readonly store: SessionStore;
   readonly models: Models;
   /** `provider` gives the provider of the present model. */

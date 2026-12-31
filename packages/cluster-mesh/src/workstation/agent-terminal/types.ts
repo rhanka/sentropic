@@ -61,7 +61,7 @@ export type Status = {
   memory: 'on' | 'off';
   /** Unread messages; null when the message service does not answer. */
   messages: number | null;
-  commands: 'offline bash' | 'sandboxed shell';
+  commands: 'offline bash' | 'sandboxed shell' | 'off';
   /** For a conductor only. `seat` is null when it is not known; `everyMinutes` is 0 when the loop is stopped. */
   conductor?: Spent & { seat: boolean | null; everyMinutes: number };
 };

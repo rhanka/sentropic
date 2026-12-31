@@ -7,6 +7,7 @@ import { createGatewayControlClient } from '@sentropic/llm-gateway/node/control-
 import { createAgentSession } from '../../../../../chat-core/src/agent.js';
 import { runStp } from '../../../../src/workstation/agent-terminal/index.js';
 import { createHands } from '../../../../src/workstation/agent-terminal/hands/index.js';
+import { loadBash } from '../../../../src/workstation/agent-terminal/hands/bash-port.js';
 import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pilot/policy.js';
 import { createModels } from '../../../../src/workstation/agent-terminal/models/index.js';
 import { launchContract, OWNER } from '../../../../src/workstation/agent-terminal/models/policy.js';
@@ -74,7 +75,7 @@ it('reads the workspace file after the real shell writes an overlay copy', async
   try {
     await mkdir(join(folder, '.git'), { recursive: true });
     await writeFile(join(folder, 'note'), 'original café\n');
-    const { hands } = createHands({ folder, canAct: false,
+    const { hands } = createHands({ folder, canAct: false, bash: await loadBash(),
       closedSpace: { home: base, policy: DEFAULT_WORKSTATION_POLICY } });
     const bash = hands.find(({ name }) => name === 'bash')!;
     const read = hands.find(({ name }) => name === 'read')!;

@@ -12,6 +12,7 @@ import { conductorSettings } from './conductor/settings.js';
 import { inside } from './hands/folder.js';
 import { gitPlaces } from './hands/git-data.js';
 import { createHands } from './hands/index.js';
+import { loadBash } from './hands/bash-port.js';
 import { createMemory } from './memory/index.js';
 import { createMessages } from './messages/index.js';
 import { createMessageHands } from './messages/hands.js';
@@ -96,7 +97,10 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
     const stateDir = join(base, 'sentropic', 'stp');
     // The lists of models and accounts work in any folder; a conversation needs one that stp accepts.
     const works = script || request.do === 'talk';
-    const hands = works ? createHands({ folder, canAct, single: conducts, closedSpace: { home, env } }) : null, store = works ? createSessionStore({ folder, env }) : null;
+    const bash = works ? await loadBash().catch(() => undefined) : undefined;
+    if (works && !bash) screen.line('notice', TEXTS.bashMissing);
+    const hands = works ? createHands({ folder, canAct, single: conducts, closedSpace: { home, env }, ...(bash && { bash }) }) : null;
+    const store = works ? createSessionStore({ folder, env }) : null;
     const createAgent = works ? options.createAgent ?? await loadAgent() : null;
     const models = options.models ?? createModels({ stateDir, folder, idleMs: gatewayIdleMs(env) });
     const { settings, notices } = conductorSettings(env, conducts);
@@ -129,13 +133,13 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
 
     return await runTerminal(argv, {
       version: version(), folder, env, stateDir, screen, mask: masked, answer: process.stdout, absent,
-      keyboard, sandboxedShell: canAct,
+      keyboard, sandboxedShell: canAct, offlineBash: Boolean(bash),
       store: store!, models, conductor, branch: () => branchOf(folder),
       memory: (provider) => createMemory({ folder, provider, env, notice: (text) => screen.line('notice', text) }),
       openLoop: ({ session, model, memory, instructions }) => loop = createLoop({
         createAgent: createAgent!, session, model, access: models, screen,
         hands: [...hands!.hands, ...(conductor ? [conductor.hand] : modelMessages ? createMessageHands(modelMessages, session, masked) : [])],
-        ...(conductor && { brief: true, role: TEXTS.conductorRole(settings.coordinator), spent: conductor.spent, refused: conductor.callRefusal, finished: conductor.finished }),
+        ...(conductor && { brief: true, role: TEXTS.conductorRole(settings.coordinator, Boolean(bash)), spent: conductor.spent, refused: conductor.callRefusal, finished: conductor.finished }),
         approver: askingOn(screen, createApprover({ canAsk, canAuto, mode })),
         ...(memory ? { memory } : {}), ...(instructions === undefined ? {} : { instructions }) }),
       ...options.parts, messages,

@@ -43,7 +43,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       new Promise<null>((done) => { timer = setTimeout(() => done(null), MESSAGES_WAIT_MS); })]) : null;
     clearTimeout(timer);
     screen.status({ folder, branch: parts.branch(), model: model.id, memory: memory?.state().on ? 'on' : 'off', messages: unread,
-      commands: parts.sandboxedShell ? 'sandboxed shell' : 'offline bash', ...(conductor && { conductor: conductor.status() }) });
+      commands: parts.sandboxedShell ? 'sandboxed shell' : parts.offlineBash === false ? 'off' : 'offline bash', ...(conductor && { conductor: conductor.status() }) });
   }
 
   async function open(id: string | undefined): Promise<void> {
@@ -206,9 +206,9 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       if (ok) parts.answer.write(`${parts.mask(text)}\n`);
       return ok ? 0 : 1;
     }
-    if (conductor) screen.line('notice', TEXTS.conductorOn);
-    else if (env.H2A_NATIVE_PTY_SESSION !== undefined) screen.line('notice', parts.sandboxedShell ? TEXTS.paneAuto : TEXTS.paneReads);
-    else if (parts.absent !== null) screen.line('warning', TEXTS.readOnly(parts.absent));
+    if (conductor) screen.line('notice', parts.offlineBash === false ? TEXTS.conductorReads : TEXTS.conductorOn);
+    else if (env.H2A_NATIVE_PTY_SESSION !== undefined) screen.line('notice', parts.sandboxedShell ? TEXTS.paneAuto : parts.offlineBash === false ? TEXTS.paneReadOnly : TEXTS.paneReads);
+    else if (parts.absent !== null) screen.line('warning', TEXTS.readOnly(parts.absent, parts.offlineBash !== false));
     screen.line('notice', TEXTS.helpHint);
     const recording = memory?.state();
     if (recording?.on === false) screen.line('notice', TEXTS.memoryOff(recording.why));

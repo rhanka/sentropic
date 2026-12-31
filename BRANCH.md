@@ -44,6 +44,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - **Exception process**: `STPA-EXn`, declared in `## Feedback Loop` with reason, impact and rollback before use.
 
 ## Feedback Loop
+- [x] Probe the optional Bash peer once per conversation startup and omit its tool when it cannot load.
 - [x] `BR1340-EX5` — Qualify the pinned Bash release in GitHub Actions with offline command and file-tool tests. Rollback: revert the release lane and its interface changes together.
 - [x] `BR1340-EX4` — Reserve Cluster Mesh 0.59.0 after PRs #1457 and #1474 and align its consumer metadata. Rollback: revert the release metadata together before publication.
 - [x] `BR1340-EX3` — Merge the current main release train into PR #1340. Impact: cluster-mesh 0.58.0, llm-mesh 0.38.24, current Engram pins and the existing stp candidates. Rollback: revert the integration before publication.
