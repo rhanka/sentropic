@@ -82,13 +82,13 @@ test('what holds for the figures of all sessions is said once, under them, and o
   same(list.querySelector('.st-chatSessionList__legend'), null);
 });
 
-test('groups only a published identity on one workstation, never a matching label', t => {
+test('groups fallback folder names within one workstation', t => {
   const { list, only } = mounted(t);
   const one = { stationId: 'desk', workspaceName: 'Studio', workspaceId: 'verified' };
   only(session('a', one), session('b', one), session('c', { ...one, stationId: 'other' }),
     session('d', { workspaceName: 'Studio' }), session('e', { workspaceName: 'Studio' }));
   assert.equal(list.querySelectorAll('[data-session-id]').length, 5);
-  assert.equal([...list.querySelectorAll('button')].filter(b => b.textContent?.trim() === 'Studio').length, 4);
+  assert.equal([...list.querySelectorAll('button')].filter(b => b.textContent?.trim() === 'Studio').length, 3);
   only();
   assert.match(list.textContent!.trim(), /Nothing here/);
 });

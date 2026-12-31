@@ -396,7 +396,7 @@ function filesExpectation(namespace, texts, socketDir) {
     ],
     documents: [
       { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name, namespace }, immutable: true,
-        data: { 'nginx.conf': texts[0], 'private-files.conf': texts[1], 'installation.conf': texts[2] } },
+        data: { 'nginx.conf': texts[0], 'private-files.conf': texts[1], 'private-object.conf': texts[2], 'installation.conf': texts[3] } },
       { apiVersion: 'v1', kind: 'Service', metadata: { name: 'pages-files', namespace },
         spec: { type: 'ClusterIP', selector: labels, ports: [{ name: 'files', port: 8082, targetPort: 'files' }] } },
       { apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy', metadata: { name: 'pages-files', namespace },
@@ -407,17 +407,17 @@ function filesExpectation(namespace, texts, socketDir) {
 }
 
 test('filesPart is exactly the third container of STP-APPS section 1', () => {
-  const texts = ['nginx-text', 'private-text', 'installation-text'];
+  const texts = ['nginx-text', 'private-text', 'object-text', 'installation-text'];
   const part = filesPart('sentropic-apps-remote-preprod', texts, '/run/instance/slots/site');
   assert.deepEqual(part, filesExpectation('sentropic-apps-remote-preprod', texts, '/run/instance/slots/site'));
   for (const field of ['command', 'args', 'env', 'envFrom', 'lifecycle', 'startupProbe'])
     assert.equal(field in part.container, false, field);
   assert.equal(part.documents[1].spec.publishNotReadyAddresses, undefined);
   assert.equal('egress' in part.documents[2].spec, false);
-  const changed = filesPart('ns', ['nginx-textx', texts[1], texts[2]], '/run/instance/slots/site');
+  const changed = filesPart('ns', ['nginx-textx', texts[1], texts[2], texts[3]], '/run/instance/slots/site');
   assert.notEqual(changed.volumes[0].configMap.name, part.volumes[0].configMap.name);
   assert.equal(changed.documents[0].metadata.name, changed.volumes[0].configMap.name);
-  const swapped = filesPart('ns', [texts[1], texts[0], texts[2]], '/run/instance/slots/site');
+  const swapped = filesPart('ns', [texts[1], texts[0], texts[2], texts[3]], '/run/instance/slots/site');
   assert.notEqual(swapped.volumes[0].configMap.name, part.volumes[0].configMap.name);
   assert.throws(() => filesPart('ns', texts.slice(0, 2), '/run/instance/slots/site'), /invalid files/);
   assert.throws(() => filesPart('', texts, '/run/instance/slots/site'), /invalid files/);
@@ -462,7 +462,7 @@ test('a tier installation file renders form B; without it the bytes are the form
   assert.equal(readFileSync(join(outB, 'migration.yaml'), 'utf8'), readFileSync(join(out, 'migration.yaml'), 'utf8'));
   assert.equal(rolloutText.split(digest).length - 1, 2);
   const namespace = 'sentropic-apps-remote-preprod';
-  const texts = [readGeneric('nginx.conf'), readGeneric('private-files.conf'), invented];
+  const texts = [readGeneric('nginx.conf'), readGeneric('private-files.conf'), readGeneric('private-object.conf'), invented];
   const expected = filesExpectation(namespace, texts, '/run/instance/slots/site');
   const docs = rolloutText.split('\n---\n').map(s => JSON.parse(s));
   assert.ok(docs.every(d => d.metadata.namespace === namespace));
@@ -470,7 +470,7 @@ test('a tier installation file renders form B; without it the bytes are the form
     ['ConfigMap', 'ConfigMap', 'Deployment', 'NetworkPolicy', 'NetworkPolicy', 'Service', 'Service', 'Service']);
   const map = docs.find(d => d.metadata.name === expected.volumes[0].configMap.name);
   assert.deepEqual(map, expected.documents[0]);
-  assert.deepEqual(Object.keys(map.data), ['nginx.conf', 'private-files.conf', 'installation.conf']);
+  assert.deepEqual(Object.keys(map.data), ['nginx.conf', 'private-files.conf', 'private-object.conf', 'installation.conf']);
   assert.match(map.data['nginx.conf'], /error_log stderr emerg;/);
   assert.match(map.data['installation.conf'], /listen 8082 sndbuf=32k;/);
   assert.deepEqual(docs.find(d => d.kind === 'Service' && d.metadata.name === 'pages-files'), expected.documents[1]);

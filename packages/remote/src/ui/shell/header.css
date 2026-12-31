@@ -80,15 +80,27 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 #remote-root .remote-text { flex: 1 0 100%; display: grid; justify-items: start; gap: var(--st-spacing-2); }
 #remote-root .remote-text p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 #remote-root aside > .st-filterBar:not(:has(button:not([hidden]), p:not(:empty))) { display: none; }
+#remote-root [slot=empty] h2.st-empty-state__title[tabindex="-1"]:focus { outline: none; }
 @media (min-width: 768px) {
   #remote-root st-chat-code-workspace[data-rail=false] {
     grid-template-columns: 20rem minmax(0, 1fr);
   }
+  #remote-root [slot=empty] .remote-repository-choices {
+    display: inline-grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    justify-self: center;
+    max-inline-size: 100%;
+  }
+  #remote-root [slot=empty] .remote-repository-choices > .st-button { white-space: normal; overflow-wrap: anywhere; }
 }
 @media (max-width: 767px) {
   #remote-root :is(.st-appShell__topChrome, aside > .st-filterBar, [slot=empty], .remote-guide, main.st-appShell) .st-button {
     min-block-size: 44px;
   }
+  #remote-root [slot=empty] .remote-repository-choices,
+  #remote-root [slot=empty] .remote-repository-choices > .st-button { inline-size: 100%; }
+  #remote-root [slot=empty] .remote-repository-choices { flex-direction: column; }
   #remote-root st-chat-code-workspace[data-drawer=true] > aside {
     grid-area: 1 / 1 / -1 / -1;
     background: transparent;
@@ -102,6 +114,9 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   }
 }
 
+#main-panel .remote-name[data-repository] > strong { flex: 0 0 auto; min-inline-size: 0; }
+#main-panel .remote-name[data-repository]:has(> span:first-of-type:not(:empty)) > strong { max-inline-size: 65%; }
+
 /* Detail stays in the accessible description, independently of available row width. */
 .remote-pane [data-row] .leaf .st-agentRow__toggle,
 .remote-pane [data-row] .unknownRole .st-agentRow__role { display: none; }
@@ -110,13 +125,27 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 }
 .remote-pane [data-row] .st-agentRow__role::after { content: ' ·'; font-weight: 400; }
 /* Centre the guide on the conductor chevron, with room for either a role or a plain title. */
-.remote-pane { --remote-toggle: 24px; }
+.remote-pane { --remote-toggle: 24px; --st-pane-disclose-width: var(--remote-toggle); }
 .remote-pane [data-row] .agents::before { left: calc(20px + var(--remote-toggle) / 2); z-index: 1; }
+.remote-pane [data-row] .repo:has([data-lead]) + .agents::before { left: calc(10px + var(--remote-toggle) / 2); }
 .remote-pane [data-row] .agents .agents { margin-inline-start: 20px; }
 .remote-pane [data-row] .line:not(.leaf) .st-agentRow { padding-inline-start: 20px; }
 .remote-pane [data-row] .agents .leaf .st-agentRow { padding-inline-start: calc(29px + var(--remote-toggle)); }
 .remote-pane [data-row] .agents .line:not(.leaf) .st-agentRow { padding-inline-start: 40px; }
 .remote-pane [data-row] .st-agentRow__toggle { flex: 0 0 24px; }
+.remote-pane [data-row] :is(.disclose, .st-agentRow__toggle) { color: var(--st-semantic-text-secondary); }
+.remote-pane [data-row] :is(.disclose, .st-agentRow__toggle) > :is(svg, .st-agentRow__chevron) { display: none; }
+.remote-pane [data-row] :is(.disclose, .st-agentRow__toggle)::before {
+  content: '';
+  box-sizing: border-box;
+  inline-size: 5px;
+  block-size: 5px;
+  border-block-start: 1px solid currentColor;
+  border-inline-end: 1px solid currentColor;
+  opacity: .62;
+  transform: rotate(45deg);
+}
+.remote-pane [data-row] :is(.disclose, .st-agentRow__toggle)[aria-expanded=true]::before { transform: rotate(135deg); }
 .remote-pane [data-row] .st-agentRow {
   display: flex;
   min-height: 30px;
@@ -136,12 +165,16 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   border-radius: 0;
   box-shadow: none;
   background: transparent;
+  padding-inline-end: 6px;
 }
 #remote-root .remote-pane [data-row] .st-chatSessionList__item .st-agentRow__name {
   flex: 1 1 auto;
   min-width: 0;
   font: var(--remote-chat-session) var(--st-font-sans);
 }
+#remote-root .remote-pane [data-row] .repo .group .st-agentRow__name { flex: 1 1 auto; min-inline-size: 0; font: inherit; }
+#remote-root .remote-pane [data-row] .repo .group[data-lead] { background: transparent; }
+#remote-root .remote-pane [data-row] .group[data-repository-away] .st-chatSessionList__title { color: var(--st-semantic-text-secondary); }
 .remote-pane [data-row] .st-chatSessionList__item :is(.st-chatSessionList__meta, .st-chatSessionList__last, .st-chatSessionList__end) {
   position: absolute;
   width: 1px;
@@ -205,7 +238,6 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
     height: auto;
   }
   #remote-root .remote-pane { --remote-toggle: 44px; }
-  #remote-root .remote-pane .groupLine .disclose { flex-basis: 44px; }
   #remote-root .remote-pane .st-panelSection__header--banded {
     min-block-size: 47px;
   }

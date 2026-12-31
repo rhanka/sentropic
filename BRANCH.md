@@ -1,158 +1,114 @@
-# Feature: Sign-in for invited persons and command-line agents
+# feat(remote): one line per repository, its conductor
 
 ## Objective
-- [ ] Prove that one public client can be switched off by a normal registration.
-- [ ] Bound Auth calls with limits shared by every caller.
-- [ ] Say each access in plain words on the consent screen.
-- [ ] Let any command-line agent sign in to the Pages MCP server.
+- [x] Open a known conductor from its repository line and keep other sessions below it.
+- [x] Show guidance for a missing role, offering only the available actions while the catalogue updates.
 
 ## Scope / Guardrails
-- [x] No migration and no new dependency.
-- [x] Make-only workflow, no direct Docker commands, `ENV=<env>` last in every command.
-- [x] Work in an isolated worktree, never in the root workspace.
-- [ ] Tests run only on `ENV=test-*` databases, never on `ENV=dev`.
-- [x] All new text in English.
+- [x] Use `tmp/conductor-line` on `feat/remote-conductor-line` based on PR 1443 at `1541373685`.
+- [x] Use synthetic fixtures, ES2022, and bounded single-file Node checks locally.
+- [x] Use GitHub for browser evidence and CI. No local container, browser, install, full suite or delegated agent.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `api/package-lock.json`
-  - [x] `api/src/config/env.ts`
-  - [x] `api/src/middleware/auth-rate-limiters.ts`
-  - [x] `api/src/routes/auth/oauth.ts`
-  - [x] `api/src/routes/namespaces/auth/cm-email.ts`
-  - [x] `api/src/routes/namespaces/auth/cm-http.ts`
-  - [x] `api/src/routes/namespaces/auth/cm-magic-link.ts`
-  - [x] `api/src/routes/namespaces/auth/cm-registration.ts`
-  - [x] `api/src/routes/namespaces/session-device.ts`
-  - [x] `api/src/scripts/oauth-register-client.ts`
-  - [x] `api/src/services/auth/consent-store-adapter.ts`
-  - [x] `api/src/services/auth/oauth-client-seed.ts`
-  - [x] `api/src/services/device-code-store.ts`
-  - [x] `api/src/services/identity/cm-mail-quota.ts`
-  - [x] `api/src/utils/client-ip.ts`
-  - [x] `api/src/utils/numeric-code.ts`
-  - [x] `api/tests/api/auth/cm-code-answers.test.ts`
-  - [x] `api/tests/api/auth/cm-mail-quota.test.ts`
-  - [x] `api/tests/api/auth/idp-magic-link-continuation.test.ts`
-  - [x] `deploy/k8s/base/37-oauth-register-service-client-job.yaml`
-  - [x] `api/tests/api/auth/cm-registration-flow.test.ts`
-  - [x] `api/tests/api/auth/oauth-client-switch-off.test.ts`
-  - [x] `api/tests/api/auth/oauth-pending-admin-approval-token.test.ts`
-  - [x] `api/tests/api/auth/oauth-refresh.integration.test.ts`
-  - [x] `api/tests/api/auth/oauth-shared-client-renewal.test.ts`
-  - [x] `api/tests/api/auth/oauth-wellknown.test.ts`
-  - [x] `api/tests/api/auth/registration.test.ts`
-  - [x] `api/tests/api/auth/remote-revocation.test.ts`
-  - [x] `api/tests/api/cluster-mesh-memory.test.ts`
-  - [x] `api/tests/limit/rate-limiting.test.ts`
-  - [x] `api/tests/unit/auth-rate-limit-disabled.test.ts`
-  - [x] `api/tests/unit/auth-rate-limiters.test.ts`
-  - [x] `api/tests/unit/auth/cm-preprod-idp-runtime.test.ts`
-  - [x] `api/tests/unit/client-ip.test.ts`
-  - [x] `api/tests/unit/device-code-store.test.ts`
-  - [x] `api/tests/unit/device-route.test.ts`
-  - [x] `api/tests/unit/numeric-code.test.ts`
-  - [x] `api/tests/unit/oauth-register-client.test.ts`
-  - [x] `api/tests/unit/oauth-state-secret.test.ts`
-  - [x] `apps/auth-idp/web/package-lock.json`
-  - [x] `deploy/k8s/base/36-oauth-register-client-job.yaml`
-  - [x] `docs/oauth-client-rotation.md`
   - [x] `package-lock.json`
-  - [x] `packages/auth-hono/CHANGELOG.md`
-  - [x] `packages/auth-hono/package.json`
-  - [x] `packages/auth-hono/src/oauth/audit.ts`
-  - [x] `packages/auth-hono/src/oauth/authorize-handler.ts`
-  - [x] `packages/auth-hono/src/oauth/redirect-utils.ts`
-  - [x] `packages/auth-hono/src/oauth/wellknown-handler.ts`
-  - [x] `packages/auth-hono/tests/oauth-audit.test.ts`
-  - [x] `packages/auth-hono/tests/oauth-authorize.test.ts`
-  - [x] `packages/auth-hono/tests/oauth-resource-indicator.test.ts`
-  - [x] `packages/auth-hono/tests/oauth/authorize-offline-access.test.ts`
-  - [x] `packages/auth-hono/tests/oauth/callback-id-redirect.test.ts`
-  - [x] `packages/auth-ui/README.md`
-  - [x] `packages/auth-ui/package.json`
-  - [x] `packages/auth-ui/src/components/AuthDevicePair.svelte`
-  - [x] `packages/auth-ui/src/components/AuthDevices.svelte`
-  - [x] `packages/auth-ui/src/components/AuthFederationVerifyEmail.svelte`
-  - [x] `packages/auth-ui/src/components/AuthLinkedIdentities.svelte`
-  - [x] `packages/auth-ui/src/components/AuthLogin.svelte`
-  - [x] `packages/auth-ui/src/components/AuthMagicLinkVerify.svelte`
-  - [x] `packages/auth-ui/src/components/AuthRegister.svelte`
-  - [x] `packages/auth-ui/src/components/OAuthConsent.svelte`
-  - [x] `packages/auth-ui/src/errors.ts`
-  - [x] `packages/auth-ui/src/labels.ts`
-  - [x] `packages/auth-ui/src/oauth-consent.ts`
-  - [x] `packages/auth-ui/src/transport-fetch.ts`
-  - [x] `packages/auth-ui/src/types.ts`
-  - [x] `packages/auth-ui/tests/login-screen.test.ts`
-  - [x] `packages/auth-ui/tests/oauth-consent-rendering.test.ts`
-  - [x] `packages/auth-ui/tests/oauth-consent.test.ts`
-  - [x] `packages/auth-ui/tests/transport-fetch.test.ts`
-  - [x] `packages/pages/server/adapters/oidc.ts`
-  - [x] `packages/pages/tests/artifact-sharing-reader.test.ts`
-  - [x] `packages/pages/tests/v0-oidc.test.ts`
-  - [x] `spec/SPEC_EVOL_IDP_OAUTH_REFRESH_TOKEN.md`
-  - [x] `ui/nginx/default.conf`
   - [x] `ui/package-lock.json`
+  - [x] `packages/chat-ui/CHANGELOG.md`
+  - [x] `packages/chat-ui/package.json`
+  - [x] `packages/chat-ui/src/pane/PaneTree.svelte`
+  - [x] `packages/chat-ui/src/pane/props.ts`
+  - [x] `packages/chat-ui/tests/chat-conversation.spec.ts`
+  - [x] `packages/chat-ui/tests/documents-module.spec.ts`
+  - [x] `packages/chat-ui/tests/pane-tree.dom.spec.ts`
+  - [x] `packages/chat-ui/tests/theme-css.spec.ts`
+  - [x] `packages/remote/Dockerfile`
+  - [x] `packages/remote/README.md`
+  - [x] `packages/remote/src/ui/catalogue/below.ts`
+  - [x] `packages/remote/src/ui/catalogue/empty.ts`
+  - [x] `packages/remote/src/ui/catalogue/index.ts`
+  - [x] `packages/remote/src/ui/catalogue/naming.ts`
+  - [x] `packages/remote/src/ui/catalogue/pane.ts`
+  - [x] `packages/remote/src/ui/catalogue/rows.ts`
+  - [x] `packages/remote/src/ui/catalogue/view.ts`
+  - [x] `packages/remote/src/ui/i18n/messages.ts`
+  - [x] `packages/remote/src/ui/shell/header.css`
+  - [x] `packages/remote/tests/fleet-ui.test.ts`
+  - [x] `packages/remote/tests/catalogue-ui.test.ts`
+  - [x] `packages/remote/tests/catalogue-placement.test.ts`
+  - [x] `packages/remote/tests/ds-session-list.test.ts`
+  - [x] `packages/remote/tests/portfolio-path.test.ts`
+  - [x] `packages/remote/tests/browser-gate/pane.browser.ts`
+  - [x] `packages/remote/tests/browser-gate/phone.browser.ts`
+  - [x] `packages/remote/equivalence.json`
+  - [x] `packages/remote/package.json`
+  - [x] `packages/remote/tests/image-contract.test.ts`
+  - [x] `scripts/ci/chat-ui-image.test.mjs`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
   - [x] `plan/NN-BRANCH_*.md`
-- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [x] `api/drizzle/**`
+  - [x] `packages/cluster-mesh/src/**`
+- [x] **Conditional Paths**:
   - [x] `.github/workflows/**`
-- [x] **Exception process**: no exception declared.
+  - [x] `api/**`
+  - [x] `apps/instance/deploy/**`
+  - [x] `packages/artifacts/**`
+  - [x] `packages/cluster-mesh/tests/**`
+  - [x] `packages/llm-mesh/**`
+  - [x] `packages/pages/tests/nginx/run.sh`
+  - [x] `scripts/llm-model-equivalences/**`
+- [x] **Exception process**:
+  - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
-- [ ] `attention`: read, then write the `pages-mcp` and agy rows on each tier before the new image.
-- [ ] `attention`: merge the branch `docs/pages-mcp-agents` only after the rows and the image.
-- [ ] `attention`: roll out the Pages image of this branch with the Auth image, so that both keep the page for two hours.
+- [x] BR3012s-EX1 permits `.github/workflows/ci.yml` to upload synthetic pane captures from the existing browser gate. Rollback removes the upload step.
+- [x] The owner approved chat-ui 1.6.0 for the conductor line. Its release metadata and Remote page archive pin are in scope.
+
+- [x] BR3012s-EX2 joins the reviewed Claude usage lot (#1450) and compressed files lot (#1455) for one check cycle and one merge. Rollback reverts the matching merge commit.
 
 ## AI Flaky tests
-- [x] No model call in this branch.
+- [x] Use synthetic fixtures with no AI provider.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick**
-- [ ] **Multi-branch**
-- [x] Rationale: the lots share the same Auth files and one final test cycle.
+- [x] Single branch for the S1 page changes and their gates.
 
 ## UAT Management (in orchestration context)
-- [ ] **Mono-branch**: UAT on the integrated branch, listed in Lot N-2.
+- [ ] Inspect the GitHub artifact at 390 and 1440 px in light and dark after integration.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Switch-off of one public client**
-  - [x] Test: `api/tests/api/auth/oauth-client-switch-off.test.ts`.
-  - [x] Runbook: off and restore for both rows, `pages-mcp` and agy.
-  - [x] Registration Job sized for 256Mi of memory.
-- [x] **Lot 2 — Shared limits and invited sign-in**
-  - [x] General, sign-in, mail and code-answer caps shared by every caller.
-  - [x] List of providers counted in the general cap only.
-  - [x] Mail count per mailbox and day, only for admitted requests.
-  - [x] Limits on code answers, registration and device approvals.
-  - [x] Late sign-in brought back to its page.
-  - [x] Two hours to sign in; ten minutes for the consent step and a forced new sign-in.
-  - [x] Resource checked on return from the sign-in, as the scopes are.
-  - [x] Tests: `oauth-authorize.test.ts`, `oauth-resource-indicator.test.ts`, `oauth-state-secret.test.ts`.
-- [x] **Lot 3 — Consent texts**
-  - [x] Each access shown once, in French and English; technical details folded.
-  - [x] Waits and refusals shown in the language of the page.
-- [x] **Lot 4 — Any command-line agent can sign in**
-  - [x] One callback id accepted at the end of a registered loopback address.
-  - [x] Renewal announced; `offline_access` ignored without the right.
-  - [x] Renewals of the other agents kept after a covered approval.
-- [ ] **Lot N-2** UAT
-  - [ ] An invited person signs in and opens the shared page.
-  - [ ] Each command-line agent signs in, then renews after one hour.
-- [x] **Lot N-1 — Docs consolidation**
-  - [x] Specification aligned with the consent screen and the renewal rules.
-- [ ] **Lot N — Final validation**
-  - [ ] `make typecheck-api ENV=test-ci-api` and `make lint-api ENV=test-ci-api`
-  - [ ] `make test-api-unit SCOPE="tests/unit/auth-rate-limiters.test.ts tests/unit/oauth-state-secret.test.ts" ENV=test-ci-api`
-  - [ ] `make test-api-endpoints SCOPE="tests/api/auth/cm-mail-quota.test.ts tests/api/auth/oauth-client-switch-off.test.ts tests/api/auth/idp-magic-link-continuation.test.ts" ENV=test-ci-api`
-  - [ ] `make test-auth-hono ENV=test-ci-api` and `make test-auth-ui ENV=test-ci-api`
-  - [x] Bumped `packages/auth-hono` to 0.19.9 and `packages/auth-ui` to 0.9.7.
-  - [ ] Final gate step 1: create or update the PR with this file as its body.
-  - [ ] Final gate step 2: branch CI green on that PR.
-  - [ ] Final gate step 3: after UAT and CI, commit the removal of `BRANCH.md`, push and merge.
+- [x] **Lot 0 — Baseline and constraints**
+  - [x] Read the repository rules and SEAT.md and check the worktree and PR base.
+  - [x] Identify the existing Remote and chat-ui checks and select the GitHub browser lane.
+- [x] **Lot 1 — Repository line**
+  - [x] Render and activate the lead from the repository line in `PaneTree.svelte`.
+  - [x] Place the unique conductor, preserve descendants and account for selection, search and folded counts in the Remote catalogue.
+  - [x] Preserve repository typography, hover and guide alignment in `header.css`.
+  - [x] Give every repository line a neutral fallback and keep conductor labels off session rows.
+  - [x] Show repository guidance, keep the previous draft and open a newly reported conductor.
+  - [x] Keep a selected repository panel open through a gap in shared sessions.
+  - [x] Use the revised repository messages, keep heading focus and stack conductor choices on phones.
+  - [x] Title the conductor conversation with its repository and align the rail signs, disclosures and desktop choices.
+- [ ] **Lot 2 — Tests and browser evidence**
+  - [x] Update `fleet-ui.test.ts` for structure, labels, search, inactive sessions and seat changes.
+  - [x] Update `pane-tree.dom.spec.ts` for disclosure, keyboard focus, activation and keyed updates.
+  - [x] Extend `pane.browser.ts` for 44 px touch targets and the four pane states in both sizes and themes.
+  - [x] Capture the open conductor, missing conductor, missing roles, two claims and away workstation at 390 and 1440 px in light and dark.
+  - [x] Check the S1 design details in `pane.browser.ts`, including repository alignment, visible signs and a whole 12-character name.
+  - [ ] Run the Remote and chat-ui DOM tests and verify the pane screenshot artifact in GitHub Actions.
+  - [x] Cover the guidance, conflicts, offline behavior and keyboard focus in the Remote tests.
+  - [x] Verify the published role opens the repository lead in the portfolio integration fixture.
+  - [x] Register the scoped disclosure spacer and design-system name hook with the theme drift guard.
+  - [x] Locate the focused session by its title within the design-system button’s accessible name.
+  - [x] Type the fallback renderer against its button element for the Remote package build.
+  - [x] Refresh the relocation digest of the catalogue test after its repository assertions change.
+  - [x] Publish the capture fixture’s shares through the workspace that the browser test verifier recognizes.
+  - [x] Wait for the conversation to render before capturing it and verify the away repository title uses a muted color.
+  - [x] Check all four repository panels for absent commands and verify the focused heading and phone choice layout.
+  - [x] Cover repository conversation headers, equal choices, shared sign columns, disclosures and workstation-provided roles in the browser fixture.
+  - [x] Publish ordered catalogue snapshots and check the repository caption, its two text widths and keyboard focus.
+- [x] **Lot 3 — Local validation and handoff**
+  - [x] Verify the scope, equivalence manifest and candidate archive pin.
+  - [x] Verify the production pane and its focus behavior with an isolated Node DOM check.
+  - [x] Synchronize chat-ui 1.6.0 across the active locks, version checks and guarded Remote page archive.

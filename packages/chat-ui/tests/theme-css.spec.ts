@@ -43,6 +43,7 @@ const CUSTOM_CLASS_ALLOWLIST = new Set([
   'paneToggle',
   'paneDone',
   'st-agentRow',
+  'st-agentRow__name',
   'st-agentRow__role',
   'st-chatSessionList__legend'
 ]);
@@ -54,7 +55,7 @@ const CUSTOM_CLASS_PREFIXES = ['chat-', 'topai-'];
 const SCOPED_PANE_CLASSES = new Set([
   'entry', 'title', 'chevron', 'name', 'label', 'open',
   'remote', 'noScope', 'leaf', 'unknownRole', 'painted',
-  'groupLine', 'disclose', 'repo', 'agents',
+  'groupLine', 'disclose', 'discloseSpace', 'repo', 'agents',
   'actions', 'end', 'search', 'inactive', 'reply',
 ]);
 

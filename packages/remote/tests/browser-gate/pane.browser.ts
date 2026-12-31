@@ -12,6 +12,234 @@ import { engineeringPane, signPane } from './pane-fixture.ts';
 
 const screen = { ...PHONE, viewport: { width: 360, height: 640 } };
 const phoneCapture = { ...PHONE, viewport: { width: 390, height: 844 } };
+for (const width of [390, 1440]) {
+  for (const theme of ['light', 'dark'] as const) {
+    test(`shows the conductor on its repository at ${width}px in ${theme}`, async t => {
+      const { page, live } = await liveBrowser(t, {}, 'fr', theme, width === 390 ? phoneCapture : undefined);
+      const repository = 'Lucioles ABC';
+      const soloRepository = 'Nuage Quartz';
+      const lead = 'Vérifier les capteurs';
+      const child = 'Confirmer le seuil';
+      const review = 'Relire les mesures';
+      const bare = 'Noter les résultats';
+      const rival = 'Vérifier le redémarrage';
+      const reply = 'Tous les capteurs répondent.';
+      const turn = tape('sensors');
+      turn.user('Les capteurs sont-ils en ligne ?');
+      turn.words(reply);
+      turn.done();
+      const rows = {
+        'fixture-lead': { name: lead, role: 'conductor', cliHost: 'codex', workStatus: 'working' },
+        'fixture-child': { name: child, role: 'builder', parentSid: 'fixture-lead', workStatus: 'waiting' },
+        'fixture-review': { name: review, role: 'reviewer', parentSid: 'fixture-child', workStatus: 'working' },
+        'fixture-bare': { name: bare, cliHost: '', workStatus: 'working' },
+        'fixture-rival': { name: rival, role: 'conductor', cliHost: 'muse', workStatus: 'working' },
+        'fixture-solo': {
+          name: 'Observer les nuages', role: 'conductor', cliHost: 'codex', workStatus: 'waiting',
+          workspaceId: 'ws-fixture-cloud', workspaceName: soloRepository,
+        },
+      };
+      await page.addInitScript(({ rows, repository }) => {
+        const parse = JSON.parse;
+        JSON.parse = (text, reviver) => {
+          const frame = parse(text, reviver);
+          const sessions = frame?.t === 'cat.snapshot.part' ? frame.rows : frame?.t === 'cat.delta' ? frame.upserts : [];
+          for (const row of sessions) Object.assign(row, {
+            workspaceName: repository, ...rows[row.sid as keyof typeof rows],
+          });
+          return frame;
+        };
+      }, { rows, repository });
+      await page.reload();
+      const sharesWith = (...others: string[]) => ['fixture-bare', 'fixture-child', 'fixture-review', ...others].sort();
+      const desk = await workstation(t, live, sharesWith('fixture-lead', 'fixture-solo'), 'state.active', { workspaceId: 'ws-live' }, turn.events);
+      const tree = page.locator('[data-zone=tree]');
+      const line = tree.locator('.repo').filter({ hasText: repository });
+      const name = line.locator('.group');
+      const arrow = line.locator('.disclose');
+      const solo = tree.locator('.repo').filter({ hasText: soloRepository });
+      const sign = name.locator('.st-chatSessionList__sign');
+      const alignment = (row: Locator) => row.locator('.group > svg, .st-agentRow__name').evaluateAll(parts =>
+        parts.map(part => part.getBoundingClientRect().left));
+      const childRow = tree.getByRole('button', { name: `builder · ${child} · attend ta réponse`, exact: true });
+      const reviewRow = tree.getByRole('button', { name: new RegExp(`^reviewer · ${review} · `) });
+      const bareRow = tree.getByRole('button', { name: new RegExp(`^${bare} · `) });
+      const signOf = (button: Locator) => button.locator('.st-chatSessionList__sign');
+      const signX = (button: Locator) => signOf(button).evaluate(node => node.getBoundingClientRect().x);
+      const shot = (state: string) => page.screenshot({
+        path: `/shots/remote-pane-${width}-${theme}-${state}.png`, animations: 'disabled',
+      });
+
+      await childRow.waitFor();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      assert.equal(await name.getAttribute('aria-label'), `${repository} · ${lead} · session ouverte`);
+      assert.equal(await name.getAttribute('data-tool'), '1');
+      await sign.waitFor();
+      const glyph = await sign.getAttribute('data-glyph');
+      assert.ok(glyph);
+      assert.equal(await tree.getByText(lead, { exact: true }).count(), 0);
+      await solo.locator('.group[data-lead]').waitFor();
+      assert.equal(await solo.locator('.disclose').count(), 0);
+      const columns = await alignment(line);
+      assert.equal(columns.length, 2);
+      assert.deepEqual(await alignment(solo), columns, 'folders and names share the same columns');
+      await reviewRow.waitFor();
+      await bareRow.waitFor();
+      for (const [button, role] of [[childRow, 'builder'], [reviewRow, 'reviewer']] as const) {
+        assert.equal(await button.locator('.st-agentRow__role').innerText(), role);
+      }
+      assert.equal(await bareRow.locator('.st-agentRow__role').isVisible(), false);
+      assert.equal(await childRow.locator('.st-agentRow__count').isVisible(), true);
+      assert.equal(await bareRow.locator('.st-agentRow__count').count(), 0);
+      assert.ok(await childRow.getAttribute('data-tool'));
+      assert.equal(await bareRow.getAttribute('data-tool'), null);
+      const column = await signX(name);
+      assert.deepEqual(await Promise.all([childRow, reviewRow, bareRow, solo.locator('.group')].map(signX)),
+        [column, column, column, column]);
+      const chevron = (button: Locator) => button.evaluate(node => {
+        const style = getComputedStyle(node, '::before');
+        return [style.content, style.width, style.height, style.borderBlockStart, style.borderInlineEnd, style.opacity, style.transform];
+      });
+      const childArrow = childRow.locator('xpath=..').locator('.st-agentRow__toggle');
+      const sharedArrow = tree.locator('.groupLine:not(.repo) > .disclose');
+      const drawing = await chevron(arrow);
+      assert.equal(drawing[0], '""');
+      assert.deepEqual(await chevron(childArrow), drawing);
+      assert.deepEqual(await chevron(sharedArrow), drawing);
+      if (width === 390) {
+        const [nameBox, arrowBox] = await Promise.all([name.boundingBox(), arrow.boundingBox()]);
+        assert.ok(nameBox && arrowBox);
+        assert.deepEqual([arrowBox.width, arrowBox.height, nameBox.height], [44, 44, 44]);
+        assert.ok(nameBox.width >= 44);
+        assert.equal(nameBox.x, arrowBox.x + arrowBox.width);
+        const contentRight = await line.evaluate(row =>
+          row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight));
+        assert.equal(nameBox.x + nameBox.width, contentRight, 'name button fills the rest of the row');
+      }
+      const waitingColor = await childRow.locator('.st-chatSessionList__sign').evaluate(node => getComputedStyle(node).color);
+
+      await arrow.click();
+      await childRow.waitFor({ state: 'detached' });
+      assert.equal(await name.getAttribute('data-below'), 'awaiting');
+      assert.equal(await name.getAttribute('aria-label'), `${repository} · ${lead} · session ouverte, une session attend ta réponse`);
+      assert.equal(await signX(name), column);
+      const order = await name.evaluate(node => [
+        getComputedStyle(node, '::before').order,
+        getComputedStyle(node, '::after').order,
+        getComputedStyle(node.querySelector('.st-chatSessionList__sign')!).order,
+      ]);
+      assert.deepEqual(order, ['1', '2', '4']);
+      if (width === 390) {
+        assert.equal(repository.length, 12);
+        assert.equal(await sign.evaluate(node => getComputedStyle(node, '::before').content), JSON.stringify(glyph));
+        const label = name.getByText(repository, { exact: true });
+        assert.ok(await label.evaluate(node => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return range.getBoundingClientRect().right <= node.getBoundingClientRect().right;
+        }), 'the whole repository name is visible');
+        const [nameBox, labelBox, signBox] = await Promise.all([name.boundingBox(), label.boundingBox(), sign.boundingBox()]);
+        assert.ok(nameBox && labelBox && signBox && signBox.width > 0 && signBox.height > 0);
+        const marks = await name.evaluate(node => {
+          const dot = getComputedStyle(node, '::before');
+          const tool = getComputedStyle(node, '::after');
+          return { dot: parseFloat(dot.width), tool: parseFloat(tool.width), color: dot.backgroundColor, content: dot.content };
+        });
+        assert.equal(marks.content, '""');
+        assert.ok(marks.dot > 0 && marks.tool > 0);
+        assert.equal(marks.color, waitingColor);
+        assert.notEqual(marks.color, await sign.evaluate(node => getComputedStyle(node).color));
+        assert.ok(labelBox.x + labelBox.width + marks.dot + marks.tool <= signBox.x,
+          'the waiting dot and tool have room before the conductor sign');
+        assert.ok(signBox.x + signBox.width <= nameBox.x + nameBox.width, 'the conductor sign fits inside the button');
+      }
+      await shot('folded-waiting');
+
+      await arrow.click();
+      await childRow.waitFor();
+      assert.equal(desk.all('term.open').length, 0);
+      await name.press('Enter');
+      assert.equal((await desk.opening()).sid, 'fixture-lead');
+      const conversation = page.locator('#conversation');
+      await conversation.getByRole('log').getByText(reply, { exact: true }).waitFor();
+      desk.files(true);
+      await conversation.getByRole('button', { name: messages['chat.files.add'].fr, exact: true }).waitFor();
+      assert.equal(await conversation.locator('.settings button').count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Nouvelle', exact: true }).count(), 0);
+      const header = page.locator('.remote-name');
+      assert.equal(await header.getAttribute('title'), `${repository} · ${lead}`);
+      assert.equal(await header.locator('strong').textContent(), repository);
+      assert.equal(await header.locator('span').first().textContent(), ` · ${lead}`);
+      assert.ok(await header.locator('strong').evaluate(node => Number(getComputedStyle(node).fontWeight) >= 600));
+      if (width === 390) {
+        await header.evaluate(node => { node.style.maxInlineSize = '175px'; });
+        assert.deepEqual(await header.locator(':scope > strong, :scope > span:first-of-type').evaluateAll(parts =>
+          parts.map(part => part.scrollWidth > part.clientWidth)), [false, true]);
+        await header.evaluate(node => { node.style.removeProperty('max-inline-size'); });
+      } else {
+        await arrow.click();
+        await childRow.waitFor({ state: 'detached' });
+      }
+      await shot('conductor-open');
+      if (width === 390) await page.getByRole('button', { name: messages['pane.navigation'].fr, exact: true }).tap();
+      else await arrow.click();
+      await childRow.waitFor();
+      await shot('with-sessions');
+
+      desk.list(sharesWith('fixture-solo'));
+      await line.locator('.group:not([data-tool])').waitFor();
+      assert.equal(await name.getAttribute('data-tool'), null);
+      assert.equal(await name.getAttribute('aria-label'), `${repository} · Pas de conductor`);
+      assert.equal(await signX(name), column);
+      await name.press('Enter');
+      const panel = page.locator('#main-panel [slot=empty]');
+      const heading = panel.getByRole('heading', { name: repository, exact: true });
+      await heading.waitFor();
+      assert.equal(await heading.evaluate(node => node === document.activeElement), true);
+      assert.equal(await heading.evaluate(node => getComputedStyle(node).outlineStyle), 'none');
+      await panel.getByText(messages['repository.unknown'].fr, { exact: true }).waitFor();
+      await shot('no-conductor');
+
+      desk.list(['fixture-bare']);
+      await panel.getByText(messages['repository.roles'].fr, { exact: true }).waitFor();
+      await shot('roles-not-given');
+
+      desk.list(sharesWith('fixture-lead', 'fixture-rival'));
+      await panel.getByText(messages['repository.disputed'].fr, { exact: true }).waitFor();
+      const choices = panel.getByRole('button');
+      assert.deepEqual((await choices.allTextContents()).sort(), [lead, rival].sort());
+      const [first, second] = await choices.evaluateAll(buttons => buttons.map(button => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return { x, y, width, height };
+      }));
+      assert.equal(first.width, second.width);
+      if (width === 390) {
+        const contentWidth = await panel.evaluate(node => {
+          const { paddingLeft, paddingRight } = getComputedStyle(node);
+          return node.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+        });
+        assert.ok(first.height >= 44 && second.height >= 44);
+        assert.ok(first.y + first.height <= second.y);
+        assert.equal(first.x, second.x);
+        assert.ok(Math.abs(first.width - contentWidth) < 1 && Math.abs(second.width - contentWidth) < 1);
+      } else {
+        assert.equal(first.y, second.y);
+        assert.ok(first.x + first.width < second.x);
+      }
+      assert.equal(desk.all('term.open').length, 1);
+      await shot('two-conductors');
+
+      const color = () => name.locator('.st-chatSessionList__title').evaluate(node => getComputedStyle(node).color);
+      const presentColor = await color();
+      desk.drop();
+      await panel.getByText(messages['repository.away'].fr, { exact: true }).waitFor();
+      assert.equal(await panel.getByRole('button').count(), 0);
+      assert.notEqual(await color(), presentColor);
+      await shot('workstation-away');
+    });
+  }
+}
+
 const storage = 'sentropic.remote.pane.split';
 const metrics = (element: Locator) => element.evaluate(node => {
   const { fontSize, lineHeight } = getComputedStyle(node);
@@ -331,14 +559,14 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
   await draft.fill('Still writing', { timeout: 5000 });
   await thread.evaluate(el => { el.scrollTop = 100; });
   const sessions = page.getByRole('button', { name: messages['pane.navigation'].en, exact: true });
-  const workspace = pane.getByRole('button', { name: /^sentropic(, |$)/ });
+  const workspace = pane.getByRole('button', { name: /^sentropic · / });
   const activity = pane.locator('[data-zone=activity]');
   const decisions = pane.getByRole('button', { name: messages['pane.decisions'].en, exact: true });
   for (const returnBy of ['escape', 'same']) {
     await sessions.tap();
     assert.equal(await row.getAttribute('aria-current'), 'true');
     await activity.getByText(names.en[4], { exact: true }).waitFor();
-    await workspace.tap();
+    await pane.getByRole('button', { name: 'Collapse sentropic', exact: true }).tap();
     assert.equal(await workspace.getAttribute('aria-current'), 'true');
     assert.equal(await row.count(), 0);
     await pane.getByRole('button', { name: 'Expand sentropic', exact: true }).tap();
