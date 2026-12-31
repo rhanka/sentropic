@@ -1,63 +1,77 @@
-# Fix: artifacts refuses every real mp4 and avif file
+# Feature: Allowlisted client metadata documents for Pages sign-in
 
 ## Objective
-- [x] `isMp4` / `isAvif` and the `video/mp4` / `image/avif` magic entries accept a real ISO-BMFF header: 4-byte box size, `ftyp` at byte 4, major brand at byte 8, brands accepted whatever their case (`M4A `, `M4V `).
-- [x] `@sentropic/artifacts` moves 0.2.39 -> 0.2.40 with its consumers aligned exactly as in the earlier 0.2.39 publication, no integrity value invented.
+- [x] An assistant can sign in to Pages with a client metadata document on the deployer allowlist, without a hand-made client row.
+- [x] The allowlist is empty by default; existing OAuth clients and their discovery document are unchanged.
+- [x] Resource, scopes and renewal come from local allowlist policy; the fetched document only supplies its own identity, grants, auth method and redirect URIs.
 
 ## Scope / Guardrails
-- [x] Work in worktree `tmp/comment-follow` on `fix/artifacts-mp4-magic` based on `origin/main`; leave the untracked `packages/pages/.shots/` alone.
-- [x] No docker, npx, build or test on this machine: GitHub runs them. No disk-heavy step.
-- [x] Do NOT touch `packages/pages` (a later change keeps it on artifacts 0.2.38).
-- [x] Commits via `make commit`, selective staging only, no AI attribution trailer; `make scope-check` before every commit.
+- [x] Work in `tmp/pages-split` on `feat/oauth-client-documents` from `origin/main`.
+- [x] One migration max in `api/drizzle/*.sql`.
+- [x] No new dependency.
+- [x] No test, browser, package install or container run on this machine; GitHub runs the tests; `node --check --experimental-strip-types` on changed files.
+- [x] Local policy per entry: exact Pages resource for the tier, the two Pages tool scopes, renewal only when the entry enables it.
+- [x] Fetched document fields never set the display name, resource, scopes or renewal; the consent screen keeps showing the local row name.
+- [x] Handlers keep reading the local `oauth_clients` row through the existing store path.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `packages/artifacts/src/server/mime.ts`
-  - [x] `packages/artifacts/tests/files-parity-lot2.test.ts`
-  - [x] `packages/artifacts/tests/content-mime-map.test.ts`
-  - [x] `packages/artifacts/package.json`
-  - [x] `packages/artifacts/CHANGELOG.md`
-  - [x] `packages/artifacts/src/mcp-core.ts`
+  - [x] `packages/auth-hono/src/oauth/wellknown-handler.ts`
+  - [x] `packages/auth-hono/src/oauth/state-store-types.ts`
+  - [x] `packages/auth-hono/package.json`
+  - [x] `packages/auth-hono/CHANGELOG.md`
   - [x] `package-lock.json`
   - [x] `api/package-lock.json`
-  - [x] `api/src/services/mcp/cluster-registry.ts`
-  - [x] `api/tests/api/app-mcp-registry.test.ts`
-  - [x] `api/tests/api/app-mcp-installed.test.ts`
-  - [x] `api/tests/api/mcp-workspaces-list-dispatch.test.ts`
-  - [x] `packages/cluster-mesh/tests/packaging/artifacts-tuple.spec.ts`
-  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
-  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
+  - [x] `packages/auth-hono/tests/oauth-wellknown.test.ts`
+  - [x] `packages/auth-hono/tests/oauth-client-documents.test.ts`
+  - [x] `api/src/config/env.ts`
+  - [x] `api/src/routes/namespaces/oauth-ingress.ts`
+  - [x] `api/src/services/auth/oauth-client-documents.ts`
+  - [x] `api/src/services/auth/oauth-state-adapter.ts`
+  - [x] `api/src/db/schema.ts`
+  - [x] `api/drizzle/0052_oauth_clients_client_metadata_document.sql`
+  - [x] `api/drizzle/meta/_journal.json`
+  - [x] `api/src/scripts/oauth-provision-client-documents.ts`
+  - [x] `api/package.json`
+  - [x] `api/tests/unit/oauth-client-documents.test.ts`
+  - [x] `api/tests/unit/oauth-provision-client-documents.test.ts`
+  - [x] `docs/oauth-client-rotation.md`
+  - [x] `deploy/k8s/overlays/preprod/idp-identity-sync/client-postcondition.sql`
+  - [x] `packages/auth-hono/src/oauth/client-policy.ts`
+  - [x] `packages/auth-hono/src/oauth/authorize-handler.ts`
+  - [x] `packages/auth-hono/src/index.ts`
+  - [x] `api/src/scripts/oauth-register-client.ts`
+  - [x] `packages/auth-hono/src/oauth/consent-decision-handler.ts`
+  - [x] `packages/auth-hono/src/oauth/token-handler.ts`
+  - [x] `packages/auth-hono/src/oauth/initial-refresh-handler.ts`
+  - [x] `packages/auth-hono/src/oauth/offline-policy.ts`
+  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/**` (auth-hono version pin in the consumer lock)
+  - [x] `api/tests/unit/auth/oauth-state-adapter.client-window.test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`
-  - [x] `packages/pages/**` (including untracked `packages/pages/.shots/`)
-  - [x] `ui/package-lock.json`, `tools/memory-mcp-l5/artifacts/lock-snapshots/**`, `spec/**`
+  - [x] `Makefile`
+  - [x] `docker-compose*.yml`
+  - [x] `.cursor/rules/**`
+  - [x] Other lockfiles besides the two version mirrors listed under Allowed Paths
+  - [x] `deploy/**` except the postcondition file listed above, `ui/**`, `packages/pages/**`, `e2e/**`
 - [x] **Conditional Paths**:
-  - [x] None.
+  - [x] None (the single migration is listed under Allowed Paths).
 
 ## Feedback Loop
-- [x] Defect cause: `isMp4` / `isAvif` look for `ftyp` at byte 0 and read the brand at byte 8, so a real file (size at 0-3, `ftyp` at 4-7, brand at 8-11) never matches; the brand regex is also case-sensitive, refusing `M4A ` / `M4V `.
-- [x] The `video/mp4` / `image/avif` entries in `MAGIC_BYTES` repeat the byte-0 assumption; `validateFileBytes` already branches to `isMp4` / `isAvif` before that table, so the wrong entries are dropped rather than kept as a second, divergent rule.
-- [x] Publication pattern (commit `f99245c0d5`, 0.2.39): bump `package.json`, `ARTIFACTS_PROVIDER_VERSION`, `CHANGELOG`, workspace lock entries, `APP_P1_MANIFEST_DIGEST` and its pins, selected fixture version + resolved URL with the integrity line dropped until the archive is published; commit `8ad2d90ffb` then re-pinned the verified integrity. Same pattern here, minus `packages/pages`.
-- [x] 0.2.40 APP-P1 digest computed, not guessed: from the published 0.2.39 tarball (sha512 verified against the registry and the selected fixture), reproducing both historical digests (0.2.39 `ab0be04f…`, 0.2.38 `076a1e91…`) with an independent canonical-JSON replica and with the `mcp-platform` library function; 0.2.40 digest `c569a8ea…`. Tool definitions are unchanged, so only the version moves.
-- [x] No integrity value is invented: 0.2.40 is not on the registry yet (latest is 0.2.39), so the selected fixture drops its integrity line pre-publication, exactly as `f99245c0d5` did; re-pinning the published archive is a follow-up after publication.
+- [x] Lot 0: branch created from `origin/main` (`08c2e4dc05` at creation); the previous branch in this worktree was clean.
 
 ## AI Flaky tests
-- [x] Deterministic byte fixtures only; no AI provider involved.
+- [x] Deterministic fixtures only; no AI provider involved.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** — single branch, one fix, GitHub CI as the only test cycle.
+- [x] **Mono-branch + cherry-pick**
+- [x] Rationale: one pilot slice (discovery flag, allowlist policy, provisioning entry, storage) landing together; no independent sub-workstreams.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Real ISO-BMFF magic in `mime.ts` + real-header tests**
-  - [x] `isMp4` / `isAvif`: `ftyp` at byte 4, brand at byte 8, brand lower-cased before matching; drop the byte-0 `MAGIC_BYTES` entries for `video/mp4` / `image/avif`.
-  - [x] Fix `mp4Bytes` in `packages/artifacts/tests/files-parity-lot2.test.ts` to a real header (box size, `ftyp`, `isom`).
-  - [x] Add real-header tests in `packages/artifacts/tests/content-mime-map.test.ts`: accepted mp4 `isom`, `M4A `, `M4V ` and avif; refused `ftyp` at byte 0 and unknown brand.
-- [x] **Lot 2 — Publish 0.2.40 and align consumers (0.2.39 pattern, pages excluded)**
-  - [x] `packages/artifacts/package.json` 0.2.39 -> 0.2.40, `CHANGELOG.md` entry, `ARTIFACTS_PROVIDER_VERSION` in `src/mcp-core.ts`.
-  - [x] Workspace lock entries in `package-lock.json` and `api/package-lock.json`.
-  - [x] `APP_P1_MANIFEST_DIGEST` -> `c569a8ea…` in `api/src/services/mcp/cluster-registry.ts` and its three test pins.
-  - [x] Selected fixture (`package.json` + lock version/resolved, integrity line dropped) and `artifacts-tuple.spec.ts` (integrity expectation dropped until publication).
-- [x] **Lot 3 — Scope, commits, push, draft PR**
-  - [x] `make scope-check` before every commit; selective `git add`; `make commit` only.
-  - [x] Push `fix/artifacts-mp4-magic`; open a DRAFT PR with no label; GitHub runs build and tests.
+- [x] **Lot 0 — Baseline and branch file**
+- [x] **Lot 1 — Discovery flag in `packages/auth-hono` (opt-in metadata field, legacy document unchanged by default, package version bump, well-known tests)**
+- [x] **Lot 2 — Allowlist policy, document validation and bounded fetch in `api/src/services/auth/oauth-client-documents.ts`, env + ingress wiring, unit tests**
+- [x] **Lot 3 — Storage of the checked document digest on `oauth_clients` (one migration, schema, record adapter)**
+- [x] **Lot 4 — Provisioning script reusing the registration builder (create, revalidate, reviewed promotion, adoption, withdrawn disable), `api/package.json` script wiring, runbook section**
+- [x] **Lot 5 — Integration fixture: public client through discovery, authorize, consent, token exchange and refresh; scope/resource denial; disabled client**
+- [x] **Lot 6 — Final checks available on this machine (`node --check`), push, draft PR to `main` without the `merge-train` label**

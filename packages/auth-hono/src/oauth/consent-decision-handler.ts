@@ -6,6 +6,7 @@ import { issueAuthorizedCode } from './issue-authorized-code.js';
 import type { OAuthContinuationCodec, OAuthContinuationState } from './state-codec.js';
 import { isSubjectAllowed, meetsRequiredAcr } from './authorize-handler.js';
 import { resolveOAuthAcr, resolveOAuthSession } from './session-resolver.js';
+import { isClientPolicyCurrent } from './client-policy.js';
 import { isRefreshEligibleClient } from './offline-policy.js';
 
 export interface OAuthConsentHandlerOptions {
@@ -118,6 +119,14 @@ const validateConsentState = async (
   const client = await options.ports.oauthStateStore.findClient(payload.clientId);
   if (!client || (payload.scope.split(/\s+/).includes('offline_access') && !isRefreshEligibleClient(client))) {
     return oauthJsonError(c, 400, 'invalid_scope', 'The client is not authorized for offline access.');
+  }
+  if (!isClientPolicyCurrent(client, {
+    now: options.ports.clock.now(),
+    redirectUri: payload.redirectUri,
+    resource: payload.resource,
+    scope: payload.scope,
+  })) {
+    return oauthJsonError(c, 400, 'invalid_grant', 'The client is no longer authorized for this request.');
   }
   if (
     !isSubjectAllowed(session.user.id, client?.allowedUserIds) ||
