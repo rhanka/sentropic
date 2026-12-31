@@ -37,7 +37,7 @@ const SUPERSET_COUNCIL = {
   ...DEFAULT_MODEL_EQUIVALENCE_COUNCIL,
   groups: [
     {
-      id: 'gemini-flash', intent: 'fast' as const, expiresAt: '2027-01-01T00:00:00Z', evidence,
+      id: 'gemini-flash', intent: 'fast' as const, expiresAt: '2099-12-31T00:00:00Z', evidence,
       members: [
         { providerId: 'gemini', modelId: 'gemini-3.5-flash', rank: 1, requiredCapabilities: [] },
         {
@@ -47,7 +47,7 @@ const SUPERSET_COUNCIL = {
       ],
     },
     {
-      id: 'openai-nano', intent: 'fast' as const, expiresAt: '2027-01-01T00:00:00Z', evidence,
+      id: 'openai-nano', intent: 'fast' as const, expiresAt: '2099-12-31T00:00:00Z', evidence,
       members: [
         { providerId: 'openai', modelId: 'gpt-5.4-nano', rank: 1, requiredCapabilities: [] },
         { providerId: 'openai', modelId: 'gpt-4.1-nano', rank: 2, requiredCapabilities: [] },
@@ -326,7 +326,7 @@ describe('pure route quote', () => {
     const council = {
       ...DEFAULT_MODEL_EQUIVALENCE_COUNCIL,
       groups: [{
-        id: 'sol-fixture', intent: 'general' as const, expiresAt: '2027-01-01T00:00:00Z',
+        id: 'sol-fixture', intent: 'general' as const, expiresAt: '2099-12-31T00:00:00Z',
         evidence,
         members: [
           { providerId: 'openai', modelId: 'gpt-6.2-sol', rank: 1, requiredCapabilities: [] },

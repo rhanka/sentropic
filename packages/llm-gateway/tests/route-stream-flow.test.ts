@@ -39,7 +39,7 @@ const config = {
 
 const plannerFor = (attempts: PreparedRouteAttempt[]): RoutePlanner => ({
   async plan() { return {
-    planRef: 'plan-1', expiresAt: '2027-01-01T00:00:00Z',
+    planRef: 'plan-1', expiresAt: '2099-12-31T00:00:00Z',
     candidateRefs: attempts.map((_, index) => `candidate-${index}`), policy,
     councilRevision: 'fixture', diagnostics: attempts.map((_, index) => ({
       candidateRef: `candidate-${index}`, diagnosticAccountRef: `account-${index}`,

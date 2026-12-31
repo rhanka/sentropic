@@ -1318,7 +1318,7 @@ describe('LocalAccountTransportService', () => {
       async complete() {
         return {
           accountId: 'acct-muse-1', accessToken: 'muse-token', refreshToken: 'muse-refresh',
-          expiresAt: '2027-01-01T00:00:00.000Z', authClientConfigVersion: 'v1.0.0',
+          expiresAt: '2099-12-31T00:00:00.000Z', authClientConfigVersion: 'v1.0.0',
         };
       },
     } as unknown as EnrollmentProvider;
@@ -1327,7 +1327,7 @@ describe('LocalAccountTransportService', () => {
         return {
           kind: 'device-code', enrollmentId: 'enr-codex-1',
           verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'XXXX-1',
-          pollIntervalMs: 1, expiresAt: '2027-01-01T00:00:00.000Z',
+          pollIntervalMs: 1, expiresAt: '2099-12-31T00:00:00.000Z',
         };
       },
       async pollForCompletion() {
@@ -1335,7 +1335,7 @@ describe('LocalAccountTransportService', () => {
           accountId: 'acct-codex-1', label: 'Codex Account', ownerScope: 'owner-a',
           credential: {
             accountId: 'acct-codex-1', accessToken: 'codex-token', refreshToken: 'codex-refresh',
-            expiresAt: '2027-01-01T00:00:00.000Z', authClientConfigVersion: 'v1.0.0',
+            expiresAt: '2099-12-31T00:00:00.000Z', authClientConfigVersion: 'v1.0.0',
           },
         };
       },

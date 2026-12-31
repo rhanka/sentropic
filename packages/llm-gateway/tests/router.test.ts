@@ -69,7 +69,7 @@ describe('@sentropic/llm-gateway router (v0 scaffold)', () => {
     },
   ): RoutePlanner => ({
     async plan() { return {
-      planRef: 'plan-1', expiresAt: '2027-01-01T00:00:00Z', candidateRefs: ['candidate-1'],
+      planRef: 'plan-1', expiresAt: '2099-12-31T00:00:00Z', candidateRefs: ['candidate-1'],
       policy: {
         strategy: { kind: 'last-enrolled' }, rules: [], fallbackMode: 'retest-preferred',
         negativeCacheTtlMs: 300_000, maxAttempts: 3, preferSameTransport: true,

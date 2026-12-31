@@ -17,7 +17,7 @@ describe('route body retention (N07)', () => {
     cost: { tenantId: 't', principalId: 'u', source: 'test', correlationId: 'c' },
     subject: { principalRef: 'u', ownerScopeRef: 't:u', grants: [] },
     canonical: { request: { modelId: 'claude-sonnet-5', messages: [{ role: 'user', content: 'hi' }] }, requiredCapabilities: [{ capability: 'reasoning', required: true }] },
-    plan: { planRef: 'p', expiresAt: '2027-01-01T00:00:00Z', candidateRefs: [], policy: {}, councilRevision: 'r', diagnostics: [] },
+    plan: { planRef: 'p', expiresAt: '2099-12-31T00:00:00Z', candidateRefs: [], policy: {}, councilRevision: 'r', diagnostics: [] },
   });
 
   it('scrubs the retry projection when the owner detaches, keeping it dispatchable', () => {
