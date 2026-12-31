@@ -86,29 +86,24 @@ export function readNavigationRequest(event: IncomingMessage, binding: Navigatio
 export function readLinkRequest(event: IncomingMessage, binding: NavigationBinding, siteHost: string): string | null {
   try {
     if (!boundToFrame(event, binding)) return null;
-    return readLinkUrl(event.data, siteHost);
+    const fields = readFields(event.data, ['type', 'url']);
+    if (fields === undefined || fields.type !== OPEN_LINK_TYPE || typeof fields.url !== 'string' || fields.url.length > MAX_LINK_LENGTH) return null;
+    return checkedLink(fields.url, siteHost);
   } catch {
     return null;
   }
 }
 
 /**
- * The address of an outside-link request in its closed shape, by whichever transport it arrived:
- * a window `pages.open-link.v1` post, or the {u} message the injected frame script sends over the
- * private channel for a click it proved itself. The caller still needs that transport's own proof
- * or pairing before opening anything.
+ * The address of the {u} message the injected frame script sends over the private channel for a
+ * click it proved itself. That transport has its own closed shape, separate from the window
+ * `pages.open-link.v1` post above: neither shape is read on the other transport.
  */
 export function readLinkUrl(data: unknown, siteHost: string): string | null {
   try {
-    const fields = readFields(data, ['type', 'url']) ?? readFields(data, ['u']);
-    if (fields === undefined) return null;
-    const typed = fields as { type?: unknown; url?: unknown; u?: unknown };
-    if ('u' in typed) {
-      if (typeof typed.u !== 'string' || typed.u.length > MAX_LINK_LENGTH) return null;
-      return checkedLink(typed.u, siteHost);
-    }
-    if (typed.type !== OPEN_LINK_TYPE || typeof typed.url !== 'string' || typed.url.length > MAX_LINK_LENGTH) return null;
-    return checkedLink(typed.url, siteHost);
+    const fields = readFields(data, ['u']);
+    if (fields === undefined || typeof fields.u !== 'string' || fields.u.length > MAX_LINK_LENGTH) return null;
+    return checkedLink(fields.u, siteHost);
   } catch {
     return null; // hostile data: throwing getters, revoked proxies, trapping reflection
   }

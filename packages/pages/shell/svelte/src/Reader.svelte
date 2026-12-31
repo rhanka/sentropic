@@ -16,7 +16,7 @@
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
   import { createReaderFollow, normalizeFollow, normalizeWrites, type ReaderFollow, type ReaderFollowState } from './reader-follow.ts';
   import { publishedFrameUrl } from './reader-location.ts';
-  import { destinationPath, readFields, readLinkRequest, readLinkUrl, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
+  import { destinationPath, readLinkRequest, readLinkUrl, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
   import { adoptNavigationFrame, type NavigationFrame } from './navigation-frame.ts';
   import { connectReviewFrame, createUnattachedSource } from './review-frame.ts';
   import { headerReplies, peekLimiter, readHeaderMessage } from './reader-header.ts';
@@ -28,6 +28,7 @@
   // shell opens it: another page (`request`) or another site (`url`).
   type LinkTarget = { request: NavigationRequest; url?: undefined } | { url: string; request?: undefined };
   type PendingNavigation = LinkTarget & { losesText: boolean; frame: Window; targetOrigin: string; releaseId: string };
+  type HeldRequest = { target: LinkTarget; frame: Window; timer: ReturnType<typeof setTimeout> };
 
   let { gate = $bindable(), accountReady, onLegacyAccount, panelOpen = $bindable(false),
     openThreadCount = $bindable<number | null | 'unavailable'>(null),
@@ -287,7 +288,7 @@
   let lastProof = 0;
   let lastSpentAt = 0;
   let proofBank: { counter: number; expiresAt: number }[] = [];
-  let heldRequest: { target: LinkTarget; frame: Window; timer: ReturnType<typeof setTimeout> } | undefined;
+  let heldRequest: HeldRequest | undefined;
   let pairing: { timer: ReturnType<typeof setTimeout> } | undefined;
   const sandbox = 'allow-scripts allow-same-origin';
   const readerError = artifactId ? 'Impossible d’ouvrir la page.' : 'The reader could not open this page.';
@@ -387,10 +388,14 @@
   function timingRequest(target: LinkTarget, frame: Window) {
     if (!gate || pendingNavigation) return;
     if (toolArmed()) { resetProofs(); return; }
+    // A request that lands in the same burst as an opening just spent belongs
+    // to that same gesture: holding it for a later proof would open a second
+    // thing for one click.
+    if (Date.now() - lastSpentAt < 100) return;
     pruneProofs();
     if (proofBank.length) { proofBank.shift(); actAuthorized(target, frame); return; }
     if (heldRequest) return;
-    const held: NonNullable<typeof heldRequest> = { target, frame, timer: setTimeout(() => { if (heldRequest === held) heldRequest = undefined; }, heldRequestMs) };
+    const held: HeldRequest = { target, frame, timer: setTimeout(() => { if (heldRequest === held) heldRequest = undefined; }, heldRequestMs) };
     heldRequest = held;
   }
 
@@ -421,6 +426,7 @@
     lastProof += 1;
     if (toolArmed()) { resetProofs(); return; }
     if (pendingNavigation) return;
+    if (heldRequest && heldRequest.frame === frame && Date.now() - lastSpentAt < 100) { resetProofs(); return; }
     if (heldRequest && heldRequest.frame === frame && !pairing) {
       const timer = setTimeout(() => {
         pairing = undefined;
@@ -448,6 +454,7 @@
     if (!url) return;
     if (toolArmed()) { resetProofs(); return; }
     if (pendingNavigation) return;
+    if (Date.now() - lastSpentAt < 100) return;
     actAuthorized({ url }, frame);
   }
 
@@ -466,9 +473,6 @@
     const frame = publishedFrame?.contentWindow;
     const url = readLinkRequest(event, { frame, targetOrigin: gate?.targetOrigin, reading }, location.hostname);
     if (!url || !frame || !gate) return;
-    // A window post carrying any proof field is dropped whole: the injected
-    // script proves its links over the private channel, never on this path.
-    if (readFields(event.data, ['type', 'url', 'proof'])) return;
     timingRequest({ url }, frame);
   }
 
