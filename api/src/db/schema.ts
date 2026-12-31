@@ -271,6 +271,11 @@ export const oauthClients = pgTable('oauth_clients', {
   requireTenant: boolean('require_tenant').notNull().default(true),
   // Per-client policy: true = show one-click e-mail magic-link sign-in as primary flow on IdP login.
   magicLinkSignIn: boolean('magic_link_sign_in').notNull().default(false),
+  // Allowlisted client metadata documents: the approved document URL and the digest of its
+  // security-relevant fields at the last check. NULL = hand-registered static client.
+  clientMetadataDocumentUrl: text('client_metadata_document_url'),
+  clientMetadataDocumentDigest: text('client_metadata_document_digest'),
+  clientMetadataCheckedAt: timestamp('client_metadata_checked_at', { withTimezone: false }),
   createdAt: timestamp('created_at', { withTimezone: false }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: false }).defaultNow(),
 }, (table) => ({
