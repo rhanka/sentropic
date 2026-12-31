@@ -1,0 +1,36 @@
+name: Web Sessions
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/web-sessions/**'
+      - 'packages/llm-mesh/src/sessions/**'
+      - '.github/workflows/web-sessions.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-sessions-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-web-sessions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Prepare locked tools and full Chromium
+        run: docker build -f apps/web-sessions/Dockerfile -t web-sessions-test .
+      - name: Check, test offline, and package the extension
+        run: |
+          mkdir -p artifacts-web-sessions
+          docker run --rm --network none -v "$PWD/artifacts-web-sessions:/repo/apps/web-sessions/artifacts-candidate" \
+            -w /repo web-sessions-test make -f apps/web-sessions/Makefile \
+            typecheck-web-sessions lint-web-sessions test-web-sessions package-web-sessions ENV=test-web-sessions
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-sessions-candidate
+          path: artifacts-web-sessions/
+          if-no-files-found: error

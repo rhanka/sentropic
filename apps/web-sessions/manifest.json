@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Sessions IA",
+  "version": "0.9.3",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "storage",
+    "scripting",
+    "sidePanel",
+    "alarms",
+    "activeTab"
+  ],
+  "action": {
+    "default_title": "Sessions IA"
+  },
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo6A0iIHAuUoDAiLFlE8TkdE2iYNhdlN6yTX6Xi73eUc49HjaDnUgVemRJHLJclCBHkIL3rVNhbHzoWWLeqhJljktUjjEb27yKxhYyfA7dwDmJE761QuJL18jDtVhOHaX9qlvK4rbkIPOgl375exoLI+kcEQypf+J1JIqmqKiBZ+yg8p3evDQk86vxkaL/WKm4EkQhU2hcxVU0avH+koRf7kp9IbZZDCLY9teVPS+RkYc2tiDyWhZQ2RLx5B/l3Mvi4ZrtaLPuHSdhtjf7C2Gqpz9n81S2fV6QiLmqf/t4b61ZIzPwKN/hYrDYCXQGxgw4VVYBxb2Tox519ohJJWZ0wIDAQAB"
+}
