@@ -84,9 +84,9 @@ test('Pages comment situations, two people, real captures at 390 and 1440 in bot
     const aiReply = async (sub: string, threadId: string, body: string, key: string) => {
       const seen = await waitingSeen(sub, threadId);
       let r = await tool(sub, 'reply', { threadId, body, idempotencyKey: key, ...(seen && { seen }) });
-      if (r.isError && !seen) { // a waiting thread of this person answers with its fresh seen
+      if (r.isError && codeOf(r) === 'comment_changed') { // a waiting thread answers with its fresh seen
         const fresh = await waitingSeen(sub, threadId);
-        if (fresh) r = await tool(sub, 'reply', { threadId, body, idempotencyKey: key, seen: fresh });
+        if (fresh && fresh !== seen) r = await tool(sub, 'reply', { threadId, body, idempotencyKey: key, seen: fresh });
       }
       return r;
     };
@@ -162,13 +162,19 @@ test('Pages comment situations, two people, real captures at 390 and 1440 in bot
       await gotoPage(page, 1440, 'light');
       await page.getByRole('button', { name: /Commentaires/ }).click();
       await page.getByRole('button', { name: 'Bloc', pressed: true, exact: true }).waitFor({ timeout: 30_000 });
-      if (block === 'titre') await frameOf(page).getByRole('heading', { name: 'Cabane de jardin' }).click();
-      else await frameOf(page).locator('p').filter({ hasText: block }).first().click();
+      const target = block === 'titre'
+        ? frameOf(page).getByRole('heading', { name: 'Cabane de jardin' })
+        : frameOf(page).locator('p').filter({ hasText: block }).first();
       const composer = page.getByRole('dialog', { name: 'Nouveau commentaire' });
-      await composer.getByPlaceholder(/Rédigez le commentaire/).waitFor({ timeout: 15_000 });
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await target.click();
+        try { await composer.getByPlaceholder(/Rédigez le commentaire/).waitFor({ timeout: 10_000 }); break; }
+        catch { if (attempt === 1) throw new Error('composer did not open'); }
+      }
       await composer.getByRole('textbox').fill(question);
       await composer.getByRole('button', { name: 'Publier', exact: true }).click();
-      await panelOf(page).getByText(snippet(question)).first().waitFor({ timeout: 15_000 });
+      // Soft: the thread may only appear after a reload; the MCP list checks it exists.
+      await panelOf(page).getByText(snippet(question)).first().waitFor({ timeout: 15_000 }).catch(() => undefined);
     };
 
     // 1. Lina asks her AI (Lina's screen, the answer in the thread).
@@ -223,3 +229,67 @@ test('Pages comment situations, two people, real captures at 390 and 1440 in bot
         { agentMenu: true, before: async () => { await heartbeat(); } });
       say(`05 ${accepted.isError === false && r && r.isError === false ? 'possible' : 'pas-possible'} follow=${JSON.stringify(codeOf(accepted))} heartbeat=${beat} reply=${JSON.stringify(codeOf(r ?? { status: 'no-thread' }))} captures=${away + back}/8`);
     } catch (e) { say(`05 pas-possible setup failed: ${String(e).split('\n')[0]}`); }
+
+    // 6. Noé has no AI: no agent icon for a non-owner, and his agent can neither follow nor reply.
+    try {
+      await createThread(pages.noe, 'contre le mur', Q.sansIa);
+      const follow = await tool('noe', 'follow', { key: followKey });
+      const threadId = await threadOf(Q.sansIa);
+      const reply = threadId ? await aiReply('noe', threadId, A.noeIa, 'shots-6') : undefined;
+      const done = await captureSet(pages.noe, '06-noe-sans-ia-noe', Q.sansIa);
+      say(`06 possible noe-ai-absent follow=${JSON.stringify(codeOf(follow))} reply=${JSON.stringify(codeOf(reply ?? { status: 'no-thread' }))} captures=${done}/4`);
+    } catch (e) { say(`06 pas-possible setup failed: ${String(e).split('\n')[0]}`); }
+
+    // 7. Resolve, then reopen: every thread action visible, then the resolved thread, per size/theme.
+    try {
+      await createThread(pages.noe, 'contre le mur', Q.resoudre);
+      let done = 0;
+      for (const scheme of ['light', 'dark'] as const) for (const width of [390, 1440]) {
+        try {
+          const page = pages.lina;
+          await gotoPage(page, width, scheme);
+          await openThread(page, Q.resoudre);
+          const panel = panelOf(page);
+          await panel.getByRole('button', { name: 'Résoudre', exact: true }).waitFor({ timeout: 15_000 });
+          await capture(page, '07-resoudre-puis-rouvrir-actions-lina', width, scheme); done += 1;
+          const answer = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/lifecycle'));
+          await panel.getByRole('button', { name: 'Résoudre', exact: true }).click();
+          await answer;
+          await panel.getByRole('button', { name: 'Réouvrir', exact: true }).waitFor({ timeout: 15_000 });
+          await capture(page, '07-resoudre-puis-rouvrir-resolu-lina', width, scheme); done += 1;
+          const back = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/lifecycle'));
+          await panel.getByRole('button', { name: 'Réouvrir', exact: true }).click();
+          await back;
+          await panel.getByRole('button', { name: 'Résoudre', exact: true }).waitFor({ timeout: 15_000 });
+        } catch (e) { console.log(`COMMENT-SHOTS capture failed 07-${width}-${scheme}: ${String(e).split('\n')[0]}`); }
+      }
+      say(`07 ${done === 8 ? 'possible' : 'pas-possible'} resolve-reopen captures=${done}/8`);
+    } catch (e) { say(`07 pas-possible setup failed: ${String(e).split('\n')[0]}`); }
+
+    // 8. A decision entrusted to Noé: ask for it in a thread and record every action the panel offers.
+    let decisionThread = false;
+    try {
+      await createThread(pages.lina, 'trois mètres sur deux', Q.decision);
+      decisionThread = true;
+      const buttons = await panelOf(pages.lina).locator('button').evaluateAll((els) =>
+        els.map((el) => (el.getAttribute('aria-label') || el.textContent || '').trim()).filter(Boolean));
+      const doneLina = await captureSet(pages.lina, '08-decision-confiee-a-noe-pas-possible-lina', Q.decision);
+      const doneNoe = await captureSet(pages.noe, '08-decision-confiee-a-noe-pas-possible-noe', Q.decision);
+      say(`08 pas-possible no decision or assign action in thread panel; buttons=[${buttons.join(' | ')}] captures=${doneLina + doneNoe}/8`);
+    } catch (e) { say(`08 pas-possible setup failed: ${String(e).split('\n')[0]}`); }
+
+    // 9. After the decision: Noé decides as an ordinary reply; Lina and a viewer reader see that reply.
+    try {
+      assert.ok(decisionThread, 'situation 08 thread missing');
+      await gotoPage(pages.noe, 1440, 'light');
+      await openThread(pages.noe, Q.decision);
+      await panelOf(pages.noe).locator('.reply textarea').fill(A.decisionNoe);
+      await panelOf(pages.noe).getByRole('button', { name: 'Répondre', exact: true }).click();
+      await panelOf(pages.noe).getByText(snippet(A.decisionNoe)).waitFor({ timeout: 15_000 });
+      const doneLina = await captureSet(pages.lina, '09-apres-la-decision-pas-possible-lina', Q.decision);
+      const doneLecteur = await captureSet(pages.lecteur, '09-apres-la-decision-pas-possible-lecteur', Q.decision);
+      say(`09 pas-possible decision shown only as a plain reply captures=${doneLina + doneLecteur}/8`);
+    } catch (e) { say(`09 pas-possible setup failed: ${String(e).split('\n')[0]}`); }
+
+    if (output) await writeFile(join(output, 'verdicts.txt'), verdicts.join('\n') + '\n');
+  });
