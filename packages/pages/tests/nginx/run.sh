@@ -17,7 +17,7 @@ clean() {
 trap 'set +e; clean' EXIT; trap 'exit 130' INT TERM
 
 mkdir "$STATE/sock" "$STATE/certs" "$STATE/etc"
-cp "$NGINX/nginx.conf" "$NGINX/private-files.conf" "$STATE/etc/"
+cp "$NGINX/nginx.conf" "$NGINX/private-files.conf" "$NGINX/private-object.conf" "$STATE/etc/"
 cp "$NGINX/bench/installation.conf" "$STATE/etc/installation.conf"
 chmod -R a+rwX "$STATE"; docker network create "$P" >/dev/null
 VISITOR=(--user 1000:1000 -v "$STATE:/state")
