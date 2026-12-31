@@ -596,17 +596,11 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       return refused;
     }
     const segments = rawSegments(route.path);
-    if (own) {
+    if (own || (options.separateBase && route.origin === `https://${id}.${options.separateBase}`)) {
       const visitors = artifactReader?.visitors;
-      const answer = visitors && !ownControls.has(segments[0]) && await neutralFile(route, method, id, visitors, 'own');
-      return answer && answer.status !== 404 ? answer : publicNotFound(route.req);
-    }
-    if (options.separateBase && route.origin === `https://${id}.${options.separateBase}`) {
-      const visitors = artifactReader?.visitors;
-      if (!visitors || (method !== 'GET' && method !== 'HEAD') || rawControls.has(segments[0]) || segments[0] === '_reader') {
-        return publicNotFound(route.req);
-      }
-      const answer = await neutralFile(route, method, id, visitors, 'separate');
+      const controls = own ? ownControls : rawControls;
+      if (!visitors || !readsFile || segments[0] === '_reader' || controls.has(segments[0])) return publicNotFound(route.req);
+      const answer = await neutralFile(route, method, id, visitors, own ? 'own' : 'separate');
       return answer && answer.status !== 404 ? answer : publicNotFound(route.req);
     }
     if (rawControls.has(segments[0])) return notFound();

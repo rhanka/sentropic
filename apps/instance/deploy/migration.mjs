@@ -63,7 +63,9 @@ export function migration(namespace, migrations, ownDomains = false) {
   const remoteSql = sqlMap('remote-sql-', namespace, Object.fromEntries(scripts.map(file => [file, source('sql/' + file)])));
   const job = replaceOnce(base('migration-job'), 'name: remote-sql\n', 'name: ' + remoteSql.metadata.name + '\n');
   const [, image] = /^ *image: (postgres:\S+@sha256:[a-f0-9]{64})$/m.exec(job);
-  const sql = ownDomains ? ownDomainMigration() : { installSql, checkSql };
+  // The release renderer runs directly from the pinned source checkout.
+  const domainSql = new URL('../../../packages/cluster-mesh/assets/storage/postgres/domains/001-domains.sql', import.meta.url);
+  const sql = ownDomains ? ownDomainMigration(domainSql) : { installSql, checkSql };
   const pagesSql = sqlMap('pages-sql-', namespace, { 'install.sql': sql.installSql, 'check.sql': sql.checkSql });
   return [
     base('networkpolicy-job').trimEnd(), JSON.stringify(remoteSql), job.trimEnd(),

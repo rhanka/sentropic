@@ -14,16 +14,20 @@ const set = 'artifacts_set_domain', get = 'artifacts_get_domain', remove = 'arti
 const read = 'pages:artifacts:read', write = 'pages:artifacts:write';
 
 function fixture(enabled = true, readOnly = false) {
-  const state = { now: Date.now(), label: '', lookups: 0, public: true };
+  const state = { now: Date.now(), labels: [] as string[], lookups: 0, certificates: 0, public: true };
   const register = createDomainRegister({ store: createMemoryDomainsStore(), scope: 'pages-test', refused: ['sent-tech.ca'],
     clock: () => new Date(state.now), dns: { async look() {
       state.lookups += 1;
-      return { status: 'answered', address: 'right', labels: [state.label], ipv6Elsewhere: false, certificateAllowed: true, seen: [] };
+      return { status: 'answered', address: 'right', labels: state.labels, ipv6Elsewhere: false, certificateAllowed: true,
+        seen: state.labels.map((value) => ({ name: '_sentropic-pages.' + name, type: 'TXT', value })) };
     } } });
   const directory = createDomainDirectory(register);
   const domains = {
     register, refresh: directory.refresh, entryAddress: async () => null,
-    certificate: async (record: Domain) => (await register.noteCertificate(record.id, new Date(state.now + 30 * 86_400_000).toISOString())) ?? record,
+    async certificate(record: Domain) {
+      state.certificates += 1;
+      return (await register.noteCertificate(record.id, new Date(state.now + 30 * 86_400_000).toISOString())) ?? record;
+    },
     lines: (record: Domain) => domainLines({ name: record.name, label: record.label, entryHost: new URL(site).host,
       address: '', proofPrefix: '_sentropic-pages' }),
   } as PagesDomains;
@@ -81,14 +85,24 @@ test('DNS proof moves a name between two owners, private pages keep their name, 
   await call(set, a);
   assert.equal(state.lookups, 0);
   state.now += 21_000;
-  state.label = first.records[0].value.split('.')[0];
+  const firstLabel = first.records[0].value.split('.')[0];
+  const secondLabel = second.records[0].value.split('.')[0];
+  state.labels = [firstLabel];
   assert.equal((await call(set, a)).state, 'active');
   assert.equal(page(name), ownerId);
+  await call(set, a);
+  assert.equal(state.certificates, 1);
   state.public = false;
   assert.equal((await call(set, a)).code, 'not_public');
   assert.equal((await call(get, { artifactId: ownerId })).domains[0].problem, 'not_public');
   state.public = true;
-  state.label = second.records[0].value.split('.')[0];
+  state.labels = [firstLabel, secondLabel];
+  const conflict = await call(set, b, 'other');
+  assert.equal(conflict.problem, 'two_labels');
+  assert.ok(conflict.message.includes(firstLabel) && conflict.message.includes(secondLabel));
+  assert.equal(page(name), ownerId);
+  state.now += 21_000;
+  state.labels = [secondLabel];
   assert.equal((await call(set, b, 'other')).state, 'active');
   assert.equal(page(name), otherId);
   assert.equal((await call(get)).domains[0].state, 'ended');

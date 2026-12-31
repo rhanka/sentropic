@@ -37,12 +37,16 @@ export async function runDomainTool(tool: DomainToolName, raw: unknown, actor: S
   const addressFor = (names: readonly string[]) => names.some(needsAddress) ? domains.entryAddress() : Promise.resolve(null);
   const describe = (domain: Domain, id: string, address: string | null, open: boolean) => {
     const problem = !open && domain.state !== 'ended' ? 'not_public' : domain.problem;
-    const message = domainMessage(domain.state === 'ended' ? 'ended' : problem ??
+    let message = domainMessage(domain.state === 'ended' ? 'ended' : problem ??
       (domain.state === 'waiting_dns' ? 'records_missing' : domain.state === 'attention' ? 'active' : domain.state), language);
     const records = domains.lines(domain, address).map((line) => {
       const values = domain.seen.filter(({ name, type }) => name === line.name && type === line.type).map(({ value }) => value);
       return { ...line, seen: values.length > 1 ? values : values[0] ?? null };
     });
+    if (problem === 'two_labels' || problem === 'ipv6_points_elsewhere' || problem === 'points_elsewhere') {
+      const seen = domain.seen.map(({ type, value }) => `${type} ${value}`).join(', ');
+      if (seen) message += language === 'fr' ? ` DNS observé (${seen}).` : ` Observed DNS (${seen}).`;
+    }
     return { domain: domain.name, artifactId: id, url: 'https://' + domain.name + '/', state: domain.state, problem, message, records,
       checkedAt: domain.checkedAt, nextCheckAt: domain.nextCheckAt, certificateValidUntil: domain.certificateUntil, endsAt: domain.endsAt };
   };
@@ -85,7 +89,7 @@ export async function runDomainTool(tool: DomainToolName, raw: unknown, actor: S
     if (requested.status === 'unchanged') {
       try {
         domain = await register.check(domain.id) ?? domain;
-        domain = await domains.certificate(domain);
+        if (domain.checkedAt !== requested.domain.checkedAt) domain = await domains.certificate(domain);
       } finally {
         await domains.refresh();
       }

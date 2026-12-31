@@ -37,10 +37,10 @@ ROLLBACK;
 `;
 
 /** Install the published register with the Pages migration role before enabling the feature. */
-export function ownDomainMigration() {
+export function ownDomainMigration(source?: URL) {
   const filename = '001-domains.sql';
-  const mesh = import.meta.resolve('@sentropic/cluster-mesh/domains');
-  const asset = new URL('../../assets/storage/postgres/domains/' + filename, mesh);
+  const asset = source ?? new URL('../../assets/storage/postgres/domains/' + filename,
+    import.meta.resolve('@sentropic/cluster-mesh/domains'));
   const sql = readFileSync(asset, 'utf8').replaceAll('__DOMAINS_SCHEMA__', 'pages_app');
   const statements = buildInstallStatements('domains', [{ filename, sql }]);
   return {

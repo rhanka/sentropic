@@ -15,6 +15,16 @@ For own domains, set `PAGES_OWN_DOMAINS=pages-domains-preprod` in the preproduct
 `pages-domains-prod` in production after the preproduction trial. The renderer adds `{domain}` to the existing
 Pages host array. The slot must have `PAGES_PUBLIC_BASE` with its tier's value above. Update the deployment
 validator to accept this option and host together. Omit the option to keep own domains disabled.
+The renderer adds the domain register to the Pages database migration and projects a one-hour token and the
+Kubernetes CA into the Pages worker. The deployment validator must accept this exact volume and mount for the
+worker when own domains are enabled. Keep automatic service account token mounting disabled.
+
+Before enabling the option, provision the route namespace and quota, the Pages service alias, the
+`own-domains` issuer, and the admission guard. Grant the `remote` service account list, create and delete
+on Ingresses in that namespace after the guard is in place. Allow Pages to reach the Kubernetes API.
+Names of the platform are refused. Check one preproduction route with the staging issuer before using the
+live issuer. Verify wildcard DNS below the Pages site host. The DNS target for an own name is the label
+returned by the tool under that tier's site host.
 
 Activate the Cloudflare zone for `pages-sent-tech.ca`, delegate its assigned name servers, and scope the cert-manager Cloudflare DNS-01 token and the `letsencrypt-prod` solver to that zone. Point DNS-only records for the exact and wildcard names below to the platform ingress.
 
