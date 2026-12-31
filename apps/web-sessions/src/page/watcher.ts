@@ -19,6 +19,7 @@ export function watchSession(options: {
   const startedAt = now();
   let changedAt = startedAt;
   let seenStop = false;
+  let stopWasVisible = false;
   let previousStop: StopMarker = 'unknown';
   let text = '';
   let answerKey: string | undefined;
@@ -28,7 +29,7 @@ export function watchSession(options: {
 
   const observation = { childList: true, subtree: true, attributes: true, characterData: true };
   const observer = new MutationObserver(records => {
-    if (closed) sealed = false;
+    if (closed) withdraw(records);
     else refresh(records);
   });
   const timer = setInterval(refresh, 2_000);
@@ -44,6 +45,20 @@ export function watchSession(options: {
     emit({ type: 'refused', data: { reason } });
   }
   function abort() { refuse('stopped'); }
+
+  function stopControls() {
+    return markers.stop ? Array.from(document.querySelectorAll(markers.stop)).filter(isVisible) : [];
+  }
+
+  function answerChanged(records: readonly MutationRecord[]) {
+    const element = answerElement;
+    return !!element && records.some(({ target, removedNodes }) =>
+      element.contains(target) || Array.from(removedNodes).some(node => node.contains(element)));
+  }
+
+  function withdraw(records: readonly MutationRecord[]) {
+    if (sealed && (answerChanged(records) || stopControls().length)) close();
+  }
 
   function refresh(records: readonly MutationRecord[] = []) {
     if (closed) return;
@@ -66,14 +81,15 @@ export function watchSession(options: {
     const { turn: answer, element } = replies[0] ?? {};
     if (answerKey && answerKey !== answer?.key) return refuse('site_changed');
 
-    const controls = markers.stop ? Array.from(document.querySelectorAll(markers.stop)).filter(isVisible) : [];
+    const controls = stopControls();
     if (controls.length > 1) return refuse('ambiguous');
-    seenStop ||= controls.length === 1;
+    const stopVisible = controls.length === 1;
+    seenStop ||= stopVisible;
     const final = answer?.state === 'complete';
-    const stop = controls.length || (options.requireFinal && !final) ? 'running' : seenStop || final ? 'gone' : 'unknown';
+    const stop = stopVisible || (options.requireFinal && !final) ? 'running' : seenStop || final ? 'gone' : 'unknown';
     const time = now();
-    if (stop !== previousStop || element !== answerElement || (element && records.some(({ target, removedNodes }) =>
-      element.contains(target) || Array.from(removedNodes).some(node => node.contains(element))))) changedAt = time;
+    if (stopVisible !== stopWasVisible || stop !== previousStop || element !== answerElement || answerChanged(records)) changedAt = time;
+    stopWasVisible = stopVisible;
     previousStop = stop;
     answerElement = element;
 
@@ -92,14 +108,14 @@ export function watchSession(options: {
       close();
       if (state === 'complete' && element) {
         sealed = true;
-        observer.observe(element, observation);
+        observer.observe(document, observation);
       }
       emit({ type: 'done', data: { metadata: { state, turnKey: answer?.key } } });
     }
   }
 
   function unchanged() {
-    if (observer.takeRecords().length) sealed = false;
+    withdraw(observer.takeRecords());
     if (!sealed || signal.aborted || !bound() || options.check?.()) return false;
     const entries = readTurnEntries(document, markers);
     const tail = entries.at(-1);

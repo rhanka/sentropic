@@ -61,6 +61,50 @@ test('watcher resets quiet time for a change inside the answer even when the tex
   ]);
 });
 
+test('Stop restarts the quiet time and invalidates a sealed answer', async () => {
+  const result = await onPage('<p class="user">Question</p><p class="assistant">Answer.</p><button>Stop</button>',
+    ['page/reader', 'page/watcher'], async () => {
+      const markers = { user: '.user', assistant: '.assistant', stop: 'button' };
+      const stop = document.querySelector('button');
+      const { cursor } = fixture.readPage(document, markers);
+      let now = 0;
+      const events = [];
+      const watch = fixture.watchSession({ document, markers, cursor, quietMs: 100, now: () => now,
+        bound: () => true, signal: new AbortController().signal, emit: event => events.push(event) });
+      const showStop = (visible, at) => { stop.hidden = !visible; now = at; watch.refresh(); };
+      showStop(false, 10);
+      showStop(true, 90);
+      showStop(false, 95);
+      now = 110;
+      watch.refresh();
+      const finishedEarly = events.some(event => event.type === 'done');
+      now = 195;
+      watch.refresh();
+      const finished = events.at(-1)?.data.metadata?.state;
+      const sealed = watch.unchanged();
+      stop.hidden = false;
+      await Promise.resolve(); // Deliver the Stop mutation before hiding the control again.
+      stop.hidden = true;
+      const withdrawn = !watch.unchanged();
+      stop.hidden = false;
+      const next = fixture.watchSession({ document, markers, cursor, quietMs: 100, now: () => now,
+        bound: () => true, signal: new AbortController().signal, emit: () => {} });
+      stop.hidden = true;
+      now = 210;
+      next.refresh();
+      now = 310;
+      next.refresh();
+      const sealedAgain = next.unchanged();
+      stop.hidden = false;
+      const refusedImmediately = !next.unchanged();
+      watch.close();
+      next.close();
+      return { finishedEarly, finished, sealed, withdrawn, sealedAgain, refusedImmediately };
+    });
+  assert.deepEqual({ ...result }, { finishedEarly: false, finished: 'complete', sealed: true,
+    withdrawn: true, sealedAgain: true, refusedImmediately: true });
+});
+
 test('identical questions each have a cursor that follows their own answer', async () => {
   const answers = await onPage('<p class="user">Repeat</p><p class="assistant">First answer</p>',
     ['page/reader', 'page/watcher'], () => {
