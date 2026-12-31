@@ -17,25 +17,30 @@ const record: PortfolioRecord = { version: 1, revision: 1, namesAllowedAt: '2026
   ] };
 const atlas = { portfolioId: ulid('A'), portfolioName: 'Maps', portfolioOrder: 0, repoId: ulid('1'), repoOrder: 0, workspaceLabel: 'atlas' };
 
-it('places a session by the longest enclosing folder, else by a git identity held once', () => {
+const repo = (root: string, id = ulid('G'), linked = false) => ({ root, id, linked });
+
+it('uses the confirmed Git repository rather than a folder prefix or a shared history', () => {
   expect(checkPortfolioRecord(record)).not.toBeNull();
   const placed = placeSessions(record, [
-    { sid: sid('1'), folder: '/work/atlas/.lanes/one', gitId: git('b') }, { sid: sid('2'), folder: '/work/atlas/legend/src' },
-    { sid: sid('3'), folder: '/work/atlas-other' }, { sid: sid('4'), folder: '/moved/atlas', gitId: git('a') },
-    { sid: sid('5'), folder: '/moved/twin', gitId: git('b') }, { sid: sid('6') },
+    { sid: sid('1'), folder: '/work/wt/tools', repository: repo('/work/atlas', ulid('G'), true) },
+    { sid: sid('2'), folder: '/work/atlas/legend/src', repository: repo('/work/atlas/legend') },
+    { sid: sid('3'), folder: '/work/atlas/plain' },
+    { sid: sid('4'), folder: '/work/twin', repository: repo('/work/twin') },
+    { sid: sid('5'), folder: '/work/twin2', repository: repo('/work/twin2') },
   ]);
   expect(placed.get(sid('1'))).toEqual(atlas);
   expect(placed.get(sid('2'))).toMatchObject({ portfolioName: 'Games', repoId: ulid('2') });
-  expect(placed.get(sid('4'))).toEqual(atlas);
-  expect([...placed.keys()]).toEqual([sid('1'), sid('2'), sid('4')]);
+  expect(placed.has(sid('3'))).toBe(false);
+  expect(placed.get(sid('4'))?.repoId).toBe(ulid('3'));
+  expect(placed.get(sid('5'))?.repoId).toBe(ulid('4'));
 });
 
 it('uses the elected terminal and preserves the other roles and parents', () => {
   const placed = placeSessions(record, [
-    { sid: sid('1'), folder: '/work/atlas', conversationId: 'talk-1', parentSid: sid('1') },
-    { sid: sid('2'), folder: '/work/atlas', conversationId: 'talk-2', parentSid: sid('1') },
-    { sid: sid('3'), folder: '/work/twin', conversationId: 'talk-1', parentSid: sid('9') },
-    { sid: sid('4'), folder: '/work/atlas' },
+    { sid: sid('1'), folder: '/work/atlas', repository: repo('/work/atlas'), conversationId: 'talk-1', parentSid: sid('1') },
+    { sid: sid('2'), folder: '/work/atlas', repository: repo('/work/atlas'), conversationId: 'talk-2', parentSid: sid('1') },
+    { sid: sid('3'), folder: '/work/twin', repository: repo('/work/twin'), conversationId: 'talk-1', parentSid: sid('9') },
+    { sid: sid('4'), folder: '/work/atlas', repository: repo('/work/atlas') },
   ], new Map([[sid('4'), { repoId: ulid('G'), conducts: true }]]));
   expect(placed.get(sid('1'))).toEqual(atlas);
   expect(placed.get(sid('2'))).toEqual({ ...atlas, role: 'control', parentSid: sid('1') });
@@ -45,10 +50,14 @@ it('uses the elected terminal and preserves the other roles and parents', () => 
 });
 
 it('groups shared rows outside the portfolio using their private repository reading', () => {
-  const rows = ['1', '2', '3'].map(i => ({ sid: sid(i), folder: '/work/other' }));
+  const rows = [
+    { sid: sid('1'), repository: repo('/work/other') },
+    { sid: sid('2'), repository: repo('/work/other', ulid('G'), true) },
+    { sid: sid('3') },
+  ];
   const seats = new Map([
     [sid('1'), { repoId: ulid('G'), conducts: true }],
-    [sid('2'), { repoId: ulid('G'), conducts: false }],
+    [sid('2'), { conducts: true }],
     [sid('3'), { conducts: true }],
   ]);
   const placed = placeSessions(record, rows, seats);
@@ -59,7 +68,7 @@ it('groups shared rows outside the portfolio using their private repository read
 });
 
 it('gives nothing without a record, without the yes, or above 200 rows', () => {
-  const rows = Array.from({ length: 201 }, (_, i) => ({ sid: `n-${String(i).padStart(32, '0')}`, folder: '/work/atlas' }));
+  const rows = Array.from({ length: 201 }, (_, i) => ({ sid: `n-${String(i).padStart(32, '0')}`, repository: repo('/work/atlas') }));
   expect(placeSessions(record, rows.slice(1)).size).toBe(200);
   for (const [value, facts] of [[null, rows.slice(1)], [undefined, rows.slice(1)], [{ ...record, namesAllowedAt: null }, rows.slice(1)], [record, rows]] as const) {
     expect(placeSessions(value, facts).size).toBe(0);

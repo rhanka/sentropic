@@ -1,11 +1,12 @@
 /** The private facts of the live sessions, kept in memory and read beside the list: the list never waits for them. */
-import { existsSync } from 'node:fs';
+import { createHmac, randomBytes } from 'node:crypto';
 import { findClaudeSession } from '../conversation/claude-session.js';
-import { durableWorkspaceIdAsync } from '../local/h2a/runtime/identity/workspace-id.js';
 import { PLACEMENT_MAX_ROWS, type SessionFacts } from './placement.js';
 import type { PortfolioRecord } from './record.js';
 import { readParents } from './register.js';
+import { seatBindings } from './seats-git.js';
 import { readToolFolder } from './tool-process.js';
+import { digestUlid } from './ulid.js';
 
 /** One row of the list. The terminal host gives the name and the first process, never the h2a register. */
 export interface LiveSession {
@@ -21,7 +22,7 @@ interface Live {
   readonly pid: number;
   readonly at: number;
   readonly folder?: string;
-  readonly gitId?: string;
+  readonly repository?: SessionFacts['repository'];
   readonly conversationId?: string;
 }
 
@@ -30,6 +31,8 @@ const BATCH = 8;
 
 /** Keep one instance for the life of the list. */
 export class SessionFactsReader {
+  private readonly key = randomBytes(32);
+  private readonly bind = seatBindings(undefined, 'catalogue');
   private readonly live = new Map<string, Live>();
   private parents: ReadonlyMap<string, string> = new Map();
   private registerAt = -Infinity;
@@ -46,7 +49,7 @@ export class SessionFactsReader {
     if (!record?.namesAllowedAt || sessions.length > PLACEMENT_MAX_ROWS) return sessions.map(({ sid }) => ({ sid }));
     if (!this.running) {
       this.running = true;
-      void this.refresh(record, sessions).catch(() => {}).finally(() => { this.running = false; });
+      void this.refresh(sessions).catch(() => {}).finally(() => { this.running = false; });
     }
     const sids = new Map(sessions.flatMap(({ sid, nativeId }) => nativeId ? [[nativeId, sid] as const] : []));
     return sessions.map(({ sid, nativeId, pid, conversationId: proven }) => {
@@ -55,12 +58,12 @@ export class SessionFactsReader {
       const live = known?.pid === pid ? known : undefined;
       const conversationId = live?.conversationId ?? proven;
       const parentSid = sids.get(this.parents.get(nativeId) ?? '');
-      return { sid, ...(live?.folder ? { folder: live.folder } : {}), ...(live?.gitId ? { gitId: live.gitId } : {}),
+      return { sid, ...(live?.folder ? { folder: live.folder } : {}), ...(live?.repository ? { repository: live.repository } : {}),
         ...(live && conversationId ? { conversationId } : {}), ...(parentSid ? { parentSid } : {}) };
     });
   }
 
-  private async refresh(record: PortfolioRecord, sessions: readonly LiveSession[]): Promise<void> {
+  private async refresh(sessions: readonly LiveSession[]): Promise<void> {
     const names = new Set(sessions.map(item => item.nativeId));
     for (const name of this.live.keys()) if (!names.has(name)) this.live.delete(name);
     const now = this.now();
@@ -73,22 +76,26 @@ export class SessionFactsReader {
       const fresh = known?.pid === pid && known !== undefined && now - known.at < FACTS_AGE_MS;
       return nativeId && pid && pid > 1 && !fresh ? [{ nativeId, pid, tool }] : [];
     });
+    const bindings = new Map<string, ReturnType<typeof this.bind>>();
+    const bind = (folder: string) => {
+      if (!bindings.has(folder)) bindings.set(folder, this.bind(folder, AbortSignal.timeout(2_000)).catch(() => undefined));
+      return bindings.get(folder)!;
+    };
     for (let i = 0; i < due.length; i += BATCH) {
       await Promise.all(due.slice(i, i + BATCH).map(async ({ nativeId, pid, tool }) => {
-        this.live.set(nativeId, { pid, at: now, ...await this.look(record, pid, tool) });
+        this.live.set(nativeId, { pid, at: now, ...await this.look(bind, pid, tool) });
       }));
     }
   }
 
-  private async look(record: PortfolioRecord, pid: number, tool?: string | null): Promise<Omit<Live, 'pid' | 'at'>> {
+  private async look(bind: (folder: string) => ReturnType<typeof this.bind>, pid: number, tool?: string | null): Promise<Omit<Live, 'pid' | 'at'>> {
     const claude = tool && tool !== 'claude' ? null
       : await findClaudeSession(pid, { env: this.env, proc: this.proc }).catch(() => null);
     const folder = claude ? claude.cwd : await readToolFolder(pid, this.proc);
     const found = { ...(folder ? { folder } : {}), ...(claude ? { conversationId: claude.sessionId } : {}) };
-    // Git decides only for a folder that was renamed: no repository encloses it, and a recorded folder is gone.
-    if (!folder || record.workspaces.some(item => folder === item.folder || folder.startsWith(`${item.folder}/`))) return found;
-    const gone = record.workspaces.filter(item => item.gitId && !existsSync(item.folder));
-    const gitId = gone.length > 0 ? await durableWorkspaceIdAsync(folder, { timeoutMs: 2_000 }).catch(() => undefined) : undefined;
-    return gitId && gone.some(item => item.gitId === gitId) ? { ...found, gitId } : found;
+    const binding = folder ? await bind(folder) : undefined;
+    if (!binding) return found;
+    const id = digestUlid(createHmac('sha256', this.key).update(binding.gitCommonDir).digest());
+    return { ...found, repository: { root: binding.repoMainRoot, id, linked: binding.isLinkedWorktree } };
   }
 }

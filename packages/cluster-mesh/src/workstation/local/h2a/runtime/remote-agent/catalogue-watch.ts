@@ -47,7 +47,7 @@ import { provenHere } from "../../../../conversation/adapters/qualified.js";
 import { readLoops } from "../../../../conversation/pane-loops.js";
 import { preparePane, readPane, sweepPane } from "../../../../conversation/pane-file.js";
 import { LiveTextFiles } from "../../../../conversation/live-files.js";
-import { PLACEMENT_MAX_ROWS, placeSessions, portfolioWorkspaceOf, type SessionFacts } from "../../../../portfolio/placement.js";
+import { PLACEMENT_MAX_ROWS, placeSessions, type SessionFacts } from "../../../../portfolio/placement.js";
 import { SeatReader } from "../../../../portfolio/seats.js";
 import { SessionFactsReader } from "../../../../portfolio/session-facts.js";
 import { readPortfolioRecord } from "../../../../portfolio/store.js";
@@ -385,9 +385,9 @@ export function createCatalogueProjector(
       if (!item.folder || !target || target.ambiguous || finished.matches(row) || row.instanceStatus === "revoked") return [];
       const native = natives.get(target.nativeId);
       if (native?.length !== 1 || native[0]?.status !== "running" || !native[0].pid) return [];
-      const repo = portfolioWorkspaceOf(record.workspaces, item);
+      if (item.repository?.linked) return [];
       return [{ sid: row.sessionId, nativeId: target.nativeId, pid: native[0].pid, identity: memoryOf(row).identity,
-        folder: item.folder, repoFolder: repo?.folder, labelled: Boolean(row.workspaceLabel) }];
+        folder: item.folder, repoFolder: item.repository?.root, labelled: Boolean(row.workspaceLabel) }];
     }) : [];
     if (!record) seats.clear();
     const placed = placeSessions(record, facts, record ? seats.collect(seatRows, facts.map(item => item.sid)) : undefined);

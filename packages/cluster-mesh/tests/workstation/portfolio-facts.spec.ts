@@ -48,10 +48,12 @@ it('keeps the sessions when the register or a process cannot be read', async () 
 
 it('takes the role away after /new, when the proof of the chat is gone', async () => {
   const { reader, rows } = setup();
+  const repository = { root: '/other', id: '01JGDDDDDDDDDDDDDDDDDDDDDD', linked: false };
   const seated: PortfolioRecord = { ...record, workspaces: [{ id: 'garden', portfolioId: 'tools', label: 'garden', order: 0, active: true,
     folder: '/other', seats: [{ role: 'CONTROL', conversationId: 'talk-2' }] }] };
   const place = (conversationId?: string) =>
-    placeSessions(seated, reader.collect(seated, [{ ...rows[1]!, conversationId }])).get('n-2');
+    placeSessions(seated, reader.collect(seated, [{ ...rows[1]!, conversationId }])
+      .map(item => item.folder ? { ...item, repository } : item)).get('n-2');
   const repo = { repoId: 'garden', repoOrder: 0, workspaceLabel: 'garden' };
   await vi.waitFor(() => expect(place('talk-2')).toEqual({ ...repo, role: 'control' }));
   expect(place()).toEqual(repo);
@@ -161,7 +163,7 @@ it('keeps a pending role only while the tool runs and for less than ten seconds'
   seats.clear();
 });
 
-it('withholds identifiers when the journal is absent or invalid', async () => {
+it('withholds only the conductor role when the journal is absent or invalid', async () => {
   const { journal, row, reader } = seatSandbox();
   const seats = reader();
   const result = () => seats.collect([row]).get(row.sid);
@@ -170,8 +172,9 @@ it('withholds identifiers when the journal is absent or invalid', async () => {
   expect(result()).toEqual({ conducts: false, unread: true });
   const seated: PortfolioRecord = { ...record, workspaces: [{ id: 'garden', portfolioId: 'tools', label: 'garden', order: 0,
     active: true, folder: row.folder, seats: [{ role: 'CONTROL', conversationId: 'fixture-chat' }] }] };
-  expect(placeSessions(seated, [{ sid: row.sid, folder: row.folder, conversationId: 'fixture-chat' }], seats.collect([row]))
-    .get(row.sid)).toEqual({ workspaceLabel: 'garden', repoOrder: 0, role: 'control' });
+  expect(placeSessions(seated, [{ sid: row.sid, folder: row.folder, conversationId: 'fixture-chat',
+    repository: { root: row.folder, id: '01JGDDDDDDDDDDDDDDDDDDDDDD', linked: false } }], seats.collect([row]))
+    .get(row.sid)).toEqual({ workspaceLabel: 'garden', repoId: 'garden', repoOrder: 0, role: 'control' });
   mkdirSync(journal);
   expect(result()).toEqual({ conducts: false, unread: true });
 });

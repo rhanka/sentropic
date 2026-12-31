@@ -15,8 +15,9 @@ const host = vi.hoisted(() => ({ collect: vi.fn(), seats: vi.fn() }));
 vi.mock('../../src/workstation/portfolio/session-facts.js', () => ({ SessionFactsReader: class { collect = host.collect; } }));
 vi.mock('../../src/workstation/portfolio/seats.js', () => ({ SeatReader: class { collect = host.seats; clear() {} } }));
 
+const repository = { root: '/work/garden', id: '01JGDDDDDDDDDDDDDDDDDDDDDD', linked: false };
 const facts: Record<string, Partial<SessionFacts>> = {
-  one: { folder: '/work/garden/.lanes/a', conversationId: 'talk-1' }, two: { folder: '/work/garden', parentSid: sidOf('one') },
+  one: { folder: '/work/garden', repository, conversationId: 'talk-1' }, two: { folder: '/work/garden', repository, parentSid: sidOf('one') },
 };
 beforeEach(() => {
   host.collect.mockReset().mockImplementation((_record: PortfolioRecord, sessions: LiveSession[]): SessionFacts[] =>
@@ -90,7 +91,7 @@ it('keeps the role across conversation changes for every supported tool and tran
   }
   for (const conversationId of [undefined, 'talk-new']) {
     host.collect.mockImplementation((_record: PortfolioRecord, sessions: LiveSession[]) => sessions.map(({ sid, nativeId }) =>
-      ({ sid, folder: '/work/garden', conversationId: nativeId === 'one' ? conversationId : 'talk-1' })));
+      ({ sid, folder: '/work/garden', repository, conversationId: nativeId === 'one' ? conversationId : 'talk-1' })));
     await polls();
     await expect.poll(() => row('one')).toMatchObject({ role: 'conductor' });
     expect(row('two')).not.toHaveProperty('role');
@@ -102,14 +103,22 @@ it('keeps the role across conversation changes for every supported tool and tran
   await expect.poll(() => [row('one')?.role, row('two')?.role]).toEqual([undefined, undefined]);
 });
 
-it('keeps the place of a finished session, follows a new name, and removes both with the yes', async () => {
+it('keeps one repo for cold, disputed, stopping and finished rows, and follows consent and renames', async () => {
   const { row, plain, show, save } = await watching();
+  host.seats.mockImplementation((rows: readonly SeatRow[]) =>
+    new Map(rows.map(row => [row.sid, { conducts: false, unread: true }])));
   save({});
-  await expect.poll(() => row('two')?.portfolioName).toBe('Tools');
+  await expect.poll(() => [row('one')?.repoId, row('two')?.repoId]).toEqual([place.repoId, place.repoId]);
+  expect(row('one')?.role).toBeUndefined();
+  show(['one', 'two', 'three'], 'stopping');
+  await expect.poll(() => row('two')?.operable).toBe(false);
+  expect(row('two')?.repoId).toBe(place.repoId);
   show(['one', 'three']);
   const finished = { ...plain.two, operable: false, workStatus: 'done' };
   await expect.poll(() => row('two')).toEqual({ ...finished, ...place, parentSid: sidOf('one'),
     canSend: false, canAnswer: false, canRead: false });
+  expect(row('one')?.repoId).toBe(place.repoId);
+  expect(row('one')?.role).toBeUndefined();
   save({ portfolios: [{ ...draft.portfolios[0]!, name: 'Orchard' }] });
   await expect.poll(() => row('two')?.portfolioName).toBe('Orchard');
   save({ namesAllowedAt: null });
