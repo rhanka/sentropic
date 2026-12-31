@@ -5,7 +5,7 @@ import type { LoopBudget } from './repeat/budget.js';
 export type Verdict = { allow: boolean; space: Preview['space']; network: boolean; gitWrite: boolean };
 
 /** `text` goes to the model. The loop host masks known secret forms in it before anyone receives it. */
-export type HandResult = { status: 'ok' | 'error' | 'interrupted'; text: string; truncated: boolean };
+export type HandResult = { status: 'ok' | 'error' | 'interrupted'; text: string; truncated: boolean; exitCode?: number };
 
 /** What a call would do, computed without any effect. */
 export type Preview = {

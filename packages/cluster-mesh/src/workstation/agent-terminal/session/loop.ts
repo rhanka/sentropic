@@ -132,7 +132,9 @@ export function createLoop(options: LoopOptions): Loop {
           const timer = timeoutMs < BASH_TIMEOUT_MS ? setTimeout(() => limit.abort(), timeoutMs).unref() : undefined;
           try {
             const result = await runHand(bash, { command }, limit.signal);
-            return { stdout: result.text, stderr: '', exitCode: result.status === 'ok' ? 0 : 1, truncated: result.truncated };
+            const ok = result.status === 'ok';
+            return { stdout: ok ? result.text : '', stderr: ok ? '' : result.text,
+              exitCode: result.exitCode ?? (ok ? 0 : 1), truncated: result.truncated };
           } finally {
             clearTimeout(timer);
             signal.removeEventListener('abort', abort);

@@ -25,7 +25,7 @@ const use = (name: string, input: object) => ({ content: [{ type: 'tool_use', id
 let base: string, folder: string, server: Server, endpoint: string, sent: Sent[], replies: (object | Response)[], out: string, answer: string;
 beforeEach(async () => {
   vi.spyOn(bashPort, 'loadBash').mockResolvedValue({
-    Bash: class { async exec() { return { stdout: '', stderr: '', exitCode: 0, env: {} }; } },
+    Bash: class { async exec() { return { stdout: '', stderr: 'synthetic error', exitCode: 7, env: {} }; } },
     OverlayFs: class {} as unknown as bashPort.BashPackage['OverlayFs'], decodeBytesToUtf8: text => text,
   });
   base = realpathSync(mkdtempSync(join(tmpdir(), 'stp-program-')));
@@ -97,6 +97,23 @@ describe('the program stp', () => {
     expect(sent).toHaveLength(3);
     expect(sent.every(request => !tools(request).includes('bash'))).toBe(true);
   });
+
+  it.each([['exit 7', 7, 'synthetic error'], [' ', 1, 'A bash script of 1 to 65536 bytes is required']] as const)(
+    'preserves the message and status of Bash call %j', async (command, exitCode, message) => {
+      const result = vi.fn();
+      replies = [use('bash', { command }), text('done')];
+      await run(['-p', 'check bash'], [], { createAgent: options => {
+        const shell = options.shell!;
+        return createAgentSession({ ...options, shell: { async execute(...args) {
+          const end = await shell.execute(...args);
+          result(end);
+          return end;
+        } } });
+      } });
+      expect(result).toHaveBeenCalledWith(expect.objectContaining({ exitCode, stderr: expect.stringContaining(message) }));
+      expect(sent[1].messages.at(-1)?.content).toEqual([expect.objectContaining({ is_error: true, content: expect.stringContaining(message) })]);
+    },
+  );
   it('keeps two tool calls linked through three Codex gateway rounds and journals the usage', async () => {
     replies = [use('list', { path: 'src' }), use('read', { path: 'src/a.txt' }), text('heron')];
     expect(await run(['-p', 'find the word'], [], {}, { defaultModel: CODEX })).toBe(0);

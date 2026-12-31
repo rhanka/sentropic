@@ -299,21 +299,24 @@ export function createBashHand(folder: Folder, options: ClosedSpaceOptions = {},
         combined.throwIfAborted();
         if (end.exitCode === 124 || performance.now() >= deadline) discard();
         if (performance.now() >= deadline || (end.exitCode === 124 && end.stderr === 'bash: execution aborted\n')) {
-          return result('error', 'The bash time limit expired.');
+          return { ...result('error', 'The bash time limit expired.'), exitCode: 124 };
         }
         const stdout = end.stdoutKind === 'bytes' ? pkg.decodeBytesToUtf8(end.stdout) : end.stdout;
         const output = [stdout, end.stderr]
           .map(maskTerminalOutput)
           .filter(Boolean).reduce((text, stream) => text + (text && !text.endsWith('\n') ? '\n' : '') + stream, '');
-        return result(end.exitCode === 0 ? 'ok' : 'error',
-          end.exitCode === 0 ? output : `Bash exited with code ${end.exitCode}.\n${output}`);
+        return { ...result(end.exitCode === 0 ? 'ok' : 'error',
+          end.exitCode === 0 ? output : `Bash exited with code ${end.exitCode}.\n${output}`), exitCode: end.exitCode };
       } catch (error) {
         if (combined.aborted || performance.now() >= deadline) {
           discard();
-          if (!signal.aborted) return result('error', 'The bash time limit expired.');
+          if (!signal.aborted) return { ...result('error', 'The bash time limit expired.'), exitCode: 124 };
         }
         const code = (error as NodeJS.ErrnoException)?.code;
-        if (code && !signal.aborted) return result('error', `Bash exited with code 1.\n${code}`);
+        if (code && error instanceof Error && !signal.aborted) {
+          const message = error.message.startsWith(code) ? error.message : `${code}: ${error.message}`;
+          return result('error', maskTerminalOutput(message));
+        }
         throw error;
       } finally {
         clearTimeout(timer);

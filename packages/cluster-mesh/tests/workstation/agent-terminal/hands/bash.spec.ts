@@ -247,7 +247,8 @@ it('limits directory enumeration and abandons an uncooperative invocation at the
     clock.mockImplementation(() => step++ * 60);
     const hand = createBashHand({ root }, options,
       async () => ({ Bash: FakeBash, decodeBytesToUtf8, OverlayFs: FakeVolume as unknown as new () => IFileSystem }));
-    expect(await hand.run({ command: 'list' }, allowed, stop.signal)).toMatchObject({ status: 'error', text: expect.stringContaining('E2BIG') });
+    expect(await hand.run({ command: 'list' }, allowed, stop.signal))
+      .toMatchObject({ status: 'error', text: 'E2BIG: The bash listing limit was reached' });
     clock.mockReturnValue(0);
     expect(await hand.run({ command: 'many' }, allowed, stop.signal)).toMatchObject({ status: 'error', text: expect.stringContaining('E2BIG') });
     clock.mockRestore();
