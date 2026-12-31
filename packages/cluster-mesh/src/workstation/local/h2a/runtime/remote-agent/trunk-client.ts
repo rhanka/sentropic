@@ -245,6 +245,7 @@ export interface TrunkChannelContext {
   /** Like `sendControl`, but answers the encoded bytes of the record. Zero: not sent. */
   sendMeasured(record: Record<string, unknown>, current: Current): number;
   authorized(): Promise<boolean>;
+  fileControlAllowed?(): boolean;
   close(): void;
 }
 
@@ -1786,9 +1787,11 @@ export class TrunkClient {
       if (rec.ch >= 2 && !conn.activeChannels.has(rec.ch)) {
         return this.#handleUnallocatedChannel(conn, rec);
       }
-      if ((rec.t === "x-sx-watch" || rec.t === "x-sx-history") && rec.ch >= 2 &&
+      if ((rec.t === "x-sx-watch" || rec.t === "x-sx-history" || rec.t === "x-sx-options" || rec.t === "x-sx-file") && rec.ch >= 2 &&
           conn.phase === "ready" && !conn.catalogueInvalid) {
-        this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec as TrunkConversationRecord);
+        if (rec.t === "x-sx-file") {
+          this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec, !this.#pairing?.stepUpRequired);
+        } else this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec as TrunkConversationRecord);
       }
       return;
     }
@@ -2705,6 +2708,8 @@ export class TrunkClient {
       sendMeasured: (record, current) =>
         active() && this.#sendRecord(conn, { ...record, ch }, { conversation: () => active() && current() }) ? conn.lastBodyBytes : 0,
       authorized: async () => active() && await this.#mayReadConversation(conn) && active(),
+      fileControlAllowed: () => active() && !this.#pairing?.stepUpRequired && !conn.catalogueInvalid &&
+        !conn.queryWait && this.#mayServeAutomatically(conn),
       close: () => { if (active()) this.closeChannel(ch); }
     };
 

@@ -20,3 +20,5 @@ export * from './link.js';
 export { TRUNK_TERM_IN_MAX_RAW_BYTES } from './wire.js';
 export * from './terminal.js';
 export * from './claude-change.js';
+export * from './session-files.js';
+export * from './session-options.js';

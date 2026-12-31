@@ -583,22 +583,28 @@ describe('RM-C §8 operational ownership closure', () => {
       'workstation/conversation/claude-turns.ts -> trunk/index.ts#SxData [static-import]',
       'workstation/conversation/history.ts -> trunk/index.ts#validateTrunkEnvelope,trunkRecordJcsBytes,TRUNK_DAY1_RECORD_MAX_BYTES [static-import]',
       // Conversation ingress validates Claude frames before dispatch.
-      'workstation/conversation/index.ts -> trunk/index.ts#isClaudeFrame,isSxRecord,isSxWatch [static-import]',
+      'workstation/conversation/index.ts -> trunk/index.ts#isClaudeFrame,isSessionFileRequest,isSessionOptionsQuery,isSxRecord,isSxWatch,SessionFileRequest,SessionFilesOption [static-import]',
       'workstation/conversation/journal.ts -> trunk/index.ts#acceptsSxWatch,isSxRecord,SxPermission,SxQualification,SxWatch,TRUNK_DAY1_RECORD_MAX_BYTES,trunkRecordJcsBytes [static-import]',
+      'workstation/conversation/session-file-text.ts -> trunk/index.ts#SESSION_FILE_TEXT_BYTES,TRUNK_TERM_IN_MAX_RAW_BYTES,SessionFileRefusal,SessionFileType [static-import]',
       // The session stream routes typed Claude queries and orders to the station coordinator.
       'workstation/conversation/stream.ts -> trunk/index.ts#ClaudeInbound,SxPermission,SxWatch [static-import]',
       'workstation/conversation/wait-notices.ts -> trunk/index.ts#SxPermission [static-import]',
       // Screen output validates outgoing station frames before publishing.
       'workstation/conversation/wire-screen.ts -> trunk/claude-change.ts#isClaudeFrame [static-import]',
-      'workstation/conversation/wire-screen.ts -> trunk/index.ts#isSxRecord,sanitizeTrunkLabel,trunkLabelJcsBytes,trunkLabelUtf8Bytes,SxEvent [static-import]',
+      'workstation/conversation/wire-screen.ts -> trunk/index.ts#isSessionFileResponse,isSessionOptionsState,isSxRecord,sanitizeTrunkLabel,trunkLabelJcsBytes,trunkLabelUtf8Bytes,SxEvent [static-import]',
       'workstation/conversation/wire-text.ts -> trunk/index.ts#SxData,SxEvent [static-import]',
       'workstation/link/node-adapter.ts -> trunk/index.ts#createTrunkLinkOwner,TrunkAttachmentScope,TrunkInboundResult,TrunkLinkCapability,TrunkLinkOwner,TrunkLinkPhase,TrunkLinkTermination,TrunkOutboundResult,TrunkTransport [static-import]',
+      'workstation/local/h2a/runtime/remote-agent/file-directory.ts -> trunk/index.ts#sessionFileId,sessionFileName [static-import]',
+      'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SESSION_FILE_MAX_BYTES,SESSION_FILE_MAX_COUNT,SESSION_FILE_PIECE_BYTES,SESSION_IMAGE_MAX_BYTES,SessionFilePiece,SessionFileRefusal,SessionFileReply,SessionFileStart,SessionFileType [static-import]',
+      'workstation/local/h2a/runtime/remote-agent/file-types.ts -> trunk/index.ts#SessionFileType [static-import]',
+      'workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts -> trunk/index.ts#SESSION_FILE_MAX_BYTES,SESSION_FILE_MAX_COUNT,SessionFileReply,SessionFilesOption [static-import]',
       // Type only: the terminal input adapter uses the shared order, outcome and refusal types.
       'workstation/local/h2a/runtime/remote-agent/terminal-input.ts -> trunk/claude-change.ts#ClaudeFinal,ClaudeOrder,ClaudeRefusal [static-import]',
       // The trunk client recognizes validated Claude frames for relay.
       'workstation/local/h2a/runtime/remote-agent/trunk-client.ts -> trunk/claude-change.ts#isClaudeFrame [static-import]',
       // The relay contract uses the shared frame validator and byte bound.
       'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/claude-change.ts#CLAUDE_FRAME_BYTES,isClaudeFrame [static-import]',
+      'workstation/local/h2a/runtime/remote-agent/types.ts -> trunk/index.ts#sessionFileId [static-import]',
       // The portfolio record keeps its names within the bounds of the row labels.
       'workstation/portfolio/record.ts -> trunk/index.ts#trunkLabelJcsBytes,trunkLabelUtf8Bytes,TRUNK_LABEL_MAX_JCS_BYTES,TRUNK_LABEL_MAX_UTF8_BYTES [static-import]',
       // The picker maps terminal rows to the contract’s model names and effort tokens.
