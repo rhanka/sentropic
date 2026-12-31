@@ -28,6 +28,7 @@
 - [x] **Conditional Paths**:
   - [x] `.github/workflows/**`
   - [x] `packages/remote/Makefile`
+  - [x] `scripts/ci/ci-expected-results.test.mjs`
 - [x] **Exception process**:
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
@@ -35,7 +36,7 @@
 
 - [x] BRJOIN-EX1. Integrate the offline comments lot so the API can qualify both packages together. Adds the Comments package scope and keeps the existing Mesh packaging scope. Rollback is a revert of the comments merge and the joint qualification commits.
 
-- [x] BR1457-EX2. Order Comments publication after Cluster Mesh when both candidates publish, so the widened peer range ships first. Comments-only publications retain their existing gate. Rollback is removing the added job dependency and condition from `.github/workflows/ci.yml`.
+- [x] BR1457-EX2. Order Comments publication after Cluster Mesh when both candidates publish, so the widened peer range ships first. Comments-only publications retain their existing gate. The workflow contract tests cover the dependency for joint publication and the independent Comments path. Rollback is reverting the dependency, condition and assertions.
 
 - [x] BR1457-EX3. Add Git to the disposable Remote test images so the wire and page tests use real linked worktrees. Production images keep their current base. Rollback is reverting the test image targets and Git fixture together.
 
