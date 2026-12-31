@@ -345,7 +345,7 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
         });
         if (active.length === 1) {
           const event = events[findClaimIndex(active[0]!)];
-          const holder = recoverClaim(event, inWorkspace, catalogue.previous);
+          const holder = event?.instance && sameSeatedTool(event, event.instance, inWorkspace, catalogue.previous);
           if (holder) return { ...snapshot, conductor: holder.instance, holder, event };
         }
       }
@@ -446,18 +446,4 @@ type ClaimEvidence = { agentProcessIdentity?: Record<string, unknown> };
 function isProvenDead(event?: ConductorClaimEvent): boolean {
   const proof = proveClaimHolderDeath(event?.providerEvidence as ClaimEvidence | undefined);
   return proof !== "unknown" && proof !== "alive";
-}
-
-function recoverClaim(event: ConductorClaimEvent | undefined, sessions: readonly H2ASession[], previous?: CatalogueSeatProof) {
-  if (!event?.instance || !event.providerEvidence) return;
-  const recovered = sameSeatedTool(event, event.instance, sessions, previous);
-  if (recovered) return recovered;
-  const matches = sessions.filter(s => canonicalAddress(s.instance) === canonicalAddress(event.instance!));
-  if (matches.length !== 1) return;
-  const holder = matches[0]!;
-  if (holder.sessionId !== event.sessionId || holder.providerTransport !== "stdio" ||
-      JSON.stringify(holder.providerEvidence) !== JSON.stringify(event.providerEvidence)) return;
-  const tool = toolProcess(holder);
-  const recorded = (event.providerEvidence as ClaimEvidence).agentProcessIdentity;
-  if (tool && recorded?.bootId === holder.bootId && recorded.pid === tool.pid && recorded.startTime === tool.startTime) return holder;
 }

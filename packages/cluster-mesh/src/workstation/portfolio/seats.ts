@@ -36,9 +36,11 @@ export type ReadSeats = (rows: readonly SeatRow[], signal: AbortSignal, receive:
 
 const REFRESH_MS = 30_000;
 const RETAIN_MS = 5 * 60_000;
+// Allow time for two catalogue polls and coalescing within the ten-second display limit.
+const JOURNAL_GRACE_MS = 5_500;
 const keyOf = (row: SeatRow) => JSON.stringify([row.nativeId, row.pid, row.identity, row.folder, row.repoFolder, row.labelled]);
 const unread = { conducts: false, unread: true };
-type Snapshot = { key: string; stamp: string; at: number; reading: SeatReading; repoId?: string };
+type Snapshot = { key: string; stamp: string; at: number; reading: SeatReading; repoId?: string; changedAt?: number };
 
 function journalStamp(path: string): string {
   const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
@@ -145,12 +147,15 @@ export class SeatReader {
     }
     if (this.unavailableStamp === stamp && this.readStamp !== stamp)
       return new Map(catalogueSids.map(sid => [sid, unread]));
-    return new Map([...keys].map(([sid, key]) => {
+    return new Map<string, SeatPlacement>([...keys].map(([sid, key]) => {
       const seat = this.snapshot.get(sid);
       if (seat?.key !== key || now - seat.at >= RETAIN_MS || seat.reading.unread ||
           (this.unavailableStamp === stamp && stamp !== seat.stamp))
         return [sid, unread];
-      return [sid, { repoId: seat.repoId, conducts: stamp === seat.stamp && seat.reading.conducts && this.stillRuns(seat.reading) }];
+      const current = stamp === seat.stamp;
+      if (!current) seat.changedAt ??= now;
+      const refreshing = this.pending && seat.changedAt !== undefined && now - seat.changedAt < JOURNAL_GRACE_MS;
+      return [sid, { repoId: seat.repoId, conducts: (current || !!refreshing) && seat.reading.conducts && this.stillRuns(seat.reading) }];
     }));
   }
 }

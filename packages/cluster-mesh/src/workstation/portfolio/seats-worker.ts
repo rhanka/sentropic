@@ -1,6 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { conductorSnapshot, type CatalogueSeatProof } from '../local/h2a/runtime/governance/conductor.js';
-import { safeRealpath, type LocalRepoBinding } from '../local/h2a/runtime/onboarding-core.js';
+import { findEnclosingGitRoot, safeRealpath, type LocalRepoBinding } from '../local/h2a/runtime/onboarding-core.js';
 import { seatBindings } from './seats-git.js';
 import type { SeatBatch, SeatReading, SeatRow } from './seats.js';
 
@@ -31,7 +31,7 @@ export function seatBatchReader(root: string, bind = seatBindings()) {
       else if (view.live) previous.delete(folder.gitCommonDir);
       return { view, proof };
     }
-    const result = new Map(await Promise.all(rows.map(async (row): Promise<[string, SeatReading]> => {
+    const readRow = async (row: SeatRow): Promise<[string, SeatReading]> => {
       const [folder, listed] = await Promise.all([resolve(row.folder), resolve(row.repoFolder ?? row.folder)]);
       let reading: SeatReading = unavailable;
       if (folder && listed && !folder.isLinkedWorktree && !listed.isLinkedWorktree && listed.gitCommonDir === folder.gitCommonDir) {
@@ -47,9 +47,22 @@ export function seatBatchReader(root: string, bind = seatBindings()) {
           ...(proof ? { tool: proof.tool } : {}),
         };
       }
-      receive(new Map([[row.sid, reading]]));
       return [row.sid, reading];
-    })));
+    };
+    const groups = new Map<string, SeatRow[]>();
+    for (const row of rows) {
+      const path = row.repoFolder ?? row.folder;
+      const real = safeRealpath(path);
+      const group = (real && findEnclosingGitRoot(real)) ?? path;
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group)!.push(row);
+    }
+    const batches = await Promise.all([...groups.values()].map(async group => {
+      const entries = await Promise.all(group.map(readRow));
+      receive(new Map(entries));
+      return entries;
+    }));
+    const result = new Map(batches.flat());
     for (const repository of previous.keys()) if (!repositories.has(repository)) previous.delete(repository);
     return result;
   };

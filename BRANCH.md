@@ -12,6 +12,8 @@
   - [x] `BRANCH.md`
   - [x] `packages/cluster-mesh/**`
   - [x] `packages/remote/package.json`
+  - [x] `packages/remote/tests/portfolio-path.test.ts`
+  - [x] `packages/remote/tests/portfolio-path-limits.test.ts`
   - [x] `package-lock.json`
   - [x] `api/package-lock.json`
 - [x] **Forbidden Paths (must not change in this branch)**:
@@ -56,6 +58,10 @@
   - [x] Bound proof retention and refresh placement on journal changes in `portfolio-facts.spec.ts`.
   - [x] Check holder continuity, release and isolated Git reads in `conductor-view.spec.ts`.
   - [x] Check capture proof and seat-derived roles independently in `kernel-gate.spec.ts`.
+- [x] **Lot R3 — Seat refresh**
+  - [x] Keep a running conductor through a short journal refresh and publish a seat move in one repository batch.
+  - [x] Verify refresh, failure and contested claims with distinct agent and tool identities.
+  - [x] Document reconnect behavior after an agent restart.
 - [ ] **Version and final validation**
   - [x] Align published package metadata, pins and packaging fixture locks.
   - [x] Run targeted workstation checks.

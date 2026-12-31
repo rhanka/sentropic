@@ -185,7 +185,7 @@ function fixture() {
     providerTransport: 'stdio', providerEvidence: {
       host: 'muse', cwd: path, sessionClass: 'human', origin: [], launchId: 'launch',
       attachmentId: 'attachment', attemptId: 'fixture', agentProcessIdentity: {
-        machineId: 'fixture', bootId: proc.boot, pidNamespace: '10', nsNet: '11', pid: cli, startTime: 120,
+        machineId: 'a1'.repeat(16), bootId: proc.boot, pidNamespace: '10', nsNet: '11', pid: owner, startTime: 140,
       },
     },
   };
@@ -573,14 +573,19 @@ it('keeps the one proven running claimant only when the other claimant is proven
     ...first, revision: createHash('sha256').update(bytes).digest('hex'), decisionId: 'other',
     instance: 'muse:fixture:555555555555', sessionId: 'other',
     providerEvidence: { ...first.providerEvidence, agentProcessIdentity: {
-      ...first.providerEvidence.agentProcessIdentity, machineId, bootId: '01234567-89ab-cdef-0123-456789abcdef',
+      ...first.providerEvidence.agentProcessIdentity, pid: otherKeeper, machineId,
+      bootId: '01234567-89ab-cdef-0123-456789abcdef',
     } },
   }) + '\n');
   const seat = seatInput(opts.workspacePath);
+  const unknown = seatBatchReader(opts.root);
+  const ended = seatBatchReader(opts.root);
+  expect((await unknown([seat])).get(seat.sid)?.conducts).toBe(true);
+  expect((await ended([seat])).get(seat.sid)?.conducts).toBe(true);
   append('b2'.repeat(16));
-  expect((await readSeats(opts.root, [seat])).get(seat.sid)?.conducts).toBe(false);
+  expect((await unknown([seat])).get(seat.sid)).toMatchObject({ conducts: false, unread: true });
   append('a1'.repeat(16));
-  expect((await readSeats(opts.root, [seat])).get(seat.sid)?.conducts).toBe(true);
+  expect((await ended([seat])).get(seat.sid)?.conducts).toBe(true);
 });
 
 it('drops the holder when its seat is given back even though the same tool still runs', async () => {
@@ -602,6 +607,9 @@ it('reuses a Git identity after refresh and publishes other repositories before 
   const { opts } = fixture();
   vi.setSystemTime(now);
   const seat = seatInput(opts.workspacePath);
+  const subfolder = join(seat.folder, 'subfolder');
+  mkdirSync(subfolder);
+  const beside = { ...seat, sid: 'beside', nativeId: 'h2a-beside', folder: subfolder };
   const broken = { ...seat, sid: 'broken', folder: scratch };
   let fail!: () => void;
   const binding = vi.fn(async (path: string, machine: string) => path === broken.folder
@@ -609,15 +617,16 @@ it('reuses a Git identity after refresh and publishes other repositories before 
     : resolveLocalRepoBinding(path, machine));
   const read = seatBatchReader(opts.root, seatBindings(binding));
   const receive = vi.fn();
-  const waiting = read([broken, seat], receive);
+  const waiting = read([broken, seat, beside], receive);
   await vi.waitFor(() => expect(receive).toHaveBeenCalledWith(new Map([
     [seat.sid, expect.objectContaining({ conducts: true })],
+    [beside.sid, expect.objectContaining({ conducts: false })],
   ])));
   expect(receive).toHaveBeenCalledOnce();
   fail();
   expect((await waiting).get(broken.sid)).toEqual({ conducts: false, unread: true });
   expect((await read([seat])).get(seat.sid)?.conducts).toBe(true);
-  expect(binding).toHaveBeenCalledTimes(2);
+  expect(binding).toHaveBeenCalledTimes(3);
 });
 
 it('projects a signed operator grant and refuses a torn keyring without locking', () => {

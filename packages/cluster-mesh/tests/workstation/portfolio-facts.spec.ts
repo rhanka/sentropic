@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -112,18 +112,60 @@ it('keeps an unchanged proven seat through timeouts and reports a failure once',
   expect(result()).toBe(false);
 });
 
-it('keeps placement while the journal changes and withholds identifiers while it is unavailable', async () => {
-  const { journal, row, read, reader } = seatSandbox();
+it('keeps the visible placement on an unrelated journal append', async () => {
+  const { journal, rows, read, reader } = seatSandbox();
+  const seats = reader();
+  const result = () => seats.collect(rows);
+  await vi.waitFor(() => expect(result().get('n-1')?.conducts).toBe(true));
+  const before = result();
+  let reply!: (batch: Map<string, SeatReading>) => void;
+  read.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  appendFileSync(journal, '\n{"workspaceId":"another-repository"}\n');
+  expect(result()).toEqual(before);
+  reply(new Map(rows.map(row => [row.sid, { repository: row.folder, conducts: row.sid === 'n-1' }])));
+  await vi.waitFor(() => expect(result()).toEqual(before));
+});
+
+it('moves the role in one update while keeping the repository in place', async () => {
+  const { journal, rows, read, reader } = seatSandbox();
+  const seats = reader();
+  const visible = () => [...seats.collect(rows.slice(0, 2)).values()];
+  await vi.waitFor(() => expect(visible().map(row => row.conducts)).toEqual([true, false]));
+  const repoIds = visible().map(row => row.repoId);
+  let reply!: (batch: Map<string, SeatReading>) => void;
+  read.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  appendFileSync(journal, '\n{"workspaceId":"atlas","instance":"second-holder"}\n');
+  expect(visible().map(row => row.conducts)).toEqual([true, false]);
+  reply(new Map(rows.slice(0, 2).map(row => [row.sid, { repository: row.folder, conducts: row.sid === 'n-2' }])));
+  await vi.waitFor(() => expect(visible().map(row => row.conducts)).toEqual([false, true]));
+  expect(visible().map(row => row.repoId)).toEqual(repoIds);
+});
+
+it('keeps a pending role only while the tool runs and for less than ten seconds', async () => {
+  const { journal, row, read, reader, later, alive } = seatSandbox();
   const seats = reader();
   const result = () => seats.collect([row]).get(row.sid);
   await vi.waitFor(() => expect(result()?.conducts).toBe(true));
   const repoId = result()?.repoId;
-  let reply!: (batch: Map<string, SeatReading>) => void;
-  read.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
-  writeFileSync(journal, 'a different journal stamp');
-  await vi.waitFor(() => expect(result()).toEqual({ conducts: false, repoId }));
-  reply(new Map([[row.sid, { repository: row.folder, conducts: true }]]));
-  await vi.waitFor(() => expect(result()).toEqual({ conducts: true, repoId }));
+  read.mockImplementationOnce(() => new Promise(() => {}));
+  appendFileSync(journal, '\nchanged');
+  expect(result()).toEqual({ conducts: true, repoId });
+  alive.mockReturnValue(false);
+  expect(result()).toEqual({ conducts: false, repoId });
+  alive.mockReturnValue(true);
+  later(4_000);
+  appendFileSync(journal, '\nchanged again');
+  expect(result()).toEqual({ conducts: true, repoId });
+  later(6_000);
+  expect(result()).toEqual({ conducts: false, repoId });
+  seats.clear();
+});
+
+it('withholds identifiers when the journal is absent or invalid', async () => {
+  const { journal, row, reader } = seatSandbox();
+  const seats = reader();
+  const result = () => seats.collect([row]).get(row.sid);
+  await vi.waitFor(() => expect(result()?.conducts).toBe(true));
   rmSync(journal);
   expect(result()).toEqual({ conducts: false, unread: true });
   const seated: PortfolioRecord = { ...record, workspaces: [{ id: 'garden', portfolioId: 'tools', label: 'garden', order: 0,
