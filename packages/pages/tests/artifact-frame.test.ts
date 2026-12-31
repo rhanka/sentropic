@@ -2236,6 +2236,62 @@ test('phone selection keeps a compact sheet until confirmation and supports repe
   await sheet.waitFor({ state: 'hidden' });
 });
 
+test('phone selection outline follows inner-container and page scrolls of a diagram card', async t => {
+  const published = Buffer.from(`<!doctype html><head><meta name="viewport" content="width=device-width,initial-scale=1">${readerAgentTag}<style>
+    body { margin: 0; font: 16px/1.5 system-ui, sans-serif; }
+    .spacer { height: 900px; }
+    .diagram { height: 260px; overflow: auto; border: 1px solid #999; }
+    .diagram-inner { height: 900px; padding: 12px; }
+    .card { border: 2px solid #333; padding: 16px; margin: 0 0 12px; background: #eee; }
+  </style></head><body>
+  <div class="spacer">Spacer</div>
+  <div class="diagram"><div class="diagram-inner">
+    <article class="card" aria-label="Étape A"><h3>Start</h3><p>First step</p></article>
+    <article class="card" aria-label="Étape B"><h3>Middle</h3><p>Second step</p></article>
+  </div></div>
+  <div class="spacer">Spacer</div></body>`);
+  const { page } = await openCommentsProbe(t, {
+    anchor: 'aid', lifecycle: 'open', selection: true, openThreads: 0, published,
+    viewport: { width: 390, height: 844 },
+  });
+  await addFromBar(page);
+  const frame = page.frameLocator('.published-page');
+  const card = frame.getByRole('article', { name: 'Étape A' });
+  await card.click({ position: { x: 8, y: 8 } });
+  const dialog = page.getByRole('dialog', { name: 'Nouveau commentaire' });
+  await dialog.getByRole('button', { name: 'Commenter', exact: true }).waitFor();
+  const mark = page.locator('.review-marks rect');
+  await mark.waitFor();
+  const followed = async (before: { markY: number; cardY: number; height: number }) => {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const nowMark = await mark.boundingBox();
+      const nowCard = await card.boundingBox();
+      if (nowMark && nowCard &&
+          Math.abs((nowMark.y - before.markY) - (nowCard.y - before.cardY)) <= 2 &&
+          Math.abs(nowMark.height - before.height) <= 2) return { nowMark, nowCard };
+      await page.waitForTimeout(100);
+    }
+    throw new Error('selection outline did not follow its card');
+  };
+  const firstMark = await mark.boundingBox();
+  const firstCard = await card.boundingBox();
+  assert.ok(firstMark && firstCard);
+  const before = { markY: firstMark.y, cardY: firstCard.y, height: firstMark.height };
+  // Scroll the diagram's own container: the card stays partly visible and
+  // the outline must move by exactly the card's displacement.
+  await frame.locator('.diagram').evaluate(node => { node.scrollTop = 60; });
+  const inner = await followed(before);
+  assert.ok(Math.abs((inner.nowCard.y - before.cardY) + 60) <= 2, `card moved ${inner.nowCard.y - before.cardY}`);
+  // Scroll the page itself: the diagram and its outline leave together.
+  const mid = { markY: inner.nowMark.y, cardY: inner.nowCard.y, height: inner.nowMark.height };
+  await frame.locator('html').evaluate(() => window.scrollBy(0, 300));
+  const paged = await followed(mid);
+  assert.ok(Math.abs((paged.nowCard.y - mid.cardY) + 300) <= 2, `card moved ${paged.nowCard.y - mid.cardY}`);
+  await dialog.getByRole('button', { name: 'Commenter', exact: true }).click();
+  await dialog.getByRole('textbox').waitFor();
+});
+
 test('coincident threads have distinct pins and only the current selection is outlined', async t => {
   const { page } = await openCommentsProbe(t, { anchor:'aid', lifecycle:'open', selection:true, openThreads:2 });
   const pins = page.locator('button.st-review-pin');
