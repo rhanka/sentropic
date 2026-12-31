@@ -101,7 +101,8 @@
   @media (any-pointer: coarse) {
     button { position: relative; min-width: 44px; }
     button::after { content: ''; position: absolute; inset: -4px 0 -8px; }
-    button.icon-only { width: 44px; height: 44px; margin: -4px -6px -8px; }
+    /* The menu loops when its trigger is nearer than 8 px to the edge (design system 0.75.2). The mark keeps its place. */
+    button.icon-only { justify-content: flex-start; width: 44px; height: 44px; margin: -4px -12px -8px 0; padding-inline-start: 8px; }
     button.icon-only::after { content: none; }
     :global(.remote-setting-menu [role=option]) { min-height: 44px; }
   }
