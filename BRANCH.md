@@ -48,7 +48,7 @@
   - [x] Implement questions and answer history.
   - [x] Implement reference and document-set validation and resolution.
   - [x] Bind structured choices and exclude imported attribution.
-  - [ ] Check `packages/comments/tests/document-blocks.spec.ts` and `packages/comments/tests/decision-answer-choice.spec.ts`.
+  - [x] Check `packages/comments/tests/document-blocks.spec.ts` and `packages/comments/tests/decision-answer-choice.spec.ts`.
 - [ ] **Lot 3 — Validation**
   - [ ] Bump the package and align version references.
   - [ ] Open the labelled draft pull request and check CI.
