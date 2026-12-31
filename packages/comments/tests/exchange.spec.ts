@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   EXCHANGE_LIMITS, ExchangeError, makeShareable, mergeExchange, planImport, readExchange, writeExchange,
   type DocumentView, type ExchangeFile,
@@ -26,6 +26,24 @@ describe('exchange YAML', () => {
     }
     expect(() => writeExchange({ ...file, removed: Number.MAX_SAFE_INTEGER + 1 }))
       .toThrow(expect.objectContaining({ code: 'invalid' }));
+  });
+
+  it('rejects an overlong removal count before numeric conversion', () => {
+    const count = '9'.repeat(200);
+    const source = fixture('full').replace('output: full', 'output: shareable\nremoved: ' + count);
+    const convert = vi.fn();
+    vi.stubGlobal('Number', new Proxy(Number, {
+      apply(target, receiver, args) {
+        if (args[0] === count) convert(count);
+        return Reflect.apply(target, receiver, args);
+      },
+    }));
+    try {
+      expect(() => readExchange(source)).toThrow(expect.objectContaining({ code: 'invalid', path: 'removed' }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(convert).not.toHaveBeenCalled();
   });
 
   it.each([
