@@ -2,6 +2,7 @@
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { KeyRefused, type Models } from '../../../../src/workstation/agent-terminal/models/index.js';
 import { userConfigFile } from '../../../../src/workstation/agent-terminal/models/config.js';
 import { isTrusted, projectInstructions } from '../../../../src/workstation/agent-terminal/terminal/trust.js';
 import type { SessionRow } from '../../../../src/workstation/agent-terminal/types.js';
@@ -96,6 +97,29 @@ it('asks for the Mistral API key when no model can serve and then opens a sessio
   expect(desk.did).toContain('import Mistral key');
   expect(desk.did).toContain('mistral-a <- hello');
   expect(desk.out).not.toContain('test-mistral-key');
+});
+
+it.each(['r', ''])('handles startup inventory failures and a refused replacement key with %j', async retry => {
+  let attempts = 0;
+  const kept: string[] = [];
+  const models: Models = {
+    ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {}, find: async () => null,
+    async models() {
+      if (++attempts === 1) throw new Error('Gateway returned HTTP 503');
+      return kept.length ? desk.rows : [row('mistral-a', 'mistral', 'login')];
+    },
+    async importKey(key) {
+      if (key === 'wrong') throw new KeyRefused('Mistral refused the credentials (HTTP 401).');
+      kept.push(key);
+    },
+  };
+  desk.parts = { models };
+  desk.typed = ['', retry, 'wrong', 'good', '1', '', 'hello'];
+  expect(await desk.run()).toBe(retry ? 0 : 1);
+  expect(desk.out).toContain('HTTP 503');
+  expect(desk.prompts.filter(prompt => prompt.includes('hidden'))).toHaveLength(retry ? 2 : 0);
+  expect(kept).toEqual(retry ? ['good'] : []);
+  if (retry) expect(desk.did).toContain('mistral-a <- hello');
 });
 
 it('offers the last session, and keeps its model', async () => {

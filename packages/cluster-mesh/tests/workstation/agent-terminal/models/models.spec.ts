@@ -51,4 +51,23 @@ it('reports the status of direct Mistral models from account state and authentic
   await expect(models.models()).rejects.toThrow(TEXTS.modelsUnreadable);
   inventory.mockImplementationOnce(async () => new Response('Invalid JSON'));
   await expect(models.models()).rejects.toThrow(TEXTS.modelsUnreadable);
+  inventory.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  expect(await models.find(offered)).toMatchObject({ state: 'login' });
+});
+
+it('verifies keys with Mistral before persisting them', async () => {
+  const importKey = vi.fn(async (_key: string) => {});
+  const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 })).mockResolvedValueOnce(Response.json({ data: [] }));
+  vi.stubGlobal('fetch', fetch);
+  const models = createModels({ folder: '/work', stateDir: '/state', idleMs: 0, gateway: {
+    importKey, accounts: async () => [], ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+  } });
+  await expect(models.importKey('wrong')).rejects.toThrow('HTTP 403');
+  await expect(models.importKey('offline')).rejects.toThrow('HTTP 503');
+  expect(importKey).not.toHaveBeenCalled();
+  await models.importKey(' good ');
+  expect(importKey.mock.calls).toEqual([['good']]);
+  expect(fetch).toHaveBeenLastCalledWith('https://api.mistral.ai/v1/models',
+    expect.objectContaining({ headers: { authorization: 'Bearer good' }, redirect: 'error' }));
 });
