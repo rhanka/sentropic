@@ -1,7 +1,8 @@
-# Feature: Remote conductor on the repository line
+# feat(remote): one line per repository, its conductor
 
 ## Objective
-- [x] Implement S1 of SEAT.md sections 6 and 7 in the Remote pane.
+- [x] Open a known conductor from its repository line and keep other sessions below it.
+- [x] Show guidance for a missing role, offering only the available actions while the catalogue updates.
 
 ## Scope / Guardrails
 - [x] Use `tmp/conductor-line` on `feat/remote-conductor-line` based on PR 1443 at `1541373685`.
@@ -76,6 +77,7 @@
   - [x] Update `fleet-ui.test.ts` for structure, labels, search, inactive sessions and seat changes.
   - [x] Update `pane-tree.dom.spec.ts` for disclosure, keyboard focus, activation and keyed updates.
   - [x] Extend `pane.browser.ts` for 44 px touch targets and the four pane states in both sizes and themes.
+  - [x] Capture the open conductor, missing conductor, missing roles, two claims and away workstation at 390 and 1440 px in light and dark.
   - [x] Check the S1 design details in `pane.browser.ts`, including repository alignment, visible signs and a whole 12-character name.
   - [ ] Run the Remote and chat-ui DOM tests and verify the pane screenshot artifact in GitHub Actions.
   - [x] Cover the guidance, conflicts, offline behavior and keyboard focus in the Remote tests.

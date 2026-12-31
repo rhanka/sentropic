@@ -19,11 +19,13 @@ for (const width of [390, 1440]) {
       const soloRepository = 'Nuage Quartz';
       const lead = 'Vérifier les capteurs';
       const child = 'Confirmer le seuil';
+      const rival = 'Vérifier le redémarrage';
       const rows = {
         'fixture-lead': { name: lead, role: 'conductor', cliHost: 'codex', workStatus: 'working' },
         'fixture-child': { name: child, parentSid: 'fixture-lead', workStatus: 'waiting' },
+        'fixture-rival': { name: rival, role: 'conductor', cliHost: 'muse', workStatus: 'working' },
         'fixture-solo': {
-          name: 'Observer les nuages', role: 'conductor', cliHost: 'codex', workStatus: 'working',
+          name: 'Observer les nuages', role: 'conductor', cliHost: 'codex', workStatus: 'waiting',
           workspaceId: 'ws-fixture-cloud', workspaceName: soloRepository,
         },
       };
@@ -31,7 +33,8 @@ for (const width of [390, 1440]) {
         const parse = JSON.parse;
         JSON.parse = (text, reviver) => {
           const frame = parse(text, reviver);
-          if (frame?.t === 'cat.snapshot.part') for (const row of frame.rows) Object.assign(row, {
+          const sessions = frame?.t === 'cat.snapshot.part' ? frame.rows : frame?.t === 'cat.delta' ? frame.upserts : [];
+          for (const row of sessions) Object.assign(row, {
             workspaceName: repository, ...rows[row.sid as keyof typeof rows],
           });
           return frame;
@@ -116,16 +119,45 @@ for (const width of [390, 1440]) {
 
       await arrow.click();
       await childRow.waitFor();
-      desk.withdraw('fixture-child');
-      await arrow.waitFor({ state: 'detached' });
-      assert.equal(await name.getAttribute('data-below'), null);
-      await shot('alone');
+      assert.equal(desk.all('term.open').length, 0);
+      await name.press('Enter');
+      assert.equal((await desk.opening()).sid, 'fixture-lead');
+      await page.locator('#conversation:visible').waitFor();
+      await shot('conductor-open');
 
-      desk.list(['fixture-child']);
+      desk.list(['fixture-child', 'fixture-solo']);
       await childRow.waitFor();
-      assert.equal(await name.getAttribute('data-lead'), null);
-      assert.equal(await name.getAttribute('aria-label'), repository);
+      assert.equal(await name.getAttribute('data-tool'), null);
+      assert.equal(await name.getAttribute('aria-label'), `${repository} · Pas de conductor`);
+      await name.press('Enter');
+      const panel = page.locator('#main-panel [slot=empty]');
+      const heading = panel.getByRole('heading', { name: repository, exact: true });
+      await heading.waitFor();
+      assert.equal(await heading.evaluate(node => node === document.activeElement), true);
+      const oneCommand = async (command: string) => {
+        assert.deepEqual(await panel.locator('code').allTextContents(), [command]);
+        assert.equal(await panel.getByRole('button', { name: 'Copier', exact: true }).count(), 1);
+      };
+      await panel.getByText(messages['repository.unknown'].fr, { exact: true }).waitFor();
+      await oneCommand("h2a remote on 'SESSION_NAME' --confirm on");
       await shot('no-conductor');
+
+      desk.withdraw('fixture-solo');
+      await panel.getByText(messages['repository.roles'].fr, { exact: true }).waitFor();
+      await oneCommand('cluster-mesh portfolio names on');
+      await shot('roles-not-given');
+
+      desk.list(['fixture-child', 'fixture-lead', 'fixture-rival']);
+      await panel.getByText(messages['repository.disputed'].fr, { exact: true }).waitFor();
+      assert.deepEqual((await panel.getByRole('button').allTextContents()).sort(), [lead, rival].sort());
+      assert.equal(await panel.locator('code').count(), 0);
+      assert.equal(desk.all('term.open').length, 1);
+      await shot('two-conductors');
+
+      desk.drop();
+      await panel.getByText(messages['repository.away'].fr, { exact: true }).waitFor();
+      assert.equal(await panel.getByRole('button').count(), 0);
+      await shot('workstation-away');
     });
   }
 }
@@ -354,14 +386,14 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
   await draft.fill('Still writing', { timeout: 5000 });
   await thread.evaluate(el => { el.scrollTop = 100; });
   const sessions = page.getByRole('button', { name: messages['pane.navigation'].en, exact: true });
-  const workspace = pane.getByRole('button', { name: /^sentropic(, |$)/ });
+  const workspace = pane.getByRole('button', { name: /^sentropic · / });
   const activity = pane.locator('[data-zone=activity]');
   const decisions = pane.getByRole('button', { name: messages['pane.decisions'].en, exact: true });
   for (const returnBy of ['escape', 'same']) {
     await sessions.tap();
     assert.equal(await row.getAttribute('aria-current'), 'true');
     await activity.getByText(names.en[4], { exact: true }).waitFor();
-    await workspace.tap();
+    await pane.getByRole('button', { name: 'Collapse sentropic', exact: true }).tap();
     assert.equal(await workspace.getAttribute('aria-current'), 'true');
     assert.equal(await row.count(), 0);
     await pane.getByRole('button', { name: 'Expand sentropic', exact: true }).tap();
