@@ -1,0 +1,41 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Result: for each id, the greater record in canonical JSON order ("fine" after "broken", "gdn-ll4ocx" after "gdn-4dax7a").
+# The check screen shows both: different 2.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 4bf7dab8-325d-4f23-b004-3e5494d95ad6
+    created: 2027-03-13T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: document
+    messages:
+      - id: b179b05b-42e2-40e9-9ab2-1faebe25df7d
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-13T08:00:00.000Z
+        rev: 1
+        text: "The lid of the bin is fine."
+  - id: 88e6f5fb-c28b-4cd5-8ffe-e22035506a67
+    created: 2027-03-13T09:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-ll4ocx"
+      quote: "Bring seeds in paper bags, with the year written on them."
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: 840528a6-8311-4624-994d-c374358fcef1
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-13T09:00:00.000Z
+        rev: 1
+        text: "Is this still true?"
