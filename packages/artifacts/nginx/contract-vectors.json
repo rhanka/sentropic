@@ -37,6 +37,8 @@
   "vectors": [
     {"id":"ok-file","expect":"file"},
     {"id":"ok-range","set":{"X-Object-Range":"bytes=0-4"},"expect":"file"},
+    {"id":"bad-gzip-binary","set":{"X-Accel-Redirect":"@private_text_1","X-Object-Type":"application/octet-stream"},"expect":"refused"},
+    {"id":"bad-gzip-range","set":{"X-Accel-Redirect":"@private_text_1","X-Object-Type":"text/css","X-Object-Range":"bytes=0-4"},"expect":"refused"},
     {"id":"ok-download","set":{"X-Object-Disposition":"attachment; filename=\"file.txt\""},"expect":"file"},
     {"id":"ok-required-only","drop":["Vary","X-Frame-Options","Cross-Origin-Resource-Policy","Permissions-Policy"],"expect":"file"},
     {"id":"ok-body-not-sent","body":"LEAK of the application's body","expect":"file"},

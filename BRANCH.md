@@ -49,15 +49,24 @@
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
   - [x] `plan/NN-BRANCH_*.md`
-  - [x] `packages/cluster-mesh/**`
+  - [x] `packages/cluster-mesh/src/**`
 - [x] **Conditional Paths**:
   - [x] `.github/workflows/**`
+  - [x] `api/**`
+  - [x] `apps/instance/deploy/**`
+  - [x] `packages/artifacts/**`
+  - [x] `packages/cluster-mesh/tests/**`
+  - [x] `packages/llm-mesh/**`
+  - [x] `packages/pages/tests/nginx/run.sh`
+  - [x] `scripts/llm-model-equivalences/**`
 - [x] **Exception process**:
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
 - [x] BR3012s-EX1 permits `.github/workflows/ci.yml` to upload synthetic pane captures from the existing browser gate. Rollback removes the upload step.
 - [x] The owner approved chat-ui 1.6.0 for the conductor line. Its release metadata and Remote page archive pin are in scope.
+
+- [x] BR3012s-EX2 joins the reviewed Claude usage lot (#1450) and compressed files lot (#1455) for one check cycle and one merge. Rollback reverts the matching merge commit.
 
 ## AI Flaky tests
 - [x] Use synthetic fixtures with no AI provider.

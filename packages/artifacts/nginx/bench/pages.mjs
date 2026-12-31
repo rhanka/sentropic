@@ -1,4 +1,5 @@
 // Objects of the bench, and the search text of DESIGN.md section 6. A page is a latin1 string: one character, one byte.
+import { randomBytes } from "node:crypto";
 import { lower } from './lib.mjs';
 
 // The scripts inserted in a page: 1 KB like the real ones, with the characters that nginx or a header could spoil.
@@ -75,7 +76,12 @@ export const REFUSED = { 'refused-both.html': page('<!-- <head><title> -->\n<hea
   'refused-utf16.html': { html: '\xff\xfe' + Buffer.from('<head><p>x', 'utf16le').toString('latin1'), place: 14 } };
 
 export const PAGES = { ...CORPUS, ...ORDER, ...REFUSED, 'page.html': page('<!doctype html><head>@@<title>t</title></head><body>x</body>') };
+// Synthetic 2.1 MB page with inline images and repeated markup.
+export const CPU_PAGE = page('<!doctype html><head>@@<title>Bench</title></head><body>' +
+  '<img src="data:image/png;base64,' + randomBytes(550_000).toString('base64') + '">' +
+  '<p>Published content</p>'.repeat(59_000) + '</body>');
 export const FILES = { 'file.txt': 'hello-private-files\n', 'asset.js': '/* asset */'.padEnd(50_000, 'a'),
+  "asset.css": "p{color:blue}".repeat(100), "asset.json": "[]".repeat(600), "asset.svg": "<svg></svg>".repeat(100),
   'data.bin': Buffer.from(Array.from({ length: 300_000 }, (_, i) => i % 251)).toString('latin1') };
 /** A page of the store double whose search text starts n bytes further: the sweep that crosses every buffer edge of nginx. */
 export function padPage(key) {
