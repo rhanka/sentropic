@@ -1,4 +1,4 @@
-import type { Delivery, Refusal, SessionEvent, SessionPage, SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
+import type { Delivery, Refusal, SessionPage, SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
 import { browser } from '../browser.js';
 import type { PageCommand } from '../page/main.js';
 import { text } from '../panel/text.js';
@@ -10,18 +10,16 @@ import { samePage, type PageTarget } from './sites.js';
 export type Binding = Extract<PageCommand, { binding: unknown }>['binding'];
 export type PagePortOptions = { binding(record: SessionRecord): Promise<Binding>; start: SessionPagePort['start'] };
 type Active<T> = { target: PageTarget; sessionId: string; handle: T };
-const terminal = (event: SessionEvent) => event.type === 'done' || event.type === 'refused';
 
 export function createPageChannel() {
   const sending = new Map<number, Active<{ inputId: string; press: () => Promise<boolean> }>>();
-  const following = new Map<number, Active<{ watchId: string; enqueue: (event: SessionEvent) => void }>>();
   const accepts = (operation: Active<unknown> | undefined, target: PageTarget, session: unknown) =>
     operation?.sessionId === session && operation !== undefined && samePage(operation.target, target);
   const request = <T>(target: PageTarget, command: PageCommand) =>
     browser.tabs.sendMessage<T>(target.tabId, command, { documentId: target.documentId });
   const ping = (target: PageTarget) => request<{ ok?: boolean }>(target, { type: 'web-sessions:page', action: 'ping' });
-  const cancel = (target: PageTarget, operation?: 'send' | 'follow') => {
-    void request(target, { type: 'web-sessions:page', action: 'cancel', operation }).catch(() => undefined);
+  const cancel = (target: PageTarget, operation?: 'send' | 'follow', watchId?: string) => {
+    void request(target, { type: 'web-sessions:page', action: 'cancel', operation, watchId }).catch(() => undefined);
   };
 
   async function targetForTab(tabId: number, address: string): Promise<PageTarget> {
@@ -63,7 +61,7 @@ export function createPageChannel() {
 
   return {
     targetForTab,
-    locate,
+    locate, cancel,
     async command<T>(target: PageTarget, command: PageCommand) {
       await ensurePage(target);
       return request<T>(target, command);
@@ -71,11 +69,6 @@ export function createPageChannel() {
     revokeOutside(patterns: readonly string[] = []) {
       for (const operation of sending.values()) {
         if (!patterns.includes(sitePattern(operation.target.address) ?? '')) cancel(operation.target);
-      }
-      for (const operation of following.values()) {
-        if (patterns.includes(sitePattern(operation.target.address) ?? '')) continue;
-        cancel(operation.target);
-        operation.handle.enqueue({ type: 'refused', data: { reason: 'site_off' } });
       }
     },
     async receive(message: Record<string, unknown>, target: PageTarget): Promise<boolean> {
@@ -87,19 +80,11 @@ export function createPageChannel() {
         const current = await locate(target);
         return typeof current !== 'string' && samePage(current, target) && await send.handle.press();
       }
-      if (message.type === 'web-sessions:session-event') {
-        const follow = following.get(target.tabId);
-        const event = message.event as SessionEvent | undefined;
-        if (!follow || !accepts(follow, target, message.sessionId) || message.watchId !== follow.handle.watchId || !event
-          || !['content_delta', 'content_replace', 'done', 'refused'].includes(event.type)) return false;
-        follow.handle.enqueue(event);
-        return true;
-      }
       return false;
     },
-    port(options: PagePortOptions): SessionPagePort {
+    port(options: PagePortOptions, follow: SessionPagePort['follow']): SessionPagePort {
       return {
-        locate, start: options.start,
+        locate, start: options.start, follow,
         async reopen(record, signal) {
           const target = await locate(record);
           if (typeof target !== 'string') return;
@@ -140,49 +125,6 @@ export function createPageChannel() {
             });
             return 'disposition' in reply ? reply : { inputId: input.inputId, disposition: 'refused', reason: reply.reason };
           } finally { signal.removeEventListener('abort', abort); sending.delete(tabId); }
-        },
-        async *follow(target, record, cursor, signal) {
-          const { tabId } = target;
-          if (following.has(tabId)) { yield { type: 'refused', data: { reason: 'busy' } }; return; }
-          const events: SessionEvent[] = [];
-          let wake: (() => void) | undefined;
-          let finished = false;
-          let heartbeat: ReturnType<typeof setInterval> | undefined;
-          const abort = () => wake?.();
-          const enqueue = (event: SessionEvent) => {
-            if (events.length === 256) events.splice(0, events.length, { type: 'refused', data: { reason: 'site_changed' } });
-            else events.push(event);
-            wake?.();
-          };
-          const watchId = crypto.randomUUID();
-          following.set(tabId, { target, sessionId: record.id, handle: { watchId, enqueue } });
-          try {
-            await ensurePage(target);
-            const binding = await options.binding(record);
-            signal.throwIfAborted();
-            signal.addEventListener('abort', abort, { once: true });
-            const reply = await request<{ ok?: boolean; reason?: Refusal }>(target,
-              { type: 'web-sessions:page', action: 'follow', binding, cursor, watchId, labels: text.strip });
-            if (!reply.ok) { yield { type: 'refused', data: { reason: reply.reason ?? 'site_changed' } }; return; }
-            heartbeat = setInterval(() => {
-              void browser.tabs.get(tabId).then(async tab => {
-                if (tab.url !== target.address || !(await ping(target))?.ok) throw Error();
-              }).catch(() => enqueue({ type: 'refused', data: { reason: 'wrong_session' } }));
-            }, 2_000);
-            while (!signal.aborted) {
-              const next = events.shift();
-              if (!next) { await new Promise<void>(resolve => { wake = resolve; }); continue; }
-              finished = terminal(next);
-              yield next;
-              if (finished) return;
-            }
-            yield { type: 'refused', data: { reason: 'stopped' } };
-          } finally {
-            clearInterval(heartbeat);
-            signal.removeEventListener('abort', abort);
-            following.delete(tabId);
-            if (!finished) cancel(target, 'follow');
-          }
         },
         async stop(target, record) {
           await ensurePage(target);

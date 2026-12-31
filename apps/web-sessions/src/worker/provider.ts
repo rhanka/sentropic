@@ -3,6 +3,7 @@ import type {
   Delivery, Refusal, SendRequest, SessionEvent, SessionPage, SessionProvider, SessionRecord,
 } from '../../../../packages/llm-mesh/src/sessions/contract.js';
 import type { createSessionStore } from '../store/db.js';
+import { failureCode } from './follow-errors.js';
 import { samePage, type PageTarget } from './sites.js';
 
 export interface SessionPagePort {
@@ -36,17 +37,11 @@ export function createBrowserProvider({ descriptor, store, port, maxChars = 30_0
     const target = await port.locate(record);
     return typeof target !== 'string' && target.address !== record.address ? 'wrong_session' : target;
   }
-  async function readBound(record: SessionRecord, before?: string,
-    completion?: { target: PageTarget; metadata?: Record<string, unknown> }) {
+  async function readBound(record: SessionRecord, before?: string) {
     const target = checked<PageTarget>(await locate(record));
-    if (completion && !samePage(target, completion.target)) throw new Error('wrong_session');
     const page = await port.read(target, record, before);
     if (!samePage(target, checked<PageTarget>(await locate(record)))) throw new Error('wrong_session');
-    const metadata = completion?.metadata;
-    const state = metadata?.state === 'complete' ? 'complete' as const : 'doubtful' as const;
-    if (before === undefined) await store.savePage(record.id, metadata ? {
-      ...page, turns: page.turns.map(turn => turn.role === 'assistant' && turn.key === metadata.turnKey ? { ...turn, state } : turn),
-    } : page);
+    if (before === undefined) await store.savePage(record.id, page);
     return page;
   }
 
@@ -116,7 +111,8 @@ export function createBrowserProvider({ descriptor, store, port, maxChars = 30_0
           ? observed.inputId === inputId && observed.disposition === 'applied' ? observed : uncertain
           : refused(guardFailure ?? (observed.disposition === 'refused' ? observed.reason : 'site_changed'));
         return await journal.finish(delivery) ? delivery : await journal.delivery(inputId) ?? uncertain;
-      } catch {
+      } catch (error) {
+        if (!prepared && !pressing && failureCode(error) === 'storage_full') throw error;
         const delivery = pressing ? uncertain : refused(guardFailure ?? (combined.aborted ? 'stopped' : 'site_changed'));
         if (!prepared) return delivery;
         return await journal.finish(delivery).then(saved => saved ? delivery : uncertain, () => uncertain);
@@ -135,17 +131,8 @@ export function createBrowserProvider({ descriptor, store, port, maxChars = 30_0
         if (typeof target === 'string') { yield refused(target); return; }
         for await (const event of port.follow(target, record, cursor, combined)) {
           if (combined.aborted) { yield refused('stopped'); return; }
-          if (event.type === 'done') {
-            try { yield event; }
-            finally { await readBound(record, undefined, { target, metadata: event.data.metadata }).catch(() => {}); }
-            return;
-          }
-          const current = await locate(record);
-          if (combined.aborted) { yield refused('stopped'); return; }
-          if (typeof current === 'string') { yield refused(current); return; }
-          if (!samePage(target, current)) { yield refused('wrong_session'); return; }
           yield event;
-          if (event.type === 'refused') return;
+          if (event.type === 'refused' || event.type === 'done') return;
         }
       } catch { yield refused('site_changed'); }
       finally { operation.abort(); follows.delete(id); }
