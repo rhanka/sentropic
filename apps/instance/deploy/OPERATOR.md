@@ -11,6 +11,11 @@ Keep the existing entries first. In `sentropic-apps`, update the tier's hosts in
 
 ## Platform
 
+For own domains, set `PAGES_OWN_DOMAINS=pages-domains-preprod` in the preproduction render values. Use
+`pages-domains-prod` in production after the preproduction trial. The renderer adds `{domain}` to the existing
+Pages host array. The slot must have `PAGES_PUBLIC_BASE` with its tier's value above. Update the deployment
+validator to accept this option and host together. Omit the option to keep own domains disabled.
+
 Activate the Cloudflare zone for `pages-sent-tech.ca`, delegate its assigned name servers, and scope the cert-manager Cloudflare DNS-01 token and the `letsencrypt-prod` solver to that zone. Point DNS-only records for the exact and wildcard names below to the platform ingress.
 
 | Namespace | `pages-public-root` | `pages-public-content` | Certificate SANs |

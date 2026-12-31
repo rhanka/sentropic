@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { readRemoteConfig } from '../../../packages/remote/src/config/startup.ts';
 import { parsePagesPublicSettings } from '../../../packages/pages/server/validation.ts';
 import { parseReadPolicy } from '../../../packages/cluster-mesh/src/security/read-policy.ts';
-import { decode, parseConfig } from '../config.ts';
+import { anyDomain, decode, parseConfig } from '../config.ts';
 import { remoteSettings } from '../uses/remote.ts';
 import { filesPart, readNginxFiles } from './files.mjs';
 import { migration } from './migration.mjs';
@@ -38,13 +38,15 @@ const fields = ['REMOTE_OWNER_USER_ID', 'REMOTE_AUTH_ALLOWED_USER_IDS', 'REMOTE_
   'REMOTE_V1_EXPIRES_AT', 'REMOTE_UTC_ERROR_BOUND_MS'];
 const reportField = 'PAGES_REPORT_CONTACT';
 const policyField = 'PAGES_PUBLIC_READS_JSON';
+const domainsField = 'PAGES_OWN_DOMAINS';
 const placeholder = /(?:^|[._@-])(?:staged|gate|example|placeholder|dummy|change[-_]?me|replace[-_]?me|todo|tbd|from-the-receipt)(?:$|[._@-])|^0[-0]*$/i;
 
 function activation({ values, tier, rehearsal }) {
   let input;
   try { input = decode(readFileSync(values, 'utf8')); } catch { throw new Invalid('values'); }
   check(input && typeof input === 'object' && !Array.isArray(input), 'values');
-  for (const key of Object.keys(input)) check(fields.includes(key) || key === reportField, /^[A-Za-z_]\w*$/.test(key) ? key : 'values');
+  for (const key of Object.keys(input)) check(fields.includes(key) || key === reportField || key === domainsField,
+    /^[A-Za-z_]\w*$/.test(key) ? key : 'values');
   for (const key of fields) {
     check(typeof input[key] === 'string' && input[key].trim(), key);
     if (!rehearsal) check(!placeholder.test(input[key]), key);
@@ -56,12 +58,14 @@ function activation({ values, tier, rehearsal }) {
     check(typeof contact === 'string' && contact.trim(), reportField);
     if (!rehearsal) check(!placeholder.test(contact), reportField);
   }
-  return { controlValues: Object.fromEntries(fields.map(key => [key, input[key]])), contact };
+  const ownDomains = input[domainsField];
+  check(ownDomains === undefined || ownDomains === 'pages-domains-' + tier, domainsField);
+  return { controlValues: Object.fromEntries(fields.map(key => [key, input[key]])), contact, ownDomains };
 }
 
 function bundle(options) {
   const { tier, digest } = options;
-  const { controlValues, contact } = activation(options);
+  const { controlValues, contact, ownDomains } = activation(options);
   const preprod = tier === 'preprod';
   const example = preprod ? 'preproduction' : 'production';
   const data = decode(readFileSync(new URL('../examples/' + example + '.json', import.meta.url), 'utf8'));
@@ -82,6 +86,11 @@ function bundle(options) {
     site.options[reportField] = contact;
     try { parsePagesPublicSettings(site.hosts[0], site.options); }
     catch { throw new Invalid(reportField); }
+  }
+  if (ownDomains) {
+    site.options[domainsField] = ownDomains;
+    site.hosts.push(anyDomain);
+    site.refusedDomains = ['sent-tech.ca', 'pages-sent-tech.ca'];
   }
   const text = JSON.stringify(data);
   const config = parseConfig(text);

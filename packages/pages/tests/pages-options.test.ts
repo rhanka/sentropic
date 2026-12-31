@@ -94,6 +94,15 @@ test('a separate public domain requires a reporting address and must match the t
   assert.equal(parsePagesOptions({ ...artifacts, PAGES_PUBLIC_BASE: rawBase }).separateBase, undefined);
 });
 
+test('only a configured instance domain host can enable own domains', () => {
+  const enabled = { ...artifacts, PAGES_PUBLIC_BASE: rawBase, PAGES_OWN_DOMAINS: 'pages-domains-preprod' };
+  assert.throws(() => parsePagesOptions(enabled), redacted('PAGES_OWN_DOMAINS'));
+  assert.throws(() => parsePagesOptions(artifacts, true), redacted('PAGES_OWN_DOMAINS'));
+  assert.throws(() => parsePagesOptions({ ...enabled, PAGES_PUBLIC_BASE: undefined }, true), redacted('PAGES_OWN_DOMAINS'));
+  assert.throws(() => parsePagesOptions({ ...enabled, PAGES_OWN_DOMAINS: 'invalid/name' }, true), redacted('PAGES_OWN_DOMAINS'));
+  assert.equal(parsePagesOptions(enabled, true).ownDomainsNamespace, 'pages-domains-preprod');
+});
+
 test('a late construction failure closes comments, session and artifact pools, clients and sweep timer', (t) => {
   const options = parsePagesOptions(artifacts);
   const end = t.mock.method(pg.Pool.prototype, 'end');

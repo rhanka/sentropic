@@ -1,9 +1,9 @@
 import { readBindings, strings } from '../bindings.ts';
-import { decode } from '../config.ts';
+import { anyDomain, decode } from '../config.ts';
 import type { Entry } from '../registry.ts';
 import { parseReadPolicy } from '../../../packages/cluster-mesh/src/security/read-policy.ts';
 import type { FilesReport } from '../../../packages/pages/server/app.ts';
-import { parsePagesPublicSettings } from '../../../packages/pages/server/validation.ts';
+import { parsePagesOwnDomains, parsePagesPublicSettings } from '../../../packages/pages/server/validation.ts';
 
 export function readPolicyOption(option: unknown) {
   if (typeof option !== 'string') return;
@@ -55,7 +55,7 @@ export const pages: Entry = {
     const env = strings(input, ['OIDC_ISSUER', 'PAGES_ARTIFACTS'],
       ['S3_PREFIX', 'PAGES_ARTIFACTS_BROWSER_UPLOAD', 'PAGES_MCP_ISSUER', 'PAGES_MCP_RESOURCE',
         'PAGES_MCP_JWKS_URI', 'PAGES_MAX_PAGES_PER_USER', 'PAGES_UPLOAD_ATTEMPTS_PER_HOUR', 'PAGES_LOOKUP_ATTEMPTS_PER_HOUR',
-        'PAGES_PUBLIC_BASE', 'PAGES_REPORT_CONTACT', 'PAGES_FOLLOW_SENDING',
+        'PAGES_PUBLIC_BASE', 'PAGES_OWN_DOMAINS', 'PAGES_REPORT_CONTACT', 'PAGES_FOLLOW_SENDING',
         'PAGES_PUBLIC_READS_JSON']);
     if (!['on', 'readonly'].includes(env.PAGES_ARTIFACTS)) throw Error();
     const site = hosts.find(h => !h.includes('{'));
@@ -65,6 +65,7 @@ export const pages: Entry = {
     const { separateBase } = parsePagesPublicSettings(site, env);
     const expected = [site, '{uuid}.' + site];
     if (separateBase) expected.push(separateBase, '{uuid}.' + separateBase);
+    if (parsePagesOwnDomains(env, hosts.includes(anyDomain))) expected.push(anyDomain);
     if (hosts.length !== expected.length || !expected.every(host => hosts.includes(host))) throw Error();
     return { ...env, PUBLIC_URL: 'https://' + site, PAGES_RAW_BASE: site, PAGES_COMMENTS: 'on' };
   },
@@ -76,7 +77,7 @@ export const pages: Entry = {
     const policy = readPolicyOption(env.PAGES_PUBLIC_READS_JSON);
     const options = {
       ...parsePagesOptions({ ...env, ...Object.fromEntries(values),
-        PAGES_SESSION_DATABASE_URL: values.get('DATABASE_URL') }),
+        PAGES_SESSION_DATABASE_URL: values.get('DATABASE_URL') }, slot.hosts.includes(anyDomain)),
       ...(policy && { publicReadTimeoutMs: policy.lookupTimeoutMs, reportRead: true }),
     };
     return createPagesService(options, { assets, log() {}, report });
