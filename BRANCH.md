@@ -1,7 +1,7 @@
 # Feature: keeps the passage of a link through the sign-in and links between pages
 
 ## Objective
-- [ ] Keeps the passage of a link through the sign-in.
+- [x] Keeps the passage of a link through the sign-in.
 - [ ] Links between pages.
 
 ## Scope / Guardrails
@@ -38,9 +38,9 @@
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0** Confirm origin/main and check branch with harness.
-- [ ] **S9** Keeps the passage of a link through the sign-in.
+- [x] **S9** Keeps the passage of a link through the sign-in.
   - [x] Update server and reader sign-in.
-  - [ ] Cover `reader-deep-link`, `public-serve-changes` and `public-pages-visitor`.
+  - [x] Cover `reader-deep-link`, `public-serve-changes` and `public-pages-visitor`.
 - [ ] **S10** Links between pages.
   - [ ] Check pull request 1454 and confirm the main base.
   - [ ] Update the reader destinations and navigation flow.

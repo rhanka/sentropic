@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { IncomingMessage } from 'node:http';
+import { Socket } from 'node:net';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, type Page } from 'playwright-core';
+import { createSiteRouter } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
 import { rawBase, site } from './fixtures/v0/server-http.ts';
@@ -15,16 +18,39 @@ type Gate = { releaseId: string; targetOrigin: string; consentRequired: boolean;
 const gateOf = (overrides: Partial<Gate> = {}): Gate => ({ releaseId: id, targetOrigin: raw, consentRequired: false, commentsEnabled: false, ...overrides });
 
 async function openReader(t: TestContext, hash: string, gate: (visit: number) => Gate, clock = false,
-  onGrant: () => Promise<void> = async () => {}) {
+  onGrant: () => Promise<void> = async () => {}, signIn?: 'before' | 'expired') {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(20_000);
   const shell = createShell(site, rawBase, 'v0');
+  const anonymous = createSiteRouter({ shell, ready: async () => {}, comments: { enabled: false },
+    auth: { session: async () => null } } as Parameters<typeof createSiteRouter>[0]);
+  let signedIn = !signIn;
+  let returnTo: string | null = null;
   const beats = { gate: 0, frames: 0, bridges: 0 };
   await page.route('**/*', async (route) => {
-    const { origin, pathname } = new URL(route.request().url());
-    if (pathname === '/auth/me') return route.fulfill({ json: { displayName: 'Camille', approved: true } });
+    const { origin, pathname, searchParams } = new URL(route.request().url());
+    if (pathname === '/auth/login') {
+      returnTo = searchParams.get('return_to');
+      return route.fulfill({ contentType: 'text/html', body: '<form action="/signed-in"><label>Name <input required name="name"></label><button>Sign in</button></form>' });
+    }
+    if (pathname === '/signed-in') {
+      assert.equal(searchParams.get('name'), 'Reader');
+      assert.ok(returnTo?.startsWith(`/p/${id}`));
+      signedIn = true;
+      return route.fulfill({ status: 302, headers: { location: returnTo! } });
+    }
+    if (pathname === `/p/${id}` && signIn === 'before' && !signedIn) {
+      const req = new IncomingMessage(new Socket());
+      req.method = 'GET';
+      req.rawHeaders = ['Sec-Fetch-Mode', 'navigate', 'Sec-Fetch-Dest', 'document'];
+      const response = await anonymous({ req, path: pathname, target: pathname, origin });
+      return route.fulfill({ body: await response.text(), status: response.status, headers: Object.fromEntries(response.headers) });
+    }
+    if (pathname === '/auth/me') return signedIn
+      ? route.fulfill({ json: { displayName: 'Camille', approved: true } })
+      : route.fulfill({ status: 401 });
     if (pathname === '/reader-gate') return route.fulfill({ json: gate(++beats.gate) });
     if (pathname === '/reader-consents/grant') {
       await onGrant();
@@ -40,13 +66,13 @@ async function openReader(t: TestContext, hash: string, gate: (visit: number) =>
     }
     if (origin === raw && pathname === '/index.html') {
       beats.frames += 1;
-      return route.fulfill({ contentType: 'text/html', body: '<h1>Published page</h1>' });
+      return route.fulfill({ contentType: 'text/html', body: '<h1 id="x">Published page</h1>' });
     }
     const response = await shell.render(pathname, id);
     return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: Object.fromEntries(response.headers) }) : route.abort();
   });
   if (clock) await page.clock.install();
-  await page.goto(`${site}/p/${id}${hash}`);
+  await page.goto(`${site}/p/${id}${hash}`, { waitUntil: signIn ? 'commit' : 'load' });
   return { page, beats };
 }
 
@@ -67,6 +93,25 @@ async function publishedUrl(page: Page, hash: string) {
 // shell has not handled the activation yet; this attribute only advances once it
 // has.
 const shellState = (page: Page, state: string) => page.locator(`main.reader[data-reader-state="${state}"]`).waitFor();
+
+for (const [stage, hash] of [
+  ['before', '#x'],
+  ['expired', '#x'],
+  ['before', '#"><img>'],
+  ['before', '#//other.example'],
+  ['before', '#' + 'x'.repeat(5000)],
+] as const) {
+  test(`sign-in from ${stage} carries the passage (${hash.length} characters)`, { timeout: 60_000 }, async (t) => {
+    const { page } = await openReader(t, hash, () => gateOf(), false, undefined, stage);
+    const fragment = hash.length <= 1500 ? new URL(hash, site).hash : '';
+    const path = `/p/${id}${fragment}`;
+    await page.getByRole('textbox', { name: 'Name' }).fill('Reader');
+    assert.equal(new URL(page.url()).searchParams.get('return_to'), path);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.waitForURL(site + path);
+    assert.equal(await publishedSrc(page, '/index.html' + fragment), bare + fragment);
+  });
+}
 
 test('initial-anchor-after-consent', { timeout: 60_000 }, async (t) => {
   // The consent the shell records on open is held until the fragment changed.

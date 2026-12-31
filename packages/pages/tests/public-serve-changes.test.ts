@@ -135,3 +135,28 @@ test('/p/<id> sends everyone but the owner and the named people to the neutral p
   assert.match(String((await open(version))[1]), /^\/auth\/login\?/, 'an older version asks for an account');
   assert.deepEqual(await open(version, true), [404, null]);
 });
+
+test('sign-in serves the same page for private and unknown passages', async () => {
+  const route = createSiteRouter({ shell: createShell(site, new URL(site).host, 'v0'), ready: async () => {},
+    auth: { session: async () => null }, comments: { enabled: false }, v1: {
+      readOnly: true, artifacts: { profile: compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE) },
+      publicPages: { publicPage: async (id: string) => id === artifactId
+        ? { artifactId, releaseId, ownerId: 'owner', visibility: 'public' } : undefined },
+    } } as unknown as Parameters<typeof createSiteRouter>[0]);
+  const visit = async (id: string, dest: string) => {
+    const req = new IncomingMessage(new Socket());
+    req.method = 'GET';
+    req.rawHeaders = ['Sec-Fetch-Mode', 'navigate', 'Sec-Fetch-Dest', dest];
+    const path = `/p/${id}`;
+    return route({ req, path, target: path, origin: site });
+  };
+  const first = await visit(artifactId, 'document');
+  const second = await visit(nextId, 'document');
+  assert.equal(first.status, 200);
+  assert.equal(second.status, first.status);
+  assert.deepEqual([...first.headers], [...second.headers]);
+  assert.equal(first.headers.get('cache-control'), 'no-store');
+  assert.match(first.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
+  assert.equal((await first.text()).replaceAll(artifactId, nextId), await second.text());
+  assert.equal((await visit(artifactId, 'iframe')).status, 302);
+});
