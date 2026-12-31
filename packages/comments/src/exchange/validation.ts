@@ -8,7 +8,7 @@ export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{
 export const stableIdPattern = /^[a-z0-9][a-z0-9._:-]{0,95}$/i;
 
 export function fail(path: string, code: ExchangeErrorCode = 'invalid'): never {
-  throw new ExchangeError(code, path);
+  throw new ExchangeError(code, path || "$");
 }
 
 export function record(value: unknown, path: string): Fields {

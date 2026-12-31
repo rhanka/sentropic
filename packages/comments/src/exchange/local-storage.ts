@@ -1,3 +1,4 @@
+import { canonicalJson } from '../canonical-json.js';
 import { mergeExchange } from './merge.js';
 import type { LocalCommentsOptions } from './local-types.js';
 import { validateExchange } from './schema.js';
@@ -84,7 +85,8 @@ export function entryStore(options: LocalCommentsOptions) {
     const entry = {
       key: incoming.key,
       file: currentDocument ? { ...merged, document } : merged,
-      uncopied: [...new Set([...local.uncopied, ...incoming.uncopied])],
+      uncopied: canonicalJson(local.file) === canonicalJson(incoming.file)
+        ? incoming.uncopied : [...new Set([...local.uncopied, ...incoming.uncopied])],
       others: [...new Set([...local.others, ...incoming.others])],
     };
     entries.set(document.id, entry);
@@ -95,10 +97,10 @@ export function entryStore(options: LocalCommentsOptions) {
     const id = entry.file.document.id;
     const key = storageKey(id);
     writeExchange(entry.file);
-    entries.set(id, entry);
+    entries.set(id, structuredClone(entry));
     try {
       if (!storage || blocked.has(key)) { persisted = false; return; }
-      const value = JSON.stringify(entry);
+      const value = canonicalJson(entry);
       if (!onlyIfChanged || storage.getItem(key) !== value) storage.setItem(key, value);
       persisted = true;
     } catch { persisted = false; }

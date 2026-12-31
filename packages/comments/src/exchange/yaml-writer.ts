@@ -13,31 +13,30 @@ export function byMessage(a: ExchangeMessage | ExchangeDeletion, b: typeof a): n
   return byCreation(a, b);
 }
 
-function emit(rule: Rule, value: unknown, indent: string, prefix = ''): string[] {
-  if (rule.kind === 'map') {
-    const object = value as Record<string, unknown>;
-    const lines: string[] = [];
-    for (const [key, field] of Object.entries(rule.keys)) {
-      if (!Object.hasOwn(object, key)) continue;
-      const lead = indent + (lines.length ? '' : prefix) + key + ':';
-      if (field.kind === 'map' || field.kind === 'list') {
-        lines.push(lead, ...emit(field, object[key], indent + '  '));
-      } else {
-        lines.push(lead + ' ' + encode(field, object[key]));
-      }
-    }
-    return lines;
-  }
-  if (rule.kind === 'list') {
-    return (value as unknown[]).flatMap(item => rule.item.kind === 'map'
-      ? emit(rule.item, item, indent + '  ', '- ').map((line, index) => index ? line : line.slice(2))
-      : [indent + '- ' + encode(rule.item, item)]);
-  }
-  return [indent + encode(rule, value)];
-}
-
 function encode(rule: Rule, value: unknown): string {
   return rule.kind === 'string' ? escapeJson(JSON.stringify(value)) : String(value);
+}
+
+function emit(rule: Rule, value: unknown, depth: number, line: (value: string) => void, bullet = false): void {
+  const indent = '  '.repeat(depth);
+  if (rule.kind === 'list') {
+    for (const item of value as unknown[]) {
+      if (rule.item.kind === 'map') emit(rule.item, item, depth + 1, line, true);
+      else line(indent + '- ' + encode(rule.item, item));
+    }
+    return;
+  }
+  if (rule.kind !== 'map') return;
+  const object = value as Record<string, unknown>;
+  for (const [key, field] of Object.entries(rule.keys)) {
+    if (!Object.hasOwn(object, key)) continue;
+    const lead = (bullet ? indent.slice(2) + '- ' : indent) + key + ':';
+    bullet = false;
+    if (field.kind === 'map' || field.kind === 'list') {
+      line(lead);
+      emit(field, object[key], depth + 1, line);
+    } else line(lead + ' ' + encode(field, object[key]));
+  }
 }
 
 export function writeExchange(file: ExchangeFile): string {
@@ -48,7 +47,12 @@ export function writeExchange(file: ExchangeFile): string {
       ? { ...thread, messages: [...thread.messages].sort(byMessage) }
       : thread),
   } : file;
-  const result = [header, ...emit(exchangeSchema, ordered, ''), ''].join('\n');
-  if (bytes(result) > EXCHANGE_LIMITS.bytes) fail('$', 'too-large');
-  return result;
+  const lines = [header];
+  let size = bytes(header) + 1;
+  emit(exchangeSchema, ordered, 0, line => {
+    size += bytes(line) + 1;
+    if (size > EXCHANGE_LIMITS.bytes) fail('$', 'too-large');
+    lines.push(line);
+  });
+  return lines.join('\n') + '\n';
 }

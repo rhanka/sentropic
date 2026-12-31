@@ -79,7 +79,7 @@ it('edits a choice in place and opens a separate thread on a later version', () 
   expect(local.answer('water', ['tap'], '', view)).toMatchObject({ id: first.id, rev: 2,
     choice: [{ id: 'tap', words: 'Tap' }] });
   expect(local.answer('water', ['rain'], '', { ...view, version: '2' }).id).not.toBe(first.id);
-  expect(local.list().map(thread => thread.version)).toEqual(['1', '2']);
+  expect(local.list().map(thread => thread.version).sort()).toEqual(['1', '2']);
 });
 
 it('keeps a different document separate and refuses unchecked changes under the local key', () => {

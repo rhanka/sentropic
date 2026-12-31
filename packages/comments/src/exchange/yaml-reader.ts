@@ -1,6 +1,7 @@
 import { exchangeSchema, validateExchange, type Rule } from './schema.js';
 import { EXCHANGE_LIMITS, ExchangeError, type ExchangeFile } from './types.js';
 import { bytes, fieldPath } from './validation.js';
+import { writeExchange } from './yaml-writer.js';
 
 type Frame = { value: Record<string, unknown> | unknown[]; rule: Rule; path: string; indent: number };
 
@@ -19,7 +20,10 @@ function scalar(rule: Rule, input: string, path: string, line: number): unknown 
 function decode(input: string | Uint8Array): string {
   if ((typeof input === 'string' ? bytes(input) : input.byteLength) > EXCHANGE_LIMITS.bytes)
     throw new ExchangeError('too-large', '$');
-  if (typeof input === 'string') return input.replace(/^\ufeff/, '');
+  if (typeof input === 'string') {
+    if (/\p{Cs}/u.test(input)) throw new ExchangeError('not-allowed', '$');
+    return input.replace(/^\ufeff/, '');
+  }
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(input).replace(/^\ufeff/, '');
   } catch {
@@ -97,5 +101,6 @@ export function readExchange(input: string | Uint8Array): ExchangeFile {
     while (path && !lines.has(path)) path = path.replace(/(?:\.[^.[\]]+|\[\d+\]|^[^.[]+)$/, '');
     throw new ExchangeError(error.code, error.field, lines.get(path) ?? source.length);
   }
+  writeExchange(root);
   return root;
 }
