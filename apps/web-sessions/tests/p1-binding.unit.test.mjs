@@ -28,12 +28,14 @@ test('a taught session identifies the first question and rejects an addressless 
   });
 });
 
-test('an addressless twin is refused on both Add and Send', async () => {
+test('an addressless twin needs an explicit relink and a single matching tab', async () => {
   const result = await onPage('<p class="question">Shared opener</p><textarea></textarea><button>Send</button>',
     ['page/main', 'worker/sessions'], async () => {
       const address = 'https://copilot.cloud.microsoft/';
       const pattern = address + '*';
       const target = { address, documentId: 'same-document', tabId: 7 };
+      let tabs = [{ id: 7, url: address, active: true }];
+      chrome.tabs = { get: async () => tabs[0], query: async () => tabs };
       Object.defineProperty(document, 'URL', { value: address });
       for (const element of document.body.children) element.getClientRects = () => [{}];
       const source = JSON.stringify({ v: 1, provider: 'copilot-web', path: '/', revision: 1,
@@ -53,6 +55,12 @@ test('an addressless twin is refused on both Add and Send', async () => {
       const sessions = fixture.webSessions(channel, {
         get: async id => rows.get(id), list: async () => [...rows.values()].map(row => row.record),
         add: async (record, firstQuestion, firstQuestionKey) => rows.set(record.id, { record, firstQuestion, firstQuestionKey }),
+        rebind: async (id, address, firstQuestionKey) => {
+          const row = rows.get(id);
+          row.record = { ...row.record, address };
+          row.firstQuestionKey = firstQuestionKey;
+          return row.record;
+        },
       });
       const fields = { name: 'Original', account: 'Test', accountKind: 'personal' };
       const record = await sessions.add(await sessions.identify(target), fields);
@@ -63,13 +71,22 @@ test('an addressless twin is refused on both Add and Send', async () => {
       const duplicate = await sessions.add(await sessions.identify(target), fields).then(() => 'added', error => error.message);
       const delivery = await channel.command(target, { type: 'web-sessions:page', action: 'send',
         binding: await sessions.options.binding(record), request: { inputId: 'send', text: 'Only for the original' } });
-      return { duplicate, delivery, presses, draft: document.querySelector('textarea').value, records: rows.size };
+      const lost = await sessions.bindingLost(record.id);
+      tabs.push({ id: 8, url: address, active: false });
+      const ambiguous = await sessions.rebind(record.id, 7).then(() => 'linked', error => error.message);
+      tabs.pop();
+      const linked = await sessions.rebind(record.id, 7);
+      const page = await channel.command(target, { type: 'web-sessions:page', action: 'read',
+        binding: await sessions.options.binding(linked) });
+      return { duplicate, delivery, lost, ambiguous, sameId: linked.id === record.id, turns: page.turns?.length,
+        presses, draft: document.querySelector('textarea').value, records: rows.size };
     }, () => {
       window.chrome = { storage: { local: {}, onChanged: { addListener() {} } },
         permissions: { contains: async () => true } };
       Object.defineProperty(navigator, 'locks', { value: { request: (_name, run) => run() } });
     });
   assert.deepEqual(JSON.parse(JSON.stringify(result)), {
-    duplicate: 'first_question_bound', delivery: { reason: 'first_question_bound' }, presses: 0, draft: '', records: 1,
+    duplicate: 'first_question_bound', delivery: { reason: 'first_question_bound' }, lost: true, ambiguous: 'ambiguous',
+    sameId: true, turns: 1, presses: 0, draft: '', records: 1,
   });
 });

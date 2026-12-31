@@ -4,6 +4,7 @@ import type { SendState, SendStateStore } from '../../../../packages/llm-mesh/sr
 export const retentionMs = 30 * 24 * 60 * 60 * 1000;
 type StoredSession = {
   id: string; record: SessionRecord; page?: SessionPage; firstQuestion?: string; firstQuestionKey?: string; expiresAt: number;
+  requiresOwnerSend?: boolean;
 };
 type StoredSend = { sessionId: string; inputId: string; state: SendState; request?: SendRequest; expiresAt: number };
 
@@ -59,6 +60,15 @@ export function createSessionStore(now = Date.now) {
     add: (record: SessionRecord, firstQuestion?: string, firstQuestionKey?: string) => transact('readwrite', async sessions => {
       await result(sessions.add({ id: record.id, record, firstQuestion, firstQuestionKey, expiresAt: expiry() } satisfies StoredSession));
     }),
+    rebind: (id: string, address: string, firstQuestionKey: string) => transact('readwrite', async sessions => {
+      const row: StoredSession | undefined = await result(sessions.get(id));
+      if (!alive(row)) throw Error('not_open');
+      const record = { ...row.record, address };
+      if (row.firstQuestionKey !== firstQuestionKey || row.record.address !== address) {
+        await result(sessions.put({ ...row, record, firstQuestionKey, requiresOwnerSend: true, expiresAt: expiry() }));
+      }
+      return record;
+    }),
     get: (id: string) => transact('readwrite', async sessions => {
       const row: StoredSession | undefined = await result(sessions.get(id));
       if (!alive(row)) return;
@@ -111,10 +121,12 @@ export function createSessionStore(now = Date.now) {
         if (!alive(session)) return false;
         const row: StoredSend | undefined = await result(sends.get([sessionId, inputId]));
         if ((alive(row) ? row.state.phase : undefined) !== expected) return false;
+        if (next.phase === 'pressing' && session.requiresOwnerSend && row?.request?.origin.by === 'rule') return false;
         const retain = next.phase !== 'settled' || next.delivery.disposition === 'uncertain';
         const request = retain ? row?.request ?? (draft?.inputId === inputId ? draft : undefined) : undefined;
         await result(sends.put({ sessionId, inputId, state: next, request, expiresAt: expiry() } satisfies StoredSend));
-        await result(sessions.put({ ...session, expiresAt: expiry() }));
+        const ownerSent = next.phase === 'settled' && next.delivery.disposition === 'applied' && row?.request?.origin.by === 'owner';
+        await result(sessions.put({ ...session, requiresOwnerSend: ownerSent ? undefined : session.requiresOwnerSend, expiresAt: expiry() }));
         return true;
       }),
     }),

@@ -49,14 +49,43 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
     if (addressless && (!reply.firstQuestion || !reply.firstQuestionKey)) throw Error('first_question');
     return { ...target, addressless, firstQuestion: reply.firstQuestion, firstQuestionKey: reply.firstQuestionKey };
   }
+  async function activeTarget(tabId: number) {
+    const tab = await browser.tabs.get(tabId);
+    if (!tab.active || !tab.url) throw Error('not_open');
+    if (!conversationPattern(tab.url)) throw Error('site_off');
+    return channel.targetForTab(tabId, tab.url);
+  }
 
   return {
-    async target(tabId: number) {
-      const tab = await browser.tabs.get(tabId);
-      if (!tab.active || !tab.url) throw Error('not_open');
-      if (!conversationPattern(tab.url)) throw Error('site_off');
-      return channel.targetForTab(tabId, tab.url);
+    target: activeTarget,
+    async bindingLost(id: string) {
+      const row = await store.get(id);
+      if (!row?.firstQuestion) return false;
+      const target = await channel.locate(row.record);
+      if (typeof target === 'string') return false;
+      const current = await identify(target);
+      return current.addressless && current.firstQuestion === row.firstQuestion && current.firstQuestionKey !== row.firstQuestionKey;
     },
+    rebind: (id: string, tabId: number) => navigator.locks.request('web-sessions:add', async () => {
+      const row = await store.get(id);
+      const target = await activeTarget(tabId);
+      const pattern = conversationPattern(target.address);
+      if (!row?.firstQuestion || conversationPattern(row.record.address) !== pattern) throw Error('wrong_session');
+      const current = await identify(target);
+      if (!current.addressless || current.firstQuestion !== row.firstQuestion || !current.firstQuestionKey) throw Error('wrong_session');
+      const others = (await browser.tabs.query({})).filter(tab =>
+        tab.id !== undefined && tab.id !== tabId && tab.url && conversationPattern(tab.url) === pattern);
+      for (const tab of others) {
+        if (tab.url === target.address) throw Error('ambiguous');
+        const other = await channel.targetForTab(tab.id!, tab.url!).then(identify).catch(() => undefined);
+        if (other?.addressless && other.firstQuestion === row.firstQuestion) throw Error('ambiguous');
+      }
+      const verified = await identify(await activeTarget(tabId));
+      if (!samePage(target, verified) || verified.firstQuestionKey !== current.firstQuestionKey
+        || verified.firstQuestion !== current.firstQuestion) throw Error('wrong_session');
+      return store.rebind(id, target.address, current.firstQuestionKey);
+    }),
+    remove: (id: string) => navigator.locks.request('web-sessions:add', () => store.remove(id)),
     identify,
     async add(approval: ConversationApproval, fields: SessionName): Promise<SessionRecord> {
       const name = fields.name.trim();
