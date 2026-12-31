@@ -144,4 +144,72 @@ describe('public client from a metadata document (integration)', () => {
     expect(renewedTokens.refresh_token).not.toBe(tokens.refresh_token);
     expect(decodeJwt(renewedTokens.access_token)).toMatchObject({ aud: RESOURCE });
   });
+
+  it('refuses other resources, scopes and callbacks at authorize, with iss on redirects', async () => {
+    const fixture = await createFixture();
+    const wrongResource = new URL((await authorize(fixture.router, {
+      resource: 'https://other.example/mcp',
+    })).headers.get('location') ?? '');
+    expect(wrongResource.searchParams.get('error')).toBe('invalid_target');
+    expect(wrongResource.searchParams.get('iss')).toBe(ISSUER);
+    expect(`${wrongResource.origin}${wrongResource.pathname}`).toBe(REDIRECT);
+
+    const wrongScope = new URL((await authorize(fixture.router, {
+      scope: 'openid',
+    })).headers.get('location') ?? '');
+    expect(wrongScope.searchParams.get('error')).toBe('invalid_scope');
+    expect(wrongScope.searchParams.get('iss')).toBe(ISSUER);
+
+    const wrongCallback = await authorize(fixture.router, {
+      redirect_uri: 'https://chatgpt.com/other-callback',
+    });
+    expect(wrongCallback.status).toBe(400);
+    expect(await wrongCallback.json()).toMatchObject({ error: 'invalid_request' });
+  });
+
+  it('refuses a token exchange whose redirect differs from the authorization request', async () => {
+    const fixture = await createFixture();
+    const code = await issueCode(fixture);
+    const exchanged = await tokenForm(fixture.router, {
+      client_id: CLIENT_ID,
+      code,
+      code_verifier: oauthVerifier,
+      grant_type: 'authorization_code',
+      redirect_uri: 'https://chatgpt.com/other-callback',
+      resource: RESOURCE,
+    });
+    expect(exchanged.status).toBe(400);
+  });
+
+  it('stops renewal and new authorizations once the row is narrowed off', async () => {
+    const fixture = await createFixture();
+    const code = await issueCode(fixture);
+    const exchanged = await tokenForm(fixture.router, {
+      client_id: CLIENT_ID,
+      code,
+      code_verifier: oauthVerifier,
+      grant_type: 'authorization_code',
+      redirect_uri: REDIRECT,
+      resource: RESOURCE,
+    });
+    expect(exchanged.status).toBe(200);
+    const { refresh_token: refreshToken } = (await exchanged.json()) as { refresh_token: string };
+
+    // The switch-off values the provisioning entry writes for a withdrawn row.
+    fixture.client.allowedScopes = ['disabled'];
+    fixture.client.grantTypes = ['authorization_code'];
+    fixture.client.redirectUris = ['https://preprod.pages.sent-tech.ca/mcp-disabled'];
+    fixture.client.resourceIndicators = [];
+
+    const renewed = await tokenForm(fixture.router, {
+      client_id: CLIENT_ID,
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+      resource: RESOURCE,
+    });
+    expect(renewed.status).toBe(400);
+    const fresh = await authorize(fixture.router);
+    expect(fresh.status).toBe(400);
+    expect(await fresh.json()).toMatchObject({ error: 'invalid_request' });
+  });
 });
