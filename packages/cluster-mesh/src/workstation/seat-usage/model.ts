@@ -23,10 +23,12 @@ export interface Seat {
   checked: number | null;
   started: number | null;
   issue: Attempt | null;
+  unreadableSince?: number;
+  held?: Cell[];
   cells: Cell[];
   latest: string[];
 }
-export interface Binding { alias: number; revision: number; since: number; confirmed: boolean }
+export interface Binding { alias: number; revision: number; since: number }
 export interface Inventory {
   v: 1;
   serial: number;
@@ -62,7 +64,8 @@ export function required(tool: Tool, period: Period): boolean {
 }
 
 export function contradicts(previous: Reading, next: Reading): boolean {
-  if (previous.reset === null || next.measured >= previous.reset - previous.rounding) return false;
+  if (previous.reset === null) return previous.usedPct - next.usedPct >= 2;
+  if (next.measured >= previous.reset) return false;
   return next.usedPct < previous.usedPct ||
     (next.reset !== null && Math.abs(next.reset - previous.reset) > Math.max(previous.rounding, next.rounding));
 }

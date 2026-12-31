@@ -1,4 +1,4 @@
-import { contradicts, key, nameKey, type Binding, type Cell, type Inventory, type Report, type Seat, type Tool } from './model.js';
+import { contradicts, key, nameKey, type Cell, type Inventory, type Report, type Seat, type Tool } from './model.js';
 import { SeatError } from './store.js';
 
 export function findSeat(data: Inventory, tool: Tool, name: string): Seat {
@@ -12,35 +12,61 @@ export function distinctName(data: Inventory, tool: Tool, name: string, except?:
       nameKey(seat.name) === nameKey(name))) throw new SeatError('Account name already exists');
 }
 
-export function saveCells(row: Seat, cells: Cell[], binding?: Binding): boolean {
-  if (!binding?.confirmed && (row.issue === 'to-confirm' || cells.some((next) => {
-    const previous = row.cells.find((cell) => key(cell) === key(next));
-    return previous && contradicts(previous.reading, next.reading);
-  }))) {
-    row.issue = 'to-confirm';
-    return false;
-  }
+export function clearDoubt(row: Seat): void {
+  delete row.held;
+  row.issue = row.unreadableSince === undefined ? null : 'unavailable';
+}
+
+export function saveCells(row: Seat, cells: Cell[]): void {
   const latest = cells.map(key);
   row.cells = [...row.cells.filter((cell) => !latest.includes(key(cell))), ...cells];
   row.latest = latest;
-  row.issue = null;
-  if (binding) binding.confirmed = false;
-  return true;
+  delete row.unreadableSince;
+  clearDoubt(row);
+}
+
+export function declareSeat(data: Inventory, row: Seat, now: number): void {
+  const binding = data.active[row.tool];
+  const previous = data.seats.find((seat) => seat.alias === binding?.alias);
+  if (previous?.issue === 'to-confirm') {
+    if (previous === row && row.held?.length) {
+      if (row.tool === 'codex') data.codexEvent = row.held[0].reading.measured;
+      saveCells(row, row.held);
+    } else clearDoubt(previous);
+  }
+  for (const seat of data.seats) {
+    if (seat.tool === row.tool && seat.issue === 'to-confirm') clearDoubt(seat);
+  }
+  data.active[row.tool] = { alias: row.alias, revision: ++data.serial,
+    since: previous === row ? binding!.since : now };
+  row.started = null;
 }
 
 export function fileRefresh(data: Inventory, tool: Tool, revision: number, report: Report,
   started: number, checked: number): boolean {
-  if ('idle' in report) return false;
   const binding = data.active[tool];
   if (!binding || binding.revision !== revision) return false;
   const row = data.seats.find((seat) => seat.alias === binding.alias);
-  if (!row || (row.started !== null && started <= row.started)) return false;
+  if (!row || 'idle' in report) return false;
   if ('cells' in report) {
     const measured = report.cells[0].reading.measured;
-    if (measured < binding.since || measured > checked || (tool === 'codex' && measured <= data.codexEvent)) return false;
-    if (saveCells(row, report.cells, binding) && tool === 'codex') data.codexEvent = measured;
-  } else if (row.issue !== 'to-confirm') {
-    row.issue = report.issue;
+    if (measured < binding.since || measured > checked || (tool === 'codex' && measured <= data.codexEvent) ||
+        report.cells.some((next) => row.cells.some((old) => key(old) === key(next) && old.reading.measured > next.reading.measured))) {
+      report = { issue: 'unavailable' };
+    } else if (row.issue !== 'to-confirm') {
+      delete row.unreadableSince;
+      if (report.cells.some((next) => row.cells.some((old) => key(old) === key(next) && contradicts(old.reading, next.reading)))) {
+        row.held = report.cells;
+        row.issue = 'to-confirm';
+      } else {
+        saveCells(row, report.cells);
+        if (tool === 'codex') data.codexEvent = measured;
+      }
+    }
+  }
+  if ('issue' in report) {
+    row.unreadableSince ??= row.issue === 'unavailable' ? row.checked ?? checked : checked;
+    if (row.issue !== 'to-confirm') row.issue = report.issue;
   }
   row.started = started;
   row.checked = checked;

@@ -5,6 +5,7 @@ type WindowStatus = 'fresh' | 'stale' | 'reset' | 'last known' | 'unmeasured';
 
 function windowStatus(last: Reading | undefined, expiry: number, available: boolean, now: number): WindowStatus {
   if (!last) return 'unmeasured';
+  if (last.measured > now) return 'last known';
   if (last.reset !== null && last.reset <= now) return 'reset';
   if (expiry <= now) return 'stale';
   return available ? 'fresh' : 'last known';
@@ -20,8 +21,9 @@ function windowView(period: Period, last: Reading | undefined, available: boolea
   const expiry = last ? Math.min(last.measured + age, (last.reset ?? Infinity) - last.rounding) : 0;
   const status = windowStatus(last, expiry, available, now);
   return { period, status, state: last && status === 'fresh' ? usageState(last.usedPct) : 'unknown' as const,
-    last: last ? { usedPct: last.usedPct, measuredAt: iso(last.measured), resetsAt: iso(last.reset),
-      resetHint: last.hint, freshUntil: iso(Math.max(last.measured, expiry)), source: last.source } : null };
+    last: last ? { usedPct: Math.round(last.usedPct * 10) / 10, measuredAt: iso(last.measured), resetsAt: iso(last.reset),
+      resetHint: last.hint, freshUntil: iso(Math.max(last.measured, expiry)), source: last.source,
+      ...(last.hint && /^[0-9]+[dhm]/.test(last.hint) ? { resetMarginMs: last.rounding } : {}) } : null };
 }
 
 function poolState(states: State[]): State {
@@ -31,7 +33,8 @@ function poolState(states: State[]): State {
 }
 
 export function projectAccounts(data: Inventory, now: number, audience: 'cli' | 'mcp') {
-  const accounts = data.seats.map((row) => {
+  const ordered = [...data.seats].sort((a, b) => a.alias - b.alias);
+  const accounts = ordered.map((row) => {
     const active = data.active[row.tool]?.alias === row.alias;
     const available = row.issue === null;
     const groups = pools(row.tool).map((pool) => {
@@ -45,15 +48,18 @@ export function projectAccounts(data: Inventory, now: number, audience: 'cli' | 
     const windows = groups.flatMap((pool) => pool.windows);
     const mixed = states.includes('empty') && states.some((state) => state !== 'empty');
     const state = row.issue === 'login-required' ? 'to reconnect' :
-      mixed ? 'unknown' : poolState(states);
+      row.issue || mixed ? 'unknown' : poolState(states);
     const reason = row.issue ?? (mixed ? 'partial' : windows.every((w) => !w.last) ? 'unmeasured' :
       state !== 'unknown' ? null : windows.some((w) => w.status === 'fresh') ? 'partial' :
       windows.some((w) => w.status === 'reset') ? 'reset' :
       windows.some((w) => w.status === 'stale') ? 'stale' : active ? 'partial' : 'inactive');
-    const aliasCollision = data.seats.some((other) => other !== row && other.tool === row.tool &&
-      nameKey(row.name) === `account ${other.alias}`);
-    return { tool: row.tool, name: audience === 'cli' || (row.share && !aliasCollision) ? row.name : `account ${row.alias}`,
-      active, state, checkedAt: iso(row.checked), reason, pools: groups };
+    const sameTool = ordered.filter((seat) => seat.tool === row.tool);
+    const number = sameTool.indexOf(row) + 1;
+    const generated = /^account ([1-9]\d*)$/.exec(nameKey(row.name));
+    const collision = generated && Number(generated[1]) <= sameTool.length && Number(generated[1]) !== number;
+    return { tool: row.tool, name: audience === 'cli' || (row.share && !collision) ? row.name : `account ${number}`,
+      active, state, checkedAt: iso(row.checked), reason,
+      unreadableSince: iso(row.unreadableSince ?? (row.issue === 'unavailable' ? row.checked : null)), pools: groups };
   });
   accounts.sort((a, b) => a.tool.localeCompare(b.tool, 'en') || a.name.localeCompare(b.name, 'en', { numeric: true }));
   return { v: 1 as const, asOf: iso(now), accounts };

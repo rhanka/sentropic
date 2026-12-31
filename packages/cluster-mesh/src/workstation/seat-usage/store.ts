@@ -12,7 +12,8 @@ const invalid = () => new SeatError('Invalid account monitor store');
 const absent = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT' ||
   (error instanceof LocalPathError && error.code === 'local-path-missing');
 const count = (value: number) => Number.isSafeInteger(value) && value > 0;
-const sources: Record<Tool, readonly Source[]> = { agy: ['usage'], claude: ['usage', 'owner'], codex: ['rollout'], muse: ['usage'], vibe: ['owner'] };
+const sources: Record<Tool, readonly Source[]> = { agy: ['usage', 'owner'], claude: ['usage', 'owner'],
+  codex: ['rollout', 'owner'], muse: ['usage', 'owner'], vibe: ['owner'] };
 const blank = (): Inventory => ({ v: 1, serial: 0, seats: [], active: {}, codexEvent: 0, mcp: false });
 
 function decode(raw: string): Inventory {
@@ -28,6 +29,8 @@ function decode(raw: string): Inventory {
           !count(row.alias) || row.alias > data.serial || aliases.has(row.alias) ||
           (row.checked !== null && !timestamp(row.checked)) ||
           (row.started !== null && !timestamp(row.started)) ||
+          (row.unreadableSince !== undefined && !timestamp(row.unreadableSince)) ||
+          (row.held !== undefined && (row.issue !== 'to-confirm' || !Array.isArray(row.held) || !row.held.length)) ||
           ![null, 'unavailable', 'billing-denied', 'login-required', 'to-confirm'].includes(row.issue) ||
           !Array.isArray(row.cells) || !Array.isArray(row.latest)) throw invalid();
       const name = `${row.tool}/${nameKey(row.name)}`;
@@ -35,17 +38,20 @@ function decode(raw: string): Inventory {
       names.add(name);
       aliases.add(row.alias);
       const keys = new Set<string>();
-      for (const cell of row.cells) {
+      for (const cell of [...row.cells, ...(row.held ?? [])]) {
         const reading = cell.reading;
+        if (row.tool === 'muse' && reading.source === 'usage' && reading.hint) reading.reset = null;
         if (!pools(row.tool).includes(cell.pool) || !periods[row.tool].includes(cell.period) ||
-            keys.has(key(cell)) || !percent(reading.usedPct) || !timestamp(reading.measured) ||
+            !percent(reading.usedPct) || !timestamp(reading.measured) ||
             (reading.reset !== null && (!timestamp(reading.reset) || reading.reset <= reading.measured)) ||
             !timestamp(reading.rounding) || reading.rounding > day ||
             (reading.hint !== null && (typeof reading.hint !== 'string' ||
               !/^(?:\d{1,3}[dhm](?: \d{1,3}[dhm]){0,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(?:,? \d{4})?(?: (?:at )?\d{1,2}:\d{2}(?: ?[AP]M)?(?: (?:[A-Za-z]{2,5}|[+-]\d{2}:?\d{2}|[A-Za-z_]{2,18}(?:\/[A-Za-z0-9_+-]{2,20}){1,2}))?)?)$/.test(reading.hint))) ||
             !sources[row.tool].includes(reading.source)) throw invalid();
-        keys.add(key(cell));
       }
+      row.cells.forEach((cell) => keys.add(key(cell)));
+      if (keys.size !== row.cells.length ||
+          (row.held && new Set(row.held.map(key)).size !== row.held.length)) throw invalid();
       if (new Set(row.latest).size !== row.latest.length || row.latest.some((id: string) => !keys.has(id))) throw invalid();
     }
     if (Object.keys(data.active).some((tool) => !isTool(tool))) throw invalid();
@@ -53,7 +59,7 @@ function decode(raw: string): Inventory {
       const binding = data.active[tool];
       if (binding === undefined) continue;
       if (!binding || !timestamp(binding.since) || !count(binding.revision) || binding.revision > data.serial ||
-          typeof binding.confirmed !== 'boolean' || !data.seats.some((row) => row.tool === tool && row.alias === binding.alias)) throw invalid();
+          !data.seats.some((row) => row.tool === tool && row.alias === binding.alias)) throw invalid();
     }
     return data;
   } catch {
