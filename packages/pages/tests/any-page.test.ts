@@ -32,3 +32,33 @@ for (const name of publications) {
     }
   });
 }
+
+test('a click opens the comment when the reader and the page round the frame size differently', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  for (const kind of ['block','text'] as const) await t.test(kind, async t => {
+    const page = await browser.newPage({viewport:{width:1366,height:650}});
+    t.after(()=>page.close());
+    page.setDefaultTimeout(1800);
+    const store = await serveReader(page,'strict');
+    const {select} = gestures(page,'strict',kind,false);
+    await select(async () => {
+      const outer = page.locator('iframe.published-page'), inner = page.frameLocator('iframe.published-page').locator('html');
+      const apart = async () => {
+        await page.evaluate(()=>new Promise<void>(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+        const [width,height] = await outer.evaluate(node=>[node.clientWidth,node.clientHeight]);
+        const inside = await inner.evaluate(()=>[innerWidth,innerHeight]);
+        return width !== inside[0] || height !== inside[1];
+      };
+      for (let tenth=1; tenth<20; tenth++) {
+        await outer.evaluate((node,cut)=>{
+          node.style.setProperty('width',`calc(100% - ${cut}px)`,'important');
+          node.style.setProperty('height',`calc(100% - ${cut}px)`,'important');
+        },tenth/10);
+        if (await apart()) return;
+      }
+      assert.fail('no frame size is rounded differently: this test proves nothing');
+    });
+    assert.equal(store.comments[0].body.text,'strict ' + kind);
+  });
+});

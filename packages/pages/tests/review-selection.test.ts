@@ -111,6 +111,10 @@ test('only an armed, bounded selection from the active viewport can open a draft
     { type:'view', items:[null] }, { type:'ready', extra:0 }, { type:'cancel', serial:1, body:'x' },
     { type:'hover', serial:1, item:{ ...cell, role:'a'.repeat(100) }, box },
   ]) assert.equal(parse(data), undefined);
+  // The page rounds a fractional frame size on its own: one pixel apart is the same frame, two are not.
+  const sized = (width:number,height:number) => parse({...pick,anchor:{...anchor,context:{...anchor.context,width,height}}})?.type;
+  for (const [width,height] of [[389,700],[391,700],[390,699],[390,701],[389,701]]) assert.equal(sized(width,height),'pick');
+  for (const [width,height] of [[388,700],[392,700],[390,698],[390,702]]) assert.equal(sized(width,height),undefined);
   assert.equal(parseSelection('{', 'v1', 1, 'rect',390,700),undefined);
   assert.equal(parseSelection(pick, 'v1', 1, 'rect',390,700),undefined);
   assert.equal(parseSelection(' '.repeat(510001), 'v1', 1, 'rect',390,700),undefined);
