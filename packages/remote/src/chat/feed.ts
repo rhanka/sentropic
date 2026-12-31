@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { SessionOptionsState } from '#cluster-mesh/trunk';
 import type { Entry, ProjectionStore } from './journal.ts';
 import type { ChatEvent, Fields, SourceEvent } from './projection.ts';
 import type { OfferChange, Peer, Told } from './reservations.ts';
@@ -54,9 +55,22 @@ export class ChatFeed implements Peer {
   /** Tell the other views of this session instance a newer card or capability revision. */
   told?: (change: OfferChange) => void;
   notice?: ChatEvent;
+  options?: SessionOptionsState;
   #offerRevision = 0;
 
   get offerRevision() { return this.#offerRevision; }
+
+  setOptions(state: SessionOptionsState) {
+    this.options = state;
+    this.#reader?.wake();
+  }
+
+  optionsEvent(): ChatEvent | undefined {
+    if (!this.options) return;
+    const { revision, files } = this.options;
+    return { eventType: 'status', streamId: 'view:options', sequence: revision,
+      data: { state: 'session_options', revision, files } };
+  }
 
   // Coalesce changes without queuing handles. A slow or returning reader gets the current set.
   #offersChanged() {

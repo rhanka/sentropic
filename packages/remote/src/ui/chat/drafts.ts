@@ -2,9 +2,12 @@ import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import { titled } from '../catalogue/naming.ts';
 import type { SessionRow } from '../catalogue/naming.ts';
 import type { Delivery } from './delivery.ts';
+import type { DraftFile, FileReason } from './files.ts';
 
 /** A text that left, or that waits for control: until its end is known the field holds it alone, and nobody changes it. */
 export interface Sent {
+  /** Control epoch under which the attachment text may have left. */
+  fileEpoch?: number;
   /** It may have arrived. Without this, it is on its way. */
   doubt?: boolean;
   /** Why the workstation refused the last retry. */
@@ -17,6 +20,8 @@ export interface Sent {
 /** What a person wrote in a field and has not sent, or what left it without an answer. */
 export interface Draft {
   text: string;
+  files?: DraftFile[];
+  fileError?: FileReason;
   sent?: Sent;
   /** The person took back a text that may have arrived: it is said until a text arrives. */
   unsure?: boolean;
@@ -76,6 +81,7 @@ export function draftBook(lose: (text: string, from: Kept) => void = () => {}) {
       if (found) {
         if (found.conversation.text) lose(found.conversation.text, found);
         found.conversation.text = found.terminal.text = '';
+        found.conversation.files = found.conversation.fileError = undefined;
         found.conversation.sent = found.conversation.unsure = found.conversation.deliveries = undefined;
       }
       kept.delete(key(nodeId, sid));

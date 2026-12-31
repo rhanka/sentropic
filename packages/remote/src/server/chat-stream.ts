@@ -26,6 +26,7 @@ export function chatStream(reader: ChatReader, clock: BrokerClock = systemClock)
   let heartbeat = false;
   let lastNotice: string | undefined;
   let offerRevision = 0;
+  let optionsRevision = 0;
 
   function dispose() {
     if (done) return;
@@ -55,11 +56,14 @@ export function chatStream(reader: ChatReader, clock: BrokerClock = systemClock)
         const resync = !point;
         const notice = !next && !resync && ready && feed.notice?.streamId !== lastNotice ? feed.notice : undefined;
         const offers = !next && !notice && !resync && ready && approvals && feed.offerRevision !== offerRevision;
-        if (!next && !notice && !offers && !resync && ready && !heartbeat) return;
+        const options = !next && !notice && !offers && !resync && ready &&
+          feed.options?.revision !== optionsRevision ? feed.optionsEvent() : undefined;
+        if (!next && !notice && !offers && !options && !resync && ready && !heartbeat) return;
         if (notice) lastNotice = notice.streamId;
         if (offers) offerRevision = feed.offerRevision;
+        if (options) optionsRevision = options.sequence;
         const eventType: StreamHubEvent['type'] = heartbeat && ready && !resync ? 'ping' : 'stream_ready';
-        const event = next ? feed.render(next, now, approvals) : offers ? feed.offers(now) : notice ?? {
+        const event = next ? feed.render(next, now, approvals) : offers ? feed.offers(now) : notice ?? options ?? {
           eventType, streamId: 'view:reader', sequence: 1,
           data: { resync, reason: feed.reason, hasMore: false },
         };

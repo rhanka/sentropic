@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.57.0
+
+- The new `./security` entry offers per-account rate limits and suspensions. `admit` returns a permit or a refusal. Hosts can save the permit and report a bad result with `strike`. Database unavailability is retryable after five seconds.
+- Counting reports lengthen suspensions, up to an administrator reopening the account. Steps stay remembered after a suspension ends. Administrators can use `cancel` for false alarms and `lift` to reopen while remembering the step.
+- `resolveSecuritySettings` validates operator settings against the application’s limits, including hourly quotas. Memory and PostgreSQL stores support host-triggered `purge`. PostgreSQL installation assets are listed in `assets/storage/postgres/security/manifest.json`.
+- `state(account)` gives the current suspension and the duration or administrator requirement for the next counting strike.
+- `matchSecretRule` is exported by `./security`, and reads a text of several MiB once for each rule.
+- Shared secret masking handles long token runs and preserves text immediately before a masked JWT.
+- Remote `down` and `kill` confirm the original worker's exit when its stop reply is lost, without signalling a replacement worker.
+- The `comments` and `feedbacks` modules accept cluster-mesh 0.57.
+- The `./workstation/publish-client` entry exposes the publishing helpers without loading the enrolment ceremony.
+- A phone can send pictures, PDF, text and Office files to a shared Claude or Codex conversation: four files per message, 10 MiB each. The workstation checks each file, keeps it in a private folder for the life of the share, at most 24 hours, and names it in the message. Other tools offer nothing. An older site or workstation ignores this.
+
 ## 0.56.1
 
 - A question that Claude asks before anyone opens the conversation can now be answered from the phone. It stays answerable for as long as it is open in the terminal, past the ten seconds that Claude gives to a hook.

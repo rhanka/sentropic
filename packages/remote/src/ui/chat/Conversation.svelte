@@ -147,6 +147,8 @@
     {@const deliveryText = entry.message.delivery?.refused
       ? actions?.deliveries.find(({ id }) => id === entry.message.delivery?.id)?.content : undefined}
     <Turn turn={entry.message} locale={props.locale} {surface} {deliveryText}
+      retryFile={controls && actions?.canRetryFile(entry.message.delivery?.id)
+        ? () => actions?.retryFile(entry.message.delivery!.id) : undefined}
       reuse={controls?.readOnly ? undefined : (text, refused) => composer?.reuse(text, refused)} {recovery}/>
   {/if}
 {/snippet}

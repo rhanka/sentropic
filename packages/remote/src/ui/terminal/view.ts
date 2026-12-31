@@ -740,7 +740,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   /** One record of input: its number, or nothing when it did not leave. */
-  function record(bytes: Uint8Array, origin: 'user' | 'terminal-reply', chat = false): number | undefined {
+  function record(bytes: Uint8Array, origin: 'user' | 'terminal-reply', chat = false, files?: readonly string[]): number | undefined {
     const target = address();
     if (!target || !mapped || !inControl() || epoch === undefined || !bytes.length || bytes.length > maxInput) return undefined;
     // Never keep the bytes of submitted input for a retry. These counters only bound in-flight input.
@@ -750,7 +750,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     }
     if (origin === 'terminal-reply' && pending.size) return undefined;
     const next = inSeq + 1;
-    if (!send({ ...target, t: 'term.in', epoch, inSeq: next, ackThrough, origin, dataB64: encode(bytes), ...(chat && { chat }) }) || disposed) return undefined;
+    if (!send({ ...target, t: 'term.in', epoch, inSeq: next, ackThrough, origin, dataB64: encode(bytes),
+      ...(chat && { chat }), ...(files && { files }) }) || disposed) return undefined;
     inSeq = next;
     const last = opened && ordinal(opened.latestSeq) ? opened.latestSeq : 0;
     pending.set(next, {
@@ -775,7 +776,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let way = keysOpen;
   // The workstation checks the text of a conversation, and its return. A site that does not know this field drops it.
   let chat = false;
-  const submission = createSubmission((bytes) => asked() || !way() ? undefined : record(bytes, 'user', chat), refresh);
+  let inputFiles: readonly string[] | undefined;
+  const submission = createSubmission((bytes) => {
+    if (asked() || !way()) return undefined;
+    const files = inputFiles;
+    inputFiles = undefined;
+    return record(bytes, 'user', chat, files);
+  }, refresh);
   // Nothing gets between a text and its return.
   function sendInput(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): boolean {
     const open = origin === 'user' && isInterrupt(bytes) ? canInterrupt : keysOpen;
@@ -806,10 +813,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // A finger that scrolls is taken away from the page.
   for (const sign of ['wheel', 'pointercancel']) view.addEventListener(sign, elsewhere, { capture: true, passive: true });
   /** Sends a text and its return, as long as it is `open`. `done` says once what became of it. False: it did not even start. */
-  function submit(text: string, done: (outcome: Outcome, reason?: string) => void, open = keysOpen, said = false): boolean {
+  function submit(text: string, done: (outcome: Outcome, reason?: string) => void, open = keysOpen, said = false,
+    files?: readonly string[]): boolean {
     if (!text || !open() || submission.active) return false;
     // Several lines are one paste for a program that can tell it, and nothing in them submits before the return.
     const parts = records(/[\t\n]/.test(text) && surface.pasteMode ? `\x1b[200~${text}\x1b[201~` : text, maxInput);
+    if (files && parts.length !== 1) return false;
     const bytes = parts.reduce((sum, { length }) => sum + length, 0);
     const trouble = ACTING.test(text) ? 'terminal.send.blocked' : bytes >= inputBytes ? 'terminal.tooLong'
       : pendingBytes + bytes > inputBytes ? 'terminal.inputFull' : undefined;
@@ -818,7 +827,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     known = questions()?.shown;
     way = open;
     chat = said;
+    inputFiles = files;
     submission.start([parts, [RETURN]], (outcome, reason) => {
+      inputFiles = undefined;
       // What is left of it in the program would join the next text.
       if (outcome === 'uncertain') uncertain = true;
       if (outcome !== 'sent') setText(delivery, `terminal.send.${outcome}`);
@@ -1257,7 +1268,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       promptBar.reveal();
     },
     /** A text of the conversation, which shows by itself what Claude asks: it does not wait for the lines of this terminal. `takes` is asked again before its return. */
-    submit: (text: string, done: (outcome: Outcome, reason?: string) => void, takes = () => true) => submit(text, done, () => canType() && takes(), true),
+    submit: (text: string, done: (outcome: Outcome, reason?: string) => void, takes = () => true, files?: readonly string[]) =>
+      submit(text, done, () => canType() && takes(), true, files),
     interrupt,
     /** Another way in may have reached the terminal: the person looks at it before anything else leaves. */
     doubt() {

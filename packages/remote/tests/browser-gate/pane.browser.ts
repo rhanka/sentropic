@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { Locator, Page } from 'playwright';
 import { messages, paneSignLabels } from '../../src/ui/i18n/messages.ts';
+import { words } from '../../src/ui/chat/words.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 import { tape } from '../fixtures/ui/tape.ts';
@@ -29,6 +30,97 @@ async function standalonePane(page: Page) {
   await page.addStyleTag({ url: cssPath });
   return modulePath;
 }
+
+for (const device of ['phone', 'desktop'] as const) {
+  for (const theme of ['light', 'dark'] as const) {
+    test(`should show attachment offers, ready files and refusals on ${device} in ${theme}`, async t => {
+      const lang = 'fr';
+      const { page, row, desk } = await paneFixture(t, lang, theme, device, false, false, true);
+      await row.click();
+      const conversation = page.locator('#conversation');
+      const composer = conversation.locator('.compose');
+      const add = composer.getByRole('button', { name: messages['chat.files.add'][lang] });
+      const send = composer.getByRole('button', { name: messages['chat.send'][lang] });
+      const input = composer.getByRole('textbox');
+      const thread = conversation.getByRole('log');
+      const shot = (state: string) => page.screenshot({
+        path: `/shots/remote-composer-${device === 'phone' ? 390 : 1440}-${theme}-file-${state}.png`,
+        animations: 'disabled',
+      });
+      await input.waitFor();
+      assert.equal(await add.count(), 0);
+      desk.files(true);
+      await add.waitFor();
+      const size = device === 'phone' ? 44 : 32;
+      const plus = (await add.boundingBox())!;
+      assert.deepEqual([plus.width, plus.height], [size, size]);
+      assert.ok(plus.x < (await composer.locator('.setting').first().boundingBox())!.x);
+      await add.press('ArrowDown');
+      const option = page.getByRole('option', { name: messages['chat.files.add'][lang] });
+      await option.waitFor();
+      await shot('offered');
+      const chooser = page.waitForEvent('filechooser');
+      await option.press('Enter');
+      await (await chooser).setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Local notes') });
+      await composer.getByText('notes.txt', { exact: true }).waitFor();
+      assert.equal(desk.all('x-sx-file').length, 0);
+      await shot('ready');
+      await composer.getByRole('button', { name: messages['chat.files.remove'][lang] }).click();
+      await composer.getByText('notes.txt', { exact: true }).waitFor({ state: 'detached' });
+      await input.evaluate(el => {
+        const data = new DataTransfer();
+        data.items.add(new File(['Local notes'], 'notes.txt', { type: 'text/plain' }));
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      });
+      await composer.getByText('notes.txt', { exact: true }).waitFor();
+      await composer.getByRole('button', { name: messages['chat.files.remove'][lang] }).click();
+      await composer.evaluate(el => {
+        const data = new DataTransfer();
+        for (const name of ['notes.txt', 'one.txt', 'two.txt', 'three.txt', 'extra.txt']) {
+          data.items.add(new File(['Local notes'], name, { type: 'text/plain' }));
+        }
+        el.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+      });
+      await composer.getByText(messages['chat.why.file-many'][lang], { exact: true }).waitFor();
+      const remove = composer.getByRole('button', { name: messages['chat.files.remove'][lang] });
+      assert.equal(await remove.count(), 4);
+      assert.ok(await composer.evaluate(el => el.scrollWidth <= el.clientWidth));
+      for (let i = 0; i < 3; i++) await remove.last().click();
+      desk.refuseUpload('file-type');
+      await send.click();
+      await thread.getByText(messages['chat.why.file-type'][lang], { exact: true }).waitFor();
+      await composer.getByText('notes.txt', { exact: true }).waitFor({ state: 'detached' });
+      assert.equal(desk.all('term.in').length, 0);
+      assert.equal(await input.inputValue(), '');
+      assert.equal(await send.isDisabled(), true);
+      await shot('refused');
+      assert.doesNotMatch(await conversation.innerText(), /\b(?:terminal|attente)\b/iu);
+      desk.refuseUpload('file-cut');
+      await composer.locator('input[type=file]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Local notes') });
+      await composer.getByText(messages['chat.files.ready'][lang], { exact: true }).waitFor();
+      await send.click();
+      await composer.getByText(messages['chat.notSent'][lang], { exact: true }).waitFor();
+      assert.equal(await composer.getByText(messages['chat.files.ready'][lang], { exact: true }).count(), 0);
+      await thread.getByRole('button', { name: messages['chat.retry'][lang], exact: true }).waitFor();
+      await shot('cut');
+      desk.refuseUpload();
+      await send.click();
+      const typed = await desk.next('term.in', frame => frame.dataB64 === 'IA==');
+      assert.deepEqual(typed.files, ['A'.repeat(22)]);
+      const returned = await desk.next('term.in', frame => frame.dataB64 === 'DQ==');
+      assert.equal(returned.files, undefined);
+      const echo = tape('uploaded');
+      echo.user('(attached: notes.txt )');
+      echo.done();
+      desk.goOn(echo.events);
+      await thread.getByText(messages['chat.received'][lang], { exact: true }).waitFor();
+      await composer.getByText('notes.txt', { exact: true }).waitFor({ state: 'detached' });
+      desk.files(false);
+      await add.waitFor({ state: 'detached' });
+      assert.ok(await conversation.evaluate(el => el.scrollWidth <= el.clientWidth));
+    });
+  }
+}
 const shares = ['menu', 'terminal', 'tokens', 'checks', 'trace', 'dialog', 'keyboard', 'files'];
 const names = {
   en: ['Menu review', 'Terminal missing after reconnect', 'Clean up spacing tokens', 'Run the browser suite', 'Read the reconnect trace', 'Check dialog focus', 'Review keyboard navigation', 'Split the save tests'],
@@ -36,10 +128,14 @@ const names = {
 };
 const projects = ['sent-tech-design-system', 'sentropic', 'sent-tech-design-system', 'h2a', 'h2a', 'stp-games', 'stp-games', 'sentropic'];
 
-async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | 'dark', capture?: 'phone' | 'desktop', waiting = false, scrolling = false) {
+async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | 'dark', capture?: 'phone' | 'desktop',
+  waiting = false, scrolling = false, attachments = false) {
   const { page, live } = await liveBrowser(t, {}, lang, theme, capture === 'desktop' ? undefined : capture === 'phone' ? phoneCapture : screen);
   const turn = tape('resume');
-  if (capture && !scrolling) {
+  if (attachments) {
+    turn.user('Vérifie le retour du focus avec Échap.');
+    turn.words('Le focus revient sur le bouton qui a ouvert le menu.');
+  } else if (capture && !scrolling) {
     turn.user(lang === 'fr' ? 'Après une reprise, le fil revient mais le terminal reste vide. Tu peux regarder ?' : 'After reconnecting, the thread comes back but the terminal stays empty. Can you check?');
     turn.words(lang === 'fr' ? 'La reprise garde le curseur du terminal. J’ai ajouté un test qui coupe le broker et vérifie que la sortie reprend au bon endroit.' : 'Reconnect keeps the terminal cursor. I added a test that replaces the broker and verifies that output resumes at the right offset.');
   } else {
@@ -59,7 +155,7 @@ async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | '
     name: names[lang][index], workspaceName: capture ? projects[index] : 'sentropic',
     workspaceId: capture ? 'fixture-' + projects[index] : 'ws-live',
     ...(waiting && index >= 4 ? { workStatus: 'waiting' } : {}),
-    ...(capture && index === 1 ? { summary: { model: 'claude-opus-4-6' } } : {}),
+    ...(capture && index === (attachments ? 0 : 1) ? { summary: { model: 'claude-opus-4-6' } } : {}),
   }])));
   await page.reload();
   const desk = await workstation(t, live, [...shares].sort(), 'state.active', { workspaceId: 'ws-live' }, turn.events);
@@ -227,7 +323,7 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
   assert.equal((await desk.next('term.open')).sid, shares[0]);
   const thread = page.locator('#conversation').getByRole('log');
   const draft = page.locator('#conversation textarea');
-  await thread.getByText('Escape restores focus to the menu button.').waitFor({ timeout: 5000 });
+  await thread.getByText('Escape restores focus to the menu button.').first().waitFor({ timeout: 5000 });
   assert.deepEqual(await thread.locator('.st-chatMessage__text').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]), ['15px']);
   assert.equal(await draft.evaluate(node => getComputedStyle(node).fontSize), '16px');
   assert.equal(await page.locator('.remote-name > strong').evaluate(node => getComputedStyle(node).fontSize), '14px');
@@ -291,7 +387,7 @@ test('should keep the desktop composer centered and allow keyboard scrolling wit
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Tab');
   assert.deepEqual(await focus(), [true, 'solid']);
-  await log.getByText('Escape restores focus to the menu button.').waitFor();
+  await log.getByText('Escape restores focus to the menu button.').first().waitFor();
   await page.keyboard.press('PageUp');
   const latest = conversation.getByRole('button', { name: messages['chat.latest'].fr, exact: true });
   await latest.waitFor();
@@ -359,6 +455,14 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
       assert.equal(await composer.getByText(lang === 'fr' ? 'Inconnu' : 'Unknown', { exact: true }).count(), 0);
       assert.equal(await composer.locator('.setting').count(), 1);
       assert.deepEqual(await metrics(composer.locator('.setting').first()), ['11px', '17px']);
+      const logo = (await composer.locator('.setting svg').first().boundingBox())!;
+      const text = await input.evaluate((field) => {
+        const { paddingLeft, paddingTop } = getComputedStyle(field);
+        const box = field.getBoundingClientRect();
+        return [box.left + parseFloat(paddingLeft), box.top + parseFloat(paddingTop) - field.closest('.compose')!.getBoundingClientRect().top];
+      });
+      assert.ok(Math.abs(text[0] - logo.x) <= 1, `the text starts at the model logo: ${text[0]} and ${logo.x}`);
+      assert.ok(text[1] >= 8, `the text keeps 8 px under the line: ${text[1]}`);
       const bounds = (await send.boundingBox())!;
       const bar = (await composer.boundingBox())!;
       const below = bar.y + bar.height - bounds.y - bounds.height;
@@ -405,6 +509,111 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
       assert.equal(await page.locator('.remote-pane').isVisible(), true);
     });
   }
+}
+
+for (const theme of ['light', 'dark'] as const) for (const width of [390, 1440]) {
+  test(`should render a growing Markdown reply at ${width}px in ${theme}`, async t => {
+    const { page, live } = await liveBrowser(t, {}, 'en', theme, width === 390 ? phoneCapture : undefined);
+    const prompt = 'Keep my **literal Markdown** and `code`.';
+    const long = 'terminal_output_column_'.repeat(10);
+    const start = [
+      '# Reconnect checks', '', '- **Cursor restored**', '- Use `resume()`', '',
+      '1. Open the terminal', '2. Confirm the cursor', '',
+      '[Guide](/guide) · [Reference](https://example.org/reference) · ![Terminal trace](https://media.example.org/trace.png)', '',
+      '[](/unlabelled) ![](https://media.example.org/unlabelled.png)', '',
+      '[Script link](javascript:alert%281%29) · [Data link](data:text/html,example)', '',
+      '<img id="raw-markdown-image" src="https://media.example.org/raw.png">', '',
+      '| Check | Result |', '| --- | --- |', '| Offset | Ret',
+    ].join('\n');
+    const turn = tape('markdown');
+    turn.user(prompt);
+    turn.emit('content_delta', { delta: start });
+    const desk = await workstation(t, live, ['shell-1'], 'state.active',
+      { workspaceId: 'ws-live', name: 'Markdown review' }, turn.events.slice());
+    const requests: string[] = [];
+    await page.route('https://media.example.org/**', route => {
+      requests.push(route.request().url());
+      return route.abort();
+    });
+    await page.getByRole('button', { name: /^Markdown review · / }).click();
+    await desk.next('term.open');
+    const log = page.getByRole('log');
+    const user = log.locator('article[data-role=user]');
+    const reply = log.locator('article[data-role=assistant] [data-message][data-part]');
+    const heading = reply.getByRole('heading', { name: 'Reconnect checks', level: 1 });
+    await heading.waitFor();
+    await reply.getByRole('cell', { name: 'Ret', exact: true }).waitFor();
+    assert.deepEqual(await metrics(heading), ['15px', '21px']);
+    assert.equal(await reply.locator('ul > li').count(), 2);
+    assert.equal(await reply.locator('ol > li').count(), 2);
+    const bold = reply.locator('strong');
+    assert.equal(await bold.textContent(), 'Cursor restored');
+    assert.equal(await reply.locator('li code').textContent(), 'resume()');
+    assert.equal(await bold.locator('[data-source-offset]').getAttribute('data-source-offset'),
+      String(start.indexOf('Cursor restored')));
+    for (const name of ['Guide', 'Reference', 'Terminal trace']) {
+      const link = reply.getByRole('link', { name, exact: true });
+      assert.equal(await link.getAttribute('target'), '_blank');
+      assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+    }
+    assert.equal(await reply.getByRole('link', { name: 'Terminal trace' }).getAttribute('href'), 'https://media.example.org/trace.png');
+    assert.equal(await reply.locator('p').evaluateAll(nodes => nodes.filter(node => !node.textContent!.trim()).length), 0);
+    assert.equal(await reply.locator('a[href$="/unlabelled"], a[href$="/unlabelled.png"]').count(), 0);
+    for (const name of ['Script link', 'Data link']) {
+      assert.equal(await reply.getByText(name, { exact: true }).count(), 1);
+      assert.equal(await reply.getByRole('link', { name }).count(), 0);
+    }
+    assert.equal(await reply.locator('img, #raw-markdown-image, [href^="javascript:"], [href^="data:"]').count(), 0);
+    assert.deepEqual(requests, []);
+    assert.equal(await user.getByText(prompt, { exact: true }).count(), 1);
+    assert.equal(await user.locator('strong, code').count(), 0);
+    const tail = `ained |\n| Trace | ${long} |\n\n\`\`\`text\n${long}`;
+    turn.emit('content_delta', { delta: tail });
+    desk.goOn(turn.events.slice(2));
+    await reply.getByRole('cell', { name: 'Retained', exact: true }).waitFor();
+    const code = reply.locator('pre code [data-source-offset]');
+    await code.waitFor();
+    assert.equal(await code.textContent(), long);
+    assert.equal(await code.getAttribute('data-source-offset'), String(start.length + tail.lastIndexOf(long)));
+    if (width === 390) {
+      for (const frame of [reply.getByRole('table').locator('..'), reply.locator('pre')]) {
+        assert.ok(await frame.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).overflowX === 'auto'));
+      }
+      const [frameBox, title] = [reply.getByRole('table').locator('..'), reply.getByRole('columnheader', { name: 'Result' }).getByText('Result')];
+      const [outer, inner] = [(await frameBox.boundingBox())!, (await title.boundingBox())!];
+      assert.ok(inner.x + inner.width <= outer.x + outer.width);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+      assert.ok(await log.evaluate(node => node.scrollWidth <= node.clientWidth));
+    }
+    await heading.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await page.screenshot({ path: `/shots/remote-markdown-${width}-${theme}.png`, animations: 'disabled' });
+    if (width === 390) for (const frame of [reply.getByRole('table').locator('..'), reply.locator('pre')]) {
+      await frame.focus();
+      await page.keyboard.press('ArrowRight');
+      await frame.evaluate(node => new Promise<void>(done => {
+        const look = () => node.scrollLeft > 0 ? done() : requestAnimationFrame(look);
+        look();
+      }));
+    }
+    turn.emit('content_delta', { delta: '\n```\n\nChecks complete.' });
+    turn.done();
+    desk.goOn(turn.events.slice(3));
+    await reply.getByText('Checks complete.', { exact: true }).waitFor();
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
+    await user.getByRole('button', { name: words('en').copy, exact: true }).click();
+    await page.waitForFunction(async expected => await navigator.clipboard.readText() === expected, prompt);
+    if (width === 390 && theme === 'light') {
+      const context = page.context();
+      await context.route('**/guide', route => route.fulfill({ body: 'Guide' }));
+      const opened = context.waitForEvent('page');
+      await reply.getByRole('link', { name: 'Guide', exact: true }).click();
+      const tab = await opened;
+      await tab.waitForURL('**/guide');
+      assert.equal(await tab.evaluate(() => window.opener), null);
+      await tab.close();
+    }
+  });
 }
 
 test('should keep one-sided accents off rounded controls', async t => {
@@ -552,6 +761,10 @@ test('should show today’s workstation catalogue without enriching the received
   const row = pane.getByRole('button', { name: new RegExp('^' + name + ' · ') });
   assert.equal(await row.locator('[data-sign], .st-chatSessionList__sign').count(), 1);
   assert.equal(await row.getByRole('img', { name: messages['work.idle'].fr, exact: true }).count(), 1);
+  assert.deepEqual(await row.locator('.st-chatSessionList__sign').evaluate((mark) => {
+    const circle = getComputedStyle(mark, '::before');
+    return [circle.width, circle.height, circle.borderWidth];
+  }), ['8px', '8px', '1px'], 'the mark of the list has the size of the mark beside the title');
   assert.equal(await row.getAttribute('aria-label'), name + ' · ' + messages['work.idle'].fr);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.screenshot({ path: '/shots/today-workstation-fr-light.png', animations: 'disabled' });

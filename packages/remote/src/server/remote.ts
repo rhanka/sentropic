@@ -160,6 +160,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
   const commands = new VolatileCommands();
   return {
     submitChat: createCommands(clock, commands, broker, deliveries(clock, commands)),
+    uploadChatFile: broker.uploadChatFile.bind(broker),
     chatReceipts: (view: ChatView) => commands.receipts(view, clock.now()),
     isAccepting: () => broker.isAccepting(),
     resolveChatView: broker.resolveChatView.bind(broker),
@@ -176,6 +177,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
       return broker.watchChat(view, {
         authorized: () => !feed.closed && broker.resolveChatView(session, view.chatViewRef, view.sid) === view,
         onEvent: event => feed.accept(event, clock.now()),
+        onOptions: state => feed.setOptions(state),
         onUnavailable: () => feed.unavailable("unsupported"),
         onClose(reason) {
           if (reason === "parked") chatViews.park(view, clock.now());

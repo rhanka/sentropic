@@ -3,7 +3,10 @@
  * The site asks with `x-sx-watch`. Nothing is read before it asks.
  */
 import { LiveTextFiles } from './live-files.js';
-import { isClaudeFrame, isSxRecord, isSxWatch } from '../../trunk/index.js';
+import {
+  isClaudeFrame, isSessionFileRequest, isSessionOptionsQuery, isSxRecord, isSxWatch,
+  type SessionFileRequest, type SessionFilesOption,
+} from '../../trunk/index.js';
 import { findClaudeSession } from './claude-session.js';
 import { createClaudeAdapter } from './adapters/claude/index.js';
 import { createRegistry } from './adapters/registry.js';
@@ -12,9 +15,14 @@ import { ConversationStream, type CloseReason, type StreamOptions } from './stre
 
 export type { ConversationChannel } from './journal.js';
 
+export interface ConversationFiles {
+  offer(): SessionFilesOption | undefined;
+  receive(record: SessionFileRequest, offered: boolean, controlAllowed: boolean): void;
+}
+
 export interface ConversationModule {
   /** A watch record on an open channel: a new reader, a resume, or more credit. */
-  watch(channel: ConversationChannel, record: unknown, changeAllowed?: boolean): void;
+  watch(channel: ConversationChannel, record: unknown, changeAllowed?: boolean, files?: ConversationFiles): void;
   /** The channel closed or the link dropped. A reader can resume for two minutes. */
   detach(ch: number, resumable?: boolean): void;
   parkedSids(): readonly string[];
@@ -56,6 +64,31 @@ export function createConversationModule(options: ConversationOptions): Conversa
   let lastBoot = 0;
   let timer: NodeJS.Timeout | null = null;
   const liveText = new LiveTextFiles(options.env);
+  type FileWatch = {
+    channel: ConversationChannel; files: ConversationFiles; stream: ConversationStream;
+    revision: number; key?: string; checkedAt: number; busy: boolean;
+  };
+  const fileWatches = new Map<number, FileWatch>();
+
+  async function publishFiles(watch: FileWatch, query = false): Promise<void> {
+    if (watch.busy || (!query && now() - watch.checkedAt < 1000)) return;
+    watch.busy = true;
+    watch.checkedAt = now();
+    const { channel, files, stream } = watch;
+    const current = () => fileWatches.get(channel.ch) === watch && live.get(channel.ch) === stream;
+    try {
+      const key = files.offer()?.types.join(',') ?? '';
+      if ((!query && key === watch.key) || !await channel.allowed(null) || !current()) return;
+      const offer = files.offer();
+      const next = offer?.types.join(',') ?? '';
+      const revision = next === watch.key ? watch.revision : watch.revision + 1;
+      if (channel.send({ t: 'x-sx-options', ch: channel.ch, kind: 'state', revision,
+        ...(offer ? { files: offer } : {}) }, current)) {
+        watch.key = next;
+        watch.revision = revision;
+      }
+    } finally { watch.busy = false; }
+  }
 
   function checkParking(): Stamp | null {
     let current: Stamp | null = null;
@@ -82,6 +115,7 @@ export function createConversationModule(options: ConversationOptions): Conversa
       if (parked.size) checkParking();
       // Each stream serializes its own reads. A busy store must not delay other channels.
       for (const stream of live.values()) void stream.tick().catch(() => undefined);
+      for (const watch of fileWatches.values()) void publishFiles(watch).catch(() => undefined);
       schedule();
     }, options.intervalMs ?? CONVERSATION_POLL_MS);
     timer.unref();
@@ -100,6 +134,7 @@ export function createConversationModule(options: ConversationOptions): Conversa
   }
 
   function detach(ch: number, resumable = true): void {
+    fileWatches.delete(ch);
     const stream = live.get(ch);
     if (!stream) return;
     live.delete(ch);
@@ -125,6 +160,7 @@ export function createConversationModule(options: ConversationOptions): Conversa
       onWithdrawn: reason => {
         for (const [ch, item] of live) if (item === stream) {
           live.delete(ch);
+          fileWatches.delete(ch);
           options.onClose?.(ch, reason);
         }
       },
@@ -133,8 +169,22 @@ export function createConversationModule(options: ConversationOptions): Conversa
   }
 
   return {
-    watch(channel, record, changeAllowed) {
+    watch(channel, record, changeAllowed, files) {
       const current = live.get(channel.ch);
+      if (current?.identity === channel.identity && files) {
+        if (isSessionOptionsQuery(record)) {
+          if (record.ch !== channel.ch) return;
+          const watch = fileWatches.get(channel.ch) ??
+            { channel, files, stream: current, revision: 0, checkedAt: 0, busy: false };
+          fileWatches.set(channel.ch, watch);
+          void publishFiles(watch, true).catch(() => undefined);
+          return;
+        }
+        if (isSessionFileRequest(record)) {
+          if (record.ch === channel.ch) files.receive(record, !!fileWatches.get(channel.ch)?.key, changeAllowed === true);
+          return;
+        }
+      }
       if ((record as { t?: string } | null)?.t === 'x-sx-claude') {
         if (current?.identity === channel.identity && isClaudeFrame(record, 'site-to-station') &&
             record.sid === channel.sid && record.ch === channel.ch) {
@@ -184,6 +234,7 @@ export function createConversationModule(options: ConversationOptions): Conversa
       const streams = [...live.values(), ...parked.keys()];
       for (const stream of streams) stream.close();
       live.clear();
+      fileWatches.clear();
       parked.clear();
       await Promise.all([liveText.settled(), ...streams.map(stream => stream.settled())]);
     },
