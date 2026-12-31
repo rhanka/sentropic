@@ -4,6 +4,7 @@ import { Socket } from 'node:net';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, type Page } from 'playwright-core';
+import { createZipReader } from '../server/adapters/zip.ts';
 import { createSiteRouter } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
@@ -18,14 +19,16 @@ type Gate = { releaseId: string; targetOrigin: string; consentRequired: boolean;
 const gateOf = (overrides: Partial<Gate> = {}): Gate => ({ releaseId: id, targetOrigin: raw, consentRequired: false, commentsEnabled: false, ...overrides });
 
 async function openReader(t: TestContext, hash: string, gate: (visit: number) => Gate, clock = false,
-  onGrant: () => Promise<void> = async () => {}, signIn?: 'before' | 'expired') {
+  onGrant: () => Promise<void> = async () => {}, signIn?: 'before' | 'expired' | 'no-script' | 'no-fetch-headers') {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage({ javaScriptEnabled: signIn !== 'no-script' });
   page.setDefaultTimeout(20_000);
   const shell = createShell(site, rawBase, 'v0');
+  type SiteOptions = Parameters<typeof createSiteRouter>[0];
   const anonymous = createSiteRouter({ shell, ready: async () => {}, comments: { enabled: false },
-    auth: { session: async () => null } } as Parameters<typeof createSiteRouter>[0]);
+    zip: createZipReader(), auth: { session: async () => null } as SiteOptions['auth'],
+    legacy: { readOnly: true } as Extract<SiteOptions, { legacy: unknown }>['legacy'] });
   let signedIn = !signIn;
   let returnTo: string | null = null;
   const beats = { gate: 0, frames: 0, bridges: 0 };
@@ -41,11 +44,11 @@ async function openReader(t: TestContext, hash: string, gate: (visit: number) =>
       signedIn = true;
       return route.fulfill({ status: 302, headers: { location: returnTo! } });
     }
-    if (pathname === `/p/${id}` && signIn === 'before' && !signedIn) {
+    if (pathname === `/p/${id}` && signIn !== 'expired' && !signedIn) {
       const req = new IncomingMessage(new Socket());
       req.method = 'GET';
-      req.rawHeaders = ['Sec-Fetch-Mode', 'navigate', 'Sec-Fetch-Dest', 'document'];
-      const response = await anonymous({ req, path: pathname, target: pathname, origin });
+      if (signIn !== 'no-fetch-headers') req.headersDistinct = { 'sec-fetch-mode': ['navigate'], 'sec-fetch-dest': ['document'] };
+      const response = await anonymous({ req, path: pathname, target: pathname + new URL(route.request().url()).search, origin });
       return route.fulfill({ body: await response.text(), status: response.status, headers: Object.fromEntries(response.headers) });
     }
     if (pathname === '/auth/me') return signedIn
@@ -94,17 +97,18 @@ async function publishedUrl(page: Page, hash: string) {
 // has.
 const shellState = (page: Page, state: string) => page.locator(`main.reader[data-reader-state="${state}"]`).waitFor();
 
-for (const [stage, hash] of [
+for (const [stage, hash, query = ''] of [
   ['before', '#x'],
   ['expired', '#x'],
   ['before', '#"><img>'],
   ['before', '#//other.example'],
   ['before', '#' + 'x'.repeat(5000)],
+  ['before', '#x', '?view=page'],
 ] as const) {
-  test(`sign-in from ${stage} carries the passage (${hash.length} characters)`, { timeout: 60_000 }, async (t) => {
-    const { page } = await openReader(t, hash, () => gateOf(), false, undefined, stage);
+  test(`sign-in from ${stage} carries the passage (${hash.length} characters${query})`, { timeout: 60_000 }, async (t) => {
+    const { page } = await openReader(t, query + hash, () => gateOf(), false, undefined, stage);
     const fragment = hash.length <= 1500 ? new URL(hash, site).hash : '';
-    const path = `/p/${id}${fragment}`;
+    const path = `/p/${id}${query}${fragment}`;
     await page.getByRole('textbox', { name: 'Name' }).fill('Reader');
     assert.equal(new URL(page.url()).searchParams.get('return_to'), path);
     await page.getByRole('button', { name: 'Sign in' }).click();
@@ -134,6 +138,20 @@ test('initial-anchor-after-consent', { timeout: 60_000 }, async (t) => {
   assert.equal(await frame(page).getAttribute('referrerpolicy'), 'no-referrer');
   assert.equal(await frame(page).getAttribute('sandbox'), 'allow-scripts allow-same-origin');
 });
+
+for (const stage of ['no-script', 'no-fetch-headers'] as const) {
+  test(`sign-in can continue without the passage (${stage})`, { timeout: 60_000 }, async (t) => {
+    const { page } = await openReader(t, '?view=page#x', () => gateOf(), false, undefined, stage);
+    if (stage === 'no-script') {
+      await page.getByText('Sans JavaScript, la lecture reprend en haut de la page.').waitFor();
+      await page.getByRole('link', { name: 'Sign in' }).click();
+    }
+    await page.getByRole('textbox', { name: 'Name' }).fill('Reader');
+    assert.equal(new URL(page.url()).searchParams.get('return_to'), `/p/${id}?view=page`);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.waitForURL(`${site}/p/${id}?view=page`);
+  });
+}
 
 test('hashchange-and-clear', { timeout: 60_000 }, async (t) => {
   const { page, beats } = await openReader(t, '#x', () => gateOf());

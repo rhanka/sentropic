@@ -40,6 +40,7 @@ import type { createPagesModeration } from './v1/moderation.ts';
 import type { FollowAddressInput, FollowService } from './v1/follow-service.ts';
 import type { PublicPages } from './v1/public-pages.ts';
 import { publicNotFound } from './v1/public-root.ts';
+import { screenLocale } from './v1/plain-screens.ts';
 import { visibilityError, visibilityPage, visibilityPath, wantsVisibilityJson } from './v1/visibility-page.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
@@ -63,9 +64,13 @@ const signInScript = [
 ].join('\n');
 const signInDigest = createHash('sha256').update(signInScript).digest('base64');
 
-function signInWithFragment(login: string) {
+function signInWithFragment(login: string, language?: string) {
+  const lang = screenLocale(language);
+  const hint = lang === 'fr' ? 'Sans JavaScript, la lecture reprend en haut de la page.'
+    : 'Without JavaScript, reading resumes at the top of the page.';
+  const href = login.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
   return new Response(`<!doctype html><meta charset="utf-8"><title>Sign in</title>
-<a href="${login}">Sign in</a><script>${signInScript}</script>`, {
+<a href="${href}">Sign in</a><noscript><p lang="${lang}">${hint}</p></noscript><script>${signInScript}</script>`, {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${signInDigest}'; base-uri 'none'; frame-ancestors 'none'`,
@@ -1093,7 +1098,7 @@ export function createSiteRouter(options: SiteOptions) {
       const login = `/auth/login?${new URLSearchParams({ return_to: returnTo })}`;
       const headers = route.req.headersDistinct;
       if (headers['sec-fetch-mode']?.join(',') === 'navigate' && headers['sec-fetch-dest']?.join(',') === 'document') {
-        return signInWithFragment(login);
+        return signInWithFragment(login, route.req.headers['accept-language']);
       }
       return new Response(null, { status: 302, headers: { Location: login } });
     }

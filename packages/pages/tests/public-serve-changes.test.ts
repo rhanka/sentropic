@@ -143,10 +143,11 @@ test('sign-in serves the same page for private and unknown passages', async () =
       publicPages: { publicPage: async (id: string) => id === artifactId
         ? { artifactId, releaseId, ownerId: 'owner', visibility: 'public' } : undefined },
     } } as unknown as Parameters<typeof createSiteRouter>[0]);
-  const visit = async (id: string, dest: string) => {
+  const visit = async (id: string, dest?: string, language?: string) => {
     const req = new IncomingMessage(new Socket());
     req.method = 'GET';
-    req.rawHeaders = ['Sec-Fetch-Mode', 'navigate', 'Sec-Fetch-Dest', dest];
+    if (dest) req.headersDistinct = { 'sec-fetch-mode': ['navigate'], 'sec-fetch-dest': [dest] };
+    if (language) req.headers = { 'accept-language': language };
     const path = `/p/${id}`;
     return route({ req, path, target: path, origin: site });
   };
@@ -157,6 +158,12 @@ test('sign-in serves the same page for private and unknown passages', async () =
   assert.deepEqual([...first.headers], [...second.headers]);
   assert.equal(first.headers.get('cache-control'), 'no-store');
   assert.match(first.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
-  assert.equal((await first.text()).replaceAll(artifactId, nextId), await second.text());
+  const body = await first.text();
+  assert.equal(body.replaceAll(artifactId, nextId), await second.text());
+  assert.match(body, /Sans JavaScript, la lecture reprend en haut de la page\./);
+  assert.match(await (await visit(artifactId, 'document', 'en-CA')).text(), /Without JavaScript, reading resumes at the top of the page\./);
   assert.equal((await visit(artifactId, 'iframe')).status, 302);
+  const fallback = await visit(artifactId);
+  assert.equal(fallback.status, 302);
+  assert.equal(new URL(fallback.headers.get('location')!, site).searchParams.get('return_to'), `/p/${artifactId}`);
 });
