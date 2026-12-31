@@ -186,16 +186,20 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
       if (sending || !pending || (watch.signal.aborted && pending.event.type !== 'refused')) return;
       sending = true;
       const update = pending;
-      void Promise.resolve().then(() => runtime.sendMessage({ type: 'web-sessions:session-event', sessionId, address,
-        watchId, ...update })).then(reply => {
+      let timer: ReturnType<typeof setTimeout>;
+      const timeout = new Promise<undefined>(resolve => { timer = setTimeout(resolve, 1_000); });
+      const reply = Promise.resolve().then(() => runtime.sendMessage({ type: 'web-sessions:session-event', sessionId, address,
+        watchId, ...update }));
+      void Promise.race([reply, timeout]).then(reply => {
         if (reply?.allowed && update === pending) pending = undefined;
         if (reply?.allowed === false) {
           pending = undefined;
           if (watch === watchAbort) cancel('follow');
         }
       }, () => {}).finally(() => {
+        clearTimeout(timer);
         sending = false;
-        if (pending) setTimeout(transmit, pending === update ? 1_000 : 0);
+        if (pending) setTimeout(transmit, pending === update ? 500 : 0);
       });
     }
     const watcher = watchSession({ document, markers, cursor: command.cursor, quietMs: recipe.quietMs, bound, requireFinal: chatgpt,

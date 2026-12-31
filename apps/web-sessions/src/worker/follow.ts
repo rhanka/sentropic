@@ -46,7 +46,7 @@ export function createFollowWorker(store: ReturnType<typeof createSessionStore>,
       if (stopping(id) || signal.aborted) throw Error('stopped');
       const follow = { id, target, cursor, watchId: crypto.randomUUID(), rules, expiresAt: Date.now() + 45 * 60_000 };
       await write([...active.filter(item => item !== current), follow]);
-      if (current) cancel(current);
+      if (current) await cancel(current);
       try {
         const reply = await channel.command<{ ok?: boolean; reason?: string }>(target,
           { type: 'web-sessions:page', action: 'follow', binding: pageBinding, cursor, watchId: follow.watchId, labels: text.strip });
@@ -64,7 +64,7 @@ export function createFollowWorker(store: ReturnType<typeof createSessionStore>,
       const removed = all.filter(matches);
       if (removed.length) await write(all.filter(item => !matches(item)));
       for (const follow of removed) {
-        cancel(follow);
+        await cancel(follow);
         notify(follow.id, followRefusal(reason));
         if (reason !== 'stopped') await hooks.failed(follow, reason);
       }
@@ -80,7 +80,7 @@ export function createFollowWorker(store: ReturnType<typeof createSessionStore>,
       if (!follow || follow.expiresAt < Date.now() || !samePage(follow.target, target) || stopping(follow.id)) return false;
       try {
         if (follow.finishing) {
-          if (completing.has(follow.watchId)) return true;
+          if (completing.has(follow.watchId)) return undefined;
           throw Error('rule_interrupted');
         }
         const update = await saveFollowUpdate(store, channel, binding, follow, event, message.observed);
@@ -108,7 +108,7 @@ export function createFollowWorker(store: ReturnType<typeof createSessionStore>,
         return true;
       }
     });
-    if (typeof completed === 'boolean') return completed;
+    if (!completed || completed === true) return completed;
     const { follow, answer, controller } = completed;
     try { await hooks.complete(follow, answer.key, answer.text, controller.signal); }
     finally {
@@ -118,7 +118,7 @@ export function createFollowWorker(store: ReturnType<typeof createSessionStore>,
     return true;
   }
   return {
-    receive,
+    receive, stopping,
     async background(id: string, cursor: string, signal: AbortSignal) {
       if (stopping(id) || signal.aborted) throw Error('stopped');
       const row = await store.get(id);

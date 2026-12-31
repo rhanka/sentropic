@@ -27,6 +27,7 @@ function setup() {
       async command(_target, command) {
         calls.push(command.action);
         if (command.action === 'follow') { started.push(command.watchId); return { ok: true }; }
+        if (command.action === 'verify-completion') return { unchanged: true };
         return { cursor, turns: [{ ...turn }] };
       },
     };

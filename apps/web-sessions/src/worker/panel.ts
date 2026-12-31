@@ -108,6 +108,11 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
       if (started || typeof message !== 'object' || !message || !('id' in message) || typeof message.id !== 'string'
         || !('cursor' in message) || typeof message.cursor !== 'string') return;
       started = true;
+      if (watches.stopping(message.id)) {
+        port.postMessage({ type: 'refused', data: { reason: 'stopped' } });
+        port.disconnect();
+        return;
+      }
       following.set(controller, message.id);
       void follow({ id: message.id, cursor: message.cursor }).catch(() => {}).finally(() => {
         following.delete(controller);

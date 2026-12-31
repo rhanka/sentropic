@@ -11,17 +11,18 @@ async function readFollowPage(store: ReturnType<typeof createSessionStore>, chan
   const current = await channel.locate(row.record);
   if (typeof current === 'string') throw Error(current);
   if (!samePage(current, follow.target)) throw Error('wrong_session');
+  const pageBinding = await binding(row.record);
   const page = await channel.command<SessionPage | { reason: string }>(current,
-    { type: 'web-sessions:page', action: 'read', binding: await binding(row.record) });
+    { type: 'web-sessions:page', action: 'read', binding: pageBinding });
   if ('reason' in page) throw Error(page.reason);
   if (page.cursor !== follow.cursor) throw Error('wrong_session');
-  return page;
+  return { page, pageBinding };
 }
 
 export async function saveFollowUpdate(store: ReturnType<typeof createSessionStore>, channel: ReturnType<typeof createPageChannel>,
   binding: PagePortOptions['binding'], follow: SavedFollow, event: SessionEvent, observed?: string) {
   if (event.type === 'refused') throw Error(event.data.reason);
-  const page = await readFollowPage(store, channel, binding, follow);
+  const { page, pageBinding } = await readFollowPage(store, channel, binding, follow);
   const tail = page.turns.at(-1);
   const answer = tail?.role === 'assistant' ? tail : undefined;
   const done = event.type === 'done' ? event : undefined;
@@ -29,7 +30,10 @@ export async function saveFollowUpdate(store: ReturnType<typeof createSessionSto
   if (done && metadata?.turnKey && (answer?.key !== metadata.turnKey || answer?.text !== observed)) {
     throw Error('site_changed');
   }
-  const state = done ? metadata?.state === 'complete' ? 'complete' : 'doubtful' : 'running';
+  const checked = metadata?.state === 'complete' && await channel.command<{ unchanged?: boolean }>(follow.target,
+    { type: 'web-sessions:page', action: 'verify-completion', watchId: follow.watchId, binding: pageBinding });
+  const state = done ? checked && checked.unchanged ? 'complete' : 'doubtful' : 'running';
+  if (done && metadata) done.data.metadata = { ...metadata, state };
   await store.savePage(follow.id, { ...page, turns: page.turns.map(turn => turn === answer ? { ...turn, state } : turn) });
   const replacement = answer && { type: 'content_replace' as const, data: { turnKey: answer.key, text: answer.text } };
   return { answer, replacement, done, state, forward: state === 'complete' && metadata?.observedRunning === true };

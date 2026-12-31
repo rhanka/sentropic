@@ -12,7 +12,7 @@ test('a page keeps the same watch and retries the latest answer after an unanswe
       const runtime = { id: 'ours', sendMessage: async message => {
         if (message.type === 'web-sessions:page-ready') return { allowed: true };
         updates.push([message.watchId, message.event.type, message.event.data.text]);
-        if (updates.length === 1) throw Error('The worker stopped');
+        if (updates.length === 1) return new Promise(() => {});
         if (message.event.data.text === 'Second part.') recovered();
         return { allowed: true };
       }, onMessage: { addListener: listener => { receive = listener; } } };
@@ -27,7 +27,7 @@ test('a page keeps the same watch and retries the latest answer after an unanswe
       const call = command => new Promise(resolve => receive({ type: 'web-sessions:page', ...command }, { id: 'ours' }, resolve));
       await call({ action: 'follow', binding, cursor, watchId: 'same-watch' });
       document.querySelector('.answer').textContent = 'Second part.';
-      const result = await Promise.race([received.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), 1_150))]);
+      const result = await Promise.race([received.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), 1_800))]);
       const seen = updates.slice();
       await call({ action: 'cancel', operation: 'follow', watchId: 'same-watch' });
       return JSON.stringify({ result, seen });

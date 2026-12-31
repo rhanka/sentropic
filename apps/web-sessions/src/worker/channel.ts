@@ -18,9 +18,8 @@ export function createPageChannel() {
   const request = <T>(target: PageTarget, command: PageCommand) =>
     browser.tabs.sendMessage<T>(target.tabId, command, { documentId: target.documentId });
   const ping = (target: PageTarget) => request<{ ok?: boolean }>(target, { type: 'web-sessions:page', action: 'ping' });
-  const cancel = (target: PageTarget, operation?: 'send' | 'follow', watchId?: string) => {
-    void request(target, { type: 'web-sessions:page', action: 'cancel', operation, watchId }).catch(() => undefined);
-  };
+  const cancel = (target: PageTarget, operation?: 'send' | 'follow', watchId?: string) =>
+    request(target, { type: 'web-sessions:page', action: 'cancel', operation, watchId }).catch(() => undefined);
 
   async function targetForTab(tabId: number, address: string): Promise<PageTarget> {
     const pattern = sitePattern(address);
