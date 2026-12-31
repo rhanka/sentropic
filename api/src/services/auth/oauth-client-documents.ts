@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 /**
  * Allowlisted client metadata documents (pilot, Pages only).
  *
@@ -123,4 +125,61 @@ export const resolveClientIdMetadataDocumentSupported = (
   } catch {
     return false;
   }
+};
+
+export interface ValidatedOAuthClientDocument {
+  clientId: string;
+  digest: string;
+  grantTypes: string[];
+  redirectUris: string[];
+  tokenEndpointAuthMethod: 'none';
+}
+
+const documentStringList = (record: Record<string, unknown>, plural: string, singular: string): string[] => {
+  const value = record[plural] !== undefined ? record[plural] : record[singular];
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === 'string');
+  return [];
+};
+
+/**
+ * Validate one fetched document against its allowlist entry. Only `client_id`,
+ * grant types, token auth methods and redirect URIs are read; every other field
+ * (names, logos, auxiliary URLs, advertised scopes) is ignored. The digest covers
+ * the security-relevant values as returned, so any later change is detected.
+ */
+export const validateOAuthClientDocument = (
+  body: unknown,
+  entry: OAuthClientDocumentAllowlistEntry,
+): ValidatedOAuthClientDocument => {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new Error('Client metadata document must be a JSON object.');
+  }
+  const record = body as Record<string, unknown>;
+  if (record.client_id !== entry.clientId) {
+    throw new Error(`Client metadata document client_id does not match the approved identifier ${entry.clientId}.`);
+  }
+  const grantTypes = [...new Set(documentStringList(record, 'grant_types_supported', 'grant_type'))].sort();
+  if (!grantTypes.includes('authorization_code')) {
+    throw new Error('Client metadata document does not support the authorization_code grant.');
+  }
+  const authMethods = [...new Set(documentStringList(record, 'token_endpoint_auth_methods_supported', 'token_endpoint_auth_method'))].sort();
+  if (!authMethods.includes('none')) {
+    throw new Error('Client metadata document does not support public token authentication (none).');
+  }
+  const documentRedirectUris = documentStringList(record, 'redirect_uris', 'redirect_uri');
+  if (documentRedirectUris.length === 0 || documentRedirectUris.some((uri) => uri.trim() === '')) {
+    throw new Error('Client metadata document carries no redirect_uris.');
+  }
+  const redirectUris = entry.redirectUris.filter((uri) => documentRedirectUris.includes(uri));
+  if (redirectUris.length === 0) {
+    throw new Error('Client metadata document carries none of the approved redirect URIs.');
+  }
+  const digest = createHash('sha256').update(JSON.stringify({
+    client_id: entry.clientId,
+    grant_types_supported: grantTypes,
+    redirect_uris: [...new Set(documentRedirectUris)].sort(),
+    token_endpoint_auth_methods_supported: authMethods,
+  })).digest('hex');
+  return { clientId: entry.clientId, digest, grantTypes, redirectUris, tokenEndpointAuthMethod: 'none' };
 };
