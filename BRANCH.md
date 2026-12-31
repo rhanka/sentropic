@@ -64,7 +64,8 @@
   - [x] Harden native collectors against unrecognized, partial and unreadable reports.
   - [x] Show readability failures and preserve last readings.
   - [x] Expose the read grant in h2a MCP.
-  - [ ] Cover review sequences with synthetic fixtures and verify draft PR CI.
+  - [x] Cover attribution, manual recovery, clocks and per-tool locking with synthetic reports.
+  - [ ] Exercise fake programs, the Codex tree and draft PR CI.
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify the branch mechanically and confirm 0.58.0 is available.
 - [x] **Lots 1 and 2 — Inventory, collectors and attribution**

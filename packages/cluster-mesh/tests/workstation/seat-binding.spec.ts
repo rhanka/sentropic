@@ -5,18 +5,19 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runAccounts } from '../../src/workstation/seat-usage/command.js';
 import { fileRefresh } from '../../src/workstation/seat-usage/binding.js';
 import { readStore } from '../../src/workstation/seat-usage/store.js';
-import { day, hour, minute } from '../../src/workstation/seat-usage/model.js';
+import { day, hour, minute, type Report } from '../../src/workstation/seat-usage/model.js';
 import { readAccounts } from '../../src/workstation/seat-usage/read.js';
-import { sample } from '../../src/workstation/seat-usage/reports.js';
+import { parseUsage, sample } from '../../src/workstation/seat-usage/reports.js';
 
 const uid = process.getuid?.() ?? -1;
 let home: string, stateDir: string, now: number, used: number, reset: number, output: string[];
+let probe: () => Report | Promise<Report>;
 const read = () => readAccounts(stateDir, uid, now, 'cli')!;
 const week = (row: number) => read().accounts[row].pools[0].windows.find((window) => window.period === '7d')!;
 const command = (...args: string[]) => runAccounts(args, {
   env: { HOME: home, XDG_STATE_HOME: home, LANG: 'fr_CA.UTF-8' }, uid, now: () => now,
   out: (line) => output.push(line), err: (line) => output.push(line),
-  collect: async () => ({ cells: [sample('all', '7d', used, ++now, reset, 'usage')!] }),
+  collect: async () => probe(),
 });
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'seat-binding-'));
@@ -25,6 +26,7 @@ beforeEach(() => {
   reset = now + day;
   used = 80;
   output = [];
+  probe = () => ({ cells: [sample('all', '7d', used, ++now, reset, 'usage')!] });
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
@@ -50,7 +52,6 @@ describe('account attribution', () => {
     expect(output.join('\n')).toContain('cluster-mesh accounts use claude "account 1"');
     expect(output.join('\n')).toContain('utilisé');
     await command('use', 'claude', 'account 1');
-    await command('refresh');
     expect(week(0).last?.usedPct).toBe(12);
     now += hour + 1;
     expect(week(0).status).toBe('stale');
@@ -74,6 +75,7 @@ describe('account attribution', () => {
     const old = readStore(stateDir, uid).active.muse!;
     await command('use', 'muse', 'account 2');
     const current = readStore(stateDir, uid);
+    expect(current.seats[0]).toMatchObject({ issue: null, cells: [{ reading: { usedPct: 80 } }] });
     const cells = [sample('all', '7d', used, ++now, reset, 'usage')!];
     expect(fileRefresh(current, 'muse', old.revision, { cells }, now, now)).toBe(false);
     expect(current.seats[1].cells).toEqual([]);
@@ -85,6 +87,7 @@ describe('account attribution', () => {
     const file = join(stateDir, 'seat-usage.json');
     chmodSync(file, 0o644);
     expect(await command('--json')).toBe(1);
+    expect(output.at(-1)).toBe('Fichier de suivi des comptes invalide.');
     chmodSync(file, 0o600);
     writeFileSync(file, 'invalid');
     expect(await command('forget', 'muse', 'account 1')).toBe(1);
@@ -103,5 +106,120 @@ describe('account attribution', () => {
     expect(read().accounts[0].pools[0].windows[0].last?.usedPct).toBe(0);
     expect(read().accounts[1]).toMatchObject({ reason: 'billing-denied', pools: [{ windows: [{ last: null }] }] });
     expect(await command('record', 'vibe', 'account 2', 'month', '12', new Date(now + 1).toISOString())).toBe(1);
+    await command('use', 'vibe', 'account 1');
+    for (const value of ['50', '20', '10']) {
+      expect(await command('record', 'vibe', 'account 1', 'month', value, new Date(++now).toISOString())).toBe(0);
+    }
+    expect(await command('refresh')).toBe(0);
+    expect(read().accounts[0].pools[0].windows[0].last?.usedPct).toBe(10);
+  });
+
+  it('records an agy pool and displays one decimal without inventing other window readings', async () => {
+    await command('add', 'agy', 'account 1');
+    expect(await command('record', 'agy', 'account 1', 'claude-gpt/5h', '0.0999999999999943', new Date(now).toISOString())).toBe(0);
+    expect(await command()).toBe(0);
+    expect(output).toHaveLength(1);
+    expect(output[0]).toContain('0,1 % utilisé');
+    const pools = read().accounts[0].pools;
+    expect(pools[0].windows.every((window) => window.last === null)).toBe(true);
+    expect(pools[1].windows[0].last?.usedPct).toBe(0.1);
+  });
+
+  it('guards yearless resets and dismisses the held reading when declaring another Claude seat', async () => {
+    await command('add', 'claude', 'account 1');
+    await command('add', 'claude', 'account 2');
+    await command('use', 'claude', 'account 1');
+    const usage = 'Current week (all models):';
+    probe = () => ({ cells: parseUsage('claude', `${usage} ${used}% used · resets Jan 4 at 1:30pm`, ++now) });
+    used = 92;
+    expect(await command('refresh')).toBe(0);
+    used = 90.1;
+    expect(await command('refresh')).toBe(0);
+    used = 12;
+    expect(await command('refresh')).toBe(3);
+    expect(week(0).last).toMatchObject({ usedPct: 90.1, resetHint: 'Jan 4 1:30PM', resetsAt: null });
+    expect(output.at(-1)).toContain('(en place)');
+    expect(output.join('\n')).not.toContain('5h');
+    await command('use', 'claude', 'account 2');
+    expect(await command('refresh')).toBe(0);
+    expect(week(1).last?.usedPct).toBe(12);
+    expect(read().accounts[0].reason).toBe('inactive');
+    await command('use', 'claude', 'account 1');
+    expect(await command('refresh')).toBe(3);
+    expect(await command('record', 'claude', 'account 1', '7d', '13', new Date(now).toISOString())).toBe(0);
+    expect(week(0).last?.usedPct).toBe(13);
+  });
+
+  it('accepts a held Codex event when reaffirming its seat without another event', async () => {
+    await command('add', 'codex', 'account 1');
+    await command('use', 'codex', 'account 1');
+    probe = () => ({ cells: [sample('all', '7d', used, ++now, reset, 'rollout')!] });
+    expect(await command('refresh')).toBe(0);
+    reset += 1000;
+    expect(await command('refresh')).toBe(3);
+    const heldAt = now;
+    expect(readStore(stateDir, uid).seats[0].held?.[0].reading.measured).toBe(heldAt);
+    now += minute;
+    await command('use', 'codex', 'account 1');
+    expect(readStore(stateDir, uid).codexEvent).toBe(heldAt);
+    expect(week(0).last?.measuredAt).toBe(new Date(heldAt).toISOString());
+    probe = () => ({ idle: true });
+    expect(await command('refresh')).toBe(0);
+    expect(await command('record', 'codex', 'account 1', '7d', '7', new Date(now).toISOString())).toBe(0);
+  });
+
+  it('keeps Muse countdowns approximate despite clock and display rounding across refreshes', async () => {
+    await command('add', 'muse', 'account 1');
+    await command('use', 'muse', 'account 1');
+    probe = () => ({ cells: parseUsage('muse', 'Window: 55% used, resets in 2h 0m\nWeekly: 95% used, resets in 3d', now) });
+    expect(await command('refresh')).toBe(0);
+    now += minute + 200;
+    expect(await command('refresh')).toBe(0);
+    expect(output.at(-1)).toMatch(/vers .+ \(\+1 j\)/);
+    expect(week(0).last).toMatchObject({ resetsAt: null, resetHint: '3d', resetMarginMs: day });
+    now += 3 * day;
+    expect(week(0).status).toBe('stale');
+    expect(await command('record', 'muse', 'account 1', '7d', '40', new Date(now).toISOString())).toBe(0);
+  });
+
+  it('reports the first unreadable time through retries and refuses to overwrite after a backward clock step', async () => {
+    await command('add', 'claude', 'account 1');
+    await command('use', 'claude', 'account 1');
+    now += minute;
+    await command('refresh');
+    now -= 5;
+    expect(await command('refresh')).toBe(3);
+    const first = new Date(now).toISOString();
+    expect(week(0).last?.usedPct).toBe(80);
+    probe = () => ({ issue: 'unavailable' });
+    now += minute;
+    expect(await command('refresh')).toBe(3);
+    expect(read().accounts[0]).toMatchObject({ unreadableSince: first, state: 'unknown' });
+    expect(output.at(-1)).toContain('illisible depuis');
+    expect(week(0).status).toBe('last known');
+  });
+
+  it('serializes overlapping probes per tool and preserves a success when the next probe fails', async () => {
+    await command('add', 'claude', 'account 1');
+    await command('use', 'claude', 'account 1');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let started!: () => void;
+    const entered = new Promise<void>((resolve) => { started = resolve; });
+    let calls = 0;
+    probe = async () => {
+      if (++calls === 2) return { issue: 'unavailable' };
+      started();
+      await gate;
+      return { cells: [sample('all', '7d', used, ++now, reset, 'usage')!] };
+    };
+    const first = command('refresh');
+    await entered;
+    const second = command('refresh');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(calls).toBe(1);
+    release();
+    expect(await Promise.all([first, second])).toEqual([0, 3]);
+    expect(week(0).last?.usedPct).toBe(80);
   });
 });
