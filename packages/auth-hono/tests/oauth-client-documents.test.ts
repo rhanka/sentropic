@@ -103,17 +103,18 @@ const tokenForm = (router: Fixture['router'], input: Record<string, string>): Pr
 describe('public client from a metadata document (integration)', () => {
   it('runs discovery, authorize, consent, code exchange and refresh on the local row', async () => {
     const fixture = await createFixture();
-    const discovered = (await (await createWellKnownRouter({
+    const discoveryResponse = await createWellKnownRouter({
       clientIdMetadataDocumentSupported: true,
       issuer: ISSUER,
       ports: fixture.ports,
-    }).request('/openid-configuration')).json()) as Record<string, unknown>;
+    }).request('/openid-configuration');
+    const discovered = (await discoveryResponse.json()) as Record<string, unknown>;
     expect(discovered.client_id_metadata_document_supported).toBe(true);
 
     const consentResponse = await authorize(fixture.router);
     const state = new URL(consentResponse.headers.get('location') ?? '').searchParams.get('state') ?? '';
-    const details = (await (await fixture.router.request(`/oauth/consent?state=${encodeURIComponent(state)}`)).json())
-      as { clientName: string; redirectUri: string };
+    const detailsResponse = await fixture.router.request(`/oauth/consent?state=${encodeURIComponent(state)}`);
+    const details = (await detailsResponse.json()) as { clientName: string; redirectUri: string };
     expect(details.clientName).toBe('ChatGPT');
     expect(details.redirectUri).toBe(REDIRECT);
 
