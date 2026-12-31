@@ -478,6 +478,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     get hasFiles() { return hasFiles(); },
     get fileOffer() { return context().files; },
     get draftFiles() { return draft.sent && !draft.sent.doubt ? [] : draft.files ?? []; },
+    /** The files that the last tap could not send. */
+    get unsentFiles() { return delivery?.status === 'kept' && !doubt() ? delivery.files?.map(({ id }) => id) ?? [] : []; },
     get fileError() { return draft.sent && !draft.sent.doubt ? undefined : draft.fileError; },
     get preparingFiles() { return preparing; },
     async addFiles(files: readonly File[], doc: Document) {

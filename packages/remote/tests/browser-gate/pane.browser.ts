@@ -95,9 +95,13 @@ for (const device of ['phone', 'desktop'] as const) {
       assert.equal(await send.isDisabled(), true);
       await shot('refused');
       assert.doesNotMatch(await conversation.innerText(), /\b(?:terminal|attente)\b/iu);
-      desk.refuseUpload();
+      desk.refuseUpload('file-cut');
       await composer.locator('input[type=file]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Local notes') });
-      await composer.getByText('notes.txt', { exact: true }).waitFor();
+      await composer.getByText(messages['chat.files.ready'][lang], { exact: true }).waitFor();
+      await send.click();
+      await composer.getByText(messages['chat.notSent'][lang], { exact: true }).waitFor();
+      await shot('cut');
+      desk.refuseUpload();
       await send.click();
       const typed = await desk.next('term.in', frame => frame.dataB64 === 'IA==');
       assert.deepEqual(typed.files, ['A'.repeat(22)]);

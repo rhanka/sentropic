@@ -52,6 +52,7 @@ async function until(ready: () => boolean) {
 test('a file-only tap waits for control and requires the exact transcript echo', async t => {
   const { actions, draft, uploads, messages, grant } = composer(t);
   await actions.addFiles([new File(['notes'], names[0])], {} as Document);
+  assert.deepEqual(actions.unsentFiles, []);
   actions.send('');
   assert.deepEqual(uploads, []);
   assert.equal(actions.draftFiles.length, 0);
@@ -83,6 +84,7 @@ test('a refused upload keeps the whole draft and a second tap reuses ordered rec
   assert.equal(actions.delivery?.reason, 'file-cut');
   assert.equal(actions.draft, 'Read these');
   assert.equal(actions.draftFiles.length, 2);
+  assert.deepEqual(actions.unsentFiles, actions.draftFiles.map(file => file.id));
   refuse();
   actions.retryFile(actions.delivery!.id);
   grant();
@@ -91,6 +93,7 @@ test('a refused upload keeps the whole draft and a second tap reuses ordered rec
   assert.deepEqual(messages[0].files, ['A'.repeat(22), 'B'.repeat(22)]);
   messages[0].done('uncertain');
   assert.equal(actions.retries, true);
+  assert.deepEqual(actions.unsentFiles, []);
   actions.retry();
   grant();
   await until(() => messages.length === 2);
