@@ -406,6 +406,7 @@
     if (focusKey === saved.key) focusKey = key === saved.key ? undefined : key;
   });
   export function drafting() { return !!pick; }
+  export function toolArmed() { return !!tool || !!pick; }
   export function stash() { stashPick(); }
   export function retained(node: HTMLIFrameElement) { return port?.retained(node); }
   function change(next: Tool) {

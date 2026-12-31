@@ -81,22 +81,40 @@ export function readNavigationRequest(event: IncomingMessage, binding: Navigatio
 /**
  * The address of a `pages.open-link.v1` request: an http(s) address of another site, without a name or a password,
  * written as the browser reads it. null for anything else. The page can forge the request, so this is only an address
- * the reader MAY open: the caller also needs a click.
+ * the reader MAY open: the caller also needs a proof of a click inside the frame, spent once.
  */
 export function readLinkRequest(event: IncomingMessage, binding: NavigationBinding, siteHost: string): string | null {
   try {
     if (!boundToFrame(event, binding)) return null;
     const fields = readFields(event.data, ['type', 'url']);
-    if (fields === undefined || fields.type !== OPEN_LINK_TYPE) return null;
-    if (typeof fields.url !== 'string' || fields.url.length > MAX_LINK_LENGTH) return null;
-    const url = new URL(fields.url);
-    if (url.href !== fields.url || (url.protocol !== 'https:' && url.protocol !== 'http:')) return null;
-    // The site and the published pages: their links keep to pages.navigate.v1.
-    if (url.username || url.password || ('.' + url.hostname.replace(/\.$/, '')).endsWith('.' + siteHost)) return null;
-    return url.href;
+    if (fields === undefined || fields.type !== OPEN_LINK_TYPE || typeof fields.url !== 'string' || fields.url.length > MAX_LINK_LENGTH) return null;
+    return checkedLink(fields.url, siteHost);
   } catch {
     return null;
   }
+}
+
+/**
+ * The address of the {u} message the injected frame script sends over the private channel for a
+ * click it proved itself. That transport has its own closed shape, separate from the window
+ * `pages.open-link.v1` post above: neither shape is read on the other transport.
+ */
+export function readLinkUrl(data: unknown, siteHost: string): string | null {
+  try {
+    const fields = readFields(data, ['u']);
+    if (fields === undefined || typeof fields.u !== 'string' || fields.u.length > MAX_LINK_LENGTH) return null;
+    return checkedLink(fields.u, siteHost);
+  } catch {
+    return null; // hostile data: throwing getters, revoked proxies, trapping reflection
+  }
+}
+
+function checkedLink(value: string, siteHost: string): string | null {
+  const url = new URL(value);
+  if (url.href !== value || (url.protocol !== 'https:' && url.protocol !== 'http:')) return null;
+  // The site and the published pages: their links keep to pages.navigate.v1.
+  if (url.username || url.password || ('.' + url.hostname.replace(/\.$/, '')).endsWith('.' + siteHost)) return null;
+  return url.href;
 }
 
 export function destinationPath(request: NavigationRequest): string {

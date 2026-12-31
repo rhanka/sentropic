@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MAX_HASH_BYTES, MAX_LINK_LENGTH, NAVIGATE_TYPE, OPEN_LINK_TYPE, destinationPath, readLinkRequest, readNavigationRequest } from '../shell/svelte/src/reader-navigation.ts';
+import { MAX_HASH_BYTES, MAX_LINK_LENGTH, NAVIGATE_TYPE, OPEN_LINK_TYPE, destinationPath, readLinkRequest, readLinkUrl, readNavigationRequest } from '../shell/svelte/src/reader-navigation.ts';
 
 const FRAME = { contentWindow: 'frame' };
 const ORIGIN = 'https://r-7.o.example';
@@ -47,10 +47,21 @@ test('link-request-names-another-site-and-comes-from-the-page', () => {
   const outside = ask('https://outside.example/');
   for (const over of [{ source: {} }, { origin: 'https://other.o.example' }, { frame: null }, { reading: false }]) assert.equal(link(outside, over), null, JSON.stringify(over));
   for (const data of [{ ...outside, features: 'popup' }, { type: OPEN_LINK_TYPE }, { ...outside, type: NAVIGATE_TYPE }, [outside], null]) assert.equal(link(data), null);
+  // The {u} shape belongs to the private channel: read on the window it is nothing.
+  assert.equal(link({ u: 'https://outside.example/' }), null, 'port shape on the window');
   for (const url of ['https://o.example/', 'https://o.example./', 'https://r-7.o.example/', 'https://O.example/', 'https://user@outside.example/', 'https://:pass@outside.example/',
     'javascript:alert(1)', 'data:text/html,x', 'blob:https://outside.example/x', 'about:blank', 'file:///etc/passwd', 'mailto:a@outside.example',
     'outside.example', '//outside.example/', ' https://outside.example/', 'https://outside.example/\n', `https://outside.example/${'a'.repeat(MAX_LINK_LENGTH)}`, 7, null]) {
     assert.equal(link(ask(url)), null, String(url).slice(0, 60));
+  }
+});
+
+test('port-link-reads-only-its-own-shape', () => {
+  // The window shape is nothing on the private channel, and the address rules are the same.
+  assert.equal(readLinkUrl({ u: 'https://outside.example/' }, 'o.example'), 'https://outside.example/');
+  for (const data of [{ type: OPEN_LINK_TYPE, url: 'https://outside.example/' }, { u: 'https://outside.example/', proof: 'a' },
+    { u: 'https://o.example/' }, { u: 'https://user@outside.example/' }, { u: 'javascript:alert(1)' }, { u: 7 }, {}, null]) {
+    assert.equal(readLinkUrl(data, 'o.example'), null, JSON.stringify(data));
   }
 });
 
