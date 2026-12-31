@@ -28,13 +28,13 @@ Pour retirer l’extension et ses textes, revenez à la page des extensions, cli
 
 ## Les cinq premières minutes
 
-1. Ouvre Copilot, clique sur l’icône Sessions IA, puis sur « Activer Copilot ». Le navigateur te demande l’autorisation de lire et modifier la page du site affiché. Vérifie que le nom affiché est celui du site ouvert, puis accepte.
-2. Ouvre une conversation d’essai. Sur Copilot, affiche sa première question. Sur ChatGPT, Gemini, Claude ou Vibe, envoie d’abord un message et attends que la conversation ait sa propre adresse. Si le panneau indique « À montrer au plugin », clique sur « Montrer au plugin » et indique les commandes. Pour sélectionner « Arrêter », lance une réponse assez longue dans le site.
-3. Clique sur « Ajouter conversation », nomme-la et choisis « Travail » pour ton compte de travail. Si le panneau indique que la conversation n’est plus reliée, ouvre son onglet, clique sur « Relier », puis compare les deux premières questions avant de cliquer sur « Valider ».
-4. Dans le panneau, envoie « Réponds seulement par bien reçu. » Vérifie que le message est indiqué comme envoyé et que la réponse est indiquée comme terminée.
-5. Envoie « Écris une liste numérotée de 40 animaux. » Clique sur « Arrêter » pendant la réponse et vérifie qu’elle s’arrête dans la page.
+1. Ouvrez Copilot, cliquez sur l’icône Sessions IA, puis sur « Activer Copilot ». Le navigateur vous demande d’autoriser Sessions IA à lire et modifier les données de Copilot (`copilot.cloud.microsoft`). Vérifiez ce nom avant d’accepter.
+2. Ouvrez une conversation d’essai. Sur Copilot, affichez sa première question. Sur ChatGPT, Gemini, Claude ou Vibe, envoyez d’abord un message et laissez le site donner une adresse à la conversation. Si le panneau indique « À montrer au plugin », cliquez sur « Montrer au plugin » et indiquez les commandes. Pour sélectionner « Arrêter », lancez une réponse assez longue sur le site.
+3. Cliquez sur « Ajouter conversation », nommez-la et choisissez « Travail » pour votre compte de travail. Cliquez sur « Lire » pour enregistrer les réponses. Si la conversation n’est plus reliée, ouvrez son onglet et cliquez sur « Relier ». Comparez le nom et les débuts des réponses avant de cliquer sur « Valider ».
+4. Dans le panneau, envoyez « Réponds seulement par bien reçu. » Vérifiez que le message est indiqué comme envoyé et que la réponse est indiquée comme terminée.
+5. Envoyez « Écris une liste numérotée de 40 animaux. » Cliquez sur « Arrêter » pendant la réponse et vérifiez qu’elle s’arrête dans la page.
 
-Si le site a changé et que les commandes doivent être indiquées à nouveau, clique sur « Montrer au plugin ». Si le problème revient, utilise « Enregistrer structure ». Le filtre peut laisser passer un nom ou un fragment d’identifiant dans un nom de classe, d’attribut ou de repère de test. Relis le JSON et partage-le seulement s’il ne contient aucune information personnelle ou de travail.
+Si le site a changé et que les commandes doivent être indiquées à nouveau, cliquez sur « Montrer au plugin ». Si le problème revient, utilisez « Enregistrer structure ». Le filtre peut laisser passer un nom ou un fragment d’identifiant dans un nom de classe, d’attribut ou de repère de test. Relisez le JSON et partagez-le seulement s’il ne contient aucune information personnelle ou de travail.
 
 ## Vérification facultative du ZIP
 
