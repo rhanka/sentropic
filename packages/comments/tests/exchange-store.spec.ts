@@ -91,9 +91,65 @@ it('keeps a different document separate and refuses unchecked changes under the 
   Object.assign(file.threads![0].messages![0], { text: 'Changed', rev: 2, edited: '2027-03-08T07:30:00.000Z' });
   const plan = local.plan(writeExchange(file), null);
   expect(plan.own).toEqual([thread.messages![0].id]);
-  local.apply(plan, { changed: true, deleted: true, own: false });
+  local.apply(plan, { changed: true, deleted: true, own: false, states: false });
   expect(local.list()[0].messages![0]).toMatchObject({ text: 'Original' });
-  local.apply(local.plan(fixture, null), { changed: false, deleted: false, own: false });
+  local.apply(local.plan(fixture, null), { changed: false, deleted: false, own: false, states: false });
   expect(local.list()).toHaveLength(1);
-  expect(local.others().map(other => other.document.id)).toEqual(['gdn-7vhstl']);
+  const expected = readExchange(fixture);
+  for (const thread of expected.threads!) {
+    if (thread.messages) thread.messages = thread.messages.filter(message => !('deleted' in message));
+  }
+  expect(local.others()).toEqual([expected]);
+});
+
+it('finds earlier damaged copies again after reopening', () => {
+  const { storage, values } = memory();
+  values.set(storageKey + ':damaged-1', 'first damaged entry');
+  values.set(storageKey, 'second damaged entry');
+  openLocalComments({ storage, document });
+  const reopened = openLocalComments({ storage, document });
+  expect(reopened.damagedFiles()).toEqual(['first damaged entry', 'second damaged entry']);
+  expect(reopened.status()).toMatchObject({ damaged: 2, persisted: true });
+});
+
+it('persists new comments after erasing an entry that could not be backed up', () => {
+  const mem = memory();
+  mem.values.set(storageKey, 'invalid entry');
+  mem.full(true);
+  const local = openLocalComments({ storage: mem.storage, document });
+  local.setName('Reader');
+  local.erase();
+  mem.full(false);
+  local.create({ kind: 'document' }, 'New comment');
+  expect(local.status().persisted).toBe(true);
+  expect(local.damagedFiles()).toEqual(['invalid entry']);
+  expect(openLocalComments({ storage: mem.storage, document }).list()).toEqual(local.list());
+});
+
+it('starts fresh when a write follows erasure before the storage event arrives', () => {
+  const mem = memory();
+  const local = openLocalComments({ storage: mem.storage, document });
+  local.setName('Reader');
+  const removed = local.create({ kind: 'document' }, 'Old comment');
+  const originalKey = local.person().key;
+  mem.storage.removeItem(storageKey);
+  const fresh = local.create({ kind: 'document' }, 'New comment');
+  mem.change(storageKey);
+  expect(local.list()).toEqual([fresh]);
+  expect(local.list().map(thread => thread.id)).not.toContain(removed.id);
+  expect(local.person().key).not.toBe(originalKey);
+  expect(openLocalComments({ storage: mem.storage, document }).list()).toEqual([fresh]);
+});
+
+it('adopts a replacement browser key without restoring earlier comments', () => {
+  const mem = memory();
+  const first = openLocalComments({ storage: mem.storage, document });
+  first.setName('Reader');
+  first.create({ kind: 'document' }, 'Old comment');
+  const second = openLocalComments({ storage: mem.storage, document });
+  first.erase();
+  const fresh = first.create({ kind: 'document' }, 'New comment');
+  mem.change(storageKey);
+  expect(second.list()).toEqual([fresh]);
+  expect(second.person().key).toBe(first.person().key);
 });

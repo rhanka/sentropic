@@ -44,28 +44,56 @@ export function entryStore(options: LocalCommentsOptions) {
   const entries = new Map<string, Entry>();
   const damaged = new Map<string, string>();
   const blocked = new Set<string>();
+  const present = new Set<string>();
   let persisted = false;
 
   function newEntry(document: ExchangeDocument): Entry {
     return { file: empty(document), key: uuid(random), uncopied: [], others: [] };
   }
 
+  function readDamage(key: string): number {
+    for (let index = 1; ; index++) {
+      const copy = key + ':damaged-' + index;
+      const raw = storage?.getItem(copy) ?? null;
+      if (raw === null) return index;
+      damaged.set(copy, raw);
+    }
+  }
+
   function read(id: string): Entry | undefined {
     const key = storageKey(id);
     let raw: string | null;
-    try { raw = storage?.getItem(key) ?? null; }
+    let damageIndex: number;
+    try {
+      raw = storage?.getItem(key) ?? null;
+      damageIndex = readDamage(key);
+    }
     catch { persisted = false; return; }
-    if (raw === null) return;
-    try { return decode(raw, id); }
+    if (raw === null) {
+      if (present.delete(key)) entries.delete(id);
+      blocked.delete(key);
+      return;
+    }
+    const wasPresent = present.has(key);
+    present.add(key);
+    try {
+      const entry = decode(raw, id);
+      blocked.delete(key);
+      if (wasPresent && entries.get(id)?.key !== entry.key) entries.delete(id);
+      return entry;
+    }
     catch {
-      if (!damaged.has(key) || damaged.get(key) !== raw || blocked.has(key)) {
+      try {
+        const copy = key + ':damaged-' + damageIndex;
+        if (damaged.get(key + ':damaged-' + (damageIndex - 1)) !== raw) {
+          storage!.setItem(copy, raw);
+          damaged.set(copy, raw);
+        }
+        damaged.delete(key);
+        blocked.delete(key);
+      } catch {
         damaged.set(key, raw);
-        try {
-          let index = 1;
-          while (storage!.getItem(key + ':damaged-' + index) !== null) index++;
-          storage!.setItem(key + ':damaged-' + index, raw);
-          blocked.delete(key);
-        } catch { blocked.add(key); }
+        blocked.add(key);
       }
       persisted = false;
       return;
@@ -73,8 +101,8 @@ export function entryStore(options: LocalCommentsOptions) {
   }
 
   function sync(document: ExchangeDocument, currentDocument = true): Entry {
-    const local = entries.get(document.id);
     const incoming = read(document.id);
+    const local = entries.get(document.id);
     if (!local) {
       const entry = incoming ?? newEntry(document);
       entries.set(document.id, entry);
@@ -102,14 +130,18 @@ export function entryStore(options: LocalCommentsOptions) {
       if (!storage || blocked.has(key)) { persisted = false; return; }
       const value = canonicalJson(entry);
       if (!onlyIfChanged || storage.getItem(key) !== value) storage.setItem(key, value);
+      present.add(key);
       persisted = true;
     } catch { persisted = false; }
   }
 
   function erase(document: ExchangeDocument, external: boolean): void {
     entries.set(document.id, newEntry(document));
+    const key = storageKey(document.id);
+    blocked.delete(key);
     try {
-      if (storage && !external) storage.removeItem(storageKey(document.id));
+      if (storage && !external) storage.removeItem(key);
+      present.delete(key);
       persisted = storage !== null;
     } catch { persisted = false; }
   }
