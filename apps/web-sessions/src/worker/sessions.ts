@@ -103,7 +103,9 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
         || fresh.firstQuestion !== approval.firstQuestion || fresh.storedQuestion !== approval.storedQuestion) throw Error('wrong_session');
       return store.rebind(id, fresh.address, fresh.firstQuestionKey);
     }),
-    remove: (id: string) => navigator.locks.request('web-sessions:add', () => store.remove(id)),
+    async remove(id: string) {
+      await navigator.locks.request('web-sessions:add', () => store.remove(id));
+    },
     identify,
     async add(approval: ConversationApproval, fields: SessionName): Promise<SessionRecord> {
       const name = fields.name.trim();
