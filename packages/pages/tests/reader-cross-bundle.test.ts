@@ -479,7 +479,8 @@ test('release-replacement-keeps-fragment', { timeout: 90_000 }, async (t) => {
 });
 
 test('a timed request gets nothing from header, Comments, panel or reader-key gestures, and nothing while a comment tool is armed', { timeout: 90_000 }, async (t) => {
-  const timed = aHtml + `<script>setTimeout(() => { post({type:'pages.navigate.v1', artifactId:'${C}', hash:''});
+  const timed = aHtml + `<button id="armed" onpointerdown="post({type:'pages.navigate.v1', artifactId:'${C}', hash:''});post({type:'pages.open-link.v1', url:'https://outside.example/armed'})">Armed</button>` +
+    `<script>setTimeout(() => { post({type:'pages.navigate.v1', artifactId:'${C}', hash:''});
     post({type:'pages.open-link.v1', url:'https://outside.example/timed'}); }, 2500);</script>`;
   const { page } = await openBundles(t, {
     [A]: { html: timed, gate: () => ({ commentsEnabled: true }) },
@@ -500,7 +501,13 @@ test('a timed request gets nothing from header, Comments, panel or reader-key ge
   await delay(3500);
   assert.equal(page.url(), destination(A), 'a gesture in the reader moved the tab');
   assert.equal(page.context().pages().length, 1, 'a timed post opened a tab');
-  // Comment mode: a click on a page control inside the frame opens nothing either.
+  // Comment mode: while the block tool is armed, a control that asks already
+  // on pointerdown — proof and request both reaching the reader — opens
+  // nothing, and neither does a click on a page control.
+  await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Armed' }).click();
+  await delay(700);
+  assert.equal(page.url(), destination(A), 'a request while a comment tool is armed moved the tab');
+  assert.equal(page.context().pages().length, 1, 'a request while a comment tool is armed opened a tab');
   await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
   await delay(700);
   assert.equal(page.url(), destination(A), 'a click while a comment tool is armed moved the tab');

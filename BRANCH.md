@@ -19,6 +19,7 @@ A frame request to open another page or an outside link is honoured only with a 
   - `packages/pages/shell/svelte/src/review-frame.ts` (FRAMECLICK-EX2 legacy-armed accessor only)
   - `packages/pages/tests/reader-links.test.ts`
   - `packages/pages/tests/reader-cross-bundle.test.ts`
+  - `packages/pages/tests/reader-navigation.test.ts` (FRAMECLICK-EX3 link-shape unit cases only)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -36,6 +37,7 @@ A frame request to open another page or an outside link is honoured only with a 
 ## Feedback Loop
 - FRAMECLICK-EX1 permits one exported read-only accessor line in `packages/pages/shell/svelte/src/selection/ReviewCapture.svelte` so the Reader can tell whether a comment tool is armed. Nothing else under `selection/` changes. Impact: one new exported function, no behaviour change inside the component. Rollback: remove the line and the Reader-side gate that reads it.
 - FRAMECLICK-EX2 permits `packages/pages/shell/svelte/src/review-frame.ts` (not under `selection/`): the bound frame source reports whether a legacy block capture is in flight across its `capture()` await, so the Reader can tell a legacy capture is armed after its panel closes. Impact: one boolean accessor on the bound source, no behaviour change inside the frame wiring. Rollback: remove the accessor and the Reader-side gate that reads it.
+- FRAMECLICK-EX3 permits `packages/pages/tests/reader-navigation.test.ts`: unit cases for the two closed link shapes, one per transport. Impact: assertions only, no behaviour change. Rollback: remove the added cases and import.
 
 ## AI Flaky tests
 - Acceptance rule: only non-systematic provider/network nondeterminism counts as flaky; these tests use synthetic fixtures with no AI provider.
@@ -52,14 +54,14 @@ A frame request to open another page or an outside link is honoured only with a 
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Read the build order, repository rules and the reader, injected script, selection port and frame script.
   - [x] Create `fix/pages-frame-click` from `origin/main` in a clean `tmp/pages-split`.
-- [ ] **Lot 1 — In-frame proof**
+- [x] **Lot 1 — In-frame proof**
   - [x] Injected script issues a single-use proof per trusted click, tap or Enter inside the frame over the private port.
   - [x] Reader-side private port with a fresh nonce per frame document and a retained probe.
   - [x] Closed reading of the proof carried by an outside-link request.
-- [ ] **Lot 2 — Reader wiring**
+- [x] **Lot 2 — Reader wiring**
   - [x] Honour a request only by consuming one fresh proof; drop the reader-window activation check.
   - [x] Refuse and drop proofs while a comment tool is armed; keep `confirmLinks` and the unsent-text question.
-- [ ] **Lot 3 — Real-browser tests**
+- [x] **Lot 3 — Real-browser tests**
   - [x] Outside-link cases: timed script alone, after header, Comments, panel and reader-key gestures; then a true click, tap and Enter in the page.
   - [x] Cross-bundle navigation cases with the same gestures, and a true in-page click just after a header click.
 - [ ] **Lot 4 — Validation and handoff**

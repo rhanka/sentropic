@@ -206,3 +206,20 @@ test('a timed script gets nothing from a header click or a reader key, and a rea
   assert.equal(enterTab.url(), outside + '/enter');
   assert.equal(page.url(), reader);
 });
+
+test('a real click opens even when the page cancels or stops the event', { timeout: 90_000 }, async (t) => {
+  const { page, context, visits, frame } = await open(t, `<button id="cancelled">Cancelled</button>
+    <div id="wrap"><button id="stopped">Stopped</button></div><script>
+    const ask = (url) => parent.postMessage({type:'pages.open-link.v1', url}, '${site}');
+    document.getElementById('cancelled').onclick = (event) => { event.preventDefault(); ask('${outside}/cancelled'); };
+    document.getElementById('wrap').addEventListener('click', (event) => event.stopPropagation());
+    document.getElementById('stopped').onclick = () => ask('${outside}/stopped');</script>`);
+  for (const [name, url] of [['Cancelled', '/cancelled'], ['Stopped', '/stopped']] as const) {
+    const tab = await opensTab(page, () => frame.getByRole('button', { name }).click());
+    assert.equal(tab.url(), outside + url);
+    await tab.close();
+  }
+  assert.deepEqual(visits.map(({ url }) => url), [outside + '/cancelled', outside + '/stopped']);
+  assert.equal(context.pages().length, 1);
+  assert.equal(page.url(), reader);
+});
