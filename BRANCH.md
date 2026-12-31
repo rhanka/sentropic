@@ -45,7 +45,8 @@
 - [ ] **Lot R — Workstation**
   - [x] Batch read-only elections with one journal, registry and presence snapshot.
   - [x] Retain the proven holder after grant expiry for catalogue display.
-  - [ ] Read seats off the catalogue thread and map them to shared terminal rows.
+  - [x] Read seats off the catalogue thread.
+  - [ ] Map the seat snapshot to shared terminal rows.
   - [ ] Verify seat transfer, terminal renewal, expiry and unread state in `conductor-view.spec.ts`.
   - [ ] Verify consent, reader failure, grouping and wire projection in workstation specs.
   - [ ] Record new sources in the trunk ownership coverage.
