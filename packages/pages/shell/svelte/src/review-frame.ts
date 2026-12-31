@@ -29,12 +29,19 @@ export function connectReviewFrame(frame: HTMLIFrameElement, { releaseId, target
   const { host, source } = createReviewFrameSource({ frameWindow, targetOrigin, release: releaseId });
   // A legacy block pick requires the reader to have actually entered this
   // frame. A response to arm while focus is still in the shell is unsolicited.
-  const bound: CommentLayerFrameSource = {
+  let legacyArmedNow = false;
+  const bound: CommentLayerFrameSource & { legacyArmed: () => boolean } = {
     ...source,
+    legacyArmed: () => legacyArmedNow,
     async capture(version) {
-      const pick = await source.capture(version);
-      return frame.isConnected && frame.contentWindow === frameWindow &&
-        frame.ownerDocument.activeElement === frame ? pick : null;
+      legacyArmedNow = true;
+      try {
+        const pick = await source.capture(version);
+        return frame.isConnected && frame.contentWindow === frameWindow &&
+          frame.ownerDocument.activeElement === frame ? pick : null;
+      } finally {
+        legacyArmedNow = false;
+      }
     },
   };
   const timeout = () => {

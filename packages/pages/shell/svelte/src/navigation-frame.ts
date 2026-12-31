@@ -1,66 +1,62 @@
 import { fields } from '../../../core/src/review/anchor.ts';
 
-export type NavigationFrame = ReturnType<typeof connectNavigationFrame>;
+export type NavigationFrame = ReturnType<typeof adoptNavigationFrame>;
 
 /**
- * The reader's side of the private port the injected frame script proof travels on
- * (server/reader-links.ts). A fresh port and nonce are issued to the exact mounted
- * window and origin of one frame document; the frame document that spends a serial
- * of the nonce is the only sender the reader hears on it. Each serial is forwarded
- * once, in order. Nothing the reader window itself does — a click or a key in the
- * header, the panel or a dialog — can produce one.
+ * The reader's side of the private channel the injected frame script opens at parse time
+ * (server/reader-links.ts) and transfers to the reader. The script keeps the other end in a
+ * closure no page script can reach, so a message here is the script's own word: "a" for one
+ * trusted activation inside the frame, {u} for one trusted click on an outside link. Nothing
+ * the reader window itself does — a click or a key in the header, the panel or a dialog — can
+ * produce either. A "probe" is answered by any message handler reply, so a same-document
+ * rewrite keeps this channel while a replaced document cannot answer.
  */
-export function connectNavigationFrame(frame: HTMLIFrameElement, targetOrigin: string, releaseId: string,
-  onProof: (counter: number) => void) {
+export function adoptNavigationFrame(frame: HTMLIFrameElement, targetOrigin: string, releaseId: string,
+  port: MessagePort, onProof: () => void, onLink: (url: unknown) => void) {
   const target = frame.contentWindow;
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  const nonce = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-  const { port1, port2 } = new MessageChannel();
-  let closed = false, last = 0, counter = 0;
-  let probe: { serial: number; finish: (alive: boolean) => void } | undefined;
-  port1.onmessage = (event) => {
+  let closed = false;
+  let probing: Promise<boolean> | undefined;
+  let finishProbe: ((alive: boolean) => void) | undefined;
+  port.onmessage = (event) => {
     if (!event.isTrusted || closed || event.ports.length || frame.contentWindow !== target || !frame.isConnected) return;
     const data: unknown = event.data;
-    if (fields(data, ['type', 'serial']) && data.type === 'alive' && probe && data.serial === probe.serial) {
-      probe.finish(true);
+    if (data === 'p') {
+      finishProbe?.(true);
       return;
     }
-    if (!fields(data, ['type', 'proof']) || data.type !== 'pages.navigation.activate.v1' || typeof data.proof !== 'string') return;
-    const prefix = `${nonce}.`;
-    if (!data.proof.startsWith(prefix)) return;
-    const serial = Number(data.proof.slice(prefix.length));
-    if (!Number.isSafeInteger(serial) || serial <= last || String(serial) !== data.proof.slice(prefix.length)) return;
-    last = serial;
-    onProof(serial);
+    if (data === 'a') {
+      onProof();
+      return;
+    }
+    if (fields(data, ['u'])) onLink(data);
   };
-  target?.postMessage('pages.navigation.v1', targetOrigin, [port2]);
-  port1.postMessage({ type: 'pages.navigation.challenge.v1', nonce });
+  port.start();
   return {
-    nonce,
     targetOrigin,
     releaseId,
-    // A same-document rewrite keeps this port; a replaced document cannot answer.
+    // A same-document rewrite keeps this channel; a replaced document cannot answer.
+    // Overlapping probes share the one in-flight answer.
     retained(node: HTMLIFrameElement) {
       if (closed || !target || node !== frame || frame.contentWindow !== target) return Promise.resolve(false);
-      probe?.finish(false);
-      return new Promise<boolean>((resolve) => {
-        const serial = ++counter;
+      if (probing) return probing;
+      probing = new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => finish(false), 100);
         function finish(alive: boolean) {
           clearTimeout(timer);
-          probe = undefined;
+          probing = undefined;
+          finishProbe = undefined;
           resolve(alive);
         }
-        probe = { serial, finish };
-        port1.postMessage({ type: 'probe', serial });
+        finishProbe = finish;
+        port.postMessage('probe');
       });
+      return probing;
     },
     close() {
-      probe?.finish(false);
+      finishProbe?.(false);
       closed = true;
-      port1.postMessage({ type: 'pages.navigation.close.v1' });
-      port1.close();
+      try { port.postMessage('c'); } catch { /* the script end is already gone */ }
+      port.close();
     },
   };
 }

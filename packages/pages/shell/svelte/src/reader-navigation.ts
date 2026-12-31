@@ -86,37 +86,40 @@ export function readNavigationRequest(event: IncomingMessage, binding: Navigatio
 export function readLinkRequest(event: IncomingMessage, binding: NavigationBinding, siteHost: string): string | null {
   try {
     if (!boundToFrame(event, binding)) return null;
-    const fields = readFields(event.data, ['type', 'url']) ?? readFields(event.data, ['type', 'url', 'proof']);
-    if (fields === undefined || fields.type !== OPEN_LINK_TYPE) return null;
-    if (typeof fields.url !== 'string' || fields.url.length > MAX_LINK_LENGTH) return null;
-    const url = new URL(fields.url);
-    if (url.href !== fields.url || (url.protocol !== 'https:' && url.protocol !== 'http:')) return null;
-    // The site and the published pages: their links keep to pages.navigate.v1.
-    if (url.username || url.password || ('.' + url.hostname.replace(/\.$/, '')).endsWith('.' + siteHost)) return null;
-    return url.href;
+    return readLinkUrl(event.data, siteHost);
   } catch {
     return null;
   }
 }
 
-const PROOF_SHAPE = /^[A-Za-z0-9_-]+\.[1-9]\d*$/;
-
 /**
- * The proof field of a `pages.open-link.v1` request the injected frame script posts itself: the
- * nonce issued over the private port, a dot, and that script's activation serial. Closed shape
- * only; the caller checks the nonce against the one it issued for the mounted frame document.
- * null when the field is absent or malformed (a request posted without the injected script).
+ * The address of an outside-link request in its closed shape, by whichever transport it arrived:
+ * a window `pages.open-link.v1` post, or the {u} message the injected frame script sends over the
+ * private channel for a click it proved itself. The caller still needs that transport's own proof
+ * or pairing before opening anything.
  */
-export function readLinkProof(data: unknown): string | null {
+export function readLinkUrl(data: unknown, siteHost: string): string | null {
   try {
-    const fields = readFields(data, ['type', 'url', 'proof']);
-    if (fields === undefined || fields.type !== OPEN_LINK_TYPE) return null;
-    const proof = fields.proof;
-    if (typeof proof !== 'string' || proof.length > 128 || !PROOF_SHAPE.test(proof)) return null;
-    return proof;
+    const fields = readFields(data, ['type', 'url']) ?? readFields(data, ['u']);
+    if (fields === undefined) return null;
+    const typed = fields as { type?: unknown; url?: unknown; u?: unknown };
+    if ('u' in typed) {
+      if (typeof typed.u !== 'string' || typed.u.length > MAX_LINK_LENGTH) return null;
+      return checkedLink(typed.u, siteHost);
+    }
+    if (typed.type !== OPEN_LINK_TYPE || typeof typed.url !== 'string' || typed.url.length > MAX_LINK_LENGTH) return null;
+    return checkedLink(typed.url, siteHost);
   } catch {
     return null; // hostile data: throwing getters, revoked proxies, trapping reflection
   }
+}
+
+function checkedLink(value: string, siteHost: string): string | null {
+  const url = new URL(value);
+  if (url.href !== value || (url.protocol !== 'https:' && url.protocol !== 'http:')) return null;
+  // The site and the published pages: their links keep to pages.navigate.v1.
+  if (url.username || url.password || ('.' + url.hostname.replace(/\.$/, '')).endsWith('.' + siteHost)) return null;
+  return url.href;
 }
 
 export function destinationPath(request: NavigationRequest): string {
