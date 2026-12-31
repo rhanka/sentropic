@@ -3,6 +3,7 @@
   import { Alert, Button, Input, Typography } from '@sentropic/design-system-svelte';
   import {
     createDefaultAuthUiLabels,
+    formatRateLimitedError,
     type AuthUiCredential,
     type AuthUiError,
     type AuthUiLabels,
@@ -107,7 +108,9 @@
   }
 
   function handleError(err: AuthUiError, fallback: string): void {
-    error = err.message || fallback;
+    error = err.code === 'rate_limited'
+      ? formatRateLimitedError(resolvedLabels, err.retryAfterSeconds)
+      : err.message || fallback;
     if (err.code === 'transport_error' && err.message.toLowerCase().includes('unauth')) {
       onUnauthorized?.();
     }

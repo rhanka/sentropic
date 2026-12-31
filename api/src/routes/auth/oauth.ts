@@ -84,6 +84,8 @@ export const createSentropicOAuthOptions = (request?: Request) => ({
   registerUrl: `${resolveOAuthUiBaseUrl(request)}/auth/register`,
   ports: getSentropicOAuthPorts(),
   serviceAccessTokenTtlSeconds: env.OAUTH_SERVICE_ACCESS_TOKEN_TTL_SEC,
+  // Two hours to create an account and sign in: as long as Pages keeps the page to open.
+  signInTtlSeconds: 2 * 60 * 60,
   stateCodec: createSentropicOAuthStateCodec(),
 });
 

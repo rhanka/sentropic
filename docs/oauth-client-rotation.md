@@ -66,6 +66,37 @@ locations convention. The IdP stores only the sha256 (`printf '%s'`, never `echo
 Re-run steps 1–5 with the previous secret value (kept in the 0600 recovery
 copy until the new secret is verified). The upsert restores the old hash.
 
+## Switch off one public client
+The command-line agents of Pages use two rows: `pages-mcp`, and one for agy (Antigravity). Switching them all off takes both files, one Job run each; one file alone leaves the other row on. `h2a-cli`, which its owner alone can use, has a row of its own and needs its own file.
+Use the normal registration Job and these exact 0600 off files (no resource-indicators key: absent parses to `[]`, default-deny). For `pages-mcp`:
+```
+OAUTH_CLIENT_ID=pages-mcp
+OAUTH_CLIENT_NAME=Pages MCP
+OAUTH_CLIENT_TOKEN_AUTH=none
+OAUTH_CLIENT_GRANT_TYPES=authorization_code
+OAUTH_CLIENT_SCOPES=disabled
+OAUTH_CLIENT_REQUIRE_TENANT=false
+OAUTH_CLIENT_REDIRECT_URIS=https://pages.sent-tech.ca/mcp-disabled
+```
+For agy:
+```
+OAUTH_CLIENT_ID=https://antigravity.google/oauth/client-metadata.json
+OAUTH_CLIENT_NAME=Antigravity (Pages MCP)
+OAUTH_CLIENT_TOKEN_AUTH=none
+OAUTH_CLIENT_GRANT_TYPES=authorization_code
+OAUTH_CLIENT_SCOPES=disabled
+OAUTH_CLIENT_REQUIRE_TENANT=false
+OAUTH_CLIENT_REDIRECT_URIS=https://pages.sent-tech.ca/mcp-disabled
+```
+Run, once per file, `make oauth-register-client-job SECRET_FILE=<0600 off file> OAUTH_REGISTER_JOB_NAMESPACE=<ns> KUBECONFIG=<0600 kubeconfig> ENV=<env>`.
+Refused at once for each row switched off (the narrowing fires trigger `oauth_refresh_client_invalidate`, 0022, reason `policy_denied`): every former redirect (400, with or without `resource`), the Pages scopes (`invalid_scope` at the remaining redirect), every issued refresh token, and every issued offline code (deleted).
+Still valid: a plain code without `offline_access` issued just before exchanges for its remaining 60 s (mints a token to the sealed resource, no refresh token); an issued access token verifies statelessly until its `exp` (at most 3600 s). Count the switch-off as complete ten minutes after the Job, plus the life of the access tokens.
+Restore: re-run the same Job once per row, with its normal registration file (new sign-ins work, revoked families stay revoked). Both files hold `OAUTH_CLIENT_TOKEN_AUTH=none`, `OAUTH_CLIENT_GRANT_TYPES=authorization_code,refresh_token`, `OAUTH_CLIENT_REQUIRE_TENANT=false`, `OAUTH_CLIENT_SCOPES=pages:artifacts:read,pages:artifacts:write,offline_access` and `OAUTH_CLIENT_RESOURCE_INDICATORS=https://pages.sent-tech.ca/api/v1/mcp/apps/pages`, with the ID and name of the off file. On preprod, the resource host is `preprod.pages.sent-tech.ca`. Return addresses (`OAUTH_CLIENT_REDIRECT_URIS`, comma-separated on one line):
+- `pages-mcp`, six addresses: `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`, `http://127.0.0.1/callback`, `http://localhost:33418/callback`, `http://127.0.0.1/callback/oR3tAGjv5qe4` (preprod: `http://127.0.0.1/callback/dVofgff1j-l4`), `http://127.0.0.1/oauth/callback/{callback-id}`.
+- agy, one address: `https://antigravity.google/oauth-callback`.
+
+The Job replaces the stored addresses, scopes and resources: before switching off, compare the stored row with these values and keep a copy of what differs. `OAUTH_CLIENT_ALLOWED_USER_IDS` need not be repeated — checked: the program preserves the stored allowlist when it is empty or absent (`resolvePolicyUpdate`); give it only to replace it.
+
 ## Account approval (governed Job path, `cm-account-approve-job`)
 
 Operator path to approve a `cm_identity` account or change its global role when

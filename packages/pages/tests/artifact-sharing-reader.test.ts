@@ -18,7 +18,7 @@ import { createPagesReader } from '../server/v1/reader.ts';
 import { createPagesSharing, principalOf } from '../server/v1/sharing.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
 import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
-import { client, cookie, grantName, nonceName, rawBase, sameOrigin, signIn, site, streamPublish, withoutLinkScript } from './fixtures/v0/server-http.ts';
+import { client, cookie, grantName, nonceName, rawBase, readPublishedPage, sameOrigin, signIn, site, streamPublish, withoutLinkScript } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
 const storageScopeId = 'pages-preprod';
@@ -29,9 +29,11 @@ const original = 'b0000000-0000-4000-8000-000000000001';
 const other = 'b0000000-0000-4000-8000-000000000003';
 const ownerEmail = 'owner@example.test';
 const readerEmail = 'invitee@example.test';
+// Main discovery claims (wellknown-handler): no approved, account_status or status.
+const mainClaims = ['sub', 'aud', 'iss', 'exp', 'iat', 'nonce', 'auth_time', 'acr', 'amr', 'email', 'email_verified', 'name', 'tid'];
 const adminEmail = 'admin@example.test';
 
-async function fixture(t: TestContext, publicPages = false) {
+async function fixture(t: TestContext, { publicPages = false, claimsSupported }: { publicPages?: boolean; claimsSupported?: string[] } = {}) {
   const db = new URL(databaseUrl!);
   const databases = new pg.Pool({ connectionString: db.href });
   const name = 'pa3_' + randomUUID().replaceAll('-', '');
@@ -51,7 +53,7 @@ async function fixture(t: TestContext, publicPages = false) {
       await databases.end();
     }
   });
-  const idp = await startFakeIdp(t, site);
+  const idp = await startFakeIdp(t, site, 0, claimsSupported);
   const actor = (email: string, admin = false): SiteActor => ({
     iss: idp.issuer, sub: email, email, name: email.split('@')[0], exp: Date.now() / 1000 + 3600, emailVerified: true, admin,
   });
@@ -125,9 +127,24 @@ async function fixture(t: TestContext, publicPages = false) {
     return client(port);
   }
   const call = await start();
-  const login = (actor: SiteActor) => signIn(call, (url) => idp.authorize(url, {
-    claims: { sub: actor.sub, email: actor.email, name: actor.name },
+  const login = (actor: SiteActor, claims: Record<string, unknown> = {}) => signIn(call, (url) => idp.authorize(url, {
+    claims: { sub: actor.sub, email: actor.email, name: actor.name, ...claims },
   }));
+  // INVITEE-PATH section 5 steps 4-5: anonymous page hit -> Pages login -> IdP -> callback.
+  async function viaSharedPage(actor: SiteActor, claims: Record<string, unknown> = {}) {
+    const anon = await call('/p/' + id);
+    assert.equal(anon.status, 302);
+    assert.equal(anon.headers.location, '/auth/login?return_to=%2Fp%2F' + id);
+    const begun = await call(anon.headers.location!);
+    assert.equal(begun.status, 302);
+    const callback = await idp.authorize(new URL(begun.headers.location!), {
+      claims: { sub: actor.sub, email: actor.email, name: actor.name, email_verified: true, ...claims },
+    });
+    const signed = await call(callback.pathname + callback.search,
+      { headers: { Cookie: cookie(begun.headers, '__Host-pages_preauth') } });
+    const entry = signed.headers['set-cookie']?.find((value) => value.startsWith('__Host-pages_session='));
+    return { signed, session: entry?.split(';', 1)[0] };
+  }
   // The cookie a v0 pod issued before the v1 cutover: same key, no v1 audience.
   async function legacyLogin(actor: SiteActor) {
     const legacy = createOidcSession({ siteOrigin: site, issuer: idp.issuer, sessionEncryptionKey: Buffer.alloc(32, 1) });
@@ -171,12 +188,19 @@ async function fixture(t: TestContext, publicPages = false) {
   const stream = (headers: Record<string, string>, path?: string) =>
     streamPublish(port, headers, Array<Buffer>(8).fill(Buffer.alloc(64 * 1024, 0x61)), { path });
 
-  return { pool, host: artifacts.readerHost, call, start, login, legacyLogin, stream, post, owner, viewer, admin, setAccess, publishB, reads,
+  return { pool, idp, host: artifacts.readerHost, call, start, login, legacyLogin, viaSharedPage, stream, post, owner, viewer, admin, setAccess, publishB, reads,
     async userRef(actor: SiteActor) {
       const principal = await artifacts.directory.describePrincipal(storageScopeId, principalOf(actor));
       assert.ok(principal);
       return principal.userRef;
     } };
+}
+
+// Section 5 step 1: owner principal exists (signed in), lowercase invitation, role commenter.
+async function seedInvitation(f: Awaited<ReturnType<typeof fixture>>, ownerClaims?: Record<string, unknown>) {
+  await f.login(f.owner, ownerClaims);
+  await f.pool.query(`INSERT INTO pages_app.invitations (artifact_id,email,grantor_id,role,expires_at)
+    VALUES ($1,$2,$3,'commenter',clock_timestamp()+interval '30 days')`, [id, readerEmail, principalOf(f.owner)]);
 }
 
 test('v1 publishing follows the principal directory and every refusal survives a large body',
@@ -312,7 +336,7 @@ test('invitation redemption, package ACL lifetime, comments authority and audite
   });
 
 test('links between pages list the destinations the reader can open', { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
-  const f = await fixture(t, true);
+  const f = await fixture(t, { publicPages: true });
   const ownerSession = await f.login(f.owner);
   const viewerSession = await f.login(f.viewer);
   const path = (from: string, to: string[]) => '/reader-destinations?' + new URLSearchParams({ from, to: to.join(',') });
@@ -421,4 +445,77 @@ test('stable and pinned readers share atomic activation across servers and enfor
       assert.equal((await f.call('/index.html', { host: pinned.host, headers: pinned.headers, method })).status, 404);
       assert.equal((await f.call('/index.html', { host: stable.host, headers: stable.headers, method })).status, 404);
     }
+  });
+
+// Section 5 steps 1-6: brand-new sub, mixed-case verified email, no approval claims.
+test('invitee without an account redeems a shared page on a claimless main-shaped token',
+  { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
+    const f = await fixture(t, { claimsSupported: mainClaims });
+    await seedInvitation(f);
+    const invitee: SiteActor = { ...f.viewer, sub: 'invitee-brand-new-account', email: 'Invitee@Example.Test', name: 'Invitee' };
+    const { signed, session } = await f.viaSharedPage(invitee);
+    assert.equal(signed.status, 302);
+    assert.equal(signed.headers.location, '/p/' + id);
+    assert.ok(session);
+    const principal = principalOf(invitee);
+    assert.deepEqual((await f.pool.query('SELECT approved,email FROM pages_app.artifact_principals WHERE actor_id=$1', [principal])).rows,
+      [{ approved: true, email: readerEmail }]);
+    assert.equal((await f.pool.query('SELECT count(*) AS n FROM pages_app.invitations WHERE email=$1', [readerEmail])).rows[0].n, '0');
+    assert.deepEqual((await f.pool.query('SELECT role FROM pages_app.access_roles WHERE artifact_id=$1 AND principal_id=$2', [id, principal])).rows,
+      [{ role: 'commenter' }]);
+    assert.deepEqual((await f.pool.query('SELECT role FROM pages_app.access_roles WHERE artifact_id=$1 AND principal_id=$2', [sibling, principal])).rows, []);
+    const gate = await f.call('/reader-gate?pageId=' + id, { headers: { Cookie: session } });
+    assert.equal(gate.status, 200);
+    assert.equal(JSON.parse(gate.body).consentRequired, true);
+    assert.equal((await f.post('/reader-consents/grant', session, { pageId: id, releaseId: original })).status, 204);
+    await readPublishedPage(f.call, session, id, { expectedHtml: '<h1>Page A</h1>', grantConsent: false });
+    const sib = await f.call('/p/' + sibling, { headers: { Cookie: session } });
+    assert.equal(sib.status, 404);
+    assert.deepEqual(JSON.parse(sib.body), { code: 'not_found' });
+  });
+
+// Section 5 step 7: advertised account_status + pending token refuses before any grant.
+test('invitee with an advertised pending account_status is refused and the invitation stays',
+  { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
+    const f = await fixture(t, { claimsSupported: [...mainClaims, 'account_status'] });
+    await seedInvitation(f, { account_status: 'active' });
+    const invitee: SiteActor = { ...f.viewer, sub: 'invitee-pending-account', email: 'Invitee@Example.Test', name: 'Invitee' };
+    const { signed, session } = await f.viaSharedPage(invitee, { account_status: 'pending_admin_approval' });
+    assert.equal(signed.status, 403);
+    assert.deepEqual(JSON.parse(signed.body), { code: 'account_not_approved' });
+    assert.equal(session, undefined);
+    assert.equal((await f.pool.query('SELECT count(*) AS n FROM pages_app.invitations WHERE email=$1', [readerEmail])).rows[0].n, '1');
+    assert.deepEqual((await f.pool.query('SELECT approved FROM pages_app.artifact_principals WHERE actor_id=$1', [principalOf(invitee)])).rows, []);
+  });
+
+// Dot variant: no dot stripping on either side, so the session is issued but nothing redeems.
+test('invitee whose address differs by a dot keeps a 404 and the invitation stays',
+  { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
+    const f = await fixture(t, { claimsSupported: mainClaims });
+    await seedInvitation(f);
+    const dotted: SiteActor = { ...f.viewer, sub: 'invitee-dotted-account', email: 'invi.tee@example.test', name: 'Invitee' };
+    const { signed, session } = await f.viaSharedPage(dotted);
+    assert.equal(signed.status, 302);
+    assert.equal(signed.headers.location, '/p/' + id);
+    assert.ok(session);
+    assert.equal((await f.call('/p/' + id, { headers: { Cookie: session } })).status, 404);
+    assert.equal((await f.pool.query('SELECT count(*) AS n FROM pages_app.invitations WHERE email=$1', [readerEmail])).rows[0].n, '1');
+    assert.deepEqual((await f.pool.query('SELECT role FROM pages_app.access_roles WHERE principal_id=$1', [principalOf(dotted)])).rows, []);
+  });
+
+test('late callback through the HTTP server returns to the shared page with only the return cookie',
+  { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
+    const f = await fixture(t, { claimsSupported: mainClaims });
+    const anon = await f.call('/p/' + id);
+    assert.equal(anon.status, 302);
+    assert.equal(anon.headers.location, '/auth/login?return_to=%2Fp%2F' + id);
+    const begun = await f.call(anon.headers.location!);
+    assert.equal(begun.status, 302);
+    const callback = await f.idp.authorize(new URL(begun.headers.location!));
+    const late = await f.call(callback.pathname + callback.search, {
+      headers: { Cookie: cookie(begun.headers, '__Host-pages_return'), 'Sec-Fetch-Dest': 'document' },
+    });
+    assert.equal(late.status, 302);
+    assert.equal(late.headers.location, '/p/' + id);
+    assert.equal(f.idp.tokenRequests, 0);
   });

@@ -4,6 +4,7 @@
   import {
     createAuthUiError,
     createDefaultAuthUiLabels,
+    formatRateLimitedError,
     normalizeAuthEmail,
     type AuthUiError,
     type AuthUiFederationProvider,
@@ -115,6 +116,13 @@
     }
   });
 
+  function showError(err: AuthUiError, fallback: string): void {
+    error = err.code === 'rate_limited'
+      ? formatRateLimitedError(resolvedLabels, err.retryAfterSeconds)
+      : err.message || fallback;
+    onError?.(err);
+  }
+
   function isValidEmail(value: string): boolean {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
   }
@@ -142,8 +150,7 @@
     });
     loading = false;
     if (!result.ok) {
-      error = result.error.message || resolvedLabels.magicLinkSendFailed;
-      onError?.(result.error);
+      showError(result.error, resolvedLabels.magicLinkSendFailed);
       return;
     }
     magicLinkSent = true;
@@ -164,8 +171,7 @@
         presetEmail ? { email: presetEmail } : {}
       );
       if (!optionsResult.ok) {
-        error = optionsResult.error.message;
-        onError?.(optionsResult.error);
+        showError(optionsResult.error, optionsResult.error.message);
         loading = false;
         return;
       }
@@ -183,8 +189,7 @@
 
       const verifyResult = await transport.verifyPasskeyAuthentication({ credential });
       if (!verifyResult.ok) {
-        error = verifyResult.error.message;
-        onError?.(verifyResult.error);
+        showError(verifyResult.error, verifyResult.error.message);
         loading = false;
         return;
       }
