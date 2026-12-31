@@ -61,6 +61,7 @@
 - [x] **Lot R3 — Seat refresh**
   - [x] Keep a running conductor through a short journal refresh and publish a seat move in one repository batch.
   - [x] Verify refresh, failure and contested claims with distinct agent and tool identities.
+  - [x] Include the seat worker in Remote's compiled workstation entry point.
   - [x] Document reconnect behavior after an agent restart.
 - [ ] **Version and final validation**
   - [x] Align published package metadata, pins and packaging fixture locks.

@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
+import type { SeatWorkerReply } from './seats-worker.js';
 import type { ReadSeats, SeatBatch } from './seats.js';
 
 export function seatWorker(root: string, env: NodeJS.ProcessEnv): { read: ReadSeats; close: () => void } {
@@ -33,7 +34,7 @@ export function seatWorker(root: string, env: NodeJS.ProcessEnv): { read: ReadSe
           resolve(new Map());
         }
       };
-      const message = (result: SeatBatch | 'done' | 'failed') => {
+      const message = (result: SeatWorkerReply) => {
         try {
           if (result === 'done') finish();
           else if (result === 'failed') finish(new Error('Conductor seat snapshot unavailable'));

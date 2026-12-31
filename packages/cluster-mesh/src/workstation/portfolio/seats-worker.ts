@@ -4,6 +4,8 @@ import { findEnclosingGitRoot, safeRealpath, type LocalRepoBinding } from '../lo
 import { seatBindings } from './seats-git.js';
 import type { SeatBatch, SeatReading, SeatRow } from './seats.js';
 
+export type SeatWorkerReply = SeatBatch | 'done' | 'failed';
+
 const unavailable = { unread: true, conducts: false };
 const invalidSeat = (reason?: string) =>
   reason === 'claim-journal-reconciliation-required' || reason === 'claim-clone-ambiguous' ||
