@@ -34,6 +34,11 @@ export interface CommentsContext {
   scope: CommentsScope;
   resource: CommentsResource;
   principal: string;
+  /** The signed-in reader's own display name (session account), when known.
+   *  Fills the own-author label when /labels omits the own principal, so the
+   *  avatar shows the initials of the name instead of the « Moi »/« You »
+   *  fallback. An e-mail-shaped value is never used as a name. */
+  principalLabel?: string;
   canComment: boolean;
   /** A platform administrator: may delete the comments of others. Absent on older servers. */
   canModerate?: boolean;
@@ -272,6 +277,8 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
 
   function rowsFor(assembled: AssembledThread[], commentMeta: Map<string,CommentMeta>) {
     const labels = labelCache;
+    const selfName = context.principalLabel?.trim();
+    const ownFallback = selfName && !selfName.includes('@') ? selfName : get(translate)('Moi', 'You');
     const unknownLabel = get(translate)('Membre', 'Former participant');
     const rows: ReaderRow[] = [];
     for (const thread of assembled) {
@@ -307,12 +314,19 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
           approval: approvalOf(meta.attribution, meta.principal, headAt),
           ...(thread.reviewAnchor ? { reviewAnchor: thread.reviewAnchor } : {}),
           authorship: resolveAuthorshipFromFallback(wire, {
-            resolveHumanActor: (principal) => ({
-              actorId: principal,
-              kind: 'human',
-              displayLabel: labels[principal] ?? (principal === context.principal ? get(translate)('Moi', 'You') : unknownLabel),
-              color: '#64748b',
-            }),
+            resolveHumanActor: (principal) => {
+              const named = labels[principal];
+              const own = principal === context.principal;
+              return {
+                actorId: principal,
+                kind: 'human',
+                // Own name from the session when /labels omits the own
+                // principal (or names it by an e-mail, never shown).
+                displayLabel: named && !(own && named.includes('@')) ? named
+                  : own ? ownFallback : unknownLabel,
+                color: '#64748b',
+              };
+            },
           }),
         });
       }

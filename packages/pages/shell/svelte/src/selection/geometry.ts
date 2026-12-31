@@ -10,6 +10,28 @@ export function tableIndex(items: Item[], path: string) {
   return items.findIndex(item => item.path === path || item.path === structural);
 }
 
+// A fresh pick carries one-time boxes (`near`) captured by the gesture.
+// Once the frame also tracks its anchor (see ReviewCapture), every scroll,
+// resize or viewport change delivers that element's current box in `items`.
+// Carry the neighbours by the affine map that sends the picked element's
+// captured box to its current one: a pure scroll is a translation, a
+// viewport change additionally scales. Shape outlines are reprojected by
+// `locate` from these boxes, so they follow too, and clip away off-view.
+export function refreshedNear(items: Item[], near: Item[] | undefined, anchor: ReviewAnchor): Item[] | undefined {
+  if (!near) return;
+  const fresh = locate(items, anchor), stale = locate(near, anchor);
+  if (!fresh || !stale || !stale.box.width || !stale.box.height) return near;
+  const scaleX = fresh.box.width / stale.box.width, scaleY = fresh.box.height / stale.box.height;
+  if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) || scaleX <= 0 || scaleY <= 0) return near;
+  if (scaleX === 1 && scaleY === 1 && fresh.box.left === stale.box.left && fresh.box.top === stale.box.top)
+    return near;
+  return near.map(item => ({ ...item, box: {
+    left: fresh.box.left + (item.box.left - stale.box.left) * scaleX,
+    top: fresh.box.top + (item.box.top - stale.box.top) * scaleY,
+    width: item.box.width * scaleX, height: item.box.height * scaleY,
+  } }));
+}
+
 export function locate(items: Item[], anchor: ReviewAnchor): Location | undefined {
   const saved = anchor.elements[0];
   const view = { items };
