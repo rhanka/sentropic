@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 
 /**
  * Allowlisted client metadata documents (pilot, Pages only).
@@ -182,4 +184,121 @@ export const validateOAuthClientDocument = (
     token_endpoint_auth_methods_supported: authMethods,
   })).digest('hex');
   return { clientId: entry.clientId, digest, grantTypes, redirectUris, tokenEndpointAuthMethod: 'none' };
+};
+
+export interface OAuthClientDocumentFetchResponse {
+  body?: { getReader(): { cancel(): Promise<unknown>; read(): Promise<{ done: boolean; value?: Uint8Array }> } } | null;
+  headers: { get(name: string): string | null };
+  redirected?: boolean;
+  status: number;
+  text(): Promise<string>;
+}
+
+export type FetchOAuthClientDocument = (
+  url: string,
+  init: { redirect: 'manual'; signal: AbortSignal },
+) => Promise<OAuthClientDocumentFetchResponse>;
+
+export type ResolveOAuthClientDocumentHost = (hostname: string) => Promise<string[]>;
+
+const resolveHostAddresses: ResolveOAuthClientDocumentHost = async (hostname) =>
+  (await lookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address);
+
+/** True only for a globally routable unicast address (the fetch target check). */
+export const isPublicOAuthClientDocumentAddress = (raw: string): boolean => {
+  const address = raw.trim().toLowerCase();
+  if (/^\d{1,3}(\.\d{1,3}){3}$/u.test(address)) {
+    const [a, b, c] = address.split('.').map(Number) as [number, number, number, number];
+    if ([a, b, c].some((octet) => octet > 255)) return false;
+    return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && (b === 0 || b === 168)) ||
+      (a === 198 && (b === 18 || b === 19 || b === 51)) || (a === 203 && b === 0 && c === 113));
+  }
+  if (!address.includes(':')) return false;
+  const embedded = address.split(':').pop() ?? '';
+  if (/^\d{1,3}(\.\d{1,3}){3}$/u.test(embedded)) return isPublicOAuthClientDocumentAddress(embedded);
+  const first = Number.parseInt(address.split(':')[0] || '0', 16);
+  return !(first === 0 || (first >= 0xfe80 && first <= 0xfebf) ||
+    (first >= 0xfc00 && first <= 0xfdff) || first >= 0xff00 ||
+    address.startsWith('2001:db8:') || address.startsWith('2001:0db8:'));
+};
+
+const readBoundedText = async (response: OAuthClientDocumentFetchResponse, maxBytes: number): Promise<string> => {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const text = await response.text();
+    if (Buffer.byteLength(text) > maxBytes) throw new Error('Client metadata document exceeds the size limit.');
+    return text;
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error('Client metadata document exceeds the size limit.');
+      }
+      chunks.push(Buffer.from(value));
+    }
+  }
+  return Buffer.concat(chunks).toString('utf8');
+};
+
+/**
+ * Fetch one approved document URL under fixed bounds: https only, the host must
+ * resolve only to public addresses, redirects are refused, and the read is
+ * time- and size-bounded with a JSON content type required. The caller passes
+ * allowlist URLs only; nothing here follows a document-supplied URL.
+ */
+export const fetchOAuthClientDocument = async (
+  urlValue: string,
+  options: {
+    fetchImpl?: FetchOAuthClientDocument;
+    maxBytes?: number;
+    resolveHost?: ResolveOAuthClientDocumentHost;
+    timeoutMs?: number;
+  } = {},
+): Promise<unknown> => {
+  let url: URL;
+  try {
+    url = new URL(urlValue);
+  } catch {
+    throw new Error('Client metadata document URL is invalid.');
+  }
+  if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.hash) {
+    throw new Error('Client metadata document URL must be absolute https without credentials or fragment.');
+  }
+  const hostname = url.hostname.replace(/^\[|\]$/gu, '');
+  const addresses = isIP(hostname) ? [hostname] : await (options.resolveHost ?? resolveHostAddresses)(hostname);
+  if (addresses.length === 0 || addresses.some((address) => !isPublicOAuthClientDocumentAddress(address))) {
+    throw new Error(`Refusing to fetch ${urlValue}: its host does not resolve only to public addresses.`);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 5000);
+  timer.unref?.();
+  try {
+    const response = await (options.fetchImpl ?? (fetch as unknown as FetchOAuthClientDocument))(urlValue, {
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+    if (response.redirected) throw new Error('Client metadata document fetch was redirected.');
+    if (response.status >= 300 && response.status < 400) throw new Error('Client metadata document redirects are refused.');
+    if (response.status !== 200) throw new Error(`Client metadata document fetch failed with status ${response.status}.`);
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!/^application\/json\b/iu.test(contentType.trim())) {
+      throw new Error('Client metadata document must be served as application/json.');
+    }
+    const text = await readBoundedText(response, options.maxBytes ?? 16384);
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new Error('Client metadata document is not valid JSON.');
+    }
+  } finally {
+    clearTimeout(timer);
+  }
 };

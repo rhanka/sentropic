@@ -8,6 +8,7 @@ import {
 } from '@sentropic/auth-hono';
 import { ALL_MCP_SCOPES } from '@sentropic/mcp-auth';
 import { Hono, type Context } from 'hono';
+import { resolveClientIdMetadataDocumentSupported } from '../../services/auth/oauth-client-documents';
 import { runCmAuthHttp } from './auth/cm-http';
 
 import {
@@ -164,6 +165,8 @@ export const createSentropicWellKnownIngress = (oauthPublicPath: string): Hono =
         // preprod immo-mcp client only (idp-identity-sync preprod divergence).
         additionalGrantTypesSupported: [TOKEN_EXCHANGE_GRANT_TYPE],
         additionalScopesSupported: OAUTH_ADDITIONAL_SCOPES_SUPPORTED,
+        // Advertised only when this tier's allowlist is non-empty; empty by default.
+        clientIdMetadataDocumentSupported: resolveClientIdMetadataDocumentSupported(),
       });
       const shell = new Hono();
       shell.all('*', () => wellKnown.fetch(target.clone()));
