@@ -99,7 +99,7 @@ export function openLocalComments(options: LocalCommentsOptions): LocalComments 
       if (!file) return fail('document', 'no-document');
       return structuredClone(kind === 'shareable' ? makeShareable(file, view) : file);
     },
-    status: () => ({ persisted: store.persisted() && !namePending, uncopied: current().uncopied.length,
+    status: () => ({ persisted: store.persisted(document.id) && !namePending, uncopied: current().uncopied.length,
       damaged: store.damagedFiles(document.id).length }),
     plan(input, view) {
       const file = readExchange(input);

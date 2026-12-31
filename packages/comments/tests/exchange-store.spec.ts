@@ -182,3 +182,19 @@ it('adopts a replacement browser key without restoring earlier comments', () => 
   expect(second.list()).toEqual([fresh]);
   expect(second.person().key).toBe(first.person().key);
 });
+
+it('keeps the current document saved when a linked document is damaged or cannot be saved', () => {
+  const mem = memory();
+  const local = openLocalComments({ storage: mem.storage, document });
+  const foreign = { ...document, id: 'orchard' };
+  const file = writeExchange({ ...local.output('full', null), document: foreign });
+  const accept = { changed: false, deleted: false, own: false, states: false };
+  local.apply(local.plan(file, null), accept);
+  const reopened = openLocalComments({ storage: mem.storage, document });
+  mem.values.set('sentropic.comments.v1:orchard', 'damaged');
+  expect(reopened.others()).toEqual([]);
+  expect(reopened.status().persisted).toBe(true);
+  mem.full(true);
+  reopened.apply(reopened.plan(file, null), accept);
+  expect(reopened.status().persisted).toBe(true);
+});

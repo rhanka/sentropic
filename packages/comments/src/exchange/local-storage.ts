@@ -46,7 +46,7 @@ export function entryStore(options: LocalCommentsOptions) {
   const pendingDamage = new Map<string, Set<string>>();
   const blocked = new Set<string>();
   const present = new Set<string>();
-  let persisted = false;
+  const persisted = new Set<string>();
 
   function newEntry(document: ExchangeDocument): Entry {
     return { file: empty(document), key: uuid(random), uncopied: [], others: [] };
@@ -95,8 +95,9 @@ export function entryStore(options: LocalCommentsOptions) {
     const key = storageKey(id);
     let raw: string | null;
     try { raw = storage?.getItem(key) ?? null; }
-    catch { persisted = false; return; }
+    catch { persisted.delete(key); return; }
     if (raw === null) {
+      persisted.delete(key);
       retryDamage(key);
       if (present.delete(key)) entries.delete(id);
       blocked.delete(key);
@@ -111,7 +112,7 @@ export function entryStore(options: LocalCommentsOptions) {
       retryDamage(key);
       if (pendingDamage.get(key)?.has(raw)) blocked.add(key);
       else blocked.delete(key);
-      persisted = false;
+      persisted.delete(key);
       return;
     }
     retryDamage(key);
@@ -147,12 +148,12 @@ export function entryStore(options: LocalCommentsOptions) {
     writeExchange(entry.file);
     entries.set(id, structuredClone(entry));
     try {
-      if (!storage || blocked.has(key)) { persisted = false; return; }
+      if (!storage || blocked.has(key)) { persisted.delete(key); return; }
       const value = canonicalJson(entry);
       if (!onlyIfChanged || storage.getItem(key) !== value) storage.setItem(key, value);
       present.add(key);
-      persisted = true;
-    } catch { persisted = false; }
+      persisted.add(key);
+    } catch { persisted.delete(key); }
   }
 
   function erase(document: ExchangeDocument, external: boolean): void {
@@ -163,13 +164,14 @@ export function entryStore(options: LocalCommentsOptions) {
       if (storage && !external) storage.removeItem(key);
       retryDamage(key);
       present.delete(key);
-      persisted = storage !== null;
-    } catch { persisted = false; }
+      if (storage) persisted.add(key);
+      else persisted.delete(key);
+    } catch { persisted.delete(key); }
   }
 
   return {
     entries, sync, save, erase, read, random,
     damagedFiles: (id: string) => [...(damaged.get(storageKey(id)) ?? [])],
-    persisted: () => persisted,
+    persisted: (id: string) => persisted.has(storageKey(id)),
   };
 }
