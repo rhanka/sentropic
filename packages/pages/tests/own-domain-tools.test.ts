@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { RADAR_ARTIFACTS_PROFILE, compileArtifactsProfile } from '@sentropic/artifacts/mcp-core';
+import { createDomainRegister, createMemoryDomainsStore, domainLines, type Domain } from '@sentropic/cluster-mesh/domains';
+import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost } from '../server/v1/artifact-routes.ts';
+import { createDomainDirectory, type PagesDomains } from '../server/v1/own-domains.ts';
+import type { PublicPages } from '../server/v1/public-pages.ts';
+
+const site = 'https://preprod.pages.sent-tech.ca';
+const name = 'www.example.com';
+const ownerId = 'a0000000-0000-4000-8000-000000000001';
+const otherId = 'a0000000-0000-4000-8000-000000000002';
+const set = 'artifacts_set_domain', get = 'artifacts_get_domain', remove = 'artifacts_remove_domain';
+const read = 'pages:artifacts:read', write = 'pages:artifacts:write';
+
+function fixture(enabled = true, readOnly = false) {
+  const state = { now: Date.now(), label: '', lookups: 0, public: true };
+  const register = createDomainRegister({ store: createMemoryDomainsStore(), scope: 'pages-test', refused: ['sent-tech.ca'],
+    clock: () => new Date(state.now), dns: { async look() {
+      state.lookups += 1;
+      return { status: 'answered', address: 'right', labels: [state.label], ipv6Elsewhere: false, certificateAllowed: true, seen: [] };
+    } } });
+  const directory = createDomainDirectory(register);
+  const domains = {
+    register, refresh: directory.refresh, entryAddress: async () => null,
+    certificate: async (record: Domain) => (await register.noteCertificate(record.id, new Date(state.now + 30 * 86_400_000).toISOString())) ?? record,
+    lines: (record: Domain) => domainLines({ name: record.name, label: record.label, entryHost: new URL(site).host,
+      address: '', proofPrefix: '_sentropic-pages' }),
+  } as PagesDomains;
+  const publicPages = { publicPage: async () => state.public ? { visibility: 'public' } : undefined } as PublicPages;
+  const host = {
+    profile: compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE), storageScopeId: 'pages-test',
+    actor: async (req: Request) => {
+      const sub = req.headers.get('x-test-account');
+      return { iss: site, sub, admin: sub === 'administrator', scopes: req.headers.get('x-test-scopes')!.split(' ') };
+    },
+    invoke: async (_tool: string, { artifactId }: { artifactId: string }, { sub }: { sub: string }) => ({
+      ok: true, result: { status: 200, body: { permissions: { read: true, comment: sub === 'commenter',
+        write: artifactId === ownerId && sub === 'owner' || artifactId === otherId && sub === 'other' } } },
+    }),
+  } as unknown as PagesArtifactHost;
+  const route = createPagesArtifactRoutes(host, readOnly, false, null, null, null, publicPages, null, enabled ? domains : null);
+  async function call(tool?: string, args = {}, account = 'owner', scopes = read + ' ' + write, language = 'en') {
+    const request = new Request(site + pagesMcpPath, { method: 'POST', headers: { Authorization: 'Bearer fixture',
+      'x-test-account': account, 'x-test-scopes': scopes, 'Accept-Language': language } });
+    const response = await route(request, async (take) => take({ jsonrpc: '2.0', id: 1,
+      ...(tool ? { method: 'tools/call', params: { name: tool, arguments: args } } : { method: 'tools/list' }) }, () => {}));
+    if (response!.status !== 200) return response!.status;
+    const body = await response!.json();
+    return body.result?.structuredContent ?? body.result?.tools ?? body.error;
+  }
+  return { call, state, page: directory.page };
+}
+
+test('only the owner can use the domain tools even with a named grant or administrator access', async () => {
+  const { call } = fixture();
+  for (const account of ['reader', 'commenter', 'administrator']) {
+    for (const tool of [set, get, remove]) {
+      assert.equal((await call(tool, tool === get ? { artifactId: ownerId } : { artifactId: ownerId, domain: name }, account)).code,
+        'not_found', account);
+    }
+  }
+  assert.equal(await call(set, { artifactId: ownerId, domain: name }, 'owner', read), 403);
+  assert.equal(await call(get, { artifactId: ownerId }, 'owner', write), 403);
+  assert.equal(await fixture(true, true).call(remove, { artifactId: ownerId, domain: name }), 503);
+  assert.equal((await fixture(false).call(get)).code, -32602);
+  const french = await call(undefined, {}, 'owner', read, 'fr-CA');
+  assert.match(french.find(({ name }: { name: string }) => name === get).description, /Consultez le domaine/);
+  assert.ok(!french.some(({ name }: { name: string }) => name === set || name === remove));
+});
+
+test('DNS proof moves a name between two owners, private pages keep their name, and removal is immediate', async () => {
+  const { call, state, page } = fixture();
+  const a = { artifactId: ownerId, domain: 'WWW.EXAMPLE.COM.' };
+  const b = { artifactId: otherId, domain: name };
+  const [first, second] = await Promise.all([call(set, a), call(set, b, 'other')]);
+  assert.deepEqual([first.status, first.domain, first.state, second.state], ['changed', name, 'waiting_dns', 'waiting_dns']);
+  assert.equal(first.records.length, 1);
+  assert.notEqual(first.records[0].value, second.records[0].value);
+  assert.equal(page(name), undefined);
+  await call(set, a);
+  assert.equal(state.lookups, 0);
+  state.now += 21_000;
+  state.label = first.records[0].value.split('.')[0];
+  assert.equal((await call(set, a)).state, 'active');
+  assert.equal(page(name), ownerId);
+  state.public = false;
+  assert.equal((await call(set, a)).code, 'not_public');
+  assert.equal((await call(get, { artifactId: ownerId })).domains[0].problem, 'not_public');
+  state.public = true;
+  state.label = second.records[0].value.split('.')[0];
+  assert.equal((await call(set, b, 'other')).state, 'active');
+  assert.equal(page(name), otherId);
+  assert.equal((await call(get)).domains[0].state, 'ended');
+  state.public = false;
+  assert.equal((await call(remove, b, 'other')).status, 'changed');
+  assert.equal((await call(remove, b, 'other')).status, 'unchanged');
+  assert.equal(page(name), undefined);
+});
+
+test('the set tool refuses malformed arguments, non-hosts and platform names', async () => {
+  const { call, state } = fixture();
+  assert.equal((await call(set, { artifactId: ownerId, domain: name, extra: true })).code, 'invalid_request');
+  for (const domain of ['https://example.com', '*.example.com', 'localhost']) {
+    assert.equal((await call(set, { artifactId: ownerId, domain })).code, 'invalid_domain');
+  }
+  for (const domain of ['owners.example.test', 'sent-tech.ca', 'doc.preprod.pages.sent-tech.ca']) {
+    assert.equal((await call(set, { artifactId: ownerId, domain })).code, 'domain_not_allowed');
+  }
+  assert.equal(state.lookups, 0);
+});

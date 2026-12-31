@@ -30,7 +30,9 @@ export async function runDomainTool(tool: DomainToolName, raw: unknown, actor: S
   const accountId = principalOf(actor);
   const checkOwner = async (id: string) => {
     const denied = await refusal(id, { get });
-    return denied && ((denied.body as { code?: string }).code === 'not_found' ? fail('not_found') : denied);
+    if (!denied) return null;
+    const code = (denied.body as { error?: { code?: string } }).error?.code;
+    return code === 'not_found' || code === 'access_denied' ? fail(code) : denied;
   };
   const addressFor = (names: readonly string[]) => names.some(needsAddress) ? domains.entryAddress() : Promise.resolve(null);
   const describe = (domain: Domain, id: string, address: string | null, open: boolean) => {
@@ -50,7 +52,8 @@ export async function runDomainTool(tool: DomainToolName, raw: unknown, actor: S
       if (denied) return denied;
     } else {
       const account = await checkAccount();
-      if (!account.ok) return { ok: false, body: { code: account.failure.publicCode } };
+      if (!account.ok) return account.failure.publicCode === 'access_denied' ? fail('access_denied') :
+        { ok: false, body: { code: account.failure.publicCode } };
     }
     if (read) {
       const owned: { domain: Domain; id: string }[] = [];

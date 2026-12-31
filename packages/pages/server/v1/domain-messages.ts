@@ -15,6 +15,7 @@ const messages = {
   ended: ['The domain has ended. Request it again to put the page back on it.', 'Le domaine a pris fin. Redemandez-le pour y remettre la page.'],
   removed: ['Delete the DNS lines shown here. The shared Pages address still works.', 'Supprimez les lignes DNS indiquées. L’adresse Pages partagée reste disponible.'],
   not_found: ['Page not found.', 'Page introuvable.'],
+  access_denied: ['Sign in to the Pages site first.', 'Connectez-vous d’abord au site Pages.'],
   not_public: ['Open the page to everyone with artifacts_set_visibility first.', 'Ouvrez d’abord la page à tous avec artifacts_set_visibility.'],
   invalid_request: ['Verify the tool arguments.', 'Vérifiez les arguments de l’outil.'],
   invalid_domain: ['Use a DNS name such as www.example.com.', 'Utilisez un nom DNS tel que www.example.com.'],

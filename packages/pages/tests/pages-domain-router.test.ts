@@ -126,7 +126,7 @@ test('the version header leaves only the ordinary door of a service that asks fo
   const s3 = await listen(t, (_, res) => { res.end(file.bytes); });
   const own = 'www.example.com';
   const held = { name: own, target: 'page:' + artifactId, state: 'active', seen: [] };
-  const rows: [string, Record<string, unknown>][] = [['v0_import_completions', {}], ['FROM pages_app.domains', held],
+  const rows: [string, Record<string, unknown>?][] = [['v0_import_completions', {}], ['FROM pages_app.domains', held],
     ['pages_app.public_pages v', { artifactId, releaseId, ownerId: 'owner', visibility: 'neutral' }],
     ['artifact_principals', { approved: true }], ['artifact_current', { release_id: releaseId }],
     ['artifacts.releases', { id: releaseId, artifact_id: artifactId, state: 'ready', created_at: new Date(0),
@@ -186,6 +186,6 @@ test('the version header leaves only the ordinary door of a service that asks fo
     assert.equal((await visit(name)).statusCode, 404, name);
   }
   assert.equal((await visit(own, '/auth/login')).statusCode, 404);
-  rows.splice(rows.findIndex(([name]) => name === 'pages_app.public_pages v'), 1);
+  rows.find(([name]) => name === 'pages_app.public_pages v')![1] = undefined;
   assert.equal((await visit(own)).statusCode, 404);
 });
