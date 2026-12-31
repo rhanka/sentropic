@@ -1,4 +1,4 @@
-import type { ConversationApproval, SessionName } from '../worker/sessions.js';
+import type { ConversationApproval, RelinkApproval, SessionName } from '../worker/sessions.js';
 import type { RuleDraft } from '../../../../packages/llm-mesh/src/sessions/rules.js';
 
 export const panelMessage = 'web-sessions:panel';
@@ -10,7 +10,8 @@ export type PanelAction =
   | { action: 'recipe'; source: string; pattern: string }
   | { action: 'add'; approval: ConversationApproval; fields: SessionName }
   | { action: 'cached' | 'read' | 'resume' | 'stop' | 'unconfirmed' | 'binding-lost' | 'remove'; id: string }
-  | { action: 'rebind'; id: string; tabId: number }
+  | { action: 'preview-relink'; id: string; tabId: number }
+  | { action: 'rebind'; id: string; approval: RelinkApproval }
   | { action: 'send'; id: string; inputId: string; text: string }
   | { action: 'send-comments'; id: string; inputId: string; text: string; pageId: string }
   | { action: 'rules-list' | 'rules-resume' }

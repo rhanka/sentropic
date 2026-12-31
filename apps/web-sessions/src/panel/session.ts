@@ -2,7 +2,9 @@ import type { SessionEvent, SessionPage, SessionRecord } from '../../../../packa
 import { browser, type RuntimePort } from '../browser.js';
 import { sitePattern } from '../sites/addresses.js';
 import { pageInAnswer } from '../viewer/viewer.js';
+import type { RelinkApproval } from '../worker/sessions.js';
 import { activeTabId, button, call, element, reasonText } from './client.js';
+import { confirmAction } from './confirm.js';
 import { forwardButton } from './forward.js';
 import { followPort } from './protocol.js';
 import { sendPanel } from './send.js';
@@ -69,9 +71,20 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
     };
     const rebind = button(words.rebind, () => {
       rebind.disabled = true;
-      void activeTabId().then(tabId => call({ action: 'rebind', id, tabId })).then(() => {
-        rebind.hidden = true;
-        if (current()) status.textContent = '';
+      void activeTabId().then(tabId => call<RelinkApproval>({ action: 'preview-relink', id, tabId })).then(approval => {
+        if (!current()) return;
+        const summary = element('div');
+        summary.append(element('p', words.relinkQuestion),
+          element('strong', words.storedQuestion), element('pre', approval.storedQuestion),
+          element('strong', words.foundQuestion), element('pre', approval.firstQuestion));
+        confirmAction(summary, () => {
+          if (!current()) return;
+          rebind.disabled = true;
+          void call({ action: 'rebind', id, approval }).then(() => {
+            rebind.hidden = true;
+            if (current()) status.textContent = '';
+          }).catch(report).finally(() => { rebind.disabled = false; });
+        });
       }).catch(report).finally(() => { rebind.disabled = false; });
     });
     rebind.hidden = true;

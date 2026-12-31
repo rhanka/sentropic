@@ -38,7 +38,8 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
       case 'identify': return sessions.identify(await sessions.target(request.tabId));
       case 'add': return sessions.add(request.approval, request.fields);
       case 'binding-lost': return sessions.bindingLost(request.id);
-      case 'rebind': return sessions.rebind(request.id, request.tabId);
+      case 'preview-relink': return sessions.previewRelink(request.id, request.tabId);
+      case 'rebind': return sessions.rebind(request.id, request.approval);
       case 'remove': return sessions.remove(request.id);
       case 'recipe': return installRecipe(request.pattern, request.source);
       case 'cached': return (await store.get(request.id))?.page;

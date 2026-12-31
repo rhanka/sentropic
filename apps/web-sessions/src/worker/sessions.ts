@@ -10,6 +10,7 @@ import { readRecipe } from './recipes.js';
 import { samePage, type PageTarget } from './sites.js';
 
 export type ConversationApproval = PageTarget & { firstQuestion?: string; firstQuestionKey?: string; addressless: boolean };
+export type RelinkApproval = PageTarget & { storedQuestion: string; firstQuestion: string; firstQuestionKey: string };
 export type SessionName = Pick<SessionRecord, 'name' | 'account' | 'accountKind'>;
 
 function conversationPattern(address: string) {
@@ -56,6 +57,30 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
     return channel.targetForTab(tabId, tab.url);
   }
 
+  async function previewRelink(id: string, tabId: number): Promise<RelinkApproval> {
+    const row = await store.get(id);
+    const target = await activeTarget(tabId);
+    const pattern = conversationPattern(target.address);
+    if (!row?.firstQuestion || conversationPattern(row.record.address) !== pattern) throw Error('wrong_session');
+    const current = await identify(target);
+    if (!current.addressless || current.firstQuestion !== row.firstQuestion || !current.firstQuestionKey) throw Error('wrong_session');
+    for (const saved of await store.list()) {
+      if (saved.id !== id && conversationPattern(saved.address) === pattern
+        && (await store.get(saved.id))?.firstQuestion === row.firstQuestion) throw Error('relink_duplicate');
+    }
+    const others = (await browser.tabs.query({})).filter(tab =>
+      tab.id !== undefined && tab.id !== tabId && tab.url && conversationPattern(tab.url) === pattern);
+    for (const tab of others) {
+      if (tab.url === target.address) throw Error('ambiguous');
+      const other = await channel.targetForTab(tab.id!, tab.url!).then(identify).catch(() => undefined);
+      if (other?.addressless && other.firstQuestion === row.firstQuestion) throw Error('ambiguous');
+    }
+    const verified = await identify(await activeTarget(tabId));
+    if (!samePage(target, verified) || verified.firstQuestionKey !== current.firstQuestionKey
+      || verified.firstQuestion !== current.firstQuestion) throw Error('wrong_session');
+    return { ...target, storedQuestion: row.firstQuestion, firstQuestion: current.firstQuestion, firstQuestionKey: current.firstQuestionKey };
+  }
+
   return {
     target: activeTarget,
     async bindingLost(id: string) {
@@ -71,24 +96,12 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
       const current = await identify(target);
       return current.addressless && current.firstQuestion === row.firstQuestion && current.firstQuestionKey !== row.firstQuestionKey;
     },
-    rebind: (id: string, tabId: number) => navigator.locks.request('web-sessions:add', async () => {
-      const row = await store.get(id);
-      const target = await activeTarget(tabId);
-      const pattern = conversationPattern(target.address);
-      if (!row?.firstQuestion || conversationPattern(row.record.address) !== pattern) throw Error('wrong_session');
-      const current = await identify(target);
-      if (!current.addressless || current.firstQuestion !== row.firstQuestion || !current.firstQuestionKey) throw Error('wrong_session');
-      const others = (await browser.tabs.query({})).filter(tab =>
-        tab.id !== undefined && tab.id !== tabId && tab.url && conversationPattern(tab.url) === pattern);
-      for (const tab of others) {
-        if (tab.url === target.address) throw Error('ambiguous');
-        const other = await channel.targetForTab(tab.id!, tab.url!).then(identify).catch(() => undefined);
-        if (other?.addressless && other.firstQuestion === row.firstQuestion) throw Error('ambiguous');
-      }
-      const verified = await identify(await activeTarget(tabId));
-      if (!samePage(target, verified) || verified.firstQuestionKey !== current.firstQuestionKey
-        || verified.firstQuestion !== current.firstQuestion) throw Error('wrong_session');
-      return store.rebind(id, target.address, current.firstQuestionKey);
+    previewRelink,
+    rebind: (id: string, approval: RelinkApproval) => navigator.locks.request('web-sessions:add', async () => {
+      const fresh = await previewRelink(id, approval.tabId);
+      if (!samePage(fresh, approval) || fresh.firstQuestionKey !== approval.firstQuestionKey
+        || fresh.firstQuestion !== approval.firstQuestion || fresh.storedQuestion !== approval.storedQuestion) throw Error('wrong_session');
+      return store.rebind(id, fresh.address, fresh.firstQuestionKey);
     }),
     remove: (id: string) => navigator.locks.request('web-sessions:add', () => store.remove(id)),
     identify,

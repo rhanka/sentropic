@@ -96,13 +96,22 @@ test('an addressless twin needs an explicit relink and a single matching tab', a
         binding: await sessions.options.binding(record), request: { inputId: 'send', text: 'Only for the original' } });
       const lost = await sessions.bindingLost(record.id);
       tabs.push({ id: 8, url: address, active: false });
-      const ambiguous = await sessions.rebind(record.id, 7).then(() => 'linked', error => error.message);
+      const ambiguous = await sessions.previewRelink(record.id, 7).then(() => 'offered', error => error.message);
       tabs.pop();
-      const linked = await sessions.rebind(record.id, 7);
+      rows.set('other', { record: { ...record, id: 'other', address: address + '?other' }, firstQuestion: 'Shared opener' });
+      const refused = await sessions.previewRelink(record.id, 7).then(() => 'offered', error => error.message);
+      rows.delete('other');
+      const preview = await sessions.previewRelink(record.id, 7);
+      assertPreview(preview);
+      const linked = await sessions.rebind(record.id, preview);
       const page = await channel.command(target, { type: 'web-sessions:page', action: 'read',
         binding: await sessions.options.binding(linked) });
-      return { duplicate, delivery, lost, ambiguous, sameId: linked.id === record.id, turns: page.turns?.length,
+      return { duplicate, delivery, lost, ambiguous, refused, sameId: linked.id === record.id, turns: page.turns?.length,
         presses, draft: document.querySelector('textarea').value, records: rows.size };
+
+      function assertPreview({ storedQuestion, firstQuestion }) {
+        if (storedQuestion !== 'Shared opener' || firstQuestion !== 'Shared opener') throw Error('Both first questions are required');
+      }
     }, () => {
       window.chrome = { storage: { local: {}, onChanged: { addListener() {} } },
         permissions: { contains: async () => true } };
@@ -110,6 +119,6 @@ test('an addressless twin needs an explicit relink and a single matching tab', a
     });
   assert.deepEqual(JSON.parse(JSON.stringify(result)), {
     duplicate: 'first_question_bound', delivery: { reason: 'first_question_bound' }, lost: true, ambiguous: 'ambiguous',
-    sameId: true, turns: 1, presses: 0, draft: '', records: 1,
+    refused: 'relink_duplicate', sameId: true, turns: 1, presses: 0, draft: '', records: 1,
   });
 });
