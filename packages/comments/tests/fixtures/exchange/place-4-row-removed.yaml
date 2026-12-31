@@ -1,0 +1,29 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the row of the cell was removed in 1.1.
+# Expected: source-changed, missing "row". The pin is on the table; the panel gives quote and label as the file has them.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.0"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 8755d31d-72bf-44da-85cb-c7ac5a489246
+    created: 2027-02-10T09:30:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-h08vnd"
+      row: "gdn-s03b2w"
+      column: "rw0k0b"
+      quote: "Team two"
+      label: "1. Gate and shed, table 1, Wednesday, Person"
+    messages:
+      - id: 7625e534-3b3a-4621-b399-e92f1d5b76bc
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-10T09:30:00.000Z
+        rev: 1
+        text: "Team two has only one member left."
