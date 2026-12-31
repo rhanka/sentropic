@@ -57,6 +57,10 @@ const httpsUrl = (value: string, field: string): URL => {
   if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.hash) {
     fail(`${field} must be an absolute https URL without credentials or fragment: ${value}`);
   }
+  // WHATWG URL drops an explicit default port, so any surviving port is a non-443 port.
+  if (url.port) fail(`${field} must use the default https port 443: ${value}`);
+  // Registration values are comma-separated; a comma-bearing URI would split there.
+  if (value.includes(',')) fail(`${field} must not contain a comma: ${value}`);
   return url;
 };
 
@@ -81,21 +85,26 @@ export const parseOAuthClientDocumentsAllowlist = (
     if (unknownKey !== undefined) fail(`${at} has unknown key '${unknownKey}'`);
     const clientId = typeof record.clientId === 'string' ? record.clientId.trim() : '';
     if (!clientId) fail(`${at} requires a string clientId`);
-    const documentUrl = record.documentUrl === undefined ? clientId : String(record.documentUrl).trim();
-    httpsUrl(documentUrl, `${at} documentUrl`);
+    const documentUrlRaw = record.documentUrl === undefined ? clientId : String(record.documentUrl).trim();
+    const documentUrl = httpsUrl(documentUrlRaw, `${at} documentUrl`).href;
     if (documentUrl !== clientId) fail(`${at} documentUrl must equal clientId (the document identifies itself)`);
     if (seen.has(clientId)) fail(`duplicate clientId ${clientId}`);
     seen.add(clientId);
     const label = typeof record.label === 'string' ? record.label.trim() : '';
     if (!label || label.length > 80 || /[\u0000-\u001f\u007f]/u.test(label)) fail(`${at} requires a label of 1-80 printable characters`);
-    const redirectUris = [...new Set(stringArray(record.redirectUris, `${at} redirectUris`))];
-    if (redirectUris.length === 0) fail(`${at} redirectUris must not be empty`);
-    for (const uri of redirectUris) {
-      httpsUrl(uri, `${at} redirectUris`);
+    const redirectUrisRaw = [...new Set(stringArray(record.redirectUris, `${at} redirectUris`))];
+    if (redirectUrisRaw.length === 0) fail(`${at} redirectUris must not be empty`);
+    const redirectUris: string[] = [];
+    for (const uri of redirectUrisRaw) {
+      const normalized = httpsUrl(uri, `${at} redirectUris`).href;
       if (/[*{}]/u.test(uri)) fail(`${at} redirectUris must be exact URIs, no patterns: ${uri}`);
+      if (!redirectUris.includes(normalized)) redirectUris.push(normalized);
     }
     const resourceUrl = httpsUrl(typeof record.resource === 'string' ? record.resource.trim() : '', `${at} resource`);
     if (resourceUrl.search) fail(`${at} resource must not carry a query`);
+    if (resourceUrl.pathname !== '/api/v1/mcp/apps/pages') {
+      fail(`${at} resource must be the Pages resource path /api/v1/mcp/apps/pages`);
+    }
     const resource = resourceUrl.href.replace(/\/+$/u, '');
     const requestedScopes = stringArray(record.scopes, `${at} scopes`);
     const scopes = PAGES_CLIENT_DOCUMENT_SCOPES.filter((scope) => requestedScopes.includes(scope));
@@ -118,16 +127,14 @@ export const parseOAuthClientDocumentsAllowlist = (
   });
 };
 
-/** Discovery opt-in for this tier: true only for a parseable, non-empty allowlist. */
+/**
+ * Discovery opt-in for this tier: true only for a non-empty allowlist. A
+ * malformed allowlist throws, so the ingress fails loudly at startup instead
+ * of silently advertising (or hiding) support.
+ */
 export const resolveClientIdMetadataDocumentSupported = (
   source: NodeJS.ProcessEnv = process.env,
-): boolean => {
-  try {
-    return parseOAuthClientDocumentsAllowlist(source[OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_ENV]).length > 0;
-  } catch {
-    return false;
-  }
-};
+): boolean => parseOAuthClientDocumentsAllowlist(source[OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_ENV]).length > 0;
 
 export interface ValidatedOAuthClientDocument {
   clientId: string;
@@ -137,11 +144,29 @@ export interface ValidatedOAuthClientDocument {
   tokenEndpointAuthMethod: 'none';
 }
 
-const documentStringList = (record: Record<string, unknown>, plural: string, singular: string): string[] => {
-  const value = record[plural] !== undefined ? record[plural] : record[singular];
-  if (typeof value === 'string') return [value];
-  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === 'string');
-  return [];
+/**
+ * One document list field, strictly typed: a plural field must be an array of
+ * non-empty strings, a singular field one non-empty string. Returns null when
+ * the field is absent; anything malformed (scalar in a plural field, mixed
+ * item types, blank entries) is refused rather than coerced or filtered.
+ */
+const documentFieldList = (
+  record: Record<string, unknown>,
+  field: string,
+  singular: boolean,
+): string[] | null => {
+  const value = record[field];
+  if (value === undefined) return null;
+  if (singular) {
+    if (typeof value !== 'string' || value.trim() === '') {
+      throw new Error(`Client metadata document field ${field} must be a non-empty string.`);
+    }
+    return [value.trim()];
+  }
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || item.trim() === '')) {
+    throw new Error(`Client metadata document field ${field} must be an array of non-empty strings.`);
+  }
+  return [...new Set((value as string[]).map((item) => item.trim()))].sort();
 };
 
 /**
@@ -161,28 +186,51 @@ export const validateOAuthClientDocument = (
   if (record.client_id !== entry.clientId) {
     throw new Error(`Client metadata document client_id does not match the approved identifier ${entry.clientId}.`);
   }
-  const grantTypes = [...new Set(documentStringList(record, 'grant_types_supported', 'grant_type'))].sort();
+  if ('client_secret' in record) {
+    throw new Error('Client metadata document must not carry a client_secret.');
+  }
+  // RFC 7591 names the client fields `grant_types` / `token_endpoint_auth_method`;
+  // the `*_supported` spellings are authorization-server metadata. Every present
+  // spelling is validated strictly and digested, so no change hides behind another.
+  const grantTypesField = documentFieldList(record, 'grant_types', false);
+  const grantTypesSupportedField = documentFieldList(record, 'grant_types_supported', false);
+  const grantTypeField = documentFieldList(record, 'grant_type', true);
+  const grantTypes = [...new Set([
+    ...(grantTypesField ?? []), ...(grantTypesSupportedField ?? []), ...(grantTypeField ?? []),
+  ])].sort();
   if (!grantTypes.includes('authorization_code')) {
     throw new Error('Client metadata document does not support the authorization_code grant.');
   }
-  const authMethods = [...new Set(documentStringList(record, 'token_endpoint_auth_methods_supported', 'token_endpoint_auth_method'))].sort();
+  if (entry.refresh && !grantTypes.includes('refresh_token')) {
+    throw new Error('Client metadata document does not support the refresh_token grant required by its allowlist entry.');
+  }
+  const authMethodsField = documentFieldList(record, 'token_endpoint_auth_methods_supported', false);
+  const authMethodField = documentFieldList(record, 'token_endpoint_auth_method', true);
+  const authMethods = [...new Set([...(authMethodsField ?? []), ...(authMethodField ?? [])])].sort();
   if (!authMethods.includes('none')) {
     throw new Error('Client metadata document does not support public token authentication (none).');
   }
-  const documentRedirectUris = documentStringList(record, 'redirect_uris', 'redirect_uri');
-  if (documentRedirectUris.length === 0 || documentRedirectUris.some((uri) => uri.trim() === '')) {
+  const redirectUrisField = documentFieldList(record, 'redirect_uris', false);
+  const redirectUriField = documentFieldList(record, 'redirect_uri', true);
+  const documentRedirectUris = [
+    ...(redirectUrisField ?? []), ...(redirectUriField ?? []),
+  ];
+  if (documentRedirectUris.length === 0) {
     throw new Error('Client metadata document carries no redirect_uris.');
   }
   const redirectUris = entry.redirectUris.filter((uri) => documentRedirectUris.includes(uri));
   if (redirectUris.length === 0) {
     throw new Error('Client metadata document carries none of the approved redirect URIs.');
   }
-  const digest = createHash('sha256').update(JSON.stringify({
-    client_id: entry.clientId,
-    grant_types_supported: grantTypes,
-    redirect_uris: [...new Set(documentRedirectUris)].sort(),
-    token_endpoint_auth_methods_supported: authMethods,
-  })).digest('hex');
+  const digestInput: Record<string, unknown> = { client_id: entry.clientId };
+  if (grantTypesField) digestInput.grant_types = grantTypesField;
+  if (grantTypesSupportedField) digestInput.grant_types_supported = grantTypesSupportedField;
+  if (grantTypeField) digestInput.grant_type = grantTypeField;
+  if (redirectUrisField) digestInput.redirect_uris = redirectUrisField;
+  if (redirectUriField) digestInput.redirect_uri = redirectUriField;
+  if (authMethodsField) digestInput.token_endpoint_auth_methods_supported = authMethodsField;
+  if (authMethodField) digestInput.token_endpoint_auth_method = authMethodField;
+  const digest = createHash('sha256').update(JSON.stringify(digestInput)).digest('hex');
   return { clientId: entry.clientId, digest, grantTypes, redirectUris, tokenEndpointAuthMethod: 'none' };
 };
 
@@ -315,6 +363,7 @@ export const buildOAuthClientDocumentRegistrationEnv = (
   OAUTH_CLIENT_ALLOWED_USER_IDS: entry.allowedUserIds.join(','),
   OAUTH_CLIENT_GRANT_TYPES: entry.refresh ? 'authorization_code,refresh_token' : 'authorization_code',
   OAUTH_CLIENT_ID: entry.clientId,
+  OAUTH_CLIENT_MAGIC_LINK_SIGN_IN: 'false',
   OAUTH_CLIENT_NAME: entry.label,
   OAUTH_CLIENT_REDIRECT_URIS: validated.redirectUris.join(','),
   OAUTH_CLIENT_REQUIRE_TENANT: entry.requireTenant ? 'true' : 'false',
@@ -329,26 +378,23 @@ export interface StoredOAuthClientDocumentState {
 }
 
 export type OAuthClientDocumentReconcileDecision =
-  | 'adopt' | 'create' | 'promote' | 'refuse_unmanaged' | 'revalidate' | 'review_required';
+  | 'create' | 'promote' | 'refuse_unmanaged' | 'revalidate' | 'review_required';
 
 /**
  * Decide what provisioning may do with one validated document. A changed digest
  * under the same document URL needs the newly computed digest presented back
- * (`promoteDigest`); a pre-existing hand-registered row needs both that and the
- * client named in `adoptClientId`. Anything else leaves the stored row alone.
+ * (`promoteDigest`). A pre-existing hand-registered row (no document URL) is
+ * always refused: this pilot never adopts a static client row.
  */
 export const decideOAuthClientDocumentReconcile = (input: {
-  adoptClientId?: string | null;
   entry: OAuthClientDocumentAllowlistEntry;
   promoteDigest?: string | null;
   stored: StoredOAuthClientDocumentState | null;
   validated: ValidatedOAuthClientDocument;
 }): OAuthClientDocumentReconcileDecision => {
-  const { adoptClientId, entry, promoteDigest, stored, validated } = input;
+  const { entry, promoteDigest, stored, validated } = input;
   if (!stored) return 'create';
-  if (stored.documentUrl !== entry.documentUrl) {
-    return adoptClientId === entry.clientId && promoteDigest === validated.digest ? 'adopt' : 'refuse_unmanaged';
-  }
+  if (stored.documentUrl !== entry.documentUrl) return 'refuse_unmanaged';
   if (stored.digest === validated.digest) return 'revalidate';
   return promoteDigest === validated.digest ? 'promote' : 'review_required';
 };
@@ -371,6 +417,7 @@ export const buildDisabledOAuthClientDocumentEnv = (stored: {
   return {
     OAUTH_CLIENT_GRANT_TYPES: 'authorization_code',
     OAUTH_CLIENT_ID: stored.clientId,
+    OAUTH_CLIENT_MAGIC_LINK_SIGN_IN: 'false',
     OAUTH_CLIENT_NAME: stored.name,
     OAUTH_CLIENT_REDIRECT_URIS: `${origin}/mcp-disabled`,
     OAUTH_CLIENT_REQUIRE_TENANT: 'false',

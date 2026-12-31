@@ -141,6 +141,8 @@ export const createSentropicOAuthIngress = (publicPath: string, oauthAudit?: OAu
 };
 
 export const createSentropicWellKnownIngress = (oauthPublicPath: string): Hono => {
+  // Resolved once here so a malformed allowlist fails loudly at startup.
+  const clientIdMetadataDocumentSupported = resolveClientIdMetadataDocumentSupported();
   const ingress = new Hono();
   const forward = (path: string) => (c: Context): Response | Promise<Response> => {
     const url = new URL(c.req.url);
@@ -166,7 +168,7 @@ export const createSentropicWellKnownIngress = (oauthPublicPath: string): Hono =
         additionalGrantTypesSupported: [TOKEN_EXCHANGE_GRANT_TYPE],
         additionalScopesSupported: OAUTH_ADDITIONAL_SCOPES_SUPPORTED,
         // Advertised only when this tier's allowlist is non-empty; empty by default.
-        clientIdMetadataDocumentSupported: resolveClientIdMetadataDocumentSupported(),
+        clientIdMetadataDocumentSupported,
       });
       const shell = new Hono();
       shell.all('*', () => wellKnown.fetch(target.clone()));
