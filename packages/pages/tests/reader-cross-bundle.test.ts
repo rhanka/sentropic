@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, type Page } from 'playwright-core';
+import { readerAgentPath, readerAgentTag, readerSelectionPath } from '../server/reader-agent-payload.ts';
 import { readerLinkScript } from '../server/reader-links.ts';
 import { readerAgentInsertion } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
@@ -64,8 +66,19 @@ const commentScope = { tenantId: 't1', workspaceId: 'w1' };
 // The shell serves the real built bundle; only the published hosts and the
 // comments mount are answered by the fixture. Two artifacts are enough to prove
 // the contract: A asks, B is the destination, C is a competing request.
+// The reader agent and selection bundle, served as the router serves them, built once per process.
+let agentFiles: { agent: string; selection: string } | undefined;
+function readerAgentFiles() {
+  if (!agentFiles) {
+    const agent = readFileSync(new URL(import.meta.resolve('@sentropic/design-system-review-core/agent'))).toString();
+    const selection = readFileSync(new URL('../dist/selection.js', import.meta.url)).toString();
+    agentFiles = { agent, selection: `((pagesParentOrigin)=>{${selection}\n})(${JSON.stringify(site)});` };
+  }
+  return agentFiles;
+}
+
 async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
-  { clock = false, hash = '', asks = true }: { clock?: boolean; hash?: string; asks?: boolean } = {}) {
+  { clock = false, hash = '', asks = true, agent = false }: { clock?: boolean; hash?: string; asks?: boolean; agent?: boolean } = {}) {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -109,6 +122,8 @@ async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
       return route.fulfill({ json: { records: [], nextCursor: null } });
     }
     if (pathname === '/_reader/bridge') return route.fulfill({ contentType: 'text/html', body: bridgeHtml });
+    if (agent && pathname === readerAgentPath) return route.fulfill({ contentType: 'text/javascript', body: readerAgentFiles().agent });
+    if (agent && pathname === readerSelectionPath) return route.fulfill({ contentType: 'text/javascript', body: readerAgentFiles().selection });
     // A resource the browser waits for before it fires the frame's `load` event.
     if (pathname === SLOW_ASSET) {
       await delay(SLOW_ASSET_MS);
@@ -118,7 +133,7 @@ async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
     if (publishedId) {
       // As in production: the router's link script is inserted ahead of the page's own scripts.
       const bytes = Buffer.from(pages[publishedId].html);
-      const { offset, bytes: tag } = readerAgentInsertion(bytes, readerLinkScript(site));
+      const { offset, bytes: tag } = readerAgentInsertion(bytes, readerLinkScript(site) + (agent ? readerAgentTag : ''));
       return route.fulfill({ contentType: 'text/html', body: Buffer.concat([bytes.subarray(0, offset), tag, bytes.subarray(offset)]) });
     }
     const response = await shell.render(pathname, pathname.startsWith('/p/') ? pathname.slice(3) : undefined);
@@ -464,26 +479,36 @@ test('release-replacement-keeps-fragment', { timeout: 90_000 }, async (t) => {
 });
 
 test('a timed request gets nothing from header, Comments, panel or reader-key gestures, and nothing while a comment tool is armed', { timeout: 90_000 }, async (t) => {
-  const timed = aHtml + `<script>setTimeout(() => { post({type:'pages.navigate.v1', artifactId:'${C}', hash:''}); }, 2500);</script>`;
+  const timed = aHtml + `<script>setTimeout(() => { post({type:'pages.navigate.v1', artifactId:'${C}', hash:''});
+    post({type:'pages.open-link.v1', url:'https://outside.example/timed'}); }, 2500);</script>`;
   const { page } = await openBundles(t, {
     [A]: { html: timed, gate: () => ({ commentsEnabled: true }) },
     [B]: { html: bHtml },
     [C]: { html: cHtml },
-  }, { asks: false });
+  }, { asks: false, agent: true });
   await waitForEmptyComments(page);
   await page.mouse.click(720, 16);
   const comments = page.locator('.reader-surface .site-control[aria-expanded]:not([aria-haspopup])');
   await comments.click();
   for (let attempt = 0; attempt < 50 && await comments.getAttribute('aria-expanded') !== 'true'; attempt += 1) await delay(100);
   assert.equal(await comments.getAttribute('aria-expanded'), 'true', 'the panel did not open');
+  // The selection agent is served, so opening the panel arms the block tool.
+  await page.getByText('Clique sur un bloc ou sélectionne du texte.').waitFor();
+  // A click inside the panel itself is a gesture in the reader window: it spends nothing.
+  await page.locator('.st-review-panel header').click();
   await page.keyboard.press('Tab');
   await delay(3500);
   assert.equal(page.url(), destination(A), 'a gesture in the reader moved the tab');
+  assert.equal(page.context().pages().length, 1, 'a timed post opened a tab');
   // Comment mode: a click on a page control inside the frame opens nothing either.
   await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
   await delay(700);
   assert.equal(page.url(), destination(A), 'a click while a comment tool is armed moved the tab');
-  await comments.click();
+  assert.equal(page.context().pages().length, 1);
+  // Escape leaves the pick the armed tool made (or closes the panel), then close the panel.
+  await page.keyboard.press('Escape');
+  await delay(300);
+  if (await comments.getAttribute('aria-expanded') === 'true') await comments.click();
   for (let attempt = 0; attempt < 50 && await comments.getAttribute('aria-expanded') !== 'false'; attempt += 1) await delay(100);
   assert.equal(await comments.getAttribute('aria-expanded'), 'false', 'the panel did not close');
   // A true click in the page, within a second of a header click, opens at once.
