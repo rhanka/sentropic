@@ -53,7 +53,7 @@ export const browser = (globalThis as unknown as { chrome: {
     create(options: { url: string; active: boolean }): Promise<Tab>;
     sendMessage<Result>(tabId: number, message: object, options: { documentId: string }): Promise<Result>;
     onActivated: { addListener(listener: () => void): void };
-    onUpdated: { addListener(listener: () => void): void };
+    onUpdated: { addListener(listener: (tabId: number, change: { status?: string }, tab: Tab) => void): void };
   };
   scripting: {
     executeScript<Args extends unknown[], Result>(injection: {

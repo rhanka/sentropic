@@ -61,7 +61,12 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
     async bindingLost(id: string) {
       const row = await store.get(id);
       if (!row?.firstQuestion) return false;
-      const target = await channel.locate(row.record);
+      let target = await channel.locate(row.record);
+      if (target === 'not_open') {
+        const active = (await browser.tabs.query({ currentWindow: true })).find(tab => tab.active);
+        if (active?.id === undefined || conversationPattern(active.url ?? '') !== conversationPattern(row.record.address)) return false;
+        target = await activeTarget(active.id);
+      }
       if (typeof target === 'string') return false;
       const current = await identify(target);
       return current.addressless && current.firstQuestion === row.firstQuestion && current.firstQuestionKey !== row.firstQuestionKey;

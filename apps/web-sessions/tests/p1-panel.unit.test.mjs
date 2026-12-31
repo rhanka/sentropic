@@ -120,3 +120,45 @@ test('confirmation is text only, with Valider on the left and focus on Annuler i
     assert.deepEqual(JSON.parse(result), { buttons: [[validate, 0], [cancel, 0]], focused: cancel, teaching: validate });
   }
 });
+
+test('an unlinked conversation can be relinked or removed without sending', async () => {
+  const result = await onPage('<main><div id="bar"></div><div id="detail"></div></main>',
+    ['panel/sessions', 'panel/session'], async () => {
+      const find = caption => [...document.querySelectorAll('button')].find(button => button.textContent === caption);
+      const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+      fixture.showSessions(document.querySelector('main'),
+        fixture.sessionPanel(document.querySelector('#detail'), document.querySelector('#bar'), () => {}));
+      await tick();
+      assertSentence();
+      find('Relier').click();
+      await tick();
+      find('Retirer').click();
+      const dialog = document.querySelector('dialog');
+      const confirmation = [dialog.querySelector('p').textContent, ...[...dialog.querySelectorAll('button')].map(button => button.textContent)];
+      const focus = document.activeElement.textContent;
+      find('Annuler').click();
+      await tick();
+      find('Retirer').click();
+      document.querySelector('dialog[open] button').click();
+      await tick();
+      return JSON.stringify({ confirmation, focus, actions: window.actions, visible: !!find('Envoyer') });
+
+      function assertSentence() {
+        if (!document.body.textContent.includes('Cette conversation n’est plus reliée.')) throw Error('Missing relink message');
+      }
+    }, () => {
+      Object.defineProperty(navigator, 'language', { value: 'fr-FR' });
+      HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
+      HTMLDialogElement.prototype.close ??= function () { this.open = false; this.dispatchEvent(new Event('close')); };
+      const record = { id: 'saved', provider: 'copilot-web', name: 'Example', account: 'Test', accountKind: 'personal' };
+      let records = [record];
+      window.actions = [];
+      window.chrome = { tabs: { query: async () => [{ id: 7, active: true }] }, runtime: { async sendMessage({ action }) {
+        if (['rebind', 'send', 'remove'].includes(action)) window.actions.push(action);
+        if (action === 'remove') records = [];
+        return { ok: true, value: action === 'list' ? records : action === 'binding-lost' ? true : undefined };
+      } } };
+    });
+  assert.deepEqual(JSON.parse(result), { confirmation: ['Retirer cette conversation ?', 'Valider', 'Annuler'],
+    focus: 'Annuler', actions: ['rebind', 'remove'], visible: false });
+});

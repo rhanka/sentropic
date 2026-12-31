@@ -1,7 +1,8 @@
 import type { SessionEvent, SessionPage, SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
 import { browser, type RuntimePort } from '../browser.js';
+import { sitePattern } from '../sites/addresses.js';
 import { pageInAnswer } from '../viewer/viewer.js';
-import { button, call, element, reasonText } from './client.js';
+import { activeTabId, button, call, element, reasonText } from './client.js';
 import { forwardButton } from './forward.js';
 import { followPort } from './protocol.js';
 import { sendPanel } from './send.js';
@@ -15,6 +16,10 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
   let selected: SessionRecord | undefined;
   let connection: RuntimePort | undefined;
   let stopping = false;
+  let checkBinding: (() => void) | undefined;
+  browser.tabs.onUpdated?.addListener((_id, change, tab) => {
+    if (change.status === 'complete' && selected && sitePattern(tab.url) === sitePattern(selected.address)) checkBinding?.();
+  });
   function disconnect() {
     const port = connection;
     connection = undefined;
@@ -41,6 +46,7 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
 
   return (record?: SessionRecord) => {
     disconnect();
+    checkBinding = undefined;
     selected = record;
     stop.disabled = !record || stopping;
     status.textContent = '';
@@ -54,7 +60,19 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
     let page: SessionPage | undefined;
     let loading = false;
     const current = () => detail.contains(view);
-    const report = (error: unknown) => { if (current()) status.textContent = reasonText(error); };
+    const report = (error: unknown) => {
+      if (!current()) return;
+      status.textContent = reasonText(error);
+      if ((error instanceof Error ? error.message : error) === 'first_question_bound') rebind.hidden = false;
+    };
+    const rebind = button(words.rebind, () => {
+      rebind.disabled = true;
+      void activeTabId().then(tabId => call({ action: 'rebind', id, tabId })).then(() => {
+        rebind.hidden = true;
+        if (current()) status.textContent = '';
+      }).catch(report).finally(() => { rebind.disabled = false; });
+    });
+    rebind.hidden = true;
     function render(next: SessionPage) {
       if (!current()) return;
       page = next;
@@ -122,8 +140,14 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
     }
     view.append(button(words.read, () => { void read('read'); }), button(words.resume, () => { void read('resume', true); }),
       button(words.follow, () => { if (!loading) void read('read', true); }),
-      sendPanel(id, follow, record.provider === 'chatgpt-web' ? 200_000 : 30_000), history, stream);
+      rebind, sendPanel(id, follow, record.provider === 'chatgpt-web' ? 200_000 : 30_000, () => report('first_question_bound')), history, stream);
     detail.append(view);
     void call<SessionPage | undefined>({ action: 'cached', id }).then(saved => { if (saved && !page) render(saved); }, report);
+    checkBinding = () => {
+      void call<boolean>({ action: 'binding-lost', id }).then(lost => {
+        if (lost && !rebind.disabled) report('first_question_bound');
+      }, () => {});
+    };
+    checkBinding();
   };
 }

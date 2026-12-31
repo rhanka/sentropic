@@ -9,7 +9,8 @@ export type PanelAction =
   | { action: 'teach' | 'identify'; tabId: number }
   | { action: 'recipe'; source: string; pattern: string }
   | { action: 'add'; approval: ConversationApproval; fields: SessionName }
-  | { action: 'cached' | 'read' | 'resume' | 'stop' | 'unconfirmed'; id: string }
+  | { action: 'cached' | 'read' | 'resume' | 'stop' | 'unconfirmed' | 'binding-lost' | 'remove'; id: string }
+  | { action: 'rebind'; id: string; tabId: number }
   | { action: 'send'; id: string; inputId: string; text: string }
   | { action: 'send-comments'; id: string; inputId: string; text: string; pageId: string }
   | { action: 'rules-list' | 'rules-resume' }

@@ -2,6 +2,7 @@ import type { SessionRecord } from '../../../../packages/llm-mesh/src/sessions/c
 import type { ConversationApproval } from '../worker/sessions.js';
 import { siteNames, type WebProvider } from '../sites/addresses.js';
 import { activeTabId, button, call, element, label, reasonText } from './client.js';
+import { confirmAction } from './confirm.js';
 import { text } from './text.js';
 
 export function showSessions(root: HTMLElement, select: (record?: SessionRecord) => void) {
@@ -63,6 +64,16 @@ export function showSessions(root: HTMLElement, select: (record?: SessionRecord)
     }).catch(report).finally(() => { confirm.disabled = add.disabled = cancel.disabled = false; });
   };
   selection.onchange = () => select(records.find(record => record.id === selection.value));
+  const remove = button(words.remove, () => {
+    const id = selection.value;
+    if (!id) return;
+    confirmAction(words.removeQuestion, () => {
+      remove.disabled = true;
+      void call({ action: 'remove', id }).then(() => refresh(selection.value === id ? undefined : selection.value))
+        .catch(error => { remove.disabled = !records.length; report(error); });
+    }, true);
+  });
+  remove.disabled = true;
   async function refresh(preferred?: string) {
     records = await call<readonly SessionRecord[]>({ action: 'list' });
     selection.replaceChildren(...records.map(record => {
@@ -73,10 +84,10 @@ export function showSessions(root: HTMLElement, select: (record?: SessionRecord)
     }));
     if (preferred) selection.value = preferred;
     empty.hidden = records.length !== 0;
-    selection.disabled = !records.length;
+    selection.disabled = remove.disabled = !records.length;
     select(records.find(record => record.id === selection.value));
   }
-  section.append(label(words.sessions, selection), add, empty, form, status);
+  section.append(label(words.sessions, selection), add, remove, empty, form, status);
   root.append(section);
   void refresh().catch(report);
 }

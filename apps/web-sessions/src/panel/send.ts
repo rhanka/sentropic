@@ -2,7 +2,7 @@ import type { Delivery } from '../../../../packages/llm-mesh/src/sessions/contra
 import { ActionRefused, button, call, element, label, reasonText } from './client.js';
 import { text } from './text.js';
 
-export function sendPanel(id: string, onSent: (turnKey: string) => void, maxChars = 30_000) {
+export function sendPanel(id: string, onSent: (turnKey: string) => void, maxChars = 30_000, onBindingLost?: () => void) {
   const words = text.p1;
   const region = element('div');
   const status = element('p');
@@ -13,7 +13,12 @@ export function sendPanel(id: string, onSent: (turnKey: string) => void, maxChar
   const confirmation = element('div');
   let pending: { inputId: string; localText?: string } | undefined;
   let busy = false;
-  const report = (error: unknown) => { status.textContent = reasonText(error); };
+  const report = (error: unknown) => {
+    if (onBindingLost && (error instanceof Error ? error.message : error) === 'first_question_bound') {
+      status.textContent = '';
+      onBindingLost();
+    } else status.textContent = reasonText(error);
+  };
   const send = button(words.send, () => { void submit(); });
   const copy = button(words.copy, () => { void navigator.clipboard.writeText(draft.value).catch(report); });
   const yes = button(words.yes, () => { void resolve(true); });
