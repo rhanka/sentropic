@@ -1,4 +1,5 @@
 import { canonicalJson } from '../canonical-json.js';
+import { validateExchange } from './schema.js';
 import type { ExchangeDeletion, ExchangeFile, ExchangeMessage, ExchangeThread } from './types.js';
 import { fail } from './validation.js';
 import { byCreation, byMessage, compareText, writeExchange } from './yaml-writer.js';
@@ -59,6 +60,8 @@ function retain<T>(target: Map<string, T>, source: Map<string, T>, compare: (a: 
 }
 
 export function mergeExchange(a: ExchangeFile, b: ExchangeFile): ExchangeFile {
+  validateExchange(a);
+  validateExchange(b);
   if (a.document.id !== b.document.id) fail('document.id', 'other-document');
   const records = flatten(a);
   const incoming = flatten(b);

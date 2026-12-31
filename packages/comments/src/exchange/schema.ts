@@ -89,8 +89,16 @@ export function validateExchange(value: unknown): asserts value is ExchangeFile 
     requireFields(thread, path, 'id created state rev place');
     once(threads, thread.id, path + '.id');
     requireFields(thread.place, path + '.place', 'kind');
-    if (thread.place.kind === 'document') onlyFields(thread.place, path + '.place', 'kind');
-    else requireFields(thread.place, path + '.place', thread.place.kind === 'text' ? 'quote label' : 'label');
+    const place = thread.place;
+    if (place.kind === 'document') onlyFields(place, path + '.place', 'kind');
+    else {
+      requireFields(place, path + '.place', place.kind === 'text' ? 'quote label' : 'label');
+      const anchors = new Set<string>();
+      for (const [index, id] of (place.also ?? []).entries())
+        once(anchors, id, path + '.place.also[' + index + ']');
+      if (place.kind === 'block' && place.quote !== undefined)
+        string(place.quote, path + '.place.quote', 200, false, false);
+    }
     for (const [j, message] of (thread.messages ?? []).entries()) {
       const item = path + '.messages[' + j + ']';
       requireFields(message, item, 'id');

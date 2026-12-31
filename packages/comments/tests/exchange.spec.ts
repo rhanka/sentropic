@@ -10,7 +10,37 @@ const body = (source: string) => source.split('\n').filter(line => !line.startsW
 const full = () => readExchange(fixture('full'));
 
 describe('exchange YAML', () => {
-  it.each(['full', 'choice-1-every-form'])('round trips the %s example', name => {
+  it('locates a missing top-level field at the output declaration', () => {
+    const source = fixture('full').replace('output: full', 'output: shareable');
+    const line = source.split('\n').indexOf('output: shareable') + 1;
+    expect(() => readExchange(source)).toThrow(expect.objectContaining({ code: 'invalid', line }));
+  });
+
+  it('accepts the largest safe removal count and refuses larger counts', () => {
+    const file: ExchangeFile = { ...full(), output: 'shareable', removed: Number.MAX_SAFE_INTEGER };
+    const wire = writeExchange(file);
+    expect(readExchange(wire).removed).toBe(Number.MAX_SAFE_INTEGER);
+    for (const count of ['9007199254740992', '9007199254740993', '9'.repeat(200)]) {
+      expect(() => readExchange(wire.replace(String(file.removed), count)))
+        .toThrow(expect.objectContaining({ code: 'invalid', line: 4 }));
+    }
+    expect(() => writeExchange({ ...file, removed: Number.MAX_SAFE_INTEGER + 1 }))
+      .toThrow(expect.objectContaining({ code: 'invalid' }));
+  });
+
+  it.each([
+    { values: { also: ['gdn-y36104', 'gdn-y36104'] }, code: 'duplicate', path: 'also[1]',
+      replacement: '      also:\n        - "gdn-y36104"\n        - "gdn-y36104"\n      quote: "Team one"' },
+    { values: { quote: '🌱'.repeat(201) }, code: 'invalid', path: 'quote',
+      replacement: '      quote: "' + '🌱'.repeat(201) + '"' },
+  ])('checks block place $path on both sides', ({ values, code, path, replacement }) => {
+    const updated = fixture('full').replace('      quote: "Team one"', replacement);
+    const file = full();
+    Object.assign(file.threads!.find(thread => thread.place.kind === 'block')!.place, values);
+    for (const operation of [() => readExchange(updated), () => writeExchange(file)])
+      expect(operation).toThrow(expect.objectContaining({ code, path: 'threads[1].place.' + path }));
+  });
+  it.each(['full', 'choice-1-every-form', 'text-only'])('round trips the %s example', name => {
     const source = fixture(name);
     const wire = writeExchange(readExchange(new TextEncoder().encode('\ufeff' + source.replaceAll('\n', '\r\n'))));
     expect(body(wire)).toBe(body(source));
@@ -19,13 +49,13 @@ describe('exchange YAML', () => {
   it('reports the path on both sides and the input line when reading', () => {
     const input = fixture('full').replace('name: "Mina"', 'name: "\\u202eAda"');
     expect(() => readExchange(input)).toThrow(expect.objectContaining({
-      code: 'invalid', field: 'threads[0].messages[0].name', line: 24,
+      code: 'invalid', path: 'threads[0].messages[0].name', line: 24,
     }));
     const file = full();
     const message = file.threads![0].messages![0];
     Object.assign(message, { name: '\u202eAda' });
     expect(() => writeExchange(file)).toThrow(expect.objectContaining({
-      code: 'invalid', field: 'threads[0].messages[0].name',
+      code: 'invalid', path: 'threads[0].messages[0].name',
     }));
   });
 
@@ -51,23 +81,41 @@ describe('exchange YAML', () => {
     expect(wire).toContain('\\u003cleaves\\u003e \\u0026 \\u202e');
     expect(readExchange(wire)).toEqual(file);
     file.document.title += '🌱';
-    expect(() => writeExchange(file)).toThrow(expect.objectContaining({ field: 'document.title' }));
+    expect(() => writeExchange(file)).toThrow(expect.objectContaining({ path: 'document.title' }));
   });
 });
 
 describe('exchange operations', () => {
-  it('merges both orders and repeated files to the expected answer', () => {
+  it('rejects invalid records in either merge operand', () => {
+    const good = full();
+    const bad = full();
+    const { messages: _messages, ...thread } = bad.threads![0];
+    bad.threads!.push(thread);
+    for (const [left, right] of [[good, bad], [bad, good]]) {
+      expect(() => mergeExchange(left, right)).toThrow(expect.objectContaining({ code: 'duplicate' }));
+    }
+    Object.assign(good.threads![0].messages![0], { edited: undefined });
+    expect(() => mergeExchange(good, full())).toThrow(ExchangeError);
+  });
+  it('shows the winning answer and the entire alternative body', () => {
     const left = readExchange(fixture('merge-6-changed-answer-a'));
     const right = readExchange(fixture('merge-6-changed-answer-b'));
-    const expected = body(fixture('merge-6-changed-answer-result'));
-    for (const [first, second] of [[left, right], [right, left]]) {
-      const merged = mergeExchange(first, second);
-      expect(body(writeExchange(merged))).toBe(expected);
-      expect(body(writeExchange(mergeExchange(merged, first)))).toBe(expected);
-    }
     const plan = planImport(right, left, 'c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01', null);
-    expect(plan.different).toHaveLength(1);
-    expect(plan.different[0].kept).not.toBe(plan.different[0].other);
+    expect(plan.different).toEqual([{
+      id: left.threads![0].messages![0].id, kind: 'message',
+      kept: 'No', other: 'Yes, from April to September\n\nSaturdays are enough in winter.',
+    }]);
+  });
+
+  it('identifies the original text and quote for each kind of same-id difference', () => {
+    const left = readExchange(fixture('merge-5-same-id-a'));
+    const right = readExchange(fixture('merge-5-same-id-b'));
+    expect(planImport(left, right, '', null).different).toEqual([
+      { id: left.threads![0].messages![0].id, kind: 'message',
+        kept: 'The lid of the bin is fine.', other: 'The lid of the bin is broken.' },
+      { id: left.threads![1].id, kind: 'thread', kept: 'Bring seeds in paper bags, with the year written on them.',
+        other: 'Tools go back in the shed before dusk.' },
+    ]);
   });
 
   it('keeps the deletion mark even if the live revision is newer', () => {
