@@ -23,7 +23,7 @@ export interface ProcessEnd {
   /** Standard output as the program wrote it, for a caller that reads names in it. Never given to the model. */
   raw(): Buffer;
   /** Processes of the command that are still there after the stop. */
-  readonly left: number;
+  readonly left: number | 'unknown';
   /** False when bwrap could not prepare the closed space: the command itself did not run. */
   readonly entered: boolean;
 }
@@ -32,11 +32,43 @@ export interface ProcessEnd {
 interface Started { readonly pid: number; readonly start: string }
 
 /** Null when the process is gone. A dead one that nobody has read yet still has its number. */
-function statOf(pid: number): { readonly dead: boolean; readonly session: number; readonly start: string } | null {
+function statOf(pid: number) {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'latin1'), parts = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    return { dead: /[ZX]/.test(parts[0]!), session: Number(parts[3]), start: parts[19]! };
+    return { dead: /[ZXx]/.test(parts[0]!), parent: Number(parts[1]), session: Number(parts[3]), start: parts[19]! };
   } catch { return null; }
+}
+
+/** Keep tracking a descendant even after it changes session or is reparented. */
+function trackHost(leader: Started) {
+  let known = new Map<number, string>([[leader.pid, leader.start]]);
+  return (): Started[] => {
+    let entries: string[];
+    try { entries = readdirSync('/proc'); } catch { return []; }
+    const snapshot = new Map<number, NonNullable<ReturnType<typeof statOf>>>();
+    const children = new Map<number, number[]>();
+    for (const name of entries) {
+      const pid = Number(name);
+      if (!/^\d+$/.test(name) || pid <= 1 || pid === process.pid) continue;
+      const stat = statOf(pid);
+      if (!stat) continue;
+      snapshot.set(pid, stat);
+      const siblings = children.get(stat.parent);
+      if (siblings) siblings.push(pid);
+      else children.set(stat.parent, [pid]);
+    }
+    const current = new Map<number, string>();
+    const sessionLeader = snapshot.get(leader.pid);
+    const sameSession = leader.pid > 1 && (!sessionLeader || sessionLeader.start === leader.start);
+    for (const [pid, stat] of snapshot) {
+      if (known.get(pid) === stat.start || (sameSession && stat.session === leader.pid)) current.set(pid, stat.start);
+    }
+    for (const pid of current.keys()) {
+      for (const child of children.get(pid) ?? []) current.set(child, snapshot.get(child)!.start);
+    }
+    known = current;
+    return [...current].flatMap(([pid, start]) => snapshot.get(pid)!.dead ? [] : [{ pid, start }]);
+  };
 }
 
 function livingOf(leader: Started, first: Started | null): number[] {
@@ -72,7 +104,7 @@ class Output {
   }
 }
 
-/** Runs one program with an empty input and no terminal. It never throws and leaves no process. */
+/** Runs one program with an empty input and no terminal, then stops any observed descendants. */
 export function runProcess(request: ProcessRequest): Promise<ProcessEnd> {
   const output = new Output();
   return new Promise((resolve) => {
@@ -85,6 +117,8 @@ export function runProcess(request: ProcessRequest): Promise<ProcessEnd> {
     } catch { resolve({ how: 'not-started', code: null, output: '', raw: () => Buffer.alloc(0), dropped: 0, left: 0, entered: false }); return; }
     let how: ProcessEnd['how'] = 'ended', code: number | null = null, status = '', gone = false, settled = false, stopping = false;
     const names: Buffer[] = [], timers: NodeJS.Timeout[] = [], session = child.pid ?? 0, leader: Started = { pid: session, start: statOf(session)?.start ?? '' };
+    const hostTree = request.host ? trackHost(leader) : undefined;
+    const tracking = hostTree && setInterval(hostTree, LOOK_MS).unref();
     const after = (ms: number, act: () => void): void => { timers.push(setTimeout(act, ms)); };
     let first: Started | null = null, limit = 0;
     /** What must be dead before the answer. bwrap tells the first process of the closed space. */
@@ -97,19 +131,33 @@ export function runProcess(request: ProcessRequest): Promise<ProcessEnd> {
       settled = true;
       limit = Math.max(limit || Date.now() + SETTLE_MS, Date.now() + LAST_MS);
       for (const timer of timers) clearTimeout(timer);
+      clearInterval(tracking);
       request.signal.removeEventListener('abort', onAbort);
-      let left = living();
+      let left = reap();
       // The kernel needs a moment to end them.
-      while (left.length > 0 && Date.now() < limit) { for (const pid of left) signalTo(pid, 'SIGKILL'); await pause(LOOK_MS); left = living(); }
+      while (left > 0 && Date.now() < limit) { await pause(LOOK_MS); left = reap(); }
       for (const stream of child.stdio) stream?.destroy();
-      resolve({ how, code, output: output.text(), raw: () => Buffer.concat(names), dropped: output.dropped, left: left.length,
+      // A host process can fork and detach between snapshots.
+      resolve({ how, code, output: output.text(), raw: () => Buffer.concat(names), dropped: output.dropped,
+        left: hostTree && how !== 'not-started' ? 'unknown' : left,
         entered: how !== 'not-started' && (request.host || how !== 'ended' || status.includes('"exit-code"')) });
+    };
+    const reap = (): number => {
+      if (hostTree) {
+        const found = hostTree();
+        for (const { pid, start } of found) if (statOf(pid)?.start === start) signalTo(pid, 'SIGKILL');
+        return found.length;
+      }
+      const found = living();
+      for (const pid of found) signalTo(pid, 'SIGKILL');
+      return found.length;
     };
     const stop = (cause: 'stopped' | 'timeout'): void => {
       if (stopping || settled) return;
       stopping = true;
       limit = Date.now() + SETTLE_MS;
       how = cause;
+      if (hostTree) reap();
       kill('SIGKILL');
       after(SETTLE_MS, settle);
     };

@@ -27,11 +27,12 @@ export function createCommandHand(root: string, closedSpace: ClosedSpace, path: 
       const end: ProcessEnd & { readonly notes?: readonly string[] } = outside === true
         ? await runProcess({ file: shell, args, cwd: root, env: { PATH: path ?? '/usr/bin:/bin' }, timeoutMs, signal, host: true })
         : await closedSpace.run({ argv: [shell, ...args], network: false, gitWrite: false, timeoutMs, signal });
-      if (end.how === 'stopped') return result('interrupted', 'Command stopped.');
-      if (end.how === 'timeout') return result('error', 'The command time limit expired.');
+      const unknown = end.left === 'unknown' ? ' Remaining host processes: unknown.' : '';
+      if (end.how === 'stopped') return result('interrupted', 'Command stopped.' + unknown);
+      if (end.how === 'timeout') return result('error', 'The command time limit expired.' + unknown);
       if (!end.entered) return result('error', `The command could not start.\n${end.output}`);
-      if (end.left > 0) return result('error', `${end.left} command processes did not exit.\n${end.output}`);
-      const output = [end.output, ...(end.notes ?? [])].filter(Boolean).join('\n');
+      if (typeof end.left === 'number' && end.left > 0) return result('error', `${end.left} command processes did not exit.\n${end.output}`);
+      const output = [end.output, ...(end.notes ?? []), unknown.trim()].filter(Boolean).join('\n');
       return end.code === 0 ? result('ok', output) : result('error', `Command exited with code ${end.code}.\n${output}`);
     },
   });
