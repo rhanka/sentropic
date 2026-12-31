@@ -433,8 +433,9 @@ describe('pure route quote', () => {
       }
     }
     expect([...flagged].sort()).toEqual(EXPECTED_UNENFORCED);
-    // Every shipped route id and profile fits the 16-candidate bound.
-    expect(refused).toEqual([]);
+    // Every shipped route id and profile fits the 16-candidate bound. The bare Claude 5.6 ids
+    // have no gateway alias: they are served on an explicit claude-code seat only.
+    expect(refused).toEqual(['claude-opus-5-6:unknown-model', 'claude-sonnet-5-6:unknown-model']);
   });
 
   it('quotes a superset of every plan across fallback, policies, capabilities and council', async () => {
