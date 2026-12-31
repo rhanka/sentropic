@@ -9,7 +9,7 @@
   import { sameCommentText } from '../../../core/src/review/origin.ts';
   import type { Account, ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
-  import { locale, translate } from './locale.ts';
+  import { locale, setLocale, translate } from './locale.ts';
   import { controlReaderBridge, type ReaderBridge } from './reader-bridge.ts';
   import { CommentsRequestError, fetchCommentsContext, openReaderComments, retryCommentRead, type ReaderComments, type ReaderRow } from './reader-comments.ts';
   import { createCommentsWait } from './reader-comments-wait.ts';
@@ -19,6 +19,7 @@
   import { destinationPath, readLinkRequest, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
   import { connectReviewFrame, createUnattachedSource } from './review-frame.ts';
   import { headerReplies, peekLimiter, readHeaderMessage } from './reader-header.ts';
+  import { readerLocale } from './reader-locale.ts';
   import type { PeekRequest } from '../../../core/src/header-contract.ts';
   import { createDraftStore, type OrphanDraft, type ParkedDraft } from './selection/drafts.ts';
 
@@ -239,6 +240,10 @@
     }
   }
   const replies = headerReplies(headerTarget, () => !standalone && headerPinned);
+  const language = readerLocale(headerTarget, () => get(locale), setLocale);
+  export function sendLocale() {
+    language.changed();
+  }
   const allowPeek = peekLimiter();
   // Leave traffic must not consume the frame's reveal budget.
   const allowLeave = peekLimiter();
@@ -279,6 +284,7 @@
   onMount(() => {
     const onMessage = (event: MessageEvent) => {
       receiveHeaderRequest(event);
+      language.receive(event);
       offerNavigation(event);
       openLink(event);
       void handleMessage?.(event);
@@ -306,6 +312,7 @@
       commentsWait.end();
       clearTimeout(renewal);
       replies.stop();
+      language.stop();
       handleMessage?.stop();
       window.removeEventListener('message', onMessage);
       window.removeEventListener('keydown', onKeydown);
@@ -840,6 +847,7 @@
   async function reviewLoaded(event: Event) {
     const frame = event.currentTarget as HTMLIFrameElement;
     if (frame !== publishedFrame || !frame.isConnected || disposed) return;
+    language.loaded();
     // The first load of a mounted frame is its initial document: a request that
     // document posted before its own load finished still holds (a slow resource
     // only delays that load). Any LATER load of the same element means the frame

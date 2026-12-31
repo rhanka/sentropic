@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import { Alert, Modal } from '@sentropic/design-system-svelte';
   import { Copy, Download, Ellipsis, ExternalLink, History, Link2, MessageSquare, Pin, PinOff, Trash2 } from '@lucide/svelte';
-  import SharedHeader, { type HeaderService } from '@sentropic/site-header';
+  import SharedHeader, { type HeaderLocale, type HeaderService } from '@sentropic/site-header';
   import type { ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, artifactPublication, downloadComments, loginUrl, logout, pageError, pages, siteLogin, type SiteAccount } from './api.ts';
   import { languagePreference, locale, setLocale, translate } from './locale.ts';
@@ -78,6 +78,11 @@
     if (detachedRelease === release) return;
     detachedRelease = release;
     preference?.rememberDetached(release);
+  }
+
+  function changeLocale(next?: HeaderLocale) {
+    setLocale(next);
+    readerView?.sendLocale();
   }
 
   function choosePin(next: boolean, pointer = false) {
@@ -231,7 +236,7 @@
   {#snippet header()}
     <SharedHeader product="Pages" logoSrc="/SENT-logo-squared.svg" title={page?.title}
       accountName={account?.displayName || account?.email} accountEmail={account?.email}
-      locale={$locale} languagePreference={$languagePreference} onLocaleChange={setLocale}
+      locale={$locale} languagePreference={$languagePreference} onLocaleChange={changeLocale}
       onSignIn={() => location.assign(loginUrl())} onSignOut={signOut} {services} />
   {/snippet}
   {#if reader && !standalone}

@@ -49,9 +49,9 @@
 - [x] **Lot 1 — Detached header**
   - [x] Extend the frame greeting and preserve stored choice, required header and shortcut tip behavior.
   - [x] Cover accepted greeting shapes and account-scoped choice in `reader-header.test.ts`.
-- [ ] **Lot 2 — Reader language**
-  - [ ] Synchronize the mounted frame and the browser-local language preference.
-  - [ ] Cover message validation and traffic bounds in `reader-locale.test.ts`.
+- [x] **Lot 2 — Reader language**
+  - [x] Synchronize the mounted frame and the browser-local language preference.
+  - [x] Cover message validation and traffic bounds in `reader-locale.test.ts`.
 - [ ] **Lot 3 — Browser qualification and author guide**
   - [ ] Cover default, reload, account, consent, release change, language and message validation in `artifact-frame.test.ts`.
   - [ ] Upload `header-language-screenshots` from the Pages reader-frame CI job.
