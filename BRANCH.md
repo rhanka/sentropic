@@ -33,7 +33,9 @@
   - [x] `packages/remote/src/ui/shell/header.css`
   - [x] `packages/remote/tests/fleet-ui.test.ts`
   - [x] `packages/remote/tests/catalogue-ui.test.ts`
+  - [x] `packages/remote/tests/catalogue-placement.test.ts`
   - [x] `packages/remote/tests/ds-session-list.test.ts`
+  - [x] `packages/remote/tests/portfolio-path.test.ts`
   - [x] `packages/remote/tests/browser-gate/pane.browser.ts`
   - [x] `packages/remote/equivalence.json`
   - [x] `packages/remote/package.json`
@@ -81,6 +83,7 @@
   - [x] Check the S1 design details in `pane.browser.ts`, including repository alignment, visible signs and a whole 12-character name.
   - [ ] Run the Remote and chat-ui DOM tests and verify the pane screenshot artifact in GitHub Actions.
   - [x] Cover the guidance, conflicts, offline behavior and keyboard focus in the Remote tests.
+  - [x] Verify the published role opens the repository lead in the portfolio integration fixture.
 - [x] **Lot 3 — Local validation and handoff**
   - [x] Verify the scope, equivalence manifest and candidate archive pin.
   - [x] Verify the production pane and its focus behavior with an isolated Node DOM check.

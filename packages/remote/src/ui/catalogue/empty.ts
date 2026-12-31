@@ -120,7 +120,7 @@ export function sessionEmptyState(doc: Document, openSession?: (id: string) => v
     feedback.textContent = '';
     setText(copy, 'empty.copy');
     setText(summary, 'empty.guide');
-    const shown = steps ? [says('empty.lines'), block(steps), copy, feedback, says('empty.redo'), says('empty.shareAgain'), block([shareCommand])]
+    const shown: HTMLElement[] = steps ? [says('empty.lines'), block(steps), copy, feedback, says('empty.redo'), says('empty.shareAgain'), block([shareCommand])]
       : commands === undefined ? [] : [block([commands], false), copy, feedback];
     if (visible && repository?.choices?.length) {
       const choices = make('div', 'st-filterBar');

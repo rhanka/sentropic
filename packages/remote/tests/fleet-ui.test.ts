@@ -361,6 +361,16 @@ test('roles missing, disputed roles and an absent workstation only offer actions
   assert.equal(f.socket.sent.filter(({ t }) => t === 'term.open').length, 1);
 });
 
+test('a conductor arriving after the user opens another session leaves that conversation in place', t => {
+  const a = at('a', 0, 1);
+  const f = page(t, [a, at('b', 0, 2)]);
+  f.line('depot-1').click();
+  button(f.root, 'Session b').click();
+  f.change({ ...a, role: 'conductor' });
+  assert.deepEqual(f.current(), ['Session b']);
+  assert.deepEqual(f.socket.sent.flatMap(record => record.t === 'term.open' ? [record.sid] : []), ['b']);
+});
+
 test('moving the seat keeps the repository, its fold and focus while the open session returns below', async (t) => {
   const a = at('a', 0, 1, { role: 'conductor' });
   const b = at('b', 0, 1, { cliHost: 'muse' });
