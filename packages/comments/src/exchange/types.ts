@@ -64,7 +64,8 @@ export interface ImportPlan {
   file: ExchangeFile; otherDocument: boolean; same: number; added: string[]; changed: string[];
   deleted: string[]; own: string[]; lost: string[];
   states: { id: string; from: ExchangeThread['state']; to: ExchangeThread['state'] }[];
-  different: { id: string; kind: 'message' | 'thread'; kept: string; other: string }[];
+  metadata: { id: string; from: Pick<ExchangeThread, 'place' | 'version'>; to: Pick<ExchangeThread, 'place' | 'version'> }[];
+  different: { id: string; kind: 'message' | 'thread' | 'author'; kept: string; other: string }[];
 }
 export interface StorageLike {
   getItem(key: string): string | null;

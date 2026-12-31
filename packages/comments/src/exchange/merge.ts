@@ -20,11 +20,17 @@ export function flatten(file: ExchangeFile) {
   return { threads, messages };
 }
 
+export function differentAuthors(a: Message, b: Message): boolean {
+  return !('deleted' in a) && !('deleted' in b) &&
+    (a.name !== b.name || a.key !== b.key || a.agent !== b.agent);
+}
+
 export function compareMessage(a: LocatedMessage, b: LocatedMessage): number {
   const left = a.message;
   const right = b.message;
   if ('deleted' in left) return 'deleted' in right ? compareRecord(a, b) : 1;
   if ('deleted' in right) return -1;
+  if (differentAuthors(left, right)) return 0;
   return left.rev - right.rev || compareText(left.edited ?? left.created, right.edited ?? right.created)
     || compareRecord(a, b);
 }

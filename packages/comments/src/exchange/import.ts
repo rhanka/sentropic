@@ -1,8 +1,8 @@
 import { canonicalJson } from '../canonical-json.js';
 import { answerBody } from './answers.js';
-import { assemble, compareMessage, compareThread, flatten, type LocatedMessage } from './merge.js';
+import { assemble, compareMessage, compareThread, differentAuthors, flatten, type LocatedMessage } from './merge.js';
 import { fitsThread } from './places.js';
-import type { DocumentView, ExchangeFile, ImportPlan } from './types.js';
+import type { DocumentView, ExchangeFile, ExchangeMessage, ExchangeThread, ImportPlan } from './types.js';
 import { writeExchange } from './yaml-writer.js';
 
 export interface ImportAcceptance { changed: boolean; deleted: boolean; own: boolean; states: boolean }
@@ -14,18 +14,30 @@ function differences(a: LocatedMessage, b: LocatedMessage): boolean {
   return a.thread !== b.thread || canonicalJson(left) !== canonicalJson(right);
 }
 
+function author({ name, key, agent }: ExchangeMessage): string {
+  return `${name} (${key}${agent ? ', agent' : ''})`;
+}
+
+function metadata({ place, version }: Omit<ExchangeThread, 'messages'>) {
+  return version === undefined ? { place } : { place, version };
+}
+
 export function planImport(local: ExchangeFile, file: ExchangeFile, ownKey: string, view: DocumentView | null): ImportPlan {
   writeExchange(local);
   writeExchange(file);
   const otherDocument = file.document.id !== local.document.id;
   const before = flatten(otherDocument ? { ...local, document: file.document, threads: undefined } : local);
   const plan: ImportPlan = { file, otherDocument, same: 0, added: [], changed: [], deleted: [], own: [], lost: [],
-    states: [], different: [] };
+    states: [], metadata: [], different: [] };
   const records = flatten(file);
   for (const [id, incoming] of records.messages) {
     const existing = before.messages.get(id);
     const next = incoming.message;
     const previous = existing?.message;
+    if (previous && !('deleted' in previous) && !('deleted' in next) && differentAuthors(next, previous)) {
+      plan.different.push({ id, kind: 'author', kept: author(previous), other: author(next) });
+      continue;
+    }
     const order = existing ? compareMessage(incoming, existing) : 1;
     if (existing && differences(incoming, existing) && previous && !('deleted' in previous) && !('deleted' in next)) {
       const bodies = [answerBody(next), answerBody(previous)];
@@ -49,6 +61,9 @@ export function planImport(local: ExchangeFile, file: ExchangeFile, ownKey: stri
     const incomingWins = compareThread(candidate, existing) > 0;
     if (incomingWins && existing.state !== candidate.state)
       plan.states.push({ id: thread.id, from: existing.state, to: candidate.state });
+    const from = metadata(existing);
+    const to = metadata(candidate);
+    if (incomingWins && canonicalJson(from) !== canonicalJson(to)) plan.metadata.push({ id: thread.id, from, to });
     if (existing.rev !== thread.rev) continue;
     const { place: leftPlace, ...left } = existing;
     const { place: rightPlace, ...right } = candidate;
@@ -72,6 +87,12 @@ export function applyImport(local: ExchangeFile, plan: ImportPlan, ownKey: strin
   const incoming = flatten(plan.file);
   const acceptedThreads = new Set<string>();
   const reviewedStates = new Map(accept.states ? (plan.states ?? []).map(state => [state.id, state]) : []);
+  const reviewedMetadata = new Map(accept.changed ? (plan.metadata ?? []).map(change => [change.id, change]) : []);
+  const metadataAccepted = new Set(fresh.metadata.filter(change => {
+    const reviewed = reviewedMetadata.get(change.id);
+    return reviewed && canonicalJson(reviewed) === canonicalJson(change);
+  }).map(change => change.id));
+  const metadataChanged = new Set(fresh.metadata.map(change => change.id));
   const own = new Set(fresh.own);
   const allowed = [
     ...fresh.added,
@@ -90,7 +111,8 @@ export function applyImport(local: ExchangeFile, plan: ImportPlan, ownKey: strin
     const reviewed = reviewedStates.get(id);
     const stateAccepted = existing?.state === thread.state ||
       (reviewed?.from === existing?.state && reviewed?.to === thread.state);
-    if (existing ? stateAccepted && compareThread(thread, existing) > 0
+    if (existing ? stateAccepted && compareThread(thread, existing) > 0 &&
+      (!metadataChanged.has(id) || metadataAccepted.has(id))
       : acceptedThreads.has(id) || !incomingWithMessages.has(id))
       records.threads.set(id, thread);
   }

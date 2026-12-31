@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { openLocalComments, readExchange, writeExchange } from '../src/exchange/index.js';
+import { applyImport, mergeExchange, openLocalComments, planImport, readExchange, writeExchange } from '../src/exchange/index.js';
 import type { ImportPlan } from '../src/exchange/index.js';
 
 const document = { id: 'garden', title: 'Garden notebook', version: '1' };
@@ -78,4 +78,59 @@ it('puts a third answer in the oldest open thread for its version', () => {
   const result = local.answer(question, ['gdn-b4v6qx'], '', view);
   expect(local.list()).toHaveLength(2);
   expect(local.list().find(thread => thread.id === file.threads![0].id)?.messages).toContainEqual(result);
+});
+
+const decline = { changed: false, deleted: false, own: false, states: false };
+const acceptAll = { changed: true, deleted: true, own: true, states: true };
+const reader = '00000000-0000-4000-8000-000000000001';
+
+function draft() {
+  const local = openLocalComments({ storage: null, document });
+  local.setName('Ada');
+  local.create({ kind: 'text', label: 'Gate', quote: 'The old gate' }, 'Keep the comment');
+  return local.output('full', null);
+}
+
+it.each([
+  { name: 'Eve' }, { key: '00000000-0000-4000-8000-000000000002' }, { agent: true },
+] as const)('keeps the known message for an author conflict (%j)', author => {
+  for (const rev of [1, 2]) {
+    const original = draft();
+    const changed = structuredClone(original);
+    Object.assign(changed.threads![0].messages![0], author, { rev });
+    for (const [local, incoming] of [[original, changed], [changed, original]]) {
+      const plan = planImport(local, incoming, reader, null);
+      expect(plan.different).toEqual([expect.objectContaining({ kind: 'author', id: local.threads![0].messages![0].id })]);
+      expect(plan.changed).toEqual([]);
+      expect(applyImport(local, plan, reader, decline)).toEqual(local);
+      const kept = applyImport(local, plan, reader, acceptAll);
+      expect(kept).toEqual(local);
+      expect(applyImport(kept, plan, reader, acceptAll)).toEqual(local);
+      expect(mergeExchange(mergeExchange(local, incoming), incoming)).toEqual(local);
+    }
+  }
+});
+
+it.each(['place', 'version'] as const)('shows and requires agreement for a change to thread %s', field => {
+  const first = draft();
+  const second = structuredClone(first);
+  if (field === 'place') second.threads![0].place = { kind: 'document' };
+  else second.threads![0].version = '2';
+  for (const [local, incoming] of [[first, second], [second, first]]) {
+    const target = { ...incoming.threads![0], rev: 2 };
+    const file = { ...incoming, threads: [target] };
+    const plan = planImport(local, file, reader, null);
+    const before = local.threads![0];
+    expect(plan.metadata).toEqual([{ id: target.id,
+      from: { place: before.place, version: before.version },
+      to: { place: target.place, version: target.version } }]);
+    expect(applyImport(local, plan, reader, decline)).toEqual(local);
+    const stale = structuredClone(local);
+    stale.threads![0].version = '3';
+    expect(applyImport(stale, plan, reader, acceptAll)).toEqual(stale);
+    const applied = applyImport(local, plan, reader, acceptAll);
+    expect(applied).toEqual(file);
+    expect(planImport(applied, file, reader, null).metadata).toEqual([]);
+    expect(applyImport(applied, plan, reader, acceptAll)).toEqual(applied);
+  }
 });
