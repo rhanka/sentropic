@@ -40,13 +40,9 @@ const aHtml = `<h1>Bundle A</h1>
 function post(data) { parent.postMessage(data, '${site}'); }
 </script>`;
 
-// A's document for the initial-load leg: it asks for B from its own inline
-// script, at parse time, while a slow image keeps its `load` event pending.
-const slowAHtml = `<h1>Bundle A</h1>
-<img id="slow" src="${SLOW_ASSET}" alt="">
-<script>
-parent.postMessage({type:'pages.navigate.v1', artifactId:'${B}', hash:'#target'}, '${site}');
-</script>`;
+// A's document for the initial-load leg: the reader clicks while a slow image
+// keeps its `load` event pending.
+const slowAHtml = aHtml + `<img id="slow" src="${SLOW_ASSET}" alt="">`;
 
 // The anchor sits below a 3000 px spacer: finding it in the frame viewport after
 // arrival proves the frame honoured the fragment, not just that the markup exists.
@@ -58,7 +54,7 @@ const bridgeHtml = `<script>
   onmessage = () => parent.postMessage({type:'reader-active'}, '${site}');
 </script>`;
 
-type Gate = { releaseId: string; targetOrigin: string; consentRequired: boolean; commentsEnabled: boolean };
+type Gate = { releaseId: string; targetOrigin: string; consentRequired: boolean; commentsEnabled: boolean; confirmLinks?: boolean };
 type PageSpec = { html: string; gate?: (visit: number) => Partial<Gate> };
 
 const commentScope = { tenantId: 't1', workspaceId: 'w1' };
@@ -67,7 +63,7 @@ const commentScope = { tenantId: 't1', workspaceId: 'w1' };
 // comments mount are answered by the fixture. Two artifacts are enough to prove
 // the contract: A asks, B is the destination, C is a competing request.
 async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
-  { clock = false, hash = '' }: { clock?: boolean; hash?: string } = {}) {
+  { clock = false, hash = '', asks = true }: { clock?: boolean; hash?: string; asks?: boolean } = {}) {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -88,7 +84,7 @@ async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
       const visit = (visits.get(pageId) ?? 0) + 1;
       visits.set(pageId, visit);
       return route.fulfill({ json: {
-        releaseId: pageId, targetOrigin: originOf(pageId), consentRequired: false, commentsEnabled: false,
+        releaseId: pageId, targetOrigin: originOf(pageId), consentRequired: false, commentsEnabled: false, ...(asks && { confirmLinks: true }),
         ...pages[pageId].gate?.(visit),
       } });
     }
@@ -144,6 +140,25 @@ async function frameUrl(page: Page, expected: string): Promise<string> {
 // only shell-side proof that a renewal's reactivation completed.
 const shellState = (page: Page, state: string) => page.locator(`main.reader[data-reader-state="${state}"]`).waitFor();
 
+test('a click opens the other page at once, and a script opens nothing without a click', { timeout: 90_000 }, async (t) => {
+  const forged = aHtml + `<p id="state"></p><script>let runs = 0; setInterval(() => { runs += 1;
+    post({type:'pages.navigate.v1', artifactId:'${C}', hash:''});
+    document.getElementById('state').textContent = 'runs ' + (runs > 2 ? 'many' : 'few'); }, 300);</script>`;
+  // Playwright counts every locator as a gesture: nothing touches the page before the wait is over.
+  const quiet = await openBundles(t, { [A]: { html: forged }, [C]: { html: cHtml } }, { asks: false });
+  await delay(4_000);
+  assert.equal(quiet.page.url(), destination(A), 'a script of the page moved the tab without a click');
+  // The script did run and the shell did listen: the same request passes on the first gesture.
+  await quiet.page.locator('iframe.published-page').click({ position: { x: 5, y: 5 } });
+  await quiet.page.waitForURL(destination(C));
+
+  const { page } = await openBundles(t, { [A]: { html: aHtml }, [B]: { html: bHtml } }, { asks: false });
+  await bundle(page, 'Bundle A').waitFor();
+  await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
+  await page.waitForURL(destination(B, '#target'));
+  await bundle(page, 'Bundle B').waitFor();
+});
+
 test('confirmed-cross-bundle-navigation', { timeout: 90_000 }, async (t) => {
   const { page } = await openBundles(t, { [A]: { html: aHtml }, [B]: { html: bHtml } });
   await bundle(page, 'Bundle A').waitFor();
@@ -179,11 +194,11 @@ test('confirmed-cross-bundle-navigation', { timeout: 90_000 }, async (t) => {
 });
 
 test('request-before-initial-load-survives', { timeout: 90_000 }, async (t) => {
-  // The document posts its request at parse time, while a slow image holds its
-  // own `load` event. That first load is the initial document, not a
+  // The reader clicks while a slow image holds the document's own `load` event. That first load is the initial document, not a
   // replacement: the confirmation must survive it, or a slow resource silently
   // drops a destination the reader can already see.
   const { page } = await openBundles(t, { [A]: { html: slowAHtml }, [B]: { html: bHtml } });
+  await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
   await confirmation(page).waitFor();
   assert.ok((await confirmationText(page)).includes(B), 'confirmation does not name the destination');
   const readyState = () => page.frameLocator('iframe.published-page').locator('html').evaluate(() => document.readyState);

@@ -114,9 +114,14 @@ jobs:
           HOTFIX="ghcr.io/rhanka/sentropic-api:hotfix-${COMMIT:0:12}"
           docker tag "$IMAGE_ID" "$HOTFIX"
           docker push "$HOTFIX"
+          # Deployments resolve the server by a commit that is on main: only then does this commit get its public alias.
+          case "$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$COMMIT" --jq .status)" in
+            behind|identical) ALIAS="ghcr.io/rhanka/sentropic-api:commit-$COMMIT"; docker tag "$IMAGE_ID" "$ALIAS"; docker push "$ALIAS" ;;
+            *) ALIAS="$HOTFIX" ;;
+          esac
           digest_of() { docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$1"; }
-          D1="$(digest_of "$REF")"; D2="$(digest_of "$HOTFIX")"
-          [[ "$D1" =~ ^sha256:[0-9a-f]{64}$ ]]; [[ "$D1" == "$D2" ]]
+          D1="$(digest_of "$REF")"; D2="$(digest_of "$HOTFIX")"; D3="$(digest_of "$ALIAS")"
+          [[ "$D1" =~ ^sha256:[0-9a-f]{64}$ ]]; [[ "$D1" == "$D2" ]]; [[ "$D1" == "$D3" ]]
           docker logout ghcr.io
           D3="$(digest_of "$HOTFIX")"
           [[ "$D3" == "$D1" ]]

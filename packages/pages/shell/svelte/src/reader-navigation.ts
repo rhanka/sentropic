@@ -91,7 +91,7 @@ export function readLinkRequest(event: IncomingMessage, binding: NavigationBindi
     if (typeof fields.url !== 'string' || fields.url.length > MAX_LINK_LENGTH) return null;
     const url = new URL(fields.url);
     if (url.href !== fields.url || (url.protocol !== 'https:' && url.protocol !== 'http:')) return null;
-    // The site and the published pages: their links keep to pages.navigate.v1, which asks first.
+    // The site and the published pages: their links keep to pages.navigate.v1.
     if (url.username || url.password || ('.' + url.hostname.replace(/\.$/, '')).endsWith('.' + siteHost)) return null;
     return url.href;
   } catch {

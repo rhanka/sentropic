@@ -21,6 +21,8 @@ export type ReaderGate = {
   releaseId: string;
   targetOrigin: string;
   commentsEnabled?: true;
+  /** The instance asks before a link of the page opens; absent, a click opens it. */
+  confirmLinks?: true;
   canShare?: boolean;
   owner?: { emailHint: string; isYou: boolean };
   page?: { title: string; author: string; createdAt: string; canDelete: boolean };
