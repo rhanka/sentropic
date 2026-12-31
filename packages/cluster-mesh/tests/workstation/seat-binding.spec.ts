@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runAccounts } from '../../src/workstation/seat-usage/command.js';
+import { fileRefresh } from '../../src/workstation/seat-usage/binding.js';
+import { readStore } from '../../src/workstation/seat-usage/store.js';
 import { day, hour, minute } from '../../src/workstation/seat-usage/model.js';
 import { readAccounts } from '../../src/workstation/seat-usage/read.js';
 import { sample } from '../../src/workstation/seat-usage/reports.js';
@@ -58,6 +60,23 @@ describe('account attribution', () => {
     used = 2;
     await command('refresh');
     expect(week(0)).toMatchObject({ status: 'fresh', last: { usedPct: 2 } });
+  });
+
+  it('rejects a moved reset and a result collected before a later declaration', async () => {
+    await command('add', 'muse', 'account 1');
+    await command('add', 'muse', 'account 2');
+    await command('use', 'muse', 'account 1');
+    await command('refresh');
+    used = 82;
+    reset += hour;
+    await command('refresh');
+    expect(read().accounts[0].reason).toBe('to-confirm');
+    const old = readStore(stateDir, uid).active.muse!;
+    await command('use', 'muse', 'account 2');
+    const current = readStore(stateDir, uid);
+    const cells = [sample('all', '7d', used, ++now, reset, 'usage')!];
+    expect(fileRefresh(current, 'muse', old.revision, { cells }, now, now)).toBe(false);
+    expect(current.seats[1].cells).toEqual([]);
   });
 
   it('rejects unsafe files and preserves corruption', async () => {

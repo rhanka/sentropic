@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { assertPrivateDirectory, ensurePrivateDirectory, LocalPathError } from '../local/paths.js';
 import { syncDirectory } from '../shared/durable.js';
 import { withLock } from '../shared/locks.js';
@@ -64,10 +64,12 @@ function decode(raw: string): Inventory {
 export function readStore(dir: string, uid: number): Inventory {
   try {
     assertPrivateDirectory(dir, uid);
+    const parent = lstatSync(dirname(dir));
+    if (!parent.isDirectory() || parent.uid !== uid || (parent.mode & 0o002) !== 0) throw invalid();
     const fd = openSync(join(dir, 'seat-usage.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o777) !== 0o600 || stat.size > limit) throw invalid();
+      if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o7777) !== 0o600 || stat.size > limit) throw invalid();
       const buffer = Buffer.alloc(stat.size + 1);
       const size = readSync(fd, buffer, 0, buffer.length, 0);
       if (size !== stat.size) throw invalid();

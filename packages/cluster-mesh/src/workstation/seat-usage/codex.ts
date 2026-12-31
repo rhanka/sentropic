@@ -21,7 +21,7 @@ function event(line: string, now: number): Event | null {
       const cell = sample('all', period, slot.used_percent, time, reset, 'rollout');
       return cell ? [cell] : [];
     }).sort((a, b) => a.period.localeCompare(b.period));
-    return cells.length ? { time, cells, ambiguous: new Set(cells.map((cell) => cell.period)).size !== cells.length } : null;
+    return { time, cells, ambiguous: cells.length === 0 || new Set(cells.map((cell) => cell.period)).size !== cells.length };
   } catch {
     return null;
   }

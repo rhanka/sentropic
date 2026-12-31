@@ -1,4 +1,4 @@
-import { hour, iso, key, minute, periods, pools, required, type Inventory, type Period, type Reading, type State } from './model.js';
+import { hour, iso, key, minute, nameKey, periods, pools, required, type Inventory, type Period, type Reading, type State } from './model.js';
 import { readStore } from './store.js';
 
 type WindowStatus = 'fresh' | 'stale' | 'reset' | 'last known' | 'unmeasured';
@@ -50,7 +50,9 @@ export function projectAccounts(data: Inventory, now: number, audience: 'cli' | 
       state !== 'unknown' ? null : windows.some((w) => w.status === 'fresh') ? 'partial' :
       windows.some((w) => w.status === 'reset') ? 'reset' :
       windows.some((w) => w.status === 'stale') ? 'stale' : active ? 'partial' : 'inactive');
-    return { tool: row.tool, name: audience === 'cli' || row.share ? row.name : `account ${row.alias}`,
+    const aliasCollision = data.seats.some((other) => other !== row && other.tool === row.tool &&
+      nameKey(row.name) === `account ${other.alias}`);
+    return { tool: row.tool, name: audience === 'cli' || (row.share && !aliasCollision) ? row.name : `account ${row.alias}`,
       active, state, checkedAt: iso(row.checked), reason, pools: groups };
   });
   accounts.sort((a, b) => a.tool.localeCompare(b.tool, 'en') || a.name.localeCompare(b.name, 'en', { numeric: true }));
