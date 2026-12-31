@@ -19,7 +19,7 @@ describe('enrollment contracts', () => {
       kind: 'authorization-url',
       enrollmentId: 'enr_123',
       url: 'https://auth.example.com/oauth',
-      expiresAt: '2026-12-31T23:59:59Z',
+      expiresAt: '2099-12-31T23:59:59Z',
     };
 
     const deviceCodeSession: EnrollmentSession = {
@@ -28,7 +28,7 @@ describe('enrollment contracts', () => {
       verificationUrl: 'https://auth.example.com/device',
       userCode: 'ABCD-1234',
       pollIntervalMs: 5000,
-      expiresAt: '2026-12-31T23:59:59Z',
+      expiresAt: '2099-12-31T23:59:59Z',
     };
 
     expect(authUrlSession.kind).toBe('authorization-url');
@@ -82,14 +82,14 @@ describe('enrollment contracts', () => {
           kind: 'authorization-url',
           enrollmentId: 'enr_mock',
           url: `${input.redirectUri}?state=mock`,
-          expiresAt: '2026-12-31T23:59:59Z',
+          expiresAt: '2099-12-31T23:59:59Z',
         };
       },
       async complete(input) {
         return {
           accountId: 'acct_mock',
           accessToken: `token_for_${input.code}`,
-          expiresAt: '2026-12-31T23:59:59Z',
+          expiresAt: '2099-12-31T23:59:59Z',
           authClientConfigVersion: 'v1',
         };
       },
@@ -102,7 +102,7 @@ describe('enrollment contracts', () => {
         return {
           accountId: input.accountId,
           accessToken: 'refreshed_token',
-          expiresAt: '2026-12-31T23:59:59Z',
+          expiresAt: '2099-12-31T23:59:59Z',
           authClientConfigVersion: input.credentialVersion,
         };
       },
