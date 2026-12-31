@@ -116,7 +116,7 @@ it.each(['codex', 'vibe'] as const)('opens an agreed %s conversation found in it
   expect(await catalogue.captureInstalled(sid, 'another-revision', binding)).toBe(false);
 });
 
-it('gives the role of a Codex conversation only while its proof lasts', async () => {
+it('requires Codex conversation proof for access and ignores a saved conductor role', async () => {
   const { box, catalogue } = await shared('codex', true);
   const portfolioId = '01JGAAAAAAAAAAAAAAAAAAAAAA';
   writePortfolioRecord({ version: 1, revision: 0, namesAllowedAt: '2026-01-01T00:00:00.000Z',
@@ -124,7 +124,8 @@ it('gives the role of a Codex conversation only while its proof lasts', async ()
     workspaces: [{ id: '01JGBBBBBBBBBBBBBBBBBBBBBB', portfolioId, label: 'garden', order: 0, active: true,
       folder: realpathSync(process.cwd()), seats: [{ role: 'CONDUCTOR', conversationId: nativeId }] }] }, box);
   const shown = () => catalogue.getProjection()?.rows[0];
-  await expect.poll(shown).toMatchObject({ workspaceLabel: 'garden', role: 'conductor', canSend: true, canRead: true });
+  await expect.poll(shown).toMatchObject({ workspaceLabel: 'garden', canSend: true, canRead: true });
+  expect(shown()).not.toHaveProperty('role');
   host.codex = async () => ({ state: 'absent' });
   await expect.poll(() => shown()?.canRead).toBe(false);
   expect(shown()).toMatchObject({ workspaceLabel: 'garden', canSend: false });
