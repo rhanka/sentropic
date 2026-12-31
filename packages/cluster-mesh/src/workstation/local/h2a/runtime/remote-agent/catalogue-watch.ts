@@ -389,7 +389,8 @@ export function createCatalogueProjector(
       return [{ sid: row.sessionId, nativeId: target.nativeId, pid: native[0].pid, identity: memoryOf(row).identity,
         folder: item.folder, repoFolder: repo?.folder, labelled: Boolean(row.workspaceLabel) }];
     }) : [];
-    const placed = placeSessions(record, facts, seats.collect(seatRows));
+    if (!record) seats.clear();
+    const placed = placeSessions(record, facts, record ? seats.collect(seatRows, facts.map(item => item.sid)) : undefined);
     // What the page can do names nothing, so it needs no yes.
     return rows.map(row => {
       const { allowed, installed, plugin } = memoryOf(row);

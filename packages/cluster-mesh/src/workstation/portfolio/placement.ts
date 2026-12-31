@@ -60,7 +60,7 @@ export function placeSessions(record: PortfolioRecord | null | undefined,
     const parent = item.parentSid;
     const placement: SessionPlacement = {
       ...(portfolio ? { portfolioId: portfolio.id, portfolioName: portfolio.name, portfolioOrder: portfolio.order } : {}),
-      ...(repo ? { repoId: repo.id, repoOrder: repo.order, workspaceLabel: repo.label }
+      ...(repo ? { ...(seat?.unread ? {} : { repoId: repo.id }), repoOrder: repo.order, workspaceLabel: repo.label }
         : seat?.repoId ? { repoId: seat.repoId } : {}),
       ...(role ? { role } : {}),
       ...(parent && parent !== item.sid && SID.test(parent) && sids.has(parent) ? { parentSid: parent } : {}),
