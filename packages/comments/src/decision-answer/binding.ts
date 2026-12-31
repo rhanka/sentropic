@@ -59,8 +59,10 @@ export function bindDecisions(ledger: DossierLedger, comment: PagesComment): Dec
   const knownRelease = ledger.releases.some(r => r.releaseId === comment.threadReleaseId);
   const selected = choice && choice.options.length === 1
     ? structuredQuestion?.options.find(o => o.optionId === choice.options[0]) : undefined;
+  const separator = choice ? comment.body.indexOf("\n\n") : -1;
+  const note = separator < 0 ? null : comment.body.slice(separator + 2) || null;
   const answers = structuredQuestion
-    ? [{ code: structuredQuestion.code, option: selected?.code ?? null, note: comment.body || null }]
+    ? [{ code: structuredQuestion.code, option: selected?.code ?? null, note }]
     : parseResponseLine(comment.body);
   return answers.map(answer => {
     const question = structuredQuestion ?? release?.questions.find(q => q.code === answer.code);
