@@ -62,7 +62,7 @@
           <div role="group" aria-label={group.provider ?? label}>
             {#if group.provider}<strong><ModelMark model={group.provider}/>{group.provider}</strong>{/if}
             {#each group.entries as item (item.id)}
-              <SelectableRow value={item.id}>{#if itemIcon}{@render itemIcon()}{/if}{item.label}</SelectableRow>
+              <SelectableRow value={item.id} leading={itemIcon}>{item.label}</SelectableRow>
             {/each}
           </div>
         {/each}
@@ -102,7 +102,7 @@
     button { position: relative; min-width: 44px; }
     button::after { content: ''; position: absolute; inset: -4px 0 -8px; }
     /* The menu loops when its trigger is nearer than 8 px to the edge (design system 0.75.2). The mark keeps its place. */
-    button.icon-only { justify-content: flex-start; width: 44px; height: 44px; margin: -4px -12px -8px 0; padding-inline-start: 8px; }
+    button.icon-only { justify-content: flex-start; width: 44px; height: 44px; margin: -4px -4px -8px 0; padding-inline-start: 8px; }
     button.icon-only::after { content: none; }
     :global(.remote-setting-menu [role=option]) { min-height: 44px; }
   }

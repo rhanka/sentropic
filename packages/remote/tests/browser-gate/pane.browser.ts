@@ -89,12 +89,15 @@ for (const device of ['phone', 'desktop'] as const) {
       desk.refuseUpload('file-type');
       await send.click();
       await thread.getByText(messages['chat.why.file-type'][lang], { exact: true }).waitFor();
-      await composer.getByText('notes.txt', { exact: true }).waitFor();
+      await composer.getByText('notes.txt', { exact: true }).waitFor({ state: 'detached' });
       assert.equal(desk.all('term.in').length, 0);
       assert.equal(await input.inputValue(), '');
+      assert.equal(await send.isDisabled(), true);
       await shot('refused');
       assert.doesNotMatch(await conversation.innerText(), /\b(?:terminal|attente)\b/iu);
       desk.refuseUpload();
+      await composer.locator('input[type=file]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Local notes') });
+      await composer.getByText('notes.txt', { exact: true }).waitFor();
       await send.click();
       const typed = await desk.next('term.in', frame => frame.dataB64 === 'IA==');
       assert.deepEqual(typed.files, ['A'.repeat(22)]);
@@ -548,6 +551,7 @@ for (const theme of ['light', 'dark'] as const) for (const width of [390, 1440])
       assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
     }
     assert.equal(await reply.getByRole('link', { name: 'Terminal trace' }).getAttribute('href'), 'https://media.example.org/trace.png');
+    assert.equal(await reply.locator('p').evaluateAll(nodes => nodes.filter(node => !node.textContent!.trim()).length), 0);
     assert.equal(await reply.locator('a[href$="/unlabelled"], a[href$="/unlabelled.png"]').count(), 0);
     for (const name of ['Script link', 'Data link']) {
       assert.equal(await reply.getByText(name, { exact: true }).count(), 1);
@@ -568,7 +572,17 @@ for (const theme of ['light', 'dark'] as const) for (const width of [390, 1440])
     if (width === 390) {
       for (const frame of [reply.getByRole('table').locator('..'), reply.locator('pre')]) {
         assert.ok(await frame.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).overflowX === 'auto'));
+        await frame.focus();
+        await page.keyboard.press('ArrowRight');
+        await frame.evaluate(node => new Promise<void>(done => {
+          const look = () => node.scrollLeft > 0 ? done() : requestAnimationFrame(look);
+          look();
+        }));
+        await frame.evaluate(node => { node.scrollLeft = 0; });
       }
+      const [frameBox, title] = [reply.getByRole('table').locator('..'), reply.getByRole('columnheader', { name: 'Result' }).getByText('Result')];
+      const [outer, inner] = [(await frameBox.boundingBox())!, (await title.boundingBox())!];
+      assert.ok(inner.x + inner.width <= outer.x + outer.width);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
       assert.ok(await log.evaluate(node => node.scrollWidth <= node.clientWidth));
     }

@@ -9,6 +9,9 @@
   untrack(() => stream.update(text, streaming));
   $effect(() => stream.update(text, streaming));
   onDestroy(stream.stop);
+  /** Links and images without a name show nothing: their line would stay empty. */
+  const blank = (part: MarkdownPart): boolean => part.children.length
+    ? part.children.every(blank) : part.runs.every(run => !run.text.trim());
   const tags: Record<string, string | undefined> = {
     paragraph: 'p', blockquote: 'blockquote', alert: 'blockquote', strong: 'strong',
     em: 'em', del: 'del', codespan: 'code', sub: 'sub', sup: 'sup',
@@ -43,7 +46,8 @@
         {@render content(part, linked)}
       </li>
     {:else if type === 'table'}
-      <div class="table-frame"><table>{@render content(part, linked)}</table></div>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div class="table-frame" tabindex="0"><table>{@render content(part, linked)}</table></div>
     {:else if type === 'th' || type === 'td'}
       {#if token.rowspan > 0}
         <svelte:element this={type} rowspan={token.rowspan} colspan={token.colspan}>
@@ -51,7 +55,8 @@
         </svelte:element>
       {/if}
     {:else if type === 'code' || (type === 'math' && !token.isInline)}
-      <pre><code>{@render content(part, linked)}</code></pre>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <pre tabindex="0"><code>{@render content(part, linked)}</code></pre>
     {:else if type === 'math'}
       <code>{@render content(part, linked)}</code>
     {:else if type === 'image' || type === 'link'}
@@ -67,6 +72,8 @@
       <br />
     {:else if topLevel && type === 'text' && token.escaped}
       <p>{@render content(part, linked)}</p>
+    {:else if type === 'paragraph' && blank(part)}
+      <!-- Nothing to show. -->
     {:else if tags[type]}
       <svelte:element this={tags[type]}>{@render content(part, linked)}</svelte:element>
     {:else if type !== 'html' && type !== 'mdx' && type !== 'def'}
@@ -97,6 +104,10 @@
     max-inline-size: 100%; overflow-x: auto; overscroll-behavior-inline: contain;
     background: var(--st-semantic-surface-subtle); border-radius: var(--st-radius-md);
   }
+  .markdown :global(pre) {
+    background: var(--st-semantic-surface-default);
+    border: var(--st-borderWidth-thin) solid var(--st-semantic-border-subtle);
+  }
   .markdown :global(pre > code) {
     display: block; inline-size: max-content; padding: var(--st-spacing-2);
     white-space: pre; overflow-wrap: normal; word-break: normal;
@@ -104,6 +115,6 @@
   .markdown :global(table) { border-collapse: collapse; white-space: nowrap; word-break: normal; }
   .markdown :global(th), .markdown :global(td) {
     border: var(--st-borderWidth-thin) solid var(--st-semantic-border-subtle);
-    padding: var(--st-spacing-1) var(--st-spacing-2);
+    padding: var(--st-spacing-1) var(--st-spacing-2); text-align: start;
   }
 </style>
