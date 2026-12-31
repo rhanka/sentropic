@@ -12,7 +12,7 @@ export function distinctName(data: Inventory, tool: Tool, name: string, except?:
       nameKey(seat.name) === nameKey(name))) throw new SeatError('Account name already exists');
 }
 
-export function saveCells(data: Inventory, row: Seat, cells: Cell[], binding?: Binding): boolean {
+export function saveCells(row: Seat, cells: Cell[], binding?: Binding): boolean {
   if (!binding?.confirmed && (row.issue === 'to-confirm' || cells.some((next) => {
     const previous = row.cells.find((cell) => key(cell) === key(next));
     return previous && contradicts(previous.reading, next.reading);
@@ -38,7 +38,7 @@ export function fileRefresh(data: Inventory, tool: Tool, revision: number, repor
   if ('cells' in report) {
     const measured = report.cells[0].reading.measured;
     if (measured < binding.since || measured > checked || (tool === 'codex' && measured <= data.codexEvent)) return false;
-    if (saveCells(data, row, report.cells, binding) && tool === 'codex') data.codexEvent = measured;
+    if (saveCells(row, report.cells, binding) && tool === 'codex') data.codexEvent = measured;
   } else if (row.issue !== 'to-confirm') {
     row.issue = report.issue;
   }

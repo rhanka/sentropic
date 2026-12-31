@@ -46,7 +46,7 @@ function decode(raw: string): Inventory {
             !sources[row.tool].includes(reading.source)) throw invalid();
         keys.add(key(cell));
       }
-      if (new Set(row.latest).size !== row.latest.length || row.latest.some((id) => !keys.has(id))) throw invalid();
+      if (new Set(row.latest).size !== row.latest.length || row.latest.some((id: string) => !keys.has(id))) throw invalid();
     }
     if (Object.keys(data.active).some((tool) => !isTool(tool))) throw invalid();
     for (const tool of tools) {

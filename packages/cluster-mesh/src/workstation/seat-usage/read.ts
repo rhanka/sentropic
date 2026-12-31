@@ -33,11 +33,11 @@ function poolState(states: State[]): State {
 export function projectAccounts(data: Inventory, now: number, audience: 'cli' | 'mcp') {
   const accounts = data.seats.map((row) => {
     const active = data.active[row.tool]?.alias === row.alias;
-    const available = (active || row.tool === 'vibe' || row.cells.some((cell) => cell.reading.source === 'owner')) && row.issue === null;
+    const available = row.issue === null;
     const groups = pools(row.tool).map((pool) => {
       const windows = periods[row.tool].map((period) => {
         const cell = row.cells.find((entry) => entry.pool === pool && entry.period === period);
-        return windowView(period, cell?.reading, available && row.latest.includes(key({ pool, period })), now);
+        return windowView(period, cell?.reading, available && (active || cell?.reading.source === 'owner') && row.latest.includes(key({ pool, period })), now);
       });
       return { pool, windows, state: poolState(windows.filter((w) => w.last || required(row.tool, w.period)).map((w) => w.state)) };
     });

@@ -21,6 +21,7 @@ const USAGE_TEXT = `Usage: cluster-mesh <command>
   disable|restart remote             enable from a paired terminal with h2a remote autostart --confirm autostart
   memory <command>                   commands of the memory module
   portfolio <command>                portfolios, repositories and roles shown on your Remote pages
+  accounts [--json]                  show subscription account usage
   pages follow --site <origin> --page <artifactId> --as <instance> [--once] [--root <folder>]`;
 
 export interface LocalCliDeps {
@@ -198,6 +199,7 @@ export async function runLocalCli(argv: readonly string[], overrides: Partial<Lo
     if (command === 'memory') return await deps.memory(args, deps);
     if (command === 'pages' && args[0] === 'follow') return await deps.pagesFollow(args.slice(1), deps);
     if (command === 'portfolio') return await runPortfolio(args, deps);
+    if (command === 'accounts') return await (await import('../seat-usage/command.js')).runAccounts(args, deps);
     if (command === 'serve' && args.length === 0) return await serve(deps);
     if (command === 'doctor' && args.length === 0) return await doctor(deps);
     if (command === 'status' && (args.length === 0 || (args.length === 1 && args[0] === '--json'))) {
