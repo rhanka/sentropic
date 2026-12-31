@@ -26,6 +26,9 @@ export async function exerciseSite(context, panel, worker, config) {
 
   await site.bringToFront();
   await button(panel, 'Ajouter conversation').click();
+  await panel.getByLabel('Nom', { exact: true }).waitFor();
+  // The test opens the panel as a separate tab. The site only needs focus until identification.
+  await panel.bringToFront();
   await panel.getByLabel('Nom', { exact: true }).fill(`Essai ${config.name}`);
   await panel.getByLabel('Nom du compte', { exact: true }).fill('Synthétique');
   await panel.getByLabel('Type de compte', { exact: true }).selectOption('personal');
