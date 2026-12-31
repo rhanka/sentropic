@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, type Page } from 'playwright-core';
+import { readerLinkScript } from '../server/reader-links.ts';
+import { readerAgentInsertion } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { waitForEmptyComments } from './fixtures/reader-comments.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
@@ -113,7 +115,12 @@ async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
       return route.fulfill({ contentType: 'image/svg+xml', body: SLOW_ASSET_BODY });
     }
     const publishedId = Object.keys(pages).find((id) => origin === originOf(id) && pathname === '/index.html');
-    if (publishedId) return route.fulfill({ contentType: 'text/html', body: pages[publishedId].html });
+    if (publishedId) {
+      // As in production: the router's link script is inserted ahead of the page's own scripts.
+      const bytes = Buffer.from(pages[publishedId].html);
+      const { offset, bytes: tag } = readerAgentInsertion(bytes, readerLinkScript(site));
+      return route.fulfill({ contentType: 'text/html', body: Buffer.concat([bytes.subarray(0, offset), tag, bytes.subarray(offset)]) });
+    }
     const response = await shell.render(pathname, pathname.startsWith('/p/') ? pathname.slice(3) : undefined);
     return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: Object.fromEntries(response.headers) }) : route.abort();
   });
@@ -454,4 +461,42 @@ test('release-replacement-keeps-fragment', { timeout: 90_000 }, async (t) => {
   await replaced;
   await page.locator('iframe.published-page[src$="/index.html#y"]').waitFor();
   assert.equal(await frame(page).getAttribute('src'), originOf(A) + '/index.html#y');
+});
+
+test('a timed request gets nothing from header, Comments, panel or reader-key gestures, and nothing while a comment tool is armed', { timeout: 90_000 }, async (t) => {
+  const timed = aHtml + `<script>setTimeout(() => { post({type:'pages.navigate.v1', artifactId:'${C}', hash:''}); }, 2500);</script>`;
+  const { page } = await openBundles(t, {
+    [A]: { html: timed, gate: () => ({ commentsEnabled: true }) },
+    [B]: { html: bHtml },
+    [C]: { html: cHtml },
+  }, { asks: false });
+  await waitForEmptyComments(page);
+  await page.mouse.click(720, 16);
+  const comments = page.locator('.reader-surface .site-control[aria-expanded]:not([aria-haspopup])');
+  await comments.click();
+  for (let attempt = 0; attempt < 50 && await comments.getAttribute('aria-expanded') !== 'true'; attempt += 1) await delay(100);
+  assert.equal(await comments.getAttribute('aria-expanded'), 'true', 'the panel did not open');
+  await page.keyboard.press('Tab');
+  await delay(3500);
+  assert.equal(page.url(), destination(A), 'a gesture in the reader moved the tab');
+  // Comment mode: a click on a page control inside the frame opens nothing either.
+  await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
+  await delay(700);
+  assert.equal(page.url(), destination(A), 'a click while a comment tool is armed moved the tab');
+  await comments.click();
+  for (let attempt = 0; attempt < 50 && await comments.getAttribute('aria-expanded') !== 'false'; attempt += 1) await delay(100);
+  assert.equal(await comments.getAttribute('aria-expanded'), 'false', 'the panel did not close');
+  // A true click in the page, within a second of a header click, opens at once.
+  await page.mouse.click(720, 16);
+  await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
+  await page.waitForURL(destination(B, '#target'));
+  await bundle(page, 'Bundle B').waitFor();
+});
+
+test('enter on a button inside the page opens the other page', { timeout: 90_000 }, async (t) => {
+  const { page } = await openBundles(t, { [A]: { html: aHtml }, [B]: { html: bHtml } }, { asks: false });
+  await bundle(page, 'Bundle A').waitFor();
+  await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).press('Enter');
+  await page.waitForURL(destination(B, '#target'));
+  await bundle(page, 'Bundle B').waitFor();
 });

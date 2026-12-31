@@ -58,8 +58,8 @@ A frame request to open another page or an outside link is honoured only with a 
   - [x] Honour a request only by consuming one fresh proof; drop the reader-window activation check.
   - [x] Refuse and drop proofs while a comment tool is armed; keep `confirmLinks` and the unsent-text question.
 - [ ] **Lot 3 — Real-browser tests**
-  - [ ] Outside-link cases: timed script alone, after header, Comments, panel and reader-key gestures; then a true click, tap and Enter in the page.
-  - [ ] Cross-bundle navigation cases with the same gestures, and a true in-page click just after a header click.
+  - [x] Outside-link cases: timed script alone, after header, Comments, panel and reader-key gestures; then a true click, tap and Enter in the page.
+  - [x] Cross-bundle navigation cases with the same gestures, and a true in-page click just after a header click.
 - [ ] **Lot 4 — Validation and handoff**
   - [ ] Bounded `node --check` on the touched scripts; scope check before each commit.
   - [ ] Atomic commits under 150 lines, push, and open the PR to `main` with label `merge-train`.
