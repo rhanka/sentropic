@@ -124,9 +124,10 @@ test('only the active untouched block choice may use the viewport from before th
   choose('first');
   surface.clientHeight=592;
   choose('second');
-  choose('wrong height',351);
+  // One pixel apart is the same frame (two roundings of a fractional size): a wrong size is two pixels away or more.
+  choose('wrong height',352);
   choose('wrong serial',350,0);
-  surface.clientWidth=353;
+  surface.clientWidth=354;
   choose('wrong width');
   surface.clientWidth=352;
   port.stop();
