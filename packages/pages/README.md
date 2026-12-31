@@ -39,3 +39,48 @@ target (`PAGES_RENDERED_MANIFESTS`) and host YAML tooling.
 - Run the standalone entry point with `node shell/svelte/serve.ts` and its runtime environment.
 
 Container targets install from the standalone Pages lock in scratch copies.
+
+## Header and language for published pages
+
+Place this declaration in your HTML `<head>` to start with a detached Pages header.
+
+```html
+<meta name="pages-header" content="detached">
+```
+
+Omit the declaration to use the standard header default. Readers can pin or
+detach the header through Pages. Their saved choice for the page takes
+precedence. Pages can show the header when it needs to present a consent
+prompt or an error. The reader's page-only view keeps its own header behavior.
+
+Pages posts `{ type: 'pages.locale.v1', locale: 'fr' | 'en' }` to the published
+frame when it loads and when the reader changes the language in the header.
+Support is optional. To adopt the Pages language, listen for the message and
+apply it to your page's text and document language. To offer a switch inside
+your page, send the same two fields to Pages when the reader uses that switch.
+
+```js
+const shellOrigin = 'https://pages.sent-tech.ca';
+const type = 'pages.locale.v1';
+
+window.addEventListener('message', (event) => {
+  if (!event.isTrusted || event.source !== window.parent ||
+      event.origin !== shellOrigin || event.ports.length) return;
+  const data = event.data;
+  if (!data || typeof data !== 'object' || Array.isArray(data) ||
+      Object.keys(data).length !== 2 || data.type !== type ||
+      (data.locale !== 'fr' && data.locale !== 'en')) return;
+  renderLanguage(data.locale);
+});
+
+function onReaderLanguageChoice(locale) {
+  if (locale !== 'fr' && locale !== 'en') return;
+  renderLanguage(locale);
+  if (window.parent !== window) window.parent.postMessage({ type, locale }, shellOrigin);
+}
+```
+
+Use the exact origin of your Pages shell and replace `renderLanguage` with
+your rendering function. Only call `onReaderLanguageChoice` from your own
+language control, so applying a message from Pages produces no reply.
+Pages limits the message rate and keeps the selected language in this browser.

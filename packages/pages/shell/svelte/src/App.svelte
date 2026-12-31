@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import { Alert, Modal } from '@sentropic/design-system-svelte';
   import { Copy, Download, Ellipsis, ExternalLink, History, Link2, MessageSquare, Pin, PinOff, Trash2 } from '@lucide/svelte';
-  import SharedHeader, { type HeaderService } from '@sentropic/site-header';
+  import SharedHeader, { type HeaderLocale, type HeaderService } from '@sentropic/site-header';
   import type { ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, artifactPublication, downloadComments, loginUrl, logout, pageError, pages, siteLogin, type SiteAccount } from './api.ts';
   import { languagePreference, locale, setLocale, translate } from './locale.ts';
@@ -20,14 +20,16 @@
   const standalone = reader && new URLSearchParams(location.search).get('view') === 'page';
   const preference = reader && !standalone ? headerPreference(document.body.dataset.headerKey) : undefined;
   const shortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? 'Option+H' : 'Alt+H';
-  let storedPinned = $state(preference?.pinned ?? true);
+  let storedPinned = $state(preference?.pinned);
+  let detachedRelease = $state(preference?.detachedRelease);
   let detachedForVisit = $state(false);
   let shown = $state<PeekMode | null>(null);
   let tipSeen = $state(preference?.tipSeen ?? true);
   let headerRequired = $state(false);
   let folding = $state<ReturnType<typeof FoldingHeader>>();
   let gate = $state<ReaderGate>();
-  const pinned = $derived(headerRequired || (!detachedForVisit && storedPinned));
+  const pageDetached = $derived(!!detachedRelease && (!gate || gate.releaseId === detachedRelease));
+  const pinned = $derived(headerRequired || (!detachedForVisit && (storedPinned ?? !pageDetached)));
   const headerHidden = $derived(standalone || (!pinned && !shown));
   const canFold = $derived(!!gate && !gate.consentRequired && !headerRequired);
   const accountReady = reader && !artifactId ? Promise.resolve(null) : siteLogin.siteAccount();
@@ -68,6 +70,20 @@
   $effect(() => {
     if (headerRequired) shown = null;
   });
+  $effect(() => {
+    if (gate && detachedRelease && gate.releaseId !== detachedRelease) rememberDetached(undefined);
+  });
+
+  function rememberDetached(release: string | undefined) {
+    if (detachedRelease === release) return;
+    detachedRelease = release;
+    preference?.rememberDetached(release);
+  }
+
+  function changeLocale(next?: HeaderLocale) {
+    setLocale(next);
+    readerView?.sendLocale();
+  }
 
   function choosePin(next: boolean, pointer = false) {
     if (!canFold) return;
@@ -220,7 +236,7 @@
   {#snippet header()}
     <SharedHeader product="Pages" logoSrc="/SENT-logo-squared.svg" title={page?.title}
       accountName={account?.displayName || account?.email} accountEmail={account?.email}
-      locale={$locale} languagePreference={$languagePreference} onLocaleChange={setLocale}
+      locale={$locale} languagePreference={$languagePreference} onLocaleChange={changeLocale}
       onSignIn={() => location.assign(loginUrl())} onSignOut={signOut} {services} />
   {/snippet}
   {#if reader && !standalone}
@@ -246,7 +262,7 @@
   {#if reader}
     <Reader bind:this={readerView} bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount}
       {accountReady} onLegacyAccount={(current) => { account = current; }}
-      headerPinned={pinned} {headerHidden} {standalone} {onHeaderRequest} bind:headerRequired />
+      headerPinned={pinned} {headerHidden} {standalone} {onHeaderRequest} {rememberDetached} bind:headerRequired />
   {:else}
     <Upload {accountReady} />
   {/if}
