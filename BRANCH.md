@@ -34,7 +34,7 @@
 ## Feedback Loop
 - [x] Bound gzip upstream buffering after the first slow-reader run reached the memory limit. Repeat the 500-reader test at 200m.
 - [x] Lower the gzip ceiling and refuse binary content and ranges at the nginx contract boundary.
-- [ ] Re-pin the revised 0.2.39 archive from GitHub Actions.
+- [x] Re-pin the revised 0.2.39 archive from GitHub Actions.
 
 ## AI Flaky tests
 - [x] Require evidence and operator approval before accepting AI flakes.
