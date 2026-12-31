@@ -43,7 +43,7 @@
   - [x] Implement strict YAML reading and deterministic writing.
   - [x] Implement record merge, import planning, place resolution and shareable output.
   - [x] Implement local storage, mutation and answer handling.
-  - [ ] Check `packages/comments/tests/exchange.spec.ts` and `packages/comments/tests/exchange-store.spec.ts`.
+  - [x] Check `packages/comments/tests/exchange.spec.ts` and `packages/comments/tests/exchange-store.spec.ts`.
 - [ ] **Lot 2 — Document blocks and decision binding**
   - [x] Implement questions and answer history.
   - [x] Implement reference and document-set validation and resolution.
