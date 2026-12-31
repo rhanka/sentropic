@@ -78,6 +78,41 @@ test('only the version of the served file is reported, after a retry too, and ne
   assert.deepEqual(await read('/'), [404]);
 });
 
+test('an own domain serves approved public and neutral files without cookie or application access', async () => {
+  const { f, state } = neutralFixture();
+  const router = createRawRouter(site, { artifactReader: f.reader, commentsEnabled: true });
+  function visit(path: string, method = 'GET', serviceWorker = false) {
+    const req = new IncomingMessage(new Socket());
+    req.method = method;
+    req.headers = {};
+    for (const name of ['cookie', 'authorization']) {
+      Object.defineProperty(req.headers, name, { get() { throw new Error(name + ' read'); } });
+    }
+    req.headersDistinct = serviceWorker ? { 'service-worker': ['script'] } : {};
+    return router({ req, target: path, path, origin: 'https://www.example.com' }, artifactId, true);
+  }
+  for (const visibility of ['neutral', 'public'] as const) {
+    state.visibility = visibility;
+    const response = await visit('/');
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), files[0].bytes);
+    assert.match(response.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
+    assert.equal(response.headers.get('x-robots-tag'), null);
+    assert.equal(response.headers.get('set-cookie'), null);
+  }
+  const head = await visit('/', 'HEAD');
+  assert.deepEqual([head.status, head.body], [200, null]);
+  for (const path of ['/_reader/nonce', '/auth/login', '/api/v1/mcp/apps/pages', '/mcp', '/p/' + artifactId, '/healthz']) {
+    assert.equal((await visit(path)).status, 404, path);
+  }
+  const worker = await visit('/app.js', 'GET', true);
+  assert.deepEqual([worker.status, worker.headers.get('clear-site-data')], [404, '"storage"']);
+  assert.equal((await visit('/app.js', 'POST', true)).headers.get('clear-site-data'), null);
+  assert.equal((await visit('/', 'POST')).status, 404);
+  state.visibility = undefined;
+  assert.equal((await visit('/')).status, 404);
+});
+
 async function listen(t: TestContext, handler: RequestListener) {
   const server = createServer(handler);
   t.after(() => { server.close(); server.closeAllConnections(); });

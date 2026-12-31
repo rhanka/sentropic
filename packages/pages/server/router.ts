@@ -43,6 +43,7 @@ import { publicNotFound } from './v1/public-root.ts';
 import { visibilityError, visibilityPage, visibilityPath, wantsVisibilityJson } from './v1/visibility-page.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
+const ownControls = new Set([...rawControls, '_reader', 'p', 'mcp', 'healthz', 'readyz']);
 // @sentropic/design-system-review-core 0.2.2, ./agent export (22,754 bytes).
 const readerAgentDigest = '6e6aecdcbb531c6fb2d65740f07a8e9b7877015ace60f681e8e4db6df7d0cdc5';
 const nonceCookie = '__Host-artifacts_nonce';
@@ -433,14 +434,15 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     return Response.json({ nonce }, { headers: { 'Set-Cookie': rawCookie(nonceCookie, nonce) } });
   }
 
-  function fileHeaders(result: { status: number; headers: Record<string, string> }, view: 'reader' | 'neutral' | 'separate' = 'reader') {
+  type FileView = 'reader' | 'neutral' | 'separate' | 'own';
+  function fileHeaders(result: { status: number; headers: Record<string, string> }, view: FileView = 'reader') {
     const neutral = view !== 'reader';
     const headers = new Headers(result.headers);
-    if (neutral) headers.set('X-Robots-Tag', 'noindex');
+    if (neutral && view !== 'own') headers.set('X-Robots-Tag', 'noindex');
     const page = isPageType(headers.get('Content-Type') ?? '');
     if (page) {
       headers.delete('X-Frame-Options');
-      headers.set('Content-Security-Policy', neutral ? neutralCsp(site, view === 'separate') : rawCsp(site));
+      headers.set('Content-Security-Policy', neutral ? neutralCsp(site, view !== 'neutral') : rawCsp(site));
       if (!neutral && result.status === 200) headers.delete('Content-Length');
     }
     return { headers, page };
@@ -468,7 +470,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
    * bytes alone, for a visitor without an account.
    */
   async function fileAnswer(method: string, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal,
-    view: 'reader' | 'neutral' | 'separate' = 'reader') {
+    view: FileView = 'reader') {
     if (!result) return;
     const neutral = view !== 'reader';
     let { stream } = result;
@@ -495,18 +497,18 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     }
   }
 
-  /** A file of a neutral page, or nothing when the page is not one. No cookie is read or set. */
+  /** A public file under the policy of its content host. No cookie is read or set. */
   function neutralFile(route: Route, method: string, id: string, { publicPage, rawPublic }: NonNullable<PagesReader['visitors']>,
-    separate = false) {
+    view: Exclude<FileView, 'reader'> = 'neutral') {
     return whileConnected(route, async (signal) => {
       // A new version can arrive between the decision and the reading: decide again, once.
       for (const last of [false, true]) {
         const page = await publicPage(id);
-        if (page?.visibility !== 'neutral') return;
+        if (!page || (view !== 'own' && page.visibility !== 'neutral')) return;
         const result = await rawPublic(page, { method, path: route.path,
           range: route.req.headers.range, accept: route.req.headers.accept }, signal);
-        const answer = await fileAnswer(method, result, signal, separate ? 'separate' : 'neutral');
-        if (separate && (answer?.status === 200 || answer?.status === 206)) route.served?.(page.releaseId);
+        const answer = await fileAnswer(method, result, signal, view);
+        if (view === 'separate' && (answer?.status === 200 || answer?.status === 206)) route.served?.(page.releaseId);
         if (answer || last || signal.aborted) return answer ?? notFound();
       }
     });
@@ -579,7 +581,10 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     return new Response(method === 'HEAD' ? null : bytes, { headers });
   }
 
-  return async (route: Route, id: string) => {
+  return async (route: Route, id: string, own = false) => {
+    const { method } = route.req;
+    const readsFile = method === 'GET' || method === 'HEAD';
+    if (own && !readsFile) return publicNotFound(route.req);
     if (serviceWorker(route)) {
       // Artifact id only: no path, cookie or user identifier. Lists origins that try to register one.
       options.log?.(JSON.stringify({ at: new Date().toISOString(), route: 'raw service worker', status: 404, mode: rawMode, pageId: id }));
@@ -590,13 +595,17 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       return refused;
     }
     const segments = rawSegments(route.path);
+    if (own) {
+      const visitors = artifactReader?.visitors;
+      const answer = visitors && !ownControls.has(segments[0]) && await neutralFile(route, method, id, visitors, 'own');
+      return answer && answer.status !== 404 ? answer : publicNotFound(route.req);
+    }
     if (options.separateBase && route.origin === `https://${id}.${options.separateBase}`) {
-      const { method } = route.req;
       const visitors = artifactReader?.visitors;
       if (!visitors || (method !== 'GET' && method !== 'HEAD') || rawControls.has(segments[0]) || segments[0] === '_reader') {
         return publicNotFound(route.req);
       }
-      const answer = await neutralFile(route, method, id, visitors, true);
+      const answer = await neutralFile(route, method, id, visitors, 'separate');
       return answer && answer.status !== 404 ? answer : publicNotFound(route.req);
     }
     if (rawControls.has(segments[0])) return notFound();

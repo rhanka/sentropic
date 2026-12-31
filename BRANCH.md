@@ -31,7 +31,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Verify baseline, scope and package exports**
-- [ ] **Lot 1 — Validate hosts and options in instance.test.ts and pages-options.test.ts**
+- [x] **Lot 1 — Validate hosts and options in instance.test.ts and pages-options.test.ts**
 - [ ] **Lot 2 — Reuse the public decision and test host isolation in pages-domain-router.test.ts**
 - [ ] **Lot 3 — Install the register and test tools, owners and claims in own-domain-tools.test.ts**
 - [ ] **Lot 4 — Reconcile routes and test withdrawal in own-domains.test.ts**
