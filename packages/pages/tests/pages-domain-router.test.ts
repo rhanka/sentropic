@@ -78,6 +78,48 @@ test('only the version of the served file is reported, after a retry too, and ne
   assert.deepEqual(await read('/'), [404]);
 });
 
+test('an own domain serves approved public and neutral files without cookie or application access', async () => {
+  const { f, state } = neutralFixture();
+  let holder: string | undefined = artifactId;
+  const router = createRawRouter(site, { artifactReader: f.reader, commentsEnabled: true });
+  function visit(path: string, method = 'GET', serviceWorker = false) {
+    const req = new IncomingMessage(new Socket());
+    req.method = method;
+    req.headers = {};
+    for (const name of ['cookie', 'authorization']) {
+      Object.defineProperty(req.headers, name, { get() { throw new Error(name + ' read'); } });
+    }
+    req.headersDistinct = serviceWorker ? { 'service-worker': ['script'] } : {};
+    return router({ req, target: path, path, origin: 'https://www.example.com' }, artifactId, () => holder === artifactId);
+  }
+  for (const visibility of ['neutral', 'public'] as const) {
+    state.visibility = visibility;
+    const response = await visit('/');
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), files[0].bytes);
+    assert.match(response.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
+    assert.equal(response.headers.get('x-robots-tag'), null);
+    assert.equal(response.headers.get('set-cookie'), null);
+  }
+  const head = await visit('/', 'HEAD');
+  assert.deepEqual([head.status, head.body], [200, null]);
+  for (const path of ['/_reader/nonce', '/auth/login', '/api/v1/mcp/apps/pages', '/mcp', '/p/' + artifactId, '/healthz']) {
+    assert.equal((await visit(path)).status, 404, path);
+  }
+  const worker = await visit('/app.js', 'GET', true);
+  assert.deepEqual([worker.status, worker.headers.get('clear-site-data')], [404, '"storage"']);
+  assert.equal((await visit('/app.js', 'POST', true)).headers.get('clear-site-data'), null);
+  assert.equal((await visit('/', 'POST')).status, 404);
+  state.visibility = undefined;
+  assert.equal((await visit('/')).status, 404);
+  state.visibility = 'neutral';
+  for (const next of [releaseId, undefined]) {
+    holder = artifactId;
+    state.onAsk = () => { holder = next; };
+    assert.equal((await visit('/')).status, 404);
+  }
+});
+
 async function listen(t: TestContext, handler: RequestListener) {
   const server = createServer(handler);
   t.after(() => { server.close(); server.closeAllConnections(); });
@@ -89,7 +131,9 @@ test('the version header leaves only the ordinary door of a service that asks fo
   const separateBase = 'preprod.pages-sent-tech.ca';
   const file = files[1];
   const s3 = await listen(t, (_, res) => { res.end(file.bytes); });
-  const rows: [string, Record<string, unknown>][] = [['v0_import_completions', {}],
+  const own = 'www.example.com';
+  const held = { name: own, target: 'page:' + artifactId, state: 'active', seen: [] };
+  const rows: [string, Record<string, unknown>?][] = [['v0_import_completions', {}], ['FROM pages_app.domains', held],
     ['pages_app.public_pages v', { artifactId, releaseId, ownerId: 'owner', visibility: 'neutral' }],
     ['artifact_principals', { approved: true }], ['artifact_current', { release_id: releaseId }],
     ['artifacts.releases', { id: releaseId, artifact_id: artifactId, state: 'ready', created_at: new Date(0),
@@ -130,4 +174,28 @@ test('the version header leaves only the ordinary door of a service that asks fo
     assert.deepEqual([...deadlines], [reportRead ? 1500 : undefined]);
     deadlines.clear();
   }
+
+  const policy = { refusedDomains: [], accepts: () => true };
+  const service = createPagesService(parsePagesOptions({ ...env, PAGES_OWN_DOMAINS: 'pages-domains-preprod' }, policy), { log() {} });
+  t.after(() => service.close());
+  const port = await listen(t, service.handler);
+  const visit = async (name: string, path = '/app.js') => {
+    const call = request({ port, path, agent: false, headers: { Host: name, 'X-Forwarded-Host': own } }).end();
+    const [res] = await once(call, 'response') as [IncomingMessage];
+    await res.resume().toArray();
+    return res;
+  };
+  const open = await visit(own);
+  assert.equal(open.statusCode, 200);
+  assert.equal(open.headers.vary, 'Service-Worker, Sec-Fetch-Dest');
+  const csp = open.headers['content-security-policy'];
+  assert.ok(typeof csp === 'string');
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.deepEqual([open.headers['set-cookie'], open.headers['x-robots-tag']], [undefined, undefined]);
+  for (const name of ['other.example.com', 'WWW.example.com', own + '.', own + ':443']) {
+    assert.equal((await visit(name)).statusCode, 404, name);
+  }
+  assert.equal((await visit(own, '/auth/login')).statusCode, 404);
+  rows.find(([name]) => name === 'pages_app.public_pages v')![1] = undefined;
+  assert.equal((await visit(own)).statusCode, 404);
 });

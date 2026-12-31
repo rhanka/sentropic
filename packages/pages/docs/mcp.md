@@ -51,6 +51,25 @@ Publishing needs the write scope; listing and reading work with the read
 scope. A token with neither scope is refused with `insufficient_scope`, and a
 token for another audience is refused with `invalid_token`.
 
+## Use your own domain
+
+When the tier offers domain tools, open a page you own to everyone before
+calling `artifacts_set_domain` with its `artifactId` and your domain. Copy the
+returned DNS lines verbatim to the domain provider. A name such as
+`www.example.com` needs one CNAME. A bare domain needs an address record and
+a TXT verification record. Keep the required lines while using the name.
+
+Repeat the set call after saving the DNS records, or wait for Pages to check
+them automatically. The address is ready when its state is `active`.
+`artifacts_get_domain` reports the state, DNS observations and certificate
+expiration. Omit `artifactId` to list the domains of all your pages.
+
+`artifacts_remove_domain` stops serving the name immediately and returns the
+DNS lines to remove. The shared Pages address remains available. A private page
+keeps its domain registration but serves no public content. Search engines may
+retain copies of pages they indexed. Scripts on your Pages address can read
+cookies that your other sites set for the entire domain.
+
 ## Simple cycle: create, publish, edit, revert, delete
 
 Sign in to the Pages site once first (see above): until that sign-in, every
