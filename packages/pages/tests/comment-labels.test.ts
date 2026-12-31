@@ -36,7 +36,7 @@ test('origin labels distinguish people, unknown origin and approvals in both lan
     { text: 'Agent de Maya \u00b7 non validé', title: 'Écrit par une IA, pas encore validé' });
   assert.deepEqual(label('ai', null, 'Maya', '', 'en'),
     { text: 'Maya\u2019s agent \u00b7 not approved', title: 'Written by an AI, not approved yet' });
-  assert.deepEqual(label('ai', null, 'Tu', 'reader', 'fr'),
+  assert.deepEqual(label('ai', null, 'Moi', 'reader', 'fr'),
     { text: 'Ton agent \u00b7 non validé', title: 'Écrit par une IA, pas encore validé' });
   assert.deepEqual(label('ai', null, 'You', 'reader', 'en'),
     { text: 'Your agent \u00b7 not approved', title: 'Written by an AI, not approved yet' });

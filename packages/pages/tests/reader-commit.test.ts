@@ -259,11 +259,11 @@ test('a first comment by an unlabelled reader is shown at once under the reader 
     reviewAnchor:{kind:'block' as const,context:{version:'edition',theme:'light' as const,width:390,height:844,zoom:1},
       container:{path:'#target',points:[]},elements:[]}};
   // The receipt is valid and this reader has no cached label: the row is
-  // shown at once under the reader name (Tu), with no listing, so the
+  // shown at once under the reader name (Moi), with no listing, so the
   // comment stays visible even when the listing keeps failing.
   const first = await client.create(draft);
   assert.equal(first?.body,'First');
-  assert.equal(first?.authorship.author.displayLabel,'Tu');
+  assert.equal(first?.authorship.author.displayLabel,'Moi');
   assert.equal(writes.length,3, 'the comment was still committed exactly once');
 });
 
@@ -307,7 +307,7 @@ test('an edit returns the accepted text and pins the next edit to the new hash',
   assert.ok(created);
   const edited = await client.edit(created.id,'Edited text');
   assert.equal(edited?.body,'Edited text');
-  assert.equal(edited?.authorship.author.displayLabel,'Tu');
+  assert.equal(edited?.authorship.author.displayLabel,'Moi');
   assert.equal(JSON.parse(writes[3]).expected.revisionHash,'revision');
   const again = await client.edit(created.id,'Edited again');
   assert.equal(again?.body,'Edited again');

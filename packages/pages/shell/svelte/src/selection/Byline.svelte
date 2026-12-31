@@ -11,7 +11,7 @@
 
 <div class="byline">
   <Avatar {name} size="sm" tone={mine ? 'category1' : 'category4'} shape="circle"/>
-  <strong>{mine ? $translate('Tu','You') : name}</strong>
+  <strong>{mine ? $translate('Moi','You') : name}</strong>
   <time datetime={message.createdAt} title={date.toLocaleString($locale)}>
     {date.toLocaleString($locale, today ? { timeStyle:'short' } : { dateStyle:'short', timeStyle:'short' })}
   </time>

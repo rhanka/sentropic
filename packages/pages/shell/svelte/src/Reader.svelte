@@ -158,7 +158,7 @@
   const canModerate = $derived(reviewAccess?.canModerate === true && reviewAccess.lifecycle);
   const currentUser = $derived({
     actorId: reviewAccess?.principal ?? '', kind: 'human' as const,
-    displayLabel: $translate('Tu', 'You'), color: '#64748b',
+    displayLabel: $translate('Moi', 'You'), color: '#64748b',
   });
   // Keep the header badge on the distinct open threads of the listing, but
   // report null (loading) until the first listing settles: the pre-listing
