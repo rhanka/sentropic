@@ -328,8 +328,6 @@ test('the repository waits locally, preserves the draft and opens the conductor 
   assert.deepEqual(f.current(), ['depot-1']);
   assert.deepEqual(opens(), ['a']);
   assert.equal(panel.querySelector('p')?.textContent, says('repository.unknown'));
-  assert.equal(panel.querySelector('code')?.textContent, "h2a remote on 'SESSION_NAME' --confirm on");
-  assert.equal(panel.querySelector('button')?.textContent, 'Copier');
   assert.equal(panel.querySelector('h2'), f.root.ownerDocument.activeElement);
 
   f.change({ ...b, role: 'conductor' });
@@ -349,12 +347,10 @@ test('roles missing, disputed roles and an absent workstation only offer actions
   f.line('depot-1').click();
   assert.equal(f.socket.sent.length, before);
   assert.equal(panel.querySelector('p')?.textContent, messages['repository.roles'].en);
-  assert.equal(panel.querySelector('code')?.textContent, 'cluster-mesh portfolio names on');
 
   f.change({ ...a, role: 'conductor' }, { ...b, role: 'conductor' });
   assert.equal(panel.querySelector('p')?.textContent, messages['repository.disputed'].en);
   assert.deepEqual([...panel.querySelectorAll('button')].map(node => node.textContent?.trim()), ['Session a', 'Session b']);
-  assert.equal(panel.querySelector('code'), null);
   assert.equal(f.socket.sent.some(({ t }) => t === 'term.open'), false);
   button(panel, 'Session b').click();
   assert.equal(f.socket.sent.filter(({ t }) => t === 'term.open').at(-1)?.sid, 'b');
@@ -364,6 +360,28 @@ test('roles missing, disputed roles and an absent workstation only offer actions
   assert.equal(panel.querySelector('p')?.textContent, messages['repository.away'].en);
   assert.equal(panel.querySelector('button'), null);
   assert.equal(f.socket.sent.filter(({ t }) => t === 'term.open').length, 1);
+});
+
+test('the repository panel never shows a command or a copy button in its four states', t => {
+  const a = at('a', 0, 1);
+  const b = at('b', 0, 1);
+  const f = page(t, [a, b]);
+  const panel = f.root.querySelector<HTMLElement>('[slot=empty]')!;
+  const check = (message: string) => {
+    assert.equal(panel.hidden, false);
+    assert.equal(panel.querySelector('p')?.textContent, message);
+    assert.equal(panel.querySelector('code, pre'), null);
+    assert.doesNotMatch(panel.textContent!, /Copier/);
+  };
+
+  f.line('depot-1').click();
+  check('Ton poste n’a pas encore donné les rôles.');
+  f.change({ ...a, role: 'reviewer' });
+  check('Aucun conductor partagé pour ce dépôt.');
+  f.change({ ...a, role: 'conductor' }, { ...b, role: 'conductor' });
+  check(says('repository.disputed'));
+  f.away();
+  check(says('repository.away'));
 });
 
 test('a conductor arriving after the user opens another session leaves that conversation in place', t => {

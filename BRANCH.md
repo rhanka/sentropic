@@ -77,6 +77,7 @@
   - [x] Give every repository line a neutral fallback and keep conductor labels off session rows.
   - [x] Show repository guidance, keep the previous draft and open a newly reported conductor.
   - [x] Keep a selected repository panel open through a gap in shared sessions.
+  - [x] Use the revised repository messages, keep heading focus and stack conductor choices on phones.
 - [ ] **Lot 2 — Tests and browser evidence**
   - [x] Update `fleet-ui.test.ts` for structure, labels, search, inactive sessions and seat changes.
   - [x] Update `pane-tree.dom.spec.ts` for disclosure, keyboard focus, activation and keyed updates.
@@ -92,6 +93,7 @@
   - [x] Refresh the relocation digest of the catalogue test after its repository assertions change.
   - [x] Publish the capture fixture’s shares through the workspace that the browser test verifier recognizes.
   - [x] Wait for the conversation to render before capturing it and verify the away repository title uses a muted color.
+  - [x] Check all four repository panels for absent commands and verify the focused heading and phone choice layout.
 - [x] **Lot 3 — Local validation and handoff**
   - [x] Verify the scope, equivalence manifest and candidate archive pin.
   - [x] Verify the production pane and its focus behavior with an isolated Node DOM check.

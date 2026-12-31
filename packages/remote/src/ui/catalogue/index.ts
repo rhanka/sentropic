@@ -25,7 +25,7 @@ import type { ConversationHandle } from '../chat/contract.ts';
 import { mountShell } from '#remote-shell';
 import type { Shortcut } from '../shell/Shell.svelte.js';
 import type { ShellMount } from '#remote-shell';
-import { sessionEmptyState, shareCommand } from './empty.ts';
+import { sessionEmptyState } from './empty.ts';
 import type { SiteConnection } from './empty.ts';
 
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
@@ -190,8 +190,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       name: repository.name,
       ...(repository.away ? { message: 'repository.away' as const }
         : repository.claims.length > 1 ? { message: 'repository.disputed' as const, choices: repository.choices }
-          : repository.rolesReported ? { message: 'repository.unknown' as const, command: shareCommand }
-            : { message: 'repository.roles' as const, command: 'cluster-mesh portfolio names on' }),
+          : { message: repository.rolesReported ? 'repository.unknown' as const : 'repository.roles' as const }),
     };
     catalogue.hush(closed || resuming);
     workspace.dataset.hasSessions = String(catalogue.available);

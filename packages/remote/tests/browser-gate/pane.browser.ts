@@ -140,23 +140,32 @@ for (const width of [390, 1440]) {
       const heading = panel.getByRole('heading', { name: repository, exact: true });
       await heading.waitFor();
       assert.equal(await heading.evaluate(node => node === document.activeElement), true);
-      const oneCommand = async (command: string) => {
-        assert.deepEqual(await panel.locator('code').allTextContents(), [command]);
-        assert.equal(await panel.getByRole('button', { name: 'Copier', exact: true }).count(), 1);
-      };
+      assert.equal(await heading.evaluate(node => getComputedStyle(node).outlineStyle), 'none');
       await panel.getByText(messages['repository.unknown'].fr, { exact: true }).waitFor();
-      await oneCommand("h2a remote on 'SESSION_NAME' --confirm on");
       await shot('no-conductor');
 
       desk.withdraw('fixture-solo');
       await panel.getByText(messages['repository.roles'].fr, { exact: true }).waitFor();
-      await oneCommand('cluster-mesh portfolio names on');
       await shot('roles-not-given');
 
       desk.list(['fixture-child', 'fixture-lead', 'fixture-rival']);
       await panel.getByText(messages['repository.disputed'].fr, { exact: true }).waitFor();
-      assert.deepEqual((await panel.getByRole('button').allTextContents()).sort(), [lead, rival].sort());
-      assert.equal(await panel.locator('code').count(), 0);
+      const choices = panel.getByRole('button');
+      assert.deepEqual((await choices.allTextContents()).sort(), [lead, rival].sort());
+      if (width === 390) {
+        const [first, second] = await choices.evaluateAll(buttons => buttons.map(button => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          return { x, y, width, height };
+        }));
+        const contentWidth = await panel.evaluate(node => {
+          const { paddingLeft, paddingRight } = getComputedStyle(node);
+          return node.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+        });
+        assert.ok(first.height >= 44 && second.height >= 44);
+        assert.ok(first.y + first.height <= second.y);
+        assert.equal(first.x, second.x);
+        assert.ok(Math.abs(first.width - contentWidth) < 1 && Math.abs(second.width - contentWidth) < 1);
+      }
       assert.equal(desk.all('term.open').length, 1);
       await shot('two-conductors');
 

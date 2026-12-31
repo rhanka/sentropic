@@ -24,12 +24,11 @@ export function shellQuoted(value: unknown): string | undefined {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-export const shareCommand = "h2a remote on 'SESSION_NAME' --confirm on";
+const shareCommand = "h2a remote on 'SESSION_NAME' --confirm on";
 
 export interface RepositoryPanel {
   readonly name: string;
   readonly message: MessageKey;
-  readonly command?: string;
   readonly choices?: readonly { readonly id: string; readonly name: string }[];
 }
 
@@ -112,7 +111,7 @@ export function sessionEmptyState(doc: Document, openSession?: (id: string) => v
       setText(title, resuming ? 'terminal.resuming' : missing ? 'empty.none' : available ? 'empty.select' : 'empty.waiting');
       setText(message, resuming ? 'empty.resuming' : missing ?? (available ? 'empty.open' : 'empty.share'));
     }
-    commands = repository ? repository.command : steps?.join('\n') ?? (visible && !resuming && !missing && !available ? shareCommand : undefined);
+    commands = repository ? undefined : steps?.join('\n') ?? (visible && !resuming && !missing && !available ? shareCommand : undefined);
     // Drawn again only for something else: a person can be reading these commands, or selecting them.
     const next = JSON.stringify([localeOf(doc), commands, visible, repository?.choices]);
     if (next === drawn) return;
@@ -123,7 +122,7 @@ export function sessionEmptyState(doc: Document, openSession?: (id: string) => v
     const shown: HTMLElement[] = steps ? [says('empty.lines'), block(steps), copy, feedback, says('empty.redo'), says('empty.shareAgain'), block([shareCommand])]
       : commands === undefined ? [] : [block([commands], false), copy, feedback];
     if (visible && repository?.choices?.length) {
-      const choices = make('div', 'st-filterBar');
+      const choices = make('div', 'st-filterBar remote-repository-choices');
       for (const { id, name } of repository.choices) action(choices, { text: name }, () => openSession?.(id));
       shown.push(choices);
     }

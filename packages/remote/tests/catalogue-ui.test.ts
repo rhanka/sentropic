@@ -288,6 +288,7 @@ test('an empty list always says why, and what to do next', async t => {
   socket.emit({ ...snapshotEnd(1, 'desk', 'a'), ...nothing });
   assert.ok(said().endsWith(restart));
   assert.equal(panel.querySelector('code')!.textContent, "h2a remote on 'SESSION_NAME' --confirm on");
+  assert.equal(button(panel, 'Copy').textContent, 'Copy');
 
   // Its workstation leaves: what it shared stays on screen, and nothing opens on it.
   socket.emit(snapshotPart(2, 'desk', 'b', [work]));

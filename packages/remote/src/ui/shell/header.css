@@ -80,6 +80,7 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 #remote-root .remote-text { flex: 1 0 100%; display: grid; justify-items: start; gap: var(--st-spacing-2); }
 #remote-root .remote-text p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 #remote-root aside > .st-filterBar:not(:has(button:not([hidden]), p:not(:empty))) { display: none; }
+#remote-root [slot=empty] h2.st-empty-state__title[tabindex="-1"]:focus { outline: none; }
 @media (min-width: 768px) {
   #remote-root st-chat-code-workspace[data-rail=false] {
     grid-template-columns: 20rem minmax(0, 1fr);
@@ -89,6 +90,9 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   #remote-root :is(.st-appShell__topChrome, aside > .st-filterBar, [slot=empty], .remote-guide, main.st-appShell) .st-button {
     min-block-size: 44px;
   }
+  #remote-root [slot=empty] .remote-repository-choices,
+  #remote-root [slot=empty] .remote-repository-choices > .st-button { inline-size: 100%; }
+  #remote-root [slot=empty] .remote-repository-choices { flex-direction: column; }
   #remote-root st-chat-code-workspace[data-drawer=true] > aside {
     grid-area: 1 / 1 / -1 / -1;
     background: transparent;

@@ -154,12 +154,12 @@ export const messages = {
   'repository.away': { en: 'Workstation away.', fr: 'Poste absent.' },
   'repository.disputed': { en: 'Two sessions say they are the conductor.', fr: 'Deux sessions se disent conductor.' },
   'repository.unknown': {
-    en: 'No known conductor among your shared sessions. To share one, on your workstation:',
-    fr: 'Aucun conductor connu parmi tes sessions partagées. Pour en partager un, sur ton poste :',
+    en: 'No shared conductor for this repository.',
+    fr: 'Aucun conductor partagé pour ce dépôt.',
   },
   'repository.roles': {
-    en: 'Your workstation has not given the roles yet. On your workstation:',
-    fr: 'Ton poste n’a pas encore donné les rôles. Sur ton poste :',
+    en: 'Your workstation has not given the roles yet.',
+    fr: 'Ton poste n’a pas encore donné les rôles.',
   },
   'sessions.title': { en: 'Sessions', fr: 'Sessions' },
   'sessions.close': { en: 'Close', fr: 'Fermer' },
