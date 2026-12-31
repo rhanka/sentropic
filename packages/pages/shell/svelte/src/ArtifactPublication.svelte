@@ -2,8 +2,8 @@
   import { onMount, tick } from 'svelte';
   import { Alert, Button, Input, Link, Modal } from '@sentropic/design-system-svelte';
   import type { PageSummary } from '../../../core/src/ports/pages.ts';
-  import { bundleError } from '../../../core/src/ports/profile.ts';
-  import { artifactPublication, pageError } from './api.ts';
+  import { bundleIssue } from '../../../core/src/ports/profile.ts';
+  import { artifactPublication, bundleMessage, pageError } from './api.ts';
   import { locale, translate } from './locale.ts';
   import ConfirmationDialog from './ConfirmationDialog.svelte';
   import PublishVersion from './PublishVersion.svelte';
@@ -16,15 +16,6 @@
     onclose: () => void;
     onpublished: (url?: string, fresh?: PageSummary) => void;
   } = $props();
-  const bundleErrorsFrench: Record<string, string> = {
-    'A release can contain up to 120 files.': 'Une version peut contenir jusqu’à 120 fichiers.',
-    'File path is outside pages-site.v2.': 'Ce chemin de fichier n’est pas accepté.',
-    'File paths must be unique.': 'Chaque fichier doit avoir un chemin distinct.',
-    'File type is outside pages-site.v2.': 'Ce type de fichier n’est pas accepté.',
-    'A file can be up to 32 MiB.': 'Un fichier peut peser jusqu’à 32 Mo.',
-    'A release can be up to 64 MiB.': 'Une version peut peser jusqu’à 64 Mo.',
-    'Add index.html before publishing.': 'Ajoute un fichier index.html avant de publier.',
-  };
   let title = $state('');
   let binding = '';
   let upload = $state<{ artifactId: string; pageSessionId: string; url: string; head: string | null; key: string }>();
@@ -34,7 +25,7 @@
   let error = $state('');
   let reverting = $state<{ target: string; head: string | null }>();
   let revertOpener: HTMLButtonElement | undefined;
-  const validation = $derived(assets ? bundleError(assets.map(({ mimeType, ...asset }) => ({ ...asset, mime: mimeType })), true) : '');
+  const validation = $derived(assets && bundleIssue(assets.map(({ mimeType, ...asset }) => ({ ...asset, mime: mimeType })), true));
 
   async function run(action: () => Promise<void>) {
     if (busy) return;
@@ -136,7 +127,7 @@
     </div>
     {#if assets}
       <ul>{#each assets as asset (asset.uploadId)}<li>{asset.path}</li>{/each}</ul>
-      {#if validation}<Alert title={$locale === 'fr' ? bundleErrorsFrench[validation] ?? 'Vérifie les fichiers avant de publier.' : validation} />{/if}
+      {#if validation}<Alert title={bundleMessage(validation, $locale) ?? validation.message} />{/if}
       <Button onclick={publish} disabled={busy || !!validation}>{$translate('Publier', 'Publish')}</Button>
     {/if}
   {:else}

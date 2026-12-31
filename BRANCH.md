@@ -50,7 +50,7 @@
 - [ ] Run the nginx contract, pages, files and load tests, including cut bodies, 500 slow readers and CPU at 200m.
 - [x] Stream gzip after the Pages rights check and insertion, within byte and concurrency limits.
 - [ ] Check raw-stream, raw-stream-http and public-serve.
-- [ ] Return structured invalid-bundle errors and localize them on the three screens.
+- [x] Return structured invalid-bundle errors and localize them on the three screens.
 - [ ] Check v0-ports, v0-server, page-list, static-page and plain-screens.
 - [x] Open the merge-train draft before remote qualification.
 - [ ] Record CI evidence.

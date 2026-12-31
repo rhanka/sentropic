@@ -133,7 +133,7 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
         await stageFiles({ name: 'notes.html', mimeType: 'text/html', buffer: Buffer.from('<p>Draft</p>') });
         await staging.getByText('Uploaded notes.html').waitFor();
         await upload.getByRole('button', { name: 'Review files' }).click();
-        await upload.getByText('Add index.html before publishing.').waitFor();
+        await upload.getByText('ZIP is missing index.html at its root').waitFor();
         assert.equal(await upload.getByRole('button', { name: 'Publish page' }).isDisabled(), true);
         assert.equal(hosts.releases.size, 0);
         assert.equal(hosts.publishCalls, 0);

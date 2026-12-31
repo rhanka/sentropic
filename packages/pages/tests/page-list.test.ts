@@ -129,7 +129,9 @@ async function compactList(t: TestContext, account: AccountOptions, width: numbe
         return route.fulfill({ json: { output: { currentReleaseId: 'current', versions: [], nextCursor: null } } });
       case '/api/artifacts_list_access': return route.fulfill({ json: [] });
       case '/upload/publish':
-        if (rejectUpload) return route.fulfill({ status: 422, json: { code: 'invalid_bundle' } });
+        if (rejectUpload) return route.fulfill({ status: 400, json: {
+          code: 'invalid_bundle', reason: 'file-content', path: 'index.html', message: 'File content does not match its type.',
+        } });
         if (!new URL(route.request().url()).searchParams.has('pageId')) rows = [...rows, fresh];
         return route.fulfill({ json: { artifactId: fresh.id, url: site + '/p/' + fresh.id } });
       case '/api/artifacts_delete':
@@ -247,7 +249,7 @@ test('publishing keeps errors and limits in the dialog and puts the new page fir
   await files.setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Fresh page</h1>') });
   const submit = dialog.getByRole('button', { name: 'Publish', exact: true });
   await submit.press('Enter');
-  await dialog.getByText(/Invalid file. ZIPs need an index.html/).waitFor();
+  await dialog.getByText('File is damaged or misnamed: index.html').waitFor();
   assert.equal(await submit.evaluate(node => node === document.activeElement), true);
   assert.equal(await title.inputValue(), 'Fresh page');
   allowUpload();
@@ -266,7 +268,7 @@ test('switching upload methods clears the failed single-file attempt', async t =
   await form.getByRole('textbox', { name: 'Title' }).fill('Fresh page');
   await form.locator('input[type=file]').setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Fresh page</h1>') });
   await form.getByRole('button', { name: 'Publish', exact: true }).press('Enter');
-  const error = form.getByText(/Invalid file. ZIPs need an index.html/);
+  const error = form.getByText('File is damaged or misnamed: index.html');
   await error.waitFor();
   await separate.press('Enter');
   await form.getByRole('button', { name: 'Prepare upload' }).waitFor();
