@@ -1,7 +1,8 @@
 import { ExchangeError, type ExchangeErrorCode } from './types.js';
 
 export type Fields = Record<string, unknown>;
-export const bytes = (value: string): number => new TextEncoder().encode(value).length;
+const encoder = new TextEncoder();
+export const bytes = (value: string): number => encoder.encode(value).length;
 export const hidden = /[\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u3164\uffa0]/u;
 const controls = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Cs}]/u;
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
