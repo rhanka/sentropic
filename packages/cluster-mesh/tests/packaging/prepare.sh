@@ -309,7 +309,11 @@ fi
 mkdir -p "$work/selected"
 cp "$fixtures/selected/package.json" "$work/selected/"
 cp "$fixtures/selected/package-lock.json" "$work/selected/committed-lock.json"
-cp "$fixtures/selected/package-lock.json" "$work/selected/package-lock.json"
+# Resolve the local Comments tarball anew so npm records its integrity in the working lock.
+node -e 'const fs = require("node:fs"); const lock = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  delete lock.packages["node_modules/@sentropic/comments"];
+  fs.writeFileSync(process.argv[2], JSON.stringify(lock, null, 2) + "\n");' \
+  "$work/selected/committed-lock.json" "$work/selected/package-lock.json"
 artifacts_spec="file:$artifacts_tgz"
 auth_ui_spec="file:$auth_ui_tgz"
 # Lock refresh retains the registry/verified-sibling contract of check-lock-integrity.mjs.

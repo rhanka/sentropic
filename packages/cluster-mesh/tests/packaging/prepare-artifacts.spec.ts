@@ -184,6 +184,9 @@ if (args[0] === 'pack') {
     expect(satisfiesRange(candidate.version, range)).toBe(true);
     const commentsArchive = join(work, `sentropic-comments-${candidate.version}.tgz`);
     expect(dependencies('selected')[comments]).toBe(`file:${commentsArchive}`);
+    const lock = (name: string) => JSON.parse(readFileSync(join(work, 'selected', name), 'utf8')).packages;
+    expect(lock('committed-lock.json')[`node_modules/${comments}`].version).toBe(candidate.version);
+    expect(lock('package-lock.json')[`node_modules/${comments}`]).toBeUndefined();
     expect(dependencies('latest')[comments]).toBe(`file:${commentsArchive}`);
     const packedComments = JSON.parse(execFileSync('tar', ['-xOf', commentsArchive, 'package/package.json'], { encoding: 'utf8' }));
     expect({ name: packedComments.name, version: packedComments.version }).toEqual({ name: comments, version: candidate.version });
