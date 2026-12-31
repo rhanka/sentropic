@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.40
+
+- Accept real mp4 and avif files: the ISO-BMFF check now looks for `ftyp` at byte 4 (after the
+  box size) with the major brand at byte 8, whatever its case.
+
 ## 0.2.39
 
 - Add a private nginx location for gzip-eligible whole text files.

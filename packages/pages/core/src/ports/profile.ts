@@ -23,6 +23,7 @@ export function assetMime(path: string): string {
     case 'ico': return 'image/x-icon';
     case 'png': return 'image/png';
     case 'woff2': return 'font/woff2';
+    case 'webm': return 'video/webm';
     default: return '';
   }
 }
