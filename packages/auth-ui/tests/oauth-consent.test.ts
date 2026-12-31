@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createDefaultOAuthConsentLabels,
   createFrenchOAuthConsentLabels,
+  describeOAuthScope,
   type OAuthConsentTransport,
 } from '../src/index.js';
 
@@ -35,16 +36,35 @@ describe('OAuth consent contracts', () => {
     const french = createFrenchOAuthConsentLabels();
 
     expect(labels.title).toBe('Authorize application');
-    expect(labels.offlineContinuation).toContain('15 days');
-    expect(labels.offlineWithdrawal).toContain('all');
+    expect(labels.offlineContinuation)
+      .toBe('This application can continue for 15 days, even after you close your browser.');
+    expect(french.offlineContinuation)
+      .toBe('Cette application pourra continuer pendant 15 jours, même si vous fermez votre navigateur.');
+    expect([labels.technicalDetailsLabel, french.technicalDetailsLabel])
+      .toEqual(['Technical details', 'Détails techniques']);
     expect(labels.defaultAudienceLabel).toContain('Default');
     expect(labels.approve).toBe('Allow');
     expect(labels.scopeDescriptions.email).toContain('email');
-    expect(labels.scopeDescriptions['immo:artifacts:read']).toContain('Immo artifacts');
-    expect(labels.scopeDescriptions['immo:artifacts:write']).toContain('Immo artifacts');
     expect(french.deny).toBe('Refuser');
     expect(french.scopeDescriptions.profile).toContain('profil');
-    expect(french.scopeDescriptions['immo:artifacts:read']).toContain('artefacts');
-    expect(french.scopeDescriptions['immo:artifacts:write']).toContain('artefacts');
+  });
+
+  it.each([
+    ['pages:artifacts:read', 'Lire vos pages et leurs commentaires.', 'Read your pages and their comments.'],
+    ['pages:artifacts:write', 'Publier et modifier vos pages, et y écrire des commentaires.',
+      'Publish and edit your pages, and write comments on them.'],
+    ['immo:artifacts:read', 'Lire vos pages Immo.', 'Read your Immo pages.'],
+    ['immo:artifacts:write', 'Créer et modifier vos pages Immo.', 'Create and edit your Immo pages.'],
+    ['other:scope', 'Autre accès demandé : other:scope', 'Other access requested: other:scope'],
+    ['constructor', 'Autre accès demandé : constructor', 'Other access requested: constructor'],
+  ])('describes the scope %s in both languages', (scope, french, english) => {
+    expect(describeOAuthScope(createFrenchOAuthConsentLabels(), scope)).toBe(french);
+    expect(describeOAuthScope(createDefaultOAuthConsentLabels(), scope)).toBe(english);
+  });
+
+  it('keeps the other descriptions when a host changes one', () => {
+    const labels = createFrenchOAuthConsentLabels({ scopeDescriptions: { profile: 'Votre nom.' } });
+    expect(describeOAuthScope(labels, 'profile')).toBe('Votre nom.');
+    expect(describeOAuthScope(labels, 'openid')).toBe('Confirmer votre identité avec ce compte.');
   });
 });

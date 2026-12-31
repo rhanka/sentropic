@@ -1,141 +1,158 @@
-# Feature: Remote chat attachments, with the limits and suspension of cluster-mesh 0.57.0
+# Feature: Sign-in for invited persons and command-line agents
 
 ## Objective
-- [x] Deliver the workstation, site and conversation page attachment contract.
+- [ ] Prove that one public client can be switched off by a normal registration.
+- [ ] Bound Auth calls with limits shared by every caller.
+- [ ] Say each access in plain words on the consent screen.
+- [ ] Let any command-line agent sign in to the Pages MCP server.
 
 ## Scope / Guardrails
-- [x] Work in `tmp/remote-attach` on `feat/remote-attach-workstation` from `52a9e8adea`.
-- [x] Use isolated host tests and select the installed harness scope target with `ENV=test-ci10-b`.
-- [x] Leave the live trial and integration to the conductor.
+- [x] No migration and no new dependency.
+- [x] Make-only workflow, no direct Docker commands, `ENV=<env>` last in every command.
+- [x] Work in an isolated worktree, never in the root workspace.
+- [ ] Tests run only on `ENV=test-*` databases, never on `ENV=dev`.
+- [x] All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `packages/cluster-mesh/**`, `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (0.57.0)
-  - [x] `packages/remote/equivalence.json`, `packages/remote/package*.json`, `packages/remote/src/ui/ds/{contract,reading}.ts`, `packages/remote/tests/**` (Markdown)
-  - [x] `packages/cluster-mesh/src/trunk/index.ts`
-  - [x] `packages/cluster-mesh/src/trunk/session-*.ts`
-  - [x] `packages/cluster-mesh/src/workstation/conversation/claude-turns.ts`
-  - [x] `packages/cluster-mesh/src/workstation/conversation/index.ts`
-  - [x] `packages/cluster-mesh/src/workstation/conversation/session-file-text.ts`
-  - [x] `packages/cluster-mesh/src/workstation/conversation/wire-screen.ts`
-  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/file-*.ts`
-  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/service.ts`
-  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/terminal-*.ts`
-  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/trunk-client.ts`
-  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/types.ts`
-  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/up-native-effects.ts`
-  - [x] `packages/cluster-mesh/tests/workstation/conversation/session-file-proof.spec.ts`
-  - [x] `packages/cluster-mesh/tests/workstation/remote-agent/session-files-*.ts`
-  - [x] `packages/auth-ui/tests/**` (inherited merge)
-  - [x] `packages/pages/**` (inherited merge)
-  - [x] `apps/instance/deploy/OPERATOR.md` (inherited merge)
-  - [x] `apps/instance/uses/pages.ts` (inherited merge)
-  - [x] `apps/joint/src/config.ts` (inherited merge)
-  - [x] `.github/workflows/ci.yml`
-  - [x] `packages/remote/src/broker/**`
-  - [x] `packages/remote/src/audit/broker.ts`
-  - [x] `packages/remote/src/chat/**`
-  - [x] `packages/remote/src/main.ts`
-  - [x] `packages/remote/src/server/**`
-  - [x] `packages/remote/src/ui/**`
-  - [x] `packages/remote/tests/**`
-  - [x] `packages/remote/equivalence.json`
+  - [x] `api/package-lock.json`
+  - [x] `api/src/config/env.ts`
+  - [x] `api/src/middleware/auth-rate-limiters.ts`
+  - [x] `api/src/routes/auth/oauth.ts`
+  - [x] `api/src/routes/namespaces/auth/cm-email.ts`
+  - [x] `api/src/routes/namespaces/auth/cm-http.ts`
+  - [x] `api/src/routes/namespaces/auth/cm-magic-link.ts`
+  - [x] `api/src/routes/namespaces/auth/cm-registration.ts`
+  - [x] `api/src/routes/namespaces/session-device.ts`
+  - [x] `api/src/scripts/oauth-register-client.ts`
+  - [x] `api/src/services/auth/consent-store-adapter.ts`
+  - [x] `api/src/services/auth/oauth-client-seed.ts`
+  - [x] `api/src/services/device-code-store.ts`
+  - [x] `api/src/services/identity/cm-mail-quota.ts`
+  - [x] `api/src/utils/client-ip.ts`
+  - [x] `api/src/utils/numeric-code.ts`
+  - [x] `api/tests/api/auth/cm-code-answers.test.ts`
+  - [x] `api/tests/api/auth/cm-mail-quota.test.ts`
+  - [x] `api/tests/api/auth/idp-magic-link-continuation.test.ts`
+  - [x] `deploy/k8s/base/37-oauth-register-service-client-job.yaml`
+  - [x] `api/tests/api/auth/cm-registration-flow.test.ts`
+  - [x] `api/tests/api/auth/oauth-client-switch-off.test.ts`
+  - [x] `api/tests/api/auth/oauth-pending-admin-approval-token.test.ts`
+  - [x] `api/tests/api/auth/oauth-refresh.integration.test.ts`
+  - [x] `api/tests/api/auth/oauth-shared-client-renewal.test.ts`
+  - [x] `api/tests/api/auth/oauth-wellknown.test.ts`
+  - [x] `api/tests/api/auth/registration.test.ts`
+  - [x] `api/tests/api/auth/remote-revocation.test.ts`
+  - [x] `api/tests/api/cluster-mesh-memory.test.ts`
+  - [x] `api/tests/limit/rate-limiting.test.ts`
+  - [x] `api/tests/unit/auth-rate-limit-disabled.test.ts`
+  - [x] `api/tests/unit/auth-rate-limiters.test.ts`
+  - [x] `api/tests/unit/auth/cm-preprod-idp-runtime.test.ts`
+  - [x] `api/tests/unit/client-ip.test.ts`
+  - [x] `api/tests/unit/device-code-store.test.ts`
+  - [x] `api/tests/unit/device-route.test.ts`
+  - [x] `api/tests/unit/numeric-code.test.ts`
+  - [x] `api/tests/unit/oauth-register-client.test.ts`
+  - [x] `api/tests/unit/oauth-state-secret.test.ts`
+  - [x] `apps/auth-idp/web/package-lock.json`
+  - [x] `deploy/k8s/base/36-oauth-register-client-job.yaml`
+  - [x] `docs/oauth-client-rotation.md`
+  - [x] `package-lock.json`
+  - [x] `packages/auth-hono/CHANGELOG.md`
+  - [x] `packages/auth-hono/package.json`
+  - [x] `packages/auth-hono/src/oauth/audit.ts`
+  - [x] `packages/auth-hono/src/oauth/authorize-handler.ts`
+  - [x] `packages/auth-hono/src/oauth/redirect-utils.ts`
+  - [x] `packages/auth-hono/src/oauth/wellknown-handler.ts`
+  - [x] `packages/auth-hono/tests/oauth-audit.test.ts`
+  - [x] `packages/auth-hono/tests/oauth-authorize.test.ts`
+  - [x] `packages/auth-hono/tests/oauth-resource-indicator.test.ts`
+  - [x] `packages/auth-hono/tests/oauth/authorize-offline-access.test.ts`
+  - [x] `packages/auth-hono/tests/oauth/callback-id-redirect.test.ts`
+  - [x] `packages/auth-ui/README.md`
+  - [x] `packages/auth-ui/package.json`
+  - [x] `packages/auth-ui/src/components/AuthDevicePair.svelte`
+  - [x] `packages/auth-ui/src/components/AuthDevices.svelte`
+  - [x] `packages/auth-ui/src/components/AuthFederationVerifyEmail.svelte`
+  - [x] `packages/auth-ui/src/components/AuthLinkedIdentities.svelte`
+  - [x] `packages/auth-ui/src/components/AuthLogin.svelte`
+  - [x] `packages/auth-ui/src/components/AuthMagicLinkVerify.svelte`
+  - [x] `packages/auth-ui/src/components/AuthRegister.svelte`
+  - [x] `packages/auth-ui/src/components/OAuthConsent.svelte`
+  - [x] `packages/auth-ui/src/errors.ts`
+  - [x] `packages/auth-ui/src/labels.ts`
+  - [x] `packages/auth-ui/src/oauth-consent.ts`
+  - [x] `packages/auth-ui/src/transport-fetch.ts`
+  - [x] `packages/auth-ui/src/types.ts`
+  - [x] `packages/auth-ui/tests/login-screen.test.ts`
+  - [x] `packages/auth-ui/tests/oauth-consent-rendering.test.ts`
+  - [x] `packages/auth-ui/tests/oauth-consent.test.ts`
+  - [x] `packages/auth-ui/tests/transport-fetch.test.ts`
+  - [x] `packages/pages/server/adapters/oidc.ts`
+  - [x] `packages/pages/tests/artifact-sharing-reader.test.ts`
+  - [x] `packages/pages/tests/v0-oidc.test.ts`
+  - [x] `spec/SPEC_EVOL_IDP_OAUTH_REFRESH_TOKEN.md`
+  - [x] `ui/nginx/default.conf`
+  - [x] `ui/package-lock.json`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
-  - [x] `.track/**`
-  - [x] `tmp/conductor-perf/**`
   - [x] `plan/NN-BRANCH_*.md`
-  - [x] `packages/cluster-mesh/package.json`
-- [x] **Conditional Paths**:
+- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - [x] `api/drizzle/**`
   - [x] `.github/workflows/**`
-- [x] **Exception process**:
-  - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
+- [x] **Exception process**: no exception declared.
 
 ## Feedback Loop
-
-- [x] Defer the release entry to the workstation handoff when the package changelog has no Unreleased heading.
-- [ ] Qualify the provisional attachment types in the permitted tool sessions during B0.
-- [x] `BR1414-EX1`: `packages/pages/server/router.ts`, `packages/pages/server/app.ts`; reason: the follow address and its wiring (counter, service, comments option) live there; impact: routing and construction only, no other route changes; rollback: revert the wiring lines.
-- [x] `BR1414-EX2`: `packages/pages/docs/mcp.md`; reason: the document of the tools must name `waiting` and the follow tool; impact: text only; rollback: revert.
-- [x] `BR1414-EX3`: `packages/pages/deploy/v1/k8s/base/ingress.yaml`; reason: the follow address is public on the site host like `api/comments`, which the same rule already lists; impact: one `api/follow` alternative in that rule only, overlays replace the host argument unchanged; rollback: remove the alternative.
-- [x] `BR1414-EX4`: `packages/pages/shell/svelte/src/**`; reason: the reader shows who listens and the stop (screens S6); impact: one line under the panel title and one repeated question; rollback: revert the shell commits.
-- [x] `BR1414-EX5`: `apps/joint/src/config.ts`, `apps/instance/uses/pages.ts`; reason: the operator must be able to set `PAGES_FOLLOW_SENDING`; impact: one accepted name in each list; rollback: remove it.
-- [x] `BR1414-EX6`: `packages/pages/Makefile`, `.github/workflows/ci.yml`; reason: the `comment-follow-screenshots` artifact of the database gate, as for public access; impact: opt-in `PAGES_FOLLOW_SCREENSHOTS=1` only; rollback: remove the two blocks and the upload step.
-- [x] `BR1414-EX7`: `packages/remote/tests/repository/ci-workflow.repo-test.ts`; reason: the pipeline contract test compares the whole `test-pages-db` command, which now carries `PAGES_FOLLOW_SCREENSHOTS=1` (EX6); impact: one expected command string only; rollback: remove the variable from the workflow and this line together.
-- [x] `BR1414-EX8`: `packages/remote/src/ui/chat/**`, `packages/remote/tests/browser-gate/**`; reason: the Design System points on the Remote question card ship in the same image; impact: spacing, alignment and button width only; rollback: revert the merge of `fix/remote-bar-look`.
-- [x] `BR1414-EX9`: `.github/workflows/ci.yml`; reason: `ci-capacity-receipts` waited for a runner in a cancelled run and held the next one; impact: no receipt for a cancelled run; rollback: remove the `!cancelled()` condition.
-- [x] `BR1414-EX10`: `apps/instance/deploy/OPERATOR.md`; reason: the operator must know the exact value and the rollback of `PAGES_FOLLOW_SENDING`; impact: text only; rollback: revert.
-- [x] BR057-EX1: the PostgreSQL lane of the CI also runs `tests/security-`. Reason: the limits and strikes must be proved on real PostgreSQL. Impact: one more scope in an existing lane. Rollback: remove the line.
+- [ ] `attention`: read, then write the `pages-mcp` and agy rows on each tier before the new image.
+- [ ] `attention`: merge the branch `docs/pages-mcp-agents` only after the rows and the image.
+- [ ] `attention`: roll out the Pages image of this branch with the Auth image, so that both keep the page for two hours.
 
 ## AI Flaky tests
-
-- [x] Use synthetic sessions and files for offline verification.
+- [x] No model call in this branch.
 
 ## Orchestration Mode (AI-selected)
-
-- [x] **Mono-branch + cherry-pick** (one workstation lane for conductor integration).
+- [x] **Mono-branch + cherry-pick**
+- [ ] **Multi-branch**
+- [x] Rationale: the lots share the same Auth files and one final test cycle.
 
 ## UAT Management (in orchestration context)
-
-- [ ] Qualify a picture and a PDF from the phone in Claude and Codex after the site and page lots land.
+- [ ] **Mono-branch**: UAT on the integrated branch, listed in Lot N-2.
 
 ## Plan / Todo (lot-based)
-- [ ] **0.57.0**: publish limits, suspension, publish client and attachments together (`feat/cluster-mesh-security` merged; its lots are done).
-- [x] Markdown of the assistant shown in the Remote conversation, bounded and plain text when a section costs too much.
-
-- [x] **Lot 0 — Baseline and constraints**
-  - [x] Read repository rules, the attachment contract and the branch template. Verify the branch with harness.
-- [x] **Lot 1 — Wire and storage**
-  - [x] Define and validate file and options records in `src/trunk/session-files.ts` and `src/trunk/session-options.ts`.
-  - [x] Identify supported formats without decoding images or unpacking Office files.
-  - [x] Anchor storage and cleanup in private runtime directories.
-  - [x] Admit bounded uploads and validate their bytes before keeping them.
-  - [x] Stream pieces into private directories, identify formats and apply limits and retention.
-- [x] **Lot 2 — Workstation conversation**
-  - [x] Gate uploads and options on the conversation and its control lease.
-  - [x] Build the attached message, protect retries and project transcript proof.
-  - [x] Define the tool policy, terminal line and public transcript text.
-  - [x] Integrate attachment references and retries into the native input and acknowledgement path.
-  - [x] Route attachment extensions through the open conversation and its outbound record filter.
-  - [x] Recheck attachment availability at dispatch and clean ended shares across agent restarts.
-  - [x] Settle completed uploads once and discard pieces already in flight on an idempotent replay.
-  - [x] Require memory-backed storage and recheck available space before keeping a file.
-- [x] **Lot 3 — Focused verification and handoff**
-  - [x] Verify ordering, digests, private storage, quotas and attachment identity in `session-files-store.spec.ts`.
-  - [x] Verify file headers, expiry, interrupted uploads and restart cleanup in `session-files-cleanup.spec.ts`.
-  - [x] Verify typed lines, retries and control loss in `session-files-input.spec.ts`.
-  - [x] Verify conversation options and transcript projection in `session-file-proof.spec.ts`.
-  - [x] Verify the production encoder path, idempotent replay and lost control in `session-files-link.spec.ts`.
-  - [x] Pass the five attachment specs and the existing `link.spec.ts`, `terminal-gate.spec.ts` and `masking-wire.spec.ts` regressions.
-  - [x] Record the site handoff, evidence and live checks in `ATTACH-B1.md`.
-- [x] **Integration** — Merge the local Pages comments and composer baseline.
-- [x] **B2 — Site**
-  - [x] Carry the options announcement to the conversation feed.
-  - [x] Stream the upload under the message authorization and control lease.
-    - [x] Implement bounded piece streaming and cancellation.
-    - [x] Bind uploads to one live controller, offer and session.
-  - [x] Pass ordered attachment identifiers on the existing message path.
-  - [x] Exercise route, transport and message limits with synthetic requests.
-- [ ] **B3 — Conversation page**
-  - [x] Add file selection, preparation and session drafts to the composer.
-    - [x] Prepare browser-safe images and retain files in the session draft.
-    - [x] Keep file selection and refusal state with the current draft.
-  - [x] Upload on Send and preserve the draft and identifiers across retries.
-    - [x] Read offers on the existing stream and keep identifiers on the first input record.
-    - [x] Take control before uploading and retain the ordered receipts for same-epoch retries.
-  - [x] Match the conversation echo and render file receipts.
-    - [x] Match ordered names and recover attachment labels from the transcript.
-  - [x] Add browser gate coverage for both widths and themes.
-  - [x] Verify attachment-only messages, refusal recovery and same-epoch retry without a browser.
-  - [x] Compile the changed components with the pinned Svelte compiler.
-  - [x] Verify the localization and relocation checks.
-  - [ ] Run the browser gate and capture screenshots at 390 and 1440 pixels in light and dark.
-- [x] **Attachment review**
-  - [x] Scope the upload deadline to outstanding pieces and preserve a settled receipt.
-  - [x] Return a retryable refusal for unexpected storage errors and verify that an invalid storage root leaves its target untouched.
-  - [x] Verify that replay carries the same text for a real file send and a matching typed suffix, preserving reload labels.
-  - [x] Keep independently editable type lists in one tool table and exercise the composer without an offer.
-- [x] **Integration** — Merge the Pages follow head at `59eddb3b83` and retain both branch scopes.
+- [x] **Lot 1 — Switch-off of one public client**
+  - [x] Test: `api/tests/api/auth/oauth-client-switch-off.test.ts`.
+  - [x] Runbook: off and restore for both rows, `pages-mcp` and agy.
+  - [x] Registration Job sized for 256Mi of memory.
+- [x] **Lot 2 — Shared limits and invited sign-in**
+  - [x] General, sign-in, mail and code-answer caps shared by every caller.
+  - [x] List of providers counted in the general cap only.
+  - [x] Mail count per mailbox and day, only for admitted requests.
+  - [x] Limits on code answers, registration and device approvals.
+  - [x] Late sign-in brought back to its page.
+  - [x] Two hours to sign in; ten minutes for the consent step and a forced new sign-in.
+  - [x] Resource checked on return from the sign-in, as the scopes are.
+  - [x] Tests: `oauth-authorize.test.ts`, `oauth-resource-indicator.test.ts`, `oauth-state-secret.test.ts`.
+- [x] **Lot 3 — Consent texts**
+  - [x] Each access shown once, in French and English; technical details folded.
+  - [x] Waits and refusals shown in the language of the page.
+- [x] **Lot 4 — Any command-line agent can sign in**
+  - [x] One callback id accepted at the end of a registered loopback address.
+  - [x] Renewal announced; `offline_access` ignored without the right.
+  - [x] Renewals of the other agents kept after a covered approval.
+- [ ] **Lot N-2** UAT
+  - [ ] An invited person signs in and opens the shared page.
+  - [ ] Each command-line agent signs in, then renews after one hour.
+- [x] **Lot N-1 — Docs consolidation**
+  - [x] Specification aligned with the consent screen and the renewal rules.
+- [ ] **Lot N — Final validation**
+  - [ ] `make typecheck-api ENV=test-ci-api` and `make lint-api ENV=test-ci-api`
+  - [ ] `make test-api-unit SCOPE="tests/unit/auth-rate-limiters.test.ts tests/unit/oauth-state-secret.test.ts" ENV=test-ci-api`
+  - [ ] `make test-api-endpoints SCOPE="tests/api/auth/cm-mail-quota.test.ts tests/api/auth/oauth-client-switch-off.test.ts tests/api/auth/idp-magic-link-continuation.test.ts" ENV=test-ci-api`
+  - [ ] `make test-auth-hono ENV=test-ci-api` and `make test-auth-ui ENV=test-ci-api`
+  - [x] Bumped `packages/auth-hono` to 0.19.9 and `packages/auth-ui` to 0.9.7.
+  - [ ] Final gate step 1: create or update the PR with this file as its body.
+  - [ ] Final gate step 2: branch CI green on that PR.
+  - [ ] Final gate step 3: after UAT and CI, commit the removal of `BRANCH.md`, push and merge.

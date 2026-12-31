@@ -76,17 +76,18 @@ describe('host OAuth refresh HTTP integration', () => {
     await db.delete(oauthClients).where(eq(oauthClients.clientId, clientId));
     await cleanupAuthData();
   });
-  it('should advertise refresh only for an opted-in client through both host discovery endpoints', async () => {
+  it('should advertise refresh without client_id and for an opted-in client through both host discovery endpoints', async () => {
     for (const path of ['openid-configuration', 'oauth-authorization-server']) {
       const url = `http://localhost:9197/.well-known/${path}`;
       const eligible = await app.request(`${url}?client_id=${clientId}`);
       expect(eligible.status).toBe(200);
       expect((await eligible.json()).grant_types_supported).toContain('refresh_token');
-      for (const query of ['', '?client_id=unknown-client']) {
-        const denied = await app.request(`${url}${query}`);
-        expect(denied.status).toBe(200);
-        expect((await denied.json()).grant_types_supported).not.toContain('refresh_token');
-      }
+      const general = await (await app.request(url)).json();
+      expect(general.grant_types_supported).toContain('refresh_token');
+      expect(general.scopes_supported).toContain('offline_access');
+      const denied = await app.request(`${url}?client_id=unknown-client`);
+      expect(denied.status).toBe(200);
+      expect((await denied.json()).grant_types_supported).not.toContain('refresh_token');
     }
   });
 

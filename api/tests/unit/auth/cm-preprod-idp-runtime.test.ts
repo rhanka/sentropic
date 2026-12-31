@@ -22,7 +22,9 @@ vi.mock('../../../src/services/identity/cm-auth-binding', () => ({
   createCmAuthRequestRunner: (config: CmAuthBindingConfig) => {
     harness.config = config;
     return { complete: async (_flow: string, work: (binding: unknown, tx: unknown) => Promise<unknown>) => ({
-      committed: true, value: await work({ emailVerification: { requestEmailCode: harness.issue } }, { hostTransaction: {} }),
+      committed: true, value: await work({
+        ports: { clock: { now: () => new Date() } }, emailVerification: { requestEmailCode: harness.issue },
+      }, { hostTransaction: {} }),
     }) };
   },
 }));

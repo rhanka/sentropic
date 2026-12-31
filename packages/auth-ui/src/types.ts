@@ -10,12 +10,14 @@ export type AuthUiErrorCode =
   | 'passkey_registration_failed'
   | 'passkey_authentication_failed'
   | 'credential_not_found'
+  | 'rate_limited'
   | 'unknown';
 
 export interface AuthUiError extends Error {
   readonly name: 'AuthUiError';
   readonly code: AuthUiErrorCode;
   readonly retryable: boolean;
+  readonly retryAfterSeconds?: number;
   readonly cause?: unknown;
 }
 
@@ -98,6 +100,7 @@ export interface AuthUiLabels {
   registerSendingCode: string;
   registerAlreadyHaveAccount: string;
   registerCodeLabel: string;
+  registerCodeDigitLabel?: string;
   registerCodeHelp: string;
   registerVerifyCode: string;
   registerVerifyingCode: string;
@@ -110,6 +113,10 @@ export interface AuthUiLabels {
   registerSuccessRedirecting: string;
   registerErrorInvalidEmail: string;
   registerErrorSendCode: string;
+  registerErrorRateLimited: string;
+  registerErrorRateLimitedHours: string;
+  registerErrorRateLimitedNoWait: string;
+  registerErrorCodeExpired: string;
   magicLinkTitle: string;
   magicLinkVerifying: string;
   magicLinkSuccess: string;

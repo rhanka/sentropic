@@ -6,6 +6,7 @@ import { createCmInvitation, findCmInvitationByTokenHash, sha256Hex } from '../.
 import { listCmApprovedTenantIds } from '../../../src/services/identity/cm-tenancy';
 import { getWebAuthnConfig } from '../../../src/services/webauthn-config';
 import { authenticatedRequest, createAuthenticatedUser, generateTestVerificationToken, type TestUser } from '../../utils/auth-helper';
+import { env } from '../../../src/config/env';
 import { cmDeleteForEmails, cmDeleteForUsers, cmQuery, cmTable } from '../../utils/cm-identity-test-store';
 import { createSyntheticPasskey } from '../../utils/synthetic-passkey';
 
@@ -61,6 +62,40 @@ describe('A4 real registration, approval and login', () => {
     expect(loggedIn.status).toBe(200);
     expect((await loggedIn.json()).user).toMatchObject({ id: userId, role: 'editor' });
     expect(loggedIn.headers.get('set-cookie')).toContain('session=');
+  });
+
+  it('registers after two hesitations on the options call', async () => {
+    const verificationToken = await generateTestVerificationToken(email);
+    const { input } = await prepare(email, verificationToken);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const retry = await post('register/options', { email, verificationToken });
+      expect(retry.status).toBe(200);
+    }
+    const registered = await post('register/verify', input);
+    expect(registered.status).toBe(200);
+  });
+
+  it('refuses the 11th options call for a proven address and keeps the ticket pending', async () => {
+    const verificationToken = await generateTestVerificationToken(email);
+    env.DISABLE_RATE_LIMIT = undefined;
+    try {
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const response = await post('register/options', { email, verificationToken });
+        expect(response.status).toBe(200);
+      }
+      const refused = await post('register/options', { email, verificationToken });
+      expect(refused.status).toBe(429);
+      const body = await refused.json();
+      expect(body.error.code).toBe('rate_limited');
+      expect(body.error.retryAfterSeconds).toBeGreaterThan(0);
+      expect(body.error.retryAfterSeconds).toBeLessThanOrEqual(600);
+      expect(refused.headers.get('retry-after')).toBe(String(body.error.retryAfterSeconds));
+      const tickets = await cmQuery<{ state: string }>(
+        `SELECT state FROM ${cmTable('identity_email_registration_tickets')} WHERE email = $1`, [email]);
+      expect(tickets).toEqual([{ state: 'pending' }]);
+    } finally {
+      env.DISABLE_RATE_LIMIT = 'true';
+    }
   });
 
   it('consumes an invitation once even when two valid registration ceremonies were prepared', async () => {
