@@ -359,7 +359,8 @@ test('request-before-initial-load-survives', { timeout: 90_000 }, async (t) => {
   // own `load` event. That first load is the initial document, not a
   // replacement: the confirmation must survive it, or a slow resource silently
   // drops a destination the reader can already see.
-  const { promise: holdAsset, resolve: release } = Promise.withResolvers<void>();
+  let release!: () => void;
+  const holdAsset = new Promise<void>((resolve) => { release = resolve; });
   t.after(release);
   const { page, notice, trail } = await openBundles(t, { [A]: { html: slowAHtml }, [B]: { html: bHtml } },
     { holdAsset, destinations: () => ({ [B]: { sameOwner: true } }) });
