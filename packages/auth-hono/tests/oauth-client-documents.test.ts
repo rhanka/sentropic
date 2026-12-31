@@ -74,8 +74,8 @@ const authorize = (router: Fixture['router'], overrides: Record<string, string> 
   return router.request(`/oauth/authorize?${params.toString()}`);
 };
 
-const issueCode = async (fixture: Fixture): Promise<string> => {
-  const response = await authorize(fixture.router);
+const issueCode = async (fixture: Fixture, scope: string = SCOPE): Promise<string> => {
+  const response = await authorize(fixture.router, { scope });
   expect(response.status).toBe(302);
   const state = new URL(response.headers.get('location') ?? '').searchParams.get('state') ?? '';
   expect(state).toBeTruthy();
@@ -211,5 +211,59 @@ describe('public client from a metadata document (integration)', () => {
     const fresh = await authorize(fixture.router);
     expect(fresh.status).toBe(400);
     expect(await fresh.json()).toMatchObject({ error: 'invalid_request' });
+  });
+
+  it('refuses an in-flight consent after the client is narrowed off', async () => {
+    const fixture = await createFixture();
+    const response = await authorize(fixture.router, {
+      scope: 'pages:artifacts:read pages:artifacts:write',
+    });
+    expect(response.status).toBe(302);
+    const state = new URL(response.headers.get('location') ?? '').searchParams.get('state') ?? '';
+    fixture.client.allowedScopes = ['disabled'];
+    fixture.client.redirectUris = ['https://preprod.pages.sent-tech.ca/mcp-disabled'];
+    fixture.client.resourceIndicators = [];
+    const approved = await fixture.router.request('/oauth/consent/decision', {
+      body: JSON.stringify({ decision: 'approve', state }),
+      headers: { accept: 'application/json', 'content-type': 'application/json' },
+      method: 'POST',
+    });
+    expect(approved.status).toBe(400);
+    expect(await approved.json()).toMatchObject({ error: 'invalid_grant' });
+  });
+
+  it('refuses a code exchange after its redirect URI is revoked (plain and offline)', async () => {
+    const plain = await createFixture();
+    const plainCode = await issueCode(plain, 'pages:artifacts:read pages:artifacts:write');
+    plain.client.redirectUris = ['https://preprod.pages.sent-tech.ca/mcp-disabled'];
+    const plainExchange = await tokenForm(plain.router, {
+      client_id: CLIENT_ID, code: plainCode, code_verifier: oauthVerifier,
+      grant_type: 'authorization_code', redirect_uri: REDIRECT, resource: RESOURCE,
+    });
+    expect(plainExchange.status).toBe(400);
+    expect(await plainExchange.json()).toMatchObject({ error: 'invalid_grant' });
+
+    const offline = await createFixture();
+    const offlineCode = await issueCode(offline);
+    offline.client.redirectUris = ['https://preprod.pages.sent-tech.ca/mcp-disabled'];
+    const offlineExchange = await tokenForm(offline.router, {
+      client_id: CLIENT_ID, code: offlineCode, code_verifier: oauthVerifier,
+      grant_type: 'authorization_code', redirect_uri: REDIRECT, resource: RESOURCE,
+    });
+    expect(offlineExchange.status).toBe(400);
+    expect(await offlineExchange.json()).toMatchObject({ error: 'invalid_grant' });
+  });
+
+  it('refuses a code exchange when the document check is stale', async () => {
+    const fixture = await createFixture();
+    const code = await issueCode(fixture, 'pages:artifacts:read pages:artifacts:write');
+    fixture.client.clientMetadataDocumentUrl = CLIENT_ID;
+    fixture.client.clientMetadataCheckedAt = new Date(oauthNow.getTime() - 8 * 24 * 60 * 60 * 1000);
+    const exchanged = await tokenForm(fixture.router, {
+      client_id: CLIENT_ID, code, code_verifier: oauthVerifier,
+      grant_type: 'authorization_code', redirect_uri: REDIRECT, resource: RESOURCE,
+    });
+    expect(exchanged.status).toBe(400);
+    expect(await exchanged.json()).toMatchObject({ error: 'invalid_grant' });
   });
 });

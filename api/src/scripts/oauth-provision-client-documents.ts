@@ -35,7 +35,7 @@ import {
   type OAuthClientRegistrationValues,
 } from './oauth-register-client';
 
-type StoredClientRow = Pick<typeof oauthClients.$inferSelect,
+export type StoredClientRow = Pick<typeof oauthClients.$inferSelect,
   | 'allowedScopes' | 'allowedUserIds' | 'clientId' | 'clientMetadataCheckedAt' | 'clientMetadataDocumentDigest'
   | 'clientMetadataDocumentUrl' | 'grantTypes' | 'magicLinkSignIn' | 'name' | 'redirectUris'
   | 'requiredAcr' | 'resourceIndicators' | 'requireTenant' | 'tenantId' | 'tokenEndpointAuthMethod'>;
