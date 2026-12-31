@@ -30,7 +30,7 @@
 
 ## Feedback Loop
 
-- [ ] Record the selected consumer lock integrity from the GitHub package candidate.
+- [x] Record the selected consumer lock integrity from the GitHub package candidate.
 
 ## AI Flaky tests
 - [x] No provider-backed tests in the S3 scope.
@@ -41,17 +41,18 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Read the contracts and confirm worktree, scope, registry version and verification constraints.
-- [ ] **Lot 1 — Exchange files**
+- [x] **Lot 1 — Exchange files**
   - [x] Define the browser-safe exchange model and validation.
   - [x] Implement strict YAML reading and deterministic writing.
   - [x] Implement record merge, import planning, place resolution and shareable output.
   - [x] Implement local storage, mutation and answer handling.
   - [x] Check `packages/comments/tests/exchange.spec.ts` and `packages/comments/tests/exchange-store.spec.ts`.
-- [ ] **Lot 2 — Document blocks and decision binding**
+- [x] **Lot 2 — Document blocks and decision binding**
   - [x] Implement questions and answer history.
   - [x] Implement reference and document-set validation and resolution.
   - [x] Bind structured choices and exclude imported attribution.
   - [x] Check `packages/comments/tests/document-blocks.spec.ts` and `packages/comments/tests/decision-answer-choice.spec.ts`.
 - [ ] **Lot 3 — Validation**
-  - [ ] Bump the package and align version references.
-  - [ ] Open the labelled draft pull request and check CI.
+  - [x] Bump the package and align version references.
+  - [x] Open the labelled draft pull request and start CI.
+  - [ ] Record the final GitHub verdict in the build report.
