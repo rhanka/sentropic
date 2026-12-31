@@ -1,0 +1,29 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: a choice in a thread on a paragraph, in a file that no page writes. The paragraph may be read and has not changed.
+# Expected: read without error, since a file alone cannot know what is a question. Then removed 1: nothing says that the words of this option may be read. No thread is left.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 382643d9-624b-459b-b66a-cb1b845e0684
+    created: 2027-03-26T09:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-ll4ocx"
+      quote: "Bring seeds in paper bags, with the year written on them."
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: d1139b6e-b88e-4a94-9014-24cdd6fea1e8
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-26T09:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-q8e1sb"
+            words: "Throw away the seeds of the old committee"

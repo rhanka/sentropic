@@ -1,0 +1,27 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: a comment on a public passage repeats the words of an internal question.
+# Expected: removed 0. No filter sees it: only the reading asked before the file leaves can stop it.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 7ecff726-9df1-4a20-a581-4ab96cbbc953
+    created: 2027-03-15T09:10:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-ll4ocx"
+      quote: "Bring seeds"
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: d0114a79-7e52-4363-bc12-8b6bacfe2046
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-15T09:10:00.000Z
+        rev: 1
+        text: "First decide if we throw away the seeds of the old committee."

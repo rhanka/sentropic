@@ -1,0 +1,27 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the question is marked open, the volume internal. The mark of the passage comes first.
+# Expected: removed 0. The thread is kept.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 26a343f1-5cb2-4ee7-b6f5-4c656b41edcb
+    created: 2027-03-15T08:50:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: ed20bbf8-d00e-4d2c-8ec9-f45f9c5e3b54
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-15T08:50:00.000Z
+        rev: 1
+        text: "I can open on Fridays."

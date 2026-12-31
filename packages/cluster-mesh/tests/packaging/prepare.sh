@@ -172,7 +172,31 @@ train_spec() {
 
 mesh_spec="$(train_spec @sentropic/llm-mesh llm-mesh "$MESH")"
 gateway_spec="$(train_spec @sentropic/llm-gateway llm-gateway "$GATEWAY")"
-comments_spec="$(train_spec @sentropic/comments comments "$COMMENTS")"
+comments_pin="$(node --input-type=module -e '
+  import fs from "node:fs";
+  import { satisfiesRange } from "./src/modules/semver.ts";
+  const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
+  const name = "@sentropic/comments";
+  const lock = read("./tests/packaging/fixtures/selected/package-lock.json").packages;
+  const frozenMesh = lock["node_modules/@sentropic/cluster-mesh"];
+  const currentMesh = read("./package.json");
+  if (!satisfiesRange(process.argv[1], frozenMesh.peerDependencies[name]) ||
+      !satisfiesRange(process.argv[1], currentMesh.peerDependencies[name])) {
+    const pin = lock[""].dependencies[name];
+    if (!satisfiesRange(pin, frozenMesh.peerDependencies[name]) ||
+        !satisfiesRange(pin, currentMesh.peerDependencies[name])) throw new Error("Incompatible selected comments pin");
+    const index = process.argv[2] + "/index.json";
+    if (fs.existsSync(index)) {
+      fs.writeFileSync(index, JSON.stringify(read(index).filter(sibling => sibling.name !== name)));
+    }
+    process.stdout.write(pin);
+  }
+' "$COMMENTS" "$siblings")"
+if [ -n "$comments_pin" ]; then
+  comments_spec="$comments_pin"
+else
+  comments_spec="$(train_spec @sentropic/comments comments "$COMMENTS")"
+fi
 echo "[train] mesh=$mesh_spec gateway=$gateway_spec comments=$comments_spec"
 # src NAME VERSION: a verified sibling archive (`file:`) for exactly NAME@VERSION, else the registry version.
 src() {

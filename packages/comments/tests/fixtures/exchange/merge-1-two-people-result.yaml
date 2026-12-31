@@ -1,0 +1,69 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Result: every message of both, the closing kept (rev 2), nothing in conflict.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 96cab83f-20a6-4378-b751-990ae471d41b
+    created: 2027-03-09T08:00:00.000Z
+    version: "1.1"
+    state: closed
+    rev: 2
+    place:
+      kind: text
+      block: "gdn-ll4ocx"
+      quote: "paper bags"
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: 2f375ded-4c03-4b79-abb3-1661809adbb3
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-09T08:00:00.000Z
+        rev: 1
+        text: "Are envelopes fine too?"
+      - id: 83c035a4-3c6e-440b-9b41-48a860ecb79d
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-09T11:00:00.000Z
+        rev: 1
+        text: "Yes, if they are dry."
+      - id: f34d6e56-2363-465d-9d44-fd253c4665f9
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-09T12:00:00.000Z
+        rev: 1
+        text: "I mean used ones."
+  - id: c267c543-298c-4dde-ba48-156fa10e1466
+    created: 2027-03-09T11:10:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: document
+    messages:
+      - id: 94bc88f7-f885-4b2b-a63f-886c9c33f13c
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-09T11:10:00.000Z
+        rev: 1
+        text: "There is no page about tools to borrow."
+  - id: 088127b4-312e-42a4-9e44-1e66beb299d0
+    created: 2027-03-09T12:05:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xc08to"
+      quote: "The two bins are turned every Saturday morning."
+      label: "2. Compost, paragraph 1"
+    messages:
+      - id: 76d810c6-7d46-41a1-a90b-443581dd9c9c
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-09T12:05:00.000Z
+        rev: 1
+        text: "At what time?"

@@ -1,0 +1,53 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Result: two threads on one question, shown as one. The two imported messages stand apart from the answer given in Pages.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 20845f70-02d8-4e77-acfd-aec361070801
+    created: 2027-03-27T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: cb927fc7-5a51-4738-aa86-9ab980524af0
+        name: "Tomas K."
+        key: 37271acc-a373-41b8-8b9c-3b1a0afbc5a2
+        created: 2027-03-27T08:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-m5c9zr"
+            words: "Yes, from April to September"
+  - id: 96f2c145-961a-45e7-a5b3-9a556c999487
+    created: 2027-03-27T09:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: b81df237-693a-45fc-a500-781817744796
+        name: "Ada"
+        key: e94d2a60-3c8b-4d17-a5f2-80b7c6e19f03
+        created: 2027-03-27T09:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-b4v6qx"
+            words: "No"
+      - id: b1e1e14e-5257-49e8-b32f-62b32aeb4cb5
+        name: "Ada"
+        key: e94d2a60-3c8b-4d17-a5f2-80b7c6e19f03
+        created: 2027-03-27T09:01:00.000Z
+        rev: 1
+        text: "D1 C"

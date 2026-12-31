@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- Add the browser-safe exchange API for offline comments, questions, answers and references.
+- Bind structured choices by stable IDs and exclude imported comments from decision binding.
+
 ## 0.5.1
 
 - Relicense the package under Apache-2.0 and include the release notice.

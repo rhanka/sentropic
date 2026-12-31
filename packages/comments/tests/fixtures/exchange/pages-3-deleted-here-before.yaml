@@ -1,0 +1,28 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the page, where a message was deleted in Pages. It is also the expected result.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 9d02f6c8-c750-43d8-bf69-e8a6b17ca23d
+    created: 2027-03-19T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-xc08to"
+      quote: "Saturday morning"
+      label: "2. Compost, paragraph 1"
+    messages:
+      - id: 1021dd3e-264e-4b64-b9f4-eddd008a7c49
+        name: "Tomas K."
+        key: 37271acc-a373-41b8-8b9c-3b1a0afbc5a2
+        created: 2027-03-19T08:20:00.000Z
+        rev: 1
+        text: "Nine is fine."
+      - id: b481e957-841e-4cb9-961f-fe240e08e721
+        deleted: true

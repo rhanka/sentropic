@@ -1,0 +1,28 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the page, before the import. Ada R. owns the page and has not answered the question. Tomas K. answered it in Pages.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 20845f70-02d8-4e77-acfd-aec361070801
+    created: 2027-03-27T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: cb927fc7-5a51-4738-aa86-9ab980524af0
+        name: "Tomas K."
+        key: 37271acc-a373-41b8-8b9c-3b1a0afbc5a2
+        created: 2027-03-27T08:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-m5c9zr"
+            words: "Yes, from April to September"

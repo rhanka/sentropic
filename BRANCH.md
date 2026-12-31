@@ -9,6 +9,8 @@
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
+  - [x] `packages/comments/**`
+  - [x] `packages/remote/tests/catalogue-ui.test.ts`
   - [x] `BRANCH.md`
   - [x] `packages/cluster-mesh/**`
   - [x] `packages/remote/package.json`
@@ -29,7 +31,7 @@
 
 ## Feedback Loop
 
-- [x] Defer the page regression to its dependency in PR #1452.
+- [x] BRJOIN-EX1. Integrate the offline comments lot so the API can qualify both packages together. Adds the Comments package scope and keeps the existing Mesh packaging scope. Rollback is a revert of the comments merge and the joint qualification commits.
 
 ## AI Flaky tests
 
@@ -44,6 +46,10 @@
 - [ ] Verify repository routing after the page dependency lands.
 
 ## Plan / Todo (lot-based)
+- [ ] **Lot JOIN — Comments and conductor**
+  - [ ] Qualify the packed Comments and Mesh pair and validate API image pruning in Actions.
+  - [ ] Cover the comments import and damaged-storage review findings.
+  - [ ] Open the conductor in a new conversation from its repository line.
 - [x] **Lot 0 — Muse fixture**. Synchronize process lifetime in `muse-process.spec.ts`.
 - [x] **Lot R — Workstation**
   - [x] Batch read-only elections with one journal, registry and presence snapshot.
