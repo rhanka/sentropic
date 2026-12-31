@@ -471,7 +471,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
    * bytes alone, for a visitor without an account.
    */
   async function fileAnswer(method: string, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal,
-    view: FileView = 'reader') {
+    view: FileView = 'reader', stillOwn?: () => boolean) {
     if (!result) return;
     const neutral = view !== 'reader';
     let { stream } = result;
@@ -484,12 +484,13 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
         if (!primed) return;
         stream = primed;
         // The last check, once everything before the first byte has been waited for.
-        if (!await result.permitted()) {
+        if (!await result.permitted() || stillOwn?.() === false) {
           await stream.cancel?.();
           return;
         }
         return new StreamedResponse(webBody(stream), { status: result.status, headers });
       }
+      if (stillOwn?.() === false) return;
       if (method === 'HEAD') return new Response(null, { status: result.status, headers });
       return Response.json(result.body, { status: result.status, headers });
     } catch (error) {
@@ -500,15 +501,16 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
 
   /** A public file under the policy of its content host. No cookie is read or set. */
   function neutralFile(route: Route, method: string, id: string, { publicPage, rawPublic }: NonNullable<PagesReader['visitors']>,
-    view: Exclude<FileView, 'reader'> = 'neutral') {
+    view: Exclude<FileView, 'reader'> = 'neutral', stillOwn?: () => boolean) {
     return whileConnected(route, async (signal) => {
       // A new version can arrive between the decision and the reading: decide again, once.
       for (const last of [false, true]) {
+        if (stillOwn?.() === false) return;
         const page = await publicPage(id);
         if (!page || (view !== 'own' && page.visibility !== 'neutral')) return;
         const result = await rawPublic(page, { method, path: route.path,
           range: route.req.headers.range, accept: route.req.headers.accept }, signal);
-        const answer = await fileAnswer(method, result, signal, view);
+        const answer = await fileAnswer(method, result, signal, view, stillOwn);
         if (view === 'separate' && (answer?.status === 200 || answer?.status === 206)) route.served?.(page.releaseId);
         if (answer || last || signal.aborted) return answer ?? notFound();
       }
@@ -582,7 +584,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     return new Response(method === 'HEAD' ? null : bytes, { headers });
   }
 
-  return async (route: Route, id: string, own = false) => {
+  return async (route: Route, id: string, own?: () => boolean) => {
     const { method } = route.req;
     const readsFile = method === 'GET' || method === 'HEAD';
     if (own && !readsFile) return publicNotFound(route.req);
@@ -600,7 +602,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       const visitors = artifactReader?.visitors;
       const controls = own ? ownControls : rawControls;
       if (!visitors || !readsFile || segments[0] === '_reader' || controls.has(segments[0])) return publicNotFound(route.req);
-      const answer = await neutralFile(route, method, id, visitors, own ? 'own' : 'separate');
+      const answer = await neutralFile(route, method, id, visitors, own ? 'own' : 'separate', own);
       return answer && answer.status !== 404 ? answer : publicNotFound(route.req);
     }
     if (rawControls.has(segments[0])) return notFound();

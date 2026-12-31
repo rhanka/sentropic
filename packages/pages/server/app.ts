@@ -245,8 +245,8 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
         result = Response.json({ code: 'not_found' }, { status: 404 });
       } else if (isPublicRoot && reportContact) {
         result = publicRoot(req, path, reportContact);
-      } else if (ownId) {
-        result = await rawRoute({ req, target, path, origin: `https://${host}` }, ownId, true);
+      } else if (host && ownId) {
+        result = await rawRoute({ req, target, path, origin: `https://${host}` }, ownId, () => ownDomains?.page(host) === ownId);
       } else if (rawId) {
         if (signGet) {
           turn = await whileConnected({ req }, (signal) => takeTurn(rawId, signal));

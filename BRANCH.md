@@ -34,6 +34,7 @@
 - [x] **Lot 0 — Verify baseline, scope and package exports**
 - [x] **Lot 1 — Validate hosts and options in instance.test.ts and pages-options.test.ts**
 - [x] **Lot 2 — Reuse the public decision and test host isolation in pages-domain-router.test.ts**
+  - [x] Recheck the domain holder before returning bytes and on retry.
 - [x] **Lot 3 — Install the register and test tools, owners and claims in own-domain-tools.test.ts**
 - [x] **Lot 4 — Reconcile routes and test withdrawal in own-domains.test.ts and render.test.mjs**
   - [x] Use the instance domain policy for both routing and registration. Cover both tiers in render.test.mjs.

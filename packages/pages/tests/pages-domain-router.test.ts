@@ -80,6 +80,7 @@ test('only the version of the served file is reported, after a retry too, and ne
 
 test('an own domain serves approved public and neutral files without cookie or application access', async () => {
   const { f, state } = neutralFixture();
+  let holder: string | undefined = artifactId;
   const router = createRawRouter(site, { artifactReader: f.reader, commentsEnabled: true });
   function visit(path: string, method = 'GET', serviceWorker = false) {
     const req = new IncomingMessage(new Socket());
@@ -89,7 +90,7 @@ test('an own domain serves approved public and neutral files without cookie or a
       Object.defineProperty(req.headers, name, { get() { throw new Error(name + ' read'); } });
     }
     req.headersDistinct = serviceWorker ? { 'service-worker': ['script'] } : {};
-    return router({ req, target: path, path, origin: 'https://www.example.com' }, artifactId, true);
+    return router({ req, target: path, path, origin: 'https://www.example.com' }, artifactId, () => holder === artifactId);
   }
   for (const visibility of ['neutral', 'public'] as const) {
     state.visibility = visibility;
@@ -111,6 +112,12 @@ test('an own domain serves approved public and neutral files without cookie or a
   assert.equal((await visit('/', 'POST')).status, 404);
   state.visibility = undefined;
   assert.equal((await visit('/')).status, 404);
+  state.visibility = 'neutral';
+  for (const next of [releaseId, undefined]) {
+    holder = artifactId;
+    state.onAsk = () => { holder = next; };
+    assert.equal((await visit('/')).status, 404);
+  }
 });
 
 async function listen(t: TestContext, handler: RequestListener) {
@@ -181,7 +188,9 @@ test('the version header leaves only the ordinary door of a service that asks fo
   const open = await visit(own);
   assert.equal(open.statusCode, 200);
   assert.equal(open.headers.vary, 'Service-Worker, Sec-Fetch-Dest');
-  assert.match(open.headers['content-security-policy'] ?? '', /frame-ancestors 'none'/);
+  const csp = open.headers['content-security-policy'];
+  assert.ok(typeof csp === 'string');
+  assert.match(csp, /frame-ancestors 'none'/);
   assert.deepEqual([open.headers['set-cookie'], open.headers['x-robots-tag']], [undefined, undefined]);
   for (const name of ['other.example.com', 'WWW.example.com', own + '.', own + ':443']) {
     assert.equal((await visit(name)).statusCode, 404, name);
