@@ -63,6 +63,7 @@ describe('artifacts source tuple coherence', () => {
     expect(lock.packages['node_modules/@sentropic/artifacts']).toMatchObject({
       version,
       resolved: `https://registry.npmjs.org/@sentropic/artifacts/-/artifacts-${version}.tgz`,
+      integrity: 'sha512-Y91/AZkrOqc4kBwa8J46JygwQMksbBFftP9jEY5J8wiMpGniFQVu3PHQLhFqgo2eIR4UbGFmWALzMzxZwFgc5Q==',
     });
   });
 

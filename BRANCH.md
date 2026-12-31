@@ -48,6 +48,7 @@
 - [x] Verify the branch and review the registry versions and repository pins.
 - [x] Share the nginx settings across both locations without changing hidden headers.
 - [x] Select gzip for eligible private files and align Artifacts pins.
+- [x] Pin the Artifacts archive produced by the guarded GitHub pack in both registry locks.
 - [ ] Run the nginx contract, pages, files and load tests, including cut bodies, 500 slow readers and CPU at 200m.
 - [x] Stream gzip after the Pages rights check and insertion, within byte and concurrency limits.
 - [ ] Check raw-stream, raw-stream-http and public-serve.
