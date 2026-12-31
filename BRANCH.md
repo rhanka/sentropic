@@ -52,7 +52,7 @@
   - [x] Verify consent, reader failure, grouping and wire projection in `portfolio-names.spec.ts`, `portfolio-facts.spec.ts`, `portfolio-placement.spec.ts`, `catalogue-placement.spec.ts` and `placement-wire.spec.ts`.
   - [x] Record new sources in the trunk ownership coverage.
 - [ ] **Lot R2 — Review corrections**
-  - [ ] Qualify the installed worker and its 60-repository read in `seats-consumer.spec.ts`.
+  - [x] Qualify the installed worker and its 60-repository read in `seats-consumer.spec.ts`.
   - [x] Bound proof retention and refresh placement on journal changes in `portfolio-facts.spec.ts`.
   - [x] Check holder continuity, release and isolated Git reads in `conductor-view.spec.ts`.
   - [x] Check capture proof and seat-derived roles independently in `kernel-gate.spec.ts`.

@@ -24,6 +24,7 @@ LAZY_SIBLING_CHECK = $(if $(SIBLING_ARCHIVES_FILE),@test -f "$(CLUSTER_MESH_SIBL
 LAZY_PACKAGE_RUN = docker run --rm --init -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(LAZY_SIBLING_ENV) \
 	-e CLUSTER_MESH_CANDIDATES="$(if $(CI_PACKAGE_CANDIDATES),/workspace/$(CI_PACKAGE_CANDIDATES))" \
 	-e MANIFEST_HEAD_SHA="$$(git rev-parse HEAD)" -e CANDIDATE_NODE_IMAGE="$(LLM_MESH_NODE_IMAGE)" \
+	-v "$(CURDIR)/packages/cluster-mesh/tests/packaging/fixtures/seat-machine-id:/etc/machine-id:ro" \
 	-v "$(CURDIR):/workspace" -w /workspace/packages/cluster-mesh $(LLM_MESH_NODE_IMAGE)
 ifneq ($(filter $(ENV),test-861-int test-llm-judge),)
 LAZY_PACKAGE_RUN = docker compose -p $(ENV) -f docker-compose.immo-861.yml run --rm --no-deps \
