@@ -40,7 +40,7 @@ beforeAll(async () => {
       import { startStpModelService } from ${JSON.stringify(serviceModule)};
       const host = await startStpModelService(${JSON.stringify(stateDir)});
       await host.stop();
-    `], { env: {}, stdio: ['ignore', 'ignore', 'inherit'] });
+    `], { env: { HOME: stateDir }, stdio: ['ignore', 'ignore', 'inherit'] });
     const [code, signal] = await once(probe, 'exit');
     expect([code, signal], 'The emitted stp service must start and stop').toEqual([0, null]);
   } finally {
@@ -63,7 +63,7 @@ async function fixture() {
   const endpointFile = join(directory, 'endpoint'), lock = join(directory, '.host-lock');
   const children: { process: ChildProcess; exited: Promise<unknown[]> }[] = [];
   function start(args: string[], ipc = false) {
-    const child = spawn(process.execPath, args, { env: {}, detached: true,
+    const child = spawn(process.execPath, args, { env: ipc ? {} : { HOME: directory }, detached: true,
       stdio: ipc ? ['ignore', 'ignore', 'inherit', 'ipc'] : ['ignore', 'ignore', 'inherit'] });
     const exited = once(child, 'exit');
     // Keep the error observable even when setup fails before the test awaits exit.

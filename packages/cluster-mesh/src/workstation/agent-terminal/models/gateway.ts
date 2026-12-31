@@ -122,8 +122,9 @@ export function createGateway(options: GatewayOptions): Gateway {
       const link = await connect(Math.min(500, deadline - Date.now()));
       if (link) return link;
       if (!child && Date.now() >= nextLaunch) {
+        // The mesh initializes provider paths using homedir(), even for a direct Mistral session.
         const launched = spawn(process.execPath, [fileURLToPath(new URL('./service-child.js', import.meta.url)),
-          directory, String(options.idleMs)], { cwd: directory, env: {}, detached: true, stdio: 'ignore' });
+          directory, String(options.idleMs)], { cwd: directory, env: { HOME: directory }, detached: true, stdio: 'ignore' });
         child = launched;
         const done = () => { if (child === launched) child = undefined; };
         launched.once('exit', done);
