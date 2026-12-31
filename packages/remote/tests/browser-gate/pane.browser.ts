@@ -35,7 +35,7 @@ for (const width of [390, 1440]) {
         'fixture-bare': { name: bare, cliHost: '', workStatus: 'working' },
         'fixture-rival': { name: rival, role: 'conductor', cliHost: 'muse', workStatus: 'working' },
         'fixture-solo': {
-          name: '', role: 'conductor', cliHost: 'codex', workStatus: 'waiting',
+          name: 'Observer les nuages', role: 'conductor', cliHost: 'codex', workStatus: 'waiting',
           workspaceId: 'ws-fixture-cloud', workspaceName: soloRepository,
         },
       };
@@ -51,9 +51,8 @@ for (const width of [390, 1440]) {
         };
       }, { rows, repository });
       await page.reload();
-      const children = ['fixture-bare', 'fixture-child', 'fixture-review'];
-      const desk = await workstation(t, live, [...children, 'fixture-lead', 'fixture-solo'], 'state.active', { workspaceId: 'ws-live' }, turn.events);
-      desk.files(true);
+      const sharesWith = (...others: string[]) => ['fixture-bare', 'fixture-child', 'fixture-review', ...others].sort();
+      const desk = await workstation(t, live, sharesWith('fixture-lead', 'fixture-solo'), 'state.active', { workspaceId: 'ws-live' }, turn.events);
       const tree = page.locator('[data-zone=tree]');
       const line = tree.locator('.repo').filter({ hasText: repository });
       const name = line.locator('.group');
@@ -163,6 +162,7 @@ for (const width of [390, 1440]) {
       assert.equal((await desk.opening()).sid, 'fixture-lead');
       const conversation = page.locator('#conversation');
       await conversation.getByRole('log').getByText(reply, { exact: true }).waitFor();
+      desk.files(true);
       await conversation.getByRole('button', { name: messages['chat.files.add'].fr, exact: true }).waitFor();
       assert.equal(await conversation.locator('.settings button').count(), 0);
       assert.equal(await page.getByRole('button', { name: 'Nouvelle', exact: true }).count(), 0);
@@ -186,7 +186,7 @@ for (const width of [390, 1440]) {
       await childRow.waitFor();
       await shot('with-sessions');
 
-      desk.list([...children, 'fixture-solo']);
+      desk.list(sharesWith('fixture-solo'));
       await line.locator('.group:not([data-tool])').waitFor();
       assert.equal(await name.getAttribute('data-tool'), null);
       assert.equal(await name.getAttribute('aria-label'), `${repository} · Pas de conductor`);
@@ -204,7 +204,7 @@ for (const width of [390, 1440]) {
       await panel.getByText(messages['repository.roles'].fr, { exact: true }).waitFor();
       await shot('roles-not-given');
 
-      desk.list([...children, 'fixture-lead', 'fixture-rival']);
+      desk.list(sharesWith('fixture-lead', 'fixture-rival'));
       await panel.getByText(messages['repository.disputed'].fr, { exact: true }).waitFor();
       const choices = panel.getByRole('button');
       assert.deepEqual((await choices.allTextContents()).sort(), [lead, rival].sort());

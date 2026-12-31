@@ -39,6 +39,7 @@
   - [x] `packages/remote/tests/ds-session-list.test.ts`
   - [x] `packages/remote/tests/portfolio-path.test.ts`
   - [x] `packages/remote/tests/browser-gate/pane.browser.ts`
+  - [x] `packages/remote/tests/browser-gate/phone.browser.ts`
   - [x] `packages/remote/equivalence.json`
   - [x] `packages/remote/package.json`
   - [x] `packages/remote/tests/image-contract.test.ts`
@@ -97,6 +98,7 @@
   - [x] Wait for the conversation to render before capturing it and verify the away repository title uses a muted color.
   - [x] Check all four repository panels for absent commands and verify the focused heading and phone choice layout.
   - [x] Cover repository conversation headers, equal choices, shared sign columns, disclosures and workstation-provided roles in the browser fixture.
+  - [x] Publish ordered catalogue snapshots and update the existing header and keyboard-focus check for the repository name.
 - [x] **Lot 3 — Local validation and handoff**
   - [x] Verify the scope, equivalence manifest and candidate archive pin.
   - [x] Verify the production pane and its focus behavior with an isolated Node DOM check.
