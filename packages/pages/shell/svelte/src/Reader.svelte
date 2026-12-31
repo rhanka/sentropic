@@ -160,6 +160,13 @@
     actorId: reviewAccess?.principal ?? '', kind: 'human' as const,
     displayLabel: $translate('Moi', 'You'), color: '#64748b',
   });
+  // The session account's own name (the one the site header shows), used as
+  // the own-author label when /labels omits the own principal, so my avatar
+  // carries my initials instead of « Moi »/« You ». Never an e-mail.
+  const ownName = $derived.by(() => {
+    const name = account?.displayName?.trim();
+    return name && !name.includes('@') ? name : undefined;
+  });
   // Keep the header badge on the distinct open threads of the listing, but
   // report null (loading) until the first listing settles: the pre-listing
   // empty array must never read as a false zero count in the header name.
@@ -926,7 +933,7 @@
         if (!awaited()) return;
         if (context.releaseId === access.releaseId) {
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
-          commentsClient = openReaderComments(id, access.releaseId, context, retryDrafts);
+          commentsClient = openReaderComments(id, access.releaseId, { ...context, principalLabel: ownName }, retryDrafts);
           followState = normalizeFollow(context.follow);
           if (followState || normalizeWrites(context.writes) !== null) {
             followPoll?.stop();
@@ -1007,6 +1014,7 @@
           return;
         }
         onLegacyAccount(current.account);
+        account = current.account;
         id = current.artifactId;
       }
       const access = await pages.readerGate();
