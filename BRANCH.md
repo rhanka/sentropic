@@ -20,6 +20,8 @@
   - [x] `packages/pages/Makefile`
   - [x] `packages/pages/deploy/v1/k8s/base/ingress.yaml`
   - [x] `packages/remote/tests/repository/ci-workflow.repo-test.ts`
+  - [x] `scripts/ci/ci-dag.test.mjs`
+  - [x] `scripts/ci/ci-unit-graph.test.mjs`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -49,6 +51,7 @@
   - [x] Cover `reader-cross-bundle`, `reader-navigation`, `reader-links` and `artifact-sharing-reader`.
   - [ ] Run the unchanged `v0-sharing` coverage on GitHub.
   - [x] Wire screenshots of the bar at 390 and 1440 pixels to CI.
+  - [x] Align the two CI text checks with the Pages screenshot flag.
   - [ ] Verify the screenshot artifact.
 - [x] Check syntax and run the local navigation and draft tests.
 - [ ] **Final validation** Pages CI lanes.
