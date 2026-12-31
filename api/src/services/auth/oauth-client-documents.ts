@@ -37,7 +37,7 @@ const ENTRY_KEYS: ReadonlySet<string> = new Set([
   'allowedUserIds', 'clientId', 'documentUrl', 'label', 'redirectUris', 'refresh', 'requireTenant', 'resource', 'scopes',
 ]);
 
-const fail = (message: string): never => {
+const fail: (message: string) => never = (message) => {
   throw new Error(`Invalid ${OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_ENV}: ${message}`);
 };
 
@@ -200,7 +200,8 @@ export const validateOAuthClientDocument = (
   const authMethodsField = documentFieldList(record, 'token_endpoint_auth_methods_supported', false);
   const authMethodField = documentFieldList(record, 'token_endpoint_auth_method', true);
   const authMethods = [...new Set([...(authMethodsField ?? []), ...(authMethodField ?? [])])].sort();
-  if (!authMethods.includes('none')) {
+  // A declared singular method is what the client will use: the supported list cannot override it.
+  if (!authMethods.includes('none') || (authMethodField !== null && authMethodField[0] !== 'none')) {
     throw new Error('Client metadata document does not support public token authentication (none).');
   }
   const redirectUrisField = documentFieldList(record, 'redirect_uris', false);
