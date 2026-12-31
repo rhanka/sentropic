@@ -56,7 +56,7 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
   }
   async function activeTarget(tabId: number) {
     const tab = await browser.tabs.get(tabId);
-    if (!tab.active || !tab.url) throw Error('not_open');
+    if (!tab.active || tab.discarded || !tab.url) throw Error('not_open');
     if (!conversationPattern(tab.url)) throw Error('site_off');
     return channel.targetForTab(tabId, tab.url);
   }
@@ -73,7 +73,7 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
         && (await store.get(saved.id))?.firstQuestion === row.firstQuestion) throw Error('relink_duplicate');
     }
     const others = (await browser.tabs.query({})).filter(tab =>
-      tab.id !== undefined && tab.id !== tabId && tab.url && sessionPattern(tab.url) === pattern);
+      !tab.discarded && tab.id !== undefined && tab.id !== tabId && tab.url && sessionPattern(tab.url) === pattern);
     for (const tab of others) {
       if (tab.url === target.address) throw Error('ambiguous');
       const other = await channel.targetForTab(tab.id!, tab.url!).then(identify).catch(() => undefined);

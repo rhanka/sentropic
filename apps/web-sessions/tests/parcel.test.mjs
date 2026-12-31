@@ -20,7 +20,7 @@ test('the guide covers both browsers, explains permissions and keeps checksum ve
   assert.equal(guide, await readFile('sessions-ia/INSTALL.fr.md', 'utf8'));
   const [install, checksum, ...laterSections] = guide.split('\n## Vérification facultative du ZIP');
   assert.match(install, /Charger décompressé.*Charger l.extension non empaquetée/);
-  assert.match(install, /le navigateur vous demande d’autoriser Sessions IA à lire et modifier les données de .*copilot\.cloud\.microsoft/i);
+  assert.match(install.split('## Les cinq premières minutes')[1], /^1\. .*copilot\.cloud\.microsoft/im);
   assert.match(install, /« Parcourir »/);
   for (const purpose of [/Garder .* sur cet ordinateur/, /Exécuter le code de l’extension dans les sites activés/,
     /Ouvrir le panneau latéral/, /Vérifier périodiquement les dates d’expiration/, /Reconnaître le site de l’onglet actif/]) {

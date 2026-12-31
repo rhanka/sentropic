@@ -186,5 +186,5 @@ test('reading rules sweeps removed conversations and a full store reports a refu
     }, session: { set: async value => { window.notice = value.ruleNotice; } } } };
   });
   assert.deepEqual(Array.from(result), [0, 0, 0,
-    'Une règle n’a pas pu transmettre la réponse.', 'Le stockage de votre extension est plein.']);
+    'Une règle n’a pas pu transmettre la réponse.', 'Une règle n’a pas pu transmettre la réponse car votre stockage est plein.']);
 });

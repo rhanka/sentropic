@@ -125,6 +125,9 @@ test('an addressless twin needs an explicit relink and a single matching tab', a
       tabs.push({ id: 8, url: address, active: false });
       const ambiguous = await sessions.previewRelink(record.id, 7).then(() => 'offered', error => error.message);
       tabs.pop();
+      tabs.push({ id: 8, url: address, active: false, discarded: true });
+      const sleepingTwin = await sessions.previewRelink(record.id, 7).then(() => 'offered', error => error.message);
+      tabs.pop();
       tabs.push({ id: 8, url: address + '?other', active: false });
       const doubt = await sessions.previewRelink(record.id, 7).then(() => 'offered', error => error.message);
       tabs.pop();
@@ -142,7 +145,7 @@ test('an addressless twin needs an explicit relink and a single matching tab', a
       const linked = await sessions.rebind(record.id, preview);
       const page = await channel.command(target, { type: 'web-sessions:page', action: 'read',
         binding: await sessions.options.binding(linked) });
-      return { duplicate, delivery, lost, ambiguous, doubt, refused, mismatch: mismatch.reason,
+      return { duplicate, delivery, lost, ambiguous, sleepingTwin, doubt, refused, mismatch: mismatch.reason,
         sameId: linked.id === record.id, turns: page.turns?.length,
         presses, draft: document.querySelector('textarea').value, records: rows.size };
     }, () => {
@@ -152,7 +155,7 @@ test('an addressless twin needs an explicit relink and a single matching tab', a
     });
   assert.deepEqual(JSON.parse(JSON.stringify(result)), {
     duplicate: 'first_question_bound', delivery: { reason: 'first_question_bound' }, lost: true, ambiguous: 'ambiguous',
-    doubt: 'relink_tab_unknown', refused: 'relink_duplicate', mismatch: 'relink_answer_missing',
+    sleepingTwin: 'offered', doubt: 'relink_tab_unknown', refused: 'relink_duplicate', mismatch: 'relink_answer_missing',
     sameId: true, turns: 2, presses: 0, draft: '', records: 1,
   });
 });

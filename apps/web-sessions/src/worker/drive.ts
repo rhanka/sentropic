@@ -22,7 +22,7 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>,
 
   async function failed(follow: Pick<SavedFollow, 'id' | 'rules'>, reason: string) {
     if (!follow.rules.length || reason === 'stopped') return;
-    await browser.storage.session.set({ ruleNotice: reason === 'storage_full' ? reason : 'rule_not_forwarded' });
+    await browser.storage.session.set({ ruleNotice: reason === 'storage_full' ? 'rule_storage_full' : 'rule_not_forwarded' });
   }
 
   async function maySend(target: SessionRecord, request: SendRequest) {
