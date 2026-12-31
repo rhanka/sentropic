@@ -35,3 +35,27 @@ INSERT INTO pages_app.access_audit (artifact_id, actor_id, action)
   FROM unnest(ARRAY['public', 'neutral', 'private', 'block', 'unblock', 'accept', 'refuse', 'suspend', 'lift']) AS action;
 ROLLBACK;
 `;
+
+/** Install the published register with the Pages migration role before enabling the feature. */
+export function ownDomainMigration() {
+  const filename = '001-domains.sql';
+  const mesh = import.meta.resolve('@sentropic/cluster-mesh/domains');
+  const asset = new URL('../../assets/storage/postgres/domains/' + filename, mesh);
+  const sql = readFileSync(asset, 'utf8').replaceAll('__DOMAINS_SCHEMA__', 'pages_app');
+  const statements = buildInstallStatements('domains', [{ filename, sql }]);
+  return {
+    installSql: installSql.replace('COMMIT;', [
+      ...statements,
+      'GRANT SELECT, INSERT, UPDATE ON pages_app.domains TO pages_runtime;',
+      'GRANT EXECUTE ON FUNCTION pages_app.domains_has_room(text, text, timestamptz, integer, integer) TO pages_runtime;',
+      'COMMIT;',
+    ].join('\n')),
+    checkSql: checkSql.replace('ROLLBACK;', [
+      'SELECT pages_app.domains_has_room(\'deploy-check\', \'deploy-check\', now(), 10, 20);',
+      "INSERT INTO pages_app.domains (id, scope, name, account_id, target, state, label) VALUES",
+      "  (gen_random_uuid(), 'deploy-check', 'deploy.example', 'deploy-check', 'deploy-check', 'waiting_dns', 'deploy-check');",
+      "UPDATE pages_app.domains SET state = 'ended' WHERE scope = 'deploy-check';",
+      'ROLLBACK;',
+    ].join('\n')),
+  };
+}

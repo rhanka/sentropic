@@ -13,6 +13,7 @@
   - [x] `apps/instance/**`
   - [x] `apps/joint/src/config.ts`
   - [x] `api/Dockerfile`
+  - [x] `package-lock.json` for the existing Pages dependency pin
   - [x] `packages/pages/**`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`, `packages/cluster-mesh/**`

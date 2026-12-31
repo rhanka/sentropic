@@ -111,7 +111,7 @@ function bundle(options) {
     files = texts ? filesPart(namespace, texts, dirname(config.modules[1].relay.socketPath)) : undefined;
   } catch { throw new Invalid('files'); }
   return {
-    'migration.yaml': migration(namespace, config.migrations),
+    'migration.yaml': migration(namespace, config.migrations, Boolean(ownDomains)),
     'rollout.yaml': rollout(namespace, digest, text, config, files),
   };
 }
