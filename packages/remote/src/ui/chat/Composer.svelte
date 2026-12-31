@@ -24,8 +24,10 @@
     commands: Commands;
     refresh(): void;
     info?: ReturnType<NonNullable<ConversationProps['metadata']>>;
+    /** The person writes: nothing speaks over it. */
+    write?(): void;
   };
-  let { locale, state: controls, commands, height, refresh, info }: Props = $props();
+  let { locale, state: controls, commands, height, refresh, info, write }: Props = $props();
   const fieldReasonId = $props.id();
   let input: HTMLTextAreaElement;
   let picker = $state<HTMLInputElement>();
@@ -112,8 +114,9 @@
         placeholder={controls.fieldWhy || writing} aria-label={writing} aria-describedby={controls.fieldWhy ? fieldReasonId : undefined}
         title={controls.fieldWhy || undefined} readonly={controls.readOnly} disabled={controls.disabled}
         oncompositionstart={() => { composing = true; commands.protectDraft(); }} oncompositionend={() => composing = false}
-        onbeforeinput={(event) => edits.before(input, event)} onpaste={paste}
+        onbeforeinput={(event) => edits.before(input, event)} onpaste={paste} onpointerdown={() => write?.()}
         oninput={(event) => {
+          write?.();
           const appended = edits.after(input, event as InputEvent);
           if (controls.readOnly || controls.disabled) return;
           commands.edit(input.value, appended);

@@ -6,6 +6,7 @@ import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { QUIET_MS } from '../src/ui/chat/feed.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
+import { speech } from './fixtures/ui/speech.ts';
 import { OPEN_TIMEOUT_MS } from '../src/ui/terminal/view.ts';
 
 const qualified = 'installed-qualified';
@@ -16,8 +17,9 @@ const approval = { state: 'approval_required', approvalId: 'alias', displayId: '
   expiresAt: Date.now() + 60000 };
 const view = 'v'.repeat(32);
 
-async function fixture(t: TestContext, reply = 202, settings?: ModelSettings) {
+async function fixture(t: TestContext, reply = 202, settings?: ModelSettings, api?: object) {
   const f = browserFixture();
+  if (api) Object.assign(f.window, api);
   const posts: { path: string; headers: Headers; data: any }[] = [];
   let stream: ReadableStreamDefaultController<Uint8Array>;
   let sequence = 0;
@@ -101,6 +103,38 @@ test('model and effort menus require a session action and never send draft input
   assert.ok(root.querySelector('[aria-label="Model · First"]'), 'only the host can confirm a new selection');
   assert.deepEqual(picks, [{ model: 'first', effort: 'high' }, { model: 'second' }]);
   assert.deepEqual([input.value, posts.length, socket.sent.length], ['keep this draft', 0, before]);
+});
+
+test('a finished answer is read on a tap, until Stop, a word of the person or the end of the session', async t => {
+  const { calls, api } = speech();
+  const f = await fixture(t, 202, undefined, api);
+  const find = (label: string) => f.root.querySelector<HTMLButtonElement>(`#conversation button[aria-label="${label}"]`);
+  f.emit({ delta: 'The menu is ready.' }, 'content_delta');
+  await f.read();
+  same(find('Read aloud'), null, 'it is still written');
+  f.emit({ finishReason: 'stop' }, 'done');
+  await f.paint();
+  for (const stop of [() => find('Stop reading')!.click(), () => f.root.querySelector<HTMLButtonElement>('.reading button')!.click(), () => f.edit('wait'),
+    () => f.socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason: 'opt-out' })]) {
+    calls.length = 0;
+    find('Read aloud')!.click();
+    assert.deepEqual(calls, ['cancel', 'The menu is ready.']);
+    await f.paint();
+    assert.equal(find('Stop reading')!.getAttribute('aria-pressed'), 'true');
+    stop();
+    await f.paint();
+    assert.equal(calls.at(-1), 'cancel');
+    same(find('Stop reading'), null);
+  }
+});
+
+test('a failed answer has no button to read it', async t => {
+  const f = await fixture(t, 202, undefined, speech().api);
+  f.emit({ delta: 'The menu is' }, 'content_delta');
+  f.emit({ finishReason: 'error' }, 'done');
+  await f.read();
+  assert.match(f.root.textContent!, /The menu is/);
+  same(f.root.querySelector('[aria-label="Read aloud"]'), null);
 });
 
 test('the composer leaves both settings blank when the current values are unknown', async t => {

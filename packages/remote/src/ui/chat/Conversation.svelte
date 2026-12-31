@@ -1,6 +1,6 @@
 <script lang="ts">
   import { flushSync, onMount, tick } from 'svelte';
-  import { ChatThread } from '@sentropic/design-system-svelte';
+  import { Button, ChatThread } from '@sentropic/design-system-svelte';
   import ChatTimeline from '@sentropic/chat-ui/components/ChatTimeline.svelte';
   import type { ChatTimelineItem } from '@sentropic/chat-ui/components/ChatTimeline.svelte';
   import type { ChatMessage, ThreadProperties } from '../ds/contract.ts';
@@ -11,6 +11,7 @@
   import { controlState, type ControlState } from './controls.ts';
   import { scrollSurface } from './scroll.ts';
   import { sessionChat } from './session.ts';
+  import { speaker, type Speaking } from './speech.ts';
   import { attach } from './surface.ts';
   import Composer from './Composer.svelte';
   import { words } from './words.ts';
@@ -37,6 +38,8 @@
   let news = $state(false);
   let jumpButton = $state.raw<HTMLButtonElement>();
 
+  let reader = $state.raw<ReturnType<typeof speaker>>();
+  let speech = $state.raw<Speaking>({ missing: false });
   let copied = $state('');
   let partial = $state(false);
   let clearReview = $state<{ id: number | undefined }>();
@@ -80,6 +83,7 @@
       jump = visible;
       news = changed;
     });
+    reader = speaker(log.ownerDocument.defaultView!, () => props.locale, now => speech = now);
     const mount = attach(status, props.terminal, {
       thread: surface.thread,
       composer(parent, commands) {
@@ -87,6 +91,7 @@
         return {
           focus: () => composer?.focus(),
           render(closed, hasStatus, live, incomplete, approval) {
+            if (closed) reader?.stop();
             const metadata = props.metadata?.();
             const state = props.terminal.snapshot();
             info = live && !state.refused ? metadata : { ...metadata, model: undefined };
@@ -106,6 +111,7 @@
     session = sessionChat(status, { ...props, terminal: mount.terminal, agent: () => '' });
     props.ready(session);
     return () => {
+      reader?.dispose();
       current.dispose();
       mount.detach();
       session?.dispose();
@@ -113,6 +119,8 @@
     };
   });
   $effect(() => { props.locale; session?.changed(); });
+  // What is no longer on screen is no longer read.
+  $effect(() => { if (!thread?.messages.length) reader?.stop(); });
 </script>
 
 {#snippet reclaim()}
@@ -147,6 +155,7 @@
     {@const deliveryText = entry.message.delivery?.refused
       ? actions?.deliveries.find(({ id }) => id === entry.message.delivery?.id)?.content : undefined}
     <Turn turn={entry.message} locale={props.locale} {surface} {deliveryText}
+      reading={speech.reading === entry.message.id} read={reader?.toggle}
       retryFile={controls && actions?.canRetryFile(entry.message.delivery?.id)
         ? () => actions?.retryFile(entry.message.delivery!.id) : undefined}
       reuse={controls?.readOnly ? undefined : (text, refused) => composer?.reuse(text, refused)} {recovery}/>
@@ -171,11 +180,14 @@
         onclick={() => surface?.thread.scrollToLatest({ focus: true })}>{news ? thread.labels.newActivity : thread.labels.latest}</button>
     {/if}
   </div>
-  <div>{#if recoveryId === undefined && (doubt || unsure || controls?.back)}{@render recoveryButtons()}{/if}</div>
-  <p class="note" role="status">{#if controls?.stopNotice}{controls.stopNotice}{#if controls.controlNotice} <span>{messages[controls.controlNotice][props.locale]}</span>{/if}
+  <div>{#if speech.reading !== undefined}<div class="reading">
+      <Button variant="secondary" size="sm" onclick={() => reader?.stop()}>{words(props.locale).stopReading}</Button>
+    </div>{/if}{#if recoveryId === undefined && (doubt || unsure || controls?.back)}{@render recoveryButtons()}{/if}</div>
+  <p class="note" role="status">{#if speech.missing}{words(props.locale).noVoice}{:else if controls?.stopNotice}{controls.stopNotice}{#if controls.controlNotice} <span>{messages[controls.controlNotice][props.locale]}</span>{/if}
     {:else if controls?.back === 'copy'}{copied}{:else if partial}{messages['chat.partial'][props.locale]}{/if}</p>
   {#if controls && actions && refresh && (!unavailable || controls.draft)}
-    <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} locale={props.locale}/>
+    <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} locale={props.locale}
+      write={() => reader?.stop()}/>
   {/if}
 </div>
 
@@ -230,6 +242,8 @@
     background: var(--st-semantic-surface-default); cursor: pointer; }
   .latest { position: absolute; right: 1rem; bottom: .5rem; }
   .older { align-self: center; }
+  .reading { display: flex; justify-content: center; padding: .25rem; }
+  @media (any-pointer: coarse) { .reading :global(.st-button) { min-height: 44px; } }
   .doubt { display: flex; flex-wrap: wrap; }
   .doubt h2 { flex-basis: 100%; font: 600 var(--remote-chat-button) var(--st-font-sans); }
   .doubt button { flex: 1 0 auto; }

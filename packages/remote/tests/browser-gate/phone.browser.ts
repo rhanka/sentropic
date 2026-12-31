@@ -902,6 +902,26 @@ test('should fit one session header and composer with separate touch targets at 
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
 });
 
+test('should read the last answer aloud and keep Stop in reach at 320 px', async (t) => {
+  const { page, conversation } = await opened(t, menuReview(), async (ready) => {
+    await ready.setViewportSize({ width: 320, height: 640 });
+    // The browser of the gate has no voice of its own.
+    await ready.addInitScript(() => {
+      const voices = ['fr-FR', 'en-US'].map(lang => ({ lang, localService: true, default: true }));
+      Object.defineProperty(window, 'speechSynthesis', { value: { getVoices: () => voices, cancel() {}, speak() {} } });
+      Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: class {} });
+    });
+    await ready.reload();
+  });
+  const touch = async (part: Locator) => { const { width, height } = (await part.boundingBox())!; await target(part, width, height); await part.tap(); };
+  await touch(conversation.getByRole('button', { name: words('fr').read, exact: true }).last());
+  const stop = conversation.locator('.reading button');
+  await stop.waitFor({ timeout: 2_000 });
+  await touch(stop);
+  await stop.waitFor({ state: 'detached', timeout: 2_000 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+});
+
 test('should give the field the rows of its text in a browser that gives it none, also when it comes back in sight', async (t) => {
   const { page, conversation } = await opened(t, menuReview(), async (ready) => {
     await ready.addInitScript(() => {
