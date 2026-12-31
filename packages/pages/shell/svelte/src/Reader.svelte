@@ -16,8 +16,8 @@
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
   import { createReaderFollow, normalizeFollow, normalizeWrites, type ReaderFollow, type ReaderFollowState } from './reader-follow.ts';
   import { publishedFrameUrl } from './reader-location.ts';
-  import { destinationPath, readLinkProof, readLinkRequest, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
-  import { connectNavigationFrame, type NavigationFrame } from './navigation-frame.ts';
+  import { destinationPath, readFields, readLinkRequest, readLinkUrl, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
+  import { adoptNavigationFrame, type NavigationFrame } from './navigation-frame.ts';
   import { connectReviewFrame, createUnattachedSource } from './review-frame.ts';
   import { headerReplies, peekLimiter, readHeaderMessage } from './reader-header.ts';
   import type { PeekRequest } from '../../../core/src/header-contract.ts';
@@ -271,27 +271,31 @@
   let loadedFrame: HTMLIFrameElement | undefined;
   let frameLoads = 0;
   let disposed = false;
-  // One proof spends one opening. A proof serial arrives only over the frame's
-  // private port, for a trusted click, tap or Enter inside the frame (see
-  // navigation-frame.ts); the reader window's own activation spends nothing. A
-  // serial proof and the request that spends it may cross in either task order,
-  // so each side holds the other briefly; a held request with no serial pairs
-  // with the next proof, after one turn for a serial-carrying request to claim it.
+  // One proof spends one opening. A proof arrives only over the frame's private
+  // channel, for a trusted click, tap or Enter inside the frame (see
+  // navigation-frame.ts); the reader window's own activation spends nothing. An
+  // activation and the request that spends it may cross in either task order, so
+  // each side holds the other briefly; a held request pairs with the next proof,
+  // after one turn for a proved link request to claim that proof first.
   const proofValidMs = 1_000;
   const heldRequestMs = 500;
   let navFrame: NavigationFrame | undefined;
-  let navBinding: { frame: Window; targetOrigin: string; releaseId: string; nonce: string } | undefined;
+  let navBinding: { frame: Window; targetOrigin: string; releaseId: string } | undefined;
+  // A transfer from a replaced frame document waits here, unlistened, until the replaced
+  // document's load proves the bound channel dead and this one may be adopted.
+  let navCandidate: { frame: Window; targetOrigin: string; releaseId: string; port: MessagePort } | undefined;
   let lastProof = 0;
+  let lastSpentAt = 0;
   let proofBank: { counter: number; expiresAt: number }[] = [];
-  let heldLink: { url: string; counter: number; frame: Window; timer: ReturnType<typeof setTimeout> } | undefined;
   let heldRequest: { target: LinkTarget; frame: Window; timer: ReturnType<typeof setTimeout> } | undefined;
-  let pairing: { counter: number; timer: ReturnType<typeof setTimeout> } | undefined;
+  let pairing: { timer: ReturnType<typeof setTimeout> } | undefined;
   const sandbox = 'allow-scripts allow-same-origin';
   const readerError = artifactId ? 'Impossible d’ouvrir la page.' : 'The reader could not open this page.';
 
   onMount(() => {
     const onMessage = (event: MessageEvent) => {
       receiveHeaderRequest(event);
+      offerFrameBind(event);
       offerNavigation(event);
       openLink(event);
       void handleMessage?.(event);
@@ -316,6 +320,8 @@
       navFrame?.close();
       navFrame = undefined;
       navBinding = undefined;
+      navCandidate?.port.close();
+      navCandidate = undefined;
       resetProofs();
       stopReview?.();
       followPoll?.stop();
@@ -343,18 +349,19 @@
   }
 
   function toolArmed() {
-    // A writer with the panel open is in comment mode even before the capture
-    // tool reports armed (the panel auto-arms it, and the legacy capture path
-    // has no tool of its own to report).
-    return capture?.toolArmed() === true || capture?.drafting() === true || (panelOpen && canWrite);
+    // Only a tool that is actually armed blocks frame proofs: the capture tool
+    // or its draft, a composer, or a legacy block capture in flight (the bound
+    // source reports it across its capture await; its panel is already closed).
+    const legacy = (anchorSource as (CommentLayerFrameSource & { legacyArmed?: () => boolean }) | null)
+      ?.legacyArmed?.() === true;
+    return capture?.toolArmed() === true || capture?.drafting() === true || legacy || !!composer;
   }
 
   function resetProofs() {
     proofBank = [];
-    if (heldLink) clearTimeout(heldLink.timer);
     if (heldRequest) clearTimeout(heldRequest.timer);
     if (pairing) clearTimeout(pairing.timer);
-    heldLink = heldRequest = pairing = undefined;
+    heldRequest = pairing = undefined;
   }
 
   function pruneProofs() {
@@ -364,13 +371,17 @@
 
   function actAuthorized(target: LinkTarget, frame: Window) {
     if (!gate || pendingNavigation || toolArmed()) return;
+    // Spending the proof flushes every other proof and held request: one
+    // activation opens one thing, and nothing banked earlier survives it.
+    resetProofs();
+    lastSpentAt = Date.now();
     const losesText = target.request !== undefined && drafts.hasText();
     if (gate.confirmLinks || losesText) {
       pendingNavigation = { ...target, losesText, frame, targetOrigin: gate.targetOrigin, releaseId: gate.releaseId };
     } else openNow(target);
   }
 
-  // A request with no serial of its own (a page posting `pages.navigate.v1` from
+  // A request with no proof of its own (a page posting `pages.navigate.v1` from
   // its own control, or a posted outside link): spend a banked proof at once, or
   // hold the request briefly for the proof its click is still sending.
   function timingRequest(target: LinkTarget, frame: Window) {
@@ -397,21 +408,19 @@
     timingRequest({ request }, frame);
   }
 
-  function proofArrived(counter: number) {
+  // One activation message over the private channel: proof that one trusted
+  // activation just happened inside this exact frame document. A second
+  // activation from the same gesture (a label's two clicks, an Enter and the
+  // click it generates) reaches the reader within a few tasks of the spend it
+  // fed; drop it unless a held request is still waiting for it.
+  function proofArrived() {
     const binding = navBinding;
     const frame = publishedFrame?.contentWindow;
     if (!binding || !gate || !frame || frame !== binding.frame || gate.targetOrigin !== binding.targetOrigin
-      || gate.releaseId !== binding.releaseId || !reading || counter <= lastProof) return;
-    lastProof = counter;
+      || gate.releaseId !== binding.releaseId || !reading) return;
+    lastProof += 1;
     if (toolArmed()) { resetProofs(); return; }
     if (pendingNavigation) return;
-    if (heldLink && heldLink.counter === counter) {
-      const { url, timer } = heldLink;
-      clearTimeout(timer);
-      heldLink = undefined;
-      actAuthorized({ url }, frame);
-      return;
-    }
     if (heldRequest && heldRequest.frame === frame && !pairing) {
       const timer = setTimeout(() => {
         pairing = undefined;
@@ -419,12 +428,27 @@
         heldRequest = undefined;
         if (held && publishedFrame?.contentWindow === held.frame) actAuthorized(held.target, held.frame);
       }, 0);
-      pairing = { counter, timer };
+      pairing = { timer };
       return;
     }
+    if (!heldRequest && Date.now() - lastSpentAt < 100) return;
     pruneProofs();
-    proofBank.push({ counter, expiresAt: Date.now() + proofValidMs });
-    if (proofBank.length > 4) proofBank.splice(0, proofBank.length - 4);
+    proofBank = [{ counter: lastProof, expiresAt: Date.now() + proofValidMs }];
+  }
+
+  // An outside link the injected script proved over the private channel: the
+  // transport itself is the proof, so a valid address opens at once (through the
+  // same confirmation and text-loss checks as every other opening).
+  function portLink(data: unknown) {
+    const binding = navBinding;
+    const frame = publishedFrame?.contentWindow;
+    if (!binding || !gate || !frame || frame !== binding.frame || gate.targetOrigin !== binding.targetOrigin
+      || gate.releaseId !== binding.releaseId || !reading) return;
+    const url = readLinkUrl(data, location.hostname);
+    if (!url) return;
+    if (toolArmed()) { resetProofs(); return; }
+    if (pendingNavigation) return;
+    actAuthorized({ url }, frame);
   }
 
   function openNow({ request, url }: LinkTarget) {
@@ -435,35 +459,17 @@
   }
 
   // A link of the page to another site opens in a new tab. The frame has no popups; the reader opens the tab, without
-  // `opener` or referrer, so the other site learns nothing of the page. The injected script posts the link with the
-  // proof serial of the click that found it, and opening the tab spends that serial: a script of the page gets no
-  // tab without a click in the frame, and one click opens one thing at most. A posted link with no proof spends a
-  // banked proof the same way a posted page request does.
+  // `opener` or referrer, so the other site learns nothing of the page. The injected script sends its links over the
+  // private channel (portLink), so a script of the page gets no tab without a click in the frame, and one click opens
+  // one thing at most. A link posted by the page itself spends a banked proof the same way a posted page request does.
   function openLink(event: MessageEvent) {
     const frame = publishedFrame?.contentWindow;
     const url = readLinkRequest(event, { frame, targetOrigin: gate?.targetOrigin, reading }, location.hostname);
     if (!url || !frame || !gate) return;
-    const proof = readLinkProof(event.data);
-    if (!proof) { timingRequest({ url }, frame); return; }
-    const binding = navBinding;
-    if (!binding || frame !== binding.frame || !proof.startsWith(`${binding.nonce}.`)) return;
-    const counter = Number(proof.slice(binding.nonce.length + 1));
-    if (!Number.isSafeInteger(counter) || counter < 1) return;
-    if (toolArmed()) { resetProofs(); return; }
-    if (pendingNavigation) return;
-    if (pairing?.counter === counter) {
-      clearTimeout(pairing.timer);
-      pairing = undefined;
-      if (heldRequest) { clearTimeout(heldRequest.timer); heldRequest = undefined; }
-      actAuthorized({ url }, frame);
-      return;
-    }
-    pruneProofs();
-    const banked = proofBank.findIndex((entry) => entry.counter === counter);
-    if (banked >= 0) { proofBank.splice(banked, 1); actAuthorized({ url }, frame); return; }
-    if (counter <= lastProof || heldLink) return;
-    const held: NonNullable<typeof heldLink> = { url, counter, frame, timer: setTimeout(() => { if (heldLink === held) heldLink = undefined; }, heldRequestMs) };
-    heldLink = held;
+    // A window post carrying any proof field is dropped whole: the injected
+    // script proves its links over the private channel, never on this path.
+    if (readFields(event.data, ['type', 'url', 'proof'])) return;
+    timingRequest({ url }, frame);
   }
 
   function confirmNavigation() {
@@ -490,6 +496,7 @@
   function cancelNavigation() {
     if (!pendingNavigation) return;
     pendingNavigation = null;
+    resetProofs();
     // The confirmation took the keyboard; cancelling hands it back to the page
     // the reader was reading, so the next Tab continues from there.
     publishedFrame?.focus();
