@@ -37,7 +37,7 @@ store() { service store --network-alias minio -e MODE="$1" "$NODE" node /pkg/ben
 tests() { docker run --rm "${VISITOR[@]}" -e HOME=/tmp "${2:-$NODE}" node --test --test-reporter=spec --test-timeout=240000 "/pkg/bench/$1.test.mjs"; }
 expect() { docker run --rm "${VISITOR[@]}" "$NODE" node /pkg/bench/expect.mjs "$@"; }
 # The three files as one directory, like the ConfigMap of the pod.
-etc() { mkdir -p "$STATE/$1"; cp "$PACKAGE/nginx.conf" "$PACKAGE/private-files.conf" "$STATE/$1/"; cp "$2" "$STATE/$1/installation.conf"; chmod -R a+rX "$STATE/$1"; }
+etc() { mkdir -p "$STATE/$1"; cp "$PACKAGE/nginx.conf" "$PACKAGE/private-files.conf" "$PACKAGE/private-object.conf" "$STATE/$1/"; cp "$2" "$STATE/$1/installation.conf"; chmod -R a+rX "$STATE/$1"; }
 # As in the pod: the image's own start line, user 1000, no capability, read-only root, 16 MiB in /tmp, 256 MiB in all.
 nginx() {
   docker run --network "$P" --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:size=16m \

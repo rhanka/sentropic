@@ -43,7 +43,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Verify the branch and review the registry versions and repository pins.
-- [ ] Share the nginx settings across both locations without changing hidden headers.
+- [x] Share the nginx settings across both locations without changing hidden headers.
 - [ ] Select gzip for eligible private files and align Artifacts pins.
 - [ ] Run the nginx contract, pages, files and load tests, including cut bodies, 500 slow readers and CPU at 200m.
 - [ ] Stream gzip after the Pages rights check and insertion, within byte and concurrency limits.
