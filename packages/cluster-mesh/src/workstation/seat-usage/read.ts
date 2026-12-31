@@ -1,0 +1,64 @@
+import { hour, iso, key, minute, periods, pools, required, type Inventory, type Period, type Reading, type State } from './model.js';
+import { readStore } from './store.js';
+
+type WindowStatus = 'fresh' | 'stale' | 'reset' | 'last known' | 'unmeasured';
+
+function windowStatus(last: Reading | undefined, expiry: number, available: boolean, now: number): WindowStatus {
+  if (!last) return 'unmeasured';
+  if (last.reset !== null && last.reset <= now) return 'reset';
+  if (expiry <= now) return 'stale';
+  return available ? 'fresh' : 'last known';
+}
+
+function usageState(used: number): State {
+  if (used === 100) return 'empty';
+  return used >= 90 ? 'nearly empty' : 'ready';
+}
+
+function windowView(period: Period, last: Reading | undefined, available: boolean, now: number) {
+  const age = period === '7d' || period === 'month' ? hour : 15 * minute;
+  const expiry = last ? Math.min(last.measured + age, (last.reset ?? Infinity) - last.rounding) : 0;
+  const status = windowStatus(last, expiry, available, now);
+  return { period, status, state: last && status === 'fresh' ? usageState(last.usedPct) : 'unknown' as const,
+    last: last ? { usedPct: last.usedPct, measuredAt: iso(last.measured), resetsAt: iso(last.reset),
+      resetHint: last.hint, freshUntil: iso(Math.max(last.measured, expiry)), source: last.source } : null };
+}
+
+function poolState(states: State[]): State {
+  if (states.includes('empty')) return 'empty';
+  if (states.includes('unknown')) return 'unknown';
+  return states.includes('nearly empty') ? 'nearly empty' : 'ready';
+}
+
+export function projectAccounts(data: Inventory, now: number, audience: 'cli' | 'mcp') {
+  const accounts = data.seats.map((row) => {
+    const active = data.active[row.tool]?.alias === row.alias;
+    const available = (active || row.tool === 'vibe' || row.cells.some((cell) => cell.reading.source === 'owner')) && row.issue === null;
+    const groups = pools(row.tool).map((pool) => {
+      const windows = periods[row.tool].map((period) => {
+        const cell = row.cells.find((entry) => entry.pool === pool && entry.period === period);
+        return windowView(period, cell?.reading, available && row.latest.includes(key({ pool, period })), now);
+      });
+      return { pool, windows, state: poolState(windows.filter((w) => w.last || required(row.tool, w.period)).map((w) => w.state)) };
+    });
+    const states = groups.map((pool) => pool.state);
+    const windows = groups.flatMap((pool) => pool.windows);
+    const mixed = states.includes('empty') && states.some((state) => state !== 'empty');
+    const state = row.issue === 'login-required' ? 'to reconnect' :
+      mixed ? 'unknown' : poolState(states);
+    const reason = row.issue ?? (mixed ? 'partial' : windows.every((w) => !w.last) ? 'unmeasured' :
+      state !== 'unknown' ? null : windows.some((w) => w.status === 'fresh') ? 'partial' :
+      windows.some((w) => w.status === 'reset') ? 'reset' :
+      windows.some((w) => w.status === 'stale') ? 'stale' : active ? 'partial' : 'inactive');
+    return { tool: row.tool, name: audience === 'cli' || row.share ? row.name : `account ${row.alias}`,
+      active, state, checkedAt: iso(row.checked), reason, pools: groups };
+  });
+  accounts.sort((a, b) => a.tool.localeCompare(b.tool, 'en') || a.name.localeCompare(b.name, 'en', { numeric: true }));
+  return { v: 1 as const, asOf: iso(now), accounts };
+}
+
+export function readAccounts(dir: string, uid: number, now: number, audience: 'cli' | 'mcp') {
+  const data = readStore(dir, uid);
+  if (audience === 'mcp' && !data.mcp) return null;
+  return projectAccounts(data, now, audience);
+}
