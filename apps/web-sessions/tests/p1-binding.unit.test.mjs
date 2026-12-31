@@ -2,6 +2,29 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { onPage } from './page-fixture.mjs';
 
+test('adding or teaching an unsaved conversation explains that a first message is needed', async () => {
+  const result = await onPage('', ['worker/sessions', 'worker/recipes', 'panel/client'], async () => {
+    const channel = { command: async () => { throw Error('unexpected_page_command'); } };
+    const sessions = fixture.webSessions(channel, {});
+    const teaching = fixture.createTeaching(channel);
+    const messages = [];
+    for (const address of ['https://chatgpt.com/', 'https://chatgpt.com/c/local-draft', 'https://gemini.google.com/app',
+      'https://claude.ai/new', 'https://chat.mistral.ai/']) {
+      const target = { address, documentId: 'document', tabId: 7 };
+      messages.push(await sessions.identify(target).catch(fixture.reasonText), await teaching.start(target, {}).catch(fixture.reasonText));
+    }
+    return Array.from(new Set(messages));
+  }, () => {
+    Object.defineProperty(navigator, 'language', { value: 'fr-FR' });
+    Object.defineProperty(navigator, 'locks', { value: { request: (_name, run) => run() } });
+    window.chrome = { permissions: { contains: async () => true }, storage: { local: { get: async () => ({
+      grants: Object.fromEntries(['chatgpt.com', 'gemini.google.com', 'claude.ai', 'chat.mistral.ai']
+        .map(host => [`https://${host}/*`, Date.now() + 60_000])),
+    }) } } };
+  });
+  assert.deepEqual(Array.from(result), ["Envoyez d'abord un message dans cette conversation."]);
+});
+
 test('a taught session identifies the first question and rejects an addressless conversation change', async () => {
   const result = await onPage('<main><p class="question">First question</p><p class="answer">Answer</p></main>',
     ['page/main'], async () => {

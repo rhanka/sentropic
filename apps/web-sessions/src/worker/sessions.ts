@@ -27,7 +27,7 @@ export function webSessions(channel: ReturnType<typeof createPageChannel>, store
     if (!pattern || !await enabledSite(pattern)) throw Error('site_off');
     const provider = providerFor(address)!;
     const { pathname } = new URL(address);
-    if (!teachingPath(provider, pathname)) throw Error('wrong_session');
+    if (!teachingPath(provider, pathname)) throw Error(sessionId ? 'wrong_session' : 'conversation_address');
     const saved = await readRecipe(pattern);
     if (saved) {
       const recipe = parseRecipe(saved.source);

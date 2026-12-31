@@ -30,7 +30,8 @@ export function createTeaching(channel: ReturnType<typeof createPageChannel>) {
   return {
     start: (target: PageTarget, labels: TeachLabels) => lock(async () => {
       const provider = providerFor(target.address);
-      if (!provider || !teachingPath(provider, new URL(target.address).pathname)) throw Error('wrong_session');
+      if (!provider) throw Error('wrong_session');
+      if (!teachingPath(provider, new URL(target.address).pathname)) throw Error('conversation_address');
       const { teaching } = await browser.storage.session.get('teaching');
       if (teaching && teaching.expiresAt > Date.now() && samePage(teaching, target)) throw Error('busy');
       const id = crypto.randomUUID();

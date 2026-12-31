@@ -36,6 +36,7 @@ const messages = {
       },
       refusals: {
         site_off: 'Enable the site first.', not_open: 'Open the conversation on its site.',
+        conversation_address: 'Send a message in this conversation first.',
         wrong_session: 'The conversation changed.', site_changed: 'The site changed. Show the plugin.', show_plugin: 'Show the plugin.',
         signin: 'Sign in on the site.', limit: 'The site reached a limit.', blocked: 'The site is blocked.',
         ambiguous: 'Keep only one matching conversation tab open.', busy: 'The conversation is busy.',
@@ -89,6 +90,7 @@ const messages = {
       },
       refusals: {
         site_off: 'Activez le site.', not_open: 'Ouvrez la conversation sur son site.',
+        conversation_address: "Envoyez d'abord un message dans cette conversation.",
         wrong_session: 'La conversation a changé.', site_changed: 'Le site a changé. Montrez-le au plugin.', show_plugin: 'À montrer au plugin.',
         signin: 'Connectez-vous sur le site.', limit: 'Le site a atteint une limite.', blocked: 'Le site est bloqué.',
         ambiguous: 'Gardez un seul onglet sur cette conversation.', busy: 'La conversation est occupée.',
