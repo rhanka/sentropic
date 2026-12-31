@@ -15,6 +15,7 @@
   - `package-lock.json`
   - `api/package-lock.json`
   - `packages/cluster-mesh/tests/fixtures/train.ts`
+  - `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package*.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -28,6 +29,8 @@
   - [ ] Record the exception, reason, impact and rollback before an exception is used.
 
 ## Feedback Loop
+
+- [ ] Record the selected consumer lock integrity from the GitHub package candidate.
 
 ## AI Flaky tests
 - [x] No provider-backed tests in the S3 scope.

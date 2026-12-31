@@ -9,7 +9,7 @@
     "@aws-sdk/client-s3": "3.1152.0",
     "@sentropic/cluster-mesh": "file:../sentropic-cluster-mesh-0.57.0.tgz",
     "@sentropic/contracts": "0.3.5",
-    "@sentropic/comments": "0.5.1",
+    "@sentropic/comments": "0.5.2",
     "@sentropic/llm-gateway": "0.26.5",
     "@sentropic/llm-mesh": "0.38.22",
     "@sentropic/mcp-auth": "0.2.4",

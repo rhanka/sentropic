@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/comments",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Collaborative annotation (comments/threads) over messages, canvas, artifacts, fields and records: CommentStore port + in-memory adapter + transport-agnostic wire events + thread summaries.",
   "type": "module",
   "license": "Apache-2.0",
@@ -27,6 +27,10 @@
     "./decision-answer": {
       "types": "./dist/decision-answer/index.d.ts",
       "import": "./dist/decision-answer/index.js"
+    },
+    "./exchange": {
+      "types": "./dist/exchange/index.d.ts",
+      "import": "./dist/exchange/index.js"
     }
   },
   "files": [
