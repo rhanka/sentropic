@@ -1,35 +1,62 @@
-# fix(pages): an agent-written reply is signed by the agent, not « Moi »
+# Feature: Allowlisted client metadata documents for Pages sign-in
 
 ## Objective
-- [x] Show the agent as author of an AI-written comment, approved or not; « Moi » only for messages the person wrote.
+- [x] An assistant can sign in to Pages with a client metadata document on the deployer allowlist, without a hand-made client row.
+- [x] The allowlist is empty by default; existing OAuth clients and their discovery document are unchanged.
+- [x] Resource, scopes and renewal come from local allowlist policy; the fetched document only supplies its own identity, grants, auth method and redirect URIs.
 
 ## Scope / Guardrails
-- [x] Use `tmp/pages-split` on `fix/pages-agent-author` based on `origin/main`.
-- [x] Change no layout; syntax checks only locally, GitHub runs the tests.
+- [x] Work in `tmp/pages-split` on `feat/oauth-client-documents` from `origin/main`.
+- [x] One migration max in `api/drizzle/*.sql`.
+- [x] No new dependency.
+- [x] No test, browser, package install or container run on this machine; GitHub runs the tests; `node --check --experimental-strip-types` on changed files.
+- [x] Local policy per entry: exact Pages resource for the tier, the two Pages tool scopes, renewal only when the entry enables it.
+- [x] Fetched document fields never set the display name, resource, scopes or renewal; the consent screen keeps showing the local row name.
+- [x] Handlers keep reading the local `oauth_clients` row through the existing store path.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `packages/pages/shell/svelte/src/comment-labels.ts`
-  - [x] `packages/pages/shell/svelte/src/selection/Byline.svelte`
-  - [x] `packages/pages/shell/svelte/src/selection/Panel.svelte`
-  - [x] `packages/pages/shell/svelte/src/selection/ThreadDetail.svelte`
-  - [x] `packages/pages/tests/comment-labels.test.ts`
-  - [x] `packages/pages/tests/comments-approve.test.ts`
+  - [x] `packages/auth-hono/src/oauth/wellknown-handler.ts`
+  - [x] `packages/auth-hono/src/oauth/state-store-types.ts`
+  - [x] `packages/auth-hono/package.json`
+  - [x] `packages/auth-hono/tests/oauth-wellknown.test.ts`
+  - [x] `packages/auth-hono/tests/oauth-client-documents.test.ts`
+  - [x] `api/src/config/env.ts`
+  - [x] `api/src/routes/namespaces/oauth-ingress.ts`
+  - [x] `api/src/services/auth/oauth-client-documents.ts`
+  - [x] `api/src/services/auth/oauth-state-adapter.ts`
+  - [x] `api/src/db/schema.ts`
+  - [x] `api/drizzle/0052_oauth_clients_client_metadata_document.sql`
+  - [x] `api/drizzle/meta/_journal.json`
+  - [x] `api/src/scripts/oauth-provision-client-documents.ts`
+  - [x] `api/package.json`
+  - [x] `api/tests/unit/oauth-client-documents.test.ts`
+  - [x] `docs/oauth-client-rotation.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, locks, `packages/pages/.shots/`
+  - [x] `Makefile`
+  - [x] `docker-compose*.yml`
+  - [x] `.cursor/rules/**`
+  - [x] `package-lock.json`, other lockfiles
+  - [x] `deploy/**`, `ui/**`, `packages/pages/**`, `e2e/**`
 - [x] **Conditional Paths**:
-  - [x] None.
+  - [x] None (the single migration is listed under Allowed Paths).
 
 ## Feedback Loop
-- [x] Keep the « non validé » state and the approval title true for an approved agent message.
-- [x] Cover the author label in the unit test and the owner view in the approval browser test.
+- [x] Lot 0: branch created from `origin/main` (`08c2e4dc05` at creation); the previous branch in this worktree was clean.
 
 ## AI Flaky tests
-- [x] Use deterministic fixtures with no AI provider.
+- [x] Deterministic fixtures only; no AI provider involved.
 
 ## Orchestration Mode (AI-selected)
-- [x] Single branch, one commit, one pull request to `main`.
+- [x] **Mono-branch + cherry-pick**
+- [x] Rationale: one pilot slice (discovery flag, allowlist policy, provisioning entry, storage) landing together; no independent sub-workstreams.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Agent author label in the byline, with its tests**
+- [x] **Lot 0 — Baseline and branch file**
+- [x] **Lot 1 — Discovery flag in `packages/auth-hono` (opt-in metadata field, legacy document unchanged by default, package version bump, well-known tests)**
+- [x] **Lot 2 — Allowlist policy, document validation and bounded fetch in `api/src/services/auth/oauth-client-documents.ts`, env + ingress wiring, unit tests**
+- [x] **Lot 3 — Storage of the checked document digest on `oauth_clients` (one migration, schema, record adapter)**
+- [x] **Lot 4 — Provisioning script reusing the registration builder (create, revalidate, reviewed promotion, adoption, withdrawn disable), `api/package.json` script wiring, runbook section**
+- [x] **Lot 5 — Integration fixture: public client through discovery, authorize, consent, token exchange and refresh; scope/resource denial; disabled client**
+- [x] **Lot 6 — Final checks available on this machine (`node --check`), push, draft PR to `main` without the `merge-train` label**
