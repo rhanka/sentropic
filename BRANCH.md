@@ -57,3 +57,4 @@ One plugin for Edge and Chrome that lists, reads, writes, follows, stops and res
   - [x] Apply the 0.9.1 review corrections and prepare the 0.9.2 candidate.
   - [x] Pass the GitHub Chromium trial.
   - [x] Apply the 0.9.2 review corrections and prepare the 0.9.3 candidate.
+  - [x] Apply the 0.9.3 review corrections and prepare the 0.9.4 candidate.

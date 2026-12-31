@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { conversations, exerciseSite, finishAnswer, fixtureState } from './candidate-conversation.mjs';
-import { button, runCandidate, visible } from './candidate-fixture.mjs';
+import { conversations, exerciseSite, fixtureState } from './candidate-conversation.mjs';
+import { advanceQuietTime, button, runCandidate, stopWorker, visible } from './candidate-fixture.mjs';
 import { sites } from './pages/candidate.mjs';
 
 const comment = 'Expliquez les heures d’ouverture.';
@@ -33,7 +33,7 @@ async function sendOfflineComment(panel, { id, site }) {
   await site.evaluate(() => window.synthetic.finish('Commentaire reçu.'));
 }
 
-async function approveRule(panel, source, destination) {
+async function approveRule(context, panel, openPanel, worker, source, destination) {
   const original = await fixtureState(destination.site);
   await panel.getByText('Règles', { exact: true }).click();
   const rules = panel.locator('details');
@@ -50,15 +50,31 @@ async function approveRule(panel, source, destination) {
   await source.site.evaluate(() => window.synthetic.begin('Question pour la règle.'));
   await button(panel, 'Suivre').click();
   await visible(panel, 'Réponse en cours.');
+  await panel.waitForFunction(async id => {
+    const reply = await chrome.runtime.sendMessage({ type: 'web-sessions:panel', action: 'cached', id });
+    const turn = reply?.value?.turns.at(-1);
+    return turn?.text === 'Réponse en cours.' && turn.state === 'running';
+  }, source.id, { polling: 25 });
+  await panel.close();
+  await stopWorker(context, source.site, new URL('.', worker.url()).href);
   const proposal = 'Vérifie le programme.';
-  await finishAnswer(panel, source.site, `Transmission proposée.\n${tag} ${proposal} [[/h2a]]`);
-  await visible(rule, 'Me demander');
-  await visible(rule, proposal);
+  const answer = `Transmission proposée.\n${tag} ${proposal} [[/h2a]]`;
+  await source.site.evaluate(text => window.synthetic.continueAnswer(text), 'La réponse reprend.');
+  await source.site.evaluate(text => window.synthetic.finish(text), answer);
+  await advanceQuietTime(source.site);
+  panel = await openPanel();
+  await conversations(panel).selectOption(source.id);
+  await panel.locator('article').getByText(answer, { exact: true }).waitFor();
+  await panel.getByText('Règles', { exact: true }).click();
+  const recoveredRule = panel.locator('details section').filter({ hasText: 'Essai ChatGPT' });
+  await visible(recoveredRule, 'Me demander');
+  await visible(recoveredRule, proposal);
   assert.deepEqual(await fixtureState(destination.site), original);
-  await button(rule, 'Envoyer').click();
+  await button(recoveredRule, 'Envoyer').click();
   await approve(panel);
   assert.match(await singleNewMessage(destination.site, original), /Message de la session Essai ChatGPT[\s\S]*Vérifie le programme\.$/);
-  await button(rule, 'Envoyer').waitFor({ state: 'hidden' });
+  await button(recoveredRule, 'Envoyer').waitFor({ state: 'hidden' });
+  return panel;
 }
 
 test('candidate runs the five conversations, offline comments and an approval rule in full Chromium', async () => {
@@ -70,7 +86,7 @@ test('candidate runs the five conversations, offline comments and an approval ru
       catch (error) { throw Error(`Conversation for ${site.name} failed: ${error.message}`, { cause: error }); }
     }
     await sendOfflineComment(panel, sessions.Vibe);
-    await approveRule(panel, sessions.ChatGPT, sessions.Claude);
+    panel = await approveRule(context, panel, openPanel, worker, sessions.ChatGPT, sessions.Claude);
 
     await sessions.Gemini.site.evaluate(() => window.synthetic.begin('Question pour l’arrêt général.'));
     await button(panel, 'Tout arrêter').click();
