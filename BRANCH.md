@@ -46,6 +46,8 @@
   - [x] `packages/auth-hono/src/oauth/token-handler.ts`
   - [x] `packages/auth-hono/src/oauth/initial-refresh-handler.ts`
   - [x] `packages/auth-hono/src/oauth/offline-policy.ts`
+  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/**` (auth-hono version pin in the consumer lock)
+  - [x] `api/tests/unit/auth/oauth-state-adapter.client-window.test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
