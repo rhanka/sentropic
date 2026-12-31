@@ -1,5 +1,6 @@
 import type { StoredComment } from './store/comments.js';
 import type { DriveState } from './store/drive.js';
+import type { SavedFollow } from './worker/follow.js';
 
 export const siteLeaseMs = 30 * 24 * 60 * 60 * 1000;
 export type SiteGrant = { origin: string; expiresAt: number };
@@ -16,6 +17,7 @@ type LocalData = {
   p0: SiteGrant; grants: Record<string, number>; recipes: Record<string, SavedRecipe>; comments: StoredComment[]; drive: DriveState;
 };
 type Teaching = { tabId: number; address: string; documentId: string; id: string; expiresAt: number };
+type SessionData = { teaching: Teaching; follows: SavedFollow[]; ruleNotice: string };
 type Origins = { origins: string[] };
 type ContentScript = { id: string; js: string[]; matches: string[]; allFrames: false; persistAcrossSessions: false };
 
@@ -41,9 +43,9 @@ export const browser = (globalThis as unknown as { chrome: {
       remove(key: keyof LocalData): Promise<void>;
     };
     session: {
-      get(key: 'teaching'): Promise<{ teaching?: Teaching }>;
-      set(items: { teaching: Teaching }): Promise<void>;
-      remove(key: 'teaching'): Promise<void>;
+      get<K extends keyof SessionData>(key: K): Promise<Partial<Pick<SessionData, K>>>;
+      set(items: Partial<SessionData>): Promise<void>;
+      remove(key: keyof SessionData): Promise<void>;
     };
     onChanged: { addListener(listener: (changes: Record<string, unknown>, area: string) => void): void };
   };
@@ -54,6 +56,7 @@ export const browser = (globalThis as unknown as { chrome: {
     sendMessage<Result>(tabId: number, message: object, options: { documentId: string }): Promise<Result>;
     onActivated: { addListener(listener: () => void): void };
     onUpdated: { addListener(listener: (tabId: number, change: { status?: string }, tab: Tab) => void): void };
+    onRemoved: { addListener(listener: (tabId: number) => void): void };
   };
   scripting: {
     executeScript<Args extends unknown[], Result>(injection: {
