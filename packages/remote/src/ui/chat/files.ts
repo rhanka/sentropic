@@ -30,6 +30,9 @@ export function fileReason(value: unknown): value is FileReason {
   return fileReasons.some(reason => reason === value);
 }
 
+/** The same file would be refused again: it leaves the draft. */
+export const finalRefusal = (reason: FileReason) => ['file-type', 'file-unreadable', 'file-large'].includes(reason);
+
 export function fileOffer({ revision, files }: Fields): FileOffer | undefined {
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1 ||
       !files || typeof files !== 'object') return;

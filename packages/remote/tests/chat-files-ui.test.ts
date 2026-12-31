@@ -16,6 +16,7 @@ function composer(t: TestContext, text = '') {
   let grant: () => void = () => {};
   let epoch: number | undefined;
   let refused: string | undefined;
+  let reason = 'file-cut';
   const lines = {};
   const reach: Reach = {
     snapshot: () => ({ mapped: true, view: 'view', epoch, writable: epoch !== undefined, status: '', lines, send: epoch ? 'send' : 'take',
@@ -31,7 +32,7 @@ function composer(t: TestContext, text = '') {
     const name = decodeURIComponent(headers.get('X-Remote-File-Name')!);
     uploads.push(name);
     assert.match(headers.get('X-Remote-File-Sha256')!, /^[a-f0-9]{64}$/);
-    if (refused === name) return Response.json({ reason: 'file-cut' }, { status: 503 });
+    if (refused === name) return Response.json({ reason }, { status: 503 });
     return Response.json({ name, file: (name === names[0] ? 'A' : 'B').repeat(22) }, { status: 201 });
   };
   const place = {};
@@ -39,7 +40,7 @@ function composer(t: TestContext, text = '') {
     state: 'live', requests: 0, capabilities: undefined, files: offer, waiting: false, turn: undefined, place,
   }), () => {}, () => {});
   t.after(() => actions.dispose());
-  return { draft, uploads, messages, actions, grant: () => grant(), refuse: (name?: string) => { refused = name; } };
+  return { draft, uploads, messages, actions, grant: () => grant(), refuse: (name?: string, why = 'file-cut') => { refused = name; reason = why; } };
 }
 
 async function until(ready: () => boolean) {
@@ -99,6 +100,25 @@ test('a refused upload keeps the whole draft and a second tap reuses ordered rec
   messages[1].done('sent');
   actions.said('Read these (attached: notes.txt report.pdf )', 'received');
   assert.equal(actions.delivery?.status, 'applied');
+});
+
+test('a file that will always be refused leaves the draft and its words stay', async t => {
+  const { actions, uploads, messages, grant, refuse } = composer(t, 'Read these');
+  await actions.addFiles(names.map(name => new File(['notes'], name)), {} as Document);
+  refuse(names[1], 'file-type');
+  actions.send('Read these');
+  grant();
+  await until(() => actions.delivery?.reason === 'file-type');
+  assert.equal(messages.length, 0);
+  assert.equal(actions.draft, 'Read these');
+  assert.deepEqual(actions.draftFiles.map(file => file.fileName), [names[0]]);
+  assert.deepEqual(actions.delivery?.files?.map(file => file.fileName), names);
+  assert.equal(actions.canRetryFile(actions.delivery!.id), false);
+  actions.send('Read these');
+  grant();
+  await until(() => messages.length === 1);
+  assert.deepEqual(uploads, names);
+  assert.deepEqual(messages[0].files, ['A'.repeat(22)]);
 });
 
 test('only an unambiguous replay after the preceding turn confirms an attachment message', () => {

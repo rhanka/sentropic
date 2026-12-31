@@ -4,7 +4,7 @@ import type { Delivery, DeliveryStatus } from './delivery.ts';
 import type { Message } from './model.ts';
 import { sessionPath } from './reader.ts';
 import type { FeedState, Fields } from './reader.ts';
-import { FILE_TEXT_BYTES, fileReason, prepareFile, uploadFile, type FileOffer } from './files.ts';
+import { FILE_TEXT_BYTES, fileReason, finalRefusal, prepareFile, uploadFile, type FileOffer } from './files.ts';
 
 const qualified = 'installed-qualified';
 /** An answer that goes on this long after its stop, and says nothing: the stop is not confirmed. */
@@ -282,7 +282,10 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       if (!same() || context().files !== offer) return finish('kept', 'file-cut');
       const receipt = await uploadFile(fetcher, sid, view, epoch, offer, item, operation.signal);
       if (request !== operation) return;
-      if (typeof receipt === 'string') return finish('kept', receipt);
+      if (typeof receipt === 'string') {
+        if (finalRefusal(receipt)) draft.files = draft.files?.filter(file => file !== item);
+        return finish('kept', receipt);
+      }
       ids.push(receipt.file);
       names.push(receipt.name);
     }
