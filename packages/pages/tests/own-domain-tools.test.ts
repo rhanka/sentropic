@@ -3,10 +3,12 @@ import { test } from 'node:test';
 import { RADAR_ARTIFACTS_PROFILE, compileArtifactsProfile } from '@sentropic/artifacts/mcp-core';
 import { createDomainRegister, createMemoryDomainsStore, domainLines, type Domain } from '@sentropic/cluster-mesh/domains';
 import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost } from '../server/v1/artifact-routes.ts';
-import { createDomainDirectory, type PagesDomains } from '../server/v1/own-domains.ts';
+import type { DomainTools } from '../server/v1/domain-tools.ts';
+import { createDomainDirectory } from '../server/v1/own-domains.ts';
 import type { PublicPages } from '../server/v1/public-pages.ts';
 
 const site = 'https://preprod.pages.sent-tech.ca';
+const entryHost = new URL(site).host;
 const name = 'www.example.com';
 const ownerId = 'a0000000-0000-4000-8000-000000000001';
 const otherId = 'a0000000-0000-4000-8000-000000000002';
@@ -14,24 +16,29 @@ const set = 'artifacts_set_domain', get = 'artifacts_get_domain', remove = 'arti
 const read = 'pages:artifacts:read', write = 'pages:artifacts:write';
 
 function fixture(enabled = true, readOnly = false) {
-  const state = { now: Date.now(), labels: [] as string[], lookups: 0, certificates: 0, public: true };
+  const state = { now: Date.now(), labels: [] as string[], alias: undefined as string | undefined,
+    lookups: 0, certificates: 0, public: true };
   const register = createDomainRegister({ store: createMemoryDomainsStore(), scope: 'pages-test', refused: ['sent-tech.ca'],
     clock: () => new Date(state.now), dns: { async look() {
       state.lookups += 1;
-      return { status: 'answered', address: 'right', labels: state.labels, ipv6Elsewhere: false, certificateAllowed: true,
-        seen: state.labels.map((value) => ({ name: '_sentropic-pages.' + name, type: 'TXT', value })) };
+      return { status: 'answered', address: 'right', labels: state.alias ? [...state.labels, state.alias] : state.labels,
+        ipv6Elsewhere: false, certificateAllowed: true, seen: [
+          ...state.labels.map((value) => ({ name: '_sentropic-pages.' + name, type: 'TXT' as const, value })),
+          ...(state.alias ? [{ name, type: 'CNAME' as const, value: state.alias }] : []),
+        ] };
     } } });
   const directory = createDomainDirectory(register);
-  const domains = {
-    register, refresh: directory.refresh, entryAddress: async () => null,
+  const domains: DomainTools = {
+    register, refresh: directory.refresh, entryHost, entryAddress: async () => null,
     async certificate(record: Domain) {
       state.certificates += 1;
       return (await register.noteCertificate(record.id, new Date(state.now + 30 * 86_400_000).toISOString())) ?? record;
     },
-    lines: (record: Domain) => domainLines({ name: record.name, label: record.label, entryHost: new URL(site).host,
-      address: '', proofPrefix: '_sentropic-pages' }),
-  } as PagesDomains;
-  const publicPages = { publicPage: async () => state.public ? { visibility: 'public' } : undefined } as PublicPages;
+    lines: (record: Domain) => [...domainLines({ name: record.name, label: record.label, entryHost,
+      address: '', proofPrefix: '_sentropic-pages' })],
+  };
+  const publicPages = { publicPage: async (artifactId: string) => state.public
+    ? { artifactId, visibility: 'public', ownerId: 'owner', releaseId: ownerId } : undefined } as PublicPages;
   const host = {
     profile: compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE), storageScopeId: 'pages-test',
     actor: async (req: Request) => {
@@ -114,7 +121,15 @@ test('DNS proof moves a name between two owners, private pages keep their name, 
 
 test('the set tool refuses malformed arguments, non-hosts and platform names', async () => {
   const { call, state } = fixture();
-  assert.equal((await call(set, { artifactId: ownerId, domain: name, extra: true })).code, 'invalid_request');
+  for (const language of ['fr', 'en']) {
+    for (const [args, field] of [[{ domain: name }, 'artifactId'], [{ artifactId: ownerId, domain: 1 }, 'domain'],
+      [{ artifactId: ownerId, domain: name, extra: true }, 'extra']] as const) {
+      const invalid = await call(set, args, 'owner', read + ' ' + write, language);
+      assert.equal(invalid.code, 'invalid_request');
+      assert.match(invalid.message, language === 'fr' ? /^Vérifiez/ : /^Check/);
+      assert.ok(invalid.message.includes(`"${field}"`));
+    }
+  }
   for (const domain of ['https://example.com', '*.example.com', 'localhost']) {
     assert.equal((await call(set, { artifactId: ownerId, domain })).code, 'invalid_domain');
   }
@@ -122,4 +137,23 @@ test('the set tool refuses malformed arguments, non-hosts and platform names', a
     assert.equal((await call(set, { artifactId: ownerId, domain })).code, 'domain_not_allowed');
   }
   assert.equal(state.lookups, 0);
+});
+
+test('a foreign CNAME names the current destination and the DNS line to restore in either language', async () => {
+  const { call, state } = fixture();
+  const args = { artifactId: ownerId, domain: name };
+  const first = await call(set, args);
+  const expected = first.records[0].value;
+  const label = expected.split('.')[0];
+  state.now += 21_000;
+  state.labels = [label];
+  state.alias = label + '.proxy.example.net';
+  await call(set, args);
+  for (const language of ['fr', 'en']) {
+    const { domains: [domain] } = await call(get, { artifactId: ownerId }, 'owner', read, language);
+    assert.equal(domain.problem, 'two_labels');
+    assert.match(domain.message, language === 'fr' ? /Rétablissez/ : /Restore/);
+    assert.ok(domain.message.includes(state.alias));
+    assert.ok(domain.message.includes(`${name} CNAME ${expected}`));
+  }
 });

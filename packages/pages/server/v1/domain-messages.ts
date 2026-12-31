@@ -17,7 +17,6 @@ const messages = {
   not_found: ['Page not found.', 'Page introuvable.'],
   access_denied: ['Sign in to the Pages site first.', 'Connectez-vous d’abord au site Pages.'],
   not_public: ['Open the page to everyone with artifacts_set_visibility first.', 'Ouvrez d’abord la page à tous avec artifacts_set_visibility.'],
-  invalid_request: ['Verify the tool arguments.', 'Vérifiez les arguments de l’outil.'],
   invalid_domain: ['Use a DNS name such as www.example.com.', 'Utilisez un nom DNS tel que www.example.com.'],
   domain_not_allowed: ['This name is reserved. Platform names are refused.', 'Ce nom est réservé. Les noms de la plateforme sont refusés.'],
   page_has_domain: ['Remove the current domain before setting another one.', 'Retirez le domaine actuel avant d’en définir un autre.'],
@@ -36,3 +35,14 @@ export function domainLanguage(header: string | null) {
 }
 export type DomainLanguage = ReturnType<typeof domainLanguage>;
 export const domainMessage = (key: keyof typeof messages, language: DomainLanguage) => messages[key][language === 'fr' ? 1 : 0];
+
+export function domainArgumentMessage(language: DomainLanguage, name?: string) {
+  if (name === undefined) return language === 'fr' ? 'Le champ « arguments » doit être un objet.' : 'The "arguments" field must be an object.';
+  const argument = JSON.stringify(name.slice(0, 80));
+  return language === 'fr' ? `Vérifiez l’argument ${argument}.` : `Check the ${argument} argument.`;
+}
+
+export function restoreDomainMessage(language: DomainLanguage, destination: string, line: string) {
+  return language === 'fr' ? `Le domaine pointe actuellement vers ${destination}. Rétablissez l’enregistrement ${line}.`
+    : `The domain currently points to ${destination}. Restore the ${line} record.`;
+}

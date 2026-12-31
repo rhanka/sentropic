@@ -36,6 +36,7 @@
 - [x] **Lot 2 — Reuse the public decision and test host isolation in pages-domain-router.test.ts**
   - [x] Recheck the domain holder before returning bytes and on retry.
 - [x] **Lot 3 — Install the register and test tools, owners and claims in own-domain-tools.test.ts**
+  - [x] Name malformed arguments and show the CNAME to restore in French and English.
 - [x] **Lot 4 — Reconcile routes and test withdrawal in own-domains.test.ts and render.test.mjs**
   - [x] Use the instance domain policy for both routing and registration. Cover both tiers in render.test.mjs.
   - [x] Isolate failed checks and bound reconciliation work in own-domains.test.ts.

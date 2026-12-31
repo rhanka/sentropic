@@ -1,17 +1,17 @@
-import { DomainError, requireDomainName, type Domain } from '@sentropic/cluster-mesh/domains';
+import { DomainError, isDomainLabel, isDomainName, requireDomainName, type Domain } from '@sentropic/cluster-mesh/domains';
 import type { SiteActor } from '../ports.ts';
 import { argumentsOf, isUuid, refusal, type CommentsToolDeps, type CommentsToolOutcome } from './comments-tool.ts';
-import { domainMessage, type DomainLanguage } from './domain-messages.ts';
+import { domainArgumentMessage, domainMessage, restoreDomainMessage, type DomainLanguage } from './domain-messages.ts';
 import { getDomainTool, type DomainToolName } from './domain-tool-definitions.ts';
 import { domainPage, domainTarget, type PagesDomains } from './own-domains.ts';
 import type { PublicPages } from './public-pages.ts';
 import { principalOf } from './sharing.ts';
 
 type Code = Parameters<typeof domainMessage>[0];
-type Domains = Pick<PagesDomains, 'register' | 'certificate' | 'refresh' | 'entryAddress' | 'lines'>;
+export type DomainTools = Pick<PagesDomains, 'register' | 'certificate' | 'refresh' | 'entryAddress' | 'entryHost' | 'lines'>;
 type Deps = Pick<CommentsToolDeps, 'get'> & {
   checkAccount(): ReturnType<CommentsToolDeps['get']>;
-  domains: Domains;
+  domains: DomainTools;
   publicPages: Pick<PublicPages, 'publicPage'>;
   language: DomainLanguage;
 };
@@ -21,10 +21,15 @@ const needsAddress = (name: string) => name.split('.').length === 2 || !name.sta
 export async function runDomainTool(tool: DomainToolName, raw: unknown, actor: SiteActor,
   { get, checkAccount, domains, publicPages, language }: Deps): Promise<CommentsToolOutcome> {
   const read = tool === getDomainTool;
-  const args = argumentsOf(raw, read ? ['artifactId'] : ['artifactId', 'domain']);
+  const fields = read ? ['artifactId'] : ['artifactId', 'domain'];
+  const args = argumentsOf(raw, fields);
   const fail = (code: Code, details?: object) => ({ ok: false as const, body: { code, message: domainMessage(code, language), ...details } });
-  if (!args || ((!read || Object.hasOwn(args, 'artifactId')) && !isUuid(args.artifactId)) ||
-      (!read && typeof args.domain !== 'string')) return fail('invalid_request');
+  const invalid = (name?: string) => ({ ok: false as const,
+    body: { code: 'invalid_request', message: domainArgumentMessage(language, name) } });
+  if (!args) return invalid(raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? Object.keys(raw).find(key => !fields.includes(key)) : undefined);
+  if ((!read || Object.hasOwn(args, 'artifactId')) && !isUuid(args.artifactId)) return invalid('artifactId');
+  if (!read && typeof args.domain !== 'string') return invalid('domain');
   const artifactId = args.artifactId as string | undefined;
   const { register } = domains;
   const accountId = principalOf(actor);
@@ -43,7 +48,14 @@ export async function runDomainTool(tool: DomainToolName, raw: unknown, actor: S
       const values = domain.seen.filter(({ name, type }) => name === line.name && type === line.type).map(({ value }) => value);
       return { ...line, seen: values.length > 1 ? values : values[0] ?? null };
     });
-    if (problem === 'two_labels' || problem === 'ipv6_points_elsewhere' || problem === 'points_elsewhere') {
+    const suffix = '.' + domains.entryHost;
+    const elsewhere = problem === 'two_labels' && domain.seen.find(({ type, value }) => type === 'CNAME' && isDomainName(value) &&
+      !(value.endsWith(suffix) && isDomainLabel(value.slice(0, -suffix.length))));
+    if (elsewhere) {
+      const line = records.find(({ type }) => type === 'CNAME' || type === 'A');
+      const expected = line ? `${line.name} ${line.type} ${line.value}` : `${domain.name} A`;
+      message = restoreDomainMessage(language, elsewhere.value, expected);
+    } else if (problem === 'two_labels' || problem === 'ipv6_points_elsewhere' || problem === 'points_elsewhere') {
       const seen = domain.seen.map(({ type, value }) => `${type} ${value}`).join(', ');
       if (seen) message += language === 'fr' ? ` DNS observé (${seen}).` : ` Observed DNS (${seen}).`;
     }

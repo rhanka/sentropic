@@ -15,10 +15,9 @@ import { COMMENTS_FOLLOW_TOOL_NAME, COMMENTS_LIST_TOOL_NAME, commentsFollowTool,
 import { deletePage } from './delete-page.ts';
 import { domainLanguage } from './domain-messages.ts';
 import { domainTools, getDomainTool, isDomainTool } from './domain-tool-definitions.ts';
-import { runDomainTool } from './domain-tools.ts';
+import { runDomainTool, type DomainTools } from './domain-tools.ts';
 import { inviteTools, isInviteTool, runInviteTool, type PageInvitations } from './invite-tool.ts';
 import { verifyPagesMcpActor } from './mcp-auth.ts';
-import type { PagesDomains } from './own-domains.ts';
 import type { PublicPages } from './public-pages.ts';
 import { runVisibilityTool, visibilityTool, withVisibility } from './visibility-tool.ts';
 
@@ -122,7 +121,7 @@ export async function withListening(tool: string, outcome: Awaited<ReturnType<Ar
 export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false,
   mcpAuth: McpAuth | null = null, comments: ArtifactComments | null = null,
   invitations: PageInvitations | null = null, publicPages: PublicPages | null = null,
-  follow: CommentsFollowPort | null = null, domains: PagesDomains | null = null) {
+  follow: CommentsFollowPort | null = null, domains: DomainTools | null = null) {
   const uploadPageEnabled = (name: ArtifactsToolName) => browserUpload || name !== 'artifacts_create_upload_page';
   const allowedDuringCutover = (name: ArtifactsToolName) =>
     scopeFor(name) === readScope && name !== 'artifacts_lookup_people';

@@ -82,7 +82,7 @@ export function createPagesDomains({ pool, storageScopeId: scope }: Pick<PagesAr
   void refresh();
   return {
     page: directory.page, refresh, routes, register, certificate, endedRoutes, deletedTargets,
-    entryAddress: dns.entryAddress,
+    entryHost, entryAddress: dns.entryAddress,
     lines(domain: Domain, address: string | null) {
       return domainLines({ name: domain.name, label: domain.label, entryHost, address: address ?? '', proofPrefix })
         .filter((line) => line.type !== 'A' || Boolean(address));
