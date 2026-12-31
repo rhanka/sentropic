@@ -16,6 +16,7 @@
   - [x] `packages/remote/package.json`
   - [x] `packages/remote/tests/portfolio-path.test.ts`
   - [x] `packages/remote/tests/portfolio-path-limits.test.ts`
+  - [x] `packages/remote/tests/fixtures/portfolio/desk.ts`
   - [x] `package-lock.json`
   - [x] `api/package-lock.json`
 - [x] **Forbidden Paths (must not change in this branch)**:
@@ -26,6 +27,7 @@
   - [x] `packages/remote/src/**`
 - [x] **Conditional Paths**:
   - [x] `.github/workflows/**`
+  - [x] `packages/remote/Makefile`
 - [x] **Exception process**:
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
@@ -34,6 +36,8 @@
 - [x] BRJOIN-EX1. Integrate the offline comments lot so the API can qualify both packages together. Adds the Comments package scope and keeps the existing Mesh packaging scope. Rollback is a revert of the comments merge and the joint qualification commits.
 
 - [x] BR1457-EX2. Order Comments publication after Cluster Mesh when both candidates publish, so the widened peer range ships first. Comments-only publications retain their existing gate. Rollback is removing the added job dependency and condition from `.github/workflows/ci.yml`.
+
+- [x] BR1457-EX3. Add Git to the disposable Remote test images so the wire and page tests use real linked worktrees. Production images keep their current base. Rollback is reverting the test image targets and Git fixture together.
 
 ## AI Flaky tests
 
@@ -55,6 +59,7 @@
   - [x] Cover the comments import and damaged-storage review findings.
   - [x] Open the conductor in a new conversation from its repository line.
   - [x] Separate Git placement from seat election and cover author, metadata and persistence conflicts.
+  - [x] Resolve the packed Comments candidate in the working lock before checking its integrity.
 - [x] **Lot 0 — Muse fixture**. Synchronize process lifetime in `muse-process.spec.ts`.
 - [x] **Lot R — Workstation**
   - [x] Batch read-only elections with one journal, registry and presence snapshot.

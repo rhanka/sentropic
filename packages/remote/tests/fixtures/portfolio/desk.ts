@@ -98,6 +98,11 @@ export function portfolioDesk(t: TestContext) {
       assert.equal(setShareOptIn({ ...box, sid, hostGeneration: 'g1', incarnation: 'i1' }).ok, true);
       return sid;
     },
+    finish(id: string) {
+      const index = sessions.findIndex(session => session.id === id);
+      assert.ok(index >= 0);
+      sessions.splice(index, 1);
+    },
     /** The record as the owner's command leaves it: a new file in place of the old one. */
     save(record: unknown) {
       const path = join(resolveExclusionsDir(box), 'portfolios.json');
