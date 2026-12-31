@@ -1,58 +1,61 @@
-# Feature: Sign-in for invited persons and command-line agents
+# Feature: Page language and detached header
 
 ## Objective
-- [ ] Prove that one public client can be switched off by a normal registration.
-- [ ] Bound Auth calls with limits shared by every caller.
-- [ ] Say each access in plain words on the consent screen.
-- [ ] Let any command-line agent sign in to the Pages MCP server.
+- [x] Let published pages declare a detached header and synchronize French and English with the reader.
 
 ## Scope / Guardrails
-- [x] No migration and no new dependency.
-- [x] Make-only workflow, no direct Docker commands, `ENV=<env>` last in every command.
-- [x] Work in an isolated worktree, never in the root workspace.
-- [ ] Tests run only on `ENV=test-*` databases, never on `ENV=dev`.
-- [x] All new text in English.
+- [x] Work in `tmp/phone-questions` on `feat/pages-language-header`.
+- [x] Run browser suites on GitHub in `ENV=test-ci-pages-frame`.
+- [x] Keep the PR in draft with the `merge-train` label and at most four pushes.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
-  - [x] `BRANCH.md`
-  - [x] `api/package-lock.json`
-  - [x] `api/src/config/env.ts`
-  - [x] `api/src/middleware/auth-rate-limiters.ts`
-  - [x] `api/src/routes/auth/oauth.ts`
-  - [x] `packages/auth-ui/src/types.ts`
-  - [x] `packages/auth-ui/tests/login-screen.test.ts`
-  - [x] `packages/auth-ui/tests/oauth-consent-rendering.test.ts`
-  - [x] `packages/auth-ui/tests/oauth-consent.test.ts`
-  - [x] `packages/auth-ui/tests/transport-fetch.test.ts`
-  - [x] `packages/pages/server/adapters/oidc.ts`
-  - [x] `packages/pages/tests/artifact-sharing-reader.test.ts`
-  - [x] `packages/pages/tests/v0-oidc.test.ts`
-  - [x] `spec/SPEC_EVOL_IDP_OAUTH_REFRESH_TOKEN.md`
-  - [x] `ui/nginx/default.conf`
-  - [x] `ui/package-lock.json`
+  - `BRANCH.md`
+  - `packages/pages/core/src/header-contract.ts`
+  - `packages/pages/shell/svelte/src/App.svelte`
+  - `packages/pages/shell/svelte/src/Reader.svelte`
+  - `packages/pages/shell/svelte/src/reader-header*.ts`
+  - `packages/pages/shell/svelte/src/reader-locale.ts`
+  - `packages/pages/tests/reader-header.test.ts`
+  - `packages/pages/tests/reader-locale.test.ts`
+  - `packages/pages/tests/artifact-frame.test.ts`
+  - `packages/pages/Makefile`
+  - `packages/pages/README.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`
-  - [x] `docker-compose*.yml`
-  - [x] `.cursor/rules/**`
-  - [x] `plan/NN-BRANCH_*.md`
-- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [x] `api/drizzle/**`
-  - [x] `.github/workflows/**`
-- [x] **Exception process**: no exception declared.
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
+- [x] **Conditional Paths (allowed only with explicit exception)**:
+  - `.github/workflows/**`
+  - `api/drizzle/*.sql`
 
 ## Feedback Loop
-- [ ] `attention`: read, then write the `pages-mcp` and agy rows on each tier before the new image.
-- [ ] `attention`: merge the branch `docs/pages-mcp-agents` only after the rows and the image.
-- [ ] `attention`: roll out the Pages image of this branch with the Auth image, so that both keep the page for two hours.
+- [x] BR01-EX1 permits `.github/workflows/ci.yml` to pass a screenshot directory to the existing reader-frame job and upload the PNGs. Revert the upload step and directory flag to roll back.
 
 ## AI Flaky tests
-- [x] No model call in this branch.
+- [x] No provider-backed tests in scope.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick**
-- [ ] **Multi-branch**
-- [x] Rationale: the lots share the same Auth files and one final test cycle.
+- [x] **Mono-branch + cherry-pick** (single implementation branch and CI cycle).
 
 ## UAT Management (in orchestration context)
-- [ ] **Mono-branch**: UAT on the integrated branch, listed in Lot N-2.
+- [ ] Qualify the 390 px and 1440 px reader in GitHub Chromium with light appearance in French and English.
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Confirm the worktree branch through Harness and read the build order and repository rules.
+  - [x] Locate the Pages browser matrix and the package bump gate.
+- [ ] **Lot 1 — Detached header**
+  - [ ] Extend the frame greeting and preserve stored choice, required header and shortcut tip behavior.
+  - [ ] Cover accepted greeting shapes and account-scoped choice in `reader-header.test.ts`.
+- [ ] **Lot 2 — Reader language**
+  - [ ] Synchronize the mounted frame and the browser-local language preference.
+  - [ ] Cover message validation and traffic bounds in `reader-locale.test.ts`.
+- [ ] **Lot 3 — Browser qualification and author guide**
+  - [ ] Cover default, reload, account, consent, release change, language and message validation in `artifact-frame.test.ts`.
+  - [ ] Upload `header-language-screenshots` from the Pages reader-frame CI job.
+  - [ ] Document the declaration and locale messages in `packages/pages/README.md`.
+- [ ] **Lot 4 — Final validation**
+  - [ ] Check scope and run the Pages gates in draft PR CI.
+  - [ ] Verify screenshots and report the results.
