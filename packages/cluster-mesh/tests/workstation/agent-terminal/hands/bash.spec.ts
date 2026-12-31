@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pilot/policy.js';
 import { createBashHand } from '../../../../src/workstation/agent-terminal/hands/bash.js';
 
+const decodeBytesToUtf8 = (bytes: string) => Buffer.from(bytes, 'latin1').toString('utf8');
 const allowed = { allow: true as const, space: 'closed' as const, network: false, gitWrite: false };
 const options = { policy: { ...DEFAULT_WORKSTATION_POLICY, dlpMasks: ['private'] } };
 
@@ -121,7 +122,7 @@ it('runs default shell calls on one guarded overlay without host writes or a net
     await symlink(root, alias);
     const dlpMasks = ['private', '.', join(root, '..'), join(alias, 'masked-alias')];
     const hand = createBashHand({ root }, { policy: { ...options.policy, dlpMasks } },
-      async () => ({ Bash: FakeBash, OverlayFs: FakeVolume as unknown as new (opts: OverlayFsOptions) => IFileSystem }));
+      async () => ({ Bash: FakeBash, decodeBytesToUtf8, OverlayFs: FakeVolume as unknown as new (opts: OverlayFsOptions) => IFileSystem }));
     expect(hand.name).toBe('bash');
     const command = 'cat visible.txt | grep original > /workspace/copy';
     expect(await hand.preview({ command })).toMatchObject({ asks: 'nothing', network: false });
@@ -158,7 +159,7 @@ it('masks keys beside carriage returns or color escapes on either stream', async
           async exec() { return { stdout: '', stderr: '', [stream]: sample, exitCode: 0, env: {} }; }
         }
         const hand = createBashHand({ root }, options, async () => ({
-          Bash: Shell, OverlayFs: class {} as unknown as new () => IFileSystem,
+          Bash: Shell, decodeBytesToUtf8, OverlayFs: class {} as unknown as new () => IFileSystem,
         }));
         const result = await hand.run({ command: 'printf' }, allowed, new AbortController().signal);
         expect(result.status).toBe('ok');
@@ -189,7 +190,7 @@ it('bounds model output, masks secrets, and stops the shell when stp cancels', a
   }
   try {
     const hand = createBashHand({ root }, options,
-      async () => ({ Bash: FakeBash, OverlayFs: FakeVolume as unknown as new () => IFileSystem }));
+      async () => ({ Bash: FakeBash, decodeBytesToUtf8, OverlayFs: FakeVolume as unknown as new () => IFileSystem }));
     const stop = new AbortController();
     const large = await hand.run({ command: 'print' }, allowed, stop.signal);
     expect(large.truncated).toBe(true);
@@ -245,7 +246,7 @@ it('limits directory enumeration and abandons an uncooperative invocation at the
     let step = 0;
     clock.mockImplementation(() => step++ * 60);
     const hand = createBashHand({ root }, options,
-      async () => ({ Bash: FakeBash, OverlayFs: FakeVolume as unknown as new () => IFileSystem }));
+      async () => ({ Bash: FakeBash, decodeBytesToUtf8, OverlayFs: FakeVolume as unknown as new () => IFileSystem }));
     expect(await hand.run({ command: 'list' }, allowed, stop.signal)).toMatchObject({ status: 'error', text: expect.stringContaining('E2BIG') });
     clock.mockReturnValue(0);
     expect(await hand.run({ command: 'many' }, allowed, stop.signal)).toMatchObject({ status: 'error', text: expect.stringContaining('E2BIG') });

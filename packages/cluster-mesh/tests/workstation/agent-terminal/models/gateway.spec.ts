@@ -33,15 +33,19 @@ beforeAll(async () => {
   if (!existsSync(serviceEntry)) throw new Error('The stp service child was not emitted');
   // Exercise the emitted service once so startup exceptions are visible before
   // lifecycle tests launch the detached CLI, which suppresses child stderr.
-  const stateDir = join(runtime, 'startup');
+  const stateDir = await mkdtemp(join(tmpdir(), 'stp-startup-'));
   const serviceModule = pathToFileURL(join(runtime, modelsDir, 'service.js')).href;
-  const probe = spawn(process.execPath, ['--input-type=module', '-e', `
-    import { startStpModelService } from ${JSON.stringify(serviceModule)};
-    const host = await startStpModelService(${JSON.stringify(stateDir)});
-    await host.stop();
-  `], { env: {}, stdio: ['ignore', 'ignore', 'inherit'] });
-  const [code, signal] = await once(probe, 'exit');
-  expect([code, signal], 'The emitted stp service must start and stop').toEqual([0, null]);
+  try {
+    const probe = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { startStpModelService } from ${JSON.stringify(serviceModule)};
+      const host = await startStpModelService(${JSON.stringify(stateDir)});
+      await host.stop();
+    `], { env: {}, stdio: ['ignore', 'ignore', 'inherit'] });
+    const [code, signal] = await once(probe, 'exit');
+    expect([code, signal], 'The emitted stp service must start and stop').toEqual([0, null]);
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
 }, 25_000);
 
 afterAll(async () => {

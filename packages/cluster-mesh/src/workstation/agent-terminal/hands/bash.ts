@@ -24,7 +24,8 @@ const encodingOf = (opts?: string | { encoding?: string | null }) =>
   /^(latin-?1|binary)$/i.test(typeof opts === 'string' ? opts : opts?.encoding ?? '') ? 'latin1' : 'utf8';
 
 function guardedFs(volume: Volume, folder: Folder,
-  masks: readonly string[], signal: AbortSignal, deadline: number): IFileSystem {
+  masks: readonly string[], signal: AbortSignal, deadline: number,
+  decodeBytesToUtf8: BashPackage['decodeBytesToUtf8']): IFileSystem {
   const { fs, files, paths, directoryMetadata } = volume;
   const hidden = masks.flatMap((mask) => {
     const written = resolve(folder.root, mask);
@@ -194,9 +195,8 @@ function guardedFs(volume: Volume, folder: Folder,
 
   return {
     readFile: async (path, opts) => {
-      const bytes = Buffer.from(await read(path));
-      if (encodingOf(opts) === 'latin1') return bytes.toString('latin1');
-      return new TextDecoder().decode(bytes);
+      const bytes = Buffer.from(await read(path)).toString('latin1');
+      return encodingOf(opts) === 'latin1' ? bytes : decodeBytesToUtf8(bytes);
     },
     readFileBytes: async (path) => Buffer.from(await read(path)).toString('latin1'),
     readFileBuffer: read,
@@ -288,7 +288,7 @@ export function createBashHand(folder: Folder, options: ClosedSpaceOptions = {},
       let onAbort: (() => void) | undefined;
       try {
         combined.throwIfAborted();
-        const fs = guardedFs(current, folder, loaded.policy.dlpMasks, combined, deadline);
+        const fs = guardedFs(current, folder, loaded.policy.dlpMasks, combined, deadline, pkg.decodeBytesToUtf8);
         const shell = new pkg.Bash({ fs, cwd: MOUNT, env: { HOME: MOUNT },
           executionLimitProfile: 'contain', executionLimits: { maxOutputSize: RESULT_BYTES }, python: false, javascript: false });
         const aborted = new Promise<never>((_, reject) => {
@@ -301,7 +301,7 @@ export function createBashHand(folder: Folder, options: ClosedSpaceOptions = {},
         if (performance.now() >= deadline || (end.exitCode === 124 && end.stderr === 'bash: execution aborted\n')) {
           return result('error', 'The bash time limit expired.');
         }
-        const stdout = end.stdoutKind === 'bytes' ? Buffer.from(end.stdout, 'latin1').toString('utf8') : end.stdout;
+        const stdout = end.stdoutKind === 'bytes' ? pkg.decodeBytesToUtf8(end.stdout) : end.stdout;
         const output = [stdout, end.stderr]
           .map(maskTerminalOutput)
           .filter(Boolean).reduce((text, stream) => text + (text && !text.endsWith('\n') ? '\n' : '') + stream, '');

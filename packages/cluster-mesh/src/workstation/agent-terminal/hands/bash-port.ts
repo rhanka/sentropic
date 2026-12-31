@@ -64,6 +64,7 @@ export interface ExecOptions {
 }
 
 interface BashPackage {
+  decodeBytesToUtf8(bytes: string): string;
   Bash: new (options: BashOptions) => {
     exec(script: string, options: ExecOptions): Promise<{ stdout: string; stderr: string; exitCode: number; env: Record<string, string>; stdoutKind?: 'text' | 'bytes' }>;
   };
@@ -74,8 +75,8 @@ const resolve = createRequire(import.meta.url).resolve;
 export async function loadBash(): Promise<BashPackage> {
   const engine = pathToFileURL(resolve('@sentropic/bash')).href;
   const pkg = await import(engine) as Partial<BashPackage>;
-  if (typeof pkg.Bash !== 'function' || typeof pkg.OverlayFs !== 'function') {
-    throw new Error('The Bash engine does not expose Bash and OverlayFs');
+  if (typeof pkg.Bash !== 'function' || typeof pkg.OverlayFs !== 'function' || typeof pkg.decodeBytesToUtf8 !== 'function') {
+    throw new Error('The Bash engine does not expose its shell, overlay and byte decoder');
   }
-  return { Bash: pkg.Bash, OverlayFs: pkg.OverlayFs };
+  return { Bash: pkg.Bash, OverlayFs: pkg.OverlayFs, decodeBytesToUtf8: pkg.decodeBytesToUtf8 };
 }
