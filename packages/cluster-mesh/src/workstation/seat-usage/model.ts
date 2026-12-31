@@ -21,6 +21,7 @@ export interface Seat {
   alias: number;
   share: boolean;
   checked: number | null;
+  started: number | null;
   issue: Attempt | null;
   cells: Cell[];
   latest: string[];

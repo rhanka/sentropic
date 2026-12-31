@@ -27,6 +27,7 @@ function decode(raw: string): Inventory {
       if (!isTool(row.tool) || !safeName(row.name) || typeof row.share !== 'boolean' ||
           !count(row.alias) || row.alias > data.serial || aliases.has(row.alias) ||
           (row.checked !== null && !timestamp(row.checked)) ||
+          (row.started !== null && !timestamp(row.started)) ||
           ![null, 'unavailable', 'billing-denied', 'login-required', 'to-confirm'].includes(row.issue) ||
           !Array.isArray(row.cells) || !Array.isArray(row.latest)) throw invalid();
       const name = `${row.tool}/${nameKey(row.name)}`;
