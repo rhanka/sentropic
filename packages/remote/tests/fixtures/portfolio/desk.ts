@@ -102,6 +102,8 @@ export function portfolioDesk(t: TestContext) {
       const index = sessions.findIndex(session => session.id === id);
       assert.ok(index >= 0);
       sessions.splice(index, 1);
+      const presence = presences.findIndex(row => row.sessionId === `presence-${id}`);
+      if (presence >= 0) presences.splice(presence, 1);
     },
     /** The record as the owner's command leaves it: a new file in place of the old one. */
     save(record: unknown) {
