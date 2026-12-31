@@ -21,8 +21,7 @@ env:
   RUN_ID: ${{ inputs.run_id }}
   GH_TOKEN: ${{ github.token }}
   LC_ALL: C
-  BASE: fd8807b694ce0abf63c4f1418cae1cdef96ff69d
-  INSTALLED: ghcr.io/rhanka/sentropic-api@sha256:d608d5a0b101b4fc2891d428e771635dd31d5871fdbeab2b22f625cdd23e50d5
+  BASE: e0339fc249f85acf6ec8e08a188935b3c02d380f
 jobs:
   check:
     if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
@@ -44,13 +43,13 @@ jobs:
           set -euo pipefail
           [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; [[ "$RUN_ID" =~ ^[0-9]+$ ]]; git merge-base --is-ancestor "$BASE" HEAD
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/hotfix/" --jq '.[].object.sha' | grep -Fx "$COMMIT"; { echo '~~~~diff'; git diff "$BASE" HEAD; echo '~~~~'; } >> "$GITHUB_STEP_SUMMARY"
-          diff <(git diff --name-only "$BASE" HEAD) <(printf '%s\n' .security/audit-allowlist.json .security/vulnerability-register.yaml BRANCH.md api/Dockerfile api/ci/shared-code-helper.mjs api/src/routes/auth/oauth.ts api/src/utils/numeric-code.ts api/tests/unit/numeric-code.test.ts packages/cluster-mesh/src/engram-memory/manifest.ts)
+          diff <(git diff --name-only "$BASE" HEAD) <(printf '%s\n' apps/instance/deploy/OPERATOR.md apps/instance/uses/pages.ts apps/joint/src/config.ts packages/pages/core/src/ports/pages.ts packages/pages/server/app.ts packages/pages/server/options.ts packages/pages/server/router.ts packages/pages/shell/svelte/src/Reader.svelte packages/pages/shell/svelte/src/reader-navigation.ts packages/pages/shell/svelte/src/selection/drafts.ts packages/pages/tests/pages-options.test.ts packages/pages/tests/reader-cross-bundle.test.ts packages/pages/tests/reader-drafts.test.ts packages/pages/tests/reader-links.test.ts)
           R="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"; gh api "$R" --jq '[.head_sha,.path,.event]|join(" ")' | grep -Fx "$COMMIT .github/workflows/ci.yml workflow_dispatch"
           gh api --paginate "$R/jobs?per_page=30" --jq '.jobs[]|"\(.conclusion) \(.name)"' > jobs
-          # Required: the job that builds this image and the jobs that run it. The others test the sources of the
-          # branch, which are not in the image; the summary lists those that are not green for the approval.
+          # Required: the jobs that build and run this image, and those that test the Pages sources in it. The summary
+          # lists every job that is not green for the approval.
           { echo 'Jobs that are not green:'; echo '~~~~'; grep -v '^success ' jobs || true; echo '~~~~'; } >> "$GITHUB_STEP_SUMMARY"
-          for j in build-api-image api-image-guards test-api-sut smoke-idp-screens; do grep -qE "^success $j( |$)" jobs; if grep -E " $j( |$)" jobs | grep -v '^success '; then exit 1; fi; done
+          for j in build-api-image api-image-guards test-api-sut smoke-idp-screens 'api-static \(pages\)' 'test-api-unit-integration \(pages-joint\)' 'test-api-unit-integration \(pages-postgres\)' 'test-api-unit-integration \(pages-postgres-frame\)'; do grep -qE "^success $j( |$)" jobs; if grep -E " $j( |$)" jobs | grep -v '^success '; then exit 1; fi; done
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: api-image
@@ -60,48 +59,6 @@ jobs:
         run: |
           set -euo pipefail
           GITHUB_RUN_ID="$RUN_ID" make load-api ENV=test-hotfix
-      - name: Layered image proof
-        run: |
-          set -euo pipefail
-          NEW=$(cat .tmp/ci-prod-image/api-image-id); docker pull -q "$INSTALLED"
-          layers() { docker image inspect "$1" --format '{{json .RootFS.Layers}}'; }
-          # Every installed layer is kept and exactly one is added.
-          jq -ne --argjson a "$(layers "$INSTALLED")" --argjson b "$(layers "$NEW")" '$b[:($a|length)] == $a and ($b|length) == ($a|length) + 1'
-          # Same settings; empty values and ArgsEscaped (Windows only) are left out.
-          settings() { docker image inspect "$1" | jq -S '.[0] | {Architecture, Os, Config: (.Config | del(.ArgsEscaped) | with_entries(select(.value | . != null and . != "" and . != false and . != [] and . != {})))}'; }
-          settings "$INSTALLED" > a; settings "$NEW" > b; jq -e '.Config.Cmd and .Config.Entrypoint and .Config.Env' a; diff a b
-          # The added layer is the one of the loaded image and holds three files; the rest is their parent directories.
-          mkdir ../layers; zstd -dc api-image.tar.zst | tar -x -C ../layers
-          ADDED="../layers/$(jq -r '.[0].Layers[-1]' ../layers/manifest.json)"
-          [[ "sha256:$(zcat -f "$ADDED" | sha256sum | cut -d' ' -f1)" == "$(layers "$NEW" | jq -r '.[-1]')" ]]
-          tar --numeric-owner -tvf "$ADDED" | awk '{print $1, $2, $NF}' > added
-          diff <(grep -v '^d' added | sort -k3) <(printf '%s\n' '-rw-r--r-- 0/0 workspace/api/dist/index.js' '-rwxr-xr-x 0/0 workspace/api/dist/scripts/cm-account-approve.js' '-rw-r--r-- 0/0 workspace/apps/auth-idp/dist/index.js')
-          { grep '^d' added || true; } > folders; if grep -vE '^drwxr-xr-x 0/0 (etc|mnt|proc|sys|dev|workspace|workspace/api|workspace/api/dist|workspace/api/dist/scripts|workspace/apps|workspace/apps/auth-idp|workspace/apps/auth-idp/dist)/$' folders; then exit 1; fi
-          # In each file one line changes, at the same place, from the installed statement to the shared helper.
-          OLD='          numericCode: (length) => Array.from({ length }, () => Math.floor(Math.random() * 10).toString()).join(""),'
-          HELPER='          numericCode: (length) => Array.from({ length }, () => process.getBuiltinModule("node:crypto").randomInt(10).toString()).join(""),'
-          while read -r sum f; do
-            docker run --rm --network none --entrypoint cat "$INSTALLED" "/workspace/$f" > a; docker run --rm --network none --entrypoint cat "$NEW" "/workspace/$f" > b
-            { diff a b || true; } > d; { echo "$f"; echo '~~~~diff'; cat d; echo '~~~~'; } >> "$GITHUB_STEP_SUMMARY"
-            sed -n 1p d | grep -Eq '^([0-9]+)c\1$'; diff <(sed 1d d) <(printf '< %s\n---\n> %s\n' "$OLD" "$HELPER")
-            echo "$sum  b" | sha256sum -c -
-          done <<'SUMS'
-          e9040470f0e449bd750636b68b1b1bc1b2c21ba08a87ab8e374b59a961e06fcf api/dist/index.js
-          d1872fa4e57cb9d555203459e9fb0006eb524be83a8d1fc430d3ee2c5801bd25 api/dist/scripts/cm-account-approve.js
-          f85d9de59a94885a055b1c780124375599dca7481864687dd891d7ca9f442603 apps/auth-idp/dist/index.js
-          SUMS
-          # The function of each program, called by the Node of the image.
-          docker run --rm -i --network none --entrypoint node "$NEW" --input-type=module - <<'CALL'
-          import { readFileSync } from 'node:fs';
-          for (const file of ['api/dist/index.js', 'api/dist/scripts/cm-account-approve.js', 'apps/auth-idp/dist/index.js']) {
-            const lines = readFileSync('/workspace/' + file, 'utf8').split('\n').filter(line => line.includes('numericCode: ('));
-            const { numericCode } = new Function('return {' + lines.join('') + '}')();
-            const codes = Array.from({ length: 100000 }, () => numericCode(6));
-            const zeros = codes.filter(code => code.startsWith('0')).length;
-            if (lines.length !== 1 || !codes.every(code => /^[0-9]{6}$/.test(code)) || Math.abs(zeros - 10000) > 1000) throw new Error(file);
-            console.log(file + ': 100000 codes of six digits, ' + zeros + ' with a leading zero');
-          }
-          CALL
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: api-image-checked

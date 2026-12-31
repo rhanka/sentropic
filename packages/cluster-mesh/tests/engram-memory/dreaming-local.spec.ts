@@ -525,7 +525,7 @@ describe('dreaming local store on SqliteKernel', () => {
         grant: grant({ lifetime: { kind: 'lease' } as unknown as ScopeGrant<unknown>['lifetime'] }) }))
         .toThrow(/invocation or lease lifetime/);
       expect(() => createDreamingLocalStore({ kernel,
-        grant: grant({ token: 'token-lease', lifetime: { kind: 'lease', expiresAt: '2027-01-01T00:00:00.000Z' } }) }))
+        grant: grant({ token: 'token-lease', lifetime: { kind: 'lease', expiresAt: '2099-12-31T00:00:00.000Z' } }) }))
         .not.toThrow();
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });

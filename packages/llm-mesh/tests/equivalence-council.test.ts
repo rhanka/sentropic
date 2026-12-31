@@ -103,7 +103,7 @@ describe('model equivalence council', () => {
       ),
       groups: [{
         id: 'reasoning-fixture', intent: 'reasoning' as const,
-        expiresAt: '2027-01-01T00:00:00Z',
+        expiresAt: '2099-12-31T00:00:00Z',
         evidence: [{
           suite: 'fixture', artifact: 'fixture.json', measuredAt: '2026-08-01T00:00:00Z',
           dimensions: { quality: 'equivalent' },
