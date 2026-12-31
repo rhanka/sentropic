@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { encodeTrunkFrame, isSxRecord, isSxWatch, trunkRecordDirection, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
+import { isSessionFileRequest, isSessionFileResponse, isSessionOptionsQuery, isSessionOptionsState } from '#cluster-mesh/trunk';
 import type { KeyObject } from 'node:crypto';
 import { isRemoteDecision } from '../chat/decisions.ts';
 import type { ApprovedKey } from './enrollment-store.ts';
@@ -429,6 +430,10 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       return true;
     }
     if (frame.t === 'term.gap') return frame.filled === undefined || typeof frame.filled === 'boolean';
+    if (frame.t === 'x-sx-options' || frame.t === 'x-sx-file') {
+      return bytes.length <= CATALOGUE_RECORD_MAX_BYTES &&
+        (isSessionOptionsState(frame) || isSessionFileResponse(frame)) && bytes.equals(trunkRecordJcsBytes(frame));
+    }
     if (!structured(frame.t)) return true;
     return trunkRecordDirection(frame.t) === 'node-to-app' && isSxRecord(frame) &&
       bytes.equals(trunkRecordJcsBytes(frame));
@@ -436,6 +441,13 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
 
   function emit(link: Link, record: Record<string, unknown>): boolean {
     if (link.closed) return false;
+    if (record.t === 'x-sx-options' || record.t === 'x-sx-file') {
+      const frame = { ...record, v: 1, s: link.outbound.last + 1 };
+      if (!link.live || !(isSessionOptionsQuery(frame) || isSessionFileRequest(frame))) return false;
+      const bytes = encodeTrunkFrame(frame);
+      link.outbound.reserve();
+      return link.transport.write(bytes);
+    }
     if (structured(record.t)) {
       if (record.t === 'sx.permission' && !isRemoteDecision(record.decision)) return false;
       const frame = { ...record, v: 1, s: link.outbound.last + 1 };

@@ -59,6 +59,8 @@ const OPERATIONAL_CLOSURE = [
   'trunk/link.ts',
   'trunk/records.ts',
   'trunk/seq.ts',
+  'trunk/session-files.ts',
+  'trunk/session-options.ts',
   'trunk/state-sync.ts',
   'trunk/sx-vectors.ts',
   'trunk/sx.ts',
@@ -68,7 +70,8 @@ const OPERATIONAL_CLOSURE = [
 
 const TRUNK_MODULES = [
   'catalogue.ts', 'claude-change.ts', 'credit.ts', 'handshake.ts', 'index.ts', 'labels.ts', 'lifecycle.ts',
-  'link.ts', 'records.ts', 'seq.ts', 'state-sync.ts', 'sx-vectors.ts', 'sx.ts', 'terminal.ts', 'wire.ts',
+  'link.ts', 'records.ts', 'seq.ts', 'session-files.ts', 'session-options.ts', 'state-sync.ts', 'sx-vectors.ts', 'sx.ts',
+  'terminal.ts', 'wire.ts',
 ] as const;
 
 /**
@@ -112,8 +115,12 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/conversation/history.ts -> trunk/index.ts#TRUNK_DAY1_RECORD_MAX_BYTES',
   'workstation/conversation/history.ts -> trunk/index.ts#trunkRecordJcsBytes',
   'workstation/conversation/history.ts -> trunk/index.ts#validateTrunkEnvelope',
+  'workstation/conversation/index.ts -> trunk/index.ts#SessionFileRequest',
+  'workstation/conversation/index.ts -> trunk/index.ts#SessionFilesOption',
   // Conversation ingress validates Claude frames before dispatch.
   'workstation/conversation/index.ts -> trunk/index.ts#isClaudeFrame',
+  'workstation/conversation/index.ts -> trunk/index.ts#isSessionFileRequest',
+  'workstation/conversation/index.ts -> trunk/index.ts#isSessionOptionsQuery',
   'workstation/conversation/index.ts -> trunk/index.ts#isSxRecord',
   'workstation/conversation/index.ts -> trunk/index.ts#isSxWatch',
   'workstation/conversation/journal.ts -> trunk/index.ts#SxPermission',
@@ -124,6 +131,11 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/conversation/journal.ts -> trunk/index.ts#acceptsSxWatch',
   'workstation/conversation/journal.ts -> trunk/index.ts#isSxRecord',
   'workstation/conversation/journal.ts -> trunk/index.ts#trunkRecordJcsBytes',
+  // The words sent with a file fit the byte bounds of a terminal entry.
+  'workstation/conversation/session-file-text.ts -> trunk/index.ts#SESSION_FILE_TEXT_BYTES',
+  'workstation/conversation/session-file-text.ts -> trunk/index.ts#SessionFileRefusal',
+  'workstation/conversation/session-file-text.ts -> trunk/index.ts#SessionFileType',
+  'workstation/conversation/session-file-text.ts -> trunk/index.ts#TRUNK_TERM_IN_MAX_RAW_BYTES',
   // The session stream routes typed Claude queries and orders to the station coordinator.
   'workstation/conversation/stream.ts -> trunk/index.ts#ClaudeInbound',
   'workstation/conversation/stream.ts -> trunk/index.ts#SxPermission',
@@ -132,6 +144,8 @@ const PINNED_CONSUMERS: readonly string[] = [
   // Screen output validates outgoing station frames before publishing.
   'workstation/conversation/wire-screen.ts -> trunk/claude-change.ts#isClaudeFrame',
   'workstation/conversation/wire-screen.ts -> trunk/index.ts#SxEvent',
+  'workstation/conversation/wire-screen.ts -> trunk/index.ts#isSessionFileResponse',
+  'workstation/conversation/wire-screen.ts -> trunk/index.ts#isSessionOptionsState',
   'workstation/conversation/wire-screen.ts -> trunk/index.ts#isSxRecord',
   'workstation/conversation/wire-screen.ts -> trunk/index.ts#sanitizeTrunkLabel',
   'workstation/conversation/wire-screen.ts -> trunk/index.ts#trunkLabelJcsBytes',
@@ -147,6 +161,23 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkOutboundResult',
   'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkTransport',
   'workstation/link/node-adapter.ts -> trunk/index.ts#createTrunkLinkOwner',
+  // Attached files: the workstation checks identifiers, limits and replies with the shared wire contract.
+  'workstation/local/h2a/runtime/remote-agent/file-directory.ts -> trunk/index.ts#sessionFileId',
+  'workstation/local/h2a/runtime/remote-agent/file-directory.ts -> trunk/index.ts#sessionFileName',
+  'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SESSION_FILE_MAX_BYTES',
+  'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SESSION_FILE_MAX_COUNT',
+  'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SESSION_FILE_PIECE_BYTES',
+  'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SESSION_IMAGE_MAX_BYTES',
+  'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SessionFilePiece',
+  'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SessionFileRefusal',
+  'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SessionFileReply',
+  'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SessionFileStart',
+  'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SessionFileType',
+  'workstation/local/h2a/runtime/remote-agent/file-types.ts -> trunk/index.ts#SessionFileType',
+  'workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts -> trunk/index.ts#SESSION_FILE_MAX_BYTES',
+  'workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts -> trunk/index.ts#SESSION_FILE_MAX_COUNT',
+  'workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts -> trunk/index.ts#SessionFileReply',
+  'workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts -> trunk/index.ts#SessionFilesOption',
   // Type only: the terminal input adapter uses the shared order, outcome and refusal types.
   'workstation/local/h2a/runtime/remote-agent/terminal-input.ts -> trunk/claude-change.ts#ClaudeFinal',
   'workstation/local/h2a/runtime/remote-agent/terminal-input.ts -> trunk/claude-change.ts#ClaudeOrder',
@@ -156,6 +187,7 @@ const PINNED_CONSUMERS: readonly string[] = [
   // The relay contract uses the shared frame validator and byte bound.
   'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/claude-change.ts#CLAUDE_FRAME_BYTES',
   'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/claude-change.ts#isClaudeFrame',
+  'workstation/local/h2a/runtime/remote-agent/types.ts -> trunk/index.ts#sessionFileId',
   // The portfolio record keeps its names within the bounds of the row labels.
   'workstation/portfolio/record.ts -> trunk/index.ts#TRUNK_LABEL_MAX_JCS_BYTES',
   'workstation/portfolio/record.ts -> trunk/index.ts#TRUNK_LABEL_MAX_UTF8_BYTES',
@@ -185,6 +217,8 @@ const INVENTORY: Record<string, string> = {
   'link.ts': 'TrunkInboundAcceptance TrunkInboundRefusal TrunkInboundResult TrunkInstanceStatus TrunkLifecycleToken TrunkLinkCapability TrunkLinkCreditLedger TrunkLinkDirection TrunkLinkOperations TrunkLinkOwner TrunkLinkOwnerOptions TrunkLinkPhase TrunkLinkRole TrunkLinkSnapshot TrunkLinkTerminalBind TrunkLinkTerminalBindRequest TrunkLinkTerminalClose TrunkLinkTerminalDispatch TrunkLinkTerminalOpen TrunkLinkTerminalRefusal TrunkLinkTerminalReopen TrunkLinkTerminalResume TrunkLinkTerminalTranslation TrunkLinkTermination TrunkOpenVerdict TrunkOutboundResult TrunkPropagationAck TrunkTerminalHandle TrunkTransport createTrunkLinkOwner',
   'records.ts': 'TRUNK_CAT_RECORD_ENVELOPE_MAX_JCS_BYTES TRUNK_CAT_ROW_MAX_JCS_BYTES TRUNK_STATE_ENTRY_MAX_JCS_BYTES TRUNK_STATE_PART_ENVELOPE_MAX_JCS_BYTES TRUNK_STATE_PART_MAX_JCS_BYTES TRUNK_SX_EVENT_MAX_ENVELOPE_BYTES TRUNK_SX_EVENT_MAX_PAYLOAD_BYTES TrunkRecordValidation TrunkSchemaErrorCode validateTrunkEnvelope validateTrunkRecord',
   'seq.ts': 'TrunkLinkSequencer TrunkSInput TrunkSequencePort TrunkSequenceSnapshot createTrunkLinkSequencer takeTrunkS',
+  'session-files.ts': 'SESSION_EXTENSION_KEYS SESSION_FILE_MAX_BYTES SESSION_FILE_MAX_COUNT SESSION_FILE_PIECE_BYTES SESSION_FILE_REFUSALS SESSION_FILE_TEXT_BYTES SESSION_FILE_TYPES SESSION_IMAGE_MAX_BYTES SessionExtension SessionFilePiece SessionFileRefusal SessionFileReply SessionFileRequest SessionFileResponse SessionFileStart SessionFileType isSessionFileRequest isSessionFileResponse sessionExtension sessionExtensionFits sessionFileId sessionFileName sessionKeys',
+  'session-options.ts': 'SessionFilesOption SessionOptionsQuery SessionOptionsState isSessionOptionsQuery isSessionOptionsState',
   'state-sync.ts': 'TRUNK_ACTIVATION_DEADLINE_MS TRUNK_STATE_MAX_GRANTS TRUNK_STATE_MAX_PARTS TRUNK_STATE_MAX_REVOCATIONS TRUNK_STATE_PART_MAX_ENTRIES TrunkActivationGate TrunkActivationPredicate TrunkAppliedAuthority TrunkAuthorityImage TrunkAuthorityImageBuild TrunkAuthorityImageInput TrunkAuthorityStageResult TrunkAuthorityStaging TrunkAuthorityStagingOptions TrunkGrantEntry TrunkRevocationEntry buildTrunkAuthorityImage buildTrunkStateActive buildTrunkStateApplied createTrunkActivationGate createTrunkAuthorityStaging',
   'sx-vectors.ts': 'sxWireVectors',
   'sx.ts': 'SxApproval SxCapabilities SxData SxDecision SxDelivery SxEnvelope SxEvent SxInput SxPermission SxPreview SxQualification SxRecord SxStatus SxTurn SxWatch acceptsSxWatch isSxRecord isSxWatch',

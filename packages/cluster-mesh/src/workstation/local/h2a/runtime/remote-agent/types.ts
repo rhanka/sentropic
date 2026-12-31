@@ -9,6 +9,7 @@
 import { createPrivateKey, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
 import { validLinkRecord, type LinkQueryRecord, type LinkStateRecord } from "../../../../link/link-query.js";
 import { canonicalize } from "../../canonical.js";
+import { sessionFileId } from "../../../../../trunk/index.js";
 
 export const TRUNK_PROTOCOL_VERSION = 1 as const;
 export const TRUNK_RECORD_MAX_BYTES = 32768 as const;
@@ -418,6 +419,7 @@ export interface TermIn {
   readonly shareRevision?: string;
   /** A text of the chat, or its Return. Absent for the terminal view, and from an older site. */
   readonly chat?: true;
+  readonly files?: readonly string[];
 }
 
 export interface TermInAck {
@@ -929,7 +931,9 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         isSafeNonNegInt(rec["ackThrough"]) &&
         (rec["origin"] === "user" || rec["origin"] === "terminal-reply") &&
         typeof rec["dataB64"] === "string" &&
-        (rec["chat"] === undefined || rec["chat"] === true)
+        (rec["chat"] === undefined || rec["chat"] === true) &&
+        (rec["files"] === undefined || (rec["chat"] === true && rec["origin"] === "user" &&
+          Array.isArray(rec["files"]) && rec["files"].every(sessionFileId)))
       );
     case "term.in.ack":
       return (

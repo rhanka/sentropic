@@ -4,6 +4,7 @@ import type { Delivery, DeliveryStatus } from './delivery.ts';
 import type { Message } from './model.ts';
 import { sessionPath } from './reader.ts';
 import type { FeedState, Fields } from './reader.ts';
+import { FILE_TEXT_BYTES, fileReason, finalRefusal, prepareFile, uploadFile, type FileOffer } from './files.ts';
 
 const qualified = 'installed-qualified';
 /** An answer that goes on this long after its stop, and says nothing: the stop is not confirmed. */
@@ -23,6 +24,7 @@ interface Context {
   readonly state: FeedState;
   /** What the workstation said that this session accepts. */
   readonly capabilities: Fields | undefined;
+  readonly files?: FileOffer;
   /** The permissions that wait for an answer. */
   readonly requests: number;
   /** The session waits for the person in its terminal: a return would answer in their place. */
@@ -42,21 +44,37 @@ interface Context {
   readonly doing?: string;
 }
 
+interface PendingSend {
+  readonly key?: string;
+  readonly content: string;
+  readonly place?: object;
+  readonly retryOf?: Delivery;
+  attached?: true;
+  returned?: true;
+  echo?: string;
+  prefixChanged?: boolean;
+}
+
 /** What the person writes, sends and stops in the conversation. */
 export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, draft: Draft, context: () => Context, changed: () => void, follow: () => void) {
   let request: AbortController | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   /** What was sent and has no answer yet. `key`: it left by the route of the messages. */
-  let current: { readonly key?: string; readonly content: string; readonly place?: object; readonly retryOf?: Delivery; echo?: string; prefixChanged?: boolean } | undefined;
+  let current: PendingSend | undefined;
   let halt: { readonly turn: string; silent?: string; timer?: ReturnType<typeof setTimeout> } | undefined;
   let fencedEpoch: number | undefined;
   let outcome = '';
+  let preparing = false;
+  let disposed = false;
   const deliveries = draft.deliveries ??= [];
   let lastId = deliveries.at(-1)?.id ?? 0;
   let delivery = draft.sent?.doubt ? deliveries.filter(entry => entry.status === 'unconfirmed' && entry.content === draft.text).at(-1) : undefined;
+  const hasFiles = () => !!draft.files?.length;
+  const fileLabels = () => draft.files?.map(({ id, fileName, previewUrl, kept }) =>
+    ({ id, fileName: kept?.name ?? fileName, previewUrl }));
 
   function record(status: DeliveryStatus) {
-    delivery = { id: ++lastId, content: draft.text, after: context().lastMessage, status };
+    delivery = { id: ++lastId, content: draft.text, after: context().lastMessage, status, files: fileLabels() };
     deliveries.push(delivery);
     follow();
   }
@@ -84,11 +102,11 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     const sign = SIGN.exec(text.trim())?.[0];
     if (sign) return { key: 'firstSign', sign };
     const word = LIST.exec(text.trim())?.[1];
-    return word === undefined ? undefined : { key: 'lastWord', word: word.length > 30 ? word.slice(0, 30) + '…' : word };
+    return word === undefined || hasFiles() ? undefined : { key: 'lastWord', word: word.length > 30 ? word.slice(0, 30) + '…' : word };
   }
 
   /** The program takes this text by itself. Any other text is typed in its terminal, as from a keyboard. */
-  const direct = () => context().state === 'live' && context().capabilities?.literalInput === qualified && !/[\t\n]/.test(draft.text);
+  const direct = () => !hasFiles() && context().state === 'live' && context().capabilities?.literalInput === qualified && !/[\t\n]/.test(draft.text);
 
   /** The turn that keeps the button for its stop. One that was stopped and says nothing more leaves it. */
   function running(): Message | undefined {
@@ -106,16 +124,18 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   }
 
   /** Its workstation says what this session takes, and Claude is not read here: one text at a time, until its end is known. */
-  const single = () => (!!context().plain || context().sends !== undefined) && !direct();
+  const single = () => hasFiles() || ((!!context().plain || context().sends !== undefined) && !direct());
   const doubt = () => draft.sent?.doubt === true && !current;
 
   /** What keeps a text here, whoever has control. */
   function blocked(): string {
     if (away()) return away();
+    if (preparing) return 'files.preparing';
     if (current) return outcome;
     // A text of this field has its own sentence for it.
     if (doubt()) return 'unconfirmed';
     if (terminal.snapshot().unsure && !seen) return outcome === 'unconfirmed' ? outcome : 'unsure';
+    if (hasFiles() && !context().files) return 'why.file-type';
     return held();
   }
   function away(): string {
@@ -155,6 +175,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     const sent = draft.sent!;
     if (value === 'applied' || (sent.shown && (sent.doubt || value !== 'kept'))) {
       draft.text = '';
+      draft.files = draft.fileError = undefined;
       seen = value !== 'applied' || !current;
       release('applied');
       return;
@@ -170,14 +191,19 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   /** Without an answer for this long, the person has the field or its two buttons back. */
   function wait() {
     clearTimeout(deadline);
-    deadline = setTimeout(() => { if (current) terminal.doubt(); else kept(); }, WAIT_MS);
+    deadline = setTimeout(() => {
+      if (!current) { kept(); return; }
+      terminal.doubt();
+      if (current?.attached) finish('unconfirmed');
+    }, WAIT_MS);
   }
 
   function finish(value: DeliveryStatus, reason = '') {
     if (!current) return;
     const { retryOf, echo } = current;
     if (value === 'applied' && echo && delivery) delivery.echo = echo;
-    why = value === 'kept' && REASONS.includes(reason) ? reason : '';
+    why = value === 'kept' && (REASONS.includes(reason) || fileReason(reason)) ? reason : '';
+    if (reason === 'file-gone') for (const item of draft.files ?? []) item.kept = undefined;
     clearTimeout(deadline);
     request?.abort();
     request = undefined;
@@ -236,11 +262,62 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     }
   }
 
+  async function leaveWithFiles(content: string) {
+    const offer = context().files;
+    const { epoch, view } = terminal.snapshot();
+    if (!offer || !view || epoch === undefined) { kept(); return; }
+    if (draft.sent?.doubt && draft.sent.fileEpoch !== epoch) { kept(); return; }
+    const operation = request = new AbortController();
+    const attempt: PendingSend = current = { content, attached: true, place: context().place };
+    if (delivery) delivery.place = attempt.place;
+    if (draft.sent) draft.sent.place = attempt.place;
+    clearTimeout(deadline);
+    outcome = 'pending';
+    changed();
+    const same = () => terminal.snapshot().view === view && terminal.snapshot().epoch === epoch;
+    const ids: string[] = [];
+    const names: string[] = [];
+    for (const item of draft.files ?? []) {
+      if (request !== operation) return;
+      if (!same() || context().files !== offer) return finish('kept', 'file-cut');
+      const receipt = await uploadFile(fetcher, sid, view, epoch, offer, item, operation.signal);
+      if (request !== operation) return;
+      if (typeof receipt === 'string') {
+        if (finalRefusal(receipt)) draft.files = draft.files?.filter(file => file !== item);
+        return finish('kept', receipt);
+      }
+      ids.push(receipt.file);
+      names.push(receipt.name);
+    }
+    if (!same() || context().files !== offer || held()) return finish('kept', 'file-cut');
+    const text = line();
+    if (delivery) {
+      delivery.files = fileLabels();
+      delivery.expected = (text.trim() ? text + ' ' : '') + '(attached: ' + names.join(' ') + ' )';
+    }
+    if (draft.sent) draft.sent.fileEpoch = epoch;
+    request = undefined;
+    wait();
+    const left = terminal.submit(text.trim() ? text : ' ', (result, reason) => {
+      if (current !== attempt) return;
+      if (result === 'sent') {
+        if (attempt.echo) finish('applied');
+        else attempt.returned = true;
+      } else finish(result === 'refused' ? 'kept' : 'unconfirmed', reason);
+    }, () => same() && !held(), ids);
+    if (!left) finish('kept');
+    changed();
+  }
+
   function leave(lines: object | undefined, content: string) {
     const { sent } = draft;
     // Control can take a while: what was true at the tap is read again. A text that is typed there was for the lines of then.
     if (content !== draft.text || (sent ? held() : blocked()) || (!direct() && terminal.snapshot().lines !== lines)) { kept(); return; }
     seen = false;
+    if (hasFiles()) {
+      void leaveWithFiles(content);
+      return;
+    }
     if (direct()) {
       void post(sessionPath(sid) + '/messages', { content, clientCapabilities: { serverToolApproval: true } });
       return;
@@ -309,9 +386,13 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     get locked() { return draft.sent !== undefined; },
     /** This text may be in the session: the same one can leave again, or it goes from this field. */
     get doubt() { return doubt(); },
+    restoreAttachmentReceipt() {
+      if (doubt() && delivery?.expected && delivery.echo && delivery.status === 'applied') end('applied');
+    },
     /** The session and its control can take it now. */
     get retries() {
-      const { send, unsure, canAcquire } = terminal.snapshot();
+      const { send, unsure, canAcquire, epoch } = terminal.snapshot();
+      if (hasFiles() && (!context().files || epoch === undefined || draft.sent?.fileEpoch !== epoch)) return false;
       return doubt() && !held() && !tap && (unsure ? canAcquire : ['send', 'take'].includes(send));
     },
     /** A live message of the person: when it is the text of this field, it arrived. */
@@ -320,7 +401,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       if (!place || deliveries.some(entry => entry.echo === key)) return;
       const matches = deliveries.filter(entry => !entry.inputId && !entry.echo && entry.place &&
         (entry.status === 'pending' || entry.status === 'applied' || entry.status === 'unconfirmed') &&
-        entry.content.trim() === text.trim());
+        (entry.expected ?? entry.content).trim() === text.trim());
       const echo = matches.find(entry => entry.status === 'applied') ?? (matches.length === 1 ? matches[0] : undefined);
       // An ambiguous echo can place a send after its receipt. It cannot settle the draft.
       if (!echo && current && delivery?.place === place && matches.includes(delivery)) current.echo ??= key;
@@ -331,6 +412,11 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       if (echo !== delivery || sent?.place !== place) return;
       echo.echo = key;
       sent.shown = true;
+      if (current?.attached) {
+        current.echo = key;
+        if (current.returned) finish('applied');
+        return;
+      }
       if (!current) { end('applied'); report('applied'); }
     },
     /** The next text opens the terminal again by itself. */
@@ -344,10 +430,19 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
         go(undefined, true);
       }
     },
+    canRetryFile(id: number | undefined) {
+      return !!delivery && delivery.id === id && delivery.status === 'kept' &&
+        (delivery.reason === 'file-cut' || delivery.reason === 'file-gone') &&
+        hasFiles() && !draft.sent && !blocked();
+    },
+    retryFile(id: number) {
+      if (this.canRetryFile(id)) this.send(draft.text);
+    },
     /** Only this field forgets it. What the session holds stays there. */
     clear() {
       if (!doubt()) return;
       draft.text = '';
+      draft.files = draft.fileError = undefined;
       release('cleared');
       delivery = undefined;
       seen = true;
@@ -379,7 +474,40 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     get controlNotice() {
       return outcome === 'kept' || outcome === 'stopUnsent' ? terminal.snapshot().controlNotice : undefined;
     },
-    get draft() { return draft.text; },
+    get draft() { return hasFiles() && draft.sent && !draft.sent.doubt ? '' : draft.text; },
+    get hasFiles() { return hasFiles(); },
+    get fileOffer() { return context().files; },
+    get draftFiles() { return draft.sent && !draft.sent.doubt ? [] : draft.files ?? []; },
+    /** The files that the last tap could not send. */
+    get unsentFiles() { return delivery?.status === 'kept' && !doubt() ? delivery.files?.map(({ id }) => id) ?? [] : []; },
+    get fileError() { return draft.sent && !draft.sent.doubt ? undefined : draft.fileError; },
+    get preparingFiles() { return preparing; },
+    async addFiles(files: readonly File[], doc: Document) {
+      const offer = context().files;
+      if (!offer || draft.sent || current || preparing || disposed || !files.length) return;
+      preparing = true;
+      draft.fileError = undefined;
+      changed();
+      try {
+        for (const source of files) {
+          if (disposed || context().files !== offer) break;
+          if ((draft.files?.length ?? 0) >= offer.maxFiles) { draft.fileError = 'file-many'; break; }
+          const picked = await prepareFile(source, offer, doc);
+          if (disposed || context().files !== offer) break;
+          if (typeof picked === 'string') draft.fileError = picked;
+          else (draft.files ??= []).push(picked);
+        }
+      } finally {
+        preparing = false;
+        changed();
+      }
+    },
+    removeFile(id: string | undefined) {
+      if (!id || draft.sent || current) return;
+      draft.files = draft.files?.filter(file => file.id !== id);
+      draft.fileError = undefined;
+      changed();
+    },
     /** What a tap does now: it can take control first. */
     get reach() { return terminal.snapshot().send; },
     get running() { return !context().plain && running() !== undefined; },
@@ -395,14 +523,22 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       if (!current) outcome = '';
     },
     send(message: string) {
-      if (blocked() || delivery?.status === 'pending' || draft.sent || message !== draft.text || !message.trim()) { changed(); return; }
+      if (blocked() || delivery?.status === 'pending' || draft.sent || message !== draft.text || (!message.trim() && !hasFiles())) { changed(); return; }
+      if (hasFiles() && new TextEncoder().encode(line()).length > FILE_TEXT_BYTES) {
+        record('kept');
+        why = 'file-text';
+        outcome = 'kept';
+        report('kept', why);
+        changed();
+        return;
+      }
       if (new TextEncoder().encode(message).length > 8192 || /[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u.test(message)) {
         record('invalid');
         outcome = 'invalid';
         changed();
         return;
       }
-      const size = context().plain && !direct() ? new TextEncoder().encode(line()).length : 2;
+      const size = context().plain && !direct() && !hasFiles() ? new TextEncoder().encode(line()).length : 2;
       // One sign alone reads as a key.
       if (size < 2 || size > LINE_BYTES) {
         const invalid = size < 2 ? 'short' : 'oversize';
@@ -449,9 +585,15 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       outcome = '';
     },
     dispose() {
+      disposed = true;
       if (!draft.sent && (current || outcome === 'unconfirmed')) draft.unsure = true;
-      if (draft.sent && !draft.sent.doubt) { if (current) draft.sent.doubt = true; else draft.sent = undefined; }
-      if (delivery?.status === 'pending') report(current ? draft.sent ? 'unconfirmed' : 'uncertain' : 'kept');
+      const uploading = current?.attached && request;
+      if (draft.sent && !draft.sent.doubt) {
+        if (current && !uploading) draft.sent.doubt = true;
+        else draft.sent = undefined;
+      }
+      if (delivery?.status === 'pending') report(current && !uploading ? draft.sent ? 'unconfirmed' : 'uncertain' : 'kept',
+        uploading ? 'file-cut' : undefined);
       tap = undefined;
       clearTimeout(deadline);
       forgetHalt();
