@@ -97,7 +97,8 @@ it.each([
   for (const rev of [1, 2]) {
     const original = draft();
     const changed = structuredClone(original);
-    Object.assign(changed.threads![0].messages![0], author, { rev });
+    const message = changed.threads![0].messages![0];
+    Object.assign(message, author, { rev }, rev > 1 && !('deleted' in message) ? { edited: message.created } : {});
     for (const [local, incoming] of [[original, changed], [changed, original]]) {
       const plan = planImport(local, incoming, reader, null);
       expect(plan.different).toEqual([expect.objectContaining({ kind: 'author', id: local.threads![0].messages![0].id })]);

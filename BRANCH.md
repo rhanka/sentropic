@@ -33,6 +33,8 @@
 
 - [x] BRJOIN-EX1. Integrate the offline comments lot so the API can qualify both packages together. Adds the Comments package scope and keeps the existing Mesh packaging scope. Rollback is a revert of the comments merge and the joint qualification commits.
 
+- [x] BR1457-EX2. Order Comments publication after Cluster Mesh when both candidates publish, so the widened peer range ships first. Comments-only publications retain their existing gate. Rollback is removing the added job dependency and condition from `.github/workflows/ci.yml`.
+
 ## AI Flaky tests
 
 - [x] Use synthetic sessions and files for offline verification.
@@ -52,6 +54,7 @@
   - [ ] Validate API image pruning in Actions.
   - [x] Cover the comments import and damaged-storage review findings.
   - [x] Open the conductor in a new conversation from its repository line.
+  - [x] Separate Git placement from seat election and cover author, metadata and persistence conflicts.
 - [x] **Lot 0 — Muse fixture**. Synchronize process lifetime in `muse-process.spec.ts`.
 - [x] **Lot R — Workstation**
   - [x] Batch read-only elections with one journal, registry and presence snapshot.
