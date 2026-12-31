@@ -74,10 +74,11 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
     if (dense) await waitForPublishedPageLoad(page,restoring);
     await press(page.getByRole('button',{name:/^Commentaires, \d+/}));
   };
-  const select = async () => {
+  const select = async (prepare?: () => Promise<void>) => {
     await open();
     const tools = page.locator('.review-tools');
     await tools.locator('[aria-pressed=true]').waitFor();
+    await prepare?.();
     if (kind !== 'block') await press(tools.getByRole('button',{name:modes[kind],exact:true}));
     if (drawing) await frame.locator('html > canvas').waitFor({state:'attached'});
     if (name === 'long' || dense) {
