@@ -576,13 +576,6 @@ for (const theme of ['light', 'dark'] as const) for (const width of [390, 1440])
     if (width === 390) {
       for (const frame of [reply.getByRole('table').locator('..'), reply.locator('pre')]) {
         assert.ok(await frame.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).overflowX === 'auto'));
-        await frame.focus();
-        await page.keyboard.press('ArrowRight');
-        await frame.evaluate(node => new Promise<void>(done => {
-          const look = () => node.scrollLeft > 0 ? done() : requestAnimationFrame(look);
-          look();
-        }));
-        await frame.evaluate(node => { node.scrollLeft = 0; });
       }
       const [frameBox, title] = [reply.getByRole('table').locator('..'), reply.getByRole('columnheader', { name: 'Result' }).getByText('Result')];
       const [outer, inner] = [(await frameBox.boundingBox())!, (await title.boundingBox())!];
@@ -593,6 +586,14 @@ for (const theme of ['light', 'dark'] as const) for (const width of [390, 1440])
     await heading.scrollIntoViewIfNeeded();
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     await page.screenshot({ path: `/shots/remote-markdown-${width}-${theme}.png`, animations: 'disabled' });
+    if (width === 390) for (const frame of [reply.getByRole('table').locator('..'), reply.locator('pre')]) {
+      await frame.focus();
+      await page.keyboard.press('ArrowRight');
+      await frame.evaluate(node => new Promise<void>(done => {
+        const look = () => node.scrollLeft > 0 ? done() : requestAnimationFrame(look);
+        look();
+      }));
+    }
     turn.emit('content_delta', { delta: '\n```\n\nChecks complete.' });
     turn.done();
     desk.goOn(turn.events.slice(3));
