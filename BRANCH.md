@@ -41,5 +41,5 @@
 - [ ] Verify repository routing after the page dependency lands.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Muse fixture**. Synchronize process lifetime in `muse-process.spec.ts`.
+- [x] **Lot 0 — Muse fixture**. Synchronize process lifetime in `muse-process.spec.ts`.
 - [ ] **Lot R — Workstation**. Batch and project seats, exercise the reader, catalogue and wire, and align package metadata.

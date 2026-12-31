@@ -82,17 +82,20 @@ describe('Terminal process tree', () => {
 describe('Program erased by an update', () => {
   it('keeps the path of a program that still runs', async () => {
     const path = join(dir, muse);
-    await copyFile('/bin/sleep', path);
+    await copyFile('/bin/sh', path);
     await chmod(path, 0o700);
-    const child = spawn(path, ['60'], { argv0: 'sleep', stdio: 'ignore' });
+    const child = spawn(path, ['-c', 'printf ready; read -r done'], { argv0: 'sh', stdio: ['pipe', 'pipe', 'ignore'] });
     try {
       await once(child, 'spawn');
+      const [ready] = await once(child.stdout, 'data');
+      expect(String(ready)).toBe('ready');
       expect(await programOf('/proc', child.pid!)).toBe(path);
       await rm(path);
       expect(await readlink(`/proc/${child.pid}/exe`)).toBe(path + ' (deleted)');
       expect(await programOf('/proc', child.pid!)).toBe(path);
     } finally {
-      child.kill('SIGKILL');
+      child.stdin.end();
+      if (child.exitCode === null && child.signalCode === null) await once(child, 'exit');
     }
   });
 
