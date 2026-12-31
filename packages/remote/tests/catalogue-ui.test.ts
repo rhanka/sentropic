@@ -224,7 +224,7 @@ test('the conversation is headed by the name of the list, never by an identifier
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [row]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  openConversation(f.root, 'Weekly report').click();
+  f.root.querySelector<HTMLButtonElement>('.repo + ul [data-session-id]')!.click();
   socket.emit({ ...opened, sid });
   const heading = f.root.querySelector<HTMLElement>('.remote-name')!;
   assert.deepEqual([heading.textContent, heading.title], ['Weekly report', 'Weekly report']);
@@ -321,16 +321,16 @@ test('published parents nest only within one workstation and workspace, regardle
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const [socket] = f.sockets;
   socket.ready();
-  const base = { ...work, workspaceId: 'repo', workspaceName: 'Project', portfolioId: 'p', portfolioName: 'Library' };
+  const base = { ...work, workspaceId: 'repo', workspaceName: 'Project', repoId: 'repo-a', portfolioId: 'p', portfolioName: 'Library' };
   const rows = [
     { ...base, sid: 'child', name: 'Read', role: 'reviewer', parentSid: work.sid },
     { ...base, role: 'conductor' },
-    { ...base, sid: 'other', name: 'Elsewhere', workspaceId: 'other', parentSid: work.sid },
+    { ...base, sid: 'other', name: 'Elsewhere', repoId: 'repo-b', parentSid: work.sid },
     { ...base, sid: 'loop', name: 'Self', parentSid: 'loop' },
   ];
   socket.emit(snapshotPart(1, 'desk', 'a', rows));
   socket.emit({ ...snapshotEnd(2, 'desk', 'a'), totalRows: rows.length });
-  const parent = button(f.root, 'conductor · Build review').closest('[data-row]')!;
+  const parent = button(f.root, 'Project · Build review').closest('[data-row]')!;
   assert.ok(parent.contains(button(f.root, 'reviewer · Read')));
   assert.ok(!parent.contains(button(f.root, 'Elsewhere')));
   assert.ok(button(f.root, 'Self'));

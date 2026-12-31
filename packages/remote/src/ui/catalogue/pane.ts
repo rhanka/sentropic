@@ -47,6 +47,8 @@ const strongest = (signals: readonly PaneItem['decision'][]) => (['awaiting', 'b
 const item = (kind: PaneItem['kind'], key: string, label: string): PaneItem => ({
   kind, key, label, role: null, status: null, childCount: 0, pinned: false, own: null, decision: null, children: [],
 });
+const targetSelector = ':is([data-session-id], [data-repository-id])';
+const targetKey = (button?: HTMLElement | null) => button?.dataset.sessionId ?? button?.dataset.repositoryId;
 
 interface Repository {
   readonly name: string;
@@ -175,8 +177,8 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       props.nodes.some(node => reveal(node, id));
       if (collapsed().size !== before) pane.update({});
     }
-    const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-session-id]:not([aria-disabled])'));
-      const target = buttons.find(b => b.dataset.sessionId === id) ?? buttons.find(b => b.dataset.sessionId === active) ?? buttons[0];
+    const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>(targetSelector + ':not([aria-disabled])'));
+    const target = buttons.find(b => targetKey(b) === id) ?? buttons.find(b => targetKey(b) === active) ?? buttons[0];
     target?.focus();
     return !!target;
   }
@@ -192,8 +194,8 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       const orders = new Map<PaneItem, number>();
       const arrivals = new Map<PaneItem, number>();
       tools = new Map();
-      const focusedButton = doc.activeElement?.closest<HTMLElement>('[data-session-id]');
-      const focused = focusedButton?.dataset.sessionId;
+      const focusedButton = doc.activeElement?.closest<HTMLElement>(targetSelector);
+      const focused = targetKey(focusedButton);
       const focusedLine = focusedButton?.matches('[data-lead]') ? focusedButton.closest('[data-row]') : null;
       labels = new Map();
       repositories.clear();
@@ -303,15 +305,18 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
           const lead = group.lead = item('agent', key, group.label);
           hidden.add(key);
           group.renderSession = button => {
-            const state = t(doc, offline ? 'repository.away' : 'repository.noConductor');
+            const state = t(doc, offline ? 'repository.away' : claims.length > 1 ? 'repository.disputed' : 'repository.noConductor');
             paint(button, { id: lead.key, title: group.label, status: 'unknown' }, props);
+            delete button.dataset.sessionId;
+            button.dataset.repositoryId = lead.key;
             button.toggleAttribute('data-repository-away', offline);
             const said = `${group.label} · ${state}`;
             const below = !offline && collapsed().has(group.key) ? strongest(group.children.map(({ decision }) => decision)) : null;
             if (below) button.dataset.below = below; else delete button.dataset.below;
             button.setAttribute('aria-label', saidBelow(said, group.children, below, localeOf(doc)));
             button.removeAttribute('aria-describedby');
-            button.title = state;
+            button.removeAttribute('title');
+            if (button.parentElement) button.parentElement.title = state;
           };
           continue;
         }
@@ -350,7 +355,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       if (activeId && (opens || fresh.length)) nodes.some(node => reveal(node, activeId));
       pane.update({ nodes, words: words(doc), emptyLabel: props.emptyLabel,
         legend: props.legend, omittedLabel: omitted ? props.labels.omitted(omitted) : '' });
-      if (opens) host.querySelector(`[data-session-id="${activeId}"]`)?.scrollIntoView?.({ block: 'nearest' });
+      if (opens) host.querySelector(`:is([data-session-id="${activeId}"], [data-repository-id="${activeId}"])`)?.scrollIntoView?.({ block: 'nearest' });
       if (focused && !host.contains(doc.activeElement)) {
         const name = focusedLine?.querySelector<HTMLElement>('.group');
         if (name?.isConnected) name.focus();

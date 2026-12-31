@@ -76,12 +76,13 @@ test('portfolios and repositories follow their order and a session that waits mo
   assert.ok(f.line(says('pane.outside')).querySelector('[data-sign=blocking]'));
 });
 
-test('sessions of one repository share its line, by its identifier alone, and a parent holds its sub-sessions there', async (t) => {
+test('repository IDs keep their own lines and sessions without one group by folder', async (t) => {
   const f = page(t, [at('a', 0, 1, { parentSid: 'b' }), at('b', 0, 1), at('c', 0, 2, { workspaceLabel: 'depot-1' }), at('d', 1, 1),
-    at('e', 0, 1, { repoId: undefined })]);
+    at('e', 0, 1, { repoId: undefined }), at('f', 0, 1, { repoId: undefined, workspaceId: 'another-workspace' })]);
   await f.unfold();
-  assert.deepEqual(f.repositories(), ['depot-1', 'depot-1', 'depot-1', 'depot-1'], 'one line for a and b, and none is merged by its name');
+  assert.deepEqual(f.repositories(), ['depot-1', 'depot-1', 'depot-1', 'depot-1']);
   assert.ok(button(f.root, 'Session b').closest('[data-row]')!.contains(button(f.root, 'Session a')));
+  assert.equal(button(f.root, 'Session e').closest('ul'), button(f.root, 'Session f').closest('ul'));
 });
 
 test('what is wrong above a parent leaves its own sub-sessions in place, and a loop hides nobody', async (t) => {
@@ -234,9 +235,9 @@ test('a folded line counts every session that its sign stands for, also those th
   const f = page(t, [at('a', 0, 1, asks), at('b', 0, 1, asks), at('z', 0, 1)]);
   await f.search('session z');
   assert.equal(f.sessions().length, 1);
-  f.line('depot-1').click();
+  button(f.root, 'Réduire depot-1').click();
   const line = f.root.querySelector('.groupLine .group[aria-label^="depot-1"]')!;
-  assert.equal(line.getAttribute('aria-label'), 'depot-1, 2 sessions attendent ta réponse');
+  assert.equal(line.getAttribute('aria-label'), 'depot-1 · Pas de conductor, 2 sessions attendent ta réponse');
 });
 
 test('the search finds a portfolio, a repository, a role and a tool, without case or accents, in seventy sessions', async (t) => {
@@ -261,7 +262,7 @@ test('the search finds a portfolio, a repository, a role and a tool, without cas
   await finds('atelier boreal', 1, ({ portfolioName }) => portfolioName === 'Atelier Boréal');
   await finds('phare codex', 1, ({ portfolioName, cliHost }) => cliHost === 'codex' && portfolioName === 'Mystères du phare');
   await finds('VIBE', 0, ({ cliHost }) => cliHost === 'vibe');
-  await finds('conductor', 0, ({ role }) => role === 'conductor');
+  await finds('conductor', 0, ({ role, operable, summary }) => role === 'conductor' && operable && summary?.activity !== 'finished');
   await f.search('introuvable');
   assert.equal(f.sessions().length, 0);
   await f.search('');
@@ -291,7 +292,7 @@ for (const [locale, state] of [['fr', 'session ouverte'], ['en', 'session open']
   });
 }
 
-test('only one conductor of a named repository replaces its session row', (t) => {
+test('unavailable and disputed conductors keep their session rows without a role label', (t) => {
   const lead = { role: 'conductor' };
   const f = page(t, [
     at('a', 0, 1, { ...lead, name: 'depot-1', excluded: true, operable: false }), at('b', 0, 2),
@@ -299,12 +300,65 @@ test('only one conductor of a named repository replaces its session row', (t) =>
     at('e', 0, 4), at('g', 0, 4, { ...lead, workspaceLabel: undefined }),
   ]);
   const name = f.line('depot-1');
-  assert.equal(name.parentElement!.querySelector('.disclose'), null);
-  assert.equal(name.getAttribute('aria-label'), 'depot-1 · Non partagée');
-  assert.equal(name.querySelector('.remote-mark')?.textContent, 'Non partagée');
+  assert.ok(name.parentElement!.querySelector('.disclose'));
+  assert.equal(name.getAttribute('aria-label'), 'depot-1 · Pas de conductor');
+  assert.equal(name.dataset.tool, undefined);
   name.click();
   assert.equal(f.socket.sent.some(({ t }) => t === 'term.open'), false);
-  assert.deepEqual(f.sessions(), ['Session g', 'depot-1', 'Session b', 'Session c', 'Session d', 'Session e']);
+  assert.deepEqual(f.sessions(), ['depot-1', 'Session b', 'Session c', 'Session d', 'Session e', 'Session g']);
+  assert.doesNotMatch([...f.root.querySelectorAll('.st-agentRow__role')].map(node => node.textContent).join(' '), /conductor/i);
+});
+
+test('the repository waits locally, preserves the draft and opens the conductor when the role arrives', async t => {
+  const a = at('a', 0, 1, { role: 'reviewer' });
+  const b = at('b', 0, 1);
+  const f = page(t, [a, b]);
+  const panel = f.root.querySelector<HTMLElement>('[slot=empty]')!;
+  const opens = () => f.socket.sent.flatMap(record => record.t === 'term.open' ? [record.sid] : []);
+  button(f.root, 'reviewer · Session a').click();
+  const field = f.root.querySelector<HTMLTextAreaElement>('#conversation textarea')!;
+  field.value = 'Draft for the reviewer';
+  field.dispatchEvent(new f.window.Event('input', { bubbles: true }) as unknown as Event);
+  f.line('depot-1').click();
+  assert.deepEqual(f.current(), ['depot-1']);
+  assert.deepEqual(opens(), ['a']);
+  assert.equal(panel.querySelector('p')?.textContent, says('repository.unknown'));
+  assert.equal(panel.querySelector('code')?.textContent, "h2a remote on 'SESSION_NAME' --confirm on");
+  assert.equal(panel.querySelector('button')?.textContent, 'Copier');
+  assert.equal(panel.querySelector('h2'), f.root.ownerDocument.activeElement);
+
+  f.change({ ...b, role: 'conductor' });
+  await f.window.happyDOM.waitUntilComplete();
+  assert.equal(panel.hidden, true);
+  assert.deepEqual(opens(), ['a', 'b']);
+  button(f.root, 'reviewer · Session a').click();
+  assert.equal(f.root.querySelector<HTMLTextAreaElement>('#conversation textarea')?.value, 'Draft for the reviewer');
+});
+
+test('roles missing, disputed roles and an absent workstation only offer actions that are available', t => {
+  const a = at('a', 0, 1);
+  const b = at('b', 0, 1);
+  const f = page(t, [a, b], undefined, 'en');
+  const panel = f.root.querySelector<HTMLElement>('[slot=empty]')!;
+  const before = f.socket.sent.length;
+  f.line('depot-1').click();
+  assert.equal(f.socket.sent.length, before);
+  assert.equal(panel.querySelector('p')?.textContent, messages['repository.roles'].en);
+  assert.equal(panel.querySelector('code')?.textContent, 'cluster-mesh portfolio names on');
+
+  f.change({ ...a, role: 'conductor' }, { ...b, role: 'conductor' });
+  assert.equal(panel.querySelector('p')?.textContent, messages['repository.disputed'].en);
+  assert.deepEqual([...panel.querySelectorAll('button')].map(node => node.textContent?.trim()), ['Session a', 'Session b']);
+  assert.equal(panel.querySelector('code'), null);
+  assert.equal(f.socket.sent.some(({ t }) => t === 'term.open'), false);
+  button(panel, 'Session b').click();
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.open').at(-1)?.sid, 'b');
+
+  f.away();
+  f.line('depot-1').click();
+  assert.equal(panel.querySelector('p')?.textContent, messages['repository.away'].en);
+  assert.equal(panel.querySelector('button'), null);
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.open').length, 1);
 });
 
 test('moving the seat keeps the repository, its fold and focus while the open session returns below', async (t) => {

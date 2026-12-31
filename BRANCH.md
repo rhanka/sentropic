@@ -78,7 +78,7 @@
   - [x] Extend `pane.browser.ts` for 44 px touch targets and the four pane states in both sizes and themes.
   - [x] Check the S1 design details in `pane.browser.ts`, including repository alignment, visible signs and a whole 12-character name.
   - [ ] Run the Remote and chat-ui DOM tests and verify the pane screenshot artifact in GitHub Actions.
-  - [ ] Cover the guidance, conflicts, offline behavior and keyboard focus in the Remote tests.
+  - [x] Cover the guidance, conflicts, offline behavior and keyboard focus in the Remote tests.
 - [x] **Lot 3 — Local validation and handoff**
   - [x] Verify the scope, equivalence manifest and candidate archive pin.
   - [x] Verify the production pane and its focus behavior with an isolated Node DOM check.
