@@ -36,16 +36,16 @@ CHAT_SERVER_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../chat-server)
 # A failed assertion can print a whole page and take the memory of the host: the container ends first.
 # /work is in memory too, and counts. A target that needs more names its own limit, measured.
 REMOTE_MEMORY = 3g
+REMOTE_CONTAINER_USER = -u "$$(id -u):$$(id -g)"
 REMOTE_CONTAINER = docker run --rm --init -i --memory=$(REMOTE_MEMORY) --memory-swap=$(REMOTE_MEMORY) \
-	-u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
+	$(REMOTE_CONTAINER_USER) -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
 	-e SCOPE="$(patsubst packages/remote/%,%,$(SCOPE))" --tmpfs /work:mode=1777,exec -w /work
 REMOTE_HEADER_MOUNT = --mount "type=bind,source=$(REMOTE_REPO_DIR)/packages/site-header,target=/work/site-header,readonly"
 REMOTE_RUN = $(REMOTE_CONTAINER) $(REMOTE_HEADER_MOUNT) $(REMOTE_PAGE_MOUNT) \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
 	--mount "type=bind,source=$(CHAT_SERVER_DIR),target=/chat-server,readonly" \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/../auth-hono,target=/auth-hono,readonly" \
-	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly" $(REMOTE_RUN_IMAGE)
-REMOTE_RUN_IMAGE ?= $(REMOTE_NODE_IMAGE)
+	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly" $(REMOTE_NODE_IMAGE)
 REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 	--mount "type=bind,source=$(REMOTE_REPO_DIR),target=/repo,readonly"
 # GNU tar restores the mode of the archive root, which fails on the root-owned
@@ -92,27 +92,26 @@ check-remote-env:
 build-remote typecheck-remote lint-remote: check-remote-env
 	@$(REMOTE_RUN) sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); npm run $(firstword $(subst -, ,$@))'
 
-# Portfolio integration tests create real repositories and linked worktrees.
-REMOTE_TEST_ALPINE := sentropic-remote-test-git-alpine:$(ENV)
-REMOTE_TEST_DEBIAN := sentropic-remote-test-git-debian:$(ENV)
-.PHONY: remote-test-git-alpine remote-test-git-debian
-remote-test-git-alpine: check-remote-env
-	@printf '%s\n' 'FROM $(REMOTE_NODE_IMAGE)' 'RUN apk add --no-cache git && printf "%s\n" a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 > /etc/machine-id' | docker build -q -t $(REMOTE_TEST_ALPINE) -
-
-remote-test-git-debian: check-remote-env
-	@printf '%s\n' 'FROM $(REMOTE_WORKSPACE_NODE_IMAGE)' 'RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* && printf "%s\n" a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 > /etc/machine-id' | docker build -q -t $(REMOTE_TEST_DEBIAN) -
+# Install Git in test containers only, then run the suite as the caller.
+REMOTE_GIT_TEST_USER = -u 0:0 -e REMOTE_TEST_UID="$$(id -u)" -e REMOTE_TEST_GID="$$(id -g)"
+REMOTE_GIT_TEST_ID = printf "%s\n" a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 > /etc/machine-id
+REMOTE_GIT_TEST_ALPINE = apk add --no-cache git su-exec >/dev/null; $(REMOTE_GIT_TEST_ID); \
+	exec su-exec "$$REMOTE_TEST_UID:$$REMOTE_TEST_GID" sh -ec "$$1"
+REMOTE_GIT_TEST_DEBIAN = apt-get update -qq; apt-get install -y -qq --no-install-recommends git util-linux >/dev/null; $(REMOTE_GIT_TEST_ID); \
+	exec setpriv --reuid "$$REMOTE_TEST_UID" --regid "$$REMOTE_TEST_GID" --clear-groups sh -ec "$$1"
 
 .PHONY: test-remote
-test-remote: private REMOTE_RUN_IMAGE = $(REMOTE_TEST_ALPINE)
-test-remote: check-remote-env remote-test-git-alpine
-	@$(REMOTE_RUN) sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_SUITE)'
+test-remote: private REMOTE_CONTAINER_USER = $(REMOTE_GIT_TEST_USER)
+test-remote: check-remote-env
+	@$(REMOTE_RUN) sh -ec '$(REMOTE_GIT_TEST_ALPINE)' sh 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_SUITE)'
 
 # Workspace topology: the committed root lock installs this member (hoisted
 # dependencies, root overrides, nested exact pins) and the linked events and
 # auth-hono siblings resolve to their own builds. No Pages package takes part.
 .PHONY: test-remote-workspace
-test-remote-workspace: check-remote-env remote-page-candidate remote-test-git-debian
-	@$(REMOTE_REPO_RUN) $(REMOTE_PAGE_MOUNT) $(REMOTE_TEST_DEBIAN) sh -ec 'set -eu; cd /repo; \
+test-remote-workspace: private REMOTE_CONTAINER_USER = $(REMOTE_GIT_TEST_USER)
+test-remote-workspace: check-remote-env remote-page-candidate
+	@$(REMOTE_REPO_RUN) $(REMOTE_PAGE_MOUNT) $(REMOTE_WORKSPACE_NODE_IMAGE) sh -ec '$(REMOTE_GIT_TEST_DEBIAN)' sh 'set -eu; cd /repo; \
 		tar --exclude=node_modules --exclude=dist -cf - package.json package-lock.json api/package.json ui/package.json \
 			apps/llm-gateway/package.json packages/*/package.json packages/remote packages/site-header packages/contracts packages/events packages/oauth-verify packages/auth-hono \
 			| tar -C /work -xf -; \
@@ -147,8 +146,9 @@ pack-remote-candidates: check-remote-env remote-page-candidate
 # Match the image for tarballs already pinned by the standalone lock. Rewriting
 # those URLs to the solver's registry loses Remote-only versions (Elements dependencies).
 .PHONY: test-remote-packed
-test-remote-packed: pack-remote-candidates remote-test-git-alpine
-	@$(REMOTE_REPO_RUN) $(REMOTE_HEADER_MOUNT) $(REMOTE_PAGE_INPUTS) -e npm_config_replace_registry_host=never --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates,readonly" $(REMOTE_TEST_ALPINE) sh -ec ' \
+test-remote-packed: private REMOTE_CONTAINER_USER = $(REMOTE_GIT_TEST_USER)
+test-remote-packed: pack-remote-candidates
+	@$(REMOTE_REPO_RUN) $(REMOTE_HEADER_MOUNT) $(REMOTE_PAGE_INPUTS) -e npm_config_replace_registry_host=never --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates,readonly" $(REMOTE_NODE_IMAGE) sh -ec '$(REMOTE_GIT_TEST_ALPINE)' sh ' \
 		pkg=/repo/packages/remote; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
 		node /repo/scripts/ci/locked-consumer.mjs --loglevel=error /candidates/*.tgz; \
 		node scripts/verify-packed-consumer.mjs /work/pkg /candidates/*.tgz; \
