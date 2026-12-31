@@ -41,7 +41,7 @@ for (const width of [390, 1440]) {
         };
       }, { rows, repository });
       await page.reload();
-      const desk = await workstation(t, live, ['fixture-child', 'fixture-lead', 'fixture-solo'], 'state.active', { workspaceId: 'ws-fixture-lantern' });
+      const desk = await workstation(t, live, ['fixture-child', 'fixture-lead', 'fixture-solo'], 'state.active', { workspaceId: 'ws-live' });
       const tree = page.locator('[data-zone=tree]');
       const line = tree.locator('.repo').filter({ hasText: repository });
       const name = line.locator('.group');

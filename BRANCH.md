@@ -90,6 +90,7 @@
   - [x] Locate the focused session by its title within the design-system button’s accessible name.
   - [x] Type the fallback renderer against its button element for the Remote package build.
   - [x] Refresh the relocation digest of the catalogue test after its repository assertions change.
+  - [x] Publish the capture fixture’s shares through the workspace that the browser test verifier recognizes.
 - [x] **Lot 3 — Local validation and handoff**
   - [x] Verify the scope, equivalence manifest and candidate archive pin.
   - [x] Verify the production pane and its focus behavior with an isolated Node DOM check.
