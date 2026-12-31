@@ -10,7 +10,7 @@
 // `OAUTH_CIMD_ADOPT_CLIENT_ID`. `--disable-withdrawn` narrows managed rows
 // whose entry left the allowlist. Other rows are never touched.
 import { pathToFileURL } from 'node:url';
-import { eq, isNotNull } from 'drizzle-orm';
+import { eq, isNotNull, sql } from 'drizzle-orm';
 
 import { db, pool } from '../db/client';
 import { oauthClients } from '../db/schema';
@@ -28,7 +28,6 @@ import {
 } from '../services/auth/oauth-client-documents';
 import {
   buildOAuthClientRegistration,
-  resolvePolicyUpdate,
   resolveTenantWrite,
   type OAuthClientRegistrationValues,
 } from './oauth-register-client';
@@ -65,64 +64,53 @@ const readStoredClient = async (clientId: string): Promise<StoredClientRow | nul
 const toStoredDocumentState = (row: StoredClientRow | null): StoredOAuthClientDocumentState | null =>
   row ? { digest: row.clientMetadataDocumentDigest, documentUrl: row.clientMetadataDocumentUrl } : null;
 
-/** One-line differences between a stored row and the incoming local policy (adoption log). */
-const describePolicyDiff = (stored: StoredClientRow, values: OAuthClientRegistrationValues): string[] => {
-  const lines: string[] = [];
-  const compare = (field: string, before: unknown, after: unknown): void => {
-    if (JSON.stringify(before) !== JSON.stringify(after)) {
-      lines.push(`  ${field}: ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
-    }
-  };
-  compare('name', stored.name, values.name);
-  compare('redirectUris', stored.redirectUris, values.redirectUris);
-  compare('allowedScopes', stored.allowedScopes, values.allowedScopes);
-  compare('resourceIndicators', stored.resourceIndicators, values.resourceIndicators);
-  compare('grantTypes', stored.grantTypes, values.grantTypes);
-  compare('tokenEndpointAuthMethod', stored.tokenEndpointAuthMethod, values.tokenEndpointAuthMethod);
-  return lines;
-};
-
 interface DocumentStamp {
   checkedAt: Date;
   digest: string | null;
   documentUrl: string | null;
 }
 
-/** The registration script's upsert, plus the document provenance stamp. */
+/** The observed provenance a conditional write is fenced on. */
+export interface DocumentProvenanceExpectation {
+  digest: string | null;
+  documentUrl: string | null;
+}
+
+const expectedProvenance = (stored: StoredClientRow | null): DocumentProvenanceExpectation | null =>
+  stored ? { digest: stored.clientMetadataDocumentDigest, documentUrl: stored.clientMetadataDocumentUrl } : null;
+
+/**
+ * Write one provisioned row plus its document provenance stamp. Local policy
+ * is explicit: the builder values win as-is (no preservation of stored user
+ * lists, ACR or grants). `expected === null` is a plain insert, so a row
+ * registered concurrently at the same client id fails instead of being
+ * overwritten; otherwise the update is fenced on the observed provenance,
+ * so a concurrent promotion or withdrawal is never rolled back.
+ */
 const upsertClientDocumentRow = async (
   values: OAuthClientRegistrationValues,
   stored: StoredClientRow | null,
   stamp: DocumentStamp,
+  expected: DocumentProvenanceExpectation | null,
 ): Promise<void> => {
-  const policy = resolvePolicyUpdate(
-    stored ? {
-      allowedUserIds: stored.allowedUserIds ?? [],
-      grantTypes: stored.grantTypes,
-      requiredAcr: stored.requiredAcr ?? null,
-      tenantId: stored.tenantId,
-    } : null,
-    {
-      allowedUserIds: values.allowedUserIds,
-      grantTypes: values.grantTypes,
-      requiredAcr: values.requiredAcr,
-      tenantId: values.tenantId,
-    },
-  );
   const requireTenant = values.requireTenant ?? stored?.requireTenant ?? true;
   const magicLinkSignIn = values.magicLinkSignIn ?? stored?.magicLinkSignIn ?? false;
-  const tenantWrite = resolveTenantWrite(stored?.tenantId, policy.tenantId ?? values.tenantId);
+  const tenantWrite = resolveTenantWrite(stored?.tenantId, values.tenantId);
   const row = {
     ...values,
-    allowedUserIds: policy.allowedUserIds,
     clientMetadataCheckedAt: stamp.checkedAt,
     clientMetadataDocumentDigest: stamp.digest,
     clientMetadataDocumentUrl: stamp.documentUrl,
     magicLinkSignIn,
     requireTenant,
-    requiredAcr: policy.requiredAcr,
+    requiredAcr: values.requiredAcr,
     tenantId: tenantWrite.tenantId,
   };
-  await db.insert(oauthClients).values(row).onConflictDoUpdate({
+  if (expected === null) {
+    await db.insert(oauthClients).values(row);
+    return;
+  }
+  const saved = await db.insert(oauthClients).values(row).onConflictDoUpdate({
     set: {
       allowedScopes: row.allowedScopes,
       allowedUserIds: row.allowedUserIds,
@@ -131,21 +119,26 @@ const upsertClientDocumentRow = async (
       clientMetadataDocumentUrl: row.clientMetadataDocumentUrl,
       clientSecretHash: row.clientSecretHash,
       dpopBoundAccessTokens: row.dpopBoundAccessTokens,
-      grantTypes: policy.grantTypes ?? values.grantTypes,
+      grantTypes: values.grantTypes,
       magicLinkSignIn,
       name: row.name,
       redirectUris: row.redirectUris,
       requirePkce: row.requirePkce,
       requireTenant,
-      requiredAcr: policy.requiredAcr,
+      requiredAcr: values.requiredAcr,
       resourceIndicators: row.resourceIndicators,
       responseTypes: row.responseTypes,
       tenantId: tenantWrite.tenantId,
       tokenEndpointAuthMethod: row.tokenEndpointAuthMethod,
       updatedAt: row.updatedAt,
     },
+    setWhere: sql`${oauthClients.clientMetadataDocumentUrl} IS NOT DISTINCT FROM ${expected.documentUrl}
+      AND ${oauthClients.clientMetadataDocumentDigest} IS NOT DISTINCT FROM ${expected.digest}`,
     target: oauthClients.clientId,
-  });
+  }).returning({ clientId: oauthClients.clientId });
+  if (saved.length === 0) {
+    throw new Error('client row changed concurrently (provenance mismatch)');
+  }
 };
 
 export interface OAuthClientDocumentProvisionResult {
@@ -165,11 +158,10 @@ const envFlag = (source: NodeJS.ProcessEnv, args: string[], flag: string, envNam
  */
 export const provisionOAuthClientDocuments = async (
   source: NodeJS.ProcessEnv = process.env,
-  options: { adoptClientId?: string | null; args?: string[]; disableWithdrawn?: boolean; promoteDigest?: string | null } = {},
+  options: { args?: string[]; disableWithdrawn?: boolean; promoteDigest?: string | null } = {},
 ): Promise<{ failures: string[]; results: OAuthClientDocumentProvisionResult[] }> => {
   const args = options.args ?? [];
   const entries = parseOAuthClientDocumentsAllowlist(source[OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_ENV]);
-  const adoptClientId = options.adoptClientId ?? envFlag(source, args, '--adopt', 'OAUTH_CIMD_ADOPT_CLIENT_ID');
   const promoteDigest = options.promoteDigest ?? envFlag(source, args, '--promote-digest', 'OAUTH_CIMD_PROMOTE_DIGEST');
   const results: OAuthClientDocumentProvisionResult[] = [];
   const failures: string[] = [];
@@ -179,7 +171,6 @@ export const provisionOAuthClientDocuments = async (
       await fetchOAuthClientDocument(entry.documentUrl), entry,
     );
     const decision = decideOAuthClientDocumentReconcile({
-      adoptClientId,
       entry,
       promoteDigest,
       stored: toStoredDocumentState(stored),
@@ -191,15 +182,11 @@ export const provisionOAuthClientDocuments = async (
       return;
     }
     const values = buildOAuthClientRegistration(buildOAuthClientDocumentRegistrationEnv(entry, validated));
-    if (decision === 'adopt' && stored) {
-      console.log(`Adopting ${entry.clientId}; policy changes:`);
-      for (const line of describePolicyDiff(stored, values)) console.log(line);
-    }
     await upsertClientDocumentRow(values, stored, {
       checkedAt: new Date(),
       digest: validated.digest,
       documentUrl: entry.documentUrl,
-    });
+    }, expectedProvenance(stored));
     results.push({ clientId: entry.clientId, decision });
   };
   for (const entry of entries) {
@@ -220,7 +207,7 @@ export const provisionOAuthClientDocuments = async (
         checkedAt: new Date(),
         digest: row.clientMetadataDocumentDigest,
         documentUrl: row.clientMetadataDocumentUrl,
-      });
+      }, expectedProvenance(row));
       results.push({ clientId: row.clientId, decision: 'disable' });
     }
   }
