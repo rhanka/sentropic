@@ -81,12 +81,12 @@ export function readNavigationRequest(event: IncomingMessage, binding: Navigatio
 /**
  * The address of a `pages.open-link.v1` request: an http(s) address of another site, without a name or a password,
  * written as the browser reads it. null for anything else. The page can forge the request, so this is only an address
- * the reader MAY open: the caller also needs a click.
+ * the reader MAY open: the caller also needs a proof of a click inside the frame, spent once.
  */
 export function readLinkRequest(event: IncomingMessage, binding: NavigationBinding, siteHost: string): string | null {
   try {
     if (!boundToFrame(event, binding)) return null;
-    const fields = readFields(event.data, ['type', 'url']);
+    const fields = readFields(event.data, ['type', 'url']) ?? readFields(event.data, ['type', 'url', 'proof']);
     if (fields === undefined || fields.type !== OPEN_LINK_TYPE) return null;
     if (typeof fields.url !== 'string' || fields.url.length > MAX_LINK_LENGTH) return null;
     const url = new URL(fields.url);
@@ -96,6 +96,26 @@ export function readLinkRequest(event: IncomingMessage, binding: NavigationBindi
     return url.href;
   } catch {
     return null;
+  }
+}
+
+const PROOF_SHAPE = /^[A-Za-z0-9_-]+\.[1-9]\d*$/;
+
+/**
+ * The proof field of a `pages.open-link.v1` request the injected frame script posts itself: the
+ * nonce issued over the private port, a dot, and that script's activation serial. Closed shape
+ * only; the caller checks the nonce against the one it issued for the mounted frame document.
+ * null when the field is absent or malformed (a request posted without the injected script).
+ */
+export function readLinkProof(data: unknown): string | null {
+  try {
+    const fields = readFields(data, ['type', 'url', 'proof']);
+    if (fields === undefined || fields.type !== OPEN_LINK_TYPE) return null;
+    const proof = fields.proof;
+    if (typeof proof !== 'string' || proof.length > 128 || !PROOF_SHAPE.test(proof)) return null;
+    return proof;
+  } catch {
+    return null; // hostile data: throwing getters, revoked proxies, trapping reflection
   }
 }
 

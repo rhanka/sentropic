@@ -50,9 +50,9 @@ A frame request to open another page or an outside link is honoured only with a 
   - [x] Read the build order, repository rules and the reader, injected script, selection port and frame script.
   - [x] Create `fix/pages-frame-click` from `origin/main` in a clean `tmp/pages-split`.
 - [ ] **Lot 1 — In-frame proof**
-  - [ ] Injected script issues a single-use proof per trusted click, tap or Enter inside the frame over the private port.
+  - [x] Injected script issues a single-use proof per trusted click, tap or Enter inside the frame over the private port.
   - [ ] Reader-side private port with a fresh nonce per frame document and a retained probe.
-  - [ ] Closed reading of the proof carried by an outside-link request.
+  - [x] Closed reading of the proof carried by an outside-link request.
 - [ ] **Lot 2 — Reader wiring**
   - [ ] Honour a request only by consuming one fresh proof; drop the reader-window activation check.
   - [ ] Refuse and drop proofs while a comment tool is armed; keep `confirmLinks` and the unsent-text question.
