@@ -137,3 +137,26 @@ test('a work rule refuses automatic mode and even a stored automatic rule needs 
   });
   assert.deepEqual(JSON.parse(JSON.stringify(result)), ['ask', 'rule', ['test-watch', 'test-watch'], 0, 'ask', 0, 1, 'b', 'a', true, true]);
 });
+
+test('removing a conversation through the panel removes its rules and proposals in both directions', async () => {
+  const result = await onPage('', ['worker/drive', 'worker/panel', 'store/drive'], async () => {
+    const drive = fixture.createDrive({}, {}, async () => {}, async () => false);
+    const store = fixture.createDriveStore();
+    await store.change(state => {
+      state.rules = [{ id: 'out', from: 'a', to: 'b' }, { id: 'in', from: 'c', to: 'a' }, { id: 'keep', from: 'b', to: 'c' }];
+      state.proposals = state.rules.map(({ id }) => ({ id, ruleId: id, observedAt: Date.now(), phase: 'ask' }));
+    });
+    const removed = [];
+    fixture.attachPanel({}, { remove: async id => removed.push(id) }, {}, {}, drive, () => ({}));
+    const reply = await new Promise(resolve => window.receive({ type: 'web-sessions:panel', action: 'remove', id: 'a' },
+      { id: 'fixture', url: 'chrome-extension://fixture/panel.html' }, resolve));
+    const state = await drive.snapshot();
+    return [reply.ok, removed, state.rules.map(rule => rule.id), state.proposals.map(proposal => proposal.id)];
+  }, () => {
+    let storage = '{}';
+    window.chrome = { runtime: { id: 'fixture', onConnect: { addListener() {} }, onMessage: { addListener(listener) { window.receive = listener; } } },
+      storage: { local: { get: async () => JSON.parse(storage), set: async value => { storage = JSON.stringify(value); } } } };
+    Object.defineProperty(navigator, 'locks', { value: { request: (_name, run) => run() } });
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), [true, ['a'], ['keep'], ['keep']]);
+});

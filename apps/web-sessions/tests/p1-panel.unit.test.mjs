@@ -180,6 +180,6 @@ test('an unlinked conversation can be relinked or removed without sending', asyn
       } } };
     });
   assert.deepEqual(JSON.parse(result), { questions: ['Question initiale', 'Question initiale'],
-    confirmation: ['Retirer cette conversation ?', 'Valider', 'Annuler'],
+    confirmation: ['Retirer cette conversation, ses règles et leurs propositions ?', 'Valider', 'Annuler'],
     focus: 'Annuler', actions: ['rebind', 'remove'], visible: false });
 });

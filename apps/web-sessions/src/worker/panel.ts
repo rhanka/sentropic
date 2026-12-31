@@ -40,7 +40,7 @@ export function attachPanel(provider: SessionMesh, sessions: ReturnType<typeof w
       case 'binding-lost': return sessions.bindingLost(request.id);
       case 'preview-relink': return sessions.previewRelink(request.id, request.tabId);
       case 'rebind': return sessions.rebind(request.id, request.approval);
-      case 'remove': return sessions.remove(request.id);
+      case 'remove': return drive.removeSession(request.id, () => sessions.remove(request.id));
       case 'recipe': return installRecipe(request.pattern, request.source);
       case 'cached': return (await store.get(request.id))?.page;
       case 'read': return provider.read(request.id);

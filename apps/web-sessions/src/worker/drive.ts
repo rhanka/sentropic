@@ -103,13 +103,14 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
 
   return {
     maySend, follow, snapshot: store.read,
-    async add(draft: RuleDraft) {
+    add: (draft: RuleDraft) => store.change(async state => {
       const records = await sessions.list();
       const to = records.find(row => row.id === draft.to);
       if (!to || !records.some(row => row.id === draft.from)) throw Error('rule');
       const rule = makeDriveRule(draft, to, crypto.randomUUID(), Date.now());
-      return store.change(state => { state.rules.push(rule); return rule; });
-    },
+      state.rules.push(rule);
+      return rule;
+    }),
     async mode(id: string, mode: 'ask' | 'send') {
       const records = await sessions.list();
       return store.change(state => {
@@ -122,6 +123,12 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
     remove: (id: string) => store.change(state => {
       state.rules = state.rules.filter(rule => rule.id !== id);
       state.proposals = state.proposals.filter(proposal => proposal.ruleId !== id);
+    }),
+    removeSession: (id: string, remove: () => Promise<void>) => store.change(async state => {
+      await remove();
+      const dropped = new Set(state.rules.filter(rule => rule.from === id || rule.to === id).map(rule => rule.id));
+      state.rules = state.rules.filter(rule => !dropped.has(rule.id));
+      state.proposals = state.proposals.filter(proposal => !dropped.has(proposal.ruleId));
     }),
     approve: (id: string) => deliver(id, true),
     ownerSent: () => store.change(state => { if (state.automatic) state.automatic = 0; }),

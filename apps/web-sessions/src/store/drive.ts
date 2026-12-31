@@ -15,11 +15,11 @@ const pending = (proposal: DriveProposal) => ['queued', 'waiting', 'ask'].includ
 
 export function createDriveStore(now = Date.now) {
   const read = async () => (await browser.storage.local.get('drive')).drive ?? initial();
-  async function change<T>(modify: (state: DriveState) => T) {
+  async function change<T>(modify: (state: DriveState) => T | Promise<T>) {
     return navigator.locks.request('web-sessions:drive', async () => {
       const state = await read();
       state.proposals = state.proposals.filter(proposal => proposal.observedAt + retentionMs > now());
-      const result = modify(state);
+      const result = await modify(state);
       await browser.storage.local.set({ drive: state });
       return result;
     });
@@ -37,7 +37,7 @@ export function createDriveStore(now = Date.now) {
 
   return {
     async read() { await ready; return read(); },
-    async change<T>(modify: (state: DriveState) => T) { await ready; return change(modify); },
+    async change<T>(modify: (state: DriveState) => T | Promise<T>) { await ready; return change(modify); },
     async enqueue(proposal: DriveProposal) {
       await ready;
       return change(state => {
