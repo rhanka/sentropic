@@ -27,12 +27,15 @@ it('uses the confirmed Git repository rather than a folder prefix or a shared hi
     { sid: sid('3'), folder: '/work/atlas/plain' },
     { sid: sid('4'), folder: '/work/twin', repository: repo('/work/twin') },
     { sid: sid('5'), folder: '/work/twin2', repository: repo('/work/twin2') },
+    { sid: sid('6'), folder: '/work/twin' },
   ]);
   expect(placed.get(sid('1'))).toEqual(atlas);
   expect(placed.get(sid('2'))).toMatchObject({ portfolioName: 'Games', repoId: ulid('2') });
   expect(placed.has(sid('3'))).toBe(false);
   expect(placed.get(sid('4'))?.repoId).toBe(ulid('3'));
   expect(placed.get(sid('5'))?.repoId).toBe(ulid('4'));
+  expect(placed.get(sid('6'))).toMatchObject({ workspaceLabel: 'twin' });
+  expect(placed.get(sid('6'))).not.toHaveProperty('repoId');
 });
 
 it('uses the elected terminal and preserves the other roles and parents', () => {

@@ -114,7 +114,8 @@ it('keeps one repo for cold, disputed, stopping and finished rows, and follows c
   await expect.poll(() => row('two')?.operable).toBe(false);
   expect(row('two')?.repoId).toBe(place.repoId);
   show(['one', 'three']);
-  const finished = { ...plain.two, state: 'stopping', operable: false, workStatus: 'done' };
+  const finished = { ...plain.two, state: 'stopping', operable: false,
+    operabilityReason: 'open-with-h2a-to-operate', workStatus: 'done' };
   await expect.poll(() => row('two')).toEqual({ ...finished, ...place, parentSid: sidOf('one'),
     canSend: false, canAnswer: false, canRead: false });
   expect(row('one')?.repoId).toBe(place.repoId);

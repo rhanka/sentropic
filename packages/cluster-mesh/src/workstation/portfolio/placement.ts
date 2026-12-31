@@ -42,16 +42,16 @@ export function placeSessions(record: PortfolioRecord | null | undefined,
   const workspaces = new Map(record.workspaces.map(item => [item.folder, item]));
   const sids = new Set(facts.map(item => item.sid));
   for (const item of facts) {
-    const repo = item.repository && workspaces.get(item.repository.root);
-    const portfolio = repo && portfolios.get(repo.portfolioId);
+    const workspace = workspaces.get(item.repository?.root ?? item.folder ?? '');
+    const portfolio = workspace && portfolios.get(workspace.portfolioId);
     const seat = seats?.get(item.sid);
-    const role = seat?.conducts && !seat.unread && !item.repository?.linked ? 'conductor' : repo?.seats.find(value =>
+    const role = seat?.conducts && !seat.unread && !item.repository?.linked ? 'conductor' : workspace?.seats.find(value =>
       value.conversationId === item.conversationId && value.role.toLowerCase() !== 'conductor')?.role.toLowerCase();
     const parent = item.parentSid;
     const placement: SessionPlacement = {
       ...(portfolio ? { portfolioId: portfolio.id, portfolioName: portfolio.name, portfolioOrder: portfolio.order } : {}),
-      ...(repo ? { repoId: repo.id, repoOrder: repo.order, workspaceLabel: repo.label }
-        : item.repository ? { repoId: item.repository.id } : {}),
+      ...(item.repository ? { repoId: workspace?.id ?? item.repository.id } : {}),
+      ...(workspace ? { workspaceLabel: workspace.label, ...(item.repository ? { repoOrder: workspace.order } : {}) } : {}),
       ...(role ? { role } : {}),
       ...(parent && parent !== item.sid && SID.test(parent) && sids.has(parent) ? { parentSid: parent } : {}),
     };
