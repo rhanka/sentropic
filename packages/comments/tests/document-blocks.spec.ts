@@ -45,6 +45,15 @@ describe('document questions', () => {
       .toThrow(expect.objectContaining({ code: 'duplicate', field: 'questions[1].id' }));
   });
 
+  it('enforces the escaped byte limit on both sides', () => {
+    const questions = Array.from({ length: 500 }, (_, index) => ({
+      id: 'question-' + index, label: 'Water', text: '<'.repeat(125),
+    }));
+    const input = JSON.stringify({ format: 'document-questions/1', questions });
+    for (const operation of [() => readQuestions(input), () => writeQuestions(questions)])
+      expect(operation).toThrow(expect.objectContaining({ code: 'too-large', field: '$' }));
+  });
+
   it('preserves answer words, and counts only the latest applicable answer for a person', () => {
     const answer = { choice: [{ id: 'rain', words: 'Collect rainwater' }], text: 'In a barrel.' };
     expect(readAnswerBody(answerBody(answer), ['rain'])).toEqual(answer);

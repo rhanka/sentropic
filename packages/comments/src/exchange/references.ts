@@ -13,6 +13,7 @@ const setFormat = 'document-set/1';
 
 export function readReferences(block: string, language?: string): ReadReferences {
   const raw = validateReferences(readBlock(block, size));
+  writeBlock(raw, size);
   const preferred = raw.languages?.findIndex(candidate => candidate === language) ?? 0;
   const index = Math.max(0, preferred);
   const local = (value: ReferenceText): string => typeof value === 'string' ? value : value[index];
@@ -76,7 +77,9 @@ function validateSet(value: unknown, options: DocumentSetOptions): DocumentSet {
 }
 
 export function readDocumentSet(block: string, options: DocumentSetOptions = {}): DocumentSet {
-  return validateSet(readBlock(block, size), options);
+  const set = validateSet(readBlock(block, size), options);
+  writeBlock(set, size);
+  return set;
 }
 
 export function writeDocumentSet(set: DocumentSet, options: DocumentSetOptions = {}): string {

@@ -35,7 +35,9 @@ function validate(value: unknown): DocumentQuestion[] {
 }
 
 export function readQuestions(block: string): DocumentQuestion[] {
-  return validate(blockFields(readBlock(block, size), format, ['questions']).questions);
+  const questions = validate(blockFields(readBlock(block, size), format, ['questions']).questions);
+  writeBlock({ format, questions }, size);
+  return questions;
 }
 
 export function writeQuestions(questions: DocumentQuestion[]): string {

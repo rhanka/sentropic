@@ -1,5 +1,5 @@
 import { choiceFits, compactWords } from './answers.js';
-import type { DocumentView, ExchangeFile, ExchangePlace, ExchangeThread, LocatedPlace, Passage } from './types.js';
+import type { DocumentView, ExchangeFile, ExchangeMessage, ExchangePlace, ExchangeThread, LocatedPlace, Passage } from './types.js';
 import { fail } from './validation.js';
 import { writeExchange } from './yaml-writer.js';
 
@@ -51,7 +51,7 @@ export function makeShareable(file: ExchangeFile, view: DocumentView | null): Ex
     const { result, passages } = inspect(thread.place, view);
     const readable = passages.every(passage => passage.part === 'body'
       ? passage.mark !== 'internal' : (passage.mark ?? view.mark) === 'open');
-    const live = thread.messages?.filter(message => !('deleted' in message)) ?? [];
+    const live = thread.messages?.filter((message): message is ExchangeMessage => !('deleted' in message)) ?? [];
     const choicesFit = live.every(message => !message.choice || choiceFits(passages[0], message.choice));
     if (result.outcome === 'exact' && readable && choicesFit) {
       const place = thread.place.kind !== 'document'
