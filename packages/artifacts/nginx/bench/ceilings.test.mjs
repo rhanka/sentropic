@@ -21,8 +21,8 @@ const hold = (letter) => new Promise((resolve, reject) => {
 });
 /** Opens a transfer and stops reading after the first bytes, while the store goes on sending. */
 const stall = (letter) => new Promise((resolve, reject) => {
-  const req = http.get({ host: 'nginx', port: 8082, path: path(letter, 'flood'), agent: false }, (res) => {
-    if (res.statusCode !== 200) return reject(new Error(String(res.statusCode)));
+  const req = http.get({ host: 'nginx', port: 8082, path: path(letter, 'gzip-flood.html'), headers: { 'Accept-Encoding': 'gzip' }, agent: false }, (res) => {
+    if (res.statusCode !== 200 || res.headers['content-encoding'] !== 'gzip') return reject(new Error(JSON.stringify(res.headers)));
     return res.on('error', () => {}).once('data', () => { res.pause(); resolve(req); });
   }).on('error', reject);
 });
@@ -60,7 +60,7 @@ test('T8 all accounts: 500 transfers are served, the 501st is refused', async ()
   await release(all);
 });
 
-test('T8 500 visitors who stop reading: no transfer is lost in the memory of the pod', async () => {
+test('T8 500 gzip visitors who stop reading keep all transfers alive', async () => {
   const all = [...await many(250, stall, '1'), ...await many(250, stall, '2')];
   for (let i = 0; i < 5; i++) { await sleep(1000); assert.equal(await held(), 500); }
   assert.equal((await ask('/livez', { port: 9092 })).status, 204);

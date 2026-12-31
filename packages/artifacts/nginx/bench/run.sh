@@ -11,7 +11,7 @@ MINIO='cgr.dev/chainguard/minio:latest@sha256:bd014394a80898e68c149f2311fdf8d5a2
 BROWSER='mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27'
 
 if [ -z "${BENCH_PHASE:-}" ]; then
-  [ $# -gt 0 ] || set -- load files store absent ceilings limits stop
+  [ $# -gt 0 ] || set -- load files store absent ceilings limits cpu stop
   summary=; status=0
   for phase; do
     echo "=== phase $phase"
@@ -34,7 +34,7 @@ VISITOR=(--network "$P" --user 1000:1000 -v "$PACKAGE:/pkg:ro" -v "$STATE:/state
 service() { docker run -d --name "$P-$1" "${VISITOR[@]}" "${@:2}" >/dev/null; }
 app() { service app "$@" "$NODE" node /pkg/bench/app.mjs; }
 store() { service store --network-alias minio -e MODE="$1" "$NODE" node /pkg/bench/store.mjs; }
-tests() { docker run --rm "${VISITOR[@]}" -e HOME=/tmp "${2:-$NODE}" node --test --test-reporter=spec --test-timeout=240000 "/pkg/bench/$1.test.mjs"; }
+tests() { docker run --rm "${VISITOR[@]}" -e HOME=/tmp -e COUNT "${2:-$NODE}" node --test --test-reporter=spec --test-timeout=240000 "/pkg/bench/$1.test.mjs"; }
 expect() { docker run --rm "${VISITOR[@]}" "$NODE" node /pkg/bench/expect.mjs "$@"; }
 # The three files as one directory, like the ConfigMap of the pod.
 etc() { mkdir -p "$STATE/$1"; cp "$PACKAGE/nginx.conf" "$PACKAGE/private-files.conf" "$PACKAGE/private-object.conf" "$STATE/$1/"; cp "$2" "$STATE/$1/installation.conf"; chmod -R a+rX "$STATE/$1"; }
@@ -47,15 +47,20 @@ nginx() {
 start() { nginx "$1" -d --name "$P-nginx" --network-alias nginx "${@:2}" "$WEB" >/dev/null; }
 retire() { docker logs "$P-nginx" >>"$STATE/nginx.log" 2>&1; docker rm -f "$P-nginx" >/dev/null; }
 
+cgroup() {
+  local pid; pid=$(docker inspect -f "{{.State.Pid}}" "$P-nginx")
+  printf "/sys/fs/cgroup%s\n" "$(awk -F: '$1 == 0 {print $3}' "/proc/$pid/cgroup")"
+}
+
 measure() { # what the kernel counted for nginx since its start; a peak above 200 MiB fails the bench (T8)
-  local group peak; group=/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' "$P-nginx" 2>/dev/null).scope
+  local group peak; group=$(cgroup)
   if [ ! -r "$group/memory.peak" ]; then
     if [ "$BENCH_PHASE" = ceilings ]; then echo "FAIL $BENCH_PHASE memory.peak unreadable"; failed=1; fi
     return 0
   fi
-  peak=$(( $(cat "$group/memory.peak") >> 20 ))
-  echo "MEASURE $BENCH_PHASE $*: memory peak $peak MiB, $(grep -h -E '^(oom_kill|usage_usec|throttled_usec) ' "$group/memory.events" "$group/cpu.stat" | tr '\n' ' ')"
-  if [ "$peak" -gt 200 ]; then echo "FAIL $BENCH_PHASE memory peak $peak MiB above 200 MiB"; failed=1; fi
+  peak=$(cat "$group/memory.peak")
+  echo "MEASURE $BENCH_PHASE $*: memory peak $peak bytes ($((peak >> 20)) MiB), $(grep -h -E '^(oom_kill|usage_usec|throttled_usec) ' "$group/memory.events" "$group/cpu.stat" | tr '\n' ' ')"
+  if [ "$peak" -ge $((200 * 1024 * 1024)) ]; then echo "FAIL $BENCH_PHASE memory peak $peak bytes ($((peak >> 20)) MiB) above 200 MiB"; failed=1; fi
 }
 
 phase_load() {
@@ -93,6 +98,17 @@ phase_ceilings() { store double; app; start etc; check 'ready' expect served; ch
 phase_limits() {
   local cpus; store double; app
   for cpus in 0.1 0.2 0.5; do start etc --cpus "$cpus"; check "ready with $cpus CPU" expect served; check "120 files with $cpus CPU" tests limits; measure "$cpus CPU"; retire; done
+}
+phase_cpu() {
+  local count before after group; store double; app; start etc --cpus 0.2
+  check "ready with 200m CPU" expect served; group=$(cgroup)
+  if [ ! -r "$group/cpu.stat" ]; then echo "FAIL cpu.stat unreadable"; failed=1; return; fi
+  for count in 1 10; do
+    before=$(awk '$1 == "usage_usec" {print $2}' "$group/cpu.stat")
+    COUNT=$count check "$count page(s) at 200m CPU" tests cpu
+    after=$(awk '$1 == "usage_usec" {print $2}' "$group/cpu.stat")
+    echo "MEASURE $count page(s) at 200m: $((after - before)) microseconds of nginx CPU"
+  done
 }
 phase_stop() {
   local visitors from took
