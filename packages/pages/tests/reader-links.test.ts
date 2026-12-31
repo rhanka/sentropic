@@ -179,3 +179,30 @@ test('a script of the page cannot take the reader elsewhere, even on a click', {
   assert.equal(context.pages().length, 1);
   assert.deepEqual(visits, []);
 });
+
+test('a timed script gets nothing from a header click or a reader key, and a real click or Enter in the page opens at once', { timeout: 90_000 }, async (t) => {
+  const { page, context, visits, frame } = await open(t, `<a href="${outside}/real">Real</a>
+    <a href="${outside}/enter">Enter link</a>
+    <script>setTimeout(() => {
+      parent.postMessage({type:'pages.navigate.v1', artifactId:'${B}', hash:''}, '${site}');
+      parent.postMessage({type:'pages.open-link.v1', url:'${outside}/timed'}, '${site}');
+    }, 2500);</script>`);
+  // A click on the reader header bar and a key in the reader window, both before the timed posts fire.
+  await page.mouse.click(720, 16);
+  await page.keyboard.press('Tab');
+  await delay(3500);
+  assert.equal(page.url(), reader, 'the timed posts moved the tab');
+  assert.equal(context.pages().length, 1);
+  assert.deepEqual(visits, []);
+  // A true click in the page, within a second of another header click, opens at once.
+  await page.mouse.click(720, 16);
+  const [tab] = await Promise.all([page.waitForEvent('popup', { timeout: 10_000 }), frame.getByRole('link', { name: 'Real' }).click()]);
+  await tab.waitForLoadState();
+  assert.equal(tab.url(), outside + '/real');
+  await tab.close();
+  // Enter on a link in the page opens it too.
+  const [enterTab] = await Promise.all([page.waitForEvent('popup', { timeout: 10_000 }), frame.getByRole('link', { name: 'Enter link' }).press('Enter')]);
+  await enterTab.waitForLoadState();
+  assert.equal(enterTab.url(), outside + '/enter');
+  assert.equal(page.url(), reader);
+});
