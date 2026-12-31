@@ -27,7 +27,6 @@ import {
   OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_ENV,
   parseOAuthClientDocumentsAllowlist,
   validateOAuthClientDocument,
-  type OAuthClientDocumentAllowlistEntry,
   type StoredOAuthClientDocumentState,
   type ValidatedOAuthClientDocument,
 } from '../services/auth/oauth-client-documents';
