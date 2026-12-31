@@ -10,7 +10,7 @@ const record: PortfolioRecord = { version: 1, revision: 1, namesAllowedAt: '2026
   portfolios: [{ id: ulid('A'), name: 'Maps', order: 0 }, { id: ulid('B'), name: 'Games', order: 1 }],
   workspaces: [
     { ...base, id: ulid('1'), label: 'atlas', order: 0, folder: '/work/atlas', gitId: git('a'),
-      seats: [{ role: 'CONDUCTOR', conversationId: 'talk-1' }] },
+      seats: [{ role: 'CONDUCTOR', conversationId: 'talk-1' }, { role: 'CONTROL', conversationId: 'talk-2' }] },
     { ...base, id: ulid('2'), label: 'legend', order: 1, folder: '/work/atlas/legend', portfolioId: ulid('B') },
     { ...base, id: ulid('3'), label: 'twin', order: 2, folder: '/work/twin', gitId: git('b') },
     { ...base, id: ulid('4'), label: 'twin 2', order: 3, folder: '/work/twin2', gitId: git('b') },
@@ -30,16 +30,32 @@ it('places a session by the longest enclosing folder, else by a git identity hel
   expect([...placed.keys()]).toEqual([sid('1'), sid('2'), sid('4')]);
 });
 
-it('gives the role to the conversation of the seat, and a parent of the same list', () => {
+it('uses the elected terminal and preserves the other roles and parents', () => {
   const placed = placeSessions(record, [
     { sid: sid('1'), folder: '/work/atlas', conversationId: 'talk-1', parentSid: sid('1') },
     { sid: sid('2'), folder: '/work/atlas', conversationId: 'talk-2', parentSid: sid('1') },
     { sid: sid('3'), folder: '/work/twin', conversationId: 'talk-1', parentSid: sid('9') },
-  ]);
-  expect(placed.get(sid('1'))).toEqual({ ...atlas, role: 'conductor' });
-  expect(placed.get(sid('2'))).toEqual({ ...atlas, parentSid: sid('1') });
-  expect(placed.get(sid('3'))).not.toHaveProperty('role');
+    { sid: sid('4'), folder: '/work/atlas' },
+  ], new Map([[sid('4'), { repoId: ulid('G'), conducts: true }]]));
+  expect(placed.get(sid('1'))).toEqual(atlas);
+  expect(placed.get(sid('2'))).toEqual({ ...atlas, role: 'control', parentSid: sid('1') });
+  expect(placed.get(sid('3'))).toMatchObject({ repoId: ulid('3') });
   expect(placed.get(sid('3'))).not.toHaveProperty('parentSid');
+  expect(placed.get(sid('4'))).toEqual({ ...atlas, role: 'conductor' });
+});
+
+it('groups shared rows outside the portfolio using their private repository reading', () => {
+  const rows = ['1', '2', '3'].map(i => ({ sid: sid(i), folder: '/work/other' }));
+  const seats = new Map([
+    [sid('1'), { repoId: ulid('G'), conducts: true }],
+    [sid('2'), { repoId: ulid('G'), conducts: false }],
+    [sid('3'), { conducts: true }],
+  ]);
+  const placed = placeSessions(record, rows, seats);
+  expect(placed.get(sid('1'))).toEqual({ repoId: ulid('G'), role: 'conductor' });
+  expect(placed.get(sid('2'))).toEqual({ repoId: ulid('G') });
+  expect(placed.get(sid('3'))).toEqual({ role: 'conductor' });
+  expect(placeSessions({ ...record, namesAllowedAt: null }, rows, seats).size).toBe(0);
 });
 
 it('gives nothing without a record, without the yes, or above 200 rows', () => {

@@ -1,9 +1,11 @@
-import { mkdirSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { placeSessions } from '../../src/workstation/portfolio/placement.js';
 import type { PortfolioRecord } from '../../src/workstation/portfolio/record.js';
 import * as register from '../../src/workstation/portfolio/register.js';
+import { SeatReader, type SeatReading, type SeatRow } from '../../src/workstation/portfolio/seats.js';
 import { SessionFactsReader } from '../../src/workstation/portfolio/session-facts.js';
 import { fakeClaude, SESSION } from './conversation/fixtures.js';
 
@@ -47,13 +49,63 @@ it('keeps the sessions when the register or a process cannot be read', async () 
 it('takes the role away after /new, when the proof of the chat is gone', async () => {
   const { reader, rows } = setup();
   const seated: PortfolioRecord = { ...record, workspaces: [{ id: 'garden', portfolioId: 'tools', label: 'garden', order: 0, active: true,
-    folder: '/other', seats: [{ role: 'CONDUCTOR', conversationId: 'talk-2' }] }] };
+    folder: '/other', seats: [{ role: 'CONTROL', conversationId: 'talk-2' }] }] };
   const place = (conversationId?: string) =>
     placeSessions(seated, reader.collect(seated, [{ ...rows[1]!, conversationId }])).get('n-2');
   const repo = { repoId: 'garden', repoOrder: 0, workspaceLabel: 'garden' };
-  await vi.waitFor(() => expect(place('talk-2')).toEqual({ ...repo, role: 'conductor' }));
+  await vi.waitFor(() => expect(place('talk-2')).toEqual({ ...repo, role: 'control' }));
   expect(place()).toEqual(repo);
   expect(place('talk-3')).toEqual(repo);
+});
+
+function seatSandbox() {
+  const root = mkdtempSync(join(tmpdir(), 'cm-seats-'));
+  onTestFinished(() => rmSync(root, { force: true, recursive: true }));
+  const journal = join(root, 'governance', 'conductor-claims.jsonl');
+  mkdirSync(join(root, 'governance'));
+  writeFileSync(journal, 'fixture');
+  const row = { sid: 'n-1', nativeId: 'h2a-main', pid: 111, identity: 'fixture', folder: '/fixture/atlas', labelled: true };
+  const rows = [row, { ...row, sid: 'n-2', nativeId: 'h2a-other' }, { ...row, sid: 'n-3', folder: '/fixture/maps' }];
+  const read = vi.fn(async (rows: readonly SeatRow[]) => new Map(rows.map(row =>
+    [row.sid, { repository: row.folder, conducts: row.sid === 'n-1' }])));
+  let time = 0;
+  return { journal, row, rows, read, later: () => { time += 30_000; },
+    reader: () => new SeatReader(root, {}, () => time, read) };
+}
+
+it('assigns a shared private repository identifier for the lifetime of the reader', async () => {
+  const { read, reader, rows } = seatSandbox();
+  const first = reader();
+  expect(first.collect([]).size).toBe(0);
+  expect(read).not.toHaveBeenCalled();
+  expect(first.collect(rows).size).toBe(0);
+  const repoId = (source: SeatReader, sid: string) => source.collect(rows).get(sid)?.repoId;
+  await vi.waitFor(() => expect(repoId(first, 'n-1')).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/));
+  expect(repoId(first, 'n-2')).toBe(repoId(first, 'n-1'));
+  expect(repoId(first, 'n-3')).not.toBe(repoId(first, 'n-1'));
+  const second = reader();
+  await vi.waitFor(() => expect(repoId(second, 'n-1')).toBeDefined());
+  expect(repoId(second, 'n-1')).not.toBe(repoId(first, 'n-1'));
+});
+
+it('keeps a proven reading through an ordinary refresh and discards it when the worker fails', async () => {
+  const { journal, row, read, reader, later } = seatSandbox();
+  const seats = reader();
+  const result = () => seats.collect([row]).get(row.sid)?.conducts;
+  await vi.waitFor(() => expect(result()).toBe(true));
+  later();
+  expect(result()).toBe(true);
+  expect(read).toHaveBeenCalledTimes(2);
+  let reject!: (reason: Error) => void;
+  read.mockImplementationOnce(() => new Promise<Map<string, SeatReading>>((_resolve, fail) => { reject = fail; }));
+  writeFileSync(journal, 'a different journal stamp');
+  await vi.waitFor(() => { expect(result()).toBe(true); expect(reject).toBeDefined(); });
+  expect(seats.collect([{ ...row, pid: 222 }]).size).toBe(0);
+  reject(new Error('fixture worker stopped'));
+  await vi.waitFor(() => expect(result()).toBeUndefined());
+  rmSync(journal);
+  mkdirSync(journal);
+  expect(seats.collect([row]).size).toBe(0);
 });
 
 it('reads nothing before the yes or above 200 rows', () => {

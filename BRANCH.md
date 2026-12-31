@@ -13,6 +13,7 @@
   - [x] `packages/cluster-mesh/**`
   - [x] `packages/remote/package.json`
   - [x] `package-lock.json`
+  - [x] `api/package-lock.json`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -48,7 +49,7 @@
   - [x] Read seats off the catalogue thread.
   - [x] Map the seat snapshot to shared terminal rows.
   - [x] Verify seat transfer, terminal renewal, expiry and unread state in `conductor-view.spec.ts`.
-  - [ ] Verify consent, reader failure, grouping and wire projection in workstation specs.
+  - [x] Verify consent, reader failure, grouping and wire projection in `portfolio-names.spec.ts`, `portfolio-facts.spec.ts`, `portfolio-placement.spec.ts`, `catalogue-placement.spec.ts` and `placement-wire.spec.ts`.
   - [x] Record new sources in the trunk ownership coverage.
 - [ ] **Version and final validation**
   - [ ] Align published package metadata, pins and packaging fixture locks.
