@@ -12,16 +12,18 @@ export type NavigationFrame = ReturnType<typeof adoptNavigationFrame>;
  * rewrite keeps this channel while a replaced document cannot answer.
  */
 export function adoptNavigationFrame(frame: HTMLIFrameElement, targetOrigin: string, releaseId: string,
-  port: MessagePort, onProof: () => void, onLink: (url: unknown) => void) {
+  port: MessagePort, onProof: () => void, onLink: (url: unknown) => void, onLateAlive?: () => void) {
   const target = frame.contentWindow;
   let closed = false;
   let probing: Promise<boolean> | undefined;
   let finishProbe: ((alive: boolean) => void) | undefined;
+  let probeTimedOut = false;
   port.onmessage = (event) => {
     if (!event.isTrusted || closed || event.ports.length || frame.contentWindow !== target || !frame.isConnected) return;
     const data: unknown = event.data;
     if (data === 'p') {
-      finishProbe?.(true);
+      if (finishProbe) finishProbe(true);
+      else if (probeTimedOut) { probeTimedOut = false; onLateAlive?.(); }
       return;
     }
     if (data === 'a') {
@@ -40,7 +42,8 @@ export function adoptNavigationFrame(frame: HTMLIFrameElement, targetOrigin: str
       if (closed || !target || node !== frame || frame.contentWindow !== target) return Promise.resolve(false);
       if (probing) return probing;
       probing = new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => finish(false), 100);
+        probeTimedOut = false;
+        const timer = setTimeout(() => { probeTimedOut = true; finish(false); }, 100);
         function finish(alive: boolean) {
           clearTimeout(timer);
           probing = undefined;

@@ -285,6 +285,10 @@
   // A transfer from a replaced frame document waits here, unlistened, until the replaced
   // document's load proves the bound channel dead and this one may be adopted.
   let navCandidate: { frame: Window; targetOrigin: string; releaseId: string; port: MessagePort } | undefined;
+  // A channel superseded only because its probe timed out silent stays open
+  // until it is closed for good: a late alive reply restores it as the bound
+  // channel (see reviveSuperseded).
+  let navSuperseded: NavigationFrame | undefined;
   let lastProof = 0;
   let lastSpentAt = 0;
   let proofBank: { counter: number; expiresAt: number }[] = [];
@@ -320,6 +324,8 @@
       pendingNavigation = null;
       navFrame?.close();
       navFrame = undefined;
+      navSuperseded?.close();
+      navSuperseded = undefined;
       navBinding = undefined;
       navCandidate?.port.close();
       navCandidate = undefined;
@@ -680,6 +686,8 @@
   function resetReview(preservePanel = false) {
     navFrame?.close();
     navFrame = undefined;
+    navSuperseded?.close();
+    navSuperseded = undefined;
     navBinding = undefined;
     navCandidate?.port.close();
     navCandidate = undefined;
@@ -993,17 +1001,38 @@
     adoptFrame(frame, port, access);
   }
 
-  function adoptFrame(frame: HTMLIFrameElement, port: MessagePort, access: NonNullable<typeof gate>) {
+  function adoptFrame(frame: HTMLIFrameElement, port: MessagePort, access: NonNullable<typeof gate>, previous?: NavigationFrame) {
     const win = frame.contentWindow;
     if (!win || disposed) { port.close(); return; }
-    navFrame?.close();
     resetProofs();
     lastProof = 0;
     const connection = adoptNavigationFrame(frame, access.targetOrigin, access.releaseId, port,
       () => { if (navFrame === connection) proofArrived(); },
-      (data) => { if (navFrame === connection) portLink(data); });
+      (data) => { if (navFrame === connection) portLink(data); },
+      () => reviveSuperseded(connection));
+    if (previous && navFrame === previous) {
+      navSuperseded?.close();
+      navSuperseded = previous;
+    } else {
+      navFrame?.close();
+      navSuperseded?.close();
+      navSuperseded = undefined;
+    }
     navFrame = connection;
     navBinding = { frame: win, targetOrigin: access.targetOrigin, releaseId: access.releaseId };
+  }
+
+  // The bound channel was only silent past its probe reply window (its frame
+  // thread was busy past the reply) and has now answered: the candidate that
+  // replaced it on that timeout was adopted too early, so the answered channel
+  // becomes the bound one again and the replacement closes.
+  function reviveSuperseded(connection: NavigationFrame) {
+    if (disposed || navSuperseded !== connection || navFrame === connection) return;
+    const current = navFrame;
+    navSuperseded = undefined;
+    navFrame = connection;
+    current?.close();
+    resetProofs();
   }
 
   // Keep the bound channel while this exact window, origin and release hold it. Only a
