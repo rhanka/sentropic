@@ -118,8 +118,8 @@ async function fixture(t: TestContext, claimsSupported?: string[]) {
     return client(port);
   }
   const call = await start();
-  const login = (actor: SiteActor) => signIn(call, (url) => idp.authorize(url, {
-    claims: { sub: actor.sub, email: actor.email, name: actor.name },
+  const login = (actor: SiteActor, claims: Record<string, unknown> = {}) => signIn(call, (url) => idp.authorize(url, {
+    claims: { sub: actor.sub, email: actor.email, name: actor.name, ...claims },
   }));
   // INVITEE-PATH section 5 steps 4-5: anonymous page hit -> Pages login -> IdP -> callback.
   async function viaSharedPage(actor: SiteActor, claims: Record<string, unknown> = {}) {
@@ -188,8 +188,8 @@ async function fixture(t: TestContext, claimsSupported?: string[]) {
 }
 
 // Section 5 step 1: owner principal exists (signed in), lowercase invitation, role commenter.
-async function seedInvitation(f: Awaited<ReturnType<typeof fixture>>) {
-  await f.login(f.owner);
+async function seedInvitation(f: Awaited<ReturnType<typeof fixture>>, ownerClaims?: Record<string, unknown>) {
+  await f.login(f.owner, ownerClaims);
   await f.pool.query(`INSERT INTO pages_app.invitations (artifact_id,email,grantor_id,role,expires_at)
     VALUES ($1,$2,$3,'commenter',clock_timestamp()+interval '30 days')`, [id, readerEmail, principalOf(f.owner)]);
 }
@@ -431,7 +431,7 @@ test('invitee without an account redeems a shared page on a claimless main-shape
 test('invitee with an advertised pending account_status is refused and the invitation stays',
   { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
     const f = await fixture(t, [...mainClaims, 'account_status']);
-    await seedInvitation(f);
+    await seedInvitation(f, { account_status: 'active' });
     const invitee: SiteActor = { ...f.viewer, sub: 'invitee-pending-account', email: 'Invitee@Example.Test', name: 'Invitee' };
     const { signed, session } = await f.viaSharedPage(invitee, { account_status: 'pending_admin_approval' });
     assert.equal(signed.status, 403);
