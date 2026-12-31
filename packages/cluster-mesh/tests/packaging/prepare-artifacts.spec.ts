@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { isPackOnlyDevBump, LATEST_PUBLISHED_CLUSTER_MESH, RESERVED_NEXT } from '../fixtures/reserved-versions.js';
 import { artifactsCompatible } from './helpers.js';
+import { satisfiesRange } from '../../src/modules/semver.js';
 
 type CandidatePackage = {
   name: string;
@@ -175,8 +176,17 @@ if (args[0] === 'pack') {
       ? meshCandidate.version : frozenBaseOf(fixture.dependencies);
     expect(requests.flatMap((args) => args.filter((arg) => arg.startsWith('@sentropic/cluster-mesh@'))))
       .toEqual(frozen === meshCandidate.version ? [] : [`@sentropic/cluster-mesh@${frozen}`]);
-    const dependency = (fixture: string) => JSON.parse(readFileSync(join(work, fixture, 'package.json'), 'utf8'))
-      .dependencies['@sentropic/artifacts'] as string;
+    const dependencies = (fixture: string) => JSON.parse(readFileSync(join(work, fixture, 'package.json'), 'utf8'))
+      .dependencies as Record<string, string>;
+    const comments = '@sentropic/comments';
+    const range = meshCandidate.peerDependencies[comments];
+    expect(satisfiesRange(fixture.dependencies[comments], range)).toBe(true);
+    const candidate = JSON.parse(readFileSync(new URL('../../../comments/package.json', import.meta.url), 'utf8'));
+    if (!satisfiesRange(candidate.version, range)) {
+      expect(dependencies('selected')[comments]).toBe(fixture.dependencies[comments]);
+      expect(dependencies('latest')[comments]).toBe(range);
+    }
+    const dependency = (fixture: string) => dependencies(fixture)['@sentropic/artifacts'];
     if (!artifactsCompatible) {
       expect(dependency('selected')).toBeUndefined();
       expect(dependency('latest')).toBeUndefined();
@@ -191,8 +201,8 @@ if (args[0] === 'pack') {
     expect(dependency('latest')).toBe(archive);
     expect(readFileSync(join(work, 'selected', 'install-command.txt'), 'utf8')).toBe('install');
     const packed = JSON.parse(execFileSync('tar', ['-xOf', archive.slice(5), 'package/package.json'], { encoding: 'utf8' }));
-    const candidate = JSON.parse(readFileSync(new URL('../../../artifacts/package.json', import.meta.url), 'utf8'));
-    expect({ name: packed.name, version: packed.version }).toEqual({ name: candidate.name, version: candidate.version });
+    const artifacts = JSON.parse(readFileSync(new URL('../../../artifacts/package.json', import.meta.url), 'utf8'));
+    expect({ name: packed.name, version: packed.version }).toEqual({ name: artifacts.name, version: artifacts.version });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
