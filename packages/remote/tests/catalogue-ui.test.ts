@@ -328,6 +328,7 @@ test('published parents nest only within one workstation and workspace, regardle
     { ...base, role: 'conductor' },
     { ...base, sid: 'other', name: 'Elsewhere', repoId: 'repo-b', parentSid: work.sid },
     { ...base, sid: 'loop', name: 'Self', parentSid: 'loop' },
+    { ...base, sid: 'untitled', name: 'Annex', workspaceName: 'Annex', repoId: 'repo-c', role: 'conductor' },
   ];
   socket.emit(snapshotPart(1, 'desk', 'a', rows));
   socket.emit({ ...snapshotEnd(2, 'desk', 'a'), totalRows: rows.length });
@@ -339,6 +340,12 @@ test('published parents nest only within one workstation and workspace, regardle
   assert.doesNotMatch(f.root.textContent!, /Shared sessions/);
   button(f.root, 'reviewer · Read').click();
   assert.equal(f.root.querySelector('.remote-name')?.getAttribute('title'), 'reviewer · Read\nLibrary › Project');
+  button(f.root, 'Project · Build review').click();
+  assert.equal(f.root.querySelector('.remote-name > strong')?.textContent, 'Project');
+  assert.equal(f.root.querySelector('.remote-name > span')?.textContent, ' · Build review');
+  button(f.root, 'Annex').click();
+  assert.equal(f.root.querySelector('.remote-name > strong')?.textContent, 'Annex');
+  assert.equal(f.root.querySelector('.remote-name > span')?.textContent, '');
 });
 
 test('Decisions opens only shared waiting sessions and folds on the last resolution', async t => {

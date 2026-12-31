@@ -27,6 +27,7 @@
   - [x] `packages/remote/src/ui/catalogue/below.ts`
   - [x] `packages/remote/src/ui/catalogue/empty.ts`
   - [x] `packages/remote/src/ui/catalogue/index.ts`
+  - [x] `packages/remote/src/ui/catalogue/naming.ts`
   - [x] `packages/remote/src/ui/catalogue/pane.ts`
   - [x] `packages/remote/src/ui/catalogue/rows.ts`
   - [x] `packages/remote/src/ui/catalogue/view.ts`
@@ -78,6 +79,7 @@
   - [x] Show repository guidance, keep the previous draft and open a newly reported conductor.
   - [x] Keep a selected repository panel open through a gap in shared sessions.
   - [x] Use the revised repository messages, keep heading focus and stack conductor choices on phones.
+  - [x] Title the conductor conversation with its repository and align the rail signs, disclosures and desktop choices.
 - [ ] **Lot 2 — Tests and browser evidence**
   - [x] Update `fleet-ui.test.ts` for structure, labels, search, inactive sessions and seat changes.
   - [x] Update `pane-tree.dom.spec.ts` for disclosure, keyboard focus, activation and keyed updates.
@@ -94,6 +96,7 @@
   - [x] Publish the capture fixture’s shares through the workspace that the browser test verifier recognizes.
   - [x] Wait for the conversation to render before capturing it and verify the away repository title uses a muted color.
   - [x] Check all four repository panels for absent commands and verify the focused heading and phone choice layout.
+  - [x] Cover repository conversation headers, equal choices, shared sign columns, disclosures and workstation-provided roles in the browser fixture.
 - [x] **Lot 3 — Local validation and handoff**
   - [x] Verify the scope, equivalence manifest and candidate archive pin.
   - [x] Verify the production pane and its focus behavior with an isolated Node DOM check.

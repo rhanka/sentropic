@@ -5,6 +5,7 @@ import type { PaneItem, PaneWords } from '@sentropic/chat-ui/pane';
 import type { ChatSession, SessionListProperties } from '../ds/contract.ts';
 import { paneSignLabels } from '../i18n/messages.ts';
 import { saidBelow } from './below.ts';
+import { isConductor } from './naming.ts';
 import { localeOf, t } from '../i18n/text.ts';
 
 function words(doc: Document): PaneWords {
@@ -233,7 +234,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
           const parent = row.workspaceName ? group(station.children, 'workspace',
             JSON.stringify([stationIdentity, 'workspace', row.repoId ? { repo: row.repoId } : { folder: row.workspaceName }]), row.workspaceName) : station;
           if (parent !== station) stations.set(parent, row.stationId);
-          const conductor = fold(row.role ?? '') === 'conductor';
+          const conductor = isConductor(row.role);
           const session = item('agent', row.id, row.title);
           session.role = conductor ? null : row.role ?? null;
           if (row.status === 'finished' || row.status === 'idle' || row.unshared) hidden.add(row.id);

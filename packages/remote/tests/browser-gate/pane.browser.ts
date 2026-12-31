@@ -20,6 +20,8 @@ for (const width of [390, 1440]) {
       const soloRepository = 'Nuage Quartz';
       const lead = 'Vérifier les capteurs';
       const child = 'Confirmer le seuil';
+      const review = 'Relire les mesures';
+      const bare = 'Noter les résultats';
       const rival = 'Vérifier le redémarrage';
       const reply = 'Tous les capteurs répondent.';
       const turn = tape('sensors');
@@ -28,10 +30,12 @@ for (const width of [390, 1440]) {
       turn.done();
       const rows = {
         'fixture-lead': { name: lead, role: 'conductor', cliHost: 'codex', workStatus: 'working' },
-        'fixture-child': { name: child, parentSid: 'fixture-lead', workStatus: 'waiting' },
+        'fixture-child': { name: child, role: 'builder', parentSid: 'fixture-lead', workStatus: 'waiting' },
+        'fixture-review': { name: review, role: 'reviewer', parentSid: 'fixture-child', workStatus: 'working' },
+        'fixture-bare': { name: bare, cliHost: '', workStatus: 'working' },
         'fixture-rival': { name: rival, role: 'conductor', cliHost: 'muse', workStatus: 'working' },
         'fixture-solo': {
-          name: 'Observer les nuages', role: 'conductor', cliHost: 'codex', workStatus: 'waiting',
+          name: '', role: 'conductor', cliHost: 'codex', workStatus: 'waiting',
           workspaceId: 'ws-fixture-cloud', workspaceName: soloRepository,
         },
       };
@@ -47,7 +51,9 @@ for (const width of [390, 1440]) {
         };
       }, { rows, repository });
       await page.reload();
-      const desk = await workstation(t, live, ['fixture-child', 'fixture-lead', 'fixture-solo'], 'state.active', { workspaceId: 'ws-live' }, turn.events);
+      const children = ['fixture-bare', 'fixture-child', 'fixture-review'];
+      const desk = await workstation(t, live, [...children, 'fixture-lead', 'fixture-solo'], 'state.active', { workspaceId: 'ws-live' }, turn.events);
+      desk.files(true);
       const tree = page.locator('[data-zone=tree]');
       const line = tree.locator('.repo').filter({ hasText: repository });
       const name = line.locator('.group');
@@ -56,7 +62,11 @@ for (const width of [390, 1440]) {
       const sign = name.locator('.st-chatSessionList__sign');
       const alignment = (row: Locator) => row.locator('.group > svg, .st-agentRow__name').evaluateAll(parts =>
         parts.map(part => part.getBoundingClientRect().left));
-      const childRow = tree.getByRole('button', { name: `${child} · attend ta réponse`, exact: true });
+      const childRow = tree.getByRole('button', { name: `builder · ${child} · attend ta réponse`, exact: true });
+      const reviewRow = tree.getByRole('button', { name: new RegExp(`^reviewer · ${review} · `) });
+      const bareRow = tree.getByRole('button', { name: new RegExp(`^${bare} · `) });
+      const signOf = (button: Locator) => button.locator('.st-chatSessionList__sign');
+      const signX = (button: Locator) => signOf(button).evaluate(node => node.getBoundingClientRect().x);
       const shot = (state: string) => page.screenshot({
         path: `/shots/remote-pane-${width}-${theme}-${state}.png`, animations: 'disabled',
       });
@@ -74,6 +84,29 @@ for (const width of [390, 1440]) {
       const columns = await alignment(line);
       assert.equal(columns.length, 2);
       assert.deepEqual(await alignment(solo), columns, 'folders and names share the same columns');
+      await reviewRow.waitFor();
+      await bareRow.waitFor();
+      for (const [button, role] of [[childRow, 'builder'], [reviewRow, 'reviewer']] as const) {
+        assert.equal(await button.locator('.st-agentRow__role').innerText(), role);
+      }
+      assert.equal(await bareRow.locator('.st-agentRow__role').isVisible(), false);
+      assert.equal(await childRow.locator('.st-agentRow__count').isVisible(), true);
+      assert.equal(await bareRow.locator('.st-agentRow__count').count(), 0);
+      assert.ok(await childRow.getAttribute('data-tool'));
+      assert.equal(await bareRow.getAttribute('data-tool'), null);
+      const column = await signX(name);
+      assert.deepEqual(await Promise.all([childRow, reviewRow, bareRow, solo.locator('.group')].map(signX)),
+        [column, column, column, column]);
+      const chevron = (button: Locator) => button.evaluate(node => {
+        const style = getComputedStyle(node, '::before');
+        return [style.content, style.width, style.height, style.borderBlockStart, style.borderInlineEnd, style.opacity, style.transform];
+      });
+      const childArrow = childRow.locator('xpath=..').locator('.st-agentRow__toggle');
+      const sharedArrow = tree.locator('.groupLine:not(.repo) > .disclose');
+      const drawing = await chevron(arrow);
+      assert.equal(drawing[0], '""');
+      assert.deepEqual(await chevron(childArrow), drawing);
+      assert.deepEqual(await chevron(sharedArrow), drawing);
       if (width === 390) {
         const [nameBox, arrowBox] = await Promise.all([name.boundingBox(), arrow.boundingBox()]);
         assert.ok(nameBox && arrowBox);
@@ -85,12 +118,12 @@ for (const width of [390, 1440]) {
         assert.equal(nameBox.x + nameBox.width, contentRight, 'name button fills the rest of the row');
       }
       const waitingColor = await childRow.locator('.st-chatSessionList__sign').evaluate(node => getComputedStyle(node).color);
-      await shot('with-sessions');
 
       await arrow.click();
       await childRow.waitFor({ state: 'detached' });
       assert.equal(await name.getAttribute('data-below'), 'awaiting');
       assert.equal(await name.getAttribute('aria-label'), `${repository} · ${lead} · session ouverte, une session attend ta réponse`);
+      assert.equal(await signX(name), column);
       const order = await name.evaluate(node => [
         getComputedStyle(node, '::before').order,
         getComputedStyle(node, '::after').order,
@@ -128,13 +161,36 @@ for (const width of [390, 1440]) {
       assert.equal(desk.all('term.open').length, 0);
       await name.press('Enter');
       assert.equal((await desk.opening()).sid, 'fixture-lead');
-      await page.locator('#conversation').getByRole('log').getByText(reply, { exact: true }).waitFor();
+      const conversation = page.locator('#conversation');
+      await conversation.getByRole('log').getByText(reply, { exact: true }).waitFor();
+      await conversation.getByRole('button', { name: messages['chat.files.add'].fr, exact: true }).waitFor();
+      assert.equal(await conversation.locator('.settings button').count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Nouvelle', exact: true }).count(), 0);
+      const header = page.locator('.remote-name');
+      assert.equal(await header.getAttribute('title'), `${repository} · ${lead}`);
+      assert.equal(await header.locator('strong').textContent(), repository);
+      assert.equal(await header.locator('span').first().textContent(), ` · ${lead}`);
+      assert.ok(await header.locator('strong').evaluate(node => Number(getComputedStyle(node).fontWeight) >= 600));
+      if (width === 390) {
+        await header.evaluate(node => { node.style.maxInlineSize = '175px'; });
+        assert.deepEqual(await header.locator('strong, span:first-of-type').evaluateAll(parts =>
+          parts.map(part => part.scrollWidth > part.clientWidth)), [false, true]);
+        await header.evaluate(node => { node.style.removeProperty('max-inline-size'); });
+      } else {
+        await arrow.click();
+        await childRow.waitFor({ state: 'detached' });
+      }
       await shot('conductor-open');
-
-      desk.list(['fixture-child', 'fixture-solo']);
+      if (width === 390) await page.getByRole('button', { name: messages['pane.navigation'].fr, exact: true }).tap();
+      else await arrow.click();
       await childRow.waitFor();
+      await shot('with-sessions');
+
+      desk.list([...children, 'fixture-solo']);
+      await line.locator('.group:not([data-tool])').waitFor();
       assert.equal(await name.getAttribute('data-tool'), null);
       assert.equal(await name.getAttribute('aria-label'), `${repository} · Pas de conductor`);
+      assert.equal(await signX(name), column);
       await name.press('Enter');
       const panel = page.locator('#main-panel [slot=empty]');
       const heading = panel.getByRole('heading', { name: repository, exact: true });
@@ -144,19 +200,20 @@ for (const width of [390, 1440]) {
       await panel.getByText(messages['repository.unknown'].fr, { exact: true }).waitFor();
       await shot('no-conductor');
 
-      desk.withdraw('fixture-solo');
+      desk.list(['fixture-bare']);
       await panel.getByText(messages['repository.roles'].fr, { exact: true }).waitFor();
       await shot('roles-not-given');
 
-      desk.list(['fixture-child', 'fixture-lead', 'fixture-rival']);
+      desk.list([...children, 'fixture-lead', 'fixture-rival']);
       await panel.getByText(messages['repository.disputed'].fr, { exact: true }).waitFor();
       const choices = panel.getByRole('button');
       assert.deepEqual((await choices.allTextContents()).sort(), [lead, rival].sort());
+      const [first, second] = await choices.evaluateAll(buttons => buttons.map(button => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return { x, y, width, height };
+      }));
+      assert.equal(first.width, second.width);
       if (width === 390) {
-        const [first, second] = await choices.evaluateAll(buttons => buttons.map(button => {
-          const { x, y, width, height } = button.getBoundingClientRect();
-          return { x, y, width, height };
-        }));
         const contentWidth = await panel.evaluate(node => {
           const { paddingLeft, paddingRight } = getComputedStyle(node);
           return node.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
@@ -165,6 +222,9 @@ for (const width of [390, 1440]) {
         assert.ok(first.y + first.height <= second.y);
         assert.equal(first.x, second.x);
         assert.ok(Math.abs(first.width - contentWidth) < 1 && Math.abs(second.width - contentWidth) < 1);
+      } else {
+        assert.equal(first.y, second.y);
+        assert.ok(first.x + first.width < second.x);
       }
       assert.equal(desk.all('term.open').length, 1);
       await shot('two-conductors');

@@ -235,6 +235,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     }
     caption.textContent = session?.name ?? '';
     subject.textContent = session?.subject ? ' · ' + session.subject : '';
+    about.toggleAttribute('data-repository', session?.repository === true);
     named = caption.textContent + subject.textContent;
     about.title = [named, session?.place].filter(Boolean).join('\n');
     markTool(about, session?.agent);
