@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { test, type TestContext } from 'node:test';
+import { gunzipSync } from 'node:zlib';
 import { createPagesServer } from '../server/app.ts';
 import { pagesMcpPath } from '../server/v1/artifact-routes.ts';
 import { commentsClient } from './fixtures/v0/comments-client.ts';
@@ -13,7 +14,7 @@ import { client, publishAndRead, rawBase, sameOrigin, site, testHtml } from './f
 const live = { skip: !process.env.DATABASE_URL && 'Run test-pages-db', timeout: 240_000 };
 const served = testHtml.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
 const edition = (name: string) => ({ html: `<!doctype html><title>${name}</title><link rel="stylesheet" href="style.css"><h1>${name} é</h1>`,
-  css: `h1::after { content: "${name}" }` });
+  css: `h1::after { content: "${name}" }\n`.repeat(64) });
 /** What only people with an account may read. */
 const kept = /Ada Owner|Gus Guest|@example\.test|a comment of the page/;
 
@@ -101,6 +102,12 @@ test('an agent asks, the owner clicks, a visitor without a cookie reads the page
     }
   };
   await reads(two);
+  const compressed = await call('/style.css', { host: `${artifactId}.${rawBase}`, encoding: 'latin1',
+    headers: { 'Accept-Encoding': 'gzip', 'Sec-Fetch-Dest': 'style' } });
+  assert.equal(compressed.status, 200);
+  assert.equal(compressed.headers['content-encoding'], 'gzip');
+  assert.equal(compressed.headers['x-robots-tag'], 'noindex');
+  assert.equal(gunzipSync(Buffer.from(compressed.body, 'latin1')).toString(), two.css);
 
   /** Nothing but the present version leaves without an account. */
   const outOfReach = async (versions: string[]) => {

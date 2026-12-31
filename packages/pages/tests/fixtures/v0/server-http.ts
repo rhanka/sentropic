@@ -25,14 +25,15 @@ type Options = {
   method?: string;
   headers?: OutgoingHttpHeaders;
   body?: string | Uint8Array | Iterable<Uint8Array>;
+  encoding?: BufferEncoding;
   timeoutMs?: number;
 };
 
 export function client(port: number) {
-  return (path: string, { host = new URL(site).host, method = 'GET', headers, body, timeoutMs = 5000 }: Options = {}) =>
+  return (path: string, { host = new URL(site).host, method = 'GET', headers, body, encoding = 'utf8', timeoutMs = 5000 }: Options = {}) =>
     new Promise<{ status: number; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {
       const req = request({ hostname: '127.0.0.1', port, path, method, agent: false, headers: { Host: host, ...headers } }, (res) => {
-        res.setEncoding('utf8');
+        res.setEncoding(encoding);
         let data = '';
         res.on('data', (chunk) => { data += chunk; });
         res.on('error', reject);

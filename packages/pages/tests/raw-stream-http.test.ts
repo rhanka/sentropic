@@ -139,6 +139,19 @@ test('a damaged file cuts the connection and leaves one line, without address or
   assert.deepEqual(server.lines, ['Pages download cut: a stored file does not match its digest']);
 });
 
+test('a digest mismatch cuts gzip before the trailer', async (t) => {
+  const page = html(MiB, bytes => Buffer.concat([bytes.subarray(1), bytes.subarray(0, 1)]));
+  const server = await listen(t, rawFixture([page]));
+  const res = await server.open('/index.html', { 'Accept-Encoding': 'gzip' });
+  assert.equal(res.headers['content-encoding'], 'gzip');
+  const received: Buffer[] = [];
+  res.on('data', chunk => received.push(chunk));
+  await new Promise(resolve => res.once('close', resolve));
+  assert.equal(res.complete, false);
+  assert.throws(() => gunzipSync(Buffer.concat(received)));
+  assert.deepEqual(server.lines, ['Pages download cut: a stored file does not match its digest']);
+});
+
 test('the inactivity guard cuts a reader who takes nothing, closes S3 and logs nothing', async (t) => {
   const f = rawFixture([html(32 * MiB)]);
   const server = await listen(t, f, { idleMs: 300 });
