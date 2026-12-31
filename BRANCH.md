@@ -57,16 +57,16 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify the branch mechanically and confirm 0.58.0 is available.
-- [ ] **Lots 1 and 2 — Inventory, collectors and attribution**
-  - [ ] Register, declare, rename and forget accounts. Persist private readings and derive freshness.
-  - [ ] Cover Codex replay, agy pools, Muse countdowns, concurrent changes and reset transitions.
+- [x] **Lots 1 and 2 — Inventory, collectors and attribution**
+  - [x] Register, declare, rename and forget accounts. Persist private readings and derive freshness.
+  - [x] Cover Codex replay, agy pools, Muse countdowns, concurrent changes and reset transitions.
   - [ ] Verify CLI text and JSON against the workstation reports.
-- [ ] **Lot 3 — Claude and Vibe**
-  - [ ] Collect the bounded Claude report and record typed Vibe observations.
-  - [ ] Cover retry, partial resets and manual observations.
-- [ ] **Lot 5 — Local MCP**
-  - [ ] Expose the projected snapshot with a revocable read grant over stdio.
-  - [ ] Cover tool list, invocation, grant refusal, projection and invalid arguments.
+- [x] **Lot 3 — Claude and Vibe**
+  - [x] Collect the bounded Claude report and record typed Vibe observations.
+  - [x] Cover retry, partial resets and manual observations.
+- [x] **Lot 5 — Local MCP**
+  - [x] Expose the projected snapshot with a revocable read grant over stdio.
+  - [x] Cover tool list, invocation, grant refusal, projection and invalid arguments.
 - [ ] **Final validation**
-  - [ ] Verify changed files with Node syntax checks and scope-check.
+  - [x] Verify changed files with Node syntax checks and scope-check.
   - [ ] Open one draft PR and inspect GitHub CI.

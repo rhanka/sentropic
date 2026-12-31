@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.58.0
+
+- The workstation `accounts` command records declared subscription usage by account and window. Local MCP clients can read the roster after the owner grants access.
+- The `comments` and `feedbacks` modules accept cluster-mesh 0.58.
+
 ## 0.57.0
 
 - The new `./security` entry offers per-account rate limits and suspensions. `admit` returns a permit or a refusal. Hosts can save the permit and report a bad result with `strike`. Database unavailability is retryable after five seconds.
