@@ -1,7 +1,8 @@
 /**
  * oauth-provision-client-documents.test.ts — reconciliation flow against an
  * in-memory store: create, refuse a static row, review/promote a digest
- * change, and withdrawal of removed or failing entries by default.
+ * change, withdrawal of removed or invalid entries, and fetch failures
+ * leaving the row untouched, all under one lock acquisition per run.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -39,16 +40,17 @@ const makeRow = (clientId: string, documentUrl: string | null, digest: string | 
 
 const makeFake = (initial: StoredClientRow[], fetchDocument?: () => Promise<unknown>) => {
   const rows = new Map(initial.map((row) => [row.clientId, { ...row }]));
-  const upserts: { expected: unknown; stampDigest: string | null }[] = [];
+  const upserts: { stampDigest: string | null; stampUrl: string | null }[] = [];
   const revoked: string[] = [];
+  const lockState = { held: false, runs: 0 };
   const deps: OAuthClientDocumentProvisionDeps = {
     fetchDocument: fetchDocument ?? (async () => DOCUMENT),
     listManagedClients: async () =>
       [...rows.values()].filter((row) => row.clientMetadataDocumentUrl !== null),
     readClient: async (clientId) => rows.get(clientId) ?? null,
     revokeWithdrawn: async (clientId) => { revoked.push(clientId); },
-    upsert: async (values: OAuthClientRegistrationValues, _stored, stamp, expected) => {
-      upserts.push({ expected, stampDigest: stamp.digest });
+    upsert: async (values: OAuthClientRegistrationValues, _stored, stamp) => {
+      upserts.push({ stampDigest: stamp.digest, stampUrl: stamp.documentUrl });
       const existing = rows.get(values.clientId) ?? makeRow(values.clientId, null, null);
       rows.set(values.clientId, {
         ...existing, allowedScopes: values.allowedScopes, clientId: values.clientId,
@@ -59,18 +61,40 @@ const makeFake = (initial: StoredClientRow[], fetchDocument?: () => Promise<unkn
         tokenEndpointAuthMethod: values.tokenEndpointAuthMethod,
       });
     },
+    withProvisioningLock: async (work) => {
+      lockState.runs += 1;
+      lockState.held = true;
+      try {
+        return await work();
+      } finally {
+        lockState.held = false;
+      }
+    },
   };
-  return { deps, revoked, rows, upserts };
+  return { deps, lockState, revoked, rows, upserts };
 };
 
 describe('provisionOAuthClientDocuments', () => {
-  it('creates a managed row with a plain insert fence', async () => {
+  it('creates a managed row and stamps its provenance', async () => {
     const fake = makeFake([]);
     const { failures, results } = await provisionOAuthClientDocuments(ENV, { deps: fake.deps });
     expect(failures).toEqual([]);
     expect(results).toEqual([{ clientId: CLIENT_ID, decision: 'create' }]);
-    expect(fake.upserts[0]!.expected).toBeNull();
+    expect(fake.upserts[0]).toMatchObject({ stampUrl: CLIENT_ID });
     expect(fake.rows.get(CLIENT_ID)?.clientMetadataDocumentUrl).toBe(CLIENT_ID);
+  });
+
+  it('holds the provisioning lock for the whole run', async () => {
+    const fake = makeFake([]);
+    const heldDuringFetch: boolean[] = [];
+    fake.deps.fetchDocument = async () => {
+      heldDuringFetch.push(fake.lockState.held);
+      return DOCUMENT;
+    };
+    await provisionOAuthClientDocuments(ENV, { deps: fake.deps });
+    expect(fake.lockState.runs).toBe(1);
+    expect(heldDuringFetch).toEqual([true]);
+    expect(fake.lockState.held).toBe(false);
   });
 
   it('refuses a hand-registered row instead of adopting it', async () => {
@@ -91,9 +115,7 @@ describe('provisionOAuthClientDocuments', () => {
     expect(fake.upserts).toEqual([]);
     const promoted = await provisionOAuthClientDocuments(ENV, { deps: fake.deps, promoteDigest: digest });
     expect(promoted.results).toEqual([{ clientId: CLIENT_ID, decision: 'promote' }]);
-    expect(fake.upserts.at(-1)).toMatchObject({
-      expected: { digest: 'stale-digest', documentUrl: CLIENT_ID }, stampDigest: digest,
-    });
+    expect(fake.upserts.at(-1)).toMatchObject({ stampDigest: digest, stampUrl: CLIENT_ID });
   });
 
   it('withdraws managed rows absent from the allowlist by default', async () => {
@@ -109,13 +131,28 @@ describe('provisionOAuthClientDocuments', () => {
     expect(row.clientMetadataDocumentDigest).toBeNull();
   });
 
-  it('narrows off a managed row whose document fetch fails', async () => {
+  it('leaves a managed row untouched when its document fetch fails', async () => {
     const failing = async (): Promise<unknown> => { throw new Error('fetch failed with status 503'); };
     const fake = makeFake([makeRow(CLIENT_ID, CLIENT_ID, 'some-digest')], failing);
     const { failures, results } = await provisionOAuthClientDocuments(ENV, { deps: fake.deps });
+    expect(failures[0]).toContain('fetch failed');
     expect(failures[0]).toContain('503');
+    expect(results).toEqual([]);
+    expect(fake.upserts).toEqual([]);
+    expect(fake.revoked).toEqual([]);
+    const row = fake.rows.get(CLIENT_ID)!;
+    expect(row.allowedScopes).toEqual(['pages:artifacts:read']);
+    expect(row.clientMetadataDocumentDigest).toBe('some-digest');
+  });
+
+  it('narrows off a managed row whose fetched document fails validation', async () => {
+    const invalid = async (): Promise<unknown> => ({ ...DOCUMENT, client_id: 'https://elsewhere.example/client.json' });
+    const fake = makeFake([makeRow(CLIENT_ID, CLIENT_ID, 'some-digest')], invalid);
+    const { failures, results } = await provisionOAuthClientDocuments(ENV, { deps: fake.deps });
+    expect(failures[0]).toContain('does not match');
     expect(results).toEqual([{ clientId: CLIENT_ID, decision: 'disable' }]);
     expect(fake.revoked).toEqual([CLIENT_ID]);
+    expect(fake.rows.get(CLIENT_ID)?.allowedScopes).toEqual(['disabled']);
   });
 
   it('leaves a static row alone when a document fetch fails', async () => {
