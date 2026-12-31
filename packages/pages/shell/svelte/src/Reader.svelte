@@ -646,10 +646,11 @@
       () => {
         const firstActivation = !reading;
         reading = true;
-        // The frame script is parsed long before the frame's load event settles
-        // (a slow resource can hold it): bind the proof port at activation so a
-        // click before that load already carries its proof.
-        if (publishedFrame) void ensureNavigationFrame(publishedFrame, true);
+        // The frame script opens its channel at parse time and the transfer binds
+        // it whenever it arrives, before the frame's load event settles. A renewal
+        // activation keeps the bound channel unprobed: probing here could only
+        // churn a live binding into dead clicks.
+        if (publishedFrame) void ensureNavigationFrame(publishedFrame, false);
         if (firstActivation && access.commentsEnabled) {
           agentPresence.arm();
           startComments();
@@ -676,6 +677,8 @@
     navFrame?.close();
     navFrame = undefined;
     navBinding = undefined;
+    navCandidate?.port.close();
+    navCandidate = undefined;
     lastProof = 0;
     resetProofs();
     stopReview?.();
@@ -960,8 +963,48 @@
     agentBannerDismissed = true;
   }
 
-  // A fresh private port per frame document: kept only while this exact window,
-  // origin and release still answer on it (a replaced document cannot).
+  // The injected script transfers one end of its channel at parse time. Adopt it at
+  // once when nothing is bound to this window yet (the first document, or a remounted
+  // frame element); while a channel is bound to this window, stash the transfer
+  // unlistened as the candidate for the next document, to adopt only once that
+  // document's load proves the bound channel dead.
+  function offerFrameBind(event: MessageEvent) {
+    if (!event.isTrusted || event.data !== 'pages.navigation.v1') return;
+    const access = gate;
+    if (!access || event.origin !== access.targetOrigin || event.ports.length !== 1) return;
+    const port = event.ports[0];
+    const source = event.source as Window | null;
+    if (!source) return;
+    const win = publishedFrame?.contentWindow as Window | undefined;
+    if (win && source !== win) return;
+    const stash = () => {
+      navCandidate?.port.close();
+      navCandidate = { frame: source, targetOrigin: access.targetOrigin, releaseId: access.releaseId, port };
+    };
+    if (navFrame && navBinding?.frame === source) { stash(); return; }
+    const frame = publishedFrame;
+    if (!frame || frame.contentWindow !== source) { stash(); return; }
+    navCandidate?.port.close();
+    navCandidate = undefined;
+    adoptFrame(frame, port, access);
+  }
+
+  function adoptFrame(frame: HTMLIFrameElement, port: MessagePort, access: NonNullable<typeof gate>) {
+    const win = frame.contentWindow;
+    if (!win || disposed) { port.close(); return; }
+    navFrame?.close();
+    resetProofs();
+    lastProof = 0;
+    const connection = adoptNavigationFrame(frame, access.targetOrigin, access.releaseId, port,
+      () => { if (navFrame === connection) proofArrived(); },
+      (data) => { if (navFrame === connection) portLink(data); });
+    navFrame = connection;
+    navBinding = { frame: win, targetOrigin: access.targetOrigin, releaseId: access.releaseId };
+  }
+
+  // Keep the bound channel while this exact window, origin and release hold it. Only a
+  // load-time check (probe) may retire it, and only for the stashed candidate of the
+  // document that replaced it; a renewal activation never probes.
   async function ensureNavigationFrame(frame: HTMLIFrameElement, probe: boolean) {
     const access = gate;
     const win = frame.contentWindow;
@@ -971,15 +1014,24 @@
       && binding.releaseId === access.releaseId) {
       if (!probe || await navFrame.retained(frame)) return;
       if (disposed || publishedFrame !== frame) return;
+      // A silent channel with no candidate transfer behind it is a stall, not a
+      // replaced document (a replacement transfers at parse, before its load):
+      // keep the binding rather than lose this document's proofs for good.
+      const stash = navCandidate;
+      if (!stash || stash.frame !== win || stash.targetOrigin !== access.targetOrigin
+        || stash.releaseId !== access.releaseId) return;
     }
     navFrame?.close();
+    navFrame = undefined;
+    navBinding = undefined;
     resetProofs();
     lastProof = 0;
-    const connection = connectNavigationFrame(frame, access.targetOrigin, access.releaseId, (counter) => {
-      if (navFrame === connection) proofArrived(counter);
-    });
-    navFrame = connection;
-    navBinding = { frame: win, targetOrigin: access.targetOrigin, releaseId: access.releaseId, nonce: connection.nonce };
+    const stash = navCandidate;
+    if (stash && stash.frame === win && stash.targetOrigin === access.targetOrigin
+      && stash.releaseId === access.releaseId) {
+      navCandidate = undefined;
+      adoptFrame(frame, stash.port, access);
+    }
   }
 
   function reloadPublishedFrame() {
