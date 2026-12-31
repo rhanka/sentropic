@@ -7,7 +7,7 @@
  * no hono, no zod).
  */
 
-import { decisionAnswerDedupeKey, type PagesComment } from './envelope.js';
+import { decisionAnswerDedupeKey, PAGES_VIA, type PagesComment } from './envelope.js';
 import { parseResponseLine } from './response-line.js';
 
 /** One dossier question of one release; the question map keeps `trackDecisionId` (W-4/C9). */
@@ -54,9 +54,13 @@ export function bindDecisions(ledger: DossierLedger, comment: PagesComment): Dec
   if (comment.via === 'pages-import' || attribution?.variant === 'unknown') return [];
   const release = ledger.releases.find(r => r.releaseId === ledger.currentReleaseId);
   const choice = comment.choice;
-  const structuredQuestion = choice && release?.questions.find(q => q.questionId === choice.question);
+  if (choice && (comment.via !== PAGES_VIA ||
+      !attribution || typeof attribution !== 'object' || !Object.hasOwn(attribution, 'variant') ||
+      (attribution.variant !== 'human' && attribution.variant !== 'ai'))) return [];
+  const threadRelease = ledger.releases.find(r => r.releaseId === comment.threadReleaseId);
+  const structuredQuestion = choice && (threadRelease?.questions.find(q => q.questionId === choice.question)
+    ?? release?.questions.find(q => q.questionId === choice.question));
   if (choice && !structuredQuestion) return [];
-  const knownRelease = ledger.releases.some(r => r.releaseId === comment.threadReleaseId);
   const selected = choice && choice.options.length === 1
     ? structuredQuestion?.options.find(o => o.optionId === choice.options[0]) : undefined;
   const separator = choice ? comment.body.indexOf("\n\n") : -1;
@@ -69,7 +73,7 @@ export function bindDecisions(ledger: DossierLedger, comment: PagesComment): Dec
     const option = choice ? selected : answer.option === null ? undefined : question?.options.find(o => o.code === answer.option);
     const binding: DecisionBinding = comment.archived === true ? 'archived'
       : comment.threadReleaseId === null || comment.threadReleaseId !== ledger.currentReleaseId
-        ? (knownRelease ? 'stale-release' : 'unknown-release')
+        ? (threadRelease ? 'stale-release' : 'unknown-release')
         : !question || (choice ? choice.options.length === 1 && !option : answer.option !== null && !option) ? 'unknown-code'
           : answer.option === null ? 'unanswered' : 'bound';
     const ref = binding === 'bound' || binding === 'unanswered' ? question : undefined;
