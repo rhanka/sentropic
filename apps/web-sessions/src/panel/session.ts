@@ -18,6 +18,7 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
   let selected: SessionRecord | undefined;
   let connection: RuntimePort | undefined;
   let stopping = false;
+  let stopVersion = 0;
   let checkBinding: (() => void) | undefined;
   browser.tabs.onUpdated?.addListener((_id, change, tab) => {
     if (change.status === 'complete' && selected && sitePattern(tab.url) === sitePattern(selected.address)) checkBinding?.();
@@ -30,6 +31,7 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
   async function stopSession(all: boolean) {
     const id = selected?.id;
     if (stopping || (!all && !id)) return;
+    stopVersion++;
     stopping = stop.disabled = stopAll.disabled = true;
     disconnect();
     status.textContent = '';
@@ -75,9 +77,14 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
         if (!current()) return;
         if ('reason' in approval) { confirmAction(reasonText(approval.reason)); return; }
         const summary = element('div');
-        summary.append(element('p', words.relinkQuestion(approval.name)),
-          element('strong', words.savedAnswer), element('pre', approval.savedAnswer),
-          element('strong', words.tabAnswer), element('pre', approval.tabAnswer));
+        const answers = element('div');
+        answers.className = 'relink-answers';
+        const saved = element('div');
+        saved.append(element('strong', words.savedAnswer), element('pre', approval.savedAnswer));
+        const open = element('div');
+        open.append(element('strong', words.tabAnswer), element('pre', approval.tabAnswer));
+        answers.append(saved, open);
+        summary.append(element('p', words.relinkQuestion(approval.name)), answers);
         confirmAction(summary, () => {
           if (!current()) return;
           rebind.disabled = true;
@@ -105,7 +112,7 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
       history.replaceChildren(...(next.partial ? [element('p', words.partial)] : []), ...turns);
     }
     function follow(cursor: string) {
-      if (!current()) return;
+      if (!current() || stopping) return;
       if (!cursor) { report('first_question'); return; }
       disconnect();
       const port = browser.runtime.connect({ name: followPort });
@@ -114,6 +121,7 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
       stream.hidden = true;
       status.textContent = words.following;
       let completion: Extract<SessionEvent, { type: 'done' }> | undefined;
+      const version = stopVersion;
       port.onMessage.addListener(message => {
         if (connection !== port) return;
         const event = message as SessionEvent;
@@ -121,11 +129,8 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
           stream.textContent = event.type === 'content_delta' ? (stream.textContent ?? '') + event.data.delta : event.data.text;
           stream.hidden = false;
         }
-        if (event.type === 'refused') { disconnect(); report(event.data.reason); }
-        if (event.type === 'done') {
-          completion = event;
-          status.textContent = event.data.metadata?.state === 'complete' ? words.finished : words.doubtful;
-        }
+        if (event.type === 'refused') { disconnect(); report('detail' in event.data ? event.data.detail : event.data.reason); }
+        if (event.type === 'done') completion = event;
       });
       port.onDisconnect.addListener(() => {
         if (connection !== port) return;
@@ -133,30 +138,34 @@ export function sessionPanel(root: HTMLElement, bar: HTMLElement, openPage: (htm
         if (!completion) { status.textContent = words.doubtful; return; }
         const metadata = completion.data.metadata;
         void call<SessionPage | undefined>({ action: 'cached', id }).then(saved => {
-          if (saved?.cursor !== cursor || !current() || connection) return;
-          if (saved.turns.some(turn => turn.key === metadata?.turnKey && turn.state === metadata.state
-            && turn.text === stream.textContent)) { render(saved); stream.hidden = true; }
-        }).catch(() => undefined);
+          if (!current() || connection || version !== stopVersion) return;
+          const matched = saved?.cursor === cursor && saved.turns.some(turn => turn.key === metadata?.turnKey
+            && turn.state === metadata.state && turn.text === stream.textContent);
+          if (matched && saved) { render(saved); stream.hidden = true; }
+          status.textContent = matched && metadata?.state === 'complete' ? words.finished : words.doubtful;
+        }).catch(error => { if (current() && !connection && version === stopVersion) report(error); });
       });
       port.postMessage({ id, cursor });
     }
     async function read(action: 'read' | 'resume', watch = false) {
-      if (loading) return;
+      if (loading || stopping) return;
+      const version = stopVersion;
       loading = true;
       disconnect();
       stream.hidden = true;
       status.textContent = '';
       try {
         const next = await call<SessionPage>({ action, id });
-        if (!current()) return;
+        if (!current() || version !== stopVersion) return;
         render(next);
         if (watch) follow(next.cursor);
-      } catch (error) { report(error); }
+      } catch (error) { if (version === stopVersion) report(error); }
       finally { loading = false; }
     }
     view.append(button(words.read, () => { void read('read'); }), button(words.resume, () => { void read('resume', true); }),
       button(words.follow, () => { if (!loading) void read('read', true); }),
-      rebind, sendPanel(id, follow, record.provider === 'chatgpt-web' ? 200_000 : 30_000, () => report('first_question_bound')), history, stream);
+      rebind, sendPanel(id, follow, record.provider === 'chatgpt-web' ? 200_000 : 30_000,
+        () => report('first_question_bound'), () => stopVersion), history, stream);
     detail.append(view);
     void call<SessionPage | undefined>({ action: 'cached', id }).then(saved => { if (saved && !page) render(saved); }, report);
     checkBinding = () => {

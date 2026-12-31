@@ -128,6 +128,38 @@ test('confirmation is text only, with Valider on the left and focus on Annuler i
   }
 });
 
+test('the panel says finished only after it displays the matching saved answer', async () => {
+  const result = await onPage('<main><div id="bar"></div><div id="detail"></div></main>', ['panel/session'], async () => {
+    const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+    fixture.sessionPanel(document.querySelector('#detail'), document.querySelector('#bar'), () => {})({ id: 'saved' });
+    await tick();
+    [...document.querySelectorAll('button')].find(button => button.textContent === 'Suivre').click();
+    await tick();
+    window.emit({ type: 'content_replace', data: { text: 'La réponse finale.', turnKey: 'answer' } });
+    window.emit({ type: 'done', data: { metadata: { state: 'complete', turnKey: 'answer' } } });
+    const status = document.querySelector('#bar [role="status"]');
+    const before = status.textContent;
+    window.disconnect();
+    await tick();
+    const during = status.textContent;
+    window.save({ cursor: 'question', turns: [{ key: 'answer', role: 'assistant', state: 'complete', text: 'La réponse finale.' }] });
+    await tick();
+    return [before, during, status.textContent, document.querySelector('article pre')?.textContent];
+  }, () => {
+    Object.defineProperty(navigator, 'language', { value: 'fr-FR' });
+    let reads = 0;
+    window.chrome = { tabs: {}, runtime: {
+      async sendMessage({ action }) {
+        if (action === 'cached' && reads++) return { ok: true, value: await new Promise(resolve => { window.save = resolve; }) };
+        return { ok: true, value: action === 'read' ? { turns: [], cursor: 'question' } : undefined };
+      },
+      connect: () => ({ postMessage() {}, onMessage: { addListener(listener) { window.emit = listener; } },
+        onDisconnect: { addListener(listener) { window.disconnect = listener; } } }),
+    } };
+  });
+  assert.deepEqual(Array.from(result), ['Suivi…', 'Suivi…', 'Terminée.', 'La réponse finale.']);
+});
+
 test('an unlinked conversation can be relinked or removed without sending', async () => {
   const result = await onPage('<main><div id="bar"></div><div id="detail"></div></main>',
     ['panel/sessions', 'panel/session'], async () => {

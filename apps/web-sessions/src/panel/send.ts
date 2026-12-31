@@ -2,7 +2,8 @@ import type { Delivery } from '../../../../packages/llm-mesh/src/sessions/contra
 import { ActionRefused, button, call, element, label, reasonText } from './client.js';
 import { text } from './text.js';
 
-export function sendPanel(id: string, onSent: (turnKey: string) => void, maxChars = 30_000, onBindingLost?: () => void) {
+export function sendPanel(id: string, onSent: (turnKey: string) => void, maxChars = 30_000,
+  onBindingLost?: () => void, stopVersion = () => 0) {
   const words = text.p1;
   const region = element('div');
   const status = element('p');
@@ -44,6 +45,7 @@ export function sendPanel(id: string, onSent: (turnKey: string) => void, maxChar
   async function submit() {
     if (busy || pending || !draft.value.trim()) return;
     const inputId = crypto.randomUUID();
+    const version = stopVersion();
     const message = draft.value;
     busy = true;
     status.textContent = words.sending;
@@ -53,7 +55,7 @@ export function sendPanel(id: string, onSent: (turnKey: string) => void, maxChar
       if (delivery.disposition === 'applied') {
         draft.value = '';
         status.textContent = words.sent;
-        if (delivery.turnKey) onSent(delivery.turnKey);
+        if (delivery.turnKey && version === stopVersion()) onSent(delivery.turnKey);
       } else if (delivery.disposition === 'refused') {
         report(delivery.reason);
       } else hold(inputId, message);
