@@ -23,6 +23,7 @@ import { createPagesMcpAuth } from './v1/mcp-auth.ts';
 import { createPagesModeration } from './v1/moderation.ts';
 import { createFollowRows } from './v1/follow-rows.ts';
 import { createFollowAddress, createFollowService } from './v1/follow-service.ts';
+import { createPagesDomains } from './v1/own-domains.ts';
 import { defaultProtection } from './v1/public-checks.ts';
 import { createPublicPages } from './v1/public-pages.ts';
 import { publicRoot } from './v1/public-root.ts';
@@ -113,6 +114,8 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
       // Not given `log`: the instance drops the lines of Pages, and the operator must see this one.
       const publicPages = options.publicBase === undefined ? undefined : createPublicPages({ ...host, site,
         base: options.publicBase, lookupTimeoutMs: options.publicReadTimeoutMs, protection: { ...defaultProtection, contact: reportContact } });
+      const ownDomains = options.ownDomainsNamespace && publicPages
+        ? createPagesDomains(host, siteHost, options.ownDomainsNamespace, console.error) : undefined;
       const reader = createPagesReader({ ...host, publicPage: publicPages?.publicPage }, site, readerKey, registryPool);
       const sharing = createPagesSharing(host);
       const readOnly = mode === 'readonly';
@@ -138,7 +141,7 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
       commentsRef.current = comments;
       onClose(() => comments.close().catch(() => log('Pages comments database shutdown failed')));
       return {
-        artifacts, probe: artifacts.ready,
+        artifacts, probe: artifacts.ready, ownDomains,
         siteRoute: createSiteRouter({
           shell, auth, zip, comments, log, admission,
           v1: { artifacts: { ...artifacts, actor: auth.artifactsActor }, reader, sharing, browserUpload: artifacts.browserUpload,
@@ -169,7 +172,7 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
       onClose(() => comments.close().catch(() => log('Pages comments database shutdown failed')));
       const { issuer: tickets, verifier } = createReaderGrant(readerKey);
       return {
-        artifacts: undefined, probe,
+        artifacts: undefined, probe, ownDomains: undefined,
         siteRoute: createSiteRouter({
           shell, admission, auth: createOidcSession({ ...sessionOptions, revokeSession, recordSignIn: readOnly ? undefined : access.recordSignIn }), zip, comments, log,
           legacy: {
@@ -189,7 +192,7 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
       };
     }
   }
-  const { siteRoute, rawRoute, artifacts, probe } = adapters();
+  const { siteRoute, rawRoute, artifacts, probe, ownDomains } = adapters();
   // The host relay admits 64 requests at the present door; nothing limits the door of nginx, and the database pool
   // has 8 connections. So 64 requests at once, 32 for one page; the others wait up to 10 s.
   const takeTurn = createDownloadPlaces({ max: 64, perAccount: 32 });
@@ -200,9 +203,11 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
     const arrived = performance.now();
     const host = req.headersDistinct.host?.length === 1 ? req.headers.host : undefined;
     const separateId = separateBase && shell.artifactId(host, separateBase);
-    const rawId = separateId || shell.artifactId(host);
     const isSite = !signGet && host === siteHost;
     const isPublicRoot = !signGet && separateBase !== undefined && host === separateBase;
+    const pageHostId = separateId || shell.artifactId(host);
+    const ownId = host && !signGet && !isSite && !isPublicRoot && !pageHostId ? ownDomains?.page(host) : undefined;
+    const rawId = pageHostId || ownId;
     const target = req.url ?? '';
     const path = target.split('?', 1)[0];
     const readerScript = isReaderScript(req.method, path);
@@ -213,9 +218,9 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Permissions-Policy', permissionsPolicy);
     // An ordinary cached script must never satisfy a service worker script request.
-    if (rawId) res.setHeader('Vary', readerScript
+    if (rawId) res.setHeader('Vary', readerScript && !ownId
       ? 'Service-Worker, Sec-Fetch-Dest, Accept-Encoding' : 'Service-Worker, Sec-Fetch-Dest');
-    if (rawId) res.setHeader('Content-Security-Policy', separateId ? neutralCsp(site, true) : rawCsp(site));
+    if (rawId) res.setHeader('Content-Security-Policy', separateId || ownId ? neutralCsp(site, true) : rawCsp(site));
     if (isSite) res.setHeader('Content-Security-Policy', shell.csp(isPage ? path.slice(3) : undefined));
 
     if (stopped) {
@@ -234,6 +239,8 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
         result = Response.json({ code: 'not_found' }, { status: 404 });
       } else if (isPublicRoot && reportContact) {
         result = publicRoot(req, path, reportContact);
+      } else if (ownId) {
+        result = await rawRoute({ req, target, path, origin: `https://${host}` }, ownId, true);
       } else if (rawId) {
         if (signGet) {
           turn = await whileConnected({ req }, (signal) => takeTurn(rawId, signal));

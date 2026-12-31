@@ -124,7 +124,9 @@ test('the version header leaves only the ordinary door of a service that asks fo
   const separateBase = 'preprod.pages-sent-tech.ca';
   const file = files[1];
   const s3 = await listen(t, (_, res) => { res.end(file.bytes); });
-  const rows: [string, Record<string, unknown>][] = [['v0_import_completions', {}],
+  const own = 'www.example.com';
+  const held = { name: own, target: 'page:' + artifactId, state: 'active', seen: [] };
+  const rows: [string, Record<string, unknown>][] = [['v0_import_completions', {}], ['FROM pages_app.domains', held],
     ['pages_app.public_pages v', { artifactId, releaseId, ownerId: 'owner', visibility: 'neutral' }],
     ['artifact_principals', { approved: true }], ['artifact_current', { release_id: releaseId }],
     ['artifacts.releases', { id: releaseId, artifact_id: artifactId, state: 'ready', created_at: new Date(0),
@@ -165,4 +167,25 @@ test('the version header leaves only the ordinary door of a service that asks fo
     assert.deepEqual([...deadlines], [reportRead ? 1500 : undefined]);
     deadlines.clear();
   }
+
+  const service = createPagesService(parsePagesOptions({ ...env, PAGES_OWN_DOMAINS: 'pages-domains-preprod' }, true), { log() {} });
+  t.after(() => service.close());
+  const port = await listen(t, service.handler);
+  const visit = async (name: string, path = '/app.js') => {
+    const call = request({ port, path, agent: false, headers: { Host: name, 'X-Forwarded-Host': own } }).end();
+    const [res] = await once(call, 'response') as [IncomingMessage];
+    await res.resume().toArray();
+    return res;
+  };
+  const open = await visit(own);
+  assert.equal(open.statusCode, 200);
+  assert.equal(open.headers.vary, 'Service-Worker, Sec-Fetch-Dest');
+  assert.match(open.headers['content-security-policy'] ?? '', /frame-ancestors 'none'/);
+  assert.deepEqual([open.headers['set-cookie'], open.headers['x-robots-tag']], [undefined, undefined]);
+  for (const name of ['other.example.com', 'WWW.example.com', own + '.', own + ':443']) {
+    assert.equal((await visit(name)).statusCode, 404, name);
+  }
+  assert.equal((await visit(own, '/auth/login')).statusCode, 404);
+  rows.splice(rows.findIndex(([name]) => name === 'pages_app.public_pages v'), 1);
+  assert.equal((await visit(own)).statusCode, 404);
 });
