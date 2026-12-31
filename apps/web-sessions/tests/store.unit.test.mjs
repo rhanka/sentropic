@@ -61,3 +61,36 @@ test('an interrupted press returns a draft only after the owner rejects delivery
   assert.equal(result.afterResolution, undefined);
   assert.equal(result.repeated, false);
 });
+
+test('after relink only an applied owner send for the new binding unlocks rule presses', async () => {
+  const result = await workerFixture(`
+    import { createSessionStore } from './src/store/db.ts';
+    import { createSendJournal } from '../../packages/llm-mesh/src/sessions/send-state.ts';
+    globalThis.run = async () => {
+      const store = createSessionStore();
+      const id = 'chat';
+      const address = 'https://copilot.microsoft.com/';
+      await store.add({ id, address, provider: 'copilot-web' }, 'Approved question', 'first-document');
+      async function prepare(inputId, origin) {
+        const journal = createSendJournal(store.sendStates(id, { inputId, text: 'Synthetic', origin }));
+        await journal.prepare(inputId);
+        return journal;
+      }
+      const owner = { by: 'owner' };
+      const old = await prepare('old', owner);
+      await old.beginPress('old');
+      await store.rebind(id, address, 'new-document');
+      const afterRelink = (await store.get(id)).requiresOwnerSend;
+      const rule = await prepare('rule', { by: 'rule', ruleId: 'rule', from: 'other', hop: 1 });
+      const ruleBeforeOwner = await rule.beginPress('rule');
+      await old.finish({ inputId: 'old', disposition: 'applied' });
+      const afterOldSend = (await store.get(id)).requiresOwnerSend;
+      const current = await prepare('current', owner);
+      const ownerPress = await current.beginPress('current');
+      await current.finish({ inputId: 'current', disposition: 'applied' });
+      return { afterRelink, ruleBeforeOwner, afterOldSend, ownerPress,
+        afterOwnerSend: (await store.get(id)).requiresOwnerSend, ruleAfterOwner: await rule.beginPress('rule') };
+    };`);
+  assert.deepEqual(result, { afterRelink: true, ruleBeforeOwner: false, afterOldSend: true,
+    ownerPress: true, afterOwnerSend: undefined, ruleAfterOwner: true });
+});

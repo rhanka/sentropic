@@ -6,7 +6,9 @@ type StoredSession = {
   id: string; record: SessionRecord; page?: SessionPage; firstQuestion?: string; firstQuestionKey?: string; expiresAt: number;
   requiresOwnerSend?: boolean;
 };
-type StoredSend = { sessionId: string; inputId: string; state: SendState; request?: SendRequest; expiresAt: number };
+type StoredSend = {
+  sessionId: string; inputId: string; state: SendState; request?: SendRequest; expiresAt: number; firstQuestionKey?: string;
+};
 
 function result<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -124,8 +126,10 @@ export function createSessionStore(now = Date.now) {
         if (next.phase === 'pressing' && session.requiresOwnerSend && row?.request?.origin.by === 'rule') return false;
         const retain = next.phase !== 'settled' || next.delivery.disposition === 'uncertain';
         const request = retain ? row?.request ?? (draft?.inputId === inputId ? draft : undefined) : undefined;
-        await result(sends.put({ sessionId, inputId, state: next, request, expiresAt: expiry() } satisfies StoredSend));
-        const ownerSent = next.phase === 'settled' && next.delivery.disposition === 'applied' && row?.request?.origin.by === 'owner';
+        const firstQuestionKey = next.phase === 'prepared' ? session.firstQuestionKey : row?.firstQuestionKey;
+        await result(sends.put({ sessionId, inputId, state: next, request, firstQuestionKey, expiresAt: expiry() } satisfies StoredSend));
+        const ownerSent = next.phase === 'settled' && next.delivery.disposition === 'applied'
+          && row?.request?.origin.by === 'owner' && firstQuestionKey === session.firstQuestionKey;
         await result(sessions.put({ ...session, requiresOwnerSend: ownerSent ? undefined : session.requiresOwnerSend, expiresAt: expiry() }));
         return true;
       }),

@@ -17,6 +17,15 @@ export async function activateWithSiteInFront(panel, name) {
   await control.press('Enter');
 }
 
+export async function clickWithSiteInFront(control, page) {
+  await control.waitFor();
+  assert.ok(await control.isEnabled());
+  await control.evaluate(element => element.scrollIntoView({ block: 'center' }));
+  const box = await control.boundingBox();
+  assert.ok(box, 'The panel control has a mouse target');
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
 export async function runCandidate(run) {
   const temp = await mkdtemp(join(tmpdir(), 'web-sessions-flow-'));
   const extension = join(temp, 'extension');
