@@ -1,18 +1,16 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, type Page } from 'playwright-core';
+import type { ReaderDestinations } from '../core/src/ports/pages.ts';
+import { readerLinkScript } from '../server/reader-links.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { waitForEmptyComments } from './fixtures/reader-comments.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
 import { rawBase, site } from './fixtures/v0/server-http.ts';
 
-// Cross-bundle navigation qualification (DL4b + DL3). A published artifact can
-// only ASK the shell to open another page: the request arms a shell-owned
-// confirmation, and the tab moves in place only after an explicit « Ouvrir ».
-// The artifact documents are served without the host's CSP sandbox on purpose:
-// the iframe's own sandbox attribute must be the only thing standing between a
-// published page and the tab it lives in.
+// The fixture uses the reader's own iframe sandbox and routes site requests in Chromium.
 const A = 'b0000000-0000-4000-8000-000000000011';
 const B = 'b0000000-0000-4000-8000-000000000012';
 const C = 'b0000000-0000-4000-8000-000000000013';
@@ -67,10 +65,13 @@ const commentScope = { tenantId: 't1', workspaceId: 'w1' };
 // comments mount are answered by the fixture. Two artifacts are enough to prove
 // the contract: A asks, B is the destination, C is a competing request.
 async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
-  { clock = false, hash = '' }: { clock?: boolean; hash?: string } = {}) {
+  { clock = false, hash = '', destinations, width }: {
+    clock?: boolean; hash?: string; width?: number;
+    destinations?: (id: string) => ReaderDestinations | Promise<ReaderDestinations>;
+  } = {}) {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage(width ? { viewport: { width, height: 900 } } : undefined);
   page.setDefaultTimeout(20_000);
   const shell = createShell(site, rawBase, 'v0');
   const visits = new Map<string, number>();
@@ -80,6 +81,11 @@ async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
     const request = route.request();
     const { origin, pathname, searchParams } = new URL(request.url());
     const pageId = searchParams.get('pageId');
+    if (pathname === '/reader-destinations' && destinations) {
+      const to = searchParams.get('to')!;
+      trail.push(`destinations ${searchParams.get('from')}/${to}`);
+      return route.fulfill({ json: await destinations(to) }).catch(() => {});
+    }
     if (pathname === '/reader-gate') trail.push(`gate ${pageId}`);
     if (pathname === '/reader-consents/grant') trail.push(`grant ${(request.postDataJSON() as { pageId?: string }).pageId}`);
     if (pathname === '/index.html') trail.push(`frame ${new URL(origin).hostname.split('.')[0]}`);
@@ -143,6 +149,81 @@ async function frameUrl(page: Page, expected: string): Promise<string> {
 // bridge acknowledges before it posts `reader-active`, so this attribute is the
 // only shell-side proof that a renewal's reactivation completed.
 const shellState = (page: Page, state: string) => page.locator(`main.reader[data-reader-state="${state}"]`).waitFor();
+
+const pageLinks = readerLinkScript(site) + aHtml + `
+  <a href="${destination(A, '#start')}">Stay in this page</a><p id="start">Start</p>
+  <button onclick="setTimeout(() => post({type:'pages.navigate.v1', artifactId:'${B}', hash:'#target'}), 3000)">Open after three seconds</button>
+  <a href="${destination(C)}">Other volume</a>`;
+
+test('links between pages keep the passage through Back', { timeout: 60_000 }, async (t) => {
+  const { page, trail } = await openBundles(t, { [A]: { html: pageLinks }, [B]: { html: bHtml } },
+    { destinations: () => ({ [B]: { title: 'Bundle B', sameOwner: true } }) });
+  const content = page.frameLocator('iframe.published-page');
+  await content.getByRole('link', { name: 'Stay in this page' }).click();
+  await page.waitForURL(destination(A, '#start'));
+  assert.equal(await frameUrl(page, originOf(A) + '/index.html#start'), originOf(A) + '/index.html#start');
+  await content.getByRole('button', { name: 'Open after three seconds' }).click();
+  await page.waitForURL(destination(B, '#target'));
+  await bundle(page, 'Bundle B').waitFor();
+  assert.deepEqual(trail.filter((item) => item.startsWith('destinations ')), [`destinations ${A}/${B}`]);
+  await page.goBack();
+  await bundle(page, 'Bundle A').waitFor();
+  assert.equal(page.url(), destination(A, '#start'));
+});
+
+for (const width of [390, 1440]) {
+  test(`links between pages confirmation at ${width}px`, { timeout: 60_000 }, async (t) => {
+    let accessible = true;
+    const { page } = await openBundles(t, { [A]: { html: pageLinks } }, { width, destinations: (to) =>
+      accessible && to === B ? { [B]: { title: 'Garden guide', author: 'Morgan Green', sameOwner: false } } : {} });
+    const content = page.frameLocator('iframe.published-page');
+    await page.evaluate(() => {
+      let arrived = 0;
+      addEventListener('message', (event) => { if (event.data?.type === 'pages.navigate.v1') arrived = performance.now(); });
+      new MutationObserver(() => {
+        const bar = document.querySelector<HTMLElement>('.reader-navigation');
+        if (bar && !bar.dataset.elapsed) bar.dataset.elapsed = String(performance.now() - arrived);
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await content.getByRole('button', { name: 'Open after three seconds' }).click();
+    const bar = confirmation(page);
+    await bar.getByText(/Garden guide.*Morgan Green/).waitFor();
+    const height = (await frame(page).boundingBox())!.height;
+    const elapsed = Number(await bar.getAttribute('data-elapsed'));
+    assert.ok(elapsed >= 1490, `confirmation appeared after ${elapsed} ms`);
+    const shotDir = process.env.PAGES_PASSAGE_SCREENSHOTS;
+    if (shotDir) await page.screenshot({ path: join(shotDir, `passage-links-${width}.png`) });
+    await bar.getByRole('button', { name: 'Annuler' }).click();
+    accessible = false;
+    for (const [role, name] of [['button', 'Vers B'], ['link', 'Other volume']] as const) {
+      await content.getByRole(role, { name }).click();
+      await bar.getByText('Cette page n’est pas accessible.').waitFor();
+      assert.equal((await frame(page).boundingBox())!.height, height);
+      const noticeDelay = Number(await bar.getAttribute('data-elapsed'));
+      assert.ok(Math.abs(noticeDelay - elapsed) <= 50, `${elapsed} ms versus ${noticeDelay} ms`);
+      assert.equal(await bar.getByRole('button', { name: 'Valider' }).count(), 0);
+      await bar.getByRole('button').click();
+    }
+    assert.equal(page.url(), destination(A));
+  });
+}
+
+test('links between pages use confirmation when the lookup runs out of time', { timeout: 60_000 }, async (t) => {
+  const { page } = await openBundles(t, { [A]: { html: pageLinks } },
+    { destinations: async () => { await delay(2000); return { [B]: { sameOwner: true } }; } });
+  await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
+  await confirmation(page).getByRole('button', { name: 'Valider' }).waitFor();
+  assert.ok((await confirmationText(page)).includes(B));
+  assert.equal(page.url(), destination(A));
+});
+
+test('links between pages without a click use confirmation without a lookup', { timeout: 60_000 }, async (t) => {
+  const { page, trail } = await openBundles(t, { [A]: { html: slowAHtml } },
+    { destinations: () => ({ [B]: { sameOwner: true } }) });
+  await confirmation(page).getByRole('button', { name: 'Valider' }).waitFor();
+  assert.ok(!trail.some((item) => item.startsWith('destinations ')));
+  assert.equal(page.url(), destination(A));
+});
 
 test('confirmed-cross-bundle-navigation', { timeout: 90_000 }, async (t) => {
   const { page } = await openBundles(t, { [A]: { html: aHtml }, [B]: { html: bHtml } });

@@ -164,7 +164,17 @@ main.reader .reader-error a {
    published page (never covering it), like the comments-unavailable notice. */
 .reader.navigation-pending { grid-template-rows: auto minmax(0, 1fr); }
 .reader.agent-missing.navigation-pending { grid-template-rows: auto auto minmax(0, 1fr); }
-.reader-navigation { grid-row: 1; justify-self: stretch; margin: var(--st-spacing-2) var(--st-spacing-4); }
+.reader-navigation {
+  grid-row: 1;
+  justify-self: stretch;
+  margin: var(--st-spacing-2) var(--st-spacing-4);
+  block-size: 4.5rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 520px) {
+  .reader-navigation { block-size: 6.5rem; }
+}
 .reader.agent-missing > .reader-navigation { grid-row: 2; }
 .reader.navigation-pending > .reader-review { grid-row: 2; }
 .reader.agent-missing.navigation-pending > .reader-review { grid-row: 3; }
