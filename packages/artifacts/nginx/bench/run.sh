@@ -79,8 +79,9 @@ phase_files() {
   service minio --network-alias plainminio -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin "$MINIO" server /state/minio --address :9000
   store front; app -e SEED=1; start etc; check 'MinIO holds the objects' expect served /file/file.txt 90
   check 'T2 T3 T4 files' tests files; check 'T6 contract' tests contract; check 'T7 pages' tests pages; check 'T7 browser' tests browser "$BROWSER"
+  check 'gzip files, headers and insertion' tests gzip
 }
-phase_store() { store double; app; start etc; check 'nginx and the application answer' expect refused /vector/bad-no-csp; check 'T2 T4 T5 T7 store' tests store; }
+phase_store() { store double; app; start etc; check 'nginx and the application answer' expect refused /vector/bad-no-csp; check 'T2 T4 T5 T7 store' tests store; check 'gzip cut source' tests gzip-cut; }
 phase_absent() {
   start etc; check 'T5 the application never started: refused' expect refused
   app; check 'the application answers' expect answered; check 'T5 the store has no address in DNS: refused' expect refused
