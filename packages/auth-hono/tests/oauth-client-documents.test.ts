@@ -18,7 +18,8 @@ const challenge = createPkceChallenge(oauthVerifier);
 const createFixture = async () => {
   const client = createOauthClient({
     allowedScopes: ['pages:artifacts:read', 'pages:artifacts:write', 'offline_access'],
-    clientId: CLIENT_ID, clientSecretHash: null,
+    clientId: CLIENT_ID, clientMetadataCheckedAt: oauthNow, clientMetadataDocumentDigest: 'digest-1',
+    clientMetadataDocumentUrl: CLIENT_ID, clientSecretHash: null,
     grantTypes: ['authorization_code', 'refresh_token'],
     name: 'ChatGPT', redirectUris: [REDIRECT], requireTenant: false,
     resourceIndicators: [RESOURCE], tokenEndpointAuthMethod: 'none',
@@ -254,11 +255,31 @@ describe('public client from a metadata document (integration)', () => {
     expect(await offlineExchange.json()).toMatchObject({ error: 'invalid_grant' });
   });
 
+  it('leaves a static row (no document URL) byte-identical to legacy: a plain code still exchanges after narrowing', async () => {
+    const fixture = await createFixture();
+    const code = await issueCode(fixture, 'pages:artifacts:read pages:artifacts:write');
+    fixture.client.clientMetadataDocumentUrl = null;
+    fixture.client.clientMetadataDocumentDigest = null;
+    fixture.client.clientMetadataCheckedAt = null;
+    fixture.client.allowedScopes = ['disabled'];
+    fixture.client.redirectUris = ['https://preprod.pages.sent-tech.ca/mcp-disabled'];
+    fixture.client.resourceIndicators = [];
+    const exchanged = await tokenForm(fixture.router, {
+      client_id: CLIENT_ID, code, code_verifier: oauthVerifier,
+      grant_type: 'authorization_code', redirect_uri: REDIRECT, resource: RESOURCE,
+    });
+    expect(exchanged.status).toBe(200);
+  });
+
   it('refuses a code exchange when the document check is stale', async () => {
     const fixture = await createFixture();
     const code = await issueCode(fixture, 'pages:artifacts:read pages:artifacts:write');
-    fixture.client.clientMetadataDocumentUrl = CLIENT_ID;
     fixture.client.clientMetadataCheckedAt = new Date(oauthNow.getTime() - 8 * 24 * 60 * 60 * 1000);
+    const staleAuthorize = await authorize(fixture.router);
+    const staleLocation = new URL(staleAuthorize.headers.get('location') ?? '');
+    expect(staleAuthorize.status).toBe(302);
+    expect(staleLocation.searchParams.get('error')).toBe('invalid_grant');
+    expect(staleLocation.searchParams.get('iss')).toBe(ISSUER);
     const exchanged = await tokenForm(fixture.router, {
       client_id: CLIENT_ID, code, code_verifier: oauthVerifier,
       grant_type: 'authorization_code', redirect_uri: REDIRECT, resource: RESOURCE,

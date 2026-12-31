@@ -39,6 +39,9 @@
   - [x] `docs/oauth-client-rotation.md`
   - [x] `deploy/k8s/overlays/preprod/idp-identity-sync/client-postcondition.sql`
   - [x] `packages/auth-hono/src/oauth/client-policy.ts`
+  - [x] `packages/auth-hono/src/oauth/authorize-handler.ts`
+  - [x] `packages/auth-hono/src/index.ts`
+  - [x] `api/src/scripts/oauth-register-client.ts`
   - [x] `packages/auth-hono/src/oauth/consent-decision-handler.ts`
   - [x] `packages/auth-hono/src/oauth/token-handler.ts`
   - [x] `packages/auth-hono/src/oauth/initial-refresh-handler.ts`
