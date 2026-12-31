@@ -162,7 +162,8 @@ export function conductorViews(root: string, repositories: readonly Pick<Conduct
     const sessions = presenceSnapshot({ root, now }, false);
     const journal = claimJournal(root);
     const context = { resolveBinding, getStore: registrySnapshot(root), readJournal: () => journal };
-    return repositories.map(repo => toView(electConductor({ now, ...repo, root }, sessions, true, context, true)));
+    return repositories.map(({ workspaceId, workspacePath }) =>
+      toView(electConductor({ root, workspaceId, workspacePath, now }, sessions, true, context, true)));
   } catch {
     return repositories.map(() => ({ conductor: null, claimedBy: null, live: false, reason: "claim-journal-reconciliation-required" }));
   }

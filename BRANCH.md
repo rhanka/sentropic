@@ -47,7 +47,7 @@
   - [x] Retain the proven holder after grant expiry for catalogue display.
   - [x] Read seats off the catalogue thread.
   - [x] Map the seat snapshot to shared terminal rows.
-  - [ ] Verify seat transfer, terminal renewal, expiry and unread state in `conductor-view.spec.ts`.
+  - [x] Verify seat transfer, terminal renewal, expiry and unread state in `conductor-view.spec.ts`.
   - [ ] Verify consent, reader failure, grouping and wire projection in workstation specs.
   - [x] Record new sources in the trunk ownership coverage.
 - [ ] **Version and final validation**
