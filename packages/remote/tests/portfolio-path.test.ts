@@ -93,7 +93,10 @@ if (import.meta.main) test('the private record and workstation seat arrange the 
   const linked = desk.folder('tools-lane');
   git(garden, 'worktree', 'add', '--quiet', '--detach', linked);
   const worker = desk.share('two', 'Sharpen the tools', 'codex', desk.process(linked));
-  const other = desk.share('three', 'Count the boats', 'codex', desk.process(desk.folder('harbour')));
+  const clone = desk.folder('harbour');
+  git(garden, 'clone', '--quiet', garden, clone);
+  const other = desk.share('three', 'Count the boats', 'codex', desk.process(clone));
+  const plain = desk.share('four', 'Mend the nets', 'codex', desk.process(desk.folder('plain')));
   desk.save({ version: 1, revision: 1, namesAllowedAt: '2026-01-01T00:00:00.000Z',
     portfolios: [{ id: portfolioId, name: 'Orchard', order: 3 }],
     workspaces: [{ id: repoId, portfolioId, label: 'garden', order: 7, active: true, folder: garden,
@@ -108,7 +111,10 @@ if (import.meta.main) test('the private record and workstation seat arrange the 
   const place = { portfolioId, portfolioName: 'Orchard', portfolioOrder: 3, repoId, repoOrder: 7, workspaceLabel: 'garden' };
   assert.partialDeepStrictEqual(row(lead), { ...place, name: 'Water the plants' });
   assert.partialDeepStrictEqual(row(worker), { ...place, name: 'Sharpen the tools' });
-  assert.deepEqual([row(worker)!.role, row(other)!.portfolioId, row(other)!.repoId], [undefined, undefined, undefined]);
+  await desk.until('the clone has its own repository and the plain folder has none',
+    () => !!row(other)?.repoId && !!row(plain));
+  assert.notEqual(row(other)?.repoId, repoId);
+  assert.deepEqual([row(worker)?.role, row(other)?.portfolioId, row(plain)?.repoId], [undefined, undefined, undefined]);
   for (const label of ['Orchard', 'garden · Water the plants', 'Sharpen the tools', 'Count the boats']) {
     await desk.until(label, () => desk.shows(label));
   }

@@ -1,7 +1,10 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { resolveLocalRepoPlacement } from '../../src/workstation/local/h2a/runtime/onboarding-core.js';
+import { cachedGitBindings } from '../../src/workstation/portfolio/seats-git.js';
 import { placeSessions } from '../../src/workstation/portfolio/placement.js';
 import type { PortfolioRecord } from '../../src/workstation/portfolio/record.js';
 import * as register from '../../src/workstation/portfolio/register.js';
@@ -229,4 +232,28 @@ it('reads nothing before the yes or above 200 rows', () => {
   expect(reader.collect({ ...record, namesAllowedAt: null }, rows)).toEqual(bare);
   expect(reader.collect(record, Array.from({ length: 201 }, () => rows[0]!))).toHaveLength(201);
   expect(read).not.toHaveBeenCalled();
+});
+
+it('reuses a real linked worktree binding until Git moves the worktree', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cm-placement-git-')));
+  onTestFinished(() => rmSync(root, { force: true, recursive: true }));
+  const main = join(root, 'main');
+  const linked = join(root, 'linked');
+  const moved = join(root, 'moved');
+  const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args]);
+  git('init', '-q', main);
+  git('-C', main, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '-q', '--allow-empty', '-m', 'Initial');
+  git('-C', main, 'worktree', 'add', '--quiet', '--detach', linked);
+  const resolve = vi.fn(resolveLocalRepoPlacement);
+  const bind = cachedGitBindings(resolve);
+  const lookup = (folder: string) => bind(folder, AbortSignal.timeout(2000));
+  const expected = { gitCommonDir: join(main, '.git'), repoMainRoot: main, isLinkedWorktree: true };
+  expect(await lookup(linked)).toEqual(expected);
+  expect(await lookup(linked)).toEqual(expected);
+  expect(resolve).toHaveBeenCalledTimes(1);
+  git('-C', main, 'worktree', 'move', linked, moved);
+  expect(await lookup(linked)).toBeUndefined();
+  expect(await lookup(moved)).toEqual(expected);
+  expect(resolve).toHaveBeenCalledTimes(2);
 });
