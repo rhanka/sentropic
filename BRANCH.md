@@ -1,58 +1,57 @@
-# Feature: Remote chat attachments, with the limits and suspension of cluster-mesh 0.57.0
+# Feature: Offline comment exchange
 
 ## Objective
-- [x] Deliver the workstation, site and conversation page attachment contract.
+- [x] Implement the S3 offline exchange, questions, answers and references package APIs.
 
 ## Scope / Guardrails
-- [x] Work in `tmp/remote-attach` on `feat/remote-attach-workstation` from `52a9e8adea`.
-- [x] Use isolated host tests and select the installed harness scope target with `ENV=test-ci10-b`.
-- [x] Leave the live trial and integration to the conductor.
+- [x] Work in `tmp/remote-bar` on `feat/comments-exchange`.
+- [x] Run bounded single-file checks locally and use GitHub for branch CI.
+- [x] Keep review on a draft pull request.
 
 ## Branch Scope Boundaries (MANDATORY)
-- [x] **Allowed Paths (implementation scope)**:
-  - [x] `BRANCH.md`
-  - [x] `packages/cluster-mesh/**`, `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (0.57.0)
-  - [x] `packages/remote/equivalence.json`, `packages/remote/package*.json`, `packages/remote/src/ui/ds/{contract,reading}.ts`, `packages/remote/tests/**` (Markdown)
-  - [x] `packages/cluster-mesh/src/trunk/index.ts`
-  - [x] `packages/cluster-mesh/src/trunk/session-*.ts`
-  - [x] `packages/cluster-mesh/src/workstation/conversation/claude-turns.ts`
-  - [x] `packages/cluster-mesh/src/workstation/conversation/index.ts`
-  - [x] `packages/cluster-mesh/src/workstation/conversation/session-file-text.ts`
-  - [x] `packages/cluster-mesh/src/workstation/conversation/wire-screen.ts`
-  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/file-*.ts`
-  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/service.ts`
-  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/terminal-*.ts`
-  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/trunk-client.ts`
-  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/types.ts`
-  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/up-native-effects.ts`
-  - [x] `packages/cluster-mesh/tests/workstation/conversation/session-file-proof.spec.ts`
-  - [x] `packages/cluster-mesh/tests/workstation/remote-agent/session-files-*.ts`
-  - [x] `packages/auth-ui/tests/**` (inherited merge)
-  - [x] `packages/pages/**` (inherited merge)
-  - [x] `apps/instance/deploy/OPERATOR.md` (inherited merge)
-  - [x] `apps/instance/uses/pages.ts` (inherited merge)
-  - [x] `apps/joint/src/config.ts` (inherited merge)
-  - [x] `.github/workflows/ci.yml`
-  - [x] `packages/remote/src/broker/**`
-  - [x] `packages/remote/src/audit/broker.ts`
-  - [x] `packages/remote/src/chat/**`
-  - [x] `packages/remote/src/main.ts`
-  - [x] `packages/remote/src/server/**`
-  - [x] `packages/remote/src/ui/**`
-  - [x] `packages/remote/tests/**`
-  - [x] `packages/remote/equivalence.json`
-- [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`
-  - [x] `docker-compose*.yml`
-  - [x] `.cursor/rules/**`
-  - [x] `.track/**`
-  - [x] `tmp/conductor-perf/**`
-  - [x] `plan/NN-BRANCH_*.md`
-  - [x] `packages/cluster-mesh/package.json`
-- [x] **Conditional Paths**:
-  - [x] `.github/workflows/**`
-- [x] **Exception process**:
-  - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `packages/comments/**`
+  - `package-lock.json`
+  - `api/package-lock.json`
+  - `packages/cluster-mesh/tests/fixtures/train.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package*.json`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
+  - `packages/pages/**`
+- **Conditional Paths**:
+  - `.github/workflows/**`
+- **Exception process**:
+  - [ ] Record the exception, reason, impact and rollback before an exception is used.
+
+## Feedback Loop
+
+## AI Flaky tests
+- [x] No provider-backed tests in the S3 scope.
+
+## Orchestration Mode (AI-selected)
+- [x] **Mono-branch** with isolated package changes.
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Read the contracts and confirm worktree, scope, registry version and verification constraints.
+- [ ] **Lot 1 — Exchange files**
+  - [ ] Define the browser-safe exchange model and validation.
+  - [ ] Implement strict YAML reading and deterministic writing.
+  - [ ] Implement record merge, import planning, place resolution and shareable output.
+  - [ ] Implement local storage, mutation and answer handling.
+  - [ ] Check `packages/comments/tests/exchange.spec.ts` and `packages/comments/tests/exchange-store.spec.ts`.
+- [ ] **Lot 2 — Document blocks and decision binding**
+  - [ ] Implement questions and answer history.
+  - [ ] Implement reference and document-set validation and resolution.
+  - [ ] Bind structured choices and exclude imported attribution.
+  - [ ] Check `packages/comments/tests/document-blocks.spec.ts` and `packages/comments/tests/decision-answer-choice.spec.ts`.
+- [ ] **Lot 3 — Validation**
+  - [ ] Bump the package and align version references.
+  - [ ] Open the labelled draft pull request and check CI.
 
 ## Feedback Loop
 
