@@ -16,6 +16,7 @@ A frame request to open another page or an outside link is honoured only with a 
   - `packages/pages/shell/svelte/src/reader-navigation.ts`
   - `packages/pages/shell/svelte/src/navigation-frame.ts`
   - `packages/pages/shell/svelte/src/selection/ReviewCapture.svelte` (FRAMECLICK-EX1 one-line accessor only)
+  - `packages/pages/shell/svelte/src/review-frame.ts` (FRAMECLICK-EX2 legacy-armed accessor only)
   - `packages/pages/tests/reader-links.test.ts`
   - `packages/pages/tests/reader-cross-bundle.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
@@ -34,6 +35,7 @@ A frame request to open another page or an outside link is honoured only with a 
 
 ## Feedback Loop
 - FRAMECLICK-EX1 permits one exported read-only accessor line in `packages/pages/shell/svelte/src/selection/ReviewCapture.svelte` so the Reader can tell whether a comment tool is armed. Nothing else under `selection/` changes. Impact: one new exported function, no behaviour change inside the component. Rollback: remove the line and the Reader-side gate that reads it.
+- FRAMECLICK-EX2 permits `packages/pages/shell/svelte/src/review-frame.ts` (not under `selection/`): the bound frame source reports whether a legacy block capture is in flight across its `capture()` await, so the Reader can tell a legacy capture is armed after its panel closes. Impact: one boolean accessor on the bound source, no behaviour change inside the frame wiring. Rollback: remove the accessor and the Reader-side gate that reads it.
 
 ## AI Flaky tests
 - Acceptance rule: only non-systematic provider/network nondeterminism counts as flaky; these tests use synthetic fixtures with no AI provider.
