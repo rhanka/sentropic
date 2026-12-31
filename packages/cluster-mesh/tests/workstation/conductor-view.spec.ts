@@ -21,7 +21,8 @@ import { localStorePaths, presenceFile } from '../../src/workstation/local/h2a/r
 import { H2A_STORE_SCHEMA_FILE } from '../../src/workstation/local/h2a/runtime/local-files/schema.js';
 import { createMcpTrace, setActiveMcpTrace } from '../../src/workstation/local/h2a/runtime/mcp/phase-trace.js';
 import { fixtureCommit } from './fixtures/conductor-seat-store.js';
-import { readSeats } from '../../src/workstation/portfolio/seats-worker.js';
+import { readSeats, seatBatchReader } from '../../src/workstation/portfolio/seats-worker.js';
+import { seatBindings } from '../../src/workstation/portfolio/seats-git.js';
 
 const proc = vi.hoisted(() => ({
   boot: 'a1b2c3d4-1122-3344-5566-778899001122',
@@ -473,10 +474,11 @@ it('reads all 32 repositories from one presence, journal and registry snapshot',
   expect(views).toEqual(repositories.map(repo => conductorView(repo)));
 });
 
-it('displays an expired grant while its session and tool still run', () => {
+it.each([true, false])('displays an expired grant while its tool still runs (explicit PID: %s)', explicit => {
   const { opts, paths, row, elected } = grantFixture();
+  proc.files.set(`/proc/${owner}/stat`, frame(owner, cli, 140));
   writeFileSync(presenceFile(paths, row.sessionId), JSON.stringify({
-    ...row, launchContext: { cwd: opts.workspacePath, command: 'fixture', nativePty: { session: terminal, cliPid: cli } },
+    ...row, ...(explicit ? { launchContext: { cwd: opts.workspacePath, command: 'fixture', nativePty: { session: terminal, cliPid: cli } } } : {}),
   }));
   const afterExpiry = now + 60_000;
   const views = () => conductorViews(opts.root, [opts], undefined, afterExpiry);
@@ -486,13 +488,14 @@ it('displays an expired grant while its session and tool still run', () => {
   expect(views()[0]?.conductor).toBeNull();
 });
 
-it('uses a still-running local holder through five minutes without a central heartbeat', () => {
-  const { opts, elected } = fixture();
+it('leaves stale presences out of each new election', () => {
+  const { opts, elected, row, publish } = fixture();
   const views = (age: number) => conductorViews(opts.root, [opts], undefined, now + age);
-  expect(views(299_999)).toEqual([{ ...elected, terminal }]);
-  expect(views(300_001)[0]?.conductor).toBeNull();
-  proc.files.delete(`/proc/${owner}/stat`);
-  expect(views(100_000)[0]?.conductor).toBeNull();
+  expect(views(89_999)).toEqual([{ ...elected, terminal }]);
+  expect(views(90_001)[0]).toMatchObject({ conductor: null, live: false });
+  publish({ ...row, instance: 'muse:fresh:222222222222', sessionId: 'fixture-fresh',
+    heartbeatAt: new Date(now + 90_001).toISOString() });
+  expect(views(90_002)[0]).toMatchObject({ conductor: null, live: true });
 });
 
 it('prefers a later claim to the expired grant and declines a disputed or unread seat', () => {
@@ -517,17 +520,99 @@ it('prefers a later claim to the expired grant and declines a disputed or unread
   expect(views()[0]).toMatchObject({ conductor: null, reason: 'claim-journal-reconciliation-required' });
 });
 
-it('joins the renewed terminal and checks both repository folders', () => {
+it('joins the renewed terminal and checks both repository folders', async () => {
   const { opts } = fixture();
   vi.setSystemTime(now);
   const renewed = 'h2a-renewed';
   proc.files.set(`/proc/${wrapper}/environ`, `H2A_NATIVE_PTY_SESSION=${renewed}\0`);
   const old = { sid: 'old', nativeId: terminal, pid: cli, identity: 'old', folder: opts.workspacePath, labelled: true };
   const current = { ...old, sid: 'new', nativeId: renewed };
-  const seats = readSeats(opts.root, [old, current, { ...current, sid: 'elsewhere', repoFolder: scratch }]);
+  const seats = await readSeats(opts.root, [old, current, { ...current, sid: 'elsewhere', repoFolder: scratch }]);
   expect(seats.get('old')?.conducts).toBe(false);
   expect(seats.get('new')?.conducts).toBe(true);
-  expect(seats.has('elsewhere')).toBe(false);
+  expect(seats.get('elsewhere')).toEqual({ conducts: false, unread: true });
+});
+
+function seatInput(folder: string) {
+  return { sid: 'current', nativeId: terminal, pid: cli, identity: 'current', folder, labelled: true };
+}
+
+it.each(['claim', 'grant'])('keeps the %s through a reconnect and refuses an old conversation resumed in the same terminal', async kind => {
+  const { paths, row, opts } = kind === 'claim' ? fixture() : grantFixture();
+  vi.setSystemTime(now);
+  const shelf = (session: H2ASession) => writeFileSync(presenceFile(paths, session.sessionId), JSON.stringify(session));
+  const launchContext = { cwd: opts.workspacePath, command: 'fixture', nativePty: { session: terminal, cliPid: cli } };
+  const seat = seatInput(opts.workspacePath);
+  const read = seatBatchReader(opts.root);
+  shelf({ ...row, launchContext });
+  expect((await read([seat])).get(seat.sid)?.conducts).toBe(true);
+  rmSync(presenceFile(paths, row.sessionId));
+  shelf({ ...row, launchContext, sessionId: 'reconnected', providerEvidence: undefined });
+  expect((await readSeats(opts.root, [seat])).get(seat.sid)?.conducts).toBe(false);
+  expect((await read([seat])).get(seat.sid)?.conducts).toBe(true);
+  rmSync(presenceFile(paths, 'reconnected'));
+  proc.files.set(`/proc/${cli}/stat`, frame(cli, wrapper, 150));
+  proc.files.set(`/proc/${owner}/stat`, frame(owner, cli, 160));
+  shelf({ ...row, launchContext, sessionId: 'resumed', startTime: 160, providerEvidence: undefined });
+  expect((await read([seat])).get(seat.sid)?.conducts).toBe(false);
+});
+
+it('keeps the one proven running claimant only when the other claimant is proven ended', async () => {
+  const { row, opts, publish } = fixture();
+  vi.setSystemTime(now);
+  publish({ ...row, launchContext: { cwd: opts.workspacePath, command: 'fixture', nativePty: { session: terminal, cliPid: cli } } });
+  const journal = join(opts.root, 'governance', 'conductor-claims.jsonl');
+  const bytes = readFileSync(journal, 'utf8');
+  const first = JSON.parse(bytes);
+  const append = (machineId: string) => writeFileSync(journal, bytes + JSON.stringify({
+    ...first, revision: createHash('sha256').update(bytes).digest('hex'), decisionId: 'other',
+    instance: 'muse:fixture:555555555555', sessionId: 'other',
+    providerEvidence: { ...first.providerEvidence, agentProcessIdentity: {
+      ...first.providerEvidence.agentProcessIdentity, machineId, bootId: '01234567-89ab-cdef-0123-456789abcdef',
+    } },
+  }) + '\n');
+  const seat = seatInput(opts.workspacePath);
+  append('b2'.repeat(16));
+  expect((await readSeats(opts.root, [seat])).get(seat.sid)?.conducts).toBe(false);
+  append('a1'.repeat(16));
+  expect((await readSeats(opts.root, [seat])).get(seat.sid)?.conducts).toBe(true);
+});
+
+it('drops the holder when its seat is given back even though the same tool still runs', async () => {
+  const { opts } = fixture();
+  vi.setSystemTime(now);
+  const read = seatBatchReader(opts.root);
+  const seat = seatInput(opts.workspacePath);
+  expect((await read([seat])).get(seat.sid)?.conducts).toBe(true);
+  const journal = join(opts.root, 'governance', 'conductor-claims.jsonl');
+  const bytes = readFileSync(journal, 'utf8');
+  const { providerEvidence: _evidence, ...claim } = JSON.parse(bytes);
+  writeFileSync(journal, bytes + JSON.stringify({ ...claim, type: 'release', decisionId: 'given-back',
+    revision: createHash('sha256').update(bytes).digest('hex'), at: new Date(now + 1).toISOString(),
+    receiver: 'fixture', switchId: 'fixture-release' }) + '\n');
+  expect((await read([seat])).get(seat.sid)).toMatchObject({ conducts: false, live: true });
+});
+
+it('reuses a Git identity after refresh and publishes other repositories before a failed binding completes', async () => {
+  const { opts } = fixture();
+  vi.setSystemTime(now);
+  const seat = seatInput(opts.workspacePath);
+  const broken = { ...seat, sid: 'broken', folder: scratch };
+  let fail!: () => void;
+  const binding = vi.fn(async (path: string, machine: string) => path === broken.folder
+    ? new Promise<undefined>(resolve => { fail = () => resolve(undefined); })
+    : resolveLocalRepoBinding(path, machine));
+  const read = seatBatchReader(opts.root, seatBindings(binding));
+  const receive = vi.fn();
+  const waiting = read([broken, seat], receive);
+  await vi.waitFor(() => expect(receive).toHaveBeenCalledWith(new Map([
+    [seat.sid, expect.objectContaining({ conducts: true })],
+  ])));
+  expect(receive).toHaveBeenCalledOnce();
+  fail();
+  expect((await waiting).get(broken.sid)).toEqual({ conducts: false, unread: true });
+  expect((await read([seat])).get(seat.sid)?.conducts).toBe(true);
+  expect(binding).toHaveBeenCalledTimes(2);
 });
 
 it('projects a signed operator grant and refuses a torn keyring without locking', () => {

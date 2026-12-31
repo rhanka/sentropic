@@ -54,7 +54,7 @@
 - [ ] **Lot R2 — Review corrections**
   - [ ] Qualify the installed worker and its 60-repository read in `seats-consumer.spec.ts`.
   - [x] Bound proof retention and refresh placement on journal changes in `portfolio-facts.spec.ts`.
-  - [ ] Check holder continuity, release and isolated Git reads in `conductor-view.spec.ts`.
+  - [x] Check holder continuity, release and isolated Git reads in `conductor-view.spec.ts`.
   - [x] Check capture proof and seat-derived roles independently in `kernel-gate.spec.ts`.
 - [ ] **Version and final validation**
   - [x] Align published package metadata, pins and packaging fixture locks.
