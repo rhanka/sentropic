@@ -169,7 +169,8 @@ test('two simultaneous proofs on PostgreSQL leave one holder and both MCP calls 
     const store = createPostgresDomainsStore({ schema: 'pages_app', executor: { execute: ({ text, values }) =>
       server.query(text, [...values]) } });
     // Both checks must reach DNS before either can write its proof.
-    const barrier = Promise.withResolvers<void>();
+    let open = () => {};
+    const barrier = { promise: new Promise<void>((resolve) => { open = resolve; }), resolve: () => open() };
     t.signal.addEventListener('abort', () => barrier.resolve(), { once: true });
     let lookups = 0;
     const waitForDns = () => {
