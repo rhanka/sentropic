@@ -1,0 +1,27 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the block is no longer in the document.
+# Expected: removed 1, although the text was public: nothing proves it any more. No thread is left.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 20594f90-784b-4b73-a354-6cc074a1d3b1
+    created: 2027-02-12T09:00:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-c0y0rr"
+      quote: "Dogs may wait near the bench."
+      label: "1. Gate and shed, paragraph 2"
+    messages:
+      - id: ecb88ff7-fa99-4c58-93f7-31237b8d97e1
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-02-12T09:00:00.000Z
+        rev: 1
+        text: "Cats too."

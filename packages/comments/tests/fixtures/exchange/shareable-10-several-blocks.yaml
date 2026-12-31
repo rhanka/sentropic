@@ -1,0 +1,29 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: a circle drawn over a public paragraph and an internal question.
+# Expected: removed 1. One internal passage is enough. No thread is left.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: e145ed43-61a9-44b1-bdda-1dc751f26523
+    created: 2027-03-15T09:30:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-ll4ocx"
+      also:
+        - "gdn-k4fgka"
+      quote: "Bring seeds in paper bags, with the year written on them."
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: 5d422601-9a27-481e-accb-455b03936f2a
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-15T09:30:00.000Z
+        rev: 1
+        text: "These two belong together."
