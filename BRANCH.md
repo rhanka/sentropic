@@ -75,6 +75,7 @@
   - [x] Preserve repository typography, hover and guide alignment in `header.css`.
   - [x] Give every repository line a neutral fallback and keep conductor labels off session rows.
   - [x] Show repository guidance, keep the previous draft and open a newly reported conductor.
+  - [x] Keep a selected repository panel open through a gap in shared sessions.
 - [ ] **Lot 2 — Tests and browser evidence**
   - [x] Update `fleet-ui.test.ts` for structure, labels, search, inactive sessions and seat changes.
   - [x] Update `pane-tree.dom.spec.ts` for disclosure, keyboard focus, activation and keyed updates.

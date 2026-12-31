@@ -36,8 +36,13 @@ function page(t: TestContext, rows: readonly SessionRow[], view?: string, locale
     repositories: () => texts('.groupLine.repo .group > span:first-of-type'),
     sessions: () => texts('[data-session-id] .st-chatSessionList__title'),
     change: (...rows: SessionRow[]) => socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++seq, nodeId: 'desk', upserts: rows as typeof work[], removes: [] }),
+    remove: (...sids: string[]) => socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++seq, nodeId: 'desk', upserts: [], removes: sids }),
     /** The workstation leaves: its last rows stay. */
     away: () => socket.emit({ ...snapshotEnd(++seq, 'desk', 'b'), partCount: 0, totalRows: 0, offline: true }),
+    returns: (row: SessionRow) => {
+      socket.emit(snapshotPart(++seq, 'desk', 'c', [row]));
+      socket.emit({ ...snapshotEnd(++seq, 'desk', 'c'), totalRows: 1 });
+    },
     async search(text: string) {
       if (!f.root.querySelector('input[type=search]')) f.root.querySelector<HTMLButtonElement>('button.search')!.click();
       await f.window.happyDOM.waitUntilComplete();
@@ -369,6 +374,29 @@ test('a conductor arriving after the user opens another session leaves that conv
   f.change({ ...a, role: 'conductor' });
   assert.deepEqual(f.current(), ['Session b']);
   assert.deepEqual(f.socket.sent.flatMap(record => record.t === 'term.open' ? [record.sid] : []), ['b']);
+});
+
+test('the selected repository keeps waiting through a gap in its shared sessions', t => {
+  const member = at('a', 0, 1);
+  const f = page(t, [member]);
+  f.line('depot-1').click();
+  f.remove(member.sid);
+  assert.deepEqual(f.repositories(), []);
+  assert.equal(f.root.querySelector('[slot=empty]:not([hidden]) h2')?.textContent, 'depot-1');
+  f.change(at('b', 0, 1, { role: 'conductor' }));
+  assert.deepEqual(f.current(), ['depot-1']);
+  assert.deepEqual(f.socket.sent.flatMap(record => record.t === 'term.open' ? [record.sid] : []), ['b']);
+});
+
+test('pressing an away repository never queues a conversation for the workstation’s return', t => {
+  const lead = at('a', 0, 1, { role: 'conductor' });
+  const f = page(t, [lead]);
+  f.away();
+  f.line('depot-1').click();
+  f.returns(lead);
+  assert.equal(f.socket.sent.some(record => record.t === 'term.open'), false);
+  f.line('depot-1').click();
+  assert.deepEqual(f.socket.sent.flatMap(record => record.t === 'term.open' ? [record.sid] : []), ['a']);
 });
 
 test('moving the seat keeps the repository, its fold and focus while the open session returns below', async (t) => {

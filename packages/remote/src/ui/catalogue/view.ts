@@ -47,7 +47,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
   const drop = (id: string) => { read.delete(id); known.delete(id); };
   let entries: Entry[] = [];
   let groups: ChatSessionGroup[] = [];
-  let selectedRepository: string | undefined;
+  let selectedRepository: { key: string; name: string; stationId?: string; rolesReported: boolean; away: boolean } | undefined;
   let active: { readonly nodeId: string; readonly sid: string; row: SessionRow; named: SessionRow; requests: number; read: boolean } | undefined;
 
   let last: { nodeId: string; share: string } | undefined;
@@ -93,8 +93,12 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     groups = held ? sessionGroups(doc, entries, omitted, groups) : free;
     const order = (all: readonly ChatSessionGroup[]) => all.flatMap(({ sessions }) => sessions.map(({ id }) => id)).join();
     moved = held && order(groups) !== order(free);
+    if (selectedRepository) {
+      const away = published.get(selectedRepository.stationId ?? '')?.offline !== false;
+      selectedRepository = selectedRepository.away && !away ? undefined : { ...selectedRepository, away };
+    }
     pane.assign({
-      label: t(doc, 'sessions.title'), groups, activeId: active ? idOf(active.nodeId, active.sid) : selectedRepository, controlled: true,
+      label: t(doc, 'sessions.title'), groups, activeId: active ? idOf(active.nodeId, active.sid) : selectedRepository?.key, controlled: true,
       statusLabels: statusLabels(doc), statusTones, statusSigns, locale: localeOf(doc),
       emptyLabel: quiet || phase === 'cut' || (phase === 'announced' && !linked()) ? '' : t(doc, phase === 'loading' ? 'sessions.loading' :
         lost ? ['sessions.lost', 'sessions.none'] : 'sessions.none'),
@@ -105,7 +109,8 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
         omitted: (count) => t(doc, count === 1 ? 'sessions.omittedOne' : 'sessions.omitted', { count }),
       },
     }, nodeId => nodeId !== undefined && published.get(nodeId)?.offline !== false);
-    if (selectedRepository && !pane.repository(selectedRepository)) selectedRepository = undefined;
+    const selected = selectedRepository && pane.repository(selectedRepository.key);
+    if (selected && selectedRepository) selectedRepository = { key: selectedRepository.key, ...selected };
   }
 
   function forget(nodeId: string) {
@@ -200,10 +205,14 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
       active = target && { nodeId: target.nodeId, sid: target.row.sid, row: target.row, named: target.row, requests: 0, read: false };
       draw();
     },
-    selectRepository(key: string) { selectedRepository = key; draw(); },
+    selectRepository(key: string) {
+      const repository = pane.repository(key);
+      if (repository) { selectedRepository = { key, ...repository }; draw(); }
+    },
     repository() {
-      const repository = selectedRepository && pane.repository(selectedRepository);
-      if (!repository) return;
+      if (!selectedRepository) return;
+      const { key, name, rolesReported, away } = selectedRepository;
+      const repository = pane.repository(key) ?? { name, rolesReported, away, claims: [] };
       const choices = repository.claims.flatMap(id => {
         const entry = entries.find(item => item.id === id);
         return entry && !closed(entry) ? [{ id, name: nameOf(doc, entry) }] : [];

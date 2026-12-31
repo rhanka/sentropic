@@ -52,6 +52,7 @@ const targetKey = (button?: HTMLElement | null) => button?.dataset.sessionId ?? 
 
 interface Repository {
   readonly name: string;
+  readonly stationId?: string;
   readonly away: boolean;
   readonly rolesReported: boolean;
   readonly claims: readonly string[];
@@ -222,14 +223,15 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       for (const section of props.groups) {
         omitted += section.omittedCount ?? 0;
         for (const row of section.sessions) {
-          const station = row.portfolioName ? group(nodes, 'portfolio',
-            JSON.stringify([row.stationId, 'portfolio', row.portfolioId ?? row.id]), row.portfolioName)
-            : group(nodes, 'shared', JSON.stringify([row.stationId]),
+          const stationIdentity = JSON.stringify(row.portfolioName
+            ? [row.stationId, 'portfolio', row.portfolioId ?? row.id] : [row.stationId]);
+          const station = row.portfolioName ? group(nodes, 'portfolio', stationIdentity, row.portfolioName)
+            : group(nodes, 'shared', stationIdentity,
             [t(doc, placed.has(row.stationId) ? 'pane.outside' : 'pane.shared'), row.stationName].filter(Boolean).join(' · '));
           if (row.portfolioName && row.portfolioId) folios.set(station.key, row.portfolioId);
           // A folder name groups rows for display when no repository ID was reported.
           const parent = row.workspaceName ? group(station.children, 'workspace',
-            JSON.stringify([station.key, 'workspace', row.repoId ? { repo: row.repoId } : { folder: row.workspaceName }]), row.workspaceName) : station;
+            JSON.stringify([stationIdentity, 'workspace', row.repoId ? { repo: row.repoId } : { folder: row.workspaceName }]), row.workspaceName) : station;
           if (parent !== station) stations.set(parent, row.stationId);
           const conductor = fold(row.role ?? '') === 'conductor';
           const session = item('agent', row.id, row.title);
@@ -299,7 +301,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
         const claims = conductors.get(group) ?? [];
         const offline = away(station);
         const key = group.key + '-lead';
-        repositories.set(key, { name: group.label, away: offline, rolesReported: roles.has(station), claims: claims.map(({ node }) => node.key) });
+        repositories.set(key, { name: group.label, stationId: station, away: offline, rolesReported: roles.has(station), claims: claims.map(({ node }) => node.key) });
         const conductor = claims.length === 1 && claims[0].node.canOpen && !offline ? claims[0] : undefined;
         if (!conductor) {
           const lead = group.lead = item('agent', key, group.label);
@@ -347,6 +349,8 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       const known = new Set(aliases.values());
       const fresh = nodes.filter(({ kind }) => kind === 'portfolio').length > 1 ? nodes.filter(({ key }) => !known.has(key)) : [];
       for (const { key } of fresh) if (!wanted.includes(folios.get(key) ?? '')) folded.add(key);
+      // Keep the open panel linked to its repository even when its last share leaves the list.
+      for (const [identity, key] of aliases) if (props.activeId === key + '-lead') next.set(identity, key);
       aliases = next;
       for (const set of [folded, searchFolded]) for (const key of set) if (!labels.has(key)) set.delete(key);
       const { activeId } = props;

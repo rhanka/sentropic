@@ -295,6 +295,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
 
   function showRepository(key: string) {
     if (!ready || options.stopping?.() || (lastConnState && !serves(lastConnState))) return;
+    autoSelect = false;
     left = undefined;
     if (active) closeTerminal(false);
     if (drawer) catalogue.resetSearch();
@@ -578,7 +579,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
               if (!activeRow && !options.stopping?.() && (!lastConnState || serves(lastConnState))) {
                 const repository = catalogue.repository();
                 if (repository) {
-                  if (repository.claims.length === 1 && repository.choices.length === 1) catalogue.openEntry(repository.choices[0].id);
+                  if (!repository.away && repository.claims.length === 1 && repository.choices.length === 1) catalogue.openEntry(repository.choices[0].id);
                 } else if (autoSelect && !drawer && !left) {
                   const preferred = catalogue.preferred();
                   if (preferred) open(preferred.nodeId, preferred.row);
