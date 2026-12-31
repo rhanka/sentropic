@@ -25,7 +25,7 @@ import type { ConversationHandle } from '../chat/contract.ts';
 import { mountShell } from '#remote-shell';
 import type { Shortcut } from '../shell/Shell.svelte.js';
 import type { ShellMount } from '#remote-shell';
-import { sessionEmptyState } from './empty.ts';
+import { sessionEmptyState, shareCommand } from './empty.ts';
 import type { SiteConnection } from './empty.ts';
 
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
@@ -109,7 +109,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     notice.append(item);
   }
   list.prepend(header, notice);
-  const empty = sessionEmptyState(doc);
+  const empty = sessionEmptyState(doc, id => {
+    if (catalogue.repository()?.choices.some(choice => choice.id === id)) catalogue.openEntry(id);
+  });
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
   const subject = doc.createElement('span');
@@ -118,6 +120,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   about.append(caption, subject, work);
   let named = '';
   mainPanel.prepend(empty.panel, bar);
+  mainPanel.tabIndex = -1;
   Object.assign(workspace, {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
   });
@@ -163,7 +166,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   };
   const win = doc.defaultView;
   const schedule = options.schedule ?? defaultSchedule;
-  const catalogue = catalogueView(nodes, open, shell);
+  const catalogue = catalogueView(nodes, open, showRepository, shell);
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
   const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
@@ -182,9 +185,17 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     }
     // The commands are only for what is said: beside a session, its terminal says it.
     const missing = activeRow ? active?.absent() : absence('');
+    const repository = !closed && !resuming ? catalogue.repository() : undefined;
+    const repositoryPanel = repository && {
+      name: repository.name,
+      ...(repository.away ? { message: 'repository.away' as const }
+        : repository.claims.length > 1 ? { message: 'repository.disputed' as const, choices: repository.choices }
+          : repository.rolesReported ? { message: 'repository.unknown' as const, command: shareCommand }
+            : { message: 'repository.roles' as const, command: 'cluster-mesh portfolio names on' }),
+    };
     catalogue.hush(closed || resuming);
     workspace.dataset.hasSessions = String(catalogue.available);
-    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), missing, catalogue.available, resuming);
+    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), missing, catalogue.available, resuming, repositoryPanel);
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
@@ -204,7 +215,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       drawer = false;
       catalogue.resetSearch();
     }
-    list.hidden = isWide() ? collapsed : (Boolean(active) || phoneClosed) && !drawer;
+    list.hidden = isWide() ? collapsed : (Boolean(active || repository) || phoneClosed) && !drawer;
     workspace.dataset.rail = String(isWide() && collapsed);
     workspace.dataset.drawer = String(drawer);
     workspace.dataset.listHidden = String(list.hidden);
@@ -282,7 +293,19 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     return false;
   };
 
+  function showRepository(key: string) {
+    if (!ready || options.stopping?.() || (lastConnState && !serves(lastConnState))) return;
+    left = undefined;
+    if (active) closeTerminal(false);
+    if (drawer) catalogue.resetSearch();
+    drawer = phoneClosed = false;
+    catalogue.selectRepository(key);
+    syncPane();
+    empty.focus();
+  }
+
   function open(nodeId: string, row: CatalogueRow) {
+    const fromRepository = empty.panel.contains(doc.activeElement);
     const now = active?.snapshot();
     const stopped = lastConnState?.latches.killed === true;
     // A terminal that closed says to open it again from here. While everything is stopped, its row only leads back to it.
@@ -338,6 +361,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     syncPane();
     chat.read();
     active.start();
+    if (fromRepository && (!isWide() || !catalogue.focus(nodeId, row.sid))) mainPanel.focus();
   }
 
   /** The open session closes. Its draft stays only while the same run and share are still listed. */
@@ -351,7 +375,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     (['generation', 'incarnation', 'shareRevision'] as const).some((name) =>
       row[name] !== undefined && frame[name] !== undefined && String(row[name]) !== String(frame[name]));
 
-  function closeTerminal() {
+  function closeTerminal(restoreFocus = true) {
     const row = activeRow;
     activeRow = undefined;
     if (chat) shell.closeConversation();
@@ -364,7 +388,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     catalogue.setActive(undefined);
     syncPane();
     if (ready && row) send({ t: 'term.close', ch: row.ch, sid: row.sid });
-    if (row && !catalogue.focus(row.nodeId, row.sid)) title.focus();
+    if (restoreFocus && row && !catalogue.focus(row.nodeId, row.sid)) title.focus();
   }
 
   function scheduleReconnect() {
@@ -551,9 +575,14 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
               // The other sessions that this list has no more, or has under another share.
               drafts.prune(frame.nodeId, (sid) => catalogue.row(frame.nodeId, sid), catalogue.whole(frame.nodeId));
               syncPane();
-              if (autoSelect && !activeRow && !drawer && !left && !options.stopping?.() && (!lastConnState || serves(lastConnState))) {
-                const preferred = catalogue.preferred();
-                if (preferred) open(preferred.nodeId, preferred.row);
+              if (!activeRow && !options.stopping?.() && (!lastConnState || serves(lastConnState))) {
+                const repository = catalogue.repository();
+                if (repository) {
+                  if (repository.claims.length === 1 && repository.choices.length === 1) catalogue.openEntry(repository.choices[0].id);
+                } else if (autoSelect && !drawer && !left) {
+                  const preferred = catalogue.preferred();
+                  if (preferred) open(preferred.nodeId, preferred.row);
+                }
               }
             }
             credit.consumed(bytes);
