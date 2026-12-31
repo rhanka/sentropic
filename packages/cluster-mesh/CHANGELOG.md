@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.58.0
+## 0.59.0
 
 - The `stp` workstation host launches from h2a. It uses a private llm-gateway
   service with a Mistral API key and exact model, account and route grants.

@@ -43,6 +43,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - **Exception process**: `STPA-EXn`, declared in `## Feedback Loop` with reason, impact and rollback before use.
 
 ## Feedback Loop
+- [x] `BR1340-EX4` — Reserve Cluster Mesh 0.59.0 after PRs #1457 and #1474 and align its consumer metadata. Rollback: revert the release metadata together before publication.
 - [x] `BR1340-EX3` — Merge the current main release train into PR #1340. Impact: cluster-mesh 0.58.0, llm-mesh 0.38.24, current Engram pins and the existing stp candidates. Rollback: revert the integration before publication.
 - [x] `BR1340-EX1` — Merge main and integrate stp with the current release train. Impact: release versions, package surface, runtime wiring, lock metadata, packaging fixtures and CI qualification for PR #1340. Rollback: revert the merge or the affected integration hunk before release.
 - [x] `BR1340-EX2` — Repair the remaining CI failures from the merge. Reason: stale version assertions, the unpublished optional Bash peer and missing LLM candidates in the frozen Remote install. Impact: test expectations, optional peer wiring coverage and the candidate archives shared by Remote's packed test and image build. Rollback: revert these CI repair edits together before release.

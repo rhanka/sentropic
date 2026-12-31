@@ -39,8 +39,8 @@ const EXPECTED_EXPORTS = [
 ] as const;
 
 describe('cluster-mesh workstation package surface', () => {
-  it('declares version 0.58.0 and preserves the node:sqlite engines floor', () => {
-    expect(manifest.version).toBe('0.58.0');
+  it('declares version 0.59.0 and preserves the node:sqlite engines floor', () => {
+    expect(manifest.version).toBe('0.59.0');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
   });
 
@@ -66,7 +66,7 @@ describe('cluster-mesh workstation package surface', () => {
     expect(manifest.bin?.['cluster-mesh-stp']).toBe('./dist/workstation/agent-terminal/cli.js');
     expect(manifest.peerDependencies?.['@sentropic/chat-core']).toBe('^0.3.4');
     expect(manifest.peerDependenciesMeta?.['@sentropic/chat-core']?.optional).toBe(true);
-    expect(manifest.peerDependencies?.['@sentropic/bash']).toBe('0.1.0');
+    expect(manifest.peerDependencies?.['@sentropic/bash']).toBe('0.1.0-rc.0');
     expect(manifest.peerDependenciesMeta?.['@sentropic/bash']?.optional).toBe(true);
   });
 
