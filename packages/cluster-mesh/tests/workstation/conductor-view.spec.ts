@@ -486,6 +486,15 @@ it('displays an expired grant while its session and tool still run', () => {
   expect(views()[0]?.conductor).toBeNull();
 });
 
+it('uses a still-running local holder through five minutes without a central heartbeat', () => {
+  const { opts, elected } = fixture();
+  const views = (age: number) => conductorViews(opts.root, [opts], undefined, now + age);
+  expect(views(299_999)).toEqual([{ ...elected, terminal }]);
+  expect(views(300_001)[0]?.conductor).toBeNull();
+  proc.files.delete(`/proc/${owner}/stat`);
+  expect(views(100_000)[0]?.conductor).toBeNull();
+});
+
 it('prefers a later claim to the expired grant and declines a disputed or unread seat', () => {
   const { opts, paths, row, journal } = grantFixture();
   const at = new Date(now + 60_001).toISOString();

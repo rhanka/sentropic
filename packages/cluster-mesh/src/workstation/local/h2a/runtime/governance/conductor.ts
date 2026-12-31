@@ -73,6 +73,7 @@ export interface ConductorView extends Pick<ConductorResolution, "conductor" | "
 }
 
 type ConductorElection = ConductorResolution & { readonly holder?: H2ASession };
+const CATALOGUE_PRESENCE_AGE_MS = 5 * 60_000;
 
 /** A candidate needs an owner that still exists: a stopped session whose dead
  * presence lingers inside its TTL must never keep the election (#936). Pid-less
@@ -159,7 +160,7 @@ export function conductorViews(root: string, repositories: readonly Pick<Conduct
   resolveBinding = conductorBindings(), now = Date.now()): ConductorView[] {
   if (repositories.length === 0) return [];
   try {
-    const sessions = presenceSnapshot({ root, now }, false);
+    const sessions = presenceSnapshot({ root, now, expiryMs: CATALOGUE_PRESENCE_AGE_MS }, false);
     const journal = claimJournal(root);
     const context = { resolveBinding, getStore: registrySnapshot(root), readJournal: () => journal };
     return repositories.map(({ workspaceId, workspacePath }) =>
@@ -365,6 +366,10 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
 }
 
 function runningTool(holder: H2ASession): boolean {
-  const pid = holder.launchContext?.nativePty?.cliPid ?? (holder.pid ? hostParent(holder.pid)?.pid : undefined);
-  return pid !== undefined && pid > 1 && pid !== holder.pid && readProcFrame(pid, true) !== undefined;
+  if (!holder.pid) return false;
+  const pid = holder.launchContext?.nativePty?.cliPid ?? hostParent(holder.pid)?.pid;
+  if (!pid || pid <= 1 || pid === holder.pid) return false;
+  const owner = readProcFrame(holder.pid, true);
+  const tool = readProcFrame(pid, true);
+  return owner !== undefined && tool !== undefined && tool.startTime <= owner.startTime;
 }
