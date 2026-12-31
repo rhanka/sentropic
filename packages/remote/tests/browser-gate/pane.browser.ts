@@ -314,7 +314,7 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
   assert.equal((await desk.next('term.open')).sid, shares[0]);
   const thread = page.locator('#conversation').getByRole('log');
   const draft = page.locator('#conversation textarea');
-  await thread.getByText('Escape restores focus to the menu button.').waitFor({ timeout: 5000 });
+  await thread.getByText('Escape restores focus to the menu button.').first().waitFor({ timeout: 5000 });
   assert.deepEqual(await thread.locator('.st-chatMessage__text').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]), ['15px']);
   assert.equal(await draft.evaluate(node => getComputedStyle(node).fontSize), '16px');
   assert.equal(await page.locator('.remote-name > strong').evaluate(node => getComputedStyle(node).fontSize), '14px');
@@ -378,7 +378,7 @@ test('should keep the desktop composer centered and allow keyboard scrolling wit
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Tab');
   assert.deepEqual(await focus(), [true, 'solid']);
-  await log.getByText('Escape restores focus to the menu button.').waitFor();
+  await log.getByText('Escape restores focus to the menu button.').first().waitFor();
   await page.keyboard.press('PageUp');
   const latest = conversation.getByRole('button', { name: messages['chat.latest'].fr, exact: true });
   await latest.waitFor();

@@ -328,7 +328,7 @@ for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 
     before.done();
     const { open, hold } = past();
     const { page, conversation, thread } = await opened(t, [...before.events, ...tape('short').events], hold);
-    await page.getByText('One file for each day of the year.').waitFor();
+    await page.getByText('One file for each day of the year.').first().waitFor();
     const { x, y, width, height } = (await thread.boundingBox())!;
     const above = () => thread.evaluate((node) => node.scrollTop);
     for (let gesture = 0; gesture < 8 && await above() > 0; gesture++) await swipe(page, { x: x + width / 2, y: y + 20 }, { y: height - 60 });

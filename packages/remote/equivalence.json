@@ -141,6 +141,8 @@
     "src/ui/chat/gesture.ts",
     "src/ui/chat/history.ts",
     "src/ui/chat/line.ts",
+    "src/ui/chat/markdown-budget.ts",
+    "src/ui/chat/markdown-stream.ts",
     "src/ui/chat/markdown.ts",
     "src/ui/chat/model.ts",
     "src/ui/chat/questions.ts",
@@ -455,7 +457,7 @@
     "tests/r3-acceptance.test.ts": "53b0c178dc55971c50321da641f5a7a1c28fffb37c24d3d6b9911f238adb8a72",
     "tests/sat-fault-harness.test.ts": "1716d90efc925adec6aca28286a5bcb88967513aa2cfc30b038bb2d225e12dea",
     "tests/site-login-live.test.ts": "8c55c9ca1048b40823c5f0e44acd80309ddaa0694b673fa754e1f80b20cb0bbc",
-    "tests/step-up-and-authorizer.test.ts": "19ae3c53e65c6f44a0b0239a85617d1ff978deff85486baa2b4661c0215c4e82",
+    "tests/step-up-and-authorizer.test.ts": "0d2b1ac0cba39078bcb44fb8c4c3bbbb2e3f9077d643a8a193b224b7e2feed8b",
     "tests/step-up-gate.test.ts": "ac7c65fb2d59a4aa567e71c724059ebcac2df00bda99ffcb4d3e5e1f48a0b1a5",
     "tests/step-up-pg.test.ts": "aead7f2949212b45985ce3d8b73f2e6c09cb6341c758dd646f5d152c48246f7e",
     "tsconfig.json": "9f76fb6a13bbc24cdb727ca6190d793c9afe8dbd1b827c563976e40184da0177"
