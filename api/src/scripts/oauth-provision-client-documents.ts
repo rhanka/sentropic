@@ -147,3 +147,110 @@ const upsertClientDocumentRow = async (
     target: oauthClients.clientId,
   });
 };
+
+export interface OAuthClientDocumentProvisionResult {
+  clientId: string;
+  decision: string;
+}
+
+const envFlag = (source: NodeJS.ProcessEnv, args: string[], flag: string, envName: string): string | null => {
+  const fromArgs = args.find((arg) => arg.startsWith(`${flag}=`))?.slice(flag.length + 1);
+  return fromArgs ?? source[envName] ?? null;
+};
+
+/**
+ * Reconcile every allowlist entry once. A failed fetch or validation leaves the
+ * stored row untouched and is reported; a changed digest or an unmanaged row is
+ * reported with the digest to present back, and writes nothing.
+ */
+export const provisionOAuthClientDocuments = async (
+  source: NodeJS.ProcessEnv = process.env,
+  options: { adoptClientId?: string | null; args?: string[]; disableWithdrawn?: boolean; promoteDigest?: string | null } = {},
+): Promise<{ failures: string[]; results: OAuthClientDocumentProvisionResult[] }> => {
+  const args = options.args ?? [];
+  const entries = parseOAuthClientDocumentsAllowlist(source[OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_ENV]);
+  const adoptClientId = options.adoptClientId ?? envFlag(source, args, '--adopt', 'OAUTH_CIMD_ADOPT_CLIENT_ID');
+  const promoteDigest = options.promoteDigest ?? envFlag(source, args, '--promote-digest', 'OAUTH_CIMD_PROMOTE_DIGEST');
+  const results: OAuthClientDocumentProvisionResult[] = [];
+  const failures: string[] = [];
+  const reconcileEntry = async (entry: OAuthClientDocumentAllowlistEntry): Promise<void> => {
+    const stored = await readStoredClient(entry.clientId);
+    const validated: ValidatedOAuthClientDocument = validateOAuthClientDocument(
+      await fetchOAuthClientDocument(entry.documentUrl), entry,
+    );
+    const decision = decideOAuthClientDocumentReconcile({
+      adoptClientId,
+      entry,
+      promoteDigest,
+      stored: toStoredDocumentState(stored),
+      validated,
+    });
+    if (decision === 'review_required' || decision === 'refuse_unmanaged') {
+      failures.push(`${entry.clientId}: ${decision} (digest ${validated.digest})`);
+      results.push({ clientId: entry.clientId, decision });
+      return;
+    }
+    const values = buildOAuthClientRegistration(buildOAuthClientDocumentRegistrationEnv(entry, validated));
+    if (decision === 'adopt' && stored) {
+      console.log(`Adopting ${entry.clientId}; policy changes:`);
+      for (const line of describePolicyDiff(stored, values)) console.log(line);
+    }
+    await upsertClientDocumentRow(values, stored, {
+      checkedAt: new Date(),
+      digest: validated.digest,
+      documentUrl: entry.documentUrl,
+    });
+    results.push({ clientId: entry.clientId, decision });
+  };
+  for (const entry of entries) {
+    try {
+      await reconcileEntry(entry);
+    } catch (error) {
+      failures.push(`${entry.clientId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (options.disableWithdrawn) {
+    const approved = new Set(entries.map((entry) => entry.clientId));
+    const managed = await db.select(STORED_COLUMNS).from(oauthClients)
+      .where(isNotNull(oauthClients.clientMetadataDocumentUrl));
+    for (const row of managed) {
+      if (approved.has(row.clientId)) continue;
+      const values = buildOAuthClientRegistration(buildDisabledOAuthClientDocumentEnv(row));
+      await upsertClientDocumentRow(values, row, {
+        checkedAt: new Date(),
+        digest: row.clientMetadataDocumentDigest,
+        documentUrl: row.clientMetadataDocumentUrl,
+      });
+      results.push({ clientId: row.clientId, decision: 'disable' });
+    }
+  }
+  return { failures, results };
+};
+
+const main = async (): Promise<void> => {
+  const args = process.argv.slice(2);
+  const { failures, results } = await provisionOAuthClientDocuments(process.env, {
+    args,
+    disableWithdrawn: args.includes('--disable-withdrawn'),
+  });
+  for (const result of results) console.log(`${result.clientId}: ${result.decision}`);
+  if (results.length === 0 && failures.length === 0) {
+    console.log('Client document allowlist is empty: nothing to provision.');
+  }
+  for (const failure of failures) console.error(`FAILED ${failure}`);
+  if (failures.length > 0) process.exitCode = 1;
+};
+
+const entrypoint = process.argv[1];
+const invokedDirectly = entrypoint !== undefined && import.meta.url === pathToFileURL(entrypoint).href;
+
+if (invokedDirectly) {
+  try {
+    await main();
+  } catch (error) {
+    console.error('Failed to provision client document rows:', error);
+    process.exitCode = 1;
+  } finally {
+    await pool.end();
+  }
+}
