@@ -9,7 +9,7 @@
   import type { ReaderFollowState } from '../reader-follow.ts';
   import { commentOriginContext, type CommentOriginView } from '../comment-labels.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
-  import { geometrySource, locate, tableIndex } from './geometry.ts';
+  import { geometrySource, locate, refreshedNear, tableIndex } from './geometry.ts';
   import { describe, hoverLabel } from './labels.ts';
   import Toolbar from './Toolbar.svelte';
   import Overlay from './Overlay.svelte';
@@ -119,7 +119,12 @@
   const selectedId = $derived(hoveredId ?? (panelOpen ? activeId : null));
   const active = $derived(selectedId ? anchors.get(selectedId) : undefined);
   const watching = $derived(!!tool || anchors.size > 0);
-  const draftItems = $derived(pick?.near && !locate(items,pick.anchor) ? pick.near : items);
+  // The editor keeps its gesture neighbours, but carried to the picked
+  // element's current place once the frame tracks it (see refreshedNear).
+  const draftItems = $derived.by(() => {
+    if (!pick?.near) return items;
+    return locate(pick.near,pick.anchor) ? refreshedNear(items,pick.near,pick.anchor) ?? items : items;
+  });
   setContext('pages-panel', {
     get pageLabel() { return pageLabel; },
     registerPage: (open: () => void) => {
@@ -272,19 +277,21 @@
     };
   });
   $effect(() => {
-    // A parked or reopened block is asked for too: on a page over 96 blocks
-    // the frame reports only asked-for blocks, so without this its draft
-    // would be declared gone (or lose its outline) while still on screen.
-    // A fresh pick is the exception: it already carries its nearby blocks,
-    // and asking for its anchor would switch « Modifier la sélection »
-    // from those neighbours to the known blocks alone.
-    const reopened = !!pick && !pick.near;
-    port?.watch(watching || !!parked || reopened, [...anchors.values(), ...(parked ? [parked.anchor] : []),
-      ...(reopened && pick ? [pick.anchor] : [])].flatMap(anchor =>
+    // A parked, reopened or fresh block is asked for too: on a page over 96
+    // blocks the frame reports only asked-for blocks, so without this its
+    // draft would be declared gone (or lose its outline) while still on
+    // screen. A fresh pick also needs it: tracked blocks are what the
+    // frame refreshes on scroll, resize and viewport change, and without
+    // its anchor the selection outline would stay at the gesture's place
+    // while the page moves under it. The editor still lists the pick's
+    // nearby blocks (draftItems), now carried along by refreshedNear.
+    const asked = watching || !!parked || !!pick;
+    port?.watch(asked, [...anchors.values(), ...(parked ? [parked.anchor] : []),
+      ...(pick ? [pick.anchor] : [])].flatMap(anchor =>
       anchor.elements.map(ref=>({...ref,block:anchor.kind==='block'}))));
     // With the watch off the frame forgets its tracked blocks; forget the
     // positions here too, so a reopened panel cannot outline at stale places.
-    if (!watching && !parked && !reopened) items = [];
+    if (!asked) items = [];
   });
   $effect(() => {
     if (!canWrite || !panelOpen || (pick && source && pick.anchor.context.version !== source.release)) {
