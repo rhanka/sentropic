@@ -2,16 +2,18 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { portfolioDesk } from './fixtures/portfolio/desk.ts';
+import { seatIn } from './portfolio-path.test.ts';
 
 const [orchard, quay] = ['01JGAAAAAAAAAAAAAAAAAAAAAA', '01JGCCCCCCCCCCCCCCCCCCCCCC'];
 const repoId = '01JGBBBBBBBBBBBBBBBBBBBBBB';
 const placed = ['portfolioId', 'portfolioName', 'portfolioOrder', 'repoId', 'repoOrder', 'workspaceLabel', 'role'] as const;
 
 /** One Claude session that holds the seat of the garden, and one terminal beside it. */
-function garden(t: TestContext) {
+async function garden(t: TestContext) {
   const desk = portfolioDesk(t);
   const folder = desk.folder('garden');
-  const lead = desk.share('one', 'Water the plants', 'claude', desk.process(folder, 'conversation-one'));
+  const seat = await seatIn(t, folder, 'h2a-one', 'conversation-one');
+  const lead = desk.share('h2a-one', 'Water the plants', 'claude', seat.pid);
   const beside = desk.share('two', 'Sharpen the tools', 'codex', desk.process(folder));
   let revision = 0;
   const save = ({ name = 'Orchard', portfolioId = orchard, role = 'CONDUCTOR', yes = true } = {}) => desk.save({
@@ -20,11 +22,11 @@ function garden(t: TestContext) {
     workspaces: [{ id: repoId, portfolioId, label: 'garden', order: 0, active: true, folder,
       seats: [{ role, conversationId: 'conversation-one' }] }] });
   const row = (sid: string) => desk.rows().find(item => item.sid === sid);
-  return { desk, lead, beside, save, row };
+  return { desk, lead, beside, save, row, seat };
 }
 
 test('a new name, a move and a new role reach the open page, and all of it goes with the yes or the record', async t => {
-  const { desk, lead, beside, save, row } = garden(t);
+  const { desk, lead, beside, save, row, seat } = await garden(t);
   save();
   desk.start();
   await desk.until('the first place', () => row(lead)?.role === 'conductor' && desk.shows('Orchard'));
@@ -33,6 +35,7 @@ test('a new name, a move and a new role reach the open page, and all of it goes 
   save({ name: 'Grove', portfolioId: quay });
   await desk.until('the move', () => row(lead)?.portfolioId === quay && row(beside)?.portfolioOrder === 1 && desk.shows('Quay'));
   save({ name: 'Grove', portfolioId: quay, role: 'EXECUTIF' });
+  seat.release();
   await desk.until('the new role', () => row(lead)?.role === 'executif' && desk.shows('executif · Water the plants'));
 
   const bare = () => [lead, beside].every(sid => row(sid) && placed.every(key => row(sid)![key] === undefined));
@@ -45,7 +48,7 @@ test('a new name, a move and a new role reach the open page, and all of it goes 
 });
 
 test('a false value costs its field, never the session, which still opens', async t => {
-  const { desk, lead, beside, save, row } = garden(t);
+  const { desk, lead, beside, save, row } = await garden(t);
   desk.says.row = said => said.sessionId !== lead || !said.portfolioId ? said : { ...said, portfolioId: '/home/example', repoId: 4,
     role: 'two\nlines', parentSid: lead, canSend: 'yes', canAnswer: 1, canRead: null };
   save();
@@ -66,13 +69,15 @@ test('a false value costs its field, never the session, which still opens', asyn
 test('two hundred rows with every field at its limit cross the link and reach the page whole', async t => {
   const desk = portfolioDesk(t);
   const folder = desk.folder('garden');
+  const seat = await seatIn(t, folder, 'h2a-plot-0', 'conversation-one');
   const pid = desk.process(folder, 'conversation-one');
   const names = Array.from({ length: 200 }, (_, index) =>
     `Task ${String(index).padStart(3, '0')}: prune every tree of the old orchard near a silent lake`);
   const [portfolioName, label] = ['The large orchard behind the harbour with its lake and its mills',
     'A garden with a wall, one gate, four paths and a well in the sun'];
   assert.ok([...names, portfolioName, label].every(name => Buffer.byteLength(name) === 64));
-  const sids = names.map((name, index) => desk.share(`plot-${index}`, name, 'claude', pid));
+  const sids = names.map((name, index) => index === 0 ? desk.share('h2a-plot-0', name, 'claude', seat.pid)
+    : desk.share(`plot-${index}`, name, 'claude', pid));
   desk.save({ version: 1, revision: 1, namesAllowedAt: '2026-01-01T00:00:00.000Z',
     portfolios: [{ id: orchard, name: portfolioName, order: 999 }],
     workspaces: [{ id: repoId, portfolioId: orchard, label, order: 999, active: true, folder,
@@ -81,12 +86,12 @@ test('two hundred rows with every field at its limit cross the link and reach th
   const long = '01234567-89ab-cdef-0123-456789abcdef';
   const full = { generation: long, incarnation: long, canSend: false, canAnswer: false, canRead: false, parentSid: 'p-' + 'a'.repeat(32) };
   desk.says.row = row => ({ ...row, ...full });
-  // The places are known before the link: its first list is the largest.
-  desk.catalogue.startWatch(() => {});
-  await desk.until('the places are known', () => desk.catalogue.getProjection()?.rows.filter((row: { role?: string }) => row.role).length === 200);
-  desk.catalogue.stopWatch();
   desk.start();
-  await desk.until('every row is on the page', () => desk.rows().length === 200 && desk.shows(portfolioName));
+  await desk.until('the places are known', () => {
+    const rows = desk.rows();
+    return rows.length === 200 && rows.filter(row => row.role === 'mandataire').length === 199 &&
+      rows.some(row => row.sid === sids[0] && row.role === 'conductor') && desk.shows(portfolioName);
+  });
 
   for (const frames of [desk.sent, desk.shown] as Record<string, unknown>[][]) {
     const end = frames.findLast(({ t: type }) => type === 'cat.snapshot.end')!;
@@ -98,7 +103,7 @@ test('two hundred rows with every field at its limit cross the link and reach th
     assert.deepEqual(rows.map(({ sid }) => sid).sort(), [...sids].sort());
     for (const row of rows) {
       assert.partialDeepStrictEqual(row, { ...full, name: names[sids.indexOf(row.sid as string)], portfolioId: orchard, portfolioName,
-        portfolioOrder: 999, repoId, repoOrder: 999, workspaceLabel: label, role: 'mandataire' });
+        portfolioOrder: 999, repoId, repoOrder: 999, workspaceLabel: label, role: row.sid === sids[0] ? 'conductor' : 'mandataire' });
     }
   }
   assert.equal(desk.sent.some(({ t: type }) => type === 'err'), false);

@@ -63,6 +63,7 @@
   - [x] Verify refresh, failure and contested claims with distinct agent and tool identities.
   - [x] Include the seat worker in Remote's compiled workstation entry point.
   - [x] Document reconnect behavior after an agent restart.
+  - [x] Use a journal seat in `portfolio-path.test.ts` and `portfolio-path-limits.test.ts` while preserving the placement and frame assertions.
 - [ ] **Version and final validation**
   - [x] Align published package metadata, pins and packaging fixture locks.
   - [x] Run targeted workstation checks.
