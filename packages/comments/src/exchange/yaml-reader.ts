@@ -4,6 +4,7 @@ import { bytes, fieldPath } from './validation.js';
 import { writeExchange } from './yaml-writer.js';
 
 type Frame = { value: Record<string, unknown> | unknown[]; rule: Rule; path: string; indent: number };
+const maxIntegerDigits = String(Number.MAX_SAFE_INTEGER).length;
 
 function scalar(rule: Rule, input: string, path: string, line: number): unknown {
   if (rule.kind === 'string') {
@@ -12,7 +13,8 @@ function scalar(rule: Rule, input: string, path: string, line: number): unknown 
     catch { throw new ExchangeError('not-allowed', path, line); }
   }
   if (!/^[A-Za-z0-9./:-]+$/.test(input)) throw new ExchangeError('not-allowed', path, line);
-  if (rule.kind === 'number') return /^(?:0|[1-9]\d*)$/.test(input) ? Number(input) : input;
+  if (rule.kind === 'number')
+    return input.length <= maxIntegerDigits && /^(?:0|[1-9]\d*)$/.test(input) ? Number(input) : input;
   if (rule.kind === 'true') return input === 'true' ? true : input;
   return input;
 }
@@ -87,7 +89,7 @@ export function readExchange(input: string | Uint8Array): ExchangeFile {
       frame.value[key] = value;
       try { rule.check(value, path); }
       catch (error) {
-        if (error instanceof ExchangeError) throw new ExchangeError(error.code, error.field, line);
+        if (error instanceof ExchangeError) throw new ExchangeError(error.code, error.path, line);
         throw error;
       }
     }
@@ -96,10 +98,10 @@ export function readExchange(input: string | Uint8Array): ExchangeFile {
   if (!seenFormat) throw new ExchangeError('not-comments', 'format');
   try { validateExchange(root); }
   catch (error) {
-    if (!(error instanceof ExchangeError) || !error.field) throw error;
-    let path = error.field;
+    if (!(error instanceof ExchangeError) || !error.path) throw error;
+    let path = error.path;
     while (path && !lines.has(path)) path = path.replace(/(?:\.[^.[\]]+|\[\d+\]|^[^.[]+)$/, '');
-    throw new ExchangeError(error.code, error.field, lines.get(path) ?? source.length);
+    throw new ExchangeError(error.code, error.path, lines.get(path) ?? lines.get('output') ?? 1);
   }
   writeExchange(root);
   return root;

@@ -12,10 +12,10 @@ export type ExchangeErrorCode =
 export class ExchangeError extends Error {
   constructor(
     readonly code: ExchangeErrorCode,
-    readonly field?: string,
+    readonly path?: string,
     readonly line?: number,
   ) {
-    super([code, line === undefined ? undefined : 'Line ' + line, field].filter(Boolean).join(' — '));
+    super([code, line === undefined ? undefined : 'Line ' + line, path].filter(Boolean).join(' — '));
     this.name = 'ExchangeError';
   }
 }
@@ -63,7 +63,8 @@ export interface LocatedPlace {
 export interface ImportPlan {
   file: ExchangeFile; otherDocument: boolean; same: number; added: string[]; changed: string[];
   deleted: string[]; own: string[]; lost: string[];
-  different: { id: string; kept: string; other: string }[];
+  states: { id: string; from: ExchangeThread['state']; to: ExchangeThread['state'] }[];
+  different: { id: string; kind: 'message' | 'thread'; kept: string; other: string }[];
 }
 export interface StorageLike {
   getItem(key: string): string | null;

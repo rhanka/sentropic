@@ -104,8 +104,8 @@ export function openLocalComments(options: LocalCommentsOptions): LocalComments 
     plan(input, view) {
       const file = readExchange(input);
       const foreign = file.document.id !== document.id;
-      const target = foreign ? other(file.document.id) : sync();
-      const plan = planImport(target?.file ?? current().file, file, target?.key ?? current().key, view);
+      const target = foreign ? store.sync(file.document, false) : sync();
+      const plan = planImport(target.file, file, target.key, view);
       return { ...plan, otherDocument: foreign };
     },
     apply(plan, accept) {

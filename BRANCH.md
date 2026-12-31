@@ -17,6 +17,8 @@
   - `packages/cluster-mesh/tests/fixtures/train.ts`
   - `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package*.json`
+  - `packages/cluster-mesh/tests/packaging/prepare.sh`
+  - `packages/cluster-mesh/tests/packaging/prepare-artifacts.spec.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -56,3 +58,10 @@
   - [x] Bump the package and align version references.
   - [x] Open the labelled draft pull request and start CI.
   - [ ] Record the final GitHub verdict in the build report.
+- [ ] **Lot S3B — Exchange review**
+  - [x] Require consent for existing thread state changes and use the target document identity.
+  - [ ] Restore damaged copies and handle erasure before the storage event.
+  - [ ] Require browser provenance for structured decisions and preserve historical markers.
+  - [ ] Align exchange validation, answer history, and document-set localization.
+  - [ ] Reuse the UTF-8 encoder.
+  - [ ] Qualify exchange examples and the selected consumer tuple for comments 0.6.0.
