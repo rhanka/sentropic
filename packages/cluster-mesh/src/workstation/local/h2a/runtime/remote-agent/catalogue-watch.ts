@@ -47,7 +47,8 @@ import { provenHere } from "../../../../conversation/adapters/qualified.js";
 import { readLoops } from "../../../../conversation/pane-loops.js";
 import { preparePane, readPane, sweepPane } from "../../../../conversation/pane-file.js";
 import { LiveTextFiles } from "../../../../conversation/live-files.js";
-import { PLACEMENT_MAX_ROWS, placeSessions, type SessionFacts } from "../../../../portfolio/placement.js";
+import { PLACEMENT_MAX_ROWS, placeSessions, portfolioWorkspaceOf, type SessionFacts } from "../../../../portfolio/placement.js";
+import { SeatReader } from "../../../../portfolio/seats.js";
 import { SessionFactsReader } from "../../../../portfolio/session-facts.js";
 import { readPortfolioRecord } from "../../../../portfolio/store.js";
 import { rowAbilities } from "./row-abilities.js";
@@ -328,6 +329,7 @@ export function createCatalogueProjector(
   const bindings: SummaryBindings = new Map();
   const memories = new Map<string, RowMemory>();
   const sessionFacts = new SessionFactsReader(root, env ?? process.env);
+  const seats = new SeatReader(root, env ?? process.env);
   const liveText = new LiveTextFiles(env ?? process.env);
   const answersAllowed = (shareRevision: string) => (!kept || kept.ok) && !returned.has(shareRevision);
 
@@ -370,9 +372,24 @@ export function createCatalogueProjector(
   }
 
   function placeRows(rows: CatalogueSessionRow[], record: ReturnType<typeof portfolioOf>,
-    grants: ReadonlyMap<string, StoredShareOptInEntry>, toolOf: (row: CatalogueSessionRow) => string | undefined): CatalogueSessionRow[] {
-    if (rows.length > PLACEMENT_MAX_ROWS) return rows;
-    const placed = placeSessions(record, rows.map(row => memoryOf(row).facts ?? { sid: row.sessionId }));
+    grants: ReadonlyMap<string, StoredShareOptInEntry>, toolOf: (row: CatalogueSessionRow) => string | undefined,
+    natives: ReadonlyMap<string, readonly RemoteNativeSessionSnapshot[]>): CatalogueSessionRow[] {
+    if (rows.length > PLACEMENT_MAX_ROWS) {
+      seats.clear();
+      return rows;
+    }
+    const facts = rows.map(row => memoryOf(row).facts ?? { sid: row.sessionId });
+    const seatRows = record ? rows.flatMap((row, index) => {
+      const item = facts[index]!;
+      const target = privateIndex.get(row.sessionId);
+      if (!item.folder || !target || target.ambiguous || finished.matches(row) || row.instanceStatus === "revoked") return [];
+      const native = natives.get(target.nativeId);
+      if (native?.length !== 1 || native[0]?.status !== "running" || !native[0].pid) return [];
+      const repo = portfolioWorkspaceOf(record.workspaces, item);
+      return [{ sid: row.sessionId, nativeId: target.nativeId, pid: native[0].pid, identity: memoryOf(row).identity,
+        folder: item.folder, repoFolder: repo?.folder, labelled: Boolean(row.workspaceLabel) }];
+    }) : [];
+    const placed = placeSessions(record, facts, seats.collect(seatRows));
     // What the page can do names nothing, so it needs no yes.
     return rows.map(row => {
       const { allowed, installed, plugin } = memoryOf(row);
@@ -985,7 +1002,7 @@ export function createCatalogueProjector(
     });
     const record = portfolioOf(visibleRows);
     if (isNativePoll) readFacts(visibleRows, record, nativesById, toolForRow);
-    const projection = finished.bound(placeRows(visibleRows, record, grantsBySid, toolForRow));
+    const projection = finished.bound(placeRows(visibleRows, record, grantsBySid, toolForRow, nativesById));
     if (options.automatic && shareRes.ok) {
       const visible = new Set(projection.rows.filter(row => row.operable && row.shareRevision).map(row => row.sessionId));
       const count = shareRes.file.entries.filter(entry => !visible.has(entry.sid)).length;
@@ -1181,6 +1198,7 @@ export function createCatalogueProjector(
   }
 
   function stopWatch(): void {
+    seats.clear();
     checked = !options.automatic;
     withheld = undefined;
     noNative = false;

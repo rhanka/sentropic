@@ -11,6 +11,7 @@ export interface SeatRow {
   readonly identity: string;
   readonly folder: string;
   readonly repoFolder?: string;
+  readonly labelled: boolean;
 }
 
 export interface SeatReading {
@@ -19,14 +20,14 @@ export interface SeatReading {
 }
 
 export interface SeatPlacement {
-  readonly repoId: string;
+  readonly repoId?: string;
   readonly conducts: boolean;
 }
 
 type Reading = Map<string, SeatReading>;
 type ReadSeats = (rows: readonly SeatRow[], signal: AbortSignal) => Promise<Reading>;
 const REFRESH_MS = 30_000;
-const keyOf = (row: SeatRow) => JSON.stringify([row.nativeId, row.pid, row.identity, row.folder, row.repoFolder]);
+const keyOf = (row: SeatRow) => JSON.stringify([row.nativeId, row.pid, row.identity, row.folder, row.repoFolder, row.labelled]);
 
 function workerReader(root: string, env: NodeJS.ProcessEnv): ReadSeats {
   return (rows, signal) => new Promise((resolve, reject) => {
@@ -101,11 +102,11 @@ export class SeatReader {
           return;
         }
         this.snapshotAt = now;
-        this.snapshot = new Map([...keys].flatMap(([sid, key]) => {
+        this.snapshot = new Map(rows.flatMap(({ sid, labelled }) => {
           const seat = reading.get(sid);
           if (!seat) return [];
-          const repoId = digestUlid(createHmac('sha256', this.key).update(seat.repository).digest());
-          return [[sid, { key, placement: { repoId, conducts: seat.conducts } }]];
+          const repo = labelled ? { repoId: digestUlid(createHmac('sha256', this.key).update(seat.repository).digest()) } : {};
+          return [[sid, { key: keys.get(sid)!, placement: { ...repo, conducts: seat.conducts } }]];
         }));
       }).catch(() => {
         if (!pending.signal.aborted) this.snapshot.clear();

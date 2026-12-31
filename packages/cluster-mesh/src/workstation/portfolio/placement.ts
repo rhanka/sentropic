@@ -1,5 +1,6 @@
 /** Where a session stands: a pure join of the private record and the facts of the live sessions. */
 import type { PortfolioRecord, PortfolioWorkspace } from './record.js';
+import type { SeatPlacement } from './seats.js';
 
 /** Private facts of one session of the list. Only `sid` and `parentSid` may leave the workstation. */
 export interface SessionFacts {
@@ -29,7 +30,7 @@ export const PLACEMENT_MAX_ROWS = 200;
 
 const SID = /^[np]-[0-9a-f]{32}$/;
 
-function home(workspaces: readonly PortfolioWorkspace[], { folder, gitId }: SessionFacts): PortfolioWorkspace | undefined {
+export function portfolioWorkspaceOf(workspaces: readonly PortfolioWorkspace[], { folder, gitId }: SessionFacts): PortfolioWorkspace | undefined {
   let best: PortfolioWorkspace | undefined;
   for (const item of workspaces) {
     if ((folder === item.folder || folder?.startsWith(`${item.folder}/`)) &&
@@ -45,21 +46,23 @@ function home(workspaces: readonly PortfolioWorkspace[], { folder, gitId }: Sess
  * empty without a readable record, without the owner's yes, or above 200 rows.
  */
 export function placeSessions(record: PortfolioRecord | null | undefined,
-  facts: readonly SessionFacts[]): ReadonlyMap<string, SessionPlacement> {
+  facts: readonly SessionFacts[], seats?: ReadonlyMap<string, SeatPlacement>): ReadonlyMap<string, SessionPlacement> {
   const placed = new Map<string, SessionPlacement>();
   if (!record?.namesAllowedAt || facts.length > PLACEMENT_MAX_ROWS) return placed;
   const portfolios = new Map(record.portfolios.map(item => [item.id, item]));
   const sids = new Set(facts.map(item => item.sid));
   for (const item of facts) {
-    const repo = home(record.workspaces, item);
+    const repo = portfolioWorkspaceOf(record.workspaces, item);
     const portfolio = repo && portfolios.get(repo.portfolioId);
-    const seat = item.conversationId === undefined ? undefined
-      : repo?.seats.find(value => value.conversationId === item.conversationId);
+    const seat = seats?.get(item.sid);
+    const role = seat?.conducts ? 'conductor' : repo?.seats.find(value =>
+      value.conversationId === item.conversationId && value.role.toLowerCase() !== 'conductor')?.role.toLowerCase();
     const parent = item.parentSid;
     const placement: SessionPlacement = {
       ...(portfolio ? { portfolioId: portfolio.id, portfolioName: portfolio.name, portfolioOrder: portfolio.order } : {}),
-      ...(repo ? { repoId: repo.id, repoOrder: repo.order, workspaceLabel: repo.label } : {}),
-      ...(seat ? { role: seat.role.toLowerCase() } : {}),
+      ...(repo ? { repoId: repo.id, repoOrder: repo.order, workspaceLabel: repo.label }
+        : seat?.repoId ? { repoId: seat.repoId } : {}),
+      ...(role ? { role } : {}),
       ...(parent && parent !== item.sid && SID.test(parent) && sids.has(parent) ? { parentSid: parent } : {}),
     };
     if (Object.keys(placement).length > 0) placed.set(item.sid, placement);
