@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { Plugin } from 'esbuild';
 
 // The components that packages/auth-ui/src imports from the design system.
-const used = ['Alert', 'Button', 'Card', 'Input', 'Typography'];
+const used = ['Alert', 'Button', 'Card', 'Collapsible', 'Input', 'Typography'];
 
 /** Bundle the used components alone: the library index would compile every component of the library. */
 export const designSystemParts: Plugin = {

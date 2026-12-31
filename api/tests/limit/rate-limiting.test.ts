@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { describe, it, expect } from 'vitest';
 import { httpRequest } from '../utils/test-helpers';
 import { generateTestVerificationToken } from '../utils/auth-helper';
@@ -29,7 +30,7 @@ describe('Rate Limiting Tests', () => {
     }
     // Make multiple rapid requests to trigger rate limiting
     const responses = [];
-    for (let i = 0; i < 15; i++) { // More than the 10 limit
+    for (let i = 0; i < 121; i++) { // More than the shared 120 per minute limit
       const response = await httpRequest('/api/v1/auth/login/options', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -46,55 +47,52 @@ describe('Rate Limiting Tests', () => {
     expect(rateLimitedResponses.length).toBeGreaterThan(0);
   });
 
-  it('should enforce rate limiting on auth register options', async () => {
+  it('should refuse register options without proof, without rate limiting them', async () => {
     if (process.env.DISABLE_RATE_LIMIT && process.env.DISABLE_RATE_LIMIT !== 'false' && process.env.DISABLE_RATE_LIMIT !== '0') {
       return;
     }
-    // Make multiple rapid requests to trigger rate limiting
-    // Note: For new users, we need verification tokens, but rate limiting is checked first
     const responses = [];
-    for (let i = 0; i < 5; i++) { // More than the 3 limit
-      const email = `test${i}@example.com`;
-      // First request should trigger rate limiting check (even without token)
+    for (let i = 0; i < 5; i++) {
       const response = await httpRequest('/api/v1/auth/register/options', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email,
-        }),
+        body: JSON.stringify({ email: `test${i}@example.com` }),
       });
       responses.push(response);
-      
-      // Small delay to ensure requests are processed
-      await new Promise(resolve => setTimeout(resolve, 10));
     }
-    
-    // Should get some 429 responses due to rate limiting (3 per hour limit)
-    // OR 403 responses for missing verification token
-    const rateLimitedResponses = responses.filter(res => res.status === 429 || res.status === 403);
-    expect(rateLimitedResponses.length).toBeGreaterThan(0);
+
+    // No proof means 403 every time; the shared caps are far from exhausted.
+    for (const response of responses) {
+      expect(response.status).toBe(403);
+      const body = await response.json();
+      expect(body.error.code).toBe('email_verification_required');
+    }
+    expect(responses.filter(res => res.status === 429)).toHaveLength(0);
   });
 
   it('should enforce rate limiting on magic link requests', async () => {
     if (process.env.DISABLE_RATE_LIMIT && process.env.DISABLE_RATE_LIMIT !== 'false' && process.env.DISABLE_RATE_LIMIT !== '0') {
       return;
     }
-    // Make multiple rapid requests to trigger rate limiting
+    // One mailbox: the per-mailbox mail quota admits 3 mails per 10 minutes.
+    // A new one for each run, so the suite can run again on the same database.
+    const email = `limited-${randomUUID()}@example.com`;
     const responses = [];
-    for (let i = 0; i < 5; i++) { // More than the 3 limit
+    for (let i = 0; i < 5; i++) {
       const response = await httpRequest('/api/v1/auth/magic-link/request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: `test${i}@example.com` }),
+        body: JSON.stringify({ email }),
       });
       responses.push(response);
-      
-      // Small delay to ensure requests are processed
-      await new Promise(resolve => setTimeout(resolve, 10));
     }
-    
-    // Should get some 429 responses due to rate limiting (3 per 15 minutes)
-    const rateLimitedResponses = responses.filter(res => res.status === 429);
-    expect(rateLimitedResponses.length).toBeGreaterThan(0);
+
+    expect(responses.slice(0, 3).map(res => res.status)).toEqual([200, 200, 200]);
+    const refused = responses.slice(3);
+    expect(refused.map(res => res.status)).toEqual([429, 429]);
+    const body = await refused[0]!.json();
+    expect(body.error.code).toBe('rate_limited');
+    expect(body.error.retryAfterSeconds).toBeGreaterThan(0);
+    expect(body.error.retryAfterSeconds).toBeLessThanOrEqual(600);
   });
 });

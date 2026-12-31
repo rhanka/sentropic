@@ -9,6 +9,7 @@
   import { Alert, Button, Typography } from '@sentropic/design-system-svelte';
   import {
     createDefaultAuthUiLabels,
+    formatRateLimitedError,
     type AuthUiError,
     type AuthUiFederationProvider,
     type AuthUiLabels,
@@ -89,7 +90,9 @@
       await onUnlink?.(identity);
     } catch (cause) {
       const authError = cause as AuthUiError;
-      error = authError?.message || resolvedLabels.identitiesErrorUnlink;
+      error = authError?.code === 'rate_limited'
+        ? formatRateLimitedError(resolvedLabels, authError.retryAfterSeconds)
+        : authError?.message || resolvedLabels.identitiesErrorUnlink;
       onError?.(authError);
     }
   }

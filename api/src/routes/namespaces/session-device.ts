@@ -1,6 +1,10 @@
 import type { DeviceRouteHandlers } from '@sentropic/cluster-mesh';
 import { z } from 'zod';
 import { logger } from '../../logger';
+import { env } from '../../config/env';
+import {
+  createFixedWindowCounter, createRefusalLogger, registerRateLimitedBody, type RateLimitHit,
+} from '../../middleware/auth-rate-limiters';
 import { findSessionUser } from '../../services/auth/session-adapter';
 import { clusterMeshAdapter } from '../../services/cluster-mesh-adapter';
 import { createSession, validateSession } from '../../services/session-manager';
@@ -12,6 +16,16 @@ const approveSchema = z.object({
   device_name: z.string().min(1).max(100).optional(),
 });
 const DEVICE_CODE_TTL_SEC = 10 * 60;
+
+/** Guessing budget for the PAIR code, per verified account, counted after session validation. */
+export const DEVICE_APPROVAL_LIMIT_PER_10_MIN = 10;
+const deviceApprovalCounter = createFixedWindowCounter(10 * 60 * 1000);
+export const consumeDeviceApproval = (userId: string): RateLimitHit =>
+  env.DISABLE_RATE_LIMIT
+    ? { allowed: true, retryAfterSeconds: 0 }
+    : deviceApprovalCounter(userId, DEVICE_APPROVAL_LIMIT_PER_10_MIN);
+
+const logDeviceApprovalRefusal = createRefusalLogger('device_approval', 'Device approval refusal');
 
 export const sessionDeviceHandlers: DeviceRouteHandlers = {
   async issue(c) {
@@ -81,6 +95,12 @@ export const sessionDeviceHandlers: DeviceRouteHandlers = {
       const session = await validateSession(sessionToken);
       if (!session) return c.json({ error: 'Invalid or expired session' }, 401);
       const body = approveSchema.parse(await c.req.json().catch(() => ({})));
+      const gate = consumeDeviceApproval(session.userId);
+      if (!gate.allowed) {
+        const refusal = registerRateLimitedBody(gate.retryAfterSeconds);
+        logDeviceApprovalRefusal(gate);
+        return c.json(refusal, 429, { 'Retry-After': String(refusal.error.retryAfterSeconds) });
+      }
       const result = clusterMeshAdapter.devices.approveDeviceCode(
         body.user_code, session.userId, session.role, body.device_name,
       );
