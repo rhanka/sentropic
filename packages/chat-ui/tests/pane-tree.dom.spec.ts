@@ -214,7 +214,7 @@ it('keeps focus on the repository when a focused session becomes its lead or the
   const b = session('2');
   const view = render(PaneTree, { nodes: [repository([a, b])], expanded: ['repo'] });
   const line = view.container.querySelector('[data-row=repo]')!;
-  screen.getByRole('button', { name: a.label }).focus();
+  screen.getByRole('button', { name: /Sample session 1/ }).focus();
   await view.rerender({ nodes: [repository([b], a)], expanded: ['repo'], selectedKey: 'repo' });
   const before = screen.getByRole('button', { name: 'Sample repository', exact: true });
   await waitFor(() => expect(document.activeElement).toBe(before));
