@@ -343,7 +343,10 @@
   }
 
   function toolArmed() {
-    return capture?.toolArmed() === true || capture?.drafting() === true;
+    // A writer with the panel open is in comment mode even before the capture
+    // tool reports armed (the panel auto-arms it, and the legacy capture path
+    // has no tool of its own to report).
+    return capture?.toolArmed() === true || capture?.drafting() === true || (panelOpen && canWrite);
   }
 
   function resetProofs() {
@@ -636,6 +639,10 @@
       () => {
         const firstActivation = !reading;
         reading = true;
+        // The frame script is parsed long before the frame's load event settles
+        // (a slow resource can hold it): bind the proof port at activation so a
+        // click before that load already carries its proof.
+        if (publishedFrame) void ensureNavigationFrame(publishedFrame, true);
         if (firstActivation && access.commentsEnabled) {
           agentPresence.arm();
           startComments();
