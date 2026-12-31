@@ -48,6 +48,13 @@ const item = (kind: PaneItem['kind'], key: string, label: string): PaneItem => (
   kind, key, label, role: null, status: null, childCount: 0, pinned: false, own: null, decision: null, children: [],
 });
 
+interface Repository {
+  readonly name: string;
+  readonly away: boolean;
+  readonly rolesReported: boolean;
+  readonly claims: readonly string[];
+}
+
 /** Writes at the end of a row what its sign cannot say. */
 function markRow(button: HTMLButtonElement, mark: ChatSession['mark']) {
   let node = button.querySelector<HTMLElement>('.remote-mark');
@@ -73,6 +80,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
   let active: string | undefined;
   const folded = new Set<string>();
   let labels = new Map<string, string>();
+  const repositories = new Map<string, Repository>();
   /** The open session, or the topmost folded line above it. */
   function shown(nodes: PaneItem[]): string | null {
     for (const node of nodes) {
@@ -108,7 +116,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
   const hidden = new Set<string>();
   let tools = new Map<string, string>();
   const visible = (node: PaneItem) => inactive || node.key === active || !hidden.has(node.key);
-  // Each word is found anywhere on the way down to a session: its portfolio, its repository, its role, its title or its tool.
+  // Search across the portfolio, repository, role, title and tool of each session.
   function filter(nodes: PaneItem[], missing = fold(query).split(/\s+/).filter(Boolean)): PaneItem[] {
     return nodes.flatMap(node => {
       const said = fold([node.role, node.label, tools.get(node.key)].join(' '));
@@ -168,7 +176,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       if (collapsed().size !== before) pane.update({});
     }
     const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-session-id]:not([aria-disabled])'));
-    const target = buttons.find(b => b.dataset.sessionId === id) ?? buttons.find(b => b.dataset.sessionId === active) ?? buttons[0];
+      const target = buttons.find(b => b.dataset.sessionId === id) ?? buttons.find(b => b.dataset.sessionId === active) ?? buttons[0];
     target?.focus();
     return !!target;
   }
@@ -176,7 +184,8 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
     resetSearch() {
       if (query) { query = ''; pane.update({}); }
     },
-    assign(props: SessionListProperties) {
+    repository: (key: string) => repositories.get(key),
+    assign(props: SessionListProperties, away: (stationId: string | undefined) => boolean = () => false) {
       const nodes: PaneItem[] = [];
       const groups = new Map<string, PaneItem>();
       const next = new Map<string, string>();
@@ -187,6 +196,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       const focused = focusedButton?.dataset.sessionId;
       const focusedLine = focusedButton?.matches('[data-lead]') ? focusedButton.closest('[data-row]') : null;
       labels = new Map();
+      repositories.clear();
       hidden.clear();
       folios = new Map();
       function group(parent: PaneItem[], kind: 'shared' | 'portfolio' | 'workspace', identity: string, label: string) {
@@ -200,9 +210,12 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
         parent.push(node);
         return node;
       }
-      const sessions = new Map<string, { node: PaneItem; group: PaneItem; parentId?: string }>();
+      const sessions = new Map<string, { node: PaneItem; group: PaneItem; parentId?: string; claims: boolean }>();
+      const stations = new Map<PaneItem, string | undefined>();
+      const rows = props.groups.flatMap(({ sessions }) => sessions);
+      const roles = new Set(rows.filter(row => row.role).map(row => row.stationId));
       // Once a workstation has a portfolio, its other sessions are outside of them all.
-      const placed = new Set(props.groups.flatMap(({ sessions }) => sessions).filter(row => row.portfolioName).map(row => row.stationId));
+      const placed = new Set(rows.filter(row => row.portfolioName).map(row => row.stationId));
       let omitted = 0;
       for (const section of props.groups) {
         omitted += section.omittedCount ?? 0;
@@ -212,14 +225,13 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
             : group(nodes, 'shared', JSON.stringify([row.stationId]),
             [t(doc, placed.has(row.stationId) ? 'pane.outside' : 'pane.shared'), row.stationName].filter(Boolean).join(' · '));
           if (row.portfolioName && row.portfolioId) folios.set(station.key, row.portfolioId);
-          const published = typeof row.workspaceId === 'string' && row.workspaceId.trim() ? row.workspaceId : undefined;
-          // The verified workspace, else the repository that the workstation names by its identifier, else this share alone.
-          // Never use a path or the label as an identity.
-          const own = published ? null : row.repoId ? { repo: row.repoId } : row.id;
+          // A folder name groups rows for display when no repository ID was reported.
           const parent = row.workspaceName ? group(station.children, 'workspace',
-            JSON.stringify([station.key, 'workspace', published, own]), row.workspaceName) : station;
+            JSON.stringify([station.key, 'workspace', row.repoId ? { repo: row.repoId } : { folder: row.workspaceName }]), row.workspaceName) : station;
+          if (parent !== station) stations.set(parent, row.stationId);
+          const conductor = fold(row.role ?? '') === 'conductor';
           const session = item('agent', row.id, row.title);
-          session.role = row.role ?? null;
+          session.role = conductor ? null : row.role ?? null;
           if (row.status === 'finished' || row.status === 'idle' || row.unshared) hidden.add(row.id);
           const held = placed.has(row.stationId) && (row.status === 'blocked' || row.status === 'stuck');
           session.own = row.status === 'waiting' ? 'awaiting' : held ? 'blocking' : null;
@@ -236,7 +248,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
             paint(button, { ...row, title: line.label, agent: undefined, ...(row.mark?.text === row.note && { note: undefined }) }, props);
             markRow(button, row.mark);
             // The row cuts a long name: it is whole here, then what its sign says.
-            const title = repository ? row.title : [row.role, row.title].filter(Boolean).join(' · ');
+            const title = repository ? row.title : [session.role, row.title].filter(Boolean).join(' · ');
             const name = repository ? [line.label, title === line.label ? '' : title].filter(Boolean).join(' · ') : title;
             const state = row.mark?.alone ? row.mark.text : props.statusLabels[row.status ?? ''] ?? row.status;
             const said = [name, state].filter(Boolean).join(' · ');
@@ -261,12 +273,12 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
             } else delete button.dataset.below;
           };
           labels.set(row.id, row.title);
-          sessions.set(row.id, { node: session, group: parent, parentId: row.parentId });
+          sessions.set(row.id, { node: session, group: parent, parentId: row.parentId, claims: conductor && row.status !== 'finished' });
         }
       }
       // Resolve after collecting every row. A malformed cycle must never swallow a session.
-      const conductors = new Map<PaneItem, { node: PaneItem; target: PaneItem } | null>();
-      for (const { node, group, parentId } of sessions.values()) {
+      const conductors = new Map<PaneItem, { node: PaneItem; target: PaneItem }[]>();
+      for (const { node, group, parentId, claims } of sessions.values()) {
         // A parent counts in the same group only. What is wrong further up changes nothing for this session.
         const above = (id?: string) => { const found = id ? sessions.get(id) : undefined; return found?.group === group ? found : undefined; };
         const parent = above(parentId);
@@ -279,13 +291,32 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
         const target = parent && !looped ? parent.node : group;
         target.children.push(node);
         if (target.kind === 'agent') target.childCount = target.children.length;
-        if (group.kind === 'workspace' && fold(node.role ?? '') === 'conductor') {
-          conductors.set(group, conductors.has(group) ? null : { node, target });
-        }
+        if (claims && group.kind === 'workspace') conductors.set(group, [...(conductors.get(group) ?? []), { node, target }]);
       }
-      for (const [group, conductor] of conductors) {
-        if (!conductor) continue;
+      for (const [group, station] of stations) {
+        const claims = conductors.get(group) ?? [];
+        const offline = away(station);
+        const key = group.key + '-lead';
+        repositories.set(key, { name: group.label, away: offline, rolesReported: roles.has(station), claims: claims.map(({ node }) => node.key) });
+        const conductor = claims.length === 1 && claims[0].node.canOpen && !offline ? claims[0] : undefined;
+        if (!conductor) {
+          const lead = group.lead = item('agent', key, group.label);
+          hidden.add(key);
+          group.renderSession = button => {
+            const state = t(doc, offline ? 'repository.away' : 'repository.noConductor');
+            paint(button, { id: lead.key, title: group.label, status: 'unknown' }, props);
+            button.toggleAttribute('data-repository-away', offline);
+            const said = `${group.label} · ${state}`;
+            const below = !offline && collapsed().has(group.key) ? strongest(group.children.map(({ decision }) => decision)) : null;
+            if (below) button.dataset.below = below; else delete button.dataset.below;
+            button.setAttribute('aria-label', saidBelow(said, group.children, below, localeOf(doc)));
+            button.removeAttribute('aria-describedby');
+            button.title = state;
+          };
+          continue;
+        }
         const { node, target } = conductor;
+        node.role = 'conductor';
         target.children.splice(target.children.indexOf(node), 1);
         if (target.kind === 'agent') target.childCount = target.children.length;
         group.children.push(...node.children);
@@ -295,7 +326,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
         group.renderSession = node.renderSession;
       }
       // With a portfolio, every line has a place that no state changes. Without one, the sessions that wait come first.
-      const rank = ({ kind, role }: PaneItem) => fold(role ?? '') === 'conductor' ? 0 : ['portfolio', 'workspace', 'agent', 'shared'].indexOf(kind) + 1;
+      const rank = ({ kind }: PaneItem) => ['portfolio', 'workspace', 'agent', 'shared'].indexOf(kind);
       const collator = new Intl.Collator(localeOf(doc), { numeric: true, sensitivity: 'base' });
       const inOrder = (list: PaneItem[]) => list.sort((left, right) => rank(left) - rank(right) ||
         (orders.get(left) ?? 0) - (orders.get(right) ?? 0) ||

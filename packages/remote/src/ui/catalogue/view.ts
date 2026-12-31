@@ -99,7 +99,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
         pending: (count) => t(doc, count === 1 ? 'sessions.requestsOne' : 'sessions.requests', { count }),
         omitted: (count) => t(doc, count === 1 ? 'sessions.omittedOne' : 'sessions.omitted', { count }),
       },
-    });
+    }, nodeId => nodeId !== undefined && published.get(nodeId)?.offline !== false);
   }
 
   function forget(nodeId: string) {

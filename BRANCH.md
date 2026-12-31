@@ -5,8 +5,8 @@
 
 ## Scope / Guardrails
 - [x] Use `tmp/conductor-line` on `feat/remote-conductor-line` based on PR 1443 at `1541373685`.
-- [x] Use synthetic fixtures, ES2022, and isolated Node checks locally.
-- [x] Keep GitHub verification pending until integration. No local container, browser, install, full suite, push or delegated agent.
+- [x] Use synthetic fixtures, ES2022, and bounded single-file Node checks locally.
+- [x] Use GitHub for browser evidence and CI. No local container, browser, install, full suite or delegated agent.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
@@ -23,9 +23,16 @@
   - [x] `packages/remote/Dockerfile`
   - [x] `packages/remote/README.md`
   - [x] `packages/remote/src/ui/catalogue/below.ts`
+  - [x] `packages/remote/src/ui/catalogue/empty.ts`
+  - [x] `packages/remote/src/ui/catalogue/index.ts`
   - [x] `packages/remote/src/ui/catalogue/pane.ts`
+  - [x] `packages/remote/src/ui/catalogue/rows.ts`
+  - [x] `packages/remote/src/ui/catalogue/view.ts`
+  - [x] `packages/remote/src/ui/i18n/messages.ts`
   - [x] `packages/remote/src/ui/shell/header.css`
   - [x] `packages/remote/tests/fleet-ui.test.ts`
+  - [x] `packages/remote/tests/catalogue-ui.test.ts`
+  - [x] `packages/remote/tests/ds-session-list.test.ts`
   - [x] `packages/remote/tests/browser-gate/pane.browser.ts`
   - [x] `packages/remote/equivalence.json`
   - [x] `packages/remote/package.json`
@@ -63,12 +70,15 @@
   - [x] Render and activate the lead from the repository line in `PaneTree.svelte`.
   - [x] Place the unique conductor, preserve descendants and account for selection, search and folded counts in the Remote catalogue.
   - [x] Preserve repository typography, hover and guide alignment in `header.css`.
+  - [x] Give every repository line a neutral fallback and keep conductor labels off session rows.
+  - [ ] Show repository guidance, keep the previous draft and open a newly reported conductor.
 - [ ] **Lot 2 — Tests and browser evidence**
   - [x] Update `fleet-ui.test.ts` for structure, labels, search, inactive sessions and seat changes.
   - [x] Update `pane-tree.dom.spec.ts` for disclosure, keyboard focus, activation and keyed updates.
   - [x] Extend `pane.browser.ts` for 44 px touch targets and the four pane states in both sizes and themes.
   - [x] Check the S1 design details in `pane.browser.ts`, including repository alignment, visible signs and a whole 12-character name.
   - [ ] Run the Remote and chat-ui DOM tests and verify the pane screenshot artifact in GitHub Actions.
+  - [ ] Cover the guidance, conflicts, offline behavior and keyboard focus in the Remote tests.
 - [x] **Lot 3 — Local validation and handoff**
   - [x] Verify the scope, equivalence manifest and candidate archive pin.
   - [x] Verify the production pane and its focus behavior with an isolated Node DOM check.

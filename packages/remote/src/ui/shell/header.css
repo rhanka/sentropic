@@ -145,6 +145,7 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 }
 #remote-root .remote-pane [data-row] .repo .group .st-agentRow__name { flex: 1 1 auto; min-inline-size: 0; font: inherit; }
 #remote-root .remote-pane [data-row] .repo .group[data-lead] { background: transparent; }
+#remote-root .remote-pane [data-row] .group[data-repository-away] { color: var(--st-semantic-text-secondary); }
 .remote-pane [data-row] .st-chatSessionList__item :is(.st-chatSessionList__meta, .st-chatSessionList__last, .st-chatSessionList__end) {
   position: absolute;
   width: 1px;

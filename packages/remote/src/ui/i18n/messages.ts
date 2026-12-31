@@ -150,6 +150,17 @@ export const messages = {
   'pane.tracking': { en: 'Tracking', fr: 'Suivi' },
   'pane.decisionsUnavailable': { en: 'Decisions unavailable', fr: 'Décisions indisponibles' },
   'pane.trackingUnavailable': { en: 'Tracking unavailable', fr: 'Suivi indisponible' },
+  'repository.noConductor': { en: 'No conductor', fr: 'Pas de conductor' },
+  'repository.away': { en: 'Workstation away.', fr: 'Poste absent.' },
+  'repository.disputed': { en: 'Two sessions say they are the conductor.', fr: 'Deux sessions se disent conductor.' },
+  'repository.unknown': {
+    en: 'No known conductor among your shared sessions. To share one, on your workstation:',
+    fr: 'Aucun conductor connu parmi tes sessions partagées. Pour en partager un, sur ton poste :',
+  },
+  'repository.roles': {
+    en: 'Your workstation has not given the roles yet. On your workstation:',
+    fr: 'Ton poste n’a pas encore donné les rôles. Sur ton poste :',
+  },
   'sessions.title': { en: 'Sessions', fr: 'Sessions' },
   'sessions.close': { en: 'Close', fr: 'Fermer' },
   // An empty list says why, and what to do next.
