@@ -44,13 +44,13 @@ export function ownDomainMigration(source?: URL) {
   const sql = readFileSync(asset, 'utf8').replaceAll('__DOMAINS_SCHEMA__', 'pages_app');
   const statements = buildInstallStatements('domains', [{ filename, sql }]);
   return {
-    installSql: installSql.replace('COMMIT;', [
+    installSql: installSql.replace('COMMIT;', () => [
       ...statements,
       'GRANT SELECT, INSERT, UPDATE ON pages_app.domains TO pages_runtime;',
       'GRANT EXECUTE ON FUNCTION pages_app.domains_has_room(text, text, timestamptz, integer, integer) TO pages_runtime;',
       'COMMIT;',
     ].join('\n')),
-    checkSql: checkSql.replace('ROLLBACK;', [
+    checkSql: checkSql.replace('ROLLBACK;', () => [
       'SELECT pages_app.domains_has_room(\'deploy-check\', \'deploy-check\', now(), 10, 20);',
       "INSERT INTO pages_app.domains (id, scope, name, account_id, target, state, label) VALUES",
       "  (gen_random_uuid(), 'deploy-check', 'deploy.example', 'deploy-check', 'deploy-check', 'waiting_dns', 'deploy-check');",

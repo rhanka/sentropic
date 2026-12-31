@@ -207,6 +207,7 @@ test('own domains install their register and mount the short-lived token only in
   ] });
   const sql = readFileSync(join(out, 'migration.yaml'), 'utf8');
   assert.match(sql, /CREATE TABLE pages_app\.domains/);
+  assert.match(sql, /LANGUAGE plpgsql AS \$\$/);
   assert.match(sql, /GRANT SELECT, INSERT, UPDATE ON pages_app\.domains TO pages_runtime/);
 });
 
