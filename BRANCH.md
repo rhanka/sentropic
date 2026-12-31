@@ -51,6 +51,8 @@
   - [x] Include public-only destinations and sources in the lookup.
   - [x] Update the reader navigation flow.
   - [x] Cover `reader-cross-bundle`, `reader-navigation`, `reader-links` and `artifact-sharing-reader`.
+  - [x] Cover links requested in a new tab, unavailable passages, and unsent drafts.
+  - [x] Cover cancellation and visible actions at both screenshot widths.
   - [ ] Run the unchanged `v0-sharing` coverage on GitHub.
   - [x] Wire screenshots of the bar at 390 and 1440 pixels to CI.
   - [x] Align the two CI text checks with the Pages screenshot flag.

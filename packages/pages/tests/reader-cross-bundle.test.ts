@@ -245,6 +245,72 @@ for (const width of [390, 1440]) {
   });
 }
 
+for (const [name, sameOwner] of [['Open in a new tab', false], ['Open the next page', true]] as const) {
+  test(`links between pages honor a new tab for ${name}`, { timeout: 60_000 }, async (t) => {
+    const { page } = await openBundles(t, { [A]: { html: pageLinks }, [B]: { html: bHtml } },
+      { destinations: () => ({ [B]: { title: 'Bundle B', sameOwner } }) });
+    const link = page.frameLocator('iframe.published-page').getByRole('link', { name });
+    const tabReady = page.waitForEvent('popup');
+    void tabReady.catch(() => {});
+    if (sameOwner) await link.click({ modifiers: ['Control'] });
+    else {
+      await link.click();
+      const confirm = confirmation(page).getByRole('button', { name: 'Valider' });
+      await confirm.waitFor();
+      assert.equal(page.context().pages().length, 1);
+      await confirm.click();
+    }
+    const tab = await tabReady;
+    await tab.waitForURL(destination(B, '#target'));
+    await bundle(tab, 'Bundle B').waitFor();
+    assert.equal(await tab.evaluate(() => window.opener), null);
+    assert.equal(page.url(), destination(A));
+  });
+}
+
+for (const name of ['Link with a query', 'Uppercase address']) {
+  test(`links between pages normalize ${name}`, { timeout: 60_000 }, async (t) => {
+    const { page } = await openBundles(t, { [A]: { html: pageLinks }, [B]: { html: bHtml } },
+      { destinations: () => ({ [B]: { sameOwner: true } }) });
+    await page.frameLocator('iframe.published-page').getByRole('link', { name }).click();
+    await page.waitForURL(destination(B, '#target'));
+  });
+}
+
+test('an overlong passage shows the closed notice', { timeout: 60_000 }, async (t) => {
+  const { page, trail } = await openBundles(t, { [A]: { html: pageLinks } },
+    { destinations: () => ({ [B]: { sameOwner: true } }) });
+  await page.frameLocator('iframe.published-page').getByRole('link', { name: 'Long passage' }).click();
+  await confirmation(page).getByText('Cette page n’est pas accessible.').waitFor();
+  assert.ok(!trail.some((item) => item.startsWith('destinations ')));
+  assert.equal(page.url(), destination(A));
+});
+
+for (const available of [true, false]) {
+  test(`an unsent draft stays in place for an ${available ? 'open' : 'unavailable'} destination`, { timeout: 60_000 }, async (t) => {
+    const { page } = await openBundles(t, { [A]: { html: pageLinks, gate: () => ({ commentsEnabled: true }) } },
+      { destinations: (): ReaderDestinations => available ? { [B]: { title: 'Bundle B', sameOwner: true } } : {} });
+    await waitForEmptyComments(page);
+    await page.getByRole('button', { name: 'Commentaires, 0 fil ouvert', exact: true }).click();
+    const draft = page.getByRole('textbox', { name: 'Page entière' });
+    await draft.fill('A note to finish');
+    await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
+    const bar = confirmation(page);
+    const warning = bar.getByText('Votre texte non envoyé sera perdu.');
+    if (available) {
+      await warning.waitFor();
+      await bar.getByRole('button', { name: 'Annuler' }).click();
+    } else {
+      await bar.getByText('Cette page n’est pas accessible.').waitFor();
+      assert.equal(await warning.count(), 0);
+      assert.equal(await bar.getByRole('button', { name: 'Valider' }).count(), 0);
+      await bar.getByRole('button', { name: 'Fermer' }).click();
+    }
+    assert.equal(page.url(), destination(A));
+    assert.equal(await draft.inputValue(), 'A note to finish');
+  });
+}
+
 test('links between pages use confirmation when the lookup runs out of time', { timeout: 60_000 }, async (t) => {
   const { page } = await openBundles(t, { [A]: { html: pageLinks } },
     { destinations: async () => { await delay(2000); return { [B]: { sameOwner: true } }; } });
