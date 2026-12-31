@@ -13,11 +13,21 @@ export type DriveState = { rules: DriveRule[]; proposals: DriveProposal[]; autom
 const initial = (): DriveState => ({ rules: [], proposals: [], automatic: 0, paused: false, pausedSites: [] });
 const pending = (proposal: DriveProposal) => ['queued', 'waiting', 'ask'].includes(proposal.phase);
 
-export function createDriveStore(now = Date.now) {
+export function createDriveStore(now = Date.now, list?: () => Promise<readonly { id: string }[]>) {
   const read = async () => (await browser.storage.local.get('drive')).drive ?? initial();
+  async function sweep(state: DriveState) {
+    if (!list || !state.rules.length) return false;
+    const existing = new Set((await list()).map(({ id }) => id));
+    const dropped = new Set(state.rules.filter(rule => !existing.has(rule.from) || !existing.has(rule.to)).map(rule => rule.id));
+    if (!dropped.size) return false;
+    state.rules = state.rules.filter(rule => !dropped.has(rule.id));
+    state.proposals = state.proposals.filter(row => !dropped.has(row.ruleId));
+    return true;
+  }
   async function change<T>(modify: (state: DriveState) => T | Promise<T>) {
     return navigator.locks.request('web-sessions:drive', async () => {
       const state = await read();
+      await sweep(state);
       state.proposals = state.proposals.filter(proposal => proposal.observedAt + retentionMs > now());
       const result = await modify(state);
       await browser.storage.local.set({ drive: state });
@@ -36,7 +46,14 @@ export function createDriveStore(now = Date.now) {
   });
 
   return {
-    async read() { await ready; return read(); },
+    async read() {
+      await ready;
+      return navigator.locks.request('web-sessions:drive', async () => {
+        const state = await read();
+        if (await sweep(state)) await browser.storage.local.set({ drive: state });
+        return state;
+      });
+    },
     async change<T>(modify: (state: DriveState) => T | Promise<T>) { await ready; return change(modify); },
     async enqueue(proposal: DriveProposal) {
       await ready;

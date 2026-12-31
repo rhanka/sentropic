@@ -52,6 +52,12 @@ export function showRules(root: HTMLElement) {
   };
   const route = (rule: Pick<DriveRule, 'from' | 'to'>) => `${name(rule.from)} → ${name(rule.to)}`;
   const report = (error: unknown) => { status.textContent = reasonText(error); };
+  const notice = element('p');
+  notice.setAttribute('role', 'status');
+  const showNotice = async () => {
+    const { ruleNotice } = await browser.storage.session.get('ruleNotice');
+    notice.textContent = ruleNotice ? reasonText(ruleNotice) : '';
+  };
   const run = (promise: Promise<unknown>) => { void promise.then(refresh).catch(report); };
   function updateChoice() {
     const work = records.some(record => record.id === to.value && record.accountKind === 'work');
@@ -112,9 +118,11 @@ export function showRules(root: HTMLElement) {
   form.append(label(words.from, from), label(words.to, to), label(words.mode, mode), warning, label(words.returned, returned),
     ...kinds.map(({ kind, checked }) => label(words[kind], checked)), label(words.daily, daily), label(words.days, days), add);
   region.append(element('summary', words.title), items, form, resume, status);
-  root.append(region);
+  root.append(notice, region);
+  void showNotice().catch(report);
   region.ontoggle = () => { if (region.open) void refresh().catch(report); };
   browser.storage.onChanged.addListener((changes, area) => {
+    if (area === 'session' && 'ruleNotice' in changes) void showNotice().catch(report);
     if (region.open && area === 'local' && 'drive' in changes) void refresh().catch(report);
   });
 }

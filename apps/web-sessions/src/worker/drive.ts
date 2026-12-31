@@ -1,4 +1,4 @@
-import type { Delivery, SendRequest, SessionMesh, SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
+import type { Delivery, SendRequest, SessionRecord } from '../../../../packages/llm-mesh/src/sessions/contract.js';
 import { makeDriveRule, type RuleDraft } from '../../../../packages/llm-mesh/src/sessions/rules.js';
 import { text } from '../panel/text.js';
 import { enabledSites } from '../sites/grants.js';
@@ -7,13 +7,23 @@ import type { createSessionStore } from '../store/db.js';
 import { createDriveStore } from '../store/drive.js';
 import { digestText } from '../store/id.js';
 import { driveCandidate, safeDriveText } from './drive-message.js';
+import { browser } from '../browser.js';
+import { failureCode } from './follow-errors.js';
+import type { SavedFollow } from './follow.js';
 
-export function createDrive(sessions: ReturnType<typeof createSessionStore>, mesh: SessionMesh,
-  send: (target: SessionRecord, request: SendRequest) => Promise<Delivery>,
+export function createDrive(sessions: ReturnType<typeof createSessionStore>,
+  follow: (id: string, cursor: string, signal: AbortSignal) => Promise<void>,
+  send: (target: SessionRecord, request: SendRequest, signal: AbortSignal) => Promise<Delivery>,
   unchanged: (id: string, watchId: string) => Promise<boolean>) {
-  const store = createDriveStore();
+  const store = createDriveStore(Date.now, sessions.list);
   const key = (...parts: string[]) => digestText(JSON.stringify(parts));
   let stopped = false;
+  const delivering = new Map<AbortController, { from: string; to: string }>();
+
+  async function failed(follow: Pick<SavedFollow, 'id' | 'rules'>, reason: string) {
+    if (!follow.rules.length || reason === 'stopped') return;
+    await browser.storage.session.set({ ruleNotice: reason === 'storage_full' ? reason : 'rule_not_forwarded' });
+  }
 
   async function maySend(target: SessionRecord, request: SendRequest) {
     const { origin } = request;
@@ -32,7 +42,7 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
     return [source.address, target.address].every(address => grants.includes(sitePattern(address) ?? ''));
   }
 
-  async function deliver(id: string, approved: boolean) {
+  async function deliver(id: string, approved: boolean, signal?: AbortSignal) {
     const state = await store.read();
     const ruleId = state.proposals.find(row => row.id === id)?.ruleId;
     const route = state.rules.find(rule => rule.id === ruleId);
@@ -40,7 +50,15 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
     const records = await sessions.list();
     const from = records.find(record => record.id === route.from);
     const to = records.find(record => record.id === route.to);
-    if (!from || !to || stopped) return;
+    if (!from || !to || stopped || signal?.aborted) return;
+    const controller = new AbortController();
+    const active = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    delivering.set(controller, route);
+    try { await sendProposal(id, approved, from, to, active); }
+    finally { delivering.delete(controller); }
+  }
+
+  async function sendProposal(id: string, approved: boolean, from: SessionRecord, to: SessionRecord, signal: AbortSignal) {
     const item = await store.reserve(id, approved, [from.provider, to.provider], to.accountKind === 'work');
     if (!item) return;
     const request: SendRequest = { inputId: id, text: `${text.p1.rules.aiPrefix(safeDriveText(from.name))}\n\n${item.proposal.text}`,
@@ -48,18 +66,23 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
     let delivery: Delivery;
     try {
       const available = await maySend(to, request) && !await sessions.unconfirmed(to.id);
-      delivery = available ? await send(to, request) : { inputId: id, disposition: 'refused', reason: 'busy' };
+      delivery = available && !signal.aborted ? await send(to, request, signal)
+        : { inputId: id, disposition: 'refused', reason: signal.aborted ? 'stopped' : 'busy' };
     } catch { delivery = { inputId: id, disposition: 'uncertain' }; }
     if (delivery.disposition === 'applied') {
       const cursor = delivery.turnKey;
       await store.settle(id, 'sent', cursor ? await key(to.id, cursor) : undefined);
-      if (cursor && !stopped) {
-        void (async () => { for await (const _event of follow(to.id, cursor, new AbortController().signal)) { /* Drain. */ } })().catch(() => {});
+      if (cursor && !stopped && !signal.aborted) {
+        await follow(to.id, cursor, signal).catch(error => failed({ id: to.id, rules: [item.rule.id] }, failureCode(error)));
       }
     } else if (delivery.disposition === 'refused') {
       await store.settle(id, delivery.reason === 'stopped' ? 'refused' : 'waiting');
       if (delivery.reason === 'site_changed') await pauseSite(to.id);
-    } else await store.settle(id, 'uncertain');
+      await failed({ id: from.id, rules: [item.rule.id] }, delivery.reason);
+    } else {
+      await store.settle(id, 'uncertain');
+      await failed({ id: from.id, rules: [item.rule.id] }, 'uncertain');
+    }
   }
 
   async function pauseSite(id: string) {
@@ -70,39 +93,39 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
     });
   }
 
-  async function complete(id: string, cursor: string, turnKey: string, observed: string, watchId: string) {
+  async function complete(follow: SavedFollow, turnKey: string, observed: string, signal: AbortSignal) {
+    const { id, cursor, watchId, rules } = follow;
     const state = await store.read();
-    if (!state.rules.some(rule => rule.from === id && Date.parse(rule.until) > Date.now())) return;
+    state.rules = state.rules.filter(rule => rules.includes(rule.id));
+    if (signal.aborted || !state.rules.some(rule => rule.from === id && Date.parse(rule.until) > Date.now())) return;
     const page = (await sessions.get(id))?.page;
     const turn = page?.turns.at(-1);
-    if (page?.cursor !== cursor || !turn || turn.key !== turnKey || turn.text !== observed) return;
+    if (page?.cursor !== cursor || !turn || turn.key !== turnKey || turn.text !== observed) {
+      await failed(follow, 'site_changed');
+      return;
+    }
     const candidate = driveCandidate(state, turn, id, await key(id, cursor), Date.now());
     if (!candidate?.text.trim()) return;
     const proposalId = await key(id, cursor, turnKey);
-    if (!await unchanged(id, watchId)) return;
+    if (!await unchanged(id, watchId)) { await failed(follow, 'site_changed'); return; }
+    if (signal.aborted) return;
     if (await store.enqueue({ id: proposalId, ruleId: candidate.rule.id, text: candidate.text, phase: 'queued', observedAt: Date.now() })) {
-      await deliver(proposalId, false);
+      await deliver(proposalId, false, signal);
     }
-  }
-
-  async function* follow(id: string, cursor: string, signal: AbortSignal) {
-    let observed = '';
-    let completion: { turnKey: string; watchId: string } | undefined;
-    for await (const event of mesh.follow(id, cursor, signal)) {
-      if (event.type === 'content_delta') observed += event.data.delta;
-      if (event.type === 'content_replace') observed = event.data.text;
-      if (event.type === 'done') {
-        const { state, turnKey, watchId } = event.data.metadata ?? {};
-        if (state === 'complete' && typeof turnKey === 'string' && typeof watchId === 'string') completion = { turnKey, watchId };
-      }
-      if (event.type === 'refused' && event.data.reason === 'site_changed') void pauseSite(id).catch(() => {});
-      yield event;
-    }
-    if (completion) void complete(id, cursor, completion.turnKey, observed, completion.watchId).catch(() => {});
   }
 
   return {
-    maySend, follow, snapshot: store.read,
+    maySend, snapshot: store.read, failed,
+    async rules(id: string) {
+      return (await store.read()).rules.filter(rule => rule.from === id && Date.parse(rule.until) > Date.now()).map(rule => rule.id);
+    },
+    async complete(follow: SavedFollow, turnKey: string, observed: string, signal: AbortSignal) {
+      try { await complete(follow, turnKey, observed, signal); }
+      catch (error) { await failed(follow, failureCode(error)); }
+    },
+    stopDeliveries(id?: string) {
+      for (const [controller, route] of delivering) if (!id || route.from === id || route.to === id) controller.abort();
+    },
     add: (draft: RuleDraft) => store.change(async state => {
       const records = await sessions.list();
       const to = records.find(row => row.id === draft.to);
