@@ -33,7 +33,7 @@
   - [x] Record the reason, impact and rollback under Feedback Loop before using a conditional path.
 
 ## Feedback Loop
-- [x] BR1454-EX1 for `.github/workflows/ci.yml`. Pages CI needs the candidate artifact before registry publication. Only Pages qualification installs the packed candidate. Roll back by reverting the workflow step.
+- [x] BR1454-EX1 for `.github/workflows/ci.yml`. Pages qualification installs the candidate before registry publication and runs the real nginx test. Roll back by reverting the Pages workflow steps.
 - [x] BR1454-EX2 for `apps/joint/Makefile`. Joint copies the Pages lock into its tools directory. Copy the candidate with it when present. Roll back by removing the conditional copy.
 - [x] Bound gzip upstream buffering after the first slow-reader run reached the memory limit. Repeat the 500-reader test at 200m.
 
@@ -58,7 +58,7 @@
 - [x] Keep the legacy staging copy and the ZIP adapter's diagnostic wording for existing consumers.
 - [x] Merge the Artifacts gzip changes into the Pages branch.
 - [x] Preserve the door's Vary values and apply one gzip admission check to HEAD and GET.
-- [ ] Compare a compressed private page and the size boundary through both real file doors.
+- [x] Add a compressed private page and the size boundary to the real file-door tests in CI.
 - [ ] Check v0-ports, v0-server, page-list, static-page and plain-screens.
 - [x] Open the merge-train draft before remote qualification.
 - [ ] Record CI evidence.
