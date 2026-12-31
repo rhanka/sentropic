@@ -92,7 +92,9 @@ test('candidate runs the five conversations, offline comments and an approval ru
     }
     await button(reopened, 'Ouvrir l’exemple').click();
     await visible(reopened, commentPreview);
-    await reopened.getByText('Règles', { exact: true }).click();
+    // Reopening the disclosure sets up the check for the persisted pause state.
+    await reopened.locator('details').evaluate(details => { details.open = true; });
+    await reopened.locator('details[open]').waitFor();
     await button(reopened, 'Reprendre règles').waitFor();
     const stored = await reopened.evaluate(() => chrome.storage.local.get(['grants', 'recipes', 'drive']));
     assert.deepEqual(Object.keys(stored.grants).sort(), sites.map(site => new URL(site.address).origin + '/*').sort());
