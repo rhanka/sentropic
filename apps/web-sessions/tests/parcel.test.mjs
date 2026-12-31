@@ -15,12 +15,18 @@ test('altered-package: the recorded checksum detects a changed archive', async (
   assert.notEqual(digest(data), checksum);
 });
 
-test('the packaged guide covers both browsers and keeps checksum verification optional', async () => {
+test('the guide covers both browsers, explains permissions and keeps checksum verification optional', async () => {
   const guide = await readFile('INSTALL.fr.md', 'utf8');
   assert.equal(guide, await readFile('sessions-ia/INSTALL.fr.md', 'utf8'));
   const [install, checksum, ...laterSections] = guide.split('\n## Vérification facultative du ZIP');
   assert.match(install, /Charger décompressé.*Charger l.extension non empaquetée/);
-  assert.match(install, /Lire et modifier vos données sur/);
+  assert.match(install, /lire et modifier la page du site affiché/);
+  assert.match(install, /« Parcourir »/);
+  assert.match(install, /libellés exacts dans Edge sont à vérifier pendant l’essai/);
+  for (const purpose of [/Garder .* sur cet ordinateur/, /Exécuter le code de l’extension dans les sites activés/,
+    /Ouvrir le panneau latéral/, /Vérifier périodiquement les dates d’expiration/, /Reconnaître le site de l’onglet actif/]) {
+    assert.match(install, purpose);
+  }
   assert.match(install, /hors de OneDrive/);
   assert.doesNotMatch(install, /PowerShell|Get-FileHash/);
   assert.equal(laterSections.length, 0);
