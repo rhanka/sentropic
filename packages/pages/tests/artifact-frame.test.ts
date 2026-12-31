@@ -2237,7 +2237,7 @@ test('phone selection keeps a compact sheet until confirmation and supports repe
 });
 
 test('phone selection outline follows inner-container and page scrolls of a diagram card', async t => {
-  const published = Buffer.from(`<!doctype html><head><meta name="viewport" content="width=device-width,initial-scale=1">${readerAgentTag}<style>
+  const published = Buffer.from(`<!doctype html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${readerAgentTag}<style>
     body { margin: 0; font: 16px/1.5 system-ui, sans-serif; }
     .spacer { height: 900px; }
     .diagram { height: 260px; overflow: auto; border: 1px solid #999; }
