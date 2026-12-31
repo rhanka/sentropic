@@ -123,9 +123,10 @@ Per tier:
    entry (for example Claude) is added the same way, with its confirmed
    document URL and callback. Scopes outside the two Pages scopes, non-443
    ports, comma-bearing URIs and resources other than the Pages path are
-   refused. A malformed allowlist fails api startup. Do not restart the api
-   yet: step 3 provisions the rows first, and only then does a non-empty
-   allowlist advertise `client_id_metadata_document_supported` (step 4).
+   refused. A malformed allowlist fails api startup. Discovery advertises
+   `client_id_metadata_document_supported` only while a provisioned row for
+   an allowlisted entry is usable (fresh document check), so step 3 is what
+   turns it on.
 3. Run the provisioning entry against the tier database: in the api image,
    `node dist/scripts/oauth-provision-client-documents.js` (the registration
    Job shape in `deploy/k8s/base/36-oauth-register-client-job.yaml` with this
@@ -137,9 +138,14 @@ Per tier:
    line per client: `create`, `revalidate`, `promote`, `review_required`,
    `refuse_unmanaged` or `disable`; the run exits non-zero when any client
    fails. Every run also narrows off managed rows whose entry left the
-   allowlist or whose fetch or validation failed, revoking their consents,
-   codes and token rows (a withdrawn row's digest stamp is cleared).
-4. Restart/redeploy the api so discovery picks the value up.
+   allowlist or whose fetched document failed validation, revoking their
+   consents, codes and token rows (a withdrawn row's digest stamp is
+   cleared). A fetch failure alone never disables a row; it is reported and
+   leaves the last validated state in place.
+4. Discovery follows provisioning with no restart: while a usable row
+   exists, `/.well-known/openid-configuration` advertises
+   `client_id_metadata_document_supported`. Restart/redeploy the api only
+   when the allowlist environment itself changes.
 5. If a run reports `review_required`, the document changed since the last
    check: review its redirect URIs, grant types and auth methods, update the
    allowlist entry if the change is approved, then rerun with

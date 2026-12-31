@@ -12,7 +12,6 @@ import {
   fetchOAuthClientDocument,
   isPublicOAuthClientDocumentAddress,
   parseOAuthClientDocumentsAllowlist,
-  resolveClientIdMetadataDocumentSupported,
   validateOAuthClientDocument,
   type OAuthClientDocumentAllowlistEntry,
   type OAuthClientDocumentFetchResponse,
@@ -82,13 +81,8 @@ describe('parseOAuthClientDocumentsAllowlist', () => {
     expect(() => entry({ label: '' })).toThrow(/label/);
   });
 
-  it('resolves the discovery opt-in, and fails loudly on a malformed allowlist', () => {
-    const env = { OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_JSON: entryJson() };
-    expect(resolveClientIdMetadataDocumentSupported(env)).toBe(true);
-    expect(resolveClientIdMetadataDocumentSupported({})).toBe(false);
-    expect(resolveClientIdMetadataDocumentSupported({ OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_JSON: '[]' })).toBe(false);
-    expect(() => resolveClientIdMetadataDocumentSupported({ OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_JSON: '{broken' }))
-      .toThrow(/not valid JSON/);
+  it('fails loudly on a malformed allowlist', () => {
+    expect(() => parseOAuthClientDocumentsAllowlist('{broken')).toThrow(/not valid JSON/);
   });
 
   it('refuses non-443 ports, comma-bearing URIs and non-Pages resources', () => {

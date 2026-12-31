@@ -103,7 +103,8 @@ export const parseOAuthClientDocumentsAllowlist = (
     }
     const resourceUrl = httpsUrl(typeof record.resource === 'string' ? record.resource.trim() : '', `${at} resource`);
     if (resourceUrl.search) fail(`${at} resource must not carry a query`);
-    if (resourceUrl.pathname !== '/api/v1/mcp/apps/pages') {
+    const pathname = resourceUrl.pathname.replace(/\/+$/u, '');
+    if (pathname !== '/api/v1/mcp/apps/pages') {
       fail(`${at} resource must be the Pages resource path /api/v1/mcp/apps/pages`);
     }
     const resource = resourceUrl.href.replace(/\/+$/u, '');
@@ -127,15 +128,6 @@ export const parseOAuthClientDocumentsAllowlist = (
     };
   });
 };
-
-/**
- * Discovery opt-in for this tier: true only for a non-empty allowlist. A
- * malformed allowlist throws, so the ingress fails loudly at startup instead
- * of silently advertising (or hiding) support.
- */
-export const resolveClientIdMetadataDocumentSupported = (
-  source: NodeJS.ProcessEnv = process.env,
-): boolean => parseOAuthClientDocumentsAllowlist(source[OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_ENV]).length > 0;
 
 export interface ValidatedOAuthClientDocument {
   clientId: string;
@@ -350,7 +342,7 @@ const readBoundedText = async (response: OAuthClientDocumentFetchResponse, maxBy
 };
 
 /**
- * The production transport: connect to the one validated address directly
+ * The production transport: connect to one validated address directly
  * (no second DNS lookup), with TLS verified against the document hostname.
  * Same refusals and bounds as the injected-fetch path.
  */
@@ -453,7 +445,20 @@ export const fetchOAuthClientDocument = async (
       }
       text = await readBoundedText(response, maxBytes);
     } else {
-      text = await fetchPinnedDocumentText(url, hostname, addresses[0]!, controller.signal, maxBytes);
+      // Try each validated address in turn: a dual-stack answer whose first
+      // address is unreachable must not fail the whole fetch.
+      let lastError: unknown = null;
+      text = '';
+      for (const address of addresses) {
+        try {
+          text = await fetchPinnedDocumentText(url, hostname, address, controller.signal, maxBytes);
+          lastError = null;
+          break;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      if (lastError) throw lastError;
     }
     try {
       return JSON.parse(text) as unknown;
