@@ -123,7 +123,7 @@ describe('terminal upstream 404 (requested versus actual model)', () => {
   it('names the requested model while the served header keeps the actual model', async () => {
     const planner: RoutePlanner = {
       async plan() {
-        return { planRef: 'plan-1', expiresAt: '2027-01-01T00:00:00Z', candidateRefs: ['candidate-0'],
+        return { planRef: 'plan-1', expiresAt: '2099-12-31T00:00:00Z', candidateRefs: ['candidate-0'],
           policy: stubPolicy, councilRevision: 'fixture', diagnostics: [{
             candidateRef: 'candidate-0', diagnosticAccountRef: 'account-0', requestedModel: KNOWN_MODEL,
             actualProviderId: 'openai', actualModelId: 'actual-model-x',
@@ -226,7 +226,7 @@ describe('planning refusal survives a rejecting settlement sink', () => {
 
   const emptyPlanPlanner: RoutePlanner = {
     async plan() {
-      return { planRef: 'plan-empty', expiresAt: '2027-01-01T00:00:00Z', candidateRefs: [],
+      return { planRef: 'plan-empty', expiresAt: '2099-12-31T00:00:00Z', candidateRefs: [],
         policy: stubPolicy, councilRevision: 'fixture', diagnostics: [] };
     },
     async prepareAttempt() { throw new Error('unused'); },
@@ -319,7 +319,7 @@ describe('terminal upstream 404 survives post-dispatch callback failures (non-bu
 
   const terminalPlanner = (recordOutcome: () => Promise<void>): RoutePlanner => ({
     async plan() {
-      return { planRef: 'plan-1', expiresAt: '2027-01-01T00:00:00Z', candidateRefs: ['candidate-0'],
+      return { planRef: 'plan-1', expiresAt: '2099-12-31T00:00:00Z', candidateRefs: ['candidate-0'],
         policy: stubPolicy, councilRevision: 'fixture', diagnostics: [{
           candidateRef: 'candidate-0', diagnosticAccountRef: 'account-0', requestedModel: KNOWN_MODEL,
           actualProviderId: 'openai', actualModelId: 'actual-model-x',
