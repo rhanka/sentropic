@@ -313,6 +313,10 @@
     return () => {
       disposed = true;
       pendingNavigation = null;
+      navFrame?.close();
+      navFrame = undefined;
+      navBinding = undefined;
+      resetProofs();
       stopReview?.();
       followPoll?.stop();
       agentPresence.reset();
@@ -377,24 +381,47 @@
   }
 
   // The frame never moves the tab: it posts `pages.navigate.v1`, and a click
-  // opens the page it names. A script of the page gets nothing without a click
-  // (user activation reaches the shell). The shell asks only when a text that
-  // was not sent would be lost, or when the instance wants a question.
+  // inside the frame opens the page it names. A script of the page gets nothing
+  // without a click in the frame, and a click anywhere in the reader window
+  // spends nothing. One pending confirmation at a time: a later request cannot
+  // replace the destination the reader is already being asked to accept. The
+  // shell asks only when a text that was not sent would be lost, or when the
+  // instance wants a question.
   function offerNavigation(event: MessageEvent) {
     const frame = publishedFrame?.contentWindow;
     const request = readNavigationRequest(event, { frame, targetOrigin: gate?.targetOrigin, reading });
     if (!request || !frame || !gate) return;
-    openTarget({ request }, frame);
+    timingRequest({ request }, frame);
   }
 
-  function openTarget(target: LinkTarget, frame: Window) {
-    // One pending confirmation at a time: a later request cannot replace the
-    // destination the reader is already being asked to accept.
-    if (!gate || pendingNavigation || navigator.userActivation?.isActive !== true) return;
-    const losesText = target.request !== undefined && drafts.hasText();
-    if (gate.confirmLinks || losesText) {
-      pendingNavigation = { ...target, losesText, frame, targetOrigin: gate.targetOrigin, releaseId: gate.releaseId };
-    } else openNow(target);
+  function proofArrived(counter: number) {
+    const binding = navBinding;
+    const frame = publishedFrame?.contentWindow;
+    if (!binding || !gate || !frame || frame !== binding.frame || gate.targetOrigin !== binding.targetOrigin
+      || gate.releaseId !== binding.releaseId || !reading || counter <= lastProof) return;
+    lastProof = counter;
+    if (toolArmed()) { resetProofs(); return; }
+    if (pendingNavigation) return;
+    if (heldLink && heldLink.counter === counter) {
+      const { url, timer } = heldLink;
+      clearTimeout(timer);
+      heldLink = undefined;
+      actAuthorized({ url }, frame);
+      return;
+    }
+    if (heldRequest && heldRequest.frame === frame && !pairing) {
+      const timer = setTimeout(() => {
+        pairing = undefined;
+        const held = heldRequest;
+        heldRequest = undefined;
+        if (held && publishedFrame?.contentWindow === held.frame) actAuthorized(held.target, held.frame);
+      }, 0);
+      pairing = { counter, timer };
+      return;
+    }
+    pruneProofs();
+    proofBank.push({ counter, expiresAt: Date.now() + proofValidMs });
+    if (proofBank.length > 4) proofBank.splice(0, proofBank.length - 4);
   }
 
   function openNow({ request, url }: LinkTarget) {
@@ -405,12 +432,35 @@
   }
 
   // A link of the page to another site opens in a new tab. The frame has no popups; the reader opens the tab, without
-  // `opener` or referrer, so the other site learns nothing of the page. A click in the frame counts as a click here
-  // (user activation), and opening the tab uses it up: a script of the page gets no tab without a click, and one at most.
+  // `opener` or referrer, so the other site learns nothing of the page. The injected script posts the link with the
+  // proof serial of the click that found it, and opening the tab spends that serial: a script of the page gets no
+  // tab without a click in the frame, and one click opens one thing at most. A posted link with no proof spends a
+  // banked proof the same way a posted page request does.
   function openLink(event: MessageEvent) {
     const frame = publishedFrame?.contentWindow;
     const url = readLinkRequest(event, { frame, targetOrigin: gate?.targetOrigin, reading }, location.hostname);
-    if (url && frame) openTarget({ url }, frame);
+    if (!url || !frame || !gate) return;
+    const proof = readLinkProof(event.data);
+    if (!proof) { timingRequest({ url }, frame); return; }
+    const binding = navBinding;
+    if (!binding || frame !== binding.frame || !proof.startsWith(`${binding.nonce}.`)) return;
+    const counter = Number(proof.slice(binding.nonce.length + 1));
+    if (!Number.isSafeInteger(counter) || counter < 1) return;
+    if (toolArmed()) { resetProofs(); return; }
+    if (pendingNavigation) return;
+    if (pairing?.counter === counter) {
+      clearTimeout(pairing.timer);
+      pairing = undefined;
+      if (heldRequest) { clearTimeout(heldRequest.timer); heldRequest = undefined; }
+      actAuthorized({ url }, frame);
+      return;
+    }
+    pruneProofs();
+    const banked = proofBank.findIndex((entry) => entry.counter === counter);
+    if (banked >= 0) { proofBank.splice(banked, 1); actAuthorized({ url }, frame); return; }
+    if (counter <= lastProof || heldLink) return;
+    const held: NonNullable<typeof heldLink> = { url, counter, frame, timer: setTimeout(() => { if (heldLink === held) heldLink = undefined; }, heldRequestMs) };
+    heldLink = held;
   }
 
   function confirmNavigation() {
@@ -609,6 +659,11 @@
   }
 
   function resetReview(preservePanel = false) {
+    navFrame?.close();
+    navFrame = undefined;
+    navBinding = undefined;
+    lastProof = 0;
+    resetProofs();
     stopReview?.();
     followPoll?.stop();
     followPoll = undefined;
@@ -891,6 +946,28 @@
     agentBannerDismissed = true;
   }
 
+  // A fresh private port per frame document: kept only while this exact window,
+  // origin and release still answer on it (a replaced document cannot).
+  async function ensureNavigationFrame(frame: HTMLIFrameElement, probe: boolean) {
+    const access = gate;
+    const win = frame.contentWindow;
+    if (!access || !win || disposed) return;
+    const binding = navBinding;
+    if (navFrame && binding && binding.frame === win && binding.targetOrigin === access.targetOrigin
+      && binding.releaseId === access.releaseId) {
+      if (!probe || await navFrame.retained(frame)) return;
+      if (disposed || publishedFrame !== frame) return;
+    }
+    navFrame?.close();
+    resetProofs();
+    lastProof = 0;
+    const connection = connectNavigationFrame(frame, access.targetOrigin, access.releaseId, (counter) => {
+      if (navFrame === connection) proofArrived(counter);
+    });
+    navFrame = connection;
+    navBinding = { frame: win, targetOrigin: access.targetOrigin, releaseId: access.releaseId, nonce: connection.nonce };
+  }
+
   function reloadPublishedFrame() {
     // Reload only the published page frame: remounting it replays
     // reviewLoaded, and arm() covers a load whose event never fires.
@@ -920,7 +997,10 @@
       // channels only if this exact mount still answers on the old port.
       const load = frameLoads;
       const retained = await capture?.retained(frame);
-      if (retained || loadedFrame !== frame || frameLoads !== load || !frame.isConnected || disposed) return;
+      if (retained || loadedFrame !== frame || frameLoads !== load || !frame.isConnected || disposed) {
+        if (retained && loadedFrame === frame && frameLoads === load && !disposed) void ensureNavigationFrame(frame, false);
+        return;
+      }
     }
     // A new document needs fresh ports. The list, rights and drafts belong
     // to the release, which only openRelease (or revoked access) can reset.
@@ -933,6 +1013,7 @@
     const access = gate;
     const id = access?.artifactId ?? artifactId;
     if (disposed) return;
+    void ensureNavigationFrame(frame, true);
     if (!reading || !id) {
       // Reader not yet activated (or no page id): threads are not loaded
       // yet, not failed. Keep the header on loading; a later frame load
