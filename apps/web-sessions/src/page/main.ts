@@ -1,4 +1,4 @@
-import type { SendRequest } from '../../../../packages/llm-mesh/src/sessions/index.js';
+import type { SendRequest, SessionEvent } from '../../../../packages/llm-mesh/src/sessions/index.js';
 import { browser, type MessageSender } from '../browser.js';
 import { siteByHost, sitePattern } from '../sites/addresses.js';
 import { teachingPath } from '../sites/presets.js';
@@ -16,7 +16,7 @@ interface PageBinding {
 }
 export type PageCommand = { type: 'web-sessions:page' } & (
   | { action: 'ping' }
-  | { action: 'cancel'; operation?: 'send' | 'follow' }
+  | { action: 'cancel'; operation?: 'send' | 'follow'; watchId?: string }
   | { action: 'teach'; address: string; requestId: string; expiresAt: number; labels: TeachLabels }
   | ({ binding: PageBinding } & (
     | { action: 'identify' | 'read'; before?: string }
@@ -78,6 +78,7 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
   async function run(command: PageCommand) {
     if (command.action === 'ping') { activeWatch?.watcher.refresh(); return { ok: true }; }
     if (command.action === 'cancel') {
+      if (command.watchId && command.watchId !== activeWatch?.id) return { ok: true };
       cancel(command.operation);
       return { ok: true };
     }
@@ -169,24 +170,46 @@ export async function installSessionPage(document: Document, runtime: PageRuntim
       return delivery;
     }
     if (command.action !== 'follow') return;
+    const { watchId } = command;
+    if (watchId && activeWatch?.id === watchId) return { ok: true };
     watchAbort.abort();
     activeWatch?.watcher.close();
     watchAbort = new AbortController();
     const watch = watchAbort;
     if (command.labels) showStrip('follow', command.labels, () => {
-      void stopInPage(document, markers.stop, bound).then((result) => {
-        if (result === 'stopped') watch.abort();
-      }).catch(() => {});
+      watch.abort();
+      void stopInPage(document, markers.stop, bound).catch(() => {});
     });
+    let pending: { event: SessionEvent; observed?: string } | undefined;
+    let sending = false;
+    function transmit() {
+      if (sending || !pending || (watch.signal.aborted && pending.event.type !== 'refused')) return;
+      sending = true;
+      const update = pending;
+      void Promise.resolve().then(() => runtime.sendMessage({ type: 'web-sessions:session-event', sessionId, address,
+        watchId, ...update })).then(reply => {
+        if (reply?.allowed && update === pending) pending = undefined;
+        if (reply?.allowed === false) {
+          pending = undefined;
+          if (watch === watchAbort) cancel('follow');
+        }
+      }, () => {}).finally(() => {
+        sending = false;
+        if (pending) setTimeout(transmit, pending === update ? 1_000 : 0);
+      });
+    }
     const watcher = watchSession({ document, markers, cursor: command.cursor, quietMs: recipe.quietMs, bound, requireFinal: chatgpt,
-      check: checkNotice, signal: watch.signal, emit: (event) => {
+      check: checkNotice, signal: watch.signal, emit: (event, answer) => {
         if (event.type === 'done') {
           event.data.metadata = { ...event.data.metadata, watchId: command.watchId };
           clearStrip('follow');
         }
         if (event.type === 'refused') clearStrip('follow');
-        void runtime.sendMessage({ type: 'web-sessions:session-event', sessionId, address,
-          watchId: command.watchId, event }).then(({ allowed }) => { if (!allowed) watch.abort(); }, () => watch.abort());
+        if ((event.type === 'content_delta' || event.type === 'content_replace') && answer) {
+          event = { type: 'content_replace', data: { turnKey: answer.key, text: answer.text } };
+        }
+        pending = { event, observed: event.type === 'done' ? answer?.text : undefined };
+        transmit();
       },
     });
     activeWatch = { sessionId, id: command.watchId, watcher };

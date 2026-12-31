@@ -1,4 +1,4 @@
-import type { Refusal, SessionEvent } from '../../../../packages/llm-mesh/src/sessions/index.js';
+import type { Refusal, SessionEvent, SessionTurn } from '../../../../packages/llm-mesh/src/sessions/index.js';
 import { answerState, type StopMarker } from './finish.js';
 import { isVisible } from './markdown.js';
 import { readTurnEntries, type TurnMarkers } from './reader.js';
@@ -12,7 +12,7 @@ export function watchSession(options: {
   bound: () => boolean;
   check?: () => Refusal | undefined;
   signal: AbortSignal;
-  emit: (event: SessionEvent) => void;
+  emit: (event: SessionEvent, answer?: SessionTurn) => void;
   now?: () => number;
 }) {
   const { document, markers, cursor, quietMs, bound, signal, emit, now = Date.now } = options;
@@ -101,7 +101,7 @@ export function watchSession(options: {
       text = next;
       answerKey = answer.key;
       changedAt = time;
-      emit(event);
+      emit(event, answer);
     }
     const state = answerState({ text, stop, startedAt, changedAt, now: time, quietMs });
     if (state !== 'running' && !closed) {
@@ -110,7 +110,7 @@ export function watchSession(options: {
         sealed = true;
         observer.observe(document, observation);
       }
-      emit({ type: 'done', data: { metadata: { state, turnKey: answer?.key } } });
+      emit({ type: 'done', data: { metadata: { state, turnKey: answer?.key, observedRunning: seenStop } } }, answer);
     }
   }
 

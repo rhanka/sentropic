@@ -57,7 +57,7 @@ test('watcher resets quiet time for a change inside the answer even when the tex
   assert.deepEqual(events, [
     { type: 'content_delta', data: { delta: 'Answer' } },
     { type: 'content_replace', data: { turnKey: page.turns[3].key, text: 'Rewritten answer' } },
-    { type: 'done', data: { metadata: { state: 'complete', turnKey: page.turns[3].key } } },
+    { type: 'done', data: { metadata: { state: 'complete', turnKey: page.turns[3].key, observedRunning: true } } },
   ]);
 });
 
