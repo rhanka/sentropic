@@ -29,7 +29,7 @@ const profile = compileArtifactsProfile({
   requireExpectedCurrentReleaseId: true,
   rules: {
     ...RADAR_ARTIFACTS_PROFILE.rules, allowPublicSharing: false, reservedFirstSegments,
-    mimeTypes: ['html', 'css', 'js', 'json', 'svg', 'ico', 'png', 'woff2', 'mp4', 'webm'].map((ext) => assetMime(`asset.${ext}`)),
+    mimeTypes: ['html', 'css', 'js', 'json', 'svg', 'ico', 'png', 'woff2', 'webm'].map((ext) => assetMime(`asset.${ext}`)),
   },
   selectedCapabilities: [
     'artifacts_ensure', 'artifacts_publish', 'artifacts_list', 'artifacts_get', 'artifacts_get_source',

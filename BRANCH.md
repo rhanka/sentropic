@@ -1,7 +1,7 @@
-# Feature: Pages accepts .mp4 and .webm files in a page release
+# Feature: Pages accepts .webm files in a page release
 
 ## Objective
-- [x] A page release may contain `video/mp4` and `video/webm` files (short music extracts for the owner), served same-origin under the existing `media-src 'self'` policy.
+- [x] A page release may contain `video/webm` files (short music extracts for the owner), served same-origin under the existing `media-src 'self'` policy.
 
 ## Scope / Guardrails
 - [x] Both types are already inside the `@sentropic/artifacts` ceiling with magic-byte checks at commit (`packages/artifacts/src/server/mime.ts`): nothing under `packages/artifacts` changes, and no npm-published version is bumped (`@sentropic/pages` is private).
@@ -14,7 +14,7 @@
   - [x] `BRANCH.md`
   - [x] `packages/pages/server/v1/artifacts.ts`
   - [x] `packages/pages/core/src/ports/profile.ts`
-  - [x] `packages/pages/tests/v0-ports.test.ts`
+  - [x] `packages/pages/tests/v0-ports.test.ts`: ZIP gate accepts webm, refuses `.mp4` and `.mp3`; magic check reads the webm header.
   - [x] `packages/pages/tests/raw-address.test.ts`
   - [x] `packages/pages/tests/mcp-oauth.test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
@@ -38,15 +38,15 @@
 ## Plan / Todo (lot-based)
 - [ ] **Lot 0 — Baseline & constraints**
   - [x] Worktree `tmp/remote-attach` on `feat/pages-media-files` from `origin/main`, clean.
-  - [x] Scope confirmed: Pages publish profile (`mimeTypes`, `assetMime`) is the only refusal point; artifacts ceiling and magic checks already cover mp4/webm.
-- [x] **Lot 1 — Accept mp4/webm in the Pages profile**
-  - [x] `packages/pages/core/src/ports/profile.ts`: `assetMime` gains `mp4` -> `video/mp4`, `webm` -> `video/webm` (ZIP/bundle gate follows automatically).
-  - [x] `packages/pages/server/v1/artifacts.ts`: profile `mimeTypes` gains `mp4`, `webm` (tool schemas and upload pages follow from the profile).
-  - [x] `packages/pages/tests/mcp-oauth.test.ts`: mirror profile gains `mp4`, `webm`.
+  - [x] Scope confirmed: `video/mp4` stays refused, the artifacts check reads `ftyp` at byte 0 and rejects real mp4 files; a published artifacts fix comes first.
+- [x] **Lot 1 — Accept webm in the Pages profile**
+  - [x] `packages/pages/core/src/ports/profile.ts`: `assetMime` gains `webm` -> `video/webm` (ZIP/bundle gate follows automatically).
+  - [x] `packages/pages/server/v1/artifacts.ts`: profile `mimeTypes` gains `webm` (tool schemas and upload pages follow from the profile).
+  - [x] `packages/pages/tests/mcp-oauth.test.ts`: mirror profile gains `webm`.
   - [x] Lot gate: `node --check --experimental-strip-types` on touched files (no docker/tests on this machine).
 - [x] **Lot 2 — Tests**
-  - [x] `packages/pages/tests/v0-ports.test.ts`: ZIP gate accepts mp4/webm entries and refuses `.mp3`; `validateFileBytes` (the publish-time magic check) accepts an ftyp mp4 and refuses a `.mp4` without an ftyp box; `audio/mpeg` stays outside the ceiling.
-  - [x] `packages/pages/tests/raw-address.test.ts`: a published mp4 is served with `content-type: video/mp4` and `accept-ranges: bytes`, ranges included.
+  - [x] `packages/pages/tests/v0-ports.test.ts`: ZIP gate accepts webm, refuses `.mp4` and `.mp3`; magic check reads the webm header.
+  - [x] `packages/pages/tests/raw-address.test.ts`: a published webm is served with `content-type: video/webm` and `accept-ranges: bytes`, ranges included.
   - [x] Lot gate: `node --check --experimental-strip-types` on touched files; full tests run in CI.
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` clean.
