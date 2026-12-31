@@ -40,7 +40,7 @@
   - [x] Read the contracts and confirm worktree, scope, registry version and verification constraints.
 - [ ] **Lot 1 — Exchange files**
   - [x] Define the browser-safe exchange model and validation.
-  - [ ] Implement strict YAML reading and deterministic writing.
+  - [x] Implement strict YAML reading and deterministic writing.
   - [ ] Implement record merge, import planning, place resolution and shareable output.
   - [ ] Implement local storage, mutation and answer handling.
   - [ ] Check `packages/comments/tests/exchange.spec.ts` and `packages/comments/tests/exchange-store.spec.ts`.
