@@ -41,13 +41,13 @@
 - [ ] **Lot 1 — Exchange files**
   - [x] Define the browser-safe exchange model and validation.
   - [x] Implement strict YAML reading and deterministic writing.
-  - [ ] Implement record merge, import planning, place resolution and shareable output.
-  - [ ] Implement local storage, mutation and answer handling.
+  - [x] Implement record merge, import planning, place resolution and shareable output.
+  - [x] Implement local storage, mutation and answer handling.
   - [ ] Check `packages/comments/tests/exchange.spec.ts` and `packages/comments/tests/exchange-store.spec.ts`.
 - [ ] **Lot 2 — Document blocks and decision binding**
-  - [ ] Implement questions and answer history.
-  - [ ] Implement reference and document-set validation and resolution.
-  - [ ] Bind structured choices and exclude imported attribution.
+  - [x] Implement questions and answer history.
+  - [x] Implement reference and document-set validation and resolution.
+  - [x] Bind structured choices and exclude imported attribution.
   - [ ] Check `packages/comments/tests/document-blocks.spec.ts` and `packages/comments/tests/decision-answer-choice.spec.ts`.
 - [ ] **Lot 3 — Validation**
   - [ ] Bump the package and align version references.
