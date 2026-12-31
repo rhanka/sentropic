@@ -90,13 +90,14 @@ export function showRules(root: HTMLElement) {
     resume.hidden = !state.paused && !state.pausedSites.length;
     items.replaceChildren(...state.rules.map(rule => {
       const card = element('section');
+      const work = records.some(record => record.id === rule.to && record.accountKind === 'work');
       const tags = [words.instructions, ...rule.kinds.map(kind => `[[h2a:v1:${kind} ref=${rule.ref}]] ${words.sample} [[/h2a]]`)].join('\n');
-      const limit = `${words[rule.mode]} · ${words.daily} ${rule.maxPerDay} · ${words.until} ${new Date(rule.until).toLocaleDateString()}`;
+      const limit = `${words[work ? 'ask' : rule.mode]} · ${words.daily} ${rule.maxPerDay} · ${words.until} ${new Date(rule.until).toLocaleDateString()}`;
       card.append(element('strong', route(rule)), element('p', limit), element('pre', tags),
-        button(words.copy, () => { void navigator.clipboard.writeText(tags).catch(report); }),
-        button(words[rule.mode === 'ask' ? 'send' : 'ask'], () => confirmAction(`${route(rule)}\n${words.work}`, () =>
-          run(call({ action: 'rule-mode', id: rule.id, mode: rule.mode === 'ask' ? 'send' : 'ask' })))),
-        button(text.p1.comments.remove, () => confirmAction(route(rule), () => run(call({ action: 'rule-remove', id: rule.id })), true)));
+        button(words.copy, () => { void navigator.clipboard.writeText(tags).catch(report); }));
+      if (!work) card.append(button(words[rule.mode === 'ask' ? 'send' : 'ask'], () => confirmAction(`${route(rule)}\n${words.work}`, () =>
+        run(call({ action: 'rule-mode', id: rule.id, mode: rule.mode === 'ask' ? 'send' : 'ask' })))));
+      card.append(button(text.p1.comments.remove, () => confirmAction(route(rule), () => run(call({ action: 'rule-remove', id: rule.id })), true)));
       for (const proposal of state.proposals.filter(row => row.ruleId === rule.id && ['queued', 'ask', 'waiting', 'uncertain'].includes(row.phase))) {
         const row = element('div');
         if (proposal.phase === 'uncertain') row.append(element('p', text.p1.uncertain));

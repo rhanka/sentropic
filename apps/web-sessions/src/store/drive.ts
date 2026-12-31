@@ -7,6 +7,7 @@ type Phase = 'queued' | 'ask' | 'waiting' | 'sending' | 'sent' | 'uncertain' | '
 export type DriveProposal = {
   id: string; ruleId: string; text: string; observedAt: number; phase: Phase;
   chargedAt?: number; replyTo?: string; hop?: 1 | 2 | 3;
+  approved?: boolean;
 };
 export type DriveState = { rules: DriveRule[]; proposals: DriveProposal[]; automatic: number; paused: boolean; pausedSites: string[] };
 const initial = (): DriveState => ({ rules: [], proposals: [], automatic: 0, paused: false, pausedSites: [] });
@@ -46,7 +47,7 @@ export function createDriveStore(now = Date.now) {
         return true;
       });
     },
-    async reserve(id: string, approved: boolean, sites: readonly string[]) {
+    async reserve(id: string, approved: boolean, sites: readonly string[], requiresApproval = false) {
       await ready;
       return change(state => {
         const proposal = state.proposals.find(row => row.id === id);
@@ -60,7 +61,7 @@ export function createDriveStore(now = Date.now) {
         const time = now();
         const today = Math.floor(time / driveDayMs) * driveDayMs;
         const used = state.proposals.filter(row => row.ruleId === rule.id && (row.chargedAt ?? -1) >= today).length;
-        const decision = ruleDecision(rule, used, state.automatic, time, approved);
+        const decision = ruleDecision(requiresApproval ? { ...rule, mode: 'ask' } : rule, used, state.automatic, time, approved);
         if (typeof decision !== 'number') {
           proposal.phase = decision === 'ask' ? 'ask' : decision === 'limit' ? 'waiting' : 'refused';
           return;
@@ -68,6 +69,7 @@ export function createDriveStore(now = Date.now) {
         proposal.phase = 'sending';
         proposal.chargedAt = time;
         proposal.hop = decision;
+        proposal.approved = approved;
         state.automatic = approved ? 0 : decision;
         return { proposal, rule, hop: decision };
       });

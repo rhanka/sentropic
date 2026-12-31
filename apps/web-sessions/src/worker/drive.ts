@@ -17,11 +17,14 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
   async function maySend(target: SessionRecord, request: SendRequest) {
     const { origin } = request;
     if (origin.by !== 'rule') return true;
+    const destination = await sessions.get(target.id);
+    if (!destination || destination.requiresOwnerSend) return false;
     const state = await store.read();
     const rule = state.rules.find(row => row.id === origin.ruleId && row.to === target.id && row.from === origin.from);
     if (!rule || !(Date.parse(rule.until) > Date.now()) || stopped || state.paused
       || !state.proposals.some(row => row.id === request.inputId && row.ruleId === rule.id
-        && row.phase === 'sending' && row.hop === origin.hop)) return false;
+        && row.phase === 'sending' && row.hop === origin.hop
+        && (target.accountKind !== 'work' || row.approved === true))) return false;
     const source = (await sessions.list()).find(row => row.id === rule.from);
     if (!source || [source.provider, target.provider].some(site => state.pausedSites.includes(site))) return false;
     const grants = await enabledSites();
@@ -37,7 +40,7 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
     const from = records.find(record => record.id === route.from);
     const to = records.find(record => record.id === route.to);
     if (!from || !to || stopped) return;
-    const item = await store.reserve(id, approved, [from.provider, to.provider]);
+    const item = await store.reserve(id, approved, [from.provider, to.provider], to.accountKind === 'work');
     if (!item) return;
     const request: SendRequest = { inputId: id, text: `${text.p1.rules.aiPrefix(safeDriveText(from.name))}\n\n${item.proposal.text}`,
       origin: { by: 'rule', ruleId: item.rule.id, from: from.id, hop: item.hop } };
@@ -104,11 +107,15 @@ export function createDrive(sessions: ReturnType<typeof createSessionStore>, mes
       const rule = makeDriveRule(draft, to, crypto.randomUUID(), Date.now());
       return store.change(state => { state.rules.push(rule); return rule; });
     },
-    mode: (id: string, mode: 'ask' | 'send') => store.change(state => {
-      const rule = state.rules.find(row => row.id === id);
-      if (!rule || !['ask', 'send'].includes(mode)) throw Error('rule');
-      rule.mode = mode;
-    }),
+    async mode(id: string, mode: 'ask' | 'send') {
+      const records = await sessions.list();
+      return store.change(state => {
+        const rule = state.rules.find(row => row.id === id);
+        if (!rule || !['ask', 'send'].includes(mode)
+          || (mode === 'send' && records.find(row => row.id === rule.to)?.accountKind !== 'personal')) throw Error('rule');
+        rule.mode = mode;
+      });
+    },
     remove: (id: string) => store.change(state => {
       state.rules = state.rules.filter(rule => rule.id !== id);
       state.proposals = state.proposals.filter(proposal => proposal.ruleId !== id);

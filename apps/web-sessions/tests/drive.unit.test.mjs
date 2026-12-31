@@ -83,8 +83,8 @@ test('rule-limits-hold: returned answers require their own rule and secrets are 
   assert.deepEqual(Array.from(result), [false, 'back', 'password: [masked]\nThe result.', false]);
 });
 
-test('work rule waits for one owner approval and uses only the verified destination', async () => {
-  const result = await onPage('', ['worker/drive'], async () => {
+test('a work rule refuses automatic mode and even a stored automatic rule needs approval', async () => {
+  const result = await onPage('', ['worker/drive', 'store/drive'], async () => {
     const records = [{ id: 'a', name: 'Source', provider: 'chatgpt-web', accountKind: 'personal', address: 'https://chatgpt.com/c/test' },
       { id: 'b', name: 'Target', provider: 'gemini-web', accountKind: 'work', address: 'https://gemini.google.com/app/12345678' }];
     const list = async () => records;
@@ -104,6 +104,9 @@ test('work rule waits for one owner approval and uses only the verified destinat
     const drive = fixture.createDrive({ list, get: async () => ({ page: saved }),
       unconfirmed: async () => undefined }, mesh, send);
     const rule = await drive.add({ from: 'a', to: 'b', kinds: ['question'], mode: 'send', returnAnswer: false });
+    const change = await drive.mode(rule.id, 'send').then(() => 'changed', error => error.message);
+    if (change !== 'rule') return [rule.mode, change];
+    await fixture.createDriveStore().change(state => { state.rules[0].mode = 'send'; });
     answer = { key: 'answer', role: 'assistant', state: 'complete', text: `[[h2a:v1:question ref=${rule.ref}]] safe message [[/h2a]]` };
     for await (const _event of drive.follow('a', 'question', new AbortController().signal)) { /* Drain. */ }
     let proposal;
@@ -114,7 +117,7 @@ test('work rule waits for one owner approval and uses only the verified destinat
     const before = deliveries.length;
     await drive.approve(proposal.id);
     await drive.approve(proposal.id);
-    return [rule.mode, proposal.phase, before, deliveries.length, ...deliveries[0].slice(0, 1),
+    return [rule.mode, change, proposal.phase, before, deliveries.length, ...deliveries[0].slice(0, 1),
       deliveries[0][1].from, ...deliveries[0].slice(2)];
   }, () => {
     let saved = JSON.stringify({ grants: { 'https://chatgpt.com/*': Date.now() + 60_000, 'https://gemini.google.com/*': Date.now() + 60_000 } });
@@ -123,5 +126,5 @@ test('work rule waits for one owner approval and uses only the verified destinat
     } } };
     Object.defineProperty(navigator, 'locks', { value: { request: (_name, run) => run() } });
   });
-  assert.deepEqual(Array.from(result), ['ask', 'ask', 0, 1, 'b', 'a', true, true]);
+  assert.deepEqual(Array.from(result), ['ask', 'rule', 'ask', 0, 1, 'b', 'a', true, true]);
 });
