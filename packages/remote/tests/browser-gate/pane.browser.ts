@@ -173,7 +173,7 @@ for (const width of [390, 1440]) {
       assert.ok(await header.locator('strong').evaluate(node => Number(getComputedStyle(node).fontWeight) >= 600));
       if (width === 390) {
         await header.evaluate(node => { node.style.maxInlineSize = '175px'; });
-        assert.deepEqual(await header.locator('strong, span:first-of-type').evaluateAll(parts =>
+        assert.deepEqual(await header.locator(':scope > strong, :scope > span:first-of-type').evaluateAll(parts =>
           parts.map(part => part.scrollWidth > part.clientWidth)), [false, true]);
         await header.evaluate(node => { node.style.removeProperty('max-inline-size'); });
       } else {
