@@ -83,6 +83,7 @@ test-joint-sudden-fill: check-joint-env
 # Games uses the Node dependencies in Pages' committed lock.
 JOINT_TOOLS = $(JOINT_CONTAINER) --entrypoint sh $(JOINT_NODE_DEV_IMAGE) -ec 'mkdir -p /tmp/apps /tmp/tools; \
 	cp /repo/packages/pages/package.json /repo/packages/pages/package-lock.json /tmp/tools; \
+	if [ -d /repo/packages/pages/.qualification ]; then cp -a /repo/packages/pages/.qualification /tmp/tools/; fi; \
 	(cd /tmp/tools && npm_config_cache=/tmp/npm npm ci --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null); \
 	cp -R /repo/apps/joint /tmp/apps/joint; ln -s /tmp/tools/node_modules /tmp/node_modules; \
 	mkdir -p /tmp/packages/auth-hono /tmp/packages/cluster-mesh; \

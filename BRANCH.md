@@ -28,11 +28,13 @@
 - [x] **Conditional Paths**:
   - [x] `api/drizzle/*.sql`
   - [x] `.github/workflows/**`
+  - [x] `apps/joint/Makefile`
 - [x] **Exception process**:
   - [x] Record the reason, impact and rollback under Feedback Loop before using a conditional path.
 
 ## Feedback Loop
 - [x] BR1454-EX1 for `.github/workflows/ci.yml`. Pages CI needs the candidate artifact before registry publication. Only Pages qualification installs the packed candidate. Roll back by reverting the workflow step.
+- [x] BR1454-EX2 for `apps/joint/Makefile`. Joint copies the Pages lock into its tools directory. Copy the candidate with it when present. Roll back by removing the conditional copy.
 - [x] Bound gzip upstream buffering after the first slow-reader run reached the memory limit. Repeat the 500-reader test at 200m.
 
 ## AI Flaky tests
