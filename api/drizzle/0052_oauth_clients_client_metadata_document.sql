@@ -8,3 +8,6 @@ ALTER TABLE "oauth_clients" ADD COLUMN IF NOT EXISTS "client_metadata_document_u
 ALTER TABLE "oauth_clients" ADD COLUMN IF NOT EXISTS "client_metadata_document_digest" text;
 --> statement-breakpoint
 ALTER TABLE "oauth_clients" ADD COLUMN IF NOT EXISTS "client_metadata_checked_at" timestamp;
+--> statement-breakpoint
+ALTER TABLE "oauth_clients" ADD CONSTRAINT "oauth_clients_client_metadata_provenance_check"
+  CHECK (("client_metadata_document_url" IS NULL) = ("client_metadata_checked_at" IS NULL));

@@ -284,6 +284,8 @@ export const oauthClients = pgTable('oauth_clients', {
   tenantIdIdx: index('oauth_clients_tenant_id_idx').on(table.tenantId),
   refreshWindowCheck: check('oauth_clients_refresh_max_session_age_seconds_check',
     sql`${table.refreshMaxSessionAgeSeconds} IS NULL OR ${table.refreshMaxSessionAgeSeconds} BETWEEN 28800 AND 43200`),
+  clientMetadataProvenanceCheck: check('oauth_clients_client_metadata_provenance_check',
+    sql`(${table.clientMetadataDocumentUrl} IS NULL) = (${table.clientMetadataCheckedAt} IS NULL)`),
 }));
 
 export const authorizationCodes = pgTable('authorization_codes', {

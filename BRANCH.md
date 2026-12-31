@@ -35,13 +35,20 @@
   - [x] `api/src/scripts/oauth-provision-client-documents.ts`
   - [x] `api/package.json`
   - [x] `api/tests/unit/oauth-client-documents.test.ts`
+  - [x] `api/tests/unit/oauth-provision-client-documents.test.ts`
   - [x] `docs/oauth-client-rotation.md`
+  - [x] `deploy/k8s/overlays/preprod/idp-identity-sync/client-postcondition.sql`
+  - [x] `packages/auth-hono/src/oauth/client-policy.ts`
+  - [x] `packages/auth-hono/src/oauth/consent-decision-handler.ts`
+  - [x] `packages/auth-hono/src/oauth/token-handler.ts`
+  - [x] `packages/auth-hono/src/oauth/initial-refresh-handler.ts`
+  - [x] `packages/auth-hono/src/oauth/offline-policy.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
   - [x] Other lockfiles besides the two version mirrors listed under Allowed Paths
-  - [x] `deploy/**`, `ui/**`, `packages/pages/**`, `e2e/**`
+  - [x] `deploy/**` except the postcondition file listed above, `ui/**`, `packages/pages/**`, `e2e/**`
 - [x] **Conditional Paths**:
   - [x] None (the single migration is listed under Allowed Paths).
 
