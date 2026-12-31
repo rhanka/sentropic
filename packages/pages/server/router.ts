@@ -676,6 +676,8 @@ type SiteOptions = {
   /** The place for large bodies, given by the program that ends its line when the server closes. */
   admission?: BodyAdmission;
   comments: PagesComments<SiteActor>;
+  /** The reader asks before a link of a page opens; without it, a click opens the link. */
+  confirmLinks?: boolean;
   /** Structured log sink; reader-route refusals are logged here as one JSON line each. */
   log?: (message: string) => void;
 } & ({ legacy: LegacySite } | { v1: ArtifactSite });
@@ -721,6 +723,7 @@ function hourlyBudget(attemptsPerHour: number) {
 
 export function createSiteRouter(options: SiteOptions) {
   const { shell, auth, zip, ready, comments, log } = options;
+  const readerSettings = { ...(comments.enabled && { commentsEnabled: true }), ...(options.confirmLinks && { confirmLinks: true }) };
   const v1 = 'v1' in options ? options.v1 : undefined;
   const legacy = 'legacy' in options ? options.legacy : undefined;
   const mode = v1 ? 'v1' : 'legacy';
@@ -952,7 +955,7 @@ export function createSiteRouter(options: SiteOptions) {
     return Response.json({
       principal: userKeyFor(actor.iss, actor.sub),
       consentRequired: !await hasConsent(page, actor), releaseId: page.releaseId, targetOrigin: shell.rawOrigin(page.id),
-      ...(comments.enabled && { commentsEnabled: true }),
+      ...readerSettings,
       canShare: canManage,
       ...(canManage && { owner: { emailHint: maskEmailHint(page.ownerEmail ?? ''), isYou: owner } }),
       page: { title: page.title, author: page.ownerName, createdAt: page.createdAt, canDelete: canManage },
@@ -1115,7 +1118,7 @@ export function createSiteRouter(options: SiteOptions) {
         const requested = query(route).get('pageId');
         if (typeof requested === 'string') note.pageId = requested;
         const gate = await reader.gate(selector(), actor);
-        return gate ? Response.json({ ...gate, ...(comments.enabled && { commentsEnabled: true }) }) : notFound();
+        return gate ? Response.json({ ...gate, ...readerSettings }) : notFound();
       }
       case 'POST /reader-consents/grant': {
         if (readOnly) return readOnlyResponse();

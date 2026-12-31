@@ -19,7 +19,7 @@ const reader = `${site}/p/${A}`;
 const outside = 'https://outside.example';
 const focusPolicy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">`;
 
-async function open(t: TestContext, body: string, options: BrowserContextOptions = {}) {
+async function open(t: TestContext, body: string, options: BrowserContextOptions = {}, gate: { confirmLinks?: true } = {}) {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options });
@@ -38,7 +38,7 @@ async function open(t: TestContext, body: string, options: BrowserContextOptions
       return route.fulfill({ contentType: 'text/html', body: '<h1>Outside</h1>' });
     }
     if (pathname === '/auth/me') return route.fulfill({ json: { displayName: 'Camille', approved: true } });
-    if (pathname === '/reader-gate') return route.fulfill({ json: { releaseId: A, targetOrigin: raw, consentRequired: false, commentsEnabled: false } });
+    if (pathname === '/reader-gate') return route.fulfill({ json: { releaseId: A, targetOrigin: raw, consentRequired: false, commentsEnabled: false, ...gate } });
     if (pathname === '/reader-activation') return route.fulfill({ json: { targetOrigin: raw } });
     if (origin === raw && pathname === '/_reader/bridge') return route.fulfill({ contentType: 'text/html', body: `<script>
       parent.postMessage({type:'reader-nonce',nonce:'${'A'.repeat(43)}'}, '${site}');
@@ -86,6 +86,21 @@ for (const [device, options, act] of [['desktop', {}, 'click'],
     await frame.getByRole('heading', { name: 'Dossier' }).waitFor();
   });
 }
+
+test('an instance that asks names the other site first', { timeout: 90_000 }, async (t) => {
+  const { page, context, visits, frame } = await open(t, `<a href="${outside}/plain">Plain</a>`, {}, { confirmLinks: true });
+  const question = page.locator('.reader-navigation');
+  await frame.getByRole('link', { name: 'Plain' }).click();
+  await question.getByText('outside.example').waitFor();
+  assert.equal(context.pages().length, 1);
+  await page.getByRole('button', { name: 'Annuler', exact: true }).click();
+  await question.waitFor({ state: 'detached' });
+  assert.deepEqual(visits, []);
+  await frame.getByRole('link', { name: 'Plain' }).click();
+  const tab = await opensTab(page, () => page.getByRole('button', { name: 'Valider', exact: true }).click());
+  assert.equal(tab.url(), outside + '/plain');
+  assert.equal(await tab.evaluate(() => window.opener), null);
+});
 
 test('links in the page, to other pages and handled by the page itself open no tab', { timeout: 90_000 }, async (t) => {
   const { page, context, visits, frame } = await open(t, `<a href="#part">Part</a>

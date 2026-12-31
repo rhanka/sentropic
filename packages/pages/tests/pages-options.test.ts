@@ -77,6 +77,8 @@ test('endpoints and database URLs are checked before any adapter starts', () => 
   assert.equal(parsed.followSending, true, 'the sending is on by default');
   assert.equal(parsePagesOptions({ ...artifacts, PAGES_FOLLOW_SENDING: 'off' }).followSending, false,
     'the operator switch turns the whole sending off');
+  assert.equal(parsed.confirmLinks, false, 'a click opens a link unless the operator asks for a question');
+  assert.equal(parsePagesOptions({ ...artifacts, PAGES_CONFIRM_LINKS: 'on' }).confirmLinks, true);
 });
 
 test('a separate public domain requires a reporting address and must match the tier', () => {

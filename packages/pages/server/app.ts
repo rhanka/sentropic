@@ -149,7 +149,7 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
       return {
         artifacts, probe: artifacts.ready, ownDomains,
         siteRoute: createSiteRouter({
-          shell, auth, zip, comments, log, admission,
+          shell, auth, zip, comments, log, admission, confirmLinks: options.confirmLinks,
           v1: { artifacts: { ...artifacts, actor: auth.artifactsActor }, reader, sharing, browserUpload: artifacts.browserUpload,
             moderation: createPagesModeration(host, Boolean(publicPages)), publicPages, ownDomains, countUpload: artifacts.countUpload,
             publishUploadedFiles: artifacts.publishUploadedFiles, readOnly,
@@ -180,7 +180,7 @@ function buildService(options: PagesServiceOptions, { assets, s3Fetch = fetch, l
       return {
         artifacts: undefined, probe, ownDomains: undefined,
         siteRoute: createSiteRouter({
-          shell, admission, auth: createOidcSession({ ...sessionOptions, revokeSession, recordSignIn: readOnly ? undefined : access.recordSignIn }), zip, comments, log,
+          shell, admission, confirmLinks: options.confirmLinks, auth: createOidcSession({ ...sessionOptions, revokeSession, recordSignIn: readOnly ? undefined : access.recordSignIn }), zip, comments, log,
           legacy: {
             pages, reader, tickets, access, hasConsent, pageWrites, readOnly,
             grantConsent: (page, actor) =>
