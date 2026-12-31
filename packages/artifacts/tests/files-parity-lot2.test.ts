@@ -49,8 +49,9 @@ const pdfBytes = (size: number): Uint8Array =>
   seededBytes(11, size, [0x25, 0x50, 0x44, 0x46, 0x2d]);
 const woff2Bytes = (size: number): Uint8Array =>
   seededBytes(13, size, [0x77, 0x4f, 0x46, 0x32]);
+// Real ISO-BMFF header: 4-byte box size, `ftyp` at byte 4, major brand at byte 8.
 const mp4Bytes = (size: number): Uint8Array =>
-  seededBytes(17, size, [0x66, 0x74, 0x79, 0x70, 0, 0, 0, 0, 0x69, 0x73, 0x6f, 0x6d]);
+  seededBytes(17, size, [0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
 
 /** LOT 2 host profile: LOT 1 upload capabilities plus the three new tools. */
 function lot2Profile(): ArtifactProviderProfile {
