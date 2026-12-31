@@ -9,17 +9,17 @@ export function readNginxFiles(tier) {
   if (!existsSync(installation)) return null;
   const generic = new URL('../../../packages/artifacts/nginx/', import.meta.url);
   const read = name => readFileSync(new URL(name, generic), 'utf8');
-  return [read('nginx.conf'), read('private-files.conf'), readFileSync(installation, 'utf8')];
+  return [read('nginx.conf'), read('private-files.conf'), read('private-object.conf'), readFileSync(installation, 'utf8')];
 }
 
 export function filesPart(namespace, texts, socketDir) {
-  if (!Array.isArray(texts) || texts.length !== 3 || texts.some(text => typeof text !== 'string') ||
+  if (!Array.isArray(texts) || texts.length !== 4 || texts.some(text => typeof text !== 'string') ||
       typeof namespace !== 'string' || !namespace ||
       typeof socketDir !== 'string' || !socketDir.startsWith('/')) throw Error('invalid files');
-  const [nginx, privateFiles, installation] = texts;
+  const [nginx, privateFiles, privateObject, installation] = texts;
   const name = 'pages-files-' + createHash('sha256').update(JSON.stringify(texts)).digest('hex').slice(0, 16);
   const configMap = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name, namespace }, immutable: true,
-    data: { 'nginx.conf': nginx, 'private-files.conf': privateFiles, 'installation.conf': installation } };
+    data: { 'nginx.conf': nginx, 'private-files.conf': privateFiles, 'private-object.conf': privateObject, 'installation.conf': installation } };
   const probe = (periodSeconds, failureThreshold) => ({ httpGet: { path: '/livez', port: 'files-health' },
     periodSeconds, timeoutSeconds: 2, failureThreshold });
   const container = {

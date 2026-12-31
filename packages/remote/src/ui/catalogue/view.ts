@@ -26,7 +26,7 @@ interface Slice {
 /** The end of a list. The site does not send the name of the workstation yet: see `BRANCH.md`. */
 type Ended = Extract<CatalogueRecord, { t: 'cat.snapshot.end' }> & { readonly workstationName?: unknown };
 
-export function catalogueView(list: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void, shell: ShellMount) {
+export function catalogueView(list: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void, showRepository: (key: string) => void, shell: ShellMount) {
   const doc = list.ownerDocument;
   const published = new Map<string, Slice>();
   const pending = new Map<string, { id: string; part: number; rows: Map<string, CatalogueRow> }>();
@@ -47,6 +47,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
   const drop = (id: string) => { read.delete(id); known.delete(id); };
   let entries: Entry[] = [];
   let groups: ChatSessionGroup[] = [];
+  let selectedRepository: { key: string; name: string; stationId?: string; rolesReported: boolean; away: boolean } | undefined;
   let active: { readonly nodeId: string; readonly sid: string; row: SessionRow; named: SessionRow; requests: number; read: boolean } | undefined;
 
   let last: { nodeId: string; share: string } | undefined;
@@ -61,11 +62,15 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
   list.addEventListener('pointerenter', () => settle(true));
   list.addEventListener('pointerleave', () => settle(false));
   list.addEventListener('focusout', ({ relatedTarget }) => { if (moved && !list.contains(relatedTarget as Node | null)) queueMicrotask(draw); });
-  const pane = sessionPane(list, id => {
+  function openEntry(id: string) {
     const entry = entries.find(item => item.id === id);
     if (!entry || closed(entry)) return;
     const current = published.get(entry.nodeId)?.rows.get(entry.row.sid);
     if (current && ids.get(entry.nodeId)?.get(share(current)) === id) open(entry.nodeId, current);
+  }
+  const pane = sessionPane(list, id => {
+    if (pane.repository(id)) showRepository(id);
+    else openEntry(id);
   }, paintSession, shell);
 
   const linked = () => [...published.values()].some((slice) => !slice.offline);
@@ -88,8 +93,12 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     groups = held ? sessionGroups(doc, entries, omitted, groups) : free;
     const order = (all: readonly ChatSessionGroup[]) => all.flatMap(({ sessions }) => sessions.map(({ id }) => id)).join();
     moved = held && order(groups) !== order(free);
+    if (selectedRepository) {
+      const away = published.get(selectedRepository.stationId ?? '')?.offline !== false;
+      selectedRepository = selectedRepository.away && !away ? undefined : { ...selectedRepository, away };
+    }
     pane.assign({
-      label: t(doc, 'sessions.title'), groups, activeId: active && idOf(active.nodeId, active.sid), controlled: true,
+      label: t(doc, 'sessions.title'), groups, activeId: active ? idOf(active.nodeId, active.sid) : selectedRepository?.key, controlled: true,
       statusLabels: statusLabels(doc), statusTones, statusSigns, locale: localeOf(doc),
       emptyLabel: quiet || phase === 'cut' || (phase === 'announced' && !linked()) ? '' : t(doc, phase === 'loading' ? 'sessions.loading' :
         lost ? ['sessions.lost', 'sessions.none'] : 'sessions.none'),
@@ -99,7 +108,9 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
         pending: (count) => t(doc, count === 1 ? 'sessions.requestsOne' : 'sessions.requests', { count }),
         omitted: (count) => t(doc, count === 1 ? 'sessions.omittedOne' : 'sessions.omitted', { count }),
       },
-    });
+    }, nodeId => nodeId !== undefined && published.get(nodeId)?.offline !== false);
+    const selected = selectedRepository && pane.repository(selectedRepository.key);
+    if (selected && selectedRepository) selectedRepository = { key: selectedRepository.key, ...selected };
   }
 
   function forget(nodeId: string) {
@@ -187,10 +198,28 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
       return waiting.length === 1 ? waiting[0] : undefined;
     },
     setActive(target?: { readonly nodeId: string; readonly row: CatalogueRow }) {
-      if (target) last = { nodeId: target.nodeId, share: share(target.row) };
+      if (target) {
+        selectedRepository = undefined;
+        last = { nodeId: target.nodeId, share: share(target.row) };
+      }
       active = target && { nodeId: target.nodeId, sid: target.row.sid, row: target.row, named: target.row, requests: 0, read: false };
       draw();
     },
+    selectRepository(key: string) {
+      const repository = pane.repository(key);
+      if (repository) { selectedRepository = { key, ...repository }; draw(); }
+    },
+    repository() {
+      if (!selectedRepository) return;
+      const { key, name, rolesReported, away } = selectedRepository;
+      const repository = pane.repository(key) ?? { name, rolesReported, away, claims: [] };
+      const choices = repository.claims.flatMap(id => {
+        const entry = entries.find(item => item.id === id);
+        return entry && !closed(entry) ? [{ id, name: nameOf(doc, entry) }] : [];
+      });
+      return { ...repository, choices };
+    },
+    openEntry,
     /** Whether the open conversation is read here, and the requests that it shows. */
     setOpen(read: boolean, count: number) {
       if (!active || (active.requests === count && active.read === read)) return;
@@ -203,7 +232,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
       const { nodeId, row, requests } = active;
       const model = published.get(nodeId)?.offline === false ? measured(row).model : undefined;
       const title = nameOf(doc, active);
-      return { ...captionOf(row, title), title, model, agent: agentOf(row), place: placeOf(row),
+      return { ...captionOf(row, title, active.named), title, model, agent: agentOf(row), place: placeOf(row),
         can: { read: row.canRead, send: row.canSend, claude: agentOf(row) ? /^claude\b/i.test(agentOf(row)) : undefined,
           // These tools ask on the workstation, until it says that an answer from here reaches them.
           answer: ONE_LINE.test(agentOf(row)) ? row.canAnswer === true : row.canAnswer,
@@ -260,6 +289,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
       if (preserve) for (const [nodeId, slice] of published) published.set(nodeId, { ...slice, offline: true, stale: true, station: '' });
       else {
         active = undefined;
+        selectedRepository = undefined;
         ids.clear();
         read.clear();
         known.clear();
