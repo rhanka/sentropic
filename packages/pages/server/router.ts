@@ -55,6 +55,26 @@ const unsupportedRequestMethods = new Set(['CONNECT', 'TRACE', 'TRACK']);
 // the form limit would let one JSON body take several hundred MiB of heap.
 const publicationJsonLimit = 65 * 1024 * 1024;
 
+const signInScript = [
+  "const login = new URL(document.querySelector('a').href);",
+  "const path = login.searchParams.get('return_to');",
+  "login.searchParams.set('return_to', path + (location.hash.length <= 1500 ? location.hash : ''));",
+  "location.replace(login.href);",
+].join('\n');
+const signInDigest = createHash('sha256').update(signInScript).digest('base64');
+
+function signInWithFragment(login: string) {
+  return new Response(`<!doctype html><meta charset="utf-8"><title>Sign in</title>
+<a href="${login}">Sign in</a><script>${signInScript}</script>`, {
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${signInDigest}'; base-uri 'none'; frame-ancestors 'none'`,
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    },
+  });
+}
+
 /** The body limit of a route that accepts publications, or undefined for any other path. */
 export function publishBodyLimit(path: string) {
   if (path === '/upload/publish') return ZIP_LIMITS.maxRequestBytes;
@@ -1069,10 +1089,13 @@ export function createSiteRouter(options: SiteOptions) {
       if (requested.get('view') === 'page') params.set('view', 'page');
       const release = requested.get('releaseId');
       if (release && pageIdPattern.test(release)) params.set('releaseId', release);
-      const returnTo = route.path + (params.size ? `?${params}` : '');
-      return new Response(null, {
-        status: 302, headers: { Location: `/auth/login?${new URLSearchParams({ return_to: returnTo })}` },
-      });
+      const returnTo = `/p/${id}` + (params.size ? `?${params}` : '');
+      const login = `/auth/login?${new URLSearchParams({ return_to: returnTo })}`;
+      const headers = route.req.headersDistinct;
+      if (headers['sec-fetch-mode']?.join(',') === 'navigate' && headers['sec-fetch-dest']?.join(',') === 'document') {
+        return signInWithFragment(login);
+      }
+      return new Response(null, { status: 302, headers: { Location: login } });
     }
     const person = createHash('sha256').update('pages-header/v1:' + principalOf(actor)).digest('hex').slice(0, 16);
     if (v1) {

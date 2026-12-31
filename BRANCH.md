@@ -39,7 +39,7 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 0** Confirm origin/main and check branch with harness.
 - [ ] **S9** Keeps the passage of a link through the sign-in.
-  - [ ] Update server and reader sign-in.
+  - [x] Update server and reader sign-in.
   - [ ] Cover `reader-deep-link`, `public-serve-changes` and `public-pages-visitor`.
 - [ ] **S10** Links between pages.
   - [ ] Check pull request 1454 and confirm the main base.

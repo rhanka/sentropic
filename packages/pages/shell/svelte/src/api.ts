@@ -62,7 +62,9 @@ export const siteLogin = {
 } satisfies SiteLoginPort;
 
 export function loginUrl() {
-  return '/auth/login?' + new URLSearchParams({ return_to: location.pathname + location.search });
+  const { pathname, search, hash } = location;
+  const fragment = /^\/p\/[^/]+$/.test(pathname) && hash.length <= 1500 ? hash : '';
+  return '/auth/login?' + new URLSearchParams({ return_to: pathname + search + fragment });
 }
 
 export async function logout() {
