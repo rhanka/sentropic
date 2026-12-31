@@ -5,6 +5,7 @@ import { button, runCandidate, visible } from './candidate-fixture.mjs';
 import { sites } from './pages/candidate.mjs';
 
 const comment = 'Expliquez les heures d’ouverture.';
+const commentPreview = `Commentaires sur la page\n\nPage entière\n${comment}`;
 const approve = panel => button(panel.getByRole('dialog'), 'Valider').click();
 
 async function singleNewMessage(site, before) {
@@ -21,14 +22,13 @@ async function sendOfflineComment(panel, { id, site }) {
   const comments = panel.locator('section').filter({ has: button(panel, 'Ajouter commentaire') }).last();
   await comments.getByLabel('Commentaire', { exact: true }).fill(comment);
   await button(comments, 'Ajouter commentaire').click();
-  const preview = `Commentaires sur la page\n\nPage entière\n${comment}`;
-  await visible(comments, preview);
-  assert.equal(await comments.locator('pre').textContent(), preview);
+  await visible(comments, commentPreview);
+  assert.equal(await comments.locator('pre').textContent(), commentPreview);
   await comments.getByLabel('Destination', { exact: true }).selectOption(id);
   const before = await fixtureState(site);
   await button(comments, 'Envoyer').click();
   await approve(panel);
-  assert.equal(await singleNewMessage(site, before), preview);
+  assert.equal(await singleNewMessage(site, before), commentPreview);
   await visible(comments, 'Envoyé.');
   await site.evaluate(() => window.synthetic.finish('Commentaire reçu.'));
 }
@@ -91,7 +91,7 @@ test('candidate runs the five conversations, offline comments and an approval ru
       await conversations(reopened).locator(`option[value="${id}"]`).waitFor({ state: 'attached' });
     }
     await button(reopened, 'Ouvrir l’exemple').click();
-    await visible(reopened, comment);
+    await visible(reopened, commentPreview);
     await reopened.getByText('Règles', { exact: true }).click();
     await button(reopened, 'Reprendre règles').waitFor();
     const stored = await reopened.evaluate(() => chrome.storage.local.get(['grants', 'recipes', 'drive']));
