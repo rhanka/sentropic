@@ -61,5 +61,5 @@ A frame request to open another page or an outside link is honoured only with a 
   - [x] Outside-link cases: timed script alone, after header, Comments, panel and reader-key gestures; then a true click, tap and Enter in the page.
   - [x] Cross-bundle navigation cases with the same gestures, and a true in-page click just after a header click.
 - [ ] **Lot 4 — Validation and handoff**
-  - [ ] Bounded `node --check` on the touched scripts; scope check before each commit.
-  - [ ] Atomic commits under 150 lines, push, and open the PR to `main` with label `merge-train`.
+  - [x] Bounded `node --check` on the touched scripts; scope check before each commit.
+  - [x] Atomic commits under 150 lines, push, and open the PR to `main` with label `merge-train`.
