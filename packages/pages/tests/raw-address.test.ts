@@ -30,6 +30,23 @@ test('a real page and real files give a yes the contract accepts, without a body
   assert.equal(range['x-object-range'], 'bytes=0-1');
 });
 
+test('a published webm is served with its type and accept-ranges, ranges included', async () => {
+  const clip: StoredFile = { path: 'extract.webm', mimeType: 'video/webm',
+    bytes: Buffer.from([0x1a, 0x45, 0xdf, 0xa3, ...Array(256).fill(7)]) };
+  const f = rawFixture([html(KiB), clip]);
+  const whole = await f.get('/extract.webm');
+  assert.equal(whole.status, 200);
+  assert.equal(whole.headers.get('content-type'), 'video/webm');
+  assert.equal(whole.headers.get('accept-ranges'), 'bytes');
+  assert.ok(Buffer.from(await whole.arrayBuffer()).equals(clip.bytes));
+  const range = await f.get('/extract.webm', { range: 'bytes=0-9' });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers.get('content-type'), 'video/webm');
+  assert.equal(range.headers.get('accept-ranges'), 'bytes');
+  assert.equal(range.headers.get('content-range'), `bytes 0-9/${clip.bytes.length}`);
+  assert.ok(Buffer.from(await range.arrayBuffer()).equals(clip.bytes.subarray(0, 10)));
+});
+
 test('the text to replace gives the page of the present door, byte for byte', async () => {
   const pages = [html(8 * KiB), pageOf('plain.html', 'plain text'), pageOf('accents.html', '<html title="été"><p>été'),
     pageOf('bom.html', '\ufeff<!doctype html><p>x'), pageOf('repeat.html', '<!--<head>--><head><p>x')];
