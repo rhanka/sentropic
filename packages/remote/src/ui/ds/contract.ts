@@ -140,6 +140,7 @@ export interface ChatMessage {
   readonly notice?: string;
   /** Ask: a line under the message: why its turn did not end well. */
   readonly outcome?: string;
+  readonly files?: readonly import('../chat/files.ts').FileLabel[];
   readonly delivery?: { id: number; label: string; reason?: string; notice?: string; refused: boolean };
 }
 /** Ask: a place in the reading. `offset`: from the top of the thread to the top of that block. */
@@ -147,8 +148,9 @@ export interface ThreadAnchor {
   readonly messageId: string;
   readonly blockId?: string;
   readonly offset: number;
-  /** In a long text: its first visible character, and from the top of the thread to the top of its line. Without `line`, the text begins there. */
+  /** UTF-16 offset of the first visible character in the raw block text. */
   readonly character?: number;
+  /** Distance from the top of the thread to the top of that character's line. */
   readonly line?: number;
 }
 export interface ThreadProperties {

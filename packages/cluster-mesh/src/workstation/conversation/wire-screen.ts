@@ -2,9 +2,12 @@ import { isClaudeFrame } from "../../trunk/claude-change.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { TurnEvent } from "./claude-turns.js";
 import type { Caps, Item } from "./adapters/contract.js";
-import { isSxRecord, sanitizeTrunkLabel, trunkLabelJcsBytes, trunkLabelUtf8Bytes, type SxEvent } from '../../trunk/index.js';
+import {
+  isSessionFileResponse, isSessionOptionsState, isSxRecord, sanitizeTrunkLabel, trunkLabelJcsBytes, trunkLabelUtf8Bytes, type SxEvent,
+} from '../../trunk/index.js';
 import { contentDelta, extractText, isProjection, isTurnDelta, screenedEvent, splitText, wireToolName } from './wire-text.js';
 import { screened } from './masking.js';
+import { visibleAttachmentText } from './session-file-text.js';
 export { screenedEvent } from './wire-text.js';
 
 type RecordBody = Record<string, unknown>;
@@ -110,6 +113,8 @@ export function screenedCatalogueRow(row: RecordBody): RecordBody {
 export function permitsConversation(record: RecordBody): boolean {
   switch (record.t) {
     case 'x-sx-claude': return isClaudeFrame({ ...record, v: 1, s: 1 }, 'station-to-site');
+    case 'x-sx-file': return isSessionFileResponse({ ...record, v: 1, s: 1 });
+    case 'x-sx-options': return isSessionOptionsState({ ...record, v: 1, s: 1 });
     case 'cat.snapshot.part':
       return record.ch === 1 && Array.isArray(record.rows) && record.rows.every(row => rows.has(row));
     case 'cat.delta':
@@ -202,7 +207,7 @@ export class AdapterProjection {
       if (item.kind === 'wait' && (!caps.waits || !Number.isSafeInteger(item.expiresAt) ||
           item.expiresAt <= this.now() || this.#waits.size >= 32)) continue;
       if (item.kind === 'user') {
-        const { text, ...preview } = extractText(screened(item.text));
+        const { text, ...preview } = extractText(screened(visibleAttachmentText(item.text)));
         if (text) events.push(screenedEvent(turn, 'status', { status: 'user_message', metadata: { messageId: id, text, ...preview } }));
         continue;
       }

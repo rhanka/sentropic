@@ -92,7 +92,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const state = feed.unseen || late ? 'connecting' : now;
     const { state: doing = '' } = can();
     const gone = unreadable();
-    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: !gone && waiting(), turn: late ? undefined : turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place,
+    return { state, capabilities: feed.capabilities, files: feed.files, requests: requestsOf(turn).length, waiting: !gone && waiting(), turn: late ? undefined : turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place,
       lastMessage: feed.messages.at(-1)?.key,
       // Once it is refused, its last state may be old: nobody waits for its end, nor for an answer.
       doing: gone || refusedHere() && !told() && ['working', 'waiting_background'].includes(doing) ? '' : doing };
@@ -161,6 +161,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const deliveries = surfaceOf(parent) ? actions.deliveries : [];
     if (state === 'live' && !feed.reading) {
       reconcileEchoes(deliveries, messages, feed.place);
+      actions.restoreAttachmentReceipt();
       retireMissingEchoes(deliveries, messages);
     }
     say(state, !messages.length && !deliveries.length);

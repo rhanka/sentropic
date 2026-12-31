@@ -84,7 +84,7 @@ if (phase === 'startup') {
   assert.equal(index.headers.get('location'), '/auth/login');
   assert.equal(await index.text(), '');
   assert.equal(index.headers.get('content-security-policy'),
-    `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' wss://${new URL(origin).host}; frame-ancestors 'none'`);
+    `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss://${new URL(origin).host}; frame-ancestors 'none'`);
   const json = await fetch(app + '/', { headers: { accept: 'application/json' }, redirect: 'manual' });
   assert.equal(json.status, 401);
   assert.equal(json.headers.has('location'), false);

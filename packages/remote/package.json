@@ -14,7 +14,7 @@
     "chatUiCandidate": "1.6.0",
     "chatUiSha256": "97cf1d5cf9683c4c871ca253dd6b52b8aa3948dd39d8a51ff00d72757549fa43",
     "chatServerCandidate": "0.5.1",
-    "clusterMeshCandidate": "0.56.1"
+    "clusterMeshCandidate": "0.57.0"
   },
   "imports": {
     "#remote-composition": {
@@ -80,10 +80,12 @@
     "@types/node": "22.19.17",
     "@types/pg": "8.23.1",
     "@types/ws": "8.18.2",
+    "entities": "7.0.1",
     "esbuild": "0.28.1",
     "happy-dom": "21.0.4",
     "playwright": "1.66.0",
     "svelte": "5.55.7",
+    "svelte-streamdown": "3.1.2",
     "typescript": "5.9.3",
     "yaml": "2.9.1"
   }

@@ -4,6 +4,7 @@ import { above, distinct, joined, projection, tellsAgain } from './model.ts';
 import type { Message, Permission, Projection } from './model.ts';
 import { connectChat } from './reader.ts';
 import type { ChatEvent, FeedState, Fields } from './reader.ts';
+import { fileOffer, type FileOffer } from './files.ts';
 
 export const QUALIFIED = 'installed-qualified';
 // A card keeps a link to the live source so a gesture cannot cross revisions.
@@ -48,6 +49,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEa
   // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
   // former one counts: another program can be there by now, and the site forgot these handles.
   let word: Fields | undefined;
+  let files: FileOffer | undefined;
   let generation = 0;
   let place = {};
   // A complete replay may contain the same handle and revision. It must not
@@ -157,6 +159,11 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEa
 
   function apply(event: ChatEvent, liveUserMessage = false) {
     const { state, approvalId } = event.type === 'status' ? event.data : {};
+    if (state === 'session_options') {
+      files = fileOffer(event.data);
+      changed();
+      return;
+    }
     if (state === 'approval_offers') {
       const { approvalIds: ids } = event.data;
       const cards = (incoming ?? live).messages.flatMap(({ blocks }) => blocks.flatMap(block =>
@@ -195,6 +202,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEa
     generation++;
     place = {};
     word = undefined;
+    files = undefined;
     handles = new Set();
   }
 
@@ -332,6 +340,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt, said, trackEa
     get last() { return (incoming?.messages.length ? incoming : live).messages.at(-1); },
     get older() { return older(); },
     get capabilities() { return (incoming ?? live).capabilities; },
+    get files() { return state === 'live' || state === 'unavailable' ? files : undefined; },
     /** Whether this request can be answered here: the workstation shows its requests whole and takes the answers, and the site has this handle. */
     takes(request: Permission) {
       const { card, expiresAt } = request;

@@ -34,6 +34,8 @@ import {
 } from "../../../../terminal/index.js";
 import type { TrunkChannelContext, TrunkTerminalConsumer } from "./trunk-client.js";
 import type { TypingGuard } from "./typing-guard.js";
+import type { Cli } from "../../../../conversation/adapters/contract.js";
+import type { AttachedMessage, SessionFileStore } from "./file-store.js";
 import {
   TERMINAL_INPUT_MAX_BYTES,
   type ControlState,
@@ -126,8 +128,8 @@ type ChatLeaseRequest = {
   readonly sid: string;
   readonly epoch: number;
   readonly grantExpiresAtMs: number;
-} & ({ operation: "sx.input"; decision?: never } |
-  { operation: "sx.permission"; decision: "allow-once" | "deny" });
+} & ({ operation: "sx.input"; decision?: never; fileTool?: Cli } |
+  { operation: "sx.permission"; decision: "allow-once" | "deny"; fileTool?: never });
 
 export interface TerminalControlPort {
   snapshot?(id: string): Promise<NativeObserverScreen>;
@@ -182,7 +184,8 @@ export interface TerminalInputOptions {
   readonly connectControlPort?: TerminalControlPortFactory | null;
   readonly isKilled?: () => boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly withLiveChatAllowed?: (sid: string, revision: string, enqueue: () => void) => ShareAllowedResult;
+  readonly withLiveChatAllowed?: (sid: string, revision: string, enqueue: () => void, tool?: Cli | null) => ShareAllowedResult;
+  readonly fileStore?: SessionFileStore;
   readonly withShareAllowed: (
     sid: string,
     enqueue: () => void,
@@ -230,6 +233,7 @@ export interface TerminalInputChannelAttachment {
   readonly outputBoundary?: () => number | null;
   readonly ch: number;
   readonly sid: string;
+  readonly cliHost?: Cli | null;
   readonly nativeId: string;
   readonly socketPath: string;
   readonly generation: string;
@@ -287,6 +291,7 @@ interface AttachedChannelState {
   readonly allocation: symbol;
   readonly ch: number;
   readonly sid: string;
+  readonly cliHost?: Cli | null;
   readonly nativeId: string;
   readonly socketPath: string;
   readonly generation: string;
@@ -319,6 +324,8 @@ interface ActiveLeaseState {
   ordinaryEffects?: number;
   change?: { stopAt?: number; done?: Promise<unknown>; cleanup: boolean };
   orders?: Map<string, { digest: string; receipt?: ClaudeFinal }>;
+  attachment?: AttachedMessage;
+  attachmentRefused?: boolean;
   releasing?: Promise<boolean>;
   closing: boolean;
   incarnationEnded: boolean;
@@ -1292,11 +1299,36 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
-    const typing = rec.origin === "user" && options.typingGuard
-      ? await options.typingGuard(chState, decodedText, rec.chat === true).catch(() => ({ refused: "state-unknown" as const }))
+    let attachment: AttachedMessage | undefined;
+    const isReturn = rec.origin === "user" && (decodedText === "\r" || decodedText === "\n");
+    const returning = isReturn ? lease.attachment : undefined;
+    if (rec.files) {
+      lease.attachmentRefused = true;
+      const { sid, shareRevision, generation, incarnation, cliHost } = chState;
+      const prepared = shareRevision && rec.chat && options.typingGuard && options.fileStore
+        ? options.fileStore.message({ sid, shareRevision, generation, incarnation, epoch: rec.epoch }, rec.files, decodedText, cliHost)
+        : { reason: "file-type" as const };
+      const reason = "reason" in prepared ? prepared.reason :
+        lease.attachment && !lease.attachment.receipt.submitted && lease.attachment.receipt !== prepared.receipt
+          ? "text-left" : undefined;
+      if (reason) {
+        log.recordRefusal(rec.epoch, rec.inSeq, reason);
+        sendTermInAck(chState, rec.inSeq, "refused", reason);
+        return;
+      }
+      if ("line" in prepared) attachment = prepared;
+    } else if (rec.chat && (isReturn ? lease.attachmentRefused : lease.attachment !== undefined)) {
+      log.recordRefusal(rec.epoch, rec.inSeq, "text-left");
+      sendTermInAck(chState, rec.inSeq, "refused", "text-left");
+      return;
+    }
+    const duplicate = attachment?.alreadyWritten || (rec.chat && returning?.receipt.submitted);
+    const typedText = attachment?.line ?? decodedText;
+    const typing = !duplicate && rec.origin === "user" && options.typingGuard
+      ? await options.typingGuard(chState, typedText, rec.chat === true).catch(() => ({ refused: "state-unknown" as const }))
       : undefined;
     // The control can be lost during the wait above.
-    if (typing && !stillControls(chState, lease, rec)) return;
+    if (!stillControls(chState, lease, rec)) return;
     if (typing?.refused) {
       log.recordRefusal(rec.epoch, rec.inSeq, typing.refused);
       sendTermInAck(chState, rec.inSeq, "refused", typing.refused);
@@ -1391,13 +1423,33 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
+    if (attachment || returning) {
+      const available = attachment ? attachment.reserve() : returning?.valid();
+      const live = chState.shareRevision && options.withLiveChatAllowed?.(
+        chState.sid, chState.shareRevision, () => {}, chState.cliHost);
+      const reason = !live || !live.allowed ? "excluded" :
+        !available ? "file-gone" : authorityExpired() || leaseExpired(lease) ? "lease-expired" : undefined;
+      if (reason) {
+        if (available) attachment?.rollback();
+        log.settle(rec.epoch, rec.inSeq, "refused", reason);
+        sendTermInAck(chState, rec.inSeq, "refused", reason);
+        return;
+      }
+    }
+
     // 10. Call host write, settle and ack. The reserve above is already durable.
     lease.writeInFlight = true;
     typing?.note("writing");
+    const firstReturn = returning && !returning.receipt.submitted;
+    if (firstReturn) returning.receipt.submitted = true;
     try {
-      if (!typing?.waits) await lease.port.write(lease.lease, decodedText);
+      if (!duplicate && !typing?.waits) await lease.port.write(lease.lease, typedText);
       lease.writeInFlight = false;
       typing?.note("applied");
+      if (rec.origin === "user") {
+        if (attachment || isReturn || rec.chat) lease.attachment = attachment;
+        if (!isReturn) lease.attachmentRefused = false;
+      }
       if (leasesBySid.get(chState.sid) !== lease) return;
       if (!lease.incarnationEnded) {
         log.settle(rec.epoch, rec.inSeq, "applied");
@@ -1409,7 +1461,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       audit("terminal-input", chState.ch, chState.sid, { result: "applied" });
     } catch (err) {
       lease.writeInFlight = false;
-      if (getHostErrorCode(err) !== null) typing?.note("refused");
+      if (getHostErrorCode(err) !== null) {
+        typing?.note("refused");
+        attachment?.rollback();
+        if (firstReturn) returning.receipt.submitted = false;
+      }
       if (leasesBySid.get(chState.sid) !== lease) return;
       if (getHostErrorCode(err) !== null) {
         if (!lease.incarnationEnded) {
@@ -1971,7 +2027,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         if (unknown || timedOut) closeEpoch(held, "lost-link");
       }
     },
-    async withChatLease(ch, { sid, epoch, operation, decision, grantExpiresAtMs }, enqueue) {
+    async withChatLease(ch, { sid, epoch, operation, decision, grantExpiresAtMs, fileTool }, enqueue) {
       const channel = channels.get(ch);
       const held = leasesBySid.get(sid);
       const live = options.withLiveChatAllowed;
@@ -1980,6 +2036,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
           !Number.isSafeInteger(grantExpiresAtMs)) return false;
       if (operation === "sx.input" ? decision !== undefined :
           operation !== "sx.permission" || (decision !== "allow-once" && decision !== "deny")) return false;
+      if (fileTool && (fileTool !== channel.cliHost || typeof enqueue !== "function")) return false;
       const { generation, incarnation, shareRevision } = channel;
       const { lease, leaseExpiresAtMs, port } = held;
       if (!shareRevision || shareRevision !== held.shareRevision ||
@@ -2002,14 +2059,15 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         checkClockContinuity();
         if (!current() || checkLocalControlGuard(sid, shareRevision) !== null) return false;
         if (!askRunnerAuthority(runnerAuthority, {
-          sid, generation, incarnation, operation, epoch: String(epoch), shareRevision, leaseExpiresAtMs, grantExpiresAtMs
+          sid, generation, incarnation, operation: fileTool ? "term.in" : operation,
+          epoch: String(epoch), shareRevision, leaseExpiresAtMs, grantExpiresAtMs
         }).allowed) return false;
 
         let admitted: T | false = false;
         live(sid, shareRevision, () => {
           if (!current() || isKilled() || !timely()) return;
           admitted = run();
-        });
+        }, fileTool);
         return admitted;
       };
       let dispatched = false;
@@ -2017,7 +2075,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       const result = held.queue.then(async () => {
         checkClockContinuity();
         if (!current() || !timely() || checkLocalControlGuard(sid, shareRevision) !== null) return false;
-        if (await port.validateRemoteOperation?.(lease, operation, decision) !== true) return false;
+        if (fileTool) {
+          const state = await port.state(channel.nativeId);
+          if (state.id !== channel.nativeId || state.generation !== generation || state.incarnation !== incarnation ||
+              state.exit !== null || state.holderKind !== "remote" || state.controllerEpoch !== epoch) return false;
+        } else if (await port.validateRemoteOperation?.(lease, operation, decision) !== true) return false;
         if (typeof enqueue === "function") return handoff(() => {
           const remainingMs = clock.remainingMs(deadline);
           if (!Number.isFinite(remainingMs) || remainingMs <= 0) return false;
@@ -2071,6 +2133,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         allocation: Symbol(),
         ch: attachment.ch,
         sid: attachment.sid,
+        cliHost: attachment.cliHost,
         nativeId: attachment.nativeId,
         socketPath: attachment.socketPath,
         generation: attachment.generation,
