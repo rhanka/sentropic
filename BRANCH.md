@@ -54,6 +54,7 @@
   - [x] Cover message validation and traffic bounds in `reader-locale.test.ts`.
 - [x] **Lot 3 — Browser qualification and author guide**
   - [x] Cover default, reload, account, consent, release change, language and message validation in `artifact-frame.test.ts`.
+  - [x] Exercise the legacy greeting explicitly in the page-only compatibility case.
   - [x] Configure the Pages reader-frame CI job to upload `header-language-screenshots`.
   - [x] Document the declaration and locale messages in `packages/pages/README.md`.
 - [ ] **Lot 4 — Final validation**

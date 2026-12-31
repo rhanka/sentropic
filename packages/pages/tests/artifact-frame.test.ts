@@ -1118,6 +1118,10 @@ test('header pin stays out of standalone and yields to load errors and consent',
     const { content, pin, storage } = headerLocators(page);
     const brand = page.getByRole('link', { name: 'Sentropic Pages' });
     if (mode === 'standalone') {
+      await content.getByRole('heading', { level: 1 }).waitFor();
+      await content.locator('html').evaluate((_, origin) => {
+        parent.postMessage({ ns: 'sentropic.host.v2', type: 'page.hello' }, origin);
+      }, site);
       await content.locator('html[data-host-pinned=false]').waitFor();
       const document = content.locator('html');
       await document.evaluate(node => window.addEventListener('keydown', event => {
