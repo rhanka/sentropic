@@ -1,9 +1,12 @@
 # Changelog
 
-## 0.5.2
+## 0.6.0
 
 - Add the browser-safe exchange API for offline comments, questions, answers and references.
 - Bind structured choices by stable IDs and exclude imported comments from decision binding.
+- Require reviewed thread-state transitions and scope damaged copies to their document.
+- Preserve damaged entries when browser storage becomes writable again.
+- Infer document-set language width from the data and expose references as a shared cyclic graph.
 
 ## 0.5.1
 

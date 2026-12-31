@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { openLocalComments, readExchange, writeExchange } from '../src/exchange/index.js';
+import type { ImportPlan } from '../src/exchange/index.js';
 
 const document = { id: 'garden', title: 'Garden notebook', version: '1' };
 
@@ -33,6 +34,21 @@ it('does not apply a closing or reopening that appeared after the plan', () => {
   local.setState(id, 'closed');
   local.apply(plan, { changed: false, deleted: false, own: false, states: true });
   expect(local.list()[0].state).toBe('closed');
+});
+
+it('leaves the thread open when an older import plan has no states list', () => {
+  const local = openLocalComments({ storage: null, document });
+  local.setName('Reader');
+  local.create({ kind: 'document' }, 'Keep the comment');
+  const file = local.output('full', null);
+  const thread = file.threads![0];
+  thread.state = 'closed';
+  thread.rev++;
+  const plan: Partial<ImportPlan> = local.plan(writeExchange(file), null);
+  expect(plan.states).toHaveLength(1);
+  delete plan.states;
+  local.apply(plan as ImportPlan, { changed: false, deleted: false, own: false, states: true });
+  expect(local.list()[0].state).toBe('open');
 });
 
 it('uses the target document identity when checking a first foreign import', () => {

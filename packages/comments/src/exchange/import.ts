@@ -71,7 +71,7 @@ export function applyImport(local: ExchangeFile, plan: ImportPlan, ownKey: strin
   const records = flatten(local);
   const incoming = flatten(plan.file);
   const acceptedThreads = new Set<string>();
-  const reviewedStates = new Map(accept.states ? plan.states.map(state => [state.id, state]) : []);
+  const reviewedStates = new Map(accept.states ? (plan.states ?? []).map(state => [state.id, state]) : []);
   const own = new Set(fresh.own);
   const allowed = [
     ...fresh.added,

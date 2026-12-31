@@ -92,7 +92,7 @@ export function openLocalComments(options: LocalCommentsOptions): LocalComments 
       store.erase(document, false);
       emit();
     },
-    damagedFiles: () => [...store.damaged.values()],
+    damagedFiles: () => store.damagedFiles(document.id),
     output(kind, view, documentId = document.id) {
       const file = documentId === document.id ? current().file
         : current().others.includes(documentId) ? other(documentId)?.file : undefined;
@@ -100,7 +100,7 @@ export function openLocalComments(options: LocalCommentsOptions): LocalComments 
       return structuredClone(kind === 'shareable' ? makeShareable(file, view) : file);
     },
     status: () => ({ persisted: store.persisted() && !namePending, uncopied: current().uncopied.length,
-      damaged: store.damaged.size }),
+      damaged: store.damagedFiles(document.id).length }),
     plan(input, view) {
       const file = readExchange(input);
       const foreign = file.document.id !== document.id;

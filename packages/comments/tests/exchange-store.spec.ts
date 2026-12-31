@@ -123,7 +123,36 @@ it('persists new comments after erasing an entry that could not be backed up', (
   local.create({ kind: 'document' }, 'New comment');
   expect(local.status().persisted).toBe(true);
   expect(local.damagedFiles()).toEqual(['invalid entry']);
-  expect(openLocalComments({ storage: mem.storage, document }).list()).toEqual(local.list());
+  const reopened = openLocalComments({ storage: mem.storage, document });
+  expect(reopened.list()).toEqual(local.list());
+  expect(reopened.damagedFiles()).toEqual(['invalid entry']);
+});
+
+it('backs up a pending damaged value during erase once there is space', () => {
+  const mem = memory();
+  mem.values.set(storageKey + ':damaged-1', 'earlier damage');
+  mem.values.set(storageKey, 'invalid entry');
+  mem.full(true);
+  const local = openLocalComments({ storage: mem.storage, document });
+  mem.full(false);
+  local.erase();
+  expect(mem.values.get(storageKey + ':damaged-2')).toBe('invalid entry');
+  expect(mem.values.has(storageKey)).toBe(false);
+  expect(openLocalComments({ storage: mem.storage, document }).damagedFiles())
+    .toEqual(['earlier damage', 'invalid entry']);
+});
+
+it('reports damage only for the current document after planning a foreign import', () => {
+  const { storage, values } = memory();
+  const foreign = { ...document, id: 'orchard' };
+  values.set(storageKey + ':damaged-1', 'garden damage');
+  values.set('sentropic.comments.v1:orchard:damaged-1', 'orchard damage');
+  const local = openLocalComments({ storage, document });
+  const file = { ...local.output('full', null), document: foreign };
+  expect(local.plan(writeExchange(file), null).otherDocument).toBe(true);
+  expect(local.damagedFiles()).toEqual(['garden damage']);
+  expect(local.status().damaged).toBe(1);
+  expect(openLocalComments({ storage, document: foreign }).damagedFiles()).toEqual(['orchard damage']);
 });
 
 it('starts fresh when a write follows erasure before the storage event arrives', () => {

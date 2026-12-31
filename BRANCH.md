@@ -48,7 +48,7 @@
 ## Plan / Todo (lot-based)
 - [ ] **Lot JOIN — Comments and conductor**
   - [ ] Qualify the packed Comments and Mesh pair and validate API image pruning in Actions.
-  - [ ] Cover the comments import and damaged-storage review findings.
+  - [x] Cover the comments import and damaged-storage review findings.
   - [ ] Open the conductor in a new conversation from its repository line.
 - [x] **Lot 0 — Muse fixture**. Synchronize process lifetime in `muse-process.spec.ts`.
 - [x] **Lot R — Workstation**

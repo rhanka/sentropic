@@ -42,7 +42,8 @@ export function entryStore(options: LocalCommentsOptions) {
   const storage = options.storage;
   const random = options.random ?? (data => { globalThis.crypto.getRandomValues(data); });
   const entries = new Map<string, Entry>();
-  const damaged = new Map<string, string>();
+  const damaged = new Map<string, Set<string>>();
+  const pendingDamage = new Map<string, Set<string>>();
   const blocked = new Set<string>();
   const present = new Set<string>();
   let persisted = false;
@@ -51,53 +52,72 @@ export function entryStore(options: LocalCommentsOptions) {
     return { file: empty(document), key: uuid(random), uncopied: [], others: [] };
   }
 
-  function readDamage(key: string): number {
-    for (let index = 1; ; index++) {
-      const copy = key + ':damaged-' + index;
-      const raw = storage?.getItem(copy) ?? null;
-      if (raw === null) return index;
-      damaged.set(copy, raw);
+  function flushDamage(key: string): void {
+    if (!storage) return;
+    const pending = pendingDamage.get(key);
+    const found = new Set<string>();
+    let index = 1;
+    for (;;) {
+      const raw = storage.getItem(key + ':damaged-' + index);
+      if (raw === null) break;
+      found.add(raw);
+      index++;
     }
+    if (found.size || pending?.size) {
+      damaged.set(key, new Set([...found, ...(damaged.get(key) ?? []), ...(pending ?? [])]));
+    }
+    if (!pending) return;
+    for (const raw of pending) {
+      if (!found.has(raw)) {
+        storage.setItem(key + ':damaged-' + index, raw);
+        index++;
+      }
+      pending.delete(raw);
+    }
+    pendingDamage.delete(key);
+  }
+
+  function retryDamage(key: string): void {
+    try { flushDamage(key); }
+    catch { /* Keep pending copies in memory and retry on the next read or erase. */ }
+  }
+
+  function rememberDamage(key: string, raw: string): void {
+    const pending = pendingDamage.get(key) ?? new Set<string>();
+    pending.add(raw);
+    pendingDamage.set(key, pending);
+    const copies = damaged.get(key) ?? new Set<string>();
+    copies.add(raw);
+    damaged.set(key, copies);
   }
 
   function read(id: string): Entry | undefined {
     const key = storageKey(id);
     let raw: string | null;
-    let damageIndex: number;
-    try {
-      raw = storage?.getItem(key) ?? null;
-      damageIndex = readDamage(key);
-    }
+    try { raw = storage?.getItem(key) ?? null; }
     catch { persisted = false; return; }
     if (raw === null) {
+      retryDamage(key);
       if (present.delete(key)) entries.delete(id);
       blocked.delete(key);
       return;
     }
     const wasPresent = present.has(key);
     present.add(key);
-    try {
-      const entry = decode(raw, id);
-      blocked.delete(key);
-      if (wasPresent && entries.get(id)?.key !== entry.key) entries.delete(id);
-      return entry;
-    }
+    let entry: Entry;
+    try { entry = decode(raw, id); }
     catch {
-      try {
-        const copy = key + ':damaged-' + damageIndex;
-        if (damaged.get(key + ':damaged-' + (damageIndex - 1)) !== raw) {
-          storage!.setItem(copy, raw);
-          damaged.set(copy, raw);
-        }
-        damaged.delete(key);
-        blocked.delete(key);
-      } catch {
-        damaged.set(key, raw);
-        blocked.add(key);
-      }
+      rememberDamage(key, raw);
+      retryDamage(key);
+      if (pendingDamage.get(key)?.has(raw)) blocked.add(key);
+      else blocked.delete(key);
       persisted = false;
       return;
     }
+    retryDamage(key);
+    blocked.delete(key);
+    if (wasPresent && entries.get(id)?.key !== entry.key) entries.delete(id);
+    return entry;
   }
 
   function sync(document: ExchangeDocument, currentDocument = true): Entry {
@@ -141,13 +161,15 @@ export function entryStore(options: LocalCommentsOptions) {
     blocked.delete(key);
     try {
       if (storage && !external) storage.removeItem(key);
+      retryDamage(key);
       present.delete(key);
       persisted = storage !== null;
     } catch { persisted = false; }
   }
 
   return {
-    entries, damaged, sync, save, erase, read, random,
+    entries, sync, save, erase, read, random,
+    damagedFiles: (id: string) => [...(damaged.get(storageKey(id)) ?? [])],
     persisted: () => persisted,
   };
 }
