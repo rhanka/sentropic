@@ -48,7 +48,7 @@ function agy(text: string, now: number): Cell[] {
         ? sample(pool, period, 100 - Number(remaining[1]), now, reset, 'usage') : null);
     }
   }
-  return [...cells.values()].filter((cell) => cell !== null);
+  return [...cells.values()].filter((cell): cell is Cell => cell !== null);
 }
 
 function zonedInstant(local: string, zone: string): number | null {
