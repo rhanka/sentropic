@@ -6,14 +6,17 @@
 // fetches each approved document within fixed bounds, validates it, and upserts
 // its row with the registration builder's values plus the provenance stamp.
 // An unchanged document revalidates; a changed digest waits for
-// `OAUTH_CIMD_PROMOTE_DIGEST`; a hand-registered row also needs
-// `OAUTH_CIMD_ADOPT_CLIENT_ID`. `--disable-withdrawn` narrows managed rows
-// whose entry left the allowlist. Other rows are never touched.
+// `OAUTH_CIMD_PROMOTE_DIGEST`. Hand-registered rows are never adopted. Every
+// run narrows managed rows whose entry left the allowlist or whose fetch or
+// validation failed, and revokes their consents, codes and token rows.
+// Other rows are never touched.
 import { pathToFileURL } from 'node:url';
 import { eq, isNotNull, sql } from 'drizzle-orm';
 
 import { db, pool } from '../db/client';
-import { oauthClients } from '../db/schema';
+import {
+  authorizationCodes, oauthClients, oauthConsents, oauthTokens, revokedTokens,
+} from '../db/schema';
 import {
   buildDisabledOAuthClientDocumentEnv,
   buildOAuthClientDocumentRegistrationEnv,
@@ -64,7 +67,7 @@ const readStoredClient = async (clientId: string): Promise<StoredClientRow | nul
 const toStoredDocumentState = (row: StoredClientRow | null): StoredOAuthClientDocumentState | null =>
   row ? { digest: row.clientMetadataDocumentDigest, documentUrl: row.clientMetadataDocumentUrl } : null;
 
-interface DocumentStamp {
+export interface DocumentStamp {
   checkedAt: Date;
   digest: string | null;
   documentUrl: string | null;
@@ -141,6 +144,71 @@ const upsertClientDocumentRow = async (
   }
 };
 
+/** Revoke everything a withdrawn client could still spend: token rows, codes, consents. */
+const revokeWithdrawnClient = async (clientId: string): Promise<void> => {
+  const tokenRows = await db.select({
+    expiresAt: oauthTokens.expiresAt,
+    jti: oauthTokens.jti,
+    tenantId: oauthTokens.tenantId,
+    userId: oauthTokens.userId,
+  }).from(oauthTokens).where(eq(oauthTokens.clientId, clientId));
+  if (tokenRows.length > 0) {
+    const now = new Date();
+    await db.insert(revokedTokens).values(tokenRows.map((row) => ({
+      clientId,
+      expiresAt: row.expiresAt,
+      jti: row.jti,
+      revokedAt: now,
+      tenantId: row.tenantId,
+      userId: row.userId,
+    }))).onConflictDoNothing();
+  }
+  await db.delete(oauthTokens).where(eq(oauthTokens.clientId, clientId));
+  await db.delete(authorizationCodes).where(eq(authorizationCodes.clientId, clientId));
+  await db.delete(oauthConsents).where(eq(oauthConsents.clientId, clientId));
+};
+
+export interface OAuthClientDocumentProvisionDeps {
+  fetchDocument: (url: string) => Promise<unknown>;
+  listManagedClients: () => Promise<StoredClientRow[]>;
+  readClient: (clientId: string) => Promise<StoredClientRow | null>;
+  revokeWithdrawn: (clientId: string) => Promise<void>;
+  upsert: (
+    values: OAuthClientRegistrationValues,
+    stored: StoredClientRow | null,
+    stamp: DocumentStamp,
+    expected: DocumentProvenanceExpectation | null,
+  ) => Promise<void>;
+}
+
+const defaultProvisionDeps: OAuthClientDocumentProvisionDeps = {
+  fetchDocument: (url) => fetchOAuthClientDocument(url),
+  listManagedClients: () => db.select(STORED_COLUMNS).from(oauthClients)
+    .where(isNotNull(oauthClients.clientMetadataDocumentUrl)),
+  readClient: readStoredClient,
+  revokeWithdrawn: revokeWithdrawnClient,
+  upsert: upsertClientDocumentRow,
+};
+
+/**
+ * Narrow one managed row off and revoke its grants. The digest stamp is
+ * cleared, so a concurrent run holding pre-withdrawal state fails its
+ * provenance fence instead of resurrecting the row; re-adding the entry
+ * later needs a promoted digest.
+ */
+const disableManagedRow = async (
+  row: StoredClientRow,
+  deps: OAuthClientDocumentProvisionDeps,
+): Promise<void> => {
+  const values = buildOAuthClientRegistration(buildDisabledOAuthClientDocumentEnv(row));
+  await deps.upsert(values, row, {
+    checkedAt: new Date(),
+    digest: null,
+    documentUrl: row.clientMetadataDocumentUrl,
+  }, expectedProvenance(row));
+  await deps.revokeWithdrawn(row.clientId);
+};
+
 export interface OAuthClientDocumentProvisionResult {
   clientId: string;
   decision: string;
@@ -152,24 +220,32 @@ const envFlag = (source: NodeJS.ProcessEnv, args: string[], flag: string, envNam
 };
 
 /**
- * Reconcile every allowlist entry once. A failed fetch or validation leaves the
- * stored row untouched and is reported; a changed digest or an unmanaged row is
- * reported with the digest to present back, and writes nothing.
+ * Reconcile every allowlist entry once. The document is fetched and validated
+ * before the stored row is read, so the decision fences on current state. A
+ * failed fetch or validation narrows the managed row off; a changed digest or
+ * an unmanaged row is reported with the digest to present back, and writes
+ * nothing. Managed rows absent from the allowlist are always narrowed off.
  */
 export const provisionOAuthClientDocuments = async (
   source: NodeJS.ProcessEnv = process.env,
-  options: { args?: string[]; disableWithdrawn?: boolean; promoteDigest?: string | null } = {},
+  options: {
+    args?: string[];
+    deps?: Partial<OAuthClientDocumentProvisionDeps>;
+    promoteDigest?: string | null;
+  } = {},
 ): Promise<{ failures: string[]; results: OAuthClientDocumentProvisionResult[] }> => {
   const args = options.args ?? [];
+  const deps: OAuthClientDocumentProvisionDeps = { ...defaultProvisionDeps, ...options.deps };
   const entries = parseOAuthClientDocumentsAllowlist(source[OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_ENV]);
   const promoteDigest = options.promoteDigest ?? envFlag(source, args, '--promote-digest', 'OAUTH_CIMD_PROMOTE_DIGEST');
   const results: OAuthClientDocumentProvisionResult[] = [];
   const failures: string[] = [];
+  const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
   const reconcileEntry = async (entry: OAuthClientDocumentAllowlistEntry): Promise<void> => {
-    const stored = await readStoredClient(entry.clientId);
     const validated: ValidatedOAuthClientDocument = validateOAuthClientDocument(
-      await fetchOAuthClientDocument(entry.documentUrl), entry,
+      await deps.fetchDocument(entry.documentUrl), entry,
     );
+    const stored = await deps.readClient(entry.clientId);
     const decision = decideOAuthClientDocumentReconcile({
       entry,
       promoteDigest,
@@ -182,7 +258,7 @@ export const provisionOAuthClientDocuments = async (
       return;
     }
     const values = buildOAuthClientRegistration(buildOAuthClientDocumentRegistrationEnv(entry, validated));
-    await upsertClientDocumentRow(values, stored, {
+    await deps.upsert(values, stored, {
       checkedAt: new Date(),
       digest: validated.digest,
       documentUrl: entry.documentUrl,
@@ -193,22 +269,26 @@ export const provisionOAuthClientDocuments = async (
     try {
       await reconcileEntry(entry);
     } catch (error) {
-      failures.push(`${entry.clientId}: ${error instanceof Error ? error.message : String(error)}`);
+      failures.push(`${entry.clientId}: ${describeError(error)}`);
+      try {
+        const row = await deps.readClient(entry.clientId);
+        if (row && row.clientMetadataDocumentUrl === entry.documentUrl) {
+          await disableManagedRow(row, deps);
+          results.push({ clientId: entry.clientId, decision: 'disable' });
+        }
+      } catch (disableError) {
+        failures.push(`${entry.clientId}: disable after failure failed: ${describeError(disableError)}`);
+      }
     }
   }
-  if (options.disableWithdrawn) {
-    const approved = new Set(entries.map((entry) => entry.clientId));
-    const managed = await db.select(STORED_COLUMNS).from(oauthClients)
-      .where(isNotNull(oauthClients.clientMetadataDocumentUrl));
-    for (const row of managed) {
-      if (approved.has(row.clientId)) continue;
-      const values = buildOAuthClientRegistration(buildDisabledOAuthClientDocumentEnv(row));
-      await upsertClientDocumentRow(values, row, {
-        checkedAt: new Date(),
-        digest: row.clientMetadataDocumentDigest,
-        documentUrl: row.clientMetadataDocumentUrl,
-      }, expectedProvenance(row));
+  const approved = new Set(entries.map((entry) => entry.clientId));
+  for (const row of await deps.listManagedClients()) {
+    if (approved.has(row.clientId)) continue;
+    try {
+      await disableManagedRow(row, deps);
       results.push({ clientId: row.clientId, decision: 'disable' });
+    } catch (error) {
+      failures.push(`${row.clientId}: disable failed: ${describeError(error)}`);
     }
   }
   return { failures, results };
@@ -216,10 +296,7 @@ export const provisionOAuthClientDocuments = async (
 
 const main = async (): Promise<void> => {
   const args = process.argv.slice(2);
-  const { failures, results } = await provisionOAuthClientDocuments(process.env, {
-    args,
-    disableWithdrawn: args.includes('--disable-withdrawn'),
-  });
+  const { failures, results } = await provisionOAuthClientDocuments(process.env, { args });
   for (const result of results) console.log(`${result.clientId}: ${result.decision}`);
   if (results.length === 0 && failures.length === 0) {
     console.log('Client document allowlist is empty: nothing to provision.');
