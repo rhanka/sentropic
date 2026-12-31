@@ -112,7 +112,7 @@ describe('claude-code-account auth material', () => {
       accessToken: 'sk-ant-access-token',
       accountId: 'acct_cc_123',
       accountLabel: 'Fabien (Claude Code)',
-      expiresAt: '2026-12-31T00:00:00.000Z',
+      expiresAt: '2099-12-31T00:00:00.000Z',
     };
 
     expect(describeAuthMaterial(material)).toEqual({
@@ -120,7 +120,7 @@ describe('claude-code-account auth material', () => {
       accountProviderId: 'claude-code',
       accountId: 'acct_cc_123',
       accountLabel: 'Fabien (Claude Code)',
-      expiresAt: '2026-12-31T00:00:00.000Z',
+      expiresAt: '2099-12-31T00:00:00.000Z',
     });
   });
 

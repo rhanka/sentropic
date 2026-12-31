@@ -45,8 +45,8 @@ describe('decision receipt correlation and generation-policy refusal via public 
       custodyEpoch: 1,
       actuatorRef: 'act-1',
       status: 'active' as const,
-      expiresAt: '2026-12-31T12:00:00.000Z',
-      leaseExpiresAt: '2026-12-31T11:00:00.000Z',
+      expiresAt: '2099-12-31T12:00:00.000Z',
+      leaseExpiresAt: '2099-12-31T11:00:00.000Z',
     };
     const ctx = {
       invocationId: coordinates.invocationId,
