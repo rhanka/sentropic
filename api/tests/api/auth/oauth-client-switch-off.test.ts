@@ -135,7 +135,8 @@ describe('OAuth client switch-off (pages-mcp, narrowing re-registration)', () =>
     expect(claims(plainTokens.access_token).aud).toBe(RESOURCE);
     expect(plainTokens.refresh_token).toBeUndefined();
     expect(oldClaims.aud).toBe(RESOURCE);
-    expect((oldClaims.exp ?? 0) - (oldClaims.iat ?? 0)).toBe(3600);
+    // The two times are read one after the other: a second may pass in between.
+    expect([3599, 3600]).toContain((oldClaims.exp ?? 0) - (oldClaims.iat ?? 0));
     // (3) The other client keeps its refresh and a fresh authorization + exchange.
     expect((await refresh(OTHER, otherTokens.refresh_token!)).status).toBe(200);
     const renewed = await issue(OTHER, OTHER_REDIRECT, OTHER_SCOPE, OTHER_RESOURCE);
