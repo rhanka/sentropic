@@ -306,7 +306,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
         if (!conductor) {
           const lead = group.lead = item('agent', key, group.label);
           hidden.add(key);
-          group.renderSession = button => {
+          group.renderSession = (button: HTMLButtonElement) => {
             const state = t(doc, offline ? 'repository.away' : claims.length > 1 ? 'repository.disputed' : 'repository.noConductor');
             paint(button, { id: lead.key, title: group.label, status: 'unknown' }, props);
             delete button.dataset.sessionId;
