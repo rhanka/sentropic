@@ -33,6 +33,7 @@
 
 ## Feedback Loop
 - [x] BR1454-EX1 for `.github/workflows/ci.yml`. Pages CI needs the candidate artifact before registry publication. Only Pages qualification installs the packed candidate. Roll back by reverting the workflow step.
+- [x] Bound gzip upstream buffering after the first slow-reader run reached the memory limit. Repeat the 500-reader test at 200m.
 
 ## AI Flaky tests
 - [x] Require evidence and operator approval before accepting AI flakes.

@@ -24,8 +24,10 @@ const gzip = process.env.GZIP_MEMORY === '1';
 const stall = (letter) => new Promise((resolve, reject) => {
   const req = http.get({ host: 'nginx', port: 8082, path: path(letter, gzip ? 'gzip-flood.html' : 'flood'),
     headers: gzip ? { 'Accept-Encoding': 'gzip' } : {}, agent: false }, (res) => {
-    if (res.statusCode !== 200 || res.headers['content-encoding'] !== (gzip ? 'gzip' : undefined))
+    if (res.statusCode !== 200 || res.headers['content-encoding'] !== (gzip ? 'gzip' : undefined)) {
+      res.destroy();
       return reject(new Error(JSON.stringify(res.headers)));
+    }
     return res.on('error', () => {}).once('data', () => { res.pause(); resolve(req); });
   }).on('error', reject);
 });
@@ -64,9 +66,23 @@ test('T8 all accounts: 500 transfers are served, the 501st is refused', async ()
 });
 
 test('T8 500 slow visitors keep all transfers alive', async () => {
-  const all = [...await many(250, stall, '1'), ...await many(250, stall, '2')];
-  for (let i = 0; i < 5; i++) { await sleep(1000); assert.equal(await held(), 500); }
-  assert.equal((await ask('/livez', { port: 9092 })).status, 204);
-  await release(all);
+  const all = [];
+  try {
+    // Keep all 500 bodies open together. Space out their TLS handshakes at 200m.
+    const batch = gzip ? 10 : 250;
+    for (const account of ['1', '2']) {
+      for (let opened = 0; opened < 250; opened += batch) {
+        const results = await Promise.allSettled(Array.from({ length: batch }, () => stall(account)));
+        all.push(...results.filter(result => result.status === 'fulfilled').map(result => result.value));
+        const refusal = results.find(result => result.status === 'rejected');
+        if (refusal) throw refusal.reason;
+      }
+    }
+    for (let i = 0; i < 5; i++) { await sleep(1000); assert.equal(await held(), 500); }
+    assert.equal((await ask('/livez', { port: 9092 })).status, 204);
+    await release(all);
+  } finally {
+    all.forEach(req => req.destroy());
+  }
   await through('/file/double/ok', FILES['file.txt']);
 });
