@@ -13,7 +13,7 @@
   import Thumbnail from './Thumbnail.svelte';
   import Origin from './Origin.svelte';
   import {
-    approveCommentContext, commentApprovalLabels, commentOriginContext, type ApproveComment, type CommentOriginView,
+    approveCommentContext, commentAgentLabel, commentApprovalLabels, commentOriginContext, type ApproveComment, type CommentOriginView,
   } from '../comment-labels.ts';
 
   const commentOrigin = getContext<CommentOriginView | undefined>(commentOriginContext);
@@ -165,7 +165,8 @@
     {@const own = !closed && canEditOrDeleteComment(message,props.currentUser)}
     <div class="message" data-comment-id={message.id}>
       <div class="meta">
-        <Byline {message} {mine} hideEdited={!!originRow?.approval}/>
+        <Byline {message} {mine} hideEdited={!!originRow?.approval}
+          agentLabel={commentAgentLabel(originRow?.origin, message.authorship.author.displayLabel, $locale)}/>
         {#if !editing && !deleting && (own || props.canModerate)}
           <div class="controls">
             {#if own && props.onEditComment}
