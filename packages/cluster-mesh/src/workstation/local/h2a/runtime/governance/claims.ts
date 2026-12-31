@@ -92,7 +92,7 @@ function governanceDir(root: string): string {
   return join(localStorePaths(root).root, "governance");
 }
 
-function claimsFile(root: string): string {
+export function claimsFile(root: string): string {
   return join(governanceDir(root), "conductor-claims.jsonl");
 }
 

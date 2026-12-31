@@ -837,7 +837,7 @@ function readProcFile(pid: number, name: "cmdline" | "comm"): string {
 /** The live process that OWNS an attachment: its parent, or one hop further up
  * over the central bridge shim relay. A session manager or init parents
  * unrelated processes, so sharing it proves nothing. */
-function hostParent(pid: number): { pid: number; startTime: number } | undefined {
+export function hostParent(pid: number): { pid: number; startTime: number } | undefined {
   const self = readProcFrame(pid);
   if (self === undefined || self.ppid <= 1) return undefined;
   let [parentPid, frame] = [self.ppid, readProcFrame(self.ppid)];

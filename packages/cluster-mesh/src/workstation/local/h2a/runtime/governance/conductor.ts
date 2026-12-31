@@ -1,5 +1,5 @@
 import { canonicalAddress, listPresence } from "../local-files/index.js";
-import { hasLivePresenceOwner } from "../local-files/presence.js";
+import { hasLivePresenceOwner, hostParent, readProcFrame } from "../local-files/presence.js";
 import { observeProcess } from "../handover/admission.js";
 import { createLocalStore, type LocalStore } from "../local-files/store.js";
 import { legacyPathWorkspaceId } from "../identity/workspace-id.js";
@@ -147,35 +147,70 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
  * Call off the UI thread.
  */
 export function conductorView(opts: ConductorForOptions): ConductorView {
-  const { conductor, reason, live, claimedBy, holder } = readConductor(opts, { sweep: false });
+  return toView(readConductor(opts, { sweep: false }));
+}
+
+function toView({ conductor, reason, live, claimedBy, holder }: ConductorElection): ConductorView {
   return { conductor, live, claimedBy, ...(reason ? { reason } : {}), ...(holder ? keeperTerminal(holder) : {}) };
 }
 
+/** The catalogue uses one read-only election snapshot for all local repositories. */
+export function conductorViews(root: string, repositories: readonly Pick<ConductorForOptions, "workspaceId" | "workspacePath">[],
+  resolveBinding = conductorBindings(), now = Date.now()): ConductorView[] {
+  if (repositories.length === 0) return [];
+  try {
+    const sessions = presenceSnapshot({ root, now }, false);
+    const journal = claimJournal(root);
+    const context = { resolveBinding, getStore: registrySnapshot(root), readJournal: () => journal };
+    return repositories.map(repo => toView(electConductor({ now, ...repo, root }, sessions, true, context, true)));
+  } catch {
+    return repositories.map(() => ({ conductor: null, claimedBy: null, live: false, reason: "claim-journal-reconciliation-required" }));
+  }
+}
+
 function readConductor(opts: ConductorForOptions, { sweep }: { sweep: boolean }) {
+  return electConductor(opts, presenceSnapshot(opts, sweep), !sweep);
+}
+
+function presenceSnapshot(opts: Pick<ConductorForOptions, "root" | "expiryMs" | "now" | "bootId" | "bootTimeMs">, sweep: boolean) {
   const { root, expiryMs, now, bootId, bootTimeMs } = opts;
-  const sessions = listPresence(root, {
+  return listPresence(root, {
     sweep,
     ...(expiryMs !== undefined ? { expiryMs } : {}),
     ...(now !== undefined ? { now } : {}),
     ...(bootId !== undefined ? { bootId } : {}),
     ...(bootTimeMs !== undefined ? { bootTimeMs } : {})
   });
-  return electConductor(opts, sessions, !sweep);
 }
 
-function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession[], readOnly: boolean): ConductorElection {
-  const { root, now, bootId, bootTimeMs } = opts;
-  const targetId = canonicalAddress(opts.workspaceId);
-  const empty = { workspaceId: targetId, conductor: null, claimedBy: null, candidates: [], live: false };
-  const durable = isDurableWorkspaceId(targetId);
-  const local = sessions.filter(s => s.mirroredAt === undefined && s.workspace?.id && canonicalAddress(s.workspace.id) === targetId && liveOwner(s, bootId, bootTimeMs, readOnly));
+/** Reuse the Git identity of each folder within one snapshot. */
+export function conductorBindings() {
   const bindings = new Map<string, LocalRepoBinding | undefined>();
   let machineId: string | undefined;
-  const resolveBinding = (path: string): LocalRepoBinding | undefined => {
+  return (path: string): LocalRepoBinding | undefined => {
     const key = safeRealpath(path) ?? path;
     if (!bindings.has(key)) bindings.set(key, resolveLocalRepoBinding(key, machineId ??= readTrustMachineId() ?? ""));
     return bindings.get(key);
   };
+}
+
+function registrySnapshot(root: string) {
+  let store: LocalStore | undefined;
+  return () => store ??= createLocalStore({
+    root, initialize: false, readOnly: true, registrySnapshot: true,
+    allowVersionMismatch: true, disableConsentHistoryMaintenance: true,
+  });
+}
+
+function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession[], readOnly: boolean,
+  context = { resolveBinding: conductorBindings(), getStore: registrySnapshot(opts.root), readJournal: () => claimJournal(opts.root) },
+  catalogue = false): ConductorElection {
+  const { root, now, bootId, bootTimeMs } = opts;
+  const { resolveBinding, getStore, readJournal } = context;
+  const targetId = canonicalAddress(opts.workspaceId);
+  const empty = { workspaceId: targetId, conductor: null, claimedBy: null, candidates: [], live: false };
+  const durable = isDurableWorkspaceId(targetId);
+  const local = sessions.filter(s => s.mirroredAt === undefined && s.workspace?.id && canonicalAddress(s.workspace.id) === targetId && liveOwner(s, bootId, bootTimeMs, readOnly));
   const requested = opts.workspacePath ?? (durable && !opts.gitCommonDir
     ? inferConductorPath(local, path => verifiedConductorRoot(targetId, resolveBinding(path))) : undefined);
   const binding = durable && requested ? resolveBinding(requested) : undefined;
@@ -188,13 +223,7 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
     return b && !b.isLinkedWorktree && b.targetReal === b.repoMainRoot && b.workspaceId === targetId && b.gitCommonDir === common;
   }) : local;
 
-  let store: LocalStore | undefined;
-  const viewRegistry = readOnly ? {
-    getStore: () => store ??= createLocalStore({
-      root, initialize: false, readOnly: true, registrySnapshot: true,
-      allowVersionMismatch: true, disableConsentHistoryMaintenance: true,
-    })
-  } : {};
+  const viewRegistry = readOnly ? { getStore } : {};
   // Read registry lazily (only if there are candidates; avoids I/O on empty)
   // Build a map: canonical(instance) → roles[]
   const rolesMap = new Map<string, string[]>();
@@ -221,7 +250,7 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
 
   const result = { ...empty, candidates, live: inWorkspace.length > 0 };
   try {
-    const { events, revision, cutoff } = claimJournal(root);
+    const { events, revision, cutoff } = readJournal();
     const cutoffLineCount = cutoff?.lineCount;
     const aliases = binding && binding.gitCommonDir === common ? [binding.legacyWorkspaceId]
       : inWorkspace.flatMap(s => s.workspace?.path ? [legacyPathWorkspaceId(s.workspace.path)] : []);
@@ -264,10 +293,11 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
       const idx = findClaimIndex(c);
       return idx >= 0 && isQualifiedLegacyClaim(events[idx]!, idx, cutoff);
     });
-    const grantEval = resolveActiveOperatorGrant({
+    const grantInput = {
       root, events, workspaceId: targetId, legacyIds: aliases, gitCommonDir: common,
       inWorkspace, now: now ?? Date.now(), cutoffLineCount, ...viewRegistry
-    });
+    };
+    const grantEval = resolveActiveOperatorGrant(grantInput);
     if (grantEval.error) return { ...snapshot, reason: grantEval.error };
     const grantResult = () => ({
       ...snapshot,
@@ -290,6 +320,23 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
     }
     if (!claim) {
       if (grantEval.grant) return grantResult();
+      if (catalogue && !grantEval.bindingMismatch) {
+        let last: (typeof events)[number] | undefined;
+        for (let index = events.length - 1; index >= 0; --index) {
+          const event = events[index]!;
+          if (event.type === "cutoff" || !scopeIds.has(canonicalAddress(event.workspaceId)) ||
+              !rowMatchesGitCommonDir(event, index, common, cutoffLineCount)) continue;
+          last = event;
+          break;
+        }
+        const expiry = last?.type === "grant" && last.expiresAt ? Date.parse(last.expiresAt) : Infinity;
+        if (expiry <= grantInput.now) {
+          const previous = resolveActiveOperatorGrant({ ...grantInput, now: expiry - 1 });
+          const holder = previous.holder;
+          if (previous.grant?.decisionId === last?.decisionId && holder && Date.parse(holder.startedAt) < expiry &&
+              runningTool(holder)) return { ...snapshot, conductor: holder.instance, holder };
+        }
+      }
       return grantEval.bindingMismatch ? { ...snapshot, reason: "operator-grant-binding-mismatch" } : snapshot;
     }
     const eventIndex = findClaimIndex(claim);
@@ -314,4 +361,9 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
       return { ...snapshot, reason: "attachment-provider-unverified" };
     return { ...snapshot, conductor: claim.instance, claimedBy: claim.instance, holder };
   } catch { return { ...result, reason: "claim-journal-reconciliation-required" }; }
+}
+
+function runningTool(holder: H2ASession): boolean {
+  const pid = holder.launchContext?.nativePty?.cliPid ?? (holder.pid ? hostParent(holder.pid)?.pid : undefined);
+  return pid !== undefined && pid > 1 && pid !== holder.pid && readProcFrame(pid, true) !== undefined;
 }

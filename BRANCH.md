@@ -42,4 +42,14 @@
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Muse fixture**. Synchronize process lifetime in `muse-process.spec.ts`.
-- [ ] **Lot R — Workstation**. Batch and project seats, exercise the reader, catalogue and wire, and align package metadata.
+- [ ] **Lot R — Workstation**
+  - [x] Batch read-only elections with one journal, registry and presence snapshot.
+  - [x] Retain the proven holder after grant expiry for catalogue display.
+  - [ ] Read seats off the catalogue thread and map them to shared terminal rows.
+  - [ ] Verify seat transfer, terminal renewal, expiry and unread state in `conductor-view.spec.ts`.
+  - [ ] Verify consent, reader failure, grouping and wire projection in workstation specs.
+  - [ ] Record new sources in the trunk ownership coverage.
+- [ ] **Version and final validation**
+  - [ ] Align published package metadata, pins and packaging fixture locks.
+  - [ ] Run targeted workstation checks.
+  - [ ] Check Actions for the draft pull request.
