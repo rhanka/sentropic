@@ -1,0 +1,27 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: a comment on the origin of a block, in a copy of the document where neither this origin nor the volume has a mark.
+# Expected: removed 1. No thread is left.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 3d5b0f7e-62c4-4b19-9e83-1a7f4c20d6b8
+    created: 2027-03-15T08:40:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-xc08to~origin"
+      quote: "once a month"
+      label: "2. Compost, paragraph 1, origin"
+    messages:
+      - id: 81c9e2a4-0f56-4d3b-a7c1-6be5d8f3920c
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-15T08:40:00.000Z
+        rev: 1
+        text: "Where does this come from?"

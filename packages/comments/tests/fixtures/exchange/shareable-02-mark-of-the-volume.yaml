@@ -1,0 +1,27 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the question has no mark of its own, the volume is marked internal.
+# Expected: removed 1. No thread is left.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: e594ecd5-1277-4c5f-8cde-0245d17f79fc
+    created: 2027-03-15T08:30:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-unq51j"
+      quote: "Who pays for the second bin?"
+      label: "2. Compost, question 1"
+    messages:
+      - id: a90ae41d-17c3-4ddb-bc27-16c1c568e846
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-15T08:30:00.000Z
+        rev: 1
+        text: "The three of us could share."
