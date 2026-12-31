@@ -18,6 +18,7 @@
   - [x] `api/package-lock.json`
   - [x] `api/src/services/mcp/cluster-registry.ts`
   - [x] `api/tests/api/app-mcp-*.test.ts`
+  - [x] `api/tests/api/mcp-workspaces-list-dispatch.test.ts`
   - [x] `package-lock.json`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
@@ -31,6 +32,7 @@
   - [x] Record the reason, impact and rollback under Feedback Loop before using a conditional path.
 
 ## Feedback Loop
+- [x] BRPAGES-EX1 for `.github/workflows/ci.yml`. Pages CI needs the candidate artifact before registry publication. Only Pages qualification installs the packed candidate. Roll back by reverting the workflow step.
 
 ## AI Flaky tests
 - [x] Require evidence and operator approval before accepting AI flakes.
@@ -44,10 +46,11 @@
 ## Plan / Todo (lot-based)
 - [x] Verify the branch and review the registry versions and repository pins.
 - [x] Share the nginx settings across both locations without changing hidden headers.
-- [ ] Select gzip for eligible private files and align Artifacts pins.
+- [x] Select gzip for eligible private files and align Artifacts pins.
 - [ ] Run the nginx contract, pages, files and load tests, including cut bodies, 500 slow readers and CPU at 200m.
 - [ ] Stream gzip after the Pages rights check and insertion, within byte and concurrency limits.
 - [ ] Check raw-stream, raw-stream-http and public-serve.
 - [ ] Return structured invalid-bundle errors and localize them on the three screens.
 - [ ] Check v0-ports, v0-server, page-list, static-page and plain-screens.
-- [ ] Open a merge-train draft and record CI evidence.
+- [x] Open the merge-train draft before remote qualification.
+- [ ] Record CI evidence.

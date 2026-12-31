@@ -14,9 +14,9 @@ import { sameOrigin, site } from './fixtures/v0/server-http.ts';
 
 const testDatabaseUrl = process.env.DATABASE_URL;
 
-test('Pages pins artifacts 0.2.38 and detects browser upload by capability, not by version string', async () => {
+test('Pages pins artifacts 0.2.39 and detects browser upload by capability, not by version string', async () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.dependencies['@sentropic/artifacts'], '0.2.38');
+  assert.equal(manifest.dependencies['@sentropic/artifacts'], '0.2.39');
   const { pagesBrowserUploadCapable, pagesBrowserUploadEnabled } = await import('../server/v1/artifacts.ts');
   const { maxFileBytes, maxFiles, maxReleaseBytes } = await import('../core/src/ports/profile.ts');
   // The installed package admits the advertised budgets.
