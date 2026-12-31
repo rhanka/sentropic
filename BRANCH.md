@@ -64,4 +64,4 @@
   - [x] Require browser provenance for structured decisions and preserve historical markers.
   - [x] Align exchange validation, answer history, and document-set localization.
   - [x] Reuse the UTF-8 encoder.
-  - [ ] Qualify exchange examples and the selected consumer tuple for comments 0.6.0.
+  - [x] Qualify exchange examples and the selected consumer tuple for comments 0.6.0.
