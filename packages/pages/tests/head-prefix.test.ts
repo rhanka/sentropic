@@ -157,10 +157,10 @@ test('legacy pages keep the end of the head when their encoding could hide or lo
   }
   for (const meta of ['<meta charset="utf-8">', '<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />',
     '<meta content="text/html; charset=utf-8" http-equiv="Content-Type">', '<meta charset=utf-8 data-x=">">']) {
-    const before = start.padEnd(1024 - scripts.length - meta.length);
+    const before = start.padEnd(1024 - tag.length - meta.length);
     const head = before + meta + policy;
-    assert.equal(readerAgentInsertion(Buffer.from(head + '</head><body>x'), scripts, true).offset, start.length);
-    assert.equal(readerAgentInsertion(Buffer.from(' ' + head + '</head><body>x'), scripts, true).offset, head.length + 1);
+    assert.equal(readerAgentInsertion(Buffer.from(head + '</head><body>x'), tag, true).offset, start.length);
+    assert.equal(readerAgentInsertion(Buffer.from(' ' + head + '</head><body>x'), tag, true).offset, head.length + 1);
   }
   const beforeLongHead = start + '<!--\x1b-->' + policy;
   assert.equal(readerAgentInsertion(Buffer.from(beforeLongHead + long + '</head><body>x'), scripts, true).offset, beforeLongHead.length);

@@ -169,11 +169,21 @@ main.reader .reader-error a {
   justify-self: stretch;
   margin: var(--st-spacing-2) var(--st-spacing-4);
   block-size: 4.5rem;
-  overflow: auto;
   overflow-wrap: anywhere;
+}
+.reader-navigation .st-notification {
+  box-sizing: border-box;
+  block-size: 100%;
+  padding-block: var(--st-spacing-2);
+}
+.reader-navigation .st-notification__content {
+  min-block-size: 0;
+  overflow: auto;
+  align-content: start;
 }
 @media (max-width: 520px) {
   .reader-navigation { block-size: 6.5rem; }
+  .reader-navigation .st-notification { flex-direction: column; gap: var(--st-spacing-2); }
 }
 .reader.agent-missing > .reader-navigation { grid-row: 2; }
 .reader.navigation-pending > .reader-review { grid-row: 2; }

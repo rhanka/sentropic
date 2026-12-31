@@ -82,7 +82,7 @@ test('the legacy raw route keeps its bare HTML type and falls back to the end of
     req.method = 'GET';
     const response = await route(input, page);
     assert.equal(response.headers.get('content-type'), 'text/html');
-    const expected = padding ? before + tag + tail : start + agents + before.slice(start.length) + header + tail;
+    const expected = before + tag + tail;
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(expected, 'latin1'));
     req.method = 'HEAD';
     const head = await route(input, page);

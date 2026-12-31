@@ -13,7 +13,9 @@ test('links between pages use the available destination and draft status', () =>
   assert.equal(destinationAction({ sameOwner: false, title: 'Garden guide', author: 'Morgan Green' }, false), 'confirm');
   assert.equal(destinationAction({ sameOwner: false }, false), 'confirm');
   assert.equal(destinationAction(null, false), 'closed');
+  assert.equal(destinationAction(null, true), 'closed');
   assert.equal(destinationAction(undefined, false), 'confirm');
+  assert.equal(destinationAction(undefined, true), 'confirm');
   assert.equal(destinationHref({ artifactId: ARTIFACT, hash: '#part ' }, ORIGIN), `${ORIGIN}/p/${ARTIFACT}#part%20`);
 });
 type Over = { source?: unknown; origin?: string; frame?: unknown; targetOrigin?: string | null; reading?: boolean };
@@ -39,6 +41,10 @@ test('valid-navigation-request', () => {
     assert.equal(destinationPath({ artifactId: ARTIFACT, hash }), `/p/${ARTIFACT}${hash}`);
   }
   assert.deepEqual(read(Object.assign(Object.create(null), message('#x'))), { artifactId: ARTIFACT, hash: '#x' });
+  assert.deepEqual(read({ ...message('#x'), disposition: 'new-tab' }), { artifactId: ARTIFACT, hash: '#x', disposition: 'new-tab' });
+  assert.deepEqual(read({ ...message(''), disposition: 'unavailable' }), { artifactId: ARTIFACT, hash: '', disposition: 'unavailable' });
+  assert.equal(read({ ...message('#x'), disposition: 'unavailable' }), null);
+  assert.equal(read({ ...message('#x'), disposition: '_top' }), null);
 });
 
 test('wrong-source-origin-rejected', () => {

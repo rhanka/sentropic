@@ -26,7 +26,7 @@
   // from, so an explicit confirm can prove the request still holds before the
   // shell leaves the page for the configured site.
   type PendingNavigation = {
-    request: NavigationRequest; frame: Window; targetOrigin: string; releaseId: string;
+    request: NavigationRequest; frame: Window; targetOrigin: string; releaseId: string; sourceId: string | undefined;
     status: 'checking' | 'confirm' | 'closed'; destination?: ReaderDestination; warnDraft?: boolean;
   };
 
@@ -266,6 +266,7 @@
   // Raw state: the snapshot holds the published frame's Window, which must
   // never be proxied.
   let pendingNavigation = $state.raw<PendingNavigation | null>(null);
+  let dismissedNavigation: PendingNavigation | null = null;
   let lookupInFlight = false;
   let departed = false;
   // Load bookkeeping for the mounted published frame (see reviewLoaded). The
@@ -330,9 +331,14 @@
     const frame = publishedFrame?.contentWindow;
     const request = readNavigationRequest(event, { frame, targetOrigin: gate?.targetOrigin, reading });
     if (!request || !frame || !gate || pendingNavigation || lookupInFlight || departed) return;
-    const binding = { request, frame, targetOrigin: gate.targetOrigin, releaseId: gate.releaseId };
+    const binding = { request, frame, targetOrigin: gate.targetOrigin, releaseId: gate.releaseId, sourceId: artifactId };
+    if (dismissedNavigation && navigationIsCurrent(dismissedNavigation)) return;
+    if (request.disposition === 'unavailable') {
+      pendingNavigation = { ...binding, status: 'closed' };
+      return;
+    }
     if (!artifactId || navigator.userActivation?.isActive !== true) {
-      pendingNavigation = { ...binding, status: 'confirm', warnDraft: request.artifactId !== artifactId && drafts.hasText() };
+      pendingNavigation = { ...binding, status: 'confirm', warnDraft: warnsDraft(request) };
       return;
     }
     if (request.artifactId === artifactId) {
@@ -343,17 +349,19 @@
     pendingNavigation = pending;
     lookupInFlight = true;
     const controller = new AbortController();
-    const deadline = new Promise<void>((resolve) => setTimeout(() => {
-      controller.abort();
-      resolve();
-    }, 1500));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => { resolve(undefined); controller.abort(); }, 1500);
+    });
     const result = readerDestinations(artifactId, [request.artifactId], controller.signal).catch(() => undefined);
-    const [destinations] = await Promise.all([result, deadline]);
-    lookupInFlight = false;
-    if (pendingNavigation !== pending || !navigationIsCurrent(pending)) return;
+    const destinations = await Promise.race([result, deadline]);
     const destination = destinations && Object.hasOwn(destinations, request.artifactId)
       ? destinations[request.artifactId] : destinations ? null : undefined;
-    const warnDraft = drafts.hasText();
+    if (destinationAction(destination, warnsDraft(request)) !== 'open') await deadline;
+    clearTimeout(timer);
+    lookupInFlight = false;
+    if (pendingNavigation !== pending || !navigationIsCurrent(pending)) return;
+    const warnDraft = warnsDraft(request);
     const action = destinationAction(destination, warnDraft);
     if (action === 'open') {
       pendingNavigation = null;
@@ -375,7 +383,7 @@
   function confirmNavigation() {
     const pending = pendingNavigation;
     if (pending?.status !== 'confirm' || !navigationIsCurrent(pending)) return;
-    if (pending.request.artifactId !== artifactId && drafts.hasText() && !pending.warnDraft) {
+    if (warnsDraft(pending.request) && !pending.warnDraft) {
       pendingNavigation = { ...pending, warnDraft: true };
       return;
     }
@@ -384,12 +392,20 @@
   }
 
   function navigationIsCurrent(pending: PendingNavigation) {
-    return !disposed && reading && gate?.releaseId === pending.releaseId &&
+    return !disposed && reading && artifactId === pending.sourceId && gate?.releaseId === pending.releaseId &&
       gate.targetOrigin === pending.targetOrigin && publishedFrame?.contentWindow === pending.frame;
+  }
+
+  function warnsDraft(request: NavigationRequest) {
+    return request.disposition !== 'new-tab' && request.artifactId !== artifactId && drafts.hasText();
   }
 
   function openDestination(request: NavigationRequest) {
     const href = destinationHref(request, location.origin);
+    if (request.disposition === 'new-tab') {
+      window.open(href, '_blank', 'noopener,noreferrer');
+      return;
+    }
     if (request.artifactId === artifactId) {
       const { hash } = new URL(href);
       if (hash !== location.hash) history.pushState(history.state, '', location.pathname + location.search + hash);
@@ -402,6 +418,7 @@
 
   function cancelNavigation() {
     if (!pendingNavigation) return;
+    dismissedNavigation = pendingNavigation;
     pendingNavigation = null;
     // The confirmation took the keyboard; cancelling hands it back to the page
     // the reader was reading, so the next Tab continues from there.
@@ -1149,8 +1166,8 @@
         {@const title = status === 'closed'
           ? $translate('Cette page n’est pas accessible.', 'This page is unavailable.')
           : artifactId ? $translate(`Ouvrir la page ${label} ?`, `Open page ${label}?`) : `Open page ${label}?`}
-        {@const warning = warnDraft ? ' ' + $translate('Votre texte non envoyé sera perdu.', 'Your unsent text will be lost.') : ''}
-        <div class="reader-navigation" bind:this={navigationNotice}><Notification title={title + warning}>
+        {@const warning = status === 'confirm' && warnDraft ? $translate('Votre texte non envoyé sera perdu.', 'Your unsent text will be lost.') : undefined}
+        <div class="reader-navigation" bind:this={navigationNotice}><Notification {title} message={warning} aria-live="polite" aria-atomic="true">
           {#snippet actions()}
             <DialogActions mode={status === 'closed' ? 'message' : 'confirm'} onaccept={confirmNavigation} ondismiss={cancelNavigation} />
           {/snippet}
