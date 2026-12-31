@@ -1,29 +1,68 @@
 import { parentPort, workerData } from 'node:worker_threads';
-import { conductorBindings, conductorViews } from '../local/h2a/runtime/governance/conductor.js';
-import type { SeatReading, SeatRow } from './seats.js';
+import { conductorSnapshot, type CatalogueSeatProof } from '../local/h2a/runtime/governance/conductor.js';
+import { safeRealpath, type LocalRepoBinding } from '../local/h2a/runtime/onboarding-core.js';
+import { seatBindings } from './seats-git.js';
+import type { SeatBatch, SeatReading, SeatRow } from './seats.js';
 
-export function readSeats(root: string, rows: readonly SeatRow[]): Map<string, SeatReading> {
-  const bind = conductorBindings();
-  const repositories = new Map<string, Parameters<typeof conductorViews>[1][number]>();
-  const bound = rows.flatMap(row => {
-    const folder = bind(row.folder);
-    if (!folder || folder.isLinkedWorktree) return [];
-    const listed = row.repoFolder === undefined ? folder : bind(row.repoFolder);
-    const repository = folder.gitCommonDir;
-    if (!listed || listed.isLinkedWorktree || listed.gitCommonDir !== repository) return [];
-    repositories.set(repository, { workspaceId: folder.repoWorkspaceId, workspacePath: folder.repoMainRoot });
-    return [{ row, repository }];
-  });
-  const paths = [...repositories.keys()];
-  const views = conductorViews(root, [...repositories.values()], bind);
-  const terminals = new Map(paths.map((path, index) => {
-    const view = views[index];
-    return [path, view?.conductor && !view.reason ? view.terminal : undefined];
-  }));
-  return new Map(bound.map(({ row, repository }) => [row.sid, { repository, conducts: terminals.get(repository) === row.nativeId }]));
+const unavailable = { unread: true, conducts: false };
+const unreadReason = (reason: string | undefined, live: boolean) =>
+  reason === 'claim-journal-reconciliation-required' || reason === 'claim-clone-ambiguous' ||
+  reason === 'operator-grant-invalid' || (live && (reason === 'operator-grant-binding-mismatch' ||
+  reason === 'claim-dormant' || reason === 'attachment-provider-unverified'));
+
+export function seatBatchReader(root: string, bind = seatBindings()) {
+  const previous = new Map<string, CatalogueSeatProof>();
+  return async (rows: readonly SeatRow[], receive: (batch: SeatBatch) => void = () => {}) => {
+    const snapshot = conductorSnapshot(root);
+    const signal = AbortSignal.timeout(25_000);
+    const folders = new Map<string, Promise<LocalRepoBinding | undefined>>();
+    const resolve = (path: string) => {
+      if (!folders.has(path)) folders.set(path, bind(path, signal).catch(() => undefined));
+      return folders.get(path)!;
+    };
+    const repositories = new Map<string, ReturnType<typeof elect>>();
+    async function elect(folder: LocalRepoBinding) {
+      const main = await resolve(folder.repoMainRoot);
+      const { view, proof } = snapshot.view({ workspaceId: folder.repoWorkspaceId, workspacePath: folder.repoMainRoot },
+        path => safeRealpath(path) === folder.repoMainRoot ? main : undefined, previous.get(folder.gitCommonDir));
+      if (proof) previous.set(folder.gitCommonDir, proof);
+      else if (view.live) previous.delete(folder.gitCommonDir);
+      return { view, proof };
+    }
+    const result = new Map(await Promise.all(rows.map(async (row): Promise<[string, SeatReading]> => {
+      const [folder, listed] = await Promise.all([resolve(row.folder), resolve(row.repoFolder ?? row.folder)]);
+      let reading: SeatReading = unavailable;
+      if (folder && listed && !folder.isLinkedWorktree && !listed.isLinkedWorktree && listed.gitCommonDir === folder.gitCommonDir) {
+        const repository = folder.gitCommonDir;
+        if (!repositories.has(repository)) repositories.set(repository, elect(folder));
+        const { view, proof } = await repositories.get(repository)!;
+        reading = {
+          repository,
+          conducts: !!proof && proof.terminal === row.nativeId,
+          live: view.live,
+          unread: unreadReason(view.reason, view.live),
+          ...(proof ? { tool: proof.tool } : {}),
+        };
+      }
+      receive(new Map([[row.sid, reading]]));
+      return [row.sid, reading];
+    })));
+    for (const repository of previous.keys()) if (!repositories.has(repository)) previous.delete(repository);
+    return result;
+  };
 }
 
+export const readSeats = (root: string, rows: readonly SeatRow[]) => seatBatchReader(root)(rows);
+
 if (parentPort) {
-  const { root, rows } = workerData as { root: string; rows: SeatRow[] };
-  parentPort.postMessage(readSeats(root, rows));
+  const port = parentPort;
+  const read = seatBatchReader(workerData.root);
+  port.on('message', async (rows: SeatRow[]) => {
+    try {
+      await read(rows, batch => port.postMessage(batch));
+      port.postMessage('done');
+    } catch {
+      port.postMessage('failed');
+    }
+  });
 }

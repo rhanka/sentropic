@@ -25,7 +25,7 @@ import { TRUNK_TEST_ATTACHMENT, activateTrunkApp, activateTrunkLink, createTrunk
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '../../src');
 const MODEL = buildSurfaceModel();
-const CATALOGUE_SEAT_READERS = ['workstation/portfolio/seats.ts', 'workstation/portfolio/seats-worker.ts'];
+const CATALOGUE_SEAT_READERS = ['workstation/portfolio/seats.ts', 'workstation/portfolio/seats-worker.ts', 'workstation/portfolio/seats-worker-port.ts', 'workstation/portfolio/seats-git.ts'];
 
 it('keeps the catalogue seat readers outside trunk ownership', () => {
   for (const file of CATALOGUE_SEAT_READERS) {
