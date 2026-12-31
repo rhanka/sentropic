@@ -31,6 +31,7 @@ export function element<K extends keyof HTMLElementTagNameMap>(tag: K, content?:
 
 export function label(caption: string, control: HTMLElement) {
   const node = element('label', caption);
+  if (control instanceof HTMLSelectElement) control.setAttribute('aria-label', caption);
   node.append(control);
   return node;
 }
