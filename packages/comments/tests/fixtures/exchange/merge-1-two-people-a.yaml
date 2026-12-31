@@ -1,0 +1,50 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: two people went on from the same file. This one is Mina's.
+# Expected: a then b, b then a, once or twice: the text of the result file.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 96cab83f-20a6-4378-b751-990ae471d41b
+    created: 2027-03-09T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-ll4ocx"
+      quote: "paper bags"
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: 2f375ded-4c03-4b79-abb3-1661809adbb3
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-09T08:00:00.000Z
+        rev: 1
+        text: "Are envelopes fine too?"
+      - id: f34d6e56-2363-465d-9d44-fd253c4665f9
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-09T12:00:00.000Z
+        rev: 1
+        text: "I mean used ones."
+  - id: 088127b4-312e-42a4-9e44-1e66beb299d0
+    created: 2027-03-09T12:05:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xc08to"
+      quote: "The two bins are turned every Saturday morning."
+      label: "2. Compost, paragraph 1"
+    messages:
+      - id: 76d810c6-7d46-41a1-a90b-443581dd9c9c
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-09T12:05:00.000Z
+        rev: 1
+        text: "At what time?"
