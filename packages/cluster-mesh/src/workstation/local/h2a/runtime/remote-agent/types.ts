@@ -9,7 +9,7 @@
 import { createPrivateKey, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
 import { validLinkRecord, type LinkQueryRecord, type LinkStateRecord } from "../../../../link/link-query.js";
 import { canonicalize } from "../../canonical.js";
-import { sessionFileId } from "../../../../../trunk/session-files.js";
+import { sessionFileId } from "../../../../../trunk/index.js";
 
 export const TRUNK_PROTOCOL_VERSION = 1 as const;
 export const TRUNK_RECORD_MAX_BYTES = 32768 as const;

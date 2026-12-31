@@ -1,6 +1,7 @@
 import { join, resolve } from 'node:path';
-import { SESSION_FILE_TEXT_BYTES, type SessionFileRefusal, type SessionFileType } from '../../trunk/session-files.js';
-import { TRUNK_TERM_IN_MAX_RAW_BYTES } from '../../trunk/wire.js';
+import {
+  SESSION_FILE_TEXT_BYTES, TRUNK_TERM_IN_MAX_RAW_BYTES, type SessionFileRefusal, type SessionFileType,
+} from '../../trunk/index.js';
 import type { Cli } from './adapters/contract.js';
 
 const prefix = '(attached: ';

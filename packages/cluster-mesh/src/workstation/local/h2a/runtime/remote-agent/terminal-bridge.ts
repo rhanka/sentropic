@@ -29,8 +29,9 @@ import type {
 } from "./terminal-input.js";
 import type { ConversationChannel, ConversationFiles, ConversationModule } from "../../../../conversation/index.js";
 import { sessionAttachmentTypes } from "../../../../conversation/session-file-text.js";
-import { SESSION_FILE_MAX_BYTES, SESSION_FILE_MAX_COUNT, type SessionFileReply } from "../../../../../trunk/session-files.js";
-import type { SessionFilesOption } from "../../../../../trunk/session-options.js";
+import {
+  SESSION_FILE_MAX_BYTES, SESSION_FILE_MAX_COUNT, type SessionFileReply, type SessionFilesOption,
+} from "../../../../../trunk/index.js";
 import type { SessionFileStore } from "./file-store.js";
 import { readRoot } from "../../../../conversation/adapters/registry.js";
 import type { Cli, Root } from "../../../../conversation/adapters/contract.js";

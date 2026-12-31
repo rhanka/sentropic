@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   SESSION_FILE_MAX_BYTES, SESSION_FILE_MAX_COUNT, SESSION_FILE_PIECE_BYTES, SESSION_IMAGE_MAX_BYTES,
   type SessionFilePiece, type SessionFileRefusal, type SessionFileReply, type SessionFileStart, type SessionFileType,
-} from '../../../../../trunk/session-files.js';
+} from '../../../../../trunk/index.js';
 import type { Cli } from '../../../../conversation/adapters/contract.js';
 import { screened } from '../../../../conversation/masking.js';
 import { attachmentLine, sessionAttachmentTypes } from '../../../../conversation/session-file-text.js';

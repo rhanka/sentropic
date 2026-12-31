@@ -1,5 +1,5 @@
 import { extname } from 'node:path';
-import type { SessionFileType } from '../../../../../trunk/session-files.js';
+import type { SessionFileType } from '../../../../../trunk/index.js';
 
 export const attachmentInstructions = ['claude.md', 'claude.local.md', 'agents.md'] as const;
 const textExtensions = new Set(['txt', 'md', 'csv', 'json', 'log']);

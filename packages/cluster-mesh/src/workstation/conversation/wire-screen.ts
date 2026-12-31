@@ -2,12 +2,12 @@ import { isClaudeFrame } from "../../trunk/claude-change.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { TurnEvent } from "./claude-turns.js";
 import type { Caps, Item } from "./adapters/contract.js";
-import { isSxRecord, sanitizeTrunkLabel, trunkLabelJcsBytes, trunkLabelUtf8Bytes, type SxEvent } from '../../trunk/index.js';
+import {
+  isSessionFileResponse, isSessionOptionsState, isSxRecord, sanitizeTrunkLabel, trunkLabelJcsBytes, trunkLabelUtf8Bytes, type SxEvent,
+} from '../../trunk/index.js';
 import { contentDelta, extractText, isProjection, isTurnDelta, screenedEvent, splitText, wireToolName } from './wire-text.js';
 import { screened } from './masking.js';
 import { visibleAttachmentText } from './session-file-text.js';
-import { isSessionFileResponse } from '../../trunk/session-files.js';
-import { isSessionOptionsState } from '../../trunk/session-options.js';
 export { screenedEvent } from './wire-text.js';
 
 type RecordBody = Record<string, unknown>;

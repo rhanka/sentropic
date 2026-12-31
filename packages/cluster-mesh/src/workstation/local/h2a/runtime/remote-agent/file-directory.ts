@@ -3,7 +3,7 @@ import {
   rmSync, statfsSync, unlinkSync, type Stats,
 } from 'node:fs';
 import { join } from 'node:path';
-import { sessionFileId, sessionFileName } from '../../../../../trunk/session-files.js';
+import { sessionFileId, sessionFileName } from '../../../../../trunk/index.js';
 import { sessionAttachmentRoot } from '../../../../conversation/session-file-text.js';
 import { attachmentInstructions } from './file-types.js';
 
