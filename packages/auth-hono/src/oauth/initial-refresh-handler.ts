@@ -1,5 +1,6 @@
 import type { Context } from 'hono';
 import type { AuthCodePayload } from './state-store-types.js';
+import { isClientPolicyCurrent } from './client-policy.js';
 import { isCurrentOfflineGrantAuthorized } from './offline-policy.js';
 import { sha256Base64url } from './crypto-utils.js';
 import { oauthJsonError } from './http-utils.js';
@@ -18,6 +19,14 @@ export const handleInitialRefresh = async (c: Context, form: URLSearchParams,
     if (!code || code.clientId !== auth.client.clientId || code.redirectUri !== form.get('redirect_uri') ||
         code.codeChallenge !== await sha256Base64url(form.get('code_verifier') ?? '')) {
       return oauthJsonError(c, 400, 'invalid_grant', 'Authorization code is invalid.');
+    }
+    if (!isClientPolicyCurrent(auth.client, {
+      now: ports.clock.now(),
+      redirectUri: code.redirectUri,
+      resource: code.resource,
+      scope: code.scope,
+    })) {
+      return oauthJsonError(c, 400, 'invalid_grant', 'The client is no longer authorized for this request.');
     }
     const resourceError = validateTokenResource(c, form, code);
     if (resourceError) return resourceError;
