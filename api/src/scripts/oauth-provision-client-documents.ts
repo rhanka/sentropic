@@ -6,12 +6,14 @@
 // fetches each approved document within fixed bounds, validates it, and upserts
 // its row with the registration builder's values plus the provenance stamp.
 // An unchanged document revalidates; a changed digest waits for
-// `OAUTH_CIMD_PROMOTE_DIGEST`. Hand-registered rows are never adopted. Every
-// run narrows managed rows whose entry left the allowlist or whose fetch or
-// validation failed, and revokes their consents, codes and token rows.
-// Other rows are never touched.
+// `OAUTH_CIMD_PROMOTE_DIGEST`. Hand-registered rows are never adopted. One
+// provisioning run at a time holds a single database advisory lock for the
+// whole run. A fetch failure alone never disables a row; only an entry
+// removed from the allowlist, or a document that fetched and failed
+// validation, narrows a managed row off and revokes its grants. Other rows
+// are never touched.
 import { pathToFileURL } from 'node:url';
-import { eq, isNotNull, sql } from 'drizzle-orm';
+import { eq, isNotNull } from 'drizzle-orm';
 
 import { db, pool } from '../db/client';
 import {
@@ -73,28 +75,17 @@ export interface DocumentStamp {
   documentUrl: string | null;
 }
 
-/** The observed provenance a conditional write is fenced on. */
-export interface DocumentProvenanceExpectation {
-  digest: string | null;
-  documentUrl: string | null;
-}
-
-const expectedProvenance = (stored: StoredClientRow | null): DocumentProvenanceExpectation | null =>
-  stored ? { digest: stored.clientMetadataDocumentDigest, documentUrl: stored.clientMetadataDocumentUrl } : null;
-
 /**
  * Write one provisioned row plus its document provenance stamp. Local policy
  * is explicit: the builder values win as-is (no preservation of stored user
- * lists, ACR or grants). `expected === null` is a plain insert, so a row
- * registered concurrently at the same client id fails instead of being
- * overwritten; otherwise the update is fenced on the observed provenance,
- * so a concurrent promotion or withdrawal is never rolled back.
+ * lists, ACR or grants). A missing row is a plain insert, so a row registered
+ * at the same client id fails instead of being overwritten. Callers hold the
+ * provisioning advisory lock, so no fence on observed provenance is needed.
  */
 const upsertClientDocumentRow = async (
   values: OAuthClientRegistrationValues,
   stored: StoredClientRow | null,
   stamp: DocumentStamp,
-  expected: DocumentProvenanceExpectation | null,
 ): Promise<void> => {
   const requireTenant = values.requireTenant ?? stored?.requireTenant ?? true;
   const magicLinkSignIn = values.magicLinkSignIn ?? stored?.magicLinkSignIn ?? false;
@@ -109,11 +100,11 @@ const upsertClientDocumentRow = async (
     requiredAcr: values.requiredAcr,
     tenantId: tenantWrite.tenantId,
   };
-  if (expected === null) {
+  if (!stored) {
     await db.insert(oauthClients).values(row);
     return;
   }
-  const saved = await db.insert(oauthClients).values(row).onConflictDoUpdate({
+  await db.insert(oauthClients).values(row).onConflictDoUpdate({
     set: {
       allowedScopes: row.allowedScopes,
       allowedUserIds: row.allowedUserIds,
@@ -135,37 +126,51 @@ const upsertClientDocumentRow = async (
       tokenEndpointAuthMethod: row.tokenEndpointAuthMethod,
       updatedAt: row.updatedAt,
     },
-    setWhere: sql`${oauthClients.clientMetadataDocumentUrl} IS NOT DISTINCT FROM ${expected.documentUrl}
-      AND ${oauthClients.clientMetadataDocumentDigest} IS NOT DISTINCT FROM ${expected.digest}`,
     target: oauthClients.clientId,
-  }).returning({ clientId: oauthClients.clientId });
-  if (saved.length === 0) {
-    throw new Error('client row changed concurrently (provenance mismatch)');
-  }
+  });
 };
 
 /** Revoke everything a withdrawn client could still spend: token rows, codes, consents. */
 const revokeWithdrawnClient = async (clientId: string): Promise<void> => {
-  const tokenRows = await db.select({
-    expiresAt: oauthTokens.expiresAt,
-    jti: oauthTokens.jti,
-    tenantId: oauthTokens.tenantId,
-    userId: oauthTokens.userId,
-  }).from(oauthTokens).where(eq(oauthTokens.clientId, clientId));
-  if (tokenRows.length > 0) {
-    const now = new Date();
-    await db.insert(revokedTokens).values(tokenRows.map((row) => ({
-      clientId,
-      expiresAt: row.expiresAt,
-      jti: row.jti,
-      revokedAt: now,
-      tenantId: row.tenantId,
-      userId: row.userId,
-    }))).onConflictDoNothing();
+  await db.transaction(async (tx) => {
+    const tokenRows = await tx.select({
+      expiresAt: oauthTokens.expiresAt,
+      jti: oauthTokens.jti,
+      tenantId: oauthTokens.tenantId,
+      userId: oauthTokens.userId,
+    }).from(oauthTokens).where(eq(oauthTokens.clientId, clientId));
+    if (tokenRows.length > 0) {
+      const now = new Date();
+      await tx.insert(revokedTokens).values(tokenRows.map((row) => ({
+        clientId,
+        expiresAt: row.expiresAt,
+        jti: row.jti,
+        revokedAt: now,
+        tenantId: row.tenantId,
+        userId: row.userId,
+      }))).onConflictDoNothing();
+    }
+    await tx.delete(oauthTokens).where(eq(oauthTokens.clientId, clientId));
+    await tx.delete(authorizationCodes).where(eq(authorizationCodes.clientId, clientId));
+    await tx.delete(oauthConsents).where(eq(oauthConsents.clientId, clientId));
+  });
+};
+
+/**
+ * Hold one session advisory lock for a whole provisioning run, so scheduled
+ * and manual runs never interleave. The lock lives on a dedicated pooled
+ * session while the run's queries use the pool as usual.
+ */
+const withProvisioningLock = async <T>(work: () => Promise<T>): Promise<T> => {
+  const client = await pool.connect();
+  try {
+    await client.query(`SELECT pg_advisory_lock(hashtext('oauth-client-documents-provisioning'))`);
+    return await work();
+  } finally {
+    await client.query(`SELECT pg_advisory_unlock(hashtext('oauth-client-documents-provisioning'))`)
+      .catch(() => undefined);
+    client.release();
   }
-  await db.delete(oauthTokens).where(eq(oauthTokens.clientId, clientId));
-  await db.delete(authorizationCodes).where(eq(authorizationCodes.clientId, clientId));
-  await db.delete(oauthConsents).where(eq(oauthConsents.clientId, clientId));
 };
 
 export interface OAuthClientDocumentProvisionDeps {
@@ -177,8 +182,8 @@ export interface OAuthClientDocumentProvisionDeps {
     values: OAuthClientRegistrationValues,
     stored: StoredClientRow | null,
     stamp: DocumentStamp,
-    expected: DocumentProvenanceExpectation | null,
   ) => Promise<void>;
+  withProvisioningLock: <T>(work: () => Promise<T>) => Promise<T>;
 }
 
 const defaultProvisionDeps: OAuthClientDocumentProvisionDeps = {
@@ -188,13 +193,13 @@ const defaultProvisionDeps: OAuthClientDocumentProvisionDeps = {
   readClient: readStoredClient,
   revokeWithdrawn: revokeWithdrawnClient,
   upsert: upsertClientDocumentRow,
+  withProvisioningLock,
 };
 
 /**
  * Narrow one managed row off and revoke its grants. The digest stamp is
- * cleared, so a concurrent run holding pre-withdrawal state fails its
- * provenance fence instead of resurrecting the row; re-adding the entry
- * later needs a promoted digest.
+ * cleared, so re-adding the entry later needs a promoted digest instead of
+ * silently resurrecting the withdrawn row.
  */
 const disableManagedRow = async (
   row: StoredClientRow,
@@ -205,7 +210,7 @@ const disableManagedRow = async (
     checkedAt: new Date(),
     digest: null,
     documentUrl: row.clientMetadataDocumentUrl,
-  }, expectedProvenance(row));
+  });
   await deps.revokeWithdrawn(row.clientId);
 };
 
@@ -221,10 +226,9 @@ const envFlag = (source: NodeJS.ProcessEnv, args: string[], flag: string, envNam
 
 /**
  * Reconcile every allowlist entry once. The document is fetched and validated
- * before the stored row is read, so the decision fences on current state. A
- * failed fetch or validation narrows the managed row off; a changed digest or
- * an unmanaged row is reported with the digest to present back, and writes
- * nothing. Managed rows absent from the allowlist are always narrowed off.
+ * before the stored row is read. A changed digest or an unmanaged row is
+ * reported with the digest to present back, and writes nothing. Managed
+ * rows absent from the allowlist are always narrowed off.
  */
 export const provisionOAuthClientDocuments = async (
   source: NodeJS.ProcessEnv = process.env,
@@ -262,7 +266,7 @@ export const provisionOAuthClientDocuments = async (
       checkedAt: new Date(),
       digest: validated.digest,
       documentUrl: entry.documentUrl,
-    }, expectedProvenance(stored));
+    });
     results.push({ clientId: entry.clientId, decision });
   };
   for (const entry of entries) {
