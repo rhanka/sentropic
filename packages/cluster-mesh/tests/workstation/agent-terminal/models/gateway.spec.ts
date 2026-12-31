@@ -2,7 +2,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { access, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,7 +18,8 @@ let gatewayModule: string;
 let serviceEntry: string;
 
 beforeAll(async () => {
-  runtime = await mkdtemp(join(tmpdir(), 'stp-runtime-'));
+  // Native subprocesses need the package's dependency tree, including non-Sentropic imports.
+  runtime = await mkdtemp(join(packageRoot, '.stp-runtime-'));
   const source = join(packageRoot, 'src');
   const config = ts.readConfigFile(join(packageRoot, 'tsconfig.json'), ts.sys.readFile);
   const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, packageRoot);
@@ -27,20 +28,12 @@ beforeAll(async () => {
     sourceMap: false, noEmit: false, noEmitOnError: false,
   }).emit();
   await writeFile(join(runtime, 'package.json'), '{"type":"module"}');
-  const modules = join(runtime, 'node_modules', '@sentropic');
-  await mkdir(modules, { recursive: true });
-  for (const name of ['llm-gateway', 'llm-mesh', 'engram-live']) {
-    const dependency = ['.', '../..'].map((root) => join(packageRoot, root, 'node_modules', '@sentropic', name))
-      .find((path) => existsSync(path));
-    if (!dependency) throw new Error(`Missing process-test dependency: @sentropic/${name}`);
-    await symlink(dependency, join(modules, name), 'dir');
-  }
   serviceEntry = join(runtime, modelsDir, 'service-child.js');
   gatewayModule = pathToFileURL(join(runtime, modelsDir, 'gateway.js')).href;
   if (!existsSync(serviceEntry)) throw new Error('The stp service child was not emitted');
   // Exercise the emitted service once so startup exceptions are visible before
   // lifecycle tests launch the detached CLI, which suppresses child stderr.
-  const stateDir = await mkdtemp(join(runtime, 'startup-'));
+  const stateDir = join(runtime, 'startup');
   const serviceModule = pathToFileURL(join(runtime, modelsDir, 'service.js')).href;
   const probe = spawn(process.execPath, ['--input-type=module', '-e', `
     import { startStpModelService } from ${JSON.stringify(serviceModule)};
