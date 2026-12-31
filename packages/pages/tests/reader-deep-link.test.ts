@@ -26,8 +26,8 @@ async function openReader(t: TestContext, hash: string, gate: (visit: number) =>
   page.setDefaultTimeout(20_000);
   const shell = createShell(site, rawBase, 'v0');
   type SiteOptions = Parameters<typeof createSiteRouter>[0];
-  const anonymous = createSiteRouter({ shell, ready: async () => {}, comments: { enabled: false },
-    zip: createZipReader(), auth: { session: async () => null } as SiteOptions['auth'],
+  const anonymous = createSiteRouter({ shell, ready: async () => {}, comments: { enabled: false } as SiteOptions['comments'],
+    zip: createZipReader(), auth: { session: async () => null } as unknown as SiteOptions['auth'],
     legacy: { readOnly: true } as Extract<SiteOptions, { legacy: unknown }>['legacy'] });
   let signedIn = !signIn;
   let returnTo: string | null = null;
