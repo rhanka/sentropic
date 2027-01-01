@@ -7,6 +7,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createMemoryBackend, openKeptStore, readPendingSignOut } from '../../site-header/src/kept.ts';
+import { REMOTE_PENDING_SIGNOUT_KEY, remotePersonMark, sessionDigest } from '../src/ui/chat/drafts.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import type { ConnectionState } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
@@ -875,4 +877,123 @@ test('should grant the catalogue credit again when a restricted connection becom
   assert.equal(credits(), 1);
   fixture.sockets[0].emit(connState([]));
   assert.equal(credits(), 2, 'the return of the site grants the catalogue credit again');
+});
+
+test('401 on sign-out redirects directly to the sign-in page', async (t) => {
+  const fixture = desktopFixture();
+  const { fetchImpl } = makeFetch({
+    'GET /auth/session': { status: 200, body: sessionOk },
+    'POST /auth/logout': { status: 401 },
+  });
+  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
+  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+  fixture.sockets[0].ready();
+  button(fixture.root, 'Sign out').click();
+  await flow();
+  assert.deepEqual(fixture.redirects, ['/auth/login']);
+  assert.equal(fixture.sockets[0].closed, true);
+});
+
+test('sign-out confirms when a text waits, erases before logout, and finishes offline sign-out later', async (t) => {
+  const backend = createMemoryBackend();
+  const now = () => 5_000;
+  const person = await remotePersonMark(sessionOk.tenantId, sessionOk.userId);
+  const digest = await sessionDigest('desk', work);
+  const seed = async () => {
+    const s = openKeptStore({ installed: true, backend, channel: null, now });
+    const synced = await s.syncOwner({ person, sessionEndsAt: sessionOk.expiresAt });
+    await s.putText('remote-draft:' + digest, {
+      digest, text: 'Unsent draft', title: work.name!, updatedAt: 5_000, state: 'draft', windowId: 'w1',
+    }, { person, generation: synced!.generation });
+    s.close();
+  };
+  await seed();
+
+  // 1. Waiting text triggers one question; Cancel keeps text; Confirm erases BEFORE POST /auth/logout.
+  const f1 = desktopFixture();
+  const order: string[] = [];
+  let logoutStatus: number | 'network' = 204;
+  const fetch1 = (async (input: URL | RequestInfo) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === '/auth/session') return new Response(JSON.stringify(sessionOk), { status: 200 });
+    if (url === '/auth/logout') {
+      order.push('logout:texts=' + backend.data.texts.size);
+      if (logoutStatus === 'network') throw new TypeError('offline');
+      return new Response(null, { status: logoutStatus });
+    }
+    return new Response(null, { status: 404 });
+  }) as typeof fetch;
+  const kept1 = openKeptStore({ installed: true, backend, channel: null, now, storage: f1.window.localStorage as unknown as Storage });
+  const shell1 = await bootstrapRemoteShell(f1.root, { fetchImpl: fetch1, connect: f1.connect, terminal: f1.terminal, kept: kept1, now });
+  button(f1.root, 'Account').click();
+  button(f1.root, 'Sign out').click();
+  assert.match(f1.root.textContent!, new RegExp(messages['account.signOutPendingText'].en));
+  assert.deepEqual(order, []);
+  button(f1.root, 'Cancel').click();
+  assert.equal(backend.data.texts.size, 1, 'cancel keeps stored text');
+  button(f1.root, 'Account').click();
+  button(f1.root, 'Sign out').click();
+  button(f1.root, 'Confirm').click();
+  await flow();
+  assert.deepEqual(order, ['logout:texts=0']);
+  assert.deepEqual(f1.redirects, ['/auth/login']);
+  shell1.dispose(); kept1.close(); await f1.window.happyDOM.close();
+
+  // 2. Offline sign-out erases first, records per-site mark, and finishes on next online start only for matching session.
+  await seed();
+  logoutStatus = 'network';
+  const f2 = desktopFixture();
+  const kept2 = openKeptStore({ installed: true, backend, channel: null, now, storage: f2.window.localStorage as unknown as Storage });
+  const shell2 = await bootstrapRemoteShell(f2.root, { fetchImpl: fetch1, connect: f2.connect, terminal: f2.terminal, kept: kept2, now });
+  button(f2.root, 'Account').click();
+  button(f2.root, 'Sign out').click();
+  button(f2.root, 'Confirm').click();
+  await flow();
+  assert.equal(backend.data.texts.size, 0);
+  assert.equal(f2.root.querySelector('[role="alert"]')!.textContent, messages['account.signOutOffline'].en);
+  const mark = readPendingSignOut(f2.window.localStorage as unknown as Storage, REMOTE_PENDING_SIGNOUT_KEY);
+  assert.deepEqual(mark, { person, sessionEndsAt: sessionOk.expiresAt });
+  const saved = f2.window.localStorage.getItem(REMOTE_PENDING_SIGNOUT_KEY)!;
+  shell2.dispose(); kept2.close(); await f2.window.happyDOM.close();
+
+  // Next start online with same session completes logout and clears mark.
+  logoutStatus = 204;
+  const f3 = desktopFixture();
+  f3.window.localStorage.setItem(REMOTE_PENDING_SIGNOUT_KEY, saved);
+  const kept3 = openKeptStore({ installed: true, backend, channel: null, now, storage: f3.window.localStorage as unknown as Storage });
+  const shell3 = await bootstrapRemoteShell(f3.root, { fetchImpl: fetch1, connect: f3.connect, terminal: f3.terminal, kept: kept3, now });
+  assert.deepEqual(f3.redirects, ['/auth/login']);
+  assert.equal(f3.window.localStorage.getItem(REMOTE_PENDING_SIGNOUT_KEY), null);
+  shell3.dispose(); kept3.close(); await f3.window.happyDOM.close();
+
+  // Newer session (different expiresAt) drops the stale mark without logging out.
+  const f4 = desktopFixture();
+  f4.window.localStorage.setItem(REMOTE_PENDING_SIGNOUT_KEY, saved);
+  const newer = { ...sessionOk, expiresAt: sessionOk.expiresAt + 60_000 };
+  const { fetchImpl: fetchNew, calls: callsNew } = makeFetch({ 'GET /auth/session': { status: 200, body: newer } });
+  const kept4 = openKeptStore({ installed: true, backend, channel: null, now, storage: f4.window.localStorage as unknown as Storage });
+  const shell4 = await bootstrapRemoteShell(f4.root, { fetchImpl: fetchNew, connect: f4.connect, terminal: f4.terminal, kept: kept4, now });
+  t.after(async () => { shell4.dispose(); kept4.close(); await f4.window.happyDOM.close(); });
+  assert.deepEqual(f4.redirects, []);
+  assert.equal(callsNew.some((c) => c.url === '/auth/logout'), false);
+  assert.equal(f4.window.localStorage.getItem(REMOTE_PENDING_SIGNOUT_KEY), null);
+});
+
+test('browser tab sign-out erases shared kept storage', async (t) => {
+  const backend = createMemoryBackend();
+  const person = await remotePersonMark(sessionOk.tenantId, sessionOk.userId);
+  const appStore = openKeptStore({ installed: true, backend, channel: null, now: () => 5_000 });
+  const synced = await appStore.syncOwner({ person, sessionEndsAt: sessionOk.expiresAt });
+  await appStore.putText('remote-draft:abc', { digest: 'abc', text: 'kept', title: 'S', updatedAt: 5_000, state: 'draft', windowId: 'a' }, { person, generation: synced!.generation });
+  appStore.close();
+
+  const fixture = desktopFixture();
+  const { fetchImpl } = makeFetch({ 'GET /auth/session': { status: 200, body: sessionOk }, 'POST /auth/logout': { status: 204 } });
+  const tabStore = openKeptStore({ installed: false, backend, channel: null, storage: fixture.window.localStorage as unknown as Storage });
+  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal, kept: tabStore });
+  t.after(async () => { shell.dispose(); tabStore.close(); await fixture.window.happyDOM.close(); });
+  button(fixture.root, 'Sign out').click();
+  await flow();
+  assert.equal(backend.data.texts.size, 0);
+  assert.deepEqual(fixture.redirects, ['/auth/login']);
 });
