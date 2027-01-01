@@ -6,13 +6,13 @@ import { PortfolioError } from './store.js';
 
 function statement(record: PortfolioRecord): string {
   const lines = sorted(record.portfolios).map(({ id, name }) => {
-    const repositories = sorted(record.workspaces.filter(item => item.portfolioId === id)).map(({ label, seats }) =>
-      seats.length > 0 ? `${label} (${seats.map(seat => seat.role.toLowerCase()).join(', ')})` : label);
+    const repositories = sorted(record.workspaces.filter(item => item.portfolioId === id)).map(({ label }) => label);
     return `  ${name}: ${repositories.join(', ') || 'no repository'}`;
   });
   return ['Show these names on your Remote pages: portfolios, repositories and roles.', ...lines,
     '  For whom: you, signed in to the Remote site of this workstation, in the same organisation.',
     '  For which sessions: those that you share, now and later. Later changes of these names are shown too.',
+    '  The workstation checks which shared session conducts each repository.',
     '  Never sent: folders, conversation identifiers, commands.'].join('\n');
 }
 

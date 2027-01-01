@@ -120,7 +120,8 @@ for (const asset of ['inter-latin-wght-normal.woff2', 'Inter-LICENSE.txt']) {
   await copyFile(new URL('../../../site-header/src/fonts/' + asset, import.meta.url),
     new URL('../../dist/' + asset, import.meta.url));
 }
-for (const asset of ['SENT-logo-squared.svg', 'favicon.ico']) {
+for (const asset of ['SENT-logo-squared.svg', 'favicon.ico', 'manifest.webmanifest',
+  'icon-192.png', 'icon-512.png', 'icon-512-maskable.png', 'apple-touch-icon.png']) {
   await copyFile(new URL('./assets/' + asset, import.meta.url), new URL('../../dist/' + asset, import.meta.url));
 }
 

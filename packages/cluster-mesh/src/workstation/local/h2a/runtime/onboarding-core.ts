@@ -3,7 +3,7 @@
 // so both `@sentropic/h2a` and its vendored copy in `@sentropic/h2a-runtime` share the moved modal detectors.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   closeSync,
@@ -1225,11 +1225,14 @@ export function safeRealpath(targetPath: string): string | undefined {
 }
 
 export const TRUST_GIT_TIMEOUT_MS = 5000;
-export function runScrubbedGitSync(cwd: string, args: readonly string[], env: Readonly<Record<string, string | undefined>> = process.env) {
+function scrubGitEnv(env: Readonly<Record<string, string | undefined>>) {
   const scrubbed: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(env)) if (!k.startsWith("GIT_")) scrubbed[k] = v;
   scrubbed["LC_ALL"] = "C"; scrubbed["PATH"] = Object.hasOwn(env, "PATH") ? (scrubbed["PATH"] ?? "") : process.env.PATH;
-  return spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: scrubbed, stdio: ["ignore", "pipe", "pipe"], timeout: TRUST_GIT_TIMEOUT_MS, windowsHide: true });
+  return scrubbed;
+}
+export function runScrubbedGitSync(cwd: string, args: readonly string[], env: Readonly<Record<string, string | undefined>> = process.env) {
+  return spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: scrubGitEnv(env), stdio: ["ignore", "pipe", "pipe"], timeout: TRUST_GIT_TIMEOUT_MS, windowsHide: true });
 }
 export const gitFailureDetail = (r: ReturnType<typeof runScrubbedGitSync>): string => r.error instanceof Error ? r.error.message : r.signal ? `signal ${r.signal}` : String(r.stderr ?? "").trim() || `exit ${String(r.status)}`;
 export interface LocalRepoBinding {
@@ -1254,20 +1257,62 @@ function effectiveRootCommits(raw: string): string[] {
 export function resolveLocalRepoBinding(targetPath: string, machineId: string, env: Readonly<Record<string, string | undefined>> = process.env, onFailure?: (detail: string) => void): LocalRepoBinding | undefined {
   const targetReal = machineId ? safeRealpath(targetPath) : undefined;
   if (!targetReal) return undefined;
-  const gitOut = (args: readonly string[]) => {
-    const r = runScrubbedGitSync(targetReal, args, env);
-    if (!r.error && !r.signal && r.status === 0) return String(r.stdout ?? "");
-    onFailure?.(gitFailureDetail(r));
-    return undefined;
-  };
-  const rev = gitOut(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"]);
-  const rootsRaw = rev ? gitOut(["-c", "trailer.separators=:", "log", "--encoding=UTF-8", "--no-show-signature", "--no-color", "--max-parents=0", "--format=%H %(trailers:key=Rewritten-From,valueonly,separator=%x2C)", "HEAD"]) : undefined;
+  const steps = repoBinding(targetReal, machineId);
+  let step = steps.next();
+  while (!step.done) {
+    const r = runScrubbedGitSync(targetReal, step.value, env);
+    const ok = !r.error && !r.signal && r.status === 0;
+    if (!ok) onFailure?.(gitFailureDetail(r));
+    step = steps.next(ok ? String(r.stdout ?? "") : undefined);
+  }
+  return step.value;
+}
+
+function runScrubbedGitAsync(target: string, args: string[], signal: AbortSignal): Promise<string | undefined> {
+  return new Promise(resolve => {
+    const child = execFile("git", ["-C", target, ...args], {
+      env: scrubGitEnv(process.env), signal, timeout: TRUST_GIT_TIMEOUT_MS, killSignal: "SIGKILL", windowsHide: true,
+    }, (error, stdout) => resolve(error ? undefined : stdout));
+    child.stdin?.end();
+  });
+}
+
+export async function resolveLocalRepoBindingAsync(targetReal: string, machineId: string, signal: AbortSignal) {
+  if (!machineId) return undefined;
+  const steps = repoBinding(targetReal, machineId);
+  let step = steps.next();
+  while (!step.done) step = steps.next(await runScrubbedGitAsync(targetReal, step.value, signal));
+  return step.value;
+}
+
+/** Catalogue grouping needs the local Git directories, including before a first commit. */
+export async function resolveLocalRepoPlacement(targetReal: string, signal: AbortSignal) {
+  const info = await runScrubbedGitAsync(targetReal,
+    ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"], signal);
+  const lines = info?.replace(/\r?\n$/, "").split(/\r?\n/) ?? [];
+  if (lines.length !== 3 || !lines.every(isAbsolute)) return;
+  const common = safeRealpath(lines[1]!);
+  const gitDir = safeRealpath(lines[2]!);
+  if (!common || !gitDir) return;
+  const isLinkedWorktree = common !== gitDir;
+  const worktrees = isLinkedWorktree
+    ? await runScrubbedGitAsync(targetReal, ["worktree", "list", "--porcelain", "-z"], signal) : undefined;
+  const main = isLinkedWorktree ? /^worktree (.+)/s.exec(worktrees?.split("\0", 1)[0] ?? "")?.[1] : lines[0];
+  const repoMainRoot = main && isAbsolute(main) ? safeRealpath(main) : undefined;
+  if (repoMainRoot) return { gitCommonDir: common, repoMainRoot, isLinkedWorktree };
+}
+
+function* repoBinding(targetReal: string, machineId: string): Generator<string[], LocalRepoBinding | undefined, string | undefined> {
+  const rev = yield ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"];
+  const rootsRaw = rev ? yield ["-c", "trailer.separators=:", "log", "--encoding=UTF-8", "--no-show-signature", "--no-color", "--max-parents=0", "--format=%H %(trailers:key=Rewritten-From,valueonly,separator=%x2C)", "HEAD"] : undefined;
   const revLines = rev ? rev.replace(/\r?\n$/, "").split(/\r?\n/) : [], [topRaw, commonRaw, gitRaw] = revLines;
   const roots = rootsRaw ? effectiveRootCommits(rootsRaw) : [];
   const absReal = (p?: string) => (p && isAbsolute(p) ? safeRealpath(p) : undefined);
   const gitCommonDir = revLines.length === 3 && topRaw && roots.length > 0 ? absReal(commonRaw) : undefined, gitDirReal = gitCommonDir ? absReal(gitRaw) : undefined;
   const isLinkedWorktree = gitDirReal !== gitCommonDir, worktreeName = isLinkedWorktree && gitDirReal ? basename(gitDirReal) : "", rootSha = roots.join(",");
-  const repoMainRoot = absReal(gitCommonDir && gitDirReal ? (isLinkedWorktree ? gitOut(["worktree", "list", "--porcelain"])?.split(/\r?\n/).map((l) => /^worktree (.+)$/.exec(l)?.[1]).find(Boolean) : topRaw) : undefined);
+  const worktrees = gitCommonDir && gitDirReal && isLinkedWorktree ? yield ["worktree", "list", "--porcelain"] : undefined;
+  const repoMainRoot = absReal(gitCommonDir && gitDirReal ? (isLinkedWorktree
+    ? worktrees?.split(/\r?\n/).map((l) => /^worktree (.+)$/.exec(l)?.[1]).find(Boolean) : topRaw) : undefined);
   if (!gitCommonDir || !gitDirReal || !repoMainRoot) return undefined;
   const ws = (suffix: string) => `ws:${createHash("sha256").update(`${rootSha}\n${suffix}`, "utf8").digest("hex")}`;
   return {

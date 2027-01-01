@@ -1,34 +1,55 @@
-# Feature: Remote reads the answers aloud
+# Feature: Read Remote answers through the shared voice chain
 
 ## Objective
-- [ ] A finished answer is read by a voice of the device on a tap (A1), and each new answer by itself in hands-free (A2).
+- [ ] Route Remote read-aloud from chat-ui through cluster-mesh to the device voice in llm-mesh.
 
 ## Scope / Guardrails
-- [x] Make-only workflow; isolated worktree `tmp/stp-engines`; no docker, install, build or test on this machine: GitHub runs them. At most 450 added lines and 4 pushes; draft PR; never merged by the agent. No version bump: Remote is private.
+- [x] Build change 1 in `tmp/stp-engines`; preserve the Remote install integration and the reviewed reading behavior.
+- [x] GitHub runs builds and tests. Keep PR 1475 in draft with at most four pushes and no timeout increases.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `packages/llm-mesh/**`
+  - `packages/cluster-mesh/**`
+  - `packages/chat-ui/**`
   - `packages/remote/**`
+  - `package-lock.json`
+  - `api/package-lock.json`
+  - `ui/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `api/drizzle/*.sql`
+  - `.github/workflows/**`
+- **Exception process**:
+  - [x] Record any exception in Feedback Loop with rationale, impact and rollback.
 
 ## Feedback Loop
-- [x] `attention`: PR 1457 also changes `packages/remote`; changes stay local to the chat files.
-- [x] FIX-B: keep the iPhone default until voices are listed, allow Read with a draft, and fix hands-free toggling. Four regressions covered in `chat-speech.test.ts`.
+- [x] Merge the existing Remote install branch with its corrected French wording.
 
 ## AI Flaky tests
-- [x] No AI provider involved.
+- [x] Device speech does not use an AI provider.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick**: one package, one CI cycle.
+- [x] **Mono-branch + cherry-pick**: one integrated change and PR, with the explicit install merge.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot A1: read on a tap**
-  - [x] `speech.ts`: skipped parts, language per sentence, local voice selection, lost end. Button under each finished answer, Stop above the field, notice without a voice.
-- [x] **Lot A2: hands-free**
-  - [x] New answers only; silent while the person writes; one sentence when the agent waits; screen kept on.
-- [ ] **Lot N: validation**
-  - [ ] CI green for the Remote lanes, then UAT by the owner on iPhone and Android.
+- [x] **Lot 0 — Baseline & constraints**: verify branch, read design and both reviews, and resolve the install merge.
+- [ ] **Lot 1 — Device voice and selection**
+  - [ ] Implement and export the llm-mesh device voice and update the catalogue.
+  - [ ] Cover device speech in `speech-voice.test.ts` and its package export.
+  - [ ] Select the browser voice in cluster-mesh and check both contracts in `read-aloud.ts` and `speech.spec.ts`.
+- [ ] **Lot 2 — Shared reader and controls**
+  - [ ] Move sentence extraction, reading state and shared controls to chat-ui.
+  - [ ] Cover reviewed reader behavior in `speech-reader.spec.ts` and check exports and version fixtures.
+- [ ] **Lot 3 — Remote integration**
+  - [ ] Wire the shared controls and message adapters; update the build, image and dependency pins.
+  - [ ] Verify `chat-speech.test.ts`, `chat-ui.test.ts`, `image-contract.test.ts`, `asset-fingerprints.test.ts` and the browser gate in CI.
+  - [ ] On iPhone and Android, confirm initial sound, Stop and focus, hands-free draft deferral and backgrounding, and the 320 px layout.
+- [ ] **Lot N — Final validation**
+  - [ ] Verify package versions and chat-ui archive digest.
+  - [ ] Read PR 1475 CI and fix branch failures.

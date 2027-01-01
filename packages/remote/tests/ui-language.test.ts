@@ -192,7 +192,7 @@ test('a screen never mixes the two languages, before and after a change of langu
     ...['aria-label', 'placeholder', 'title'].map((name) => node.getAttribute(name) ?? ''),
   ]).filter(Boolean);
   const foreign = { en: foreignTexts('en'), fr: foreignTexts('fr') };
-  assert.deepEqual(foreign.fr(['Poste prêt. Stop lifted.', 'Arrêt levé.', 'shell-1']), ['Poste prêt. Stop lifted.'], 'a joined line counts');
+  assert.deepEqual(foreign.fr(['Poste prêt. Stop lifted.', 'Arrêt annulé.', 'shell-1']), ['Poste prêt. Stop lifted.'], 'a joined line counts');
   let checked = 0;
   const oneLanguage = (screen: string) => {
     for (const lang of ['en', 'fr'] as const) {

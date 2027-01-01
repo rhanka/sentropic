@@ -1,0 +1,38 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: two answers to a question marked open. Each chosen option still has the same words. The volume is internal.
+# Expected: removed 0. The thread is kept: the words of an option follow the mark of its question.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: c0cd2166-2795-46e7-96bd-904176199f5b
+    created: 2027-03-26T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: b21dd94c-2e5c-482c-a0e9-3ebae42bc5fc
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-26T08:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-t8w2ka"
+            words: "Yes, every Friday"
+      - id: c06f7b38-2fa2-4651-93ef-cbdaae08d9b6
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-26T08:15:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-b4v6qx"
+            words: "No"
+        text: "Saturday is enough."

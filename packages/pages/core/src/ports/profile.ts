@@ -24,6 +24,7 @@ export function assetMime(path: string): string {
     case 'png': return 'image/png';
     case 'woff2': return 'font/woff2';
     case 'webm': return 'video/webm';
+    case 'mp4': return 'video/mp4';
     default: return '';
   }
 }

@@ -1,0 +1,29 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the column of the cell was removed in 1.1.
+# Expected: source-changed, missing "column". The pin is on the row, which is still there; the panel gives quote and label as the file has them.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.0"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 3e46cb5c-8288-4d16-9b0c-fc27c3f52434
+    created: 2027-02-10T09:40:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-h08vnd"
+      row: "gdn-yxyadz"
+      column: "6uhtav"
+      quote: "Shed hook"
+      label: "1. Gate and shed, table 1, Saturday, Spare key"
+    messages:
+      - id: b2fcc7fc-6776-449d-956e-3aaf4f8fa37c
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-10T09:40:00.000Z
+        rev: 1
+        text: "The hook is broken."

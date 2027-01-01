@@ -1,0 +1,26 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: a message with neither an option nor a text.
+# Expected: refused, code invalid, line 22, the first line of the message, field "text".
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 9e26cbcf-339a-4c14-bb90-12c22ed4e0eb
+    created: 2027-03-16T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: e043400d-1143-4193-b6bb-3fd1ca0ab6ac
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-16T08:00:00.000Z
+        rev: 1

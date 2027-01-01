@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { H2ASession } from '../../src/workstation/local/h2a/session.js';
 import { signCanonical } from '../../src/workstation/local/h2a/signature.js';
 import { conductorFor, conductorView } from '../../src/workstation/local/h2a/runtime/governance/index.js';
+import { conductorViews } from '../../src/workstation/local/h2a/runtime/governance/conductor.js';
 import { captureLegacyClaimCutoff } from '../../src/workstation/local/h2a/runtime/governance/operator-seat-grant.js';
 import { museProviderStart } from '../../src/workstation/local/h2a/runtime/identity/muse-addresses.js';
 import { keeperTerminal } from '../../src/workstation/local/h2a/runtime/identity/keeper-terminal.js';
@@ -20,6 +21,8 @@ import { localStorePaths, presenceFile } from '../../src/workstation/local/h2a/r
 import { H2A_STORE_SCHEMA_FILE } from '../../src/workstation/local/h2a/runtime/local-files/schema.js';
 import { createMcpTrace, setActiveMcpTrace } from '../../src/workstation/local/h2a/runtime/mcp/phase-trace.js';
 import { fixtureCommit } from './fixtures/conductor-seat-store.js';
+import { readSeats, seatBatchReader } from '../../src/workstation/portfolio/seats-worker.js';
+import { seatBindings } from '../../src/workstation/portfolio/seats-git.js';
 
 const proc = vi.hoisted(() => ({
   boot: 'a1b2c3d4-1122-3344-5566-778899001122',
@@ -29,6 +32,7 @@ const proc = vi.hoisted(() => ({
   environments: [] as string[],
   registry: '',
   reads: new Map<string, number>(),
+  listings: new Map<string, number>(),
 }));
 
 vi.mock('node:fs', async (original) => {
@@ -63,7 +67,11 @@ vi.mock('node:fs', async (original) => {
   }) as typeof fs.statSync;
   const readlink = ((path, ...options) => path === '/proc/self/ns/pid' ? 'pid:[10]'
     : Reflect.apply(fs.readlinkSync, fs, [path, ...options])) as typeof fs.readlinkSync;
-  const overrides = { openSync: open, readFileSync: read, readlinkSync: readlink, statSync: stat };
+  const list = ((path, ...options) => {
+    if (typeof path === 'string') proc.listings.set(path, (proc.listings.get(path) ?? 0) + 1);
+    return Reflect.apply(fs.readdirSync, fs, [path, ...options]);
+  }) as typeof fs.readdirSync;
+  const overrides = { openSync: open, readFileSync: read, readdirSync: list, readlinkSync: readlink, statSync: stat };
   return { ...fs, ...overrides, default: { ...fs, ...overrides } };
 });
 
@@ -134,6 +142,7 @@ beforeEach(async () => {
   proc.files.clear();
   proc.registry = '';
   proc.reads.clear();
+  proc.listings.clear();
   proc.files.set('/proc/sys/kernel/random/boot_id', proc.boot);
   proc.files.set('/proc/self/stat', frame(20, 1, 200));
   proc.files.set('/proc/stat', `btime ${(now - 4000) / 1000}\n`);
@@ -156,6 +165,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve()))));
   vi.unstubAllEnvs();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   rmSync(scratch, { recursive: true, force: true });
 });
@@ -175,7 +185,7 @@ function fixture() {
     providerTransport: 'stdio', providerEvidence: {
       host: 'muse', cwd: path, sessionClass: 'human', origin: [], launchId: 'launch',
       attachmentId: 'attachment', attemptId: 'fixture', agentProcessIdentity: {
-        machineId: 'fixture', bootId: proc.boot, pidNamespace: '10', nsNet: '11', pid: cli, startTime: 120,
+        machineId: 'a1'.repeat(16), bootId: proc.boot, pidNamespace: '10', nsNet: '11', pid: owner, startTime: 140,
       },
     },
   };
@@ -439,8 +449,185 @@ function grantFixture({ large = false, legacy = false } = {}) {
   };
   writeGrants();
   const elected = { conductor: row.instance, claimedBy: null, live: true };
-  return { opts, paths, row, elected, writeGrants };
+  return { opts, paths, row, elected, writeGrants, journal };
 }
+
+it('reads all 32 repositories from one presence, journal and registry snapshot', () => {
+  const { opts, paths, journal, elected } = grantFixture();
+  const repositories = [opts];
+  for (let index = 1; index < 32; index++) {
+    const path = join(scratch, `repo-${index}`);
+    mkdirSync(path);
+    fixtureCommit(path);
+    const binding = resolveLocalRepoBinding(path, 'a1'.repeat(16))!;
+    repositories.push({ ...opts, workspacePath: path, workspaceId: binding.workspaceId });
+  }
+  writeFileSync(paths.keys, '');
+  proc.registry = opts.root;
+  const start = performance.now();
+  const views = conductorViews(opts.root, repositories, undefined, now);
+  console.info(`Synthetic reading of 32 seats: ${(performance.now() - start).toFixed(1)} ms`);
+  expect(views[0]).toEqual({ ...elected, terminal });
+  expect(views.slice(1)).toEqual(Array.from({ length: 31 }, () => ({ conductor: null, claimedBy: null, live: false })));
+  expect(proc.listings.get(paths.presence)).toBe(1);
+  for (const file of [journal, paths.instances, paths.keys]) expect(proc.reads.get(file)).toBe(1);
+  expect(views).toEqual(repositories.map(repo => conductorView(repo)));
+});
+
+it.each([true, false])('displays an expired grant while its tool still runs (explicit PID: %s)', explicit => {
+  const { opts, paths, row, elected } = grantFixture();
+  proc.files.set(`/proc/${owner}/stat`, frame(owner, cli, 140));
+  writeFileSync(presenceFile(paths, row.sessionId), JSON.stringify({
+    ...row, ...(explicit ? { launchContext: { cwd: opts.workspacePath, command: 'fixture', nativePty: { session: terminal, cliPid: cli } } } : {}),
+  }));
+  const afterExpiry = now + 60_000;
+  const views = () => conductorViews(opts.root, [opts], undefined, afterExpiry);
+  expect(views()).toEqual([{ ...elected, terminal }]);
+  expect(conductorView({ ...opts, now: afterExpiry }).conductor).toBeNull();
+  proc.files.delete(`/proc/${cli}/stat`);
+  expect(views()[0]?.conductor).toBeNull();
+});
+
+it('leaves stale presences out of each new election and leaves the seat unread without a prior proof', async () => {
+  const { opts, elected, row, publish } = fixture();
+  const views = (age: number) => conductorViews(opts.root, [opts], undefined, now + age);
+  expect(views(89_999)).toEqual([{ ...elected, terminal }]);
+  expect(views(90_001)[0]).toMatchObject({ conductor: null, live: false });
+  vi.setSystemTime(now + 90_001);
+  const seat = seatInput(opts.workspacePath);
+  expect((await readSeats(opts.root, [seat])).get(seat.sid)).toMatchObject({
+    conducts: false, unread: true, noFreshPresence: true,
+  });
+  publish({ ...row, instance: 'muse:fresh:222222222222', sessionId: 'fixture-fresh',
+    heartbeatAt: new Date(now + 90_001).toISOString() });
+  expect(views(90_002)[0]).toMatchObject({ conductor: null, live: true });
+});
+
+it('prefers a later claim to the expired grant and declines a disputed or unread seat', () => {
+  const { opts, paths, row, journal } = grantFixture();
+  const at = new Date(now + 60_001).toISOString();
+  const later = { ...row, instance: 'muse:fixture:444444444444', sessionId: 'fixture-later', heartbeatAt: at };
+  writeFileSync(presenceFile(paths, later.sessionId), JSON.stringify(later));
+  const append = (holder: H2ASession) => {
+    const bytes = readFileSync(journal, 'utf8');
+    writeFileSync(journal, bytes + JSON.stringify({
+      type: 'claim', version: 1, revision: createHash('sha256').update(bytes).digest('hex'), decisionId: holder.sessionId,
+      at, workspaceId: opts.workspaceId, gitCommonDir: join(opts.workspacePath, '.git'), instance: holder.instance,
+      sessionId: holder.sessionId, providerEvidence: holder.providerEvidence,
+    }) + '\n');
+  };
+  const views = () => conductorViews(opts.root, [opts], undefined, now + 60_002);
+  append(later);
+  expect(views()[0]).toEqual({ conductor: later.instance, claimedBy: later.instance, live: true, terminal });
+  append(row);
+  expect(views()[0]).toMatchObject({ conductor: null, reason: 'multiple-claims-reconciliation-required' });
+  writeFileSync(journal, '{');
+  expect(views()[0]).toMatchObject({ conductor: null, reason: 'claim-journal-reconciliation-required' });
+});
+
+it('joins the renewed terminal and checks both repository folders', async () => {
+  const { opts } = fixture();
+  vi.setSystemTime(now);
+  const renewed = 'h2a-renewed';
+  proc.files.set(`/proc/${wrapper}/environ`, `H2A_NATIVE_PTY_SESSION=${renewed}\0`);
+  const old = { sid: 'old', nativeId: terminal, pid: cli, identity: 'old', folder: opts.workspacePath, labelled: true };
+  const current = { ...old, sid: 'new', nativeId: renewed };
+  const seats = await readSeats(opts.root, [old, current, { ...current, sid: 'elsewhere', repoFolder: scratch }]);
+  expect(seats.get('old')?.conducts).toBe(false);
+  expect(seats.get('new')?.conducts).toBe(true);
+  expect(seats.get('elsewhere')).toEqual({ conducts: false, unread: true });
+});
+
+function seatInput(folder: string) {
+  return { sid: 'current', nativeId: terminal, pid: cli, identity: 'current', folder, labelled: true };
+}
+
+it.each(['claim', 'grant'])('keeps the %s through a reconnect and refuses an old conversation resumed in the same terminal', async kind => {
+  const { paths, row, opts } = kind === 'claim' ? fixture() : grantFixture();
+  vi.setSystemTime(now);
+  const shelf = (session: H2ASession) => writeFileSync(presenceFile(paths, session.sessionId), JSON.stringify(session));
+  const launchContext = { cwd: opts.workspacePath, command: 'fixture', nativePty: { session: terminal, cliPid: cli } };
+  const seat = seatInput(opts.workspacePath);
+  const read = seatBatchReader(opts.root);
+  shelf({ ...row, launchContext });
+  expect((await read([seat])).get(seat.sid)?.conducts).toBe(true);
+  rmSync(presenceFile(paths, row.sessionId));
+  shelf({ ...row, launchContext, sessionId: 'reconnected', providerEvidence: undefined });
+  expect((await readSeats(opts.root, [seat])).get(seat.sid)?.conducts).toBe(false);
+  expect((await read([seat])).get(seat.sid)?.conducts).toBe(true);
+  rmSync(presenceFile(paths, 'reconnected'));
+  proc.files.set(`/proc/${cli}/stat`, frame(cli, wrapper, 150));
+  proc.files.set(`/proc/${owner}/stat`, frame(owner, cli, 160));
+  shelf({ ...row, launchContext, sessionId: 'resumed', startTime: 160, providerEvidence: undefined });
+  expect((await read([seat])).get(seat.sid)?.conducts).toBe(false);
+});
+
+it('keeps the one proven running claimant only when the other claimant is proven ended', async () => {
+  const { row, opts, publish } = fixture();
+  vi.setSystemTime(now);
+  publish({ ...row, launchContext: { cwd: opts.workspacePath, command: 'fixture', nativePty: { session: terminal, cliPid: cli } } });
+  const journal = join(opts.root, 'governance', 'conductor-claims.jsonl');
+  const bytes = readFileSync(journal, 'utf8');
+  const first = JSON.parse(bytes);
+  const append = (machineId: string) => writeFileSync(journal, bytes + JSON.stringify({
+    ...first, revision: createHash('sha256').update(bytes).digest('hex'), decisionId: 'other',
+    instance: 'muse:fixture:555555555555', sessionId: 'other',
+    providerEvidence: { ...first.providerEvidence, agentProcessIdentity: {
+      ...first.providerEvidence.agentProcessIdentity, pid: otherKeeper, machineId,
+      bootId: '01234567-89ab-cdef-0123-456789abcdef',
+    } },
+  }) + '\n');
+  const seat = seatInput(opts.workspacePath);
+  const unknown = seatBatchReader(opts.root);
+  const ended = seatBatchReader(opts.root);
+  expect((await unknown([seat])).get(seat.sid)?.conducts).toBe(true);
+  expect((await ended([seat])).get(seat.sid)?.conducts).toBe(true);
+  append('b2'.repeat(16));
+  expect((await unknown([seat])).get(seat.sid)).toMatchObject({ conducts: false, unread: true });
+  append('a1'.repeat(16));
+  expect((await ended([seat])).get(seat.sid)?.conducts).toBe(true);
+});
+
+it('drops the holder when its seat is given back even though the same tool still runs', async () => {
+  const { opts } = fixture();
+  vi.setSystemTime(now);
+  const read = seatBatchReader(opts.root);
+  const seat = seatInput(opts.workspacePath);
+  expect((await read([seat])).get(seat.sid)?.conducts).toBe(true);
+  const journal = join(opts.root, 'governance', 'conductor-claims.jsonl');
+  const bytes = readFileSync(journal, 'utf8');
+  const { providerEvidence: _evidence, ...claim } = JSON.parse(bytes);
+  writeFileSync(journal, bytes + JSON.stringify({ ...claim, type: 'release', decisionId: 'given-back',
+    revision: createHash('sha256').update(bytes).digest('hex'), at: new Date(now + 1).toISOString(),
+    receiver: 'fixture', switchId: 'fixture-release' }) + '\n');
+  expect((await read([seat])).get(seat.sid)).toMatchObject({ conducts: false, live: true });
+});
+
+it('reuses a Git identity after refresh and publishes other repositories before a failed binding completes', async () => {
+  const { opts } = fixture();
+  vi.setSystemTime(now);
+  const seat = seatInput(opts.workspacePath);
+  const subfolder = join(seat.folder, 'subfolder');
+  mkdirSync(subfolder);
+  const beside = { ...seat, sid: 'beside', nativeId: 'h2a-beside', folder: subfolder };
+  const broken = { ...seat, sid: 'broken', folder: scratch };
+  let fail!: () => void;
+  const binding = vi.fn(async (path: string, machine: string) => path === broken.folder
+    ? new Promise<undefined>(resolve => { fail = () => resolve(undefined); })
+    : resolveLocalRepoBinding(path, machine));
+  const read = seatBatchReader(opts.root, seatBindings(binding));
+  const receive = vi.fn();
+  const waiting = read([broken, seat, beside], receive);
+  await vi.waitFor(() => expect(receive).toHaveBeenCalledWith(new Map([
+    [seat.sid, expect.objectContaining({ conducts: true })],
+    [beside.sid, expect.objectContaining({ conducts: false })],
+  ])));
+  expect(receive).toHaveBeenCalledOnce();
+  fail();
+  expect((await waiting).get(broken.sid)).toEqual({ conducts: false, unread: true });
+  expect((await read([seat])).get(seat.sid)?.conducts).toBe(true);
+  expect(binding).toHaveBeenCalledTimes(3);
+});
 
 it('projects a signed operator grant and refuses a torn keyring without locking', () => {
   const { opts, paths, elected } = grantFixture();
@@ -453,6 +640,7 @@ it('projects a signed operator grant and refuses a torn keyring without locking'
   expect(conductorView(opts)).toEqual({
     conductor: null, claimedBy: null, live: true, reason: 'claim-journal-reconciliation-required',
   });
+  expect(conductorViews(opts.root, [opts], undefined, now)[0]?.conductor).toBeNull();
   expect(snapshot(opts.root)).toEqual(before);
   expect(lock).not.toHaveBeenCalled();
 });

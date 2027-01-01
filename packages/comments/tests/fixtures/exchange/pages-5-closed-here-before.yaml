@@ -1,0 +1,26 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the page, where the thread was closed in Pages. It is also the expected result.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: a44d1bd7-e92a-4051-baa9-ccee6b890e3d
+    created: 2027-03-21T08:00:00.000Z
+    version: "1.1"
+    state: closed
+    rev: 2
+    place:
+      kind: text
+      block: "gdn-y36104"
+      quote: "locks the gate"
+      label: "1. Gate and shed, paragraph 2"
+    messages:
+      - id: 0a6cadee-e0bd-48c2-b687-e99f60c9dc69
+        name: "Tomas K."
+        key: 37271acc-a373-41b8-8b9c-3b1a0afbc5a2
+        created: 2027-03-21T08:00:00.000Z
+        rev: 1
+        text: "With which key?"

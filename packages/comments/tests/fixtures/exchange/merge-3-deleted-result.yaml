@@ -1,0 +1,28 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Result: the deletion wins over any counter. The answer stays.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 54d0eff5-a7a1-4b10-8d56-636438e0f6a9
+    created: 2027-03-11T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-4dax7a"
+      quote: "Tools go back in the shed before dusk."
+      label: "1. Gate and shed, paragraph 1"
+    messages:
+      - id: 13e36e84-98e2-4895-a850-a85130080748
+        name: "Ada"
+        key: e94d2a60-3c8b-4d17-a5f2-80b7c6e19f03
+        created: 2027-03-11T09:00:00.000Z
+        rev: 1
+        text: "It was on the bench."
+      - id: 5e75a9c3-5ca2-425f-80dc-7d882d95be33
+        deleted: true

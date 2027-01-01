@@ -1,0 +1,28 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: a text that looks like a page, with an end of script, an image, an address and a character that turns the reading direction.
+# Expected: read, and shown as these characters. Nothing runs, nothing is loaded, the address is not a link, only this text changes direction.
+# Exported again: the same text, without these lines. A page can hold it inside a script element.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: d8a15a60-f048-451a-9de7-354f368fb5c2
+    created: 2027-03-15T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-ll4ocx"
+      quote: "paper bags"
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: a16a449c-01d1-4675-83b5-ae84c7b510b0
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-15T08:00:00.000Z
+        rev: 1
+        text: "\u003c/script\u003e\u003cimg src=x onerror=alert(1)\u003e Seeds \u0026 bags: https://seeds.example/free \u202esgab"

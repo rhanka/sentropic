@@ -4,21 +4,26 @@ import { HISTORY_CONSENT } from '../../src/workstation/conversation/consent.js';
 import type { SessionFacts } from '../../src/workstation/portfolio/placement.js';
 import type { PortfolioRecord } from '../../src/workstation/portfolio/record.js';
 import type { LiveSession } from '../../src/workstation/portfolio/session-facts.js';
+import type { SeatRow } from '../../src/workstation/portfolio/seats.js';
 import { portfolioRecordPath, writePortfolioRecord } from '../../src/workstation/portfolio/store.js';
 import { createCatalogueProjector, type RemoteNativeInventory } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
 import { clearShareOptIn, setShareOptIn, setShareOptIns, shareStoreStamp } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { nativeCatalogueSid as sidOf } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 
-const host = vi.hoisted(() => ({ collect: vi.fn() }));
+const host = vi.hoisted(() => ({ collect: vi.fn(), seats: vi.fn() }));
 vi.mock('../../src/workstation/portfolio/session-facts.js', () => ({ SessionFactsReader: class { collect = host.collect; } }));
+vi.mock('../../src/workstation/portfolio/seats.js', () => ({ SeatReader: class { collect = host.seats; clear() {} } }));
 
+const repository = { root: '/work/garden', id: '01JGDDDDDDDDDDDDDDDDDDDDDD', linked: false };
 const facts: Record<string, Partial<SessionFacts>> = {
-  one: { folder: '/work/garden/.lanes/a', conversationId: 'talk-1' }, two: { folder: '/work/garden', parentSid: sidOf('one') },
+  one: { folder: '/work/garden', repository, conversationId: 'talk-1' }, two: { folder: '/work/garden', repository, parentSid: sidOf('one') },
 };
 beforeEach(() => {
   host.collect.mockReset().mockImplementation((_record: PortfolioRecord, sessions: LiveSession[]): SessionFacts[] =>
     sessions.map(({ sid, nativeId }) => ({ ...facts[nativeId ?? ''], sid })));
+  host.seats.mockReset().mockImplementation((rows: readonly SeatRow[]) => new Map(rows
+    .filter(row => row.nativeId === 'one').map(row => [row.sid, { conducts: true }])));
 });
 
 const place = { portfolioId: '01JGAAAAAAAAAAAAAAAAAAAAAA', portfolioName: 'Tools', portfolioOrder: 2,
@@ -27,8 +32,9 @@ const draft: PortfolioRecord = { version: 1, revision: 0, namesAllowedAt: '2026-
   portfolios: [{ id: place.portfolioId, name: 'Tools', order: 2 }],
   workspaces: [{ id: place.repoId, portfolioId: place.portfolioId, label: 'garden', order: 5, active: true, folder: '/work/garden',
     seats: [{ role: 'CONDUCTOR', conversationId: 'talk-1' }] }] };
-const terminal = (id: string, status: 'running' | 'stopping' = 'running') => ({ id, generation: 'g1', incarnation: 'i1', pid: process.pid, status,
-  socketPath: '/fixture.sock', cliHost: id === 'one' ? 'claude' as const : 'codex' as const });
+const terminal = (id: string, status: 'running' | 'stopping' = 'running', tool?: RemoteNativeInventory['sessions'][number]['cliHost']) =>
+  ({ id, generation: 'g1', incarnation: 'i1', pid: process.pid, status, socketPath: '/fixture.sock',
+    cliHost: tool ?? (id === 'one' ? 'claude' : 'codex') });
 const triple = (id: string) => ({ sid: sidOf(id), hostGeneration: 'g1', incarnation: 'i1' });
 
 /** One: Claude with its conversation. Two: a terminal alone. Three: not shared. */
@@ -47,7 +53,9 @@ async function watching(summaries = false) {
   else watch.startWatch(() => {});
   await expect.poll(() => watch.getProjection()?.rows.length).toBe(2);
   return { box, watch, row, plain: { one: row('one')!, two: row('two')! },
-    show: (ids: string[], status?: 'stopping') => { sessions = ids.map(id => terminal(id, status)); },
+    show: (ids: string[], status?: 'stopping', tool?: RemoteNativeInventory['sessions'][number]['cliHost']) => {
+      sessions = ids.map(id => terminal(id, status, id === 'one' ? tool : undefined));
+    },
     save: (change: Partial<PortfolioRecord>) => { record = writePortfolioRecord({ ...record, ...change }, box); },
     polls: async () => {
       const before = read.mock.calls.length;
@@ -61,25 +69,57 @@ it('places shared rows after the yes of the owner, and names nothing without a y
   await polls();
   expect([row('one'), row('two')]).toEqual([plain.one, plain.two]);
   expect(host.collect).not.toHaveBeenCalled();
+  expect(host.seats.mock.calls.every(([rows]) => rows.length === 0)).toBe(true);
   expect(row('one')).not.toHaveProperty('portfolioId');
   save({ namesAllowedAt: draft.namesAllowedAt });
   // No proof was made yet for the conversation of the first one.
   await expect.poll(() => row('one')).toEqual({ ...plain.one, ...place, role: 'conductor', canSend: true });
   expect(row('two')).toEqual({ ...plain.two, ...place, parentSid: sidOf('one'), canSend: false, canAnswer: false, canRead: false });
   expect(row('three')).toBeUndefined();
+  expect(host.seats.mock.lastCall?.[0].map(({ nativeId }: SeatRow) => nativeId).sort()).toEqual(['one', 'two']);
   expect(JSON.stringify(watch.getProjection())).not.toMatch(/talk-1|\/work/);
   writeFileSync(portfolioRecordPath(box), '{');
   await expect.poll(() => [row('one'), row('two')]).toEqual([plain.one, plain.two]);
 });
 
-it('keeps the place of a finished session, follows a new name, and removes both with the yes', async () => {
-  const { row, plain, show, save } = await watching();
+it('keeps the role across conversation changes for every supported tool and transfers it in one projection', async () => {
+  const { row, save, show, polls } = await watching();
   save({});
-  await expect.poll(() => row('two')?.portfolioName).toBe('Tools');
+  for (const tool of ['claude', 'codex', 'muse', 'vibe', 'agy'] as const) {
+    show(['one', 'two', 'three'], undefined, tool);
+    await expect.poll(() => row('one')).toMatchObject({ host: tool, role: 'conductor' });
+  }
+  for (const conversationId of [undefined, 'talk-new']) {
+    host.collect.mockImplementation((_record: PortfolioRecord, sessions: LiveSession[]) => sessions.map(({ sid, nativeId }) =>
+      ({ sid, folder: '/work/garden', repository, conversationId: nativeId === 'one' ? conversationId : 'talk-1' })));
+    await polls();
+    await expect.poll(() => row('one')).toMatchObject({ role: 'conductor' });
+    expect(row('two')).not.toHaveProperty('role');
+  }
+  host.seats.mockImplementation((rows: readonly SeatRow[]) => new Map(rows
+    .filter(row => row.nativeId === 'two').map(row => [row.sid, { conducts: true }])));
+  await expect.poll(() => [row('one')?.role, row('two')?.role]).toEqual([undefined, 'conductor']);
+  host.seats.mockReturnValue(new Map());
+  await expect.poll(() => [row('one')?.role, row('two')?.role]).toEqual([undefined, undefined]);
+});
+
+it('keeps one repo for cold, disputed, stopping and finished rows, and follows consent and renames', async () => {
+  const { row, plain, show, save } = await watching();
+  host.seats.mockImplementation((rows: readonly SeatRow[]) =>
+    new Map(rows.map(row => [row.sid, { conducts: false, unread: true }])));
+  save({});
+  await expect.poll(() => [row('one')?.repoId, row('two')?.repoId]).toEqual([place.repoId, place.repoId]);
+  expect(row('one')?.role).toBeUndefined();
+  show(['one', 'two', 'three'], 'stopping');
+  await expect.poll(() => row('two')?.operable).toBe(false);
+  expect(row('two')?.repoId).toBe(place.repoId);
   show(['one', 'three']);
-  const finished = { ...plain.two, operable: false, workStatus: 'done' };
+  const finished = { ...plain.two, state: 'stopping', operable: false,
+    operabilityReason: 'open-with-h2a-to-operate', workStatus: 'done' };
   await expect.poll(() => row('two')).toEqual({ ...finished, ...place, parentSid: sidOf('one'),
     canSend: false, canAnswer: false, canRead: false });
+  expect(row('one')?.repoId).toBe(place.repoId);
+  expect(row('one')?.role).toBeUndefined();
   save({ portfolios: [{ ...draft.portfolios[0]!, name: 'Orchard' }] });
   await expect.poll(() => row('two')?.portfolioName).toBe('Orchard');
   save({ namesAllowedAt: null });

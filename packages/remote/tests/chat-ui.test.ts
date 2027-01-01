@@ -307,7 +307,7 @@ test('a read-only request cannot change the pane, acquire control or release a f
   f.root.ownerDocument.documentElement.lang = 'fr';
   f.app.localize();
   await f.paint();
-  button(f.root, "J'ai vérifié sur mon poste, reprendre").click();
+  button(f.root, "J’ai vérifié sur mon poste, reprendre").click();
   await f.paint();
   assert.deepEqual([f.input.readOnly, f.input.value, f.posts.length], [false, 'pending', 1]);
 });

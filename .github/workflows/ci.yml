@@ -3497,9 +3497,10 @@ jobs:
 
   publish-comments:
     runs-on: ubuntu-latest
-    needs: [changes, validate-comments]
+    needs: [changes, validate-comments, publish-cluster-mesh]
     if: >-
       !cancelled() && needs.changes.result == 'success' && (needs.validate-comments.result == 'success' || (needs.validate-comments.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.comments_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      && (needs.changes.outputs.cluster_mesh_publish != 'true' || needs.publish-cluster-mesh.result == 'success')
     permissions:
       contents: read
       id-token: write

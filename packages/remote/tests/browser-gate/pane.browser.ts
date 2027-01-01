@@ -916,7 +916,7 @@ for (const theme of ['light', 'dark'] as const) for (const device of ['phone', '
       const pane = mountPortfolioPane(host, {
         layout: 'rail', nodes, expanded, ...activity(),
         words: {
-          title: '', navigation: 'Portefeuilles', expand: 'Développer', collapse: 'Réduire',
+          title: '', navigation: 'Portefeuilles', expand: 'Développer', collapse: 'Replier',
           open: 'Ouvrir la conversation', resize: 'Redimensionner la zone d’activité',
           decisions: 'Décisions', tracking: 'Suivi',
           decisionsUnavailable: 'Décisions indisponibles', trackingUnavailable: 'Suivi indisponible', signLabels,
@@ -1028,7 +1028,7 @@ for (const theme of ['light', 'dark'] as const) {
         selectedKey: workspace.key, scope: workspace.scope, scopeLabel: workspace.label,
         activeTab: 'decisions', decisions: rowsForScope(fixture, workspace.scope, 'decisions'), tracking: [],
         words: {
-          title: '', navigation: 'Portefeuilles', expand: 'Développer', collapse: 'Réduire',
+          title: '', navigation: 'Portefeuilles', expand: 'Développer', collapse: 'Replier',
           open: 'Ouvrir la conversation', resize: 'Redimensionner la zone d’activité',
           decisions: 'Décisions', tracking: 'Suivi',
           decisionsUnavailable: 'Décisions indisponibles', trackingUnavailable: 'Suivi indisponible', signLabels,

@@ -1,0 +1,27 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the words of the block changed between 1.0 and 1.1.
+# Expected: source-changed, missing "words". The pin is still on gdn-xc08to; the panel gives the quote as it was written on 1.0.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.0"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 9768d26f-74a3-4c2c-b352-4ca2495e8343
+    created: 2027-02-10T09:00:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-xc08to"
+      quote: "every second Saturday"
+      label: "2. Compost, paragraph 1"
+    messages:
+      - id: fb840dfe-74a8-4766-a766-b8716b9de7a3
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-10T09:00:00.000Z
+        rev: 1
+        text: "Twice a month is not enough in summer."

@@ -1,0 +1,27 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: a comment written on 1.0, on words that did not change.
+# Expected: exact. The thread also says that it was written on version 1.0.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.0"
+  title: "Elm Street garden notebook"
+threads:
+  - id: a517b012-fd62-4f47-a76a-85598e012cdb
+    created: 2027-02-10T09:50:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-ll4ocx"
+      quote: "the year written on them"
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: a707a918-5726-45e6-81c7-e954025560a3
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-10T09:50:00.000Z
+        rev: 1
+        text: "The year of harvest or of purchase?"

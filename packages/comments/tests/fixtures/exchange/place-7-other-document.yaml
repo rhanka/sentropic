@@ -1,0 +1,29 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the file is about another document than the one that is open.
+# Expected on the disk: unavailable. Kept under the key of bee-wn6a09; the panel groups the thread by document title, with label and quote. No pin.
+# Expected in Pages: refused, code other-document.
+# Mina has another key here than in the garden notebook: a browser draws one key per document.
+format: comments-exchange/1
+output: full
+document:
+  id: "bee-wn6a09"
+  version: "3"
+  title: "Elm Street bee log"
+threads:
+  - id: d804e954-87a9-4598-94f5-751fadf057cc
+    created: 2027-02-11T08:00:00.000Z
+    version: "3"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "bee-qxpaf1"
+      quote: "Smoke the hive from below."
+      label: "4. Opening a hive, paragraph 1"
+    messages:
+      - id: a3eeeb39-764a-4bed-8dfc-cb87f82d9f9d
+        name: "Mina"
+        key: 15ce69a7-fe7e-40cc-8cfc-9b2bedfa40ab
+        created: 2027-02-11T08:00:00.000Z
+        rev: 1
+        text: "Is one puff enough?"

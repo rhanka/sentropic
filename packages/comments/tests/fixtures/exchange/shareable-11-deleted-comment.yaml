@@ -1,0 +1,23 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the only message of a comment on an internal question was deleted.
+# Expected: removed 0. The thread leaves the file too, but nobody could read it any more: it is not counted. No thread is left.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 043bd284-d57d-48d2-b0a8-e482868832ce
+    created: 2027-03-15T09:40:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-k4fgka"
+      quote: "May we throw away the seeds of the old committee?"
+      label: "3. Seeds, question 1"
+    messages:
+      - id: 05bf0329-46e2-4343-ab19-9a9c0450dcd2
+        deleted: true

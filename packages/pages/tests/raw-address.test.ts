@@ -30,18 +30,20 @@ test('a real page and real files give a yes the contract accepts, without a body
   assert.equal(range['x-object-range'], 'bytes=0-1');
 });
 
-test('a published webm is served with its type and accept-ranges, ranges included', async () => {
-  const clip: StoredFile = { path: 'extract.webm', mimeType: 'video/webm',
-    bytes: Buffer.from([0x1a, 0x45, 0xdf, 0xa3, ...Array(256).fill(7)]) };
+for (const [path, mimeType, head] of [
+  ['extract.webm', 'video/webm', [0x1a, 0x45, 0xdf, 0xa3]],
+  ['extract.mp4', 'video/mp4', [0, 0, 0, 0x18, ...Buffer.from('ftypisom')]],
+] as const) test(`a published ${path} is served with its type and accept-ranges, ranges included`, async () => {
+  const clip: StoredFile = { path, mimeType, bytes: Buffer.from([...head, ...Array(256).fill(7)]) };
   const f = rawFixture([html(KiB), clip]);
-  const whole = await f.get('/extract.webm');
+  const whole = await f.get(`/${path}`);
   assert.equal(whole.status, 200);
-  assert.equal(whole.headers.get('content-type'), 'video/webm');
+  assert.equal(whole.headers.get('content-type'), mimeType);
   assert.equal(whole.headers.get('accept-ranges'), 'bytes');
   assert.ok(Buffer.from(await whole.arrayBuffer()).equals(clip.bytes));
-  const range = await f.get('/extract.webm', { range: 'bytes=0-9' });
+  const range = await f.get(`/${path}`, { range: 'bytes=0-9' });
   assert.equal(range.status, 206);
-  assert.equal(range.headers.get('content-type'), 'video/webm');
+  assert.equal(range.headers.get('content-type'), mimeType);
   assert.equal(range.headers.get('accept-ranges'), 'bytes');
   assert.equal(range.headers.get('content-range'), `bytes 0-9/${clip.bytes.length}`);
   assert.ok(Buffer.from(await range.arrayBuffer()).equals(clip.bytes.subarray(0, 10)));

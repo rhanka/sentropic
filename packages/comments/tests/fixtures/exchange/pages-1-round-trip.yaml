@@ -1,0 +1,75 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: imported by Sam P. into a page of this document that has no comment yet, then exported from the page.
+# Expected: added 5 messages in 3 threads; the export has the same text, without these lines.
+# In Pages each message shows its name with "name not verified, imported by Sam P.".
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 4324384c-5743-495e-87ac-14592c3f727d
+    created: 2027-03-17T08:00:00.000Z
+    version: "1.1"
+    state: closed
+    rev: 2
+    place:
+      kind: text
+      block: "gdn-ll4ocx"
+      quote: "paper bags"
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: 230f0ed3-52ad-4d83-b9bf-b06773844b26
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-17T08:00:00.000Z
+        rev: 2
+        edited: 2027-03-17T08:02:00.000Z
+        text: "Are envelopes fine?"
+      - id: 127f2dc3-20c9-4abf-8102-3b635a5629f3
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-17T08:30:00.000Z
+        rev: 1
+        text: "Yes, if they are dry."
+  - id: 8dddf33d-83dc-4ef6-b4bc-818ec5ee522e
+    created: 2027-03-17T09:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-h08vnd"
+      row: "gdn-yxyadz"
+      column: "rw0k0b"
+      quote: "Team one"
+      label: "1. Gate and shed, table 1, Saturday, Person"
+    messages:
+      - id: 14f94a9d-1664-4c5e-bcee-e4ed683cbfb0
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-17T09:00:00.000Z
+        rev: 1
+        text: "Who is in team one?"
+      - id: 0c48b90f-8ad4-42da-afde-40a66d9d508e
+        name: "Garden helper"
+        key: e94d2a60-3c8b-4d17-a5f2-80b7c6e19f03
+        created: 2027-03-17T09:01:00.000Z
+        rev: 1
+        agent: true
+        text: "The list hangs on the shed door."
+  - id: 1f8834a4-d19d-4887-ac2d-c6de47cdeb0f
+    created: 2027-03-17T10:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 3
+    place:
+      kind: document
+    messages:
+      - id: ab7cd9bf-4a66-40fe-a42a-75de709e1ec0
+        name: "Ada"
+        key: e94d2a60-3c8b-4d17-a5f2-80b7c6e19f03
+        created: 2027-03-17T10:00:00.000Z
+        rev: 1
+        text: "Ready to print?"

@@ -1,0 +1,136 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: seven threads of every sort.
+# Expected: removed 3, and the text of shareable-14-mixed-result.yaml.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 198ecc3d-74d9-43b2-a14a-870cff7b0f05
+    created: 2027-02-13T09:00:00.000Z
+    version: "1.0"
+    state: closed
+    rev: 2
+    place:
+      kind: text
+      block: "gdn-ll4ocx"
+      quote: "the year written on them"
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: 9eb8707e-fde7-49ba-8001-bf3bb5cbca35
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-02-13T09:00:00.000Z
+        rev: 1
+        text: "The year of harvest?"
+      - id: 8d9457d6-b657-4b41-a372-92f9a1950420
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-13T09:30:00.000Z
+        rev: 1
+        text: "Yes."
+      - id: fa8da087-398d-4737-af74-2d0c34ad2a28
+        deleted: true
+  - id: cc71dda6-3f97-439e-b400-aa7f6c7d24ae
+    created: 2027-02-13T10:00:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-xc08to"
+      quote: "every second Saturday"
+      label: "2. Compost, paragraph 1"
+    messages:
+      - id: 2d7b6d7d-17c9-44d3-ba16-004a0caeb0e4
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-13T10:00:00.000Z
+        rev: 1
+        text: "Too seldom in summer."
+  - id: 465fb61d-d2ae-4cff-ae7d-dae0c6256a0e
+    created: 2027-03-15T10:10:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-k4fgka"
+      quote: "May we throw away the seeds of the old committee?"
+      label: "3. Seeds, question 1"
+    messages:
+      - id: 39bc15fe-e50c-4bf1-86e0-505441983125
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-15T10:10:00.000Z
+        rev: 1
+        text: "Not without asking."
+      - id: d65a6d92-9b25-4aeb-b53d-b92ad59bf5e1
+        name: "Ada"
+        key: e94d2a60-3c8b-4d17-a5f2-80b7c6e19f03
+        created: 2027-03-15T10:15:00.000Z
+        rev: 1
+        text: "I will ask."
+  - id: 017e69c3-6372-43a2-9ea1-bffd8f9c4682
+    created: 2027-03-15T10:20:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Shed, question 1"
+    messages:
+      - id: 6107ad8b-a457-42a2-81f0-bc81f649ad7b
+        name: "Ada"
+        key: e94d2a60-3c8b-4d17-a5f2-80b7c6e19f03
+        created: 2027-03-15T10:20:00.000Z
+        rev: 1
+        text: "Only in summer."
+  - id: 3e17bee6-65c3-4ee1-a326-ad5fc5cdccaf
+    created: 2027-03-15T10:30:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-k4fgka"
+      quote: "May we throw away the seeds of the old committee?"
+      label: "3. Seeds, question 1"
+    messages:
+      - id: 5b8dee68-b91d-4825-a478-9797f81c31d2
+        deleted: true
+  - id: 9ad5e5e8-88de-4034-b02b-4bad0686cf17
+    created: 2027-03-15T10:40:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: document
+    messages:
+      - id: f87eba02-f325-46c5-bcde-cb2a2a472759
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-15T10:40:00.000Z
+        rev: 1
+        text: "Please add a page about tools."
+  - id: 77a16b7a-6f36-4d6c-ae4e-f09a7f41ae16
+    created: 2027-03-15T10:50:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-unq51j"
+      quote: "the second bin"
+      label: "2. Compost, question 1"
+    messages:
+      - id: d7512780-045e-4639-b752-ac4f42d0228e
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-15T10:50:00.000Z
+        rev: 1
+        text: "I still have the bill."

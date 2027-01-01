@@ -151,10 +151,16 @@ test('should run E2E beside API quality checks while retaining promotion barrier
 test('should allow unrelated npm releases when another package fails', () => {
   const train = new Set(['publish-llm-mesh', 'publish-llm-gateway', 'publish-cluster-mesh']);
   const gated = new Set(['publish-local-scheduler']);
+  const strictUpstreams = {
+    'publish-artifacts': ['publish-mcp-platform', 'mcp_platform_publish'],
+    'publish-connector-host': ['publish-mcp-platform', 'mcp_platform_publish'],
+    'publish-comments': ['publish-cluster-mesh', 'cluster_mesh_publish'],
+  };
   for (const [name, job] of Object.entries(workflow.jobs)) {
     if (!name.startsWith('publish-') || name.endsWith('-image') || train.has(name)) continue;
     const own = name.replace('publish-', 'validate-');
-    const upstream = { 'publish-mcp-auth': 'publish-oauth-verify', 'publish-artifacts': 'publish-mcp-platform', 'publish-connector-host': 'publish-mcp-platform' }[name];
+    const strict = strictUpstreams[name];
+    const upstream = name === 'publish-mcp-auth' ? 'publish-oauth-verify' : strict?.[0];
     const required = ['changes', own, ...(upstream ? [upstream] : [])];
     assert.deepEqual(job.needs, required, name);
     assert.ok(!job.if.includes('failure()'), name);
@@ -163,14 +169,15 @@ test('should allow unrelated npm releases when another package fails', () => {
       : key === 'needs.publish-oauth-verify.result' ? 'skipped' : 'success';
     assert.equal(evaluateSelection(job.if, lookup), !gated.has(name), name);
     assert.equal(evaluateSelection(job.if, key => key === `needs.${own}.result` ? 'failure' : lookup(key)), false, name);
-    if (name === 'publish-artifacts' || name === 'publish-connector-host') {
+    if (strict) {
+      const [publisher, flag] = strict;
       for (const [result, changed, expected] of [
         ['success', 'true', true], ['failure', 'true', false], ['cancelled', 'true', false],
         ['skipped', 'true', false], ['skipped', 'false', true],
       ]) {
-        assert.equal(evaluateSelection(job.if, key => key === 'needs.publish-mcp-platform.result' ? result
-          : key === 'needs.changes.outputs.mcp_platform_publish' ? changed : lookup(key)), expected,
-        `${name}: platform ${result}, publish selected ${changed}`);
+        assert.equal(evaluateSelection(job.if, key => key === `needs.${publisher}.result` ? result
+          : key === `needs.changes.outputs.${flag}` ? changed : lookup(key)), expected,
+        `${name}: ${publisher} ${result}, publish selected ${changed}`);
       }
     }
   }

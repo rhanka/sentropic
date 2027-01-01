@@ -1,0 +1,39 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: a comment with two answers on a question marked internal.
+# Expected: removed 1. A comment leaves with its answers and counts once. No thread is left.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 4f97a8be-6e42-409f-b1e8-8fe78665122a
+    created: 2027-03-15T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-k4fgka"
+      quote: "May we throw away the seeds of the old committee?"
+      label: "3. Seeds, question 1"
+    messages:
+      - id: 012990cf-b5fc-45e9-abb8-1e51b94abee2
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-15T08:00:00.000Z
+        rev: 1
+        text: "Ask them first."
+      - id: fe6325ce-728f-4bc5-ab56-dcd6dda25410
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-15T08:10:00.000Z
+        rev: 1
+        text: "They left two years ago."
+      - id: c15eb8ba-343f-4dc3-963e-89894cab170d
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-15T08:20:00.000Z
+        rev: 1
+        text: "Then yes."
