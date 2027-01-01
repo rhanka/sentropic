@@ -106,7 +106,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     setText(from, 'empty.textOf', { name });
     action(item, 'chat.takeBack', async () => {
       // The browser can answer late: this item alone is settled, whatever else is there by then.
-      try { await doc.defaultView!.navigator.clipboard.writeText(text); item.remove(); } catch { setText(from, 'empty.textKept', { name }); }
+      try { await doc.defaultView!.navigator.clipboard.writeText(text); item.remove(); syncPane(); } catch { setText(from, 'empty.textKept', { name }); }
     });
     notice.append(item);
   }
@@ -180,7 +180,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (!phone.ready || !activeRow?.row.shareRevision) return;
     void phone.withdraw([[activeRow.sid, activeRow.row.shareRevision]]).then(didRun => {
       if (!didRun) return;
-      if (list.hidden) showPane('portfolios', phone.focus);
+      if (list.hidden && list.contains(phone.panel)) showPane('portfolios', phone.focus);
       else phone.focus();
     });
   }, () => stopSharing.focus());
@@ -190,7 +190,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const drafts = draftBook((text, from) => giveBack(text, catalogue.source(from)));
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
+  /** What scrolls around the panel of the phone: the empty page, or the panel itself above the list. */
+  const phoneScroller = () => empty.panel.contains(phone.panel) ? mainPanel : phone.panel;
   const syncPane = () => {
+    // Read before anything changes on screen: what is hidden has no focus and no scroll.
+    const focused = doc.activeElement as HTMLElement | null, scroll = phoneScroller().scrollTop, asideScroll = list.scrollTop;
     const hint = lastConnState;
     // A stop or a quarantine: the card at the top of the page says it, with its way out. Nothing repeats it here.
     const closed = hint !== undefined && hasRestrictiveLatch(hint.latches);
@@ -212,18 +216,18 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     catalogue.hush(closed || resuming);
     workspace.dataset.hasSessions = String(catalogue.available);
     const vacant = ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced);
-    const focused = doc.activeElement as HTMLElement | null, scroll = phone.panel.scrollTop, asideScroll = list.scrollTop;
     empty.update(vacant, missing, catalogue.available, resuming, repositoryPanel);
     const target = catalogue.phoneTarget(activeRow?.nodeId);
     phone.see(ready && hint && serves(hint) && target && NODE_ID.test(target.node) ? { connection: hint.phone, ...target } : undefined, !catalogue.size);
     const place = vacant && !missing && !catalogue.available && !repository && !drawer ? empty.panel : notice;
+    const moved = phone.visible && phone.panel.parentElement !== place;
     if (!phone.visible) phone.panel.remove();
-    else if (phone.panel.parentElement !== place) {
-      place.append(phone.panel);
-      if (phone.panel.contains(focused)) focused?.focus({ preventScroll: true });
-      phone.panel.scrollTop = scroll;
-      list.scrollTop = asideScroll;
-    }
+    else if (moved) place.append(phone.panel);
+    // On a phone, the panel in the empty page has the screen for itself. A pane closed by hand there comes back with the first share.
+    const alone = phone.visible && place === empty.panel && !isWide();
+    empty.host(alone);
+    if (alone) phoneClosed = false;
+    const bare = alone && !catalogue.size && !notice.querySelector('.remote-text');
     if (!phone.ready || activeRow?.nodeId !== target?.node || !activeRow?.row.shareRevision) { confirmStop.hide(); withdrawal.remove(); }
     else if (!withdrawal.parentElement) bar.append(withdrawal);
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
@@ -245,7 +249,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       drawer = false;
       catalogue.resetSearch();
     }
-    list.hidden = isWide() ? collapsed : (Boolean(active || repository) || phoneClosed) && !drawer;
+    list.hidden = isWide() ? collapsed : (Boolean(active || repository) || phoneClosed || bare) && !drawer;
     workspace.dataset.rail = String(isWide() && collapsed);
     workspace.dataset.drawer = String(drawer);
     workspace.dataset.listHidden = String(list.hidden);
@@ -257,6 +261,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     bar.hidden = !active;
     conversation.hidden = !active;
     mainPanel.inert = drawer && !isWide();
+    // Its new place is on screen only now.
+    if (moved) {
+      if (phone.panel.contains(focused)) focused?.focus({ preventScroll: true });
+      phoneScroller().scrollTop = scroll;
+      list.scrollTop = asideScroll;
+    }
     header.hidden = !station.textContent || drawer;
     const session = catalogue.current();
     const doing = session?.state;

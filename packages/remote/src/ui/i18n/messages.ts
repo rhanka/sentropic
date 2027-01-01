@@ -14,6 +14,7 @@ export const paneSignLabels = {
 // anywhere else under `src/ui`. `{name}` marks a value.
 export const messages = {
   // Phone authorization and sharing
+  'phone.title': { en: "Sharing from this phone", fr: "Partage depuis ce téléphone" },
   'phone.noKeyEmpty': { en: "No sessions shared. Your workstation can authorize this phone.", fr: "Aucune session partagée. Ton poste peut autoriser ce téléphone." }, 'phone.noKeyEmpty.action': { en: "Authorize this phone", fr: "Autoriser ce téléphone" },
   'phone.noKey': { en: "Authorize this phone to share more sessions.", fr: "Pour partager d’autres sessions, autorise ce téléphone." }, 'phone.noKey.action': { en: "Authorize this phone", fr: "Autoriser ce téléphone" },
   'phone.codeForm': { en: "Enter the workstation code. Use it once within 14 days. This command prints a new code on your workstation.", fr: "Entre le code du poste. Il est valable 14 jours et sert une fois. Cette commande affiche un nouveau code sur ton poste." }, 'phone.codeForm.action': { en: "Continue", fr: "Continuer" },
