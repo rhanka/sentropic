@@ -4,6 +4,7 @@ export interface OAuthConsentDetails {
   clientName: string;
   redirectUri: string;
   scopes: string[];
+  assistant?: { productName: string; returnSite: string; local: boolean };
   offline?: {
     issuer: string;
     resource: string | null;
@@ -21,7 +22,21 @@ export interface OAuthConsentTransport {
   }): Promise<{ redirectTo: string }>;
 }
 
+export interface OAuthAssistantConsentLabels {
+  title: string;
+  unverifiedName: string;
+  destination: string;
+  localDestination: string;
+  renewal: string;
+  warning: string;
+  accessBoundary: string;
+  accept: string;
+  refuse: string;
+  refused: string;
+}
+
 export interface OAuthConsentLabels {
+  assistant?: OAuthAssistantConsentLabels;
   issuerLabel: string;
   resourceLabel: string;
   defaultAudienceLabel: string;

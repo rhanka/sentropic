@@ -9,7 +9,9 @@
   import { locale } from '$lib/locale';
   import { createIdpOAuthConsentTransport } from '$lib/oauth-transport';
 
-  const state = browser ? new URLSearchParams(window.location.search).get('state') ?? '' : '';
+  const query = new URLSearchParams(browser ? window.location.search : '');
+  const state = query.get('state') ?? '';
+  const refused = query.get('refused') === '1';
   const transport = createIdpOAuthConsentTransport({
     onUnauthorized: () => {
       const returnUrl = browser
@@ -32,7 +34,9 @@
 
 <div class="px-4 py-10">
   <div class="mx-auto max-w-xl">
-    {#if state}
+    {#if refused}
+      <p role="status">{labels.assistant?.refused}</p>
+    {:else if state}
       <OAuthConsent
         {state}
         {transport}
