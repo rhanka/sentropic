@@ -115,6 +115,17 @@ must issue Bearer access tokens for a profile audience on the Remote origin
 and publish its JWKS.
 The owner approves the enrollment with a passkey on the Remote site.
 
+Register the workstation client at the identity service exactly as follows:
+
+- a public client with no secret (`tokenEndpointAuthMethod` `none`);
+- authorization code flow with PKCE (S256) required;
+- the redirect `http://127.0.0.1/callback` without a port (any ephemeral port is accepted);
+- a resource indicator equal to the profile `audience`, copied verbatim (trailing slash included);
+- no DPoP binding (`dpopBoundAccessTokens` false);
+- an Ed25519 (EdDSA) signing key active at the issuer;
+- the server updated before the client: a site that requires the workstation
+  sign-in at ceremony open refuses an older client that sends no bearer token.
+
 Increase the revision for each update. A changed cluster, origin, mesh, tenant,
 issuer, subject mapping, client ID, audience, profile kind or trunk requires a new binding. Never repoint an existing
 binding or trust a pin obtained from the profile download itself.
