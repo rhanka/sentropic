@@ -152,7 +152,7 @@ describe('artifacts_publish on the real MCP wire layer (InMemoryTransport + regi
           args: { ...publishWithoutMime, files: [{ path: 'index.html', text: 'x', [unknownName]: secret }] },
         },
         {
-          field: 'profile', rule: 'must be',
+          field: 'profile', rule: 'contains a value that must be string or number or boolean or null',
           args: { ...publishWithoutMime, profile: { [unknownName]: [secret] } },
         },
         {

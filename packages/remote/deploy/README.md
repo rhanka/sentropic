@@ -95,13 +95,13 @@ settings describe it, one on each side. They must name the same client.
 | Sign-in service | `https://preprod.auth.sent-tech.ca` | `https://auth.sent-tech.ca` |
 | Site option `REMOTE_WORKSTATION_CLIENT_ID` | `remote-workstation` | `remote-workstation` |
 
-`OAUTH_WORKSTATION_CLIENTS_JSON` on the preproduction sign-in service:
+Set the variable in the ConfigMap `auth-idp` of the tier. Preproduction `OAUTH_WORKSTATION_CLIENTS_JSON`:
 
 ```json
 [{"clientId":"remote-workstation","resource":"https://preprod.remote.sent-tech.ca/enrolment/v1"}]
 ```
 
-`OAUTH_WORKSTATION_CLIENTS_JSON` on the production sign-in service:
+Production `OAUTH_WORKSTATION_CLIENTS_JSON`:
 
 ```json
 [{"clientId":"remote-workstation","resource":"https://remote.sent-tech.ca/enrolment/v1"}]
@@ -187,6 +187,11 @@ The Remote site, Pages and the sign-in service run one server image, `ghcr.io/rh
 CI builds, tests and publishes it on `main`; deployments name its digest. CI no longer builds a
 separate Remote or Joint image. The lines below describe the former separate image, which a site
 may still run until its next release.
+
+For a site on `sentropic-api`, render the release with `apps/instance/deploy/render.mjs`
+(`--tier`, `--digest`, `--values`, `--out`) and follow its [operator guide](../../../apps/instance/deploy/OPERATOR.md#release-and-rollback).
+Its pod runs Remote and Pages together: both move to the new image, and both go back together with the
+whole former `rollout.yaml`. `render-remote-preprod` below accepts only the former separate image.
 
 - Repository: `ghcr.io/rhanka/sentropic-apps-remote`, deployed by digest only.
 - Build base: `ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd`.

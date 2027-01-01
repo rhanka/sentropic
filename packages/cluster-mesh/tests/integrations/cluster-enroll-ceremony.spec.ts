@@ -102,10 +102,10 @@ describe('ceremony open over a real Node server', () => {
           ? fetch(`${base}${url.pathname}${url.search}`, init)
           : site.network(input, init);
       };
-      const open = (accessToken: string) => openEnrolmentCeremony({
+      const open = (accessToken: string, userId = 'user-1') => openEnrolmentCeremony({
         stateRootDir: site.dir,
         profile: site.profile,
-        userId: 'user-1',
+        userId,
         accessToken,
         deviceName: 'test-workstation',
         clientMeta: { clientVersion: '0.62.0', platform: process.platform, arch: process.arch },
@@ -126,6 +126,11 @@ describe('ceremony open over a real Node server', () => {
       );
 
       site.setIssuerAvailable(true);
+      const otherAccount = await open(site.accessToken, 'user-2').catch(error => error);
+      expect(enrollmentFailure(otherAccount, false)).toBe(
+        'The site refused this workstation sign-in. Sign in again with the account that owns the site.',
+      );
+
       const badToken = site.accessToken.slice(0, site.accessToken.lastIndexOf('.') + 1) + Buffer.alloc(64).toString('base64url');
       const refused = await open(badToken).catch(error => error);
       expect(refused).toBeInstanceOf(Error);

@@ -133,12 +133,16 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
       }
       if (path === signed + 'open') {
         const input = parseCeremonyOpenRequest(body);
-        if (!input || input.tenantId !== auth.handle.policy.tenantId || input.userId !== enrollment.ownerUserId ||
+        if (!input || input.tenantId !== auth.handle.policy.tenantId ||
             input.workspaceScope !== 'personal' ||
             input.instances?.length || !hasRequiredUsages(input.usages)) {
           return json(400, 'invalid-request');
         }
-        if (workstation && bearer === null) return json(401, 'workstation-sign-in-refused');
+        // The command signs in again after this answer, so that another account can be chosen.
+        if (workstation && (bearer === null || input.userId !== enrollment.ownerUserId)) {
+          return json(401, 'workstation-sign-in-refused');
+        }
+        if (input.userId !== enrollment.ownerUserId) return json(400, 'invalid-request');
         if (bearer !== null) {
           const signIn = await verifyWorkstationSignIn(bearer, input.userId);
           if (signIn === 'issuer-unavailable') return json(503, signIn);
