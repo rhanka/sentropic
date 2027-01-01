@@ -17,6 +17,7 @@ import { createOAuthAuditMiddleware, type OAuthAuditEndpoint, type OAuthAuditLog
 export interface CreateOAuthRouterOptions extends OAuthAuthorizeHandlerOptions {
   refreshTokenTtlSeconds?: number;
   assistantOptions?: OAuthAssistantOptions;
+  mountRegistration?: boolean;
   authorizationCodeTtlSeconds?: number;
   /**
    * Scope values this router may grant, mirrored from the
@@ -73,7 +74,7 @@ export const createOAuthRouter = (configuration: CreateOAuthRouterOptions): Hono
     }
   }
 
-  options.assistants?.mountRegistration(router, joinRoutePath(prefix, '/register'));
+  if (options.mountRegistration !== false) options.assistants?.mountRegistration(router, joinRoutePath(prefix, '/register'));
   router.get(joinRoutePath(prefix, '/authorize'), createOAuthAuthorizeHandler(options));
   router.get(joinRoutePath(prefix, '/login-policy'), createOAuthLoginPolicyHandler(options));
   router.get(joinRoutePath(prefix, '/consent'), createOAuthConsentDetailsHandler(options));

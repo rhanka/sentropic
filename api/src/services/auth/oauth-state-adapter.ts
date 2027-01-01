@@ -65,6 +65,24 @@ export const createOauthStateStoreAdapter = (
       return row ? toOauthClientRecord(row) : null;
     },
 
+    async saveAssistantClient(client) {
+      const [created] = await database().insert(oauthClients).values({
+        id: client.id,
+        clientId: client.clientId,
+        name: client.name,
+        redirectUris: client.redirectUris,
+        allowedScopes: client.allowedScopes,
+        resourceIndicators: client.resourceIndicators,
+        grantTypes: client.grantTypes,
+        responseTypes: client.responseTypes,
+        tokenEndpointAuthMethod: 'none',
+        requireTenant: false,
+      }).onConflictDoNothing({ target: oauthClients.clientId }).returning();
+      const existing = created ? toOauthClientRecord(created) : await this.findClient(client.clientId);
+      if (!existing) throw new Error('Assistant client insert is not visible in the consent transaction.');
+      return existing;
+    },
+
     async findServiceClient(clientId) {
       const [row] = await database()
         .select()

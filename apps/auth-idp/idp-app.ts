@@ -27,6 +27,8 @@ import { Hono } from 'hono';
 import { secureHeaders } from 'hono/secure-headers';
 import { createClusterMeshPlugin } from '@sentropic/cluster-mesh';
 
+import { createSentropicOAuthAssistants } from '../../api/src/routes/auth/oauth';
+import { logger } from '../../api/src/logger';
 import { oauthWebResume } from './oauth-web-resume';
 import { env } from '../../api/src/config/env';
 import { applyAuthRateLimiters } from '../../api/src/middleware/auth-rate-limiters';
@@ -118,6 +120,8 @@ export const createIdpApp = (
 ): Hono => {
   const app = new Hono();
   app.onError(remoteRevocationError);
+  const assistants = createSentropicOAuthAssistants(undefined, undefined,
+    event => logger.info(event, 'oauth_assistant'));
   const allowedOrigins = parseAllowedOrigins(env.CORS_ALLOWED_ORIGINS);
 
   // Security headers: same posture as the product API. CORP/COEP stay off so
@@ -217,8 +221,10 @@ export const createIdpApp = (
     role: 'auth-idp', ...(options.remoteEvidence ?? createRemoteIdpEvidencePorts()),
   }));
 
+  assistants.mountRegistration(app, '/api/v1/auth/oauth/register');
   app.route('/.well-known', createOAuthWellKnownProjection({
     compositionRoot: 'auth-idp',
+    assistants,
     publicPath: '/api/v1/auth/oauth',
   }));
   const authPlugin = idpAuthPlugin();
@@ -228,6 +234,7 @@ export const createIdpApp = (
       createIdpSessionModule(),
       createOAuthNamespaceModule({
         compositionRoot: 'auth-idp',
+        assistants,
         publicPath: '/api/v1/auth/oauth',
         // Per-request OAuth outcome audit: one JSON stdout line per
         // token/authorize/revoke/introspect outcome. On by default so a

@@ -3,18 +3,12 @@ import {
   createOAuthRouter,
   createWellKnownRouter,
   DEFAULT_SCOPES_SUPPORTED,
-  isClientPolicyCurrent,
   TOKEN_EXCHANGE_GRANT_TYPE,
-  type AuthHonoPorts,
+  type OAuthAssistants,
   type OAuthAuditLogger,
 } from '@sentropic/auth-hono';
 import { ALL_MCP_SCOPES } from '@sentropic/mcp-auth';
 import { Hono, type Context } from 'hono';
-import {
-  OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_ENV,
-  parseOAuthClientDocumentsAllowlist,
-  type OAuthClientDocumentAllowlistEntry,
-} from '../../services/auth/oauth-client-documents';
 import { runCmAuthHttp } from './auth/cm-http';
 
 import {
@@ -119,7 +113,9 @@ export const createOAuthIngressAudit = (oauthAudit?: OAuthAuditLogger): OAuthIng
   };
 };
 
-export const createSentropicOAuthIngress = (publicPath: string, oauthAudit?: OAuthAuditLogger): Hono => {
+export const createSentropicOAuthIngress = (
+  publicPath: string, oauthAudit?: OAuthAuditLogger, assistants?: OAuthAssistants,
+): Hono => {
   const ingress = new Hono();
   const forward = async (c: Context) => {
     const audit = createOAuthIngressAudit(oauthAudit);
@@ -128,6 +124,9 @@ export const createSentropicOAuthIngress = (publicPath: string, oauthAudit?: OAu
       response = await runCmAuthHttp(c, null, binding => audit.routerForAttempt(() => createOAuthRouter({
         ...createSentropicOAuthOptions(c.req.raw),
         ports: binding.ports,
+        assistants,
+        assistantUiBaseUrl: resolveOAuthIssuer(c.req.raw),
+        mountRegistration: false,
         routePrefix: publicPath,
         scopesSupported: OAUTH_AUDIT_SCOPES_SUPPORTED,
         ...(oauthAudit ? { oauthAudit: audit.sink } : {}),
@@ -146,33 +145,7 @@ export const createSentropicOAuthIngress = (publicPath: string, oauthAudit?: OAu
   return ingress;
 };
 
-/**
- * True only while at least one allowlisted entry has a usable provisioned
- * row: the row still carries that entry's document URL and a digest, and
- * its last document check is fresh. Discovery support is decided per
- * request from this, never from the boot-time env alone.
- */
-const hasUsableManagedClient = async (
-  ports: AuthHonoPorts,
-  entries: readonly OAuthClientDocumentAllowlistEntry[],
-): Promise<boolean> => {
-  const now = ports.clock.now();
-  for (const entry of entries) {
-    const client = await ports.oauthStateStore.findClient(entry.clientId);
-    if (client?.clientMetadataDocumentUrl === entry.documentUrl
-      && client.clientMetadataDocumentDigest
-      && isClientPolicyCurrent(client, { now })) {
-      return true;
-    }
-  }
-  return false;
-};
-
-export const createSentropicWellKnownIngress = (oauthPublicPath: string): Hono => {
-  // Parsed once here so a malformed allowlist fails loudly at startup.
-  const documentEntries = parseOAuthClientDocumentsAllowlist(
-    process.env[OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_ENV],
-  );
+export const createSentropicWellKnownIngress = (oauthPublicPath: string, assistants?: OAuthAssistants): Hono => {
   const ingress = new Hono();
   const forward = (path: string) => (c: Context): Response | Promise<Response> => {
     const url = new URL(c.req.url);
@@ -186,7 +159,7 @@ export const createSentropicWellKnownIngress = (oauthPublicPath: string): Hono =
     // see the canonical path through a single-route shell.
     return runCmAuthHttp(c, null, binding => {
       const shell = new Hono();
-      shell.all('*', async () => {
+      shell.all('*', () => {
         const wellKnown = createWellKnownRouter({
           issuer: resolveOAuthIssuer(c.req.raw),
           oauthPathPrefix: oauthPublicPath,
@@ -199,8 +172,7 @@ export const createSentropicWellKnownIngress = (oauthPublicPath: string): Hono =
           // preprod immo-mcp client only (idp-identity-sync preprod divergence).
           additionalGrantTypesSupported: [TOKEN_EXCHANGE_GRANT_TYPE],
           additionalScopesSupported: OAUTH_ADDITIONAL_SCOPES_SUPPORTED,
-          // Advertised only while an allowlisted client has a usable row.
-          clientIdMetadataDocumentSupported: await hasUsableManagedClient(binding.ports, documentEntries),
+          assistants,
         });
         return wellKnown.fetch(target.clone());
       });

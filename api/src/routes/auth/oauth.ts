@@ -2,8 +2,11 @@ import { randomBytes, randomUUID } from 'node:crypto';
 
 import {
   createOAuthHmacStateCodec,
+  createOAuthAssistants,
+  type OAuthAssistantOptions,
   type AuthHonoPorts,
 } from '@sentropic/auth-hono';
+import { z } from 'zod';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import { env, requiresOAuthProductionSecrets } from '../../config/env';
@@ -88,6 +91,25 @@ export const createSentropicOAuthOptions = (request?: Request) => ({
   signInTtlSeconds: 2 * 60 * 60,
   stateCodec: createSentropicOAuthStateCodec(),
 });
+
+const assistantProductsSchema = z.array(z.strictObject({
+  name: z.string(), resource: z.string(), scopes: z.array(z.string()),
+}));
+
+export const createSentropicOAuthAssistants = (
+  mode = env.OAUTH_ASSISTANTS,
+  productsJson = env.OAUTH_ASSISTANT_PRODUCTS_JSON,
+  log?: OAuthAssistantOptions['log'],
+) => {
+  const encoded = productsJson?.trim();
+  let products: OAuthAssistantOptions['products'];
+  try {
+    products = encoded ? assistantProductsSchema.parse(JSON.parse(encoded)) : [];
+  } catch {
+    throw new Error('OAUTH_ASSISTANT_PRODUCTS_JSON must be an array of name, resource and scopes objects.');
+  }
+  return createOAuthAssistants({ mode: mode ?? 'open', products, registrationSecret: resolveOAuthStateSecret, log });
+};
 
 export const createSentropicOAuthStateCodec = () => createOAuthHmacStateCodec({ secret: resolveOAuthStateSecret() });
 
