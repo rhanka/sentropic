@@ -9,7 +9,7 @@ import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createMemoryBackend, openKeptStore, readPendingSignOut } from '../../site-header/src/kept.ts';
 import { REMOTE_PENDING_SIGNOUT_KEY, createKeptDrafts, remotePersonMark, sessionDigest } from '../src/ui/chat/drafts.ts';
-import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { ANNOUNCE_MS, mountRemote } from '../src/ui/catalogue/index.ts';
 import type { ConnectionState } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { AUTH_REPROBE_DELAYS_MS, bootstrapRemoteShell } from '../src/ui/shell/app.ts';
@@ -19,7 +19,7 @@ import {
   address, assertCspCleanHtml, assertNoDomHtmlSinks, browserFixture, button, opened, snapshotEnd, snapshotPart, speak, work,
 } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
-import { flow, mockDigest } from './fixtures/ui/site.ts';
+import { capabilities, conversationSite, flow, mockDigest } from './fixtures/ui/site.ts';
 
 const sessionOk: RemoteShellSessionInfo = {
   userId: 'owner-1', email: 'owner@sent-tech.ca', tenantId: 'sentropic', expiresAt: 1_900_000_000_000,
@@ -1212,4 +1212,71 @@ test('an aborted erase or owner sync does not commit late and a hung erase share
   assert.equal(await syncing, null);
   assert.equal((backend2.data.owner.get('current') as { person: string }).person, 'person-a');
   assert.equal(backend2.data.texts.size, 1);
+});
+
+test('kept texts wait for a first list before returning and still return when the only workstation is offline', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  mockDigest(t);
+  const fixture = desktopFixture();
+  const backend = createMemoryBackend();
+  const kept = openKeptStore({ installed: true, backend, channel: null, now: () => 5_000 });
+  const keptDrafts = createKeptDrafts({ kept, now: () => 5_000 });
+  await keptDrafts.sync('person', 90_000);
+  const digest = await sessionDigest('desk', work);
+  await keptDrafts.markLeft(digest, 'Wait for list', work.name!);
+  const app = mountRemote(fixture.root, { ...fixture, keptDrafts });
+  t.after(async () => { app.dispose(); keptDrafts.dispose(); kept.close(); await fixture.window.happyDOM.close(); });
+
+  const [socket] = fixture.sockets;
+  socket.ready();
+  t.mock.timers.tick(ANNOUNCE_MS);
+  await flow();
+  assert.equal(fixture.root.querySelectorAll('.remote-text').length, 0);
+
+  socket.emit({ ...snapshotEnd(1, 'desk', 'gone'), partCount: 0, totalRows: 0, offline: true });
+  await flow();
+  assert.equal(fixture.root.querySelectorAll('.remote-text').length, 1);
+  assert.ok(button(fixture.root, messages['chat.takeBack'].en));
+});
+
+test('a dismissed or copied text does not come back in the field when the session shows again', async (t) => {
+  mockDigest(t);
+  const row = { ...work, generation: '3', incarnation: 'inc-1', shareRevision: 'rev-1' };
+  for (const mode of ['dismiss', 'copy'] as const) {
+    const fixture = desktopFixture();
+    const backend = createMemoryBackend();
+    const kept = openKeptStore({ installed: true, backend, channel: null, now: () => 5_000 });
+    const keptDrafts = createKeptDrafts({ kept, now: () => 5_000 });
+    await keptDrafts.sync('person', 90_000);
+    const digest = await sessionDigest('desk', row);
+    await keptDrafts.markLeft(digest, 'Do not resurrect', row.name!);
+    Object.defineProperty(fixture.window.navigator, 'clipboard', { value: { async writeText() {} } });
+    const site = conversationSite();
+    const app = mountRemote(fixture.root, { ...fixture, fetchImpl: site.fetch, keptDrafts });
+    try {
+      const [socket] = fixture.sockets;
+      socket.ready();
+      socket.emit(snapshotPart(1, 'desk', 'live', [row]));
+      socket.emit(snapshotEnd(2, 'desk', 'live'));
+      await flow();
+      socket.emit({ ...snapshotEnd(3, 'desk', 'gone'), partCount: 0, totalRows: 0, offline: true });
+      await flow();
+      button(fixture.root, messages[mode === 'copy' ? 'chat.takeBack' : 'empty.dismissText'].en).click();
+      await flow();
+      assert.equal(backend.data.texts.size, 0);
+      assert.equal(app.hasWaitingText(), false);
+
+      socket.emit(snapshotPart(4, 'desk', 'back', [row]));
+      socket.emit(snapshotEnd(5, 'desk', 'back'));
+      await flow();
+      openConversation(fixture.root, row.name!).click();
+      socket.emit({ ...opened, generation: row.generation, incarnation: row.incarnation, shareRevision: row.shareRevision, chatViewRef: 'v'.repeat(32) });
+      await flow();
+      await site.say(capabilities);
+      flushSync();
+      assert.equal(fixture.root.querySelector<HTMLTextAreaElement>('#conversation textarea')!.value, '');
+    } finally {
+      app.dispose(); keptDrafts.dispose(); kept.close(); await fixture.window.happyDOM.close();
+    }
+  }
 });

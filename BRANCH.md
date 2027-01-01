@@ -97,4 +97,5 @@ Keep prepared Remote conversation messages on the installed device across restar
   - [x] Address the Pages static, Remote browser, and Remote package test failures from CI run 53135042678.
   - [x] Plumb abort signals into kept erase and owner sync, require a published list for give-back, settle committed writes and mounted erase retries, clear dismissed drafts, and avoid caching failed digests.
   - [x] Add regression tests for aborted erase and owner sync and for writes committed before abort.
+  - [x] Add regression tests for pre-list give-back and dismissed or copied draft non-resurrection.
   - [ ] Push `feat/remote-kept-message`, dispatch CI and write `FIX-3-OUT.md`.
