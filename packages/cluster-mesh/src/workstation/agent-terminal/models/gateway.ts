@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { GatewayControlClient } from '@sentropic/llm-gateway/node/control-client';
 import type { AccountPublic } from '@sentropic/llm-mesh/enrollment';
+import { accountNotice, connectionText } from '../terminal/texts.js';
 import { satisfiesRange } from '../../../modules/semver.js';
 import { inside } from '../hands/folder.js';
 import { parseLinuxProcStatStartTime } from '../../run-proof/os-evidence.js';
@@ -21,7 +22,8 @@ export interface GatewayOptions {
 export interface Gateway {
   ensure(): Promise<{ endpoint: string; token: string; expires?: number }>;
   accounts(): Promise<readonly AccountPublic[]>;
-  importKey(apiKey: string, signal?: AbortSignal): Promise<void>;
+  importKey(apiKey: string, signal?: AbortSignal, expiresAt?: string): Promise<void>;
+  removeKey(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -34,8 +36,8 @@ const START_MS = 15_000;
 const SESSION_MS = 5 * 60_000;
 const REFRESH_MARGIN_MS = 30_000;
 const MODEL_PEERS = [
-  ['@sentropic/llm-mesh', '^0.38.25'],
-  ['@sentropic/llm-gateway', '^0.26.6'],
+  ['@sentropic/llm-mesh', '^0.38.26'],
+  ['@sentropic/llm-gateway', '^0.26.7'],
 ] as const;
 
 export class ModelProblem extends Error {}
@@ -150,7 +152,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     const { endpoint, control, accounts } = await connection();
     const { launchContract, OWNER } = await import('./policy.js');
     const routingContract = launchContract(accounts);
-    if (!routingContract) throw new ModelProblem('Connect with your Mistral subscription using stp login.');
+    if (!routingContract) throw new ModelProblem(accountNotice(accounts.find(({ status }) => status === 'reauth_required'), connectionText()));
     if (issued?.endpoint === endpoint && issued.expires > Date.now() + REFRESH_MARGIN_MS) return issued;
     const { key, sessionRef, expiresAt } = await control.acquireSession({ ownerScopeRef: OWNER, workspaceRef: options.folder,
       clientSessionRef: `stp-${randomUUID()}`, ttlDays: SESSION_MS / 86_400_000, routingContract });
@@ -167,11 +169,11 @@ export function createGateway(options: GatewayOptions): Gateway {
       return { endpoint, token, expires };
     },
     accounts: async () => (await connection()).accounts,
-    async importKey(apiKey, signal) {
-      const { control } = await connection();
-      signal?.throwIfAborted();
-      await control.importMistralKey(apiKey);
-      issued = undefined;
+    async importKey(apiKey, signal, expiresAt) {
+      await (await connection()).control.importMistralKey(apiKey, expiresAt, signal).finally(() => { issued = undefined; });
+    },
+    async removeKey() {
+      await (await connection()).control.removeMistralKey().finally(() => { issued = undefined; });
     },
     stop() {
       return stopping ??= (async () => {

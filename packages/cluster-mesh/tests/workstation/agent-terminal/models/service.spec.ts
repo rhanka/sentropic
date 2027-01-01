@@ -13,12 +13,14 @@ it('isolates the writer and serves only an authorized direct Mistral account', a
   let admitted!: () => void, release!: () => void;
   const entered = new Promise<void>((resolve) => { admitted = resolve; });
   const pending = new Promise<void>((resolve) => { release = resolve; });
+  let refused = false;
   const provider = vi.fn<typeof fetch>(async (url, init) => {
     expect(String(url)).toBe('https://api.mistral.ai/v1/chat/completions');
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-key');
     expect(new Headers(init?.headers).get('originator')).toBe('sentropic-stp');
     admitted();
     await pending;
+    if (refused) return Response.json({ message: 'Unauthorized' }, { status: 401 });
     const { model } = JSON.parse(String(init?.body));
     return Response.json({ id: 'fake', model,
       choices: [{ message: { role: 'assistant', content: 'Synthetic reply' }, finish_reason: 'stop' }],
@@ -50,7 +52,7 @@ it('isolates the writer and serves only an authorized direct Mistral account', a
     expect(await inventory.json()).toMatchObject({ data: expect.arrayContaining([{ id: 'mistral-medium-3.5',
       owned_by: 'mistral', object: 'model' }]) });
     const models = createModels({ folder: '/synthetic-workspace', stateDir, idleMs: 0, gateway: {
-      accounts: () => client.listAccounts(), stop: async () => {},
+      accounts: () => client.listAccounts(), removeKey: () => client.removeMistralKey(), stop: async () => {},
       ensure: async () => ({ endpoint: host!.endpoint, token: key! }),
       importKey: async (value) => { await client.importMistralKey(value); },
     } });
@@ -64,7 +66,8 @@ it('isolates the writer and serves only an authorized direct Mistral account', a
     expect(provider).not.toHaveBeenCalled();
     const response = send('mistral-medium-3.5');
     await entered;
-    await expect(client.importMistralKey('other-synthetic-key')).rejects.toMatchObject({ code: 'CONTROL-BAD-BODY' });
+    await expect(client.importMistralKey('other-synthetic-key')).rejects.toMatchObject({ code: 'CONTROL-BUSY' });
+    await expect(client.removeMistralKey()).rejects.toMatchObject({ code: 'CONTROL-BUSY' });
     release();
     const reply = await response;
     expect(await reply.json()).toMatchObject({ content: [{ type: 'text', text: 'Synthetic reply' }] });
@@ -77,6 +80,16 @@ it('isolates the writer and serves only an authorized direct Mistral account', a
     for (const model of ['mistral-5-flash', 'mistral-5-nano']) {
       expect(await (await send(model)).json()).toMatchObject({ model, content: [{ type: 'text', text: 'Synthetic reply' }] });
     }
+    refused = true;
+    expect((await send('mistral-medium-3.5')).ok).toBe(false);
+    expect(await models.find('mistral-medium-3.5')).toMatchObject({ state: 'login', note: expect.stringContaining('refused the connection. Use /login') });
+    const expiresAt = '2000-01-01T00:00:00.000Z';
+    await reopened.importMistralKey('synthetic-key', expiresAt);
+    expect(await reopened.listAccounts()).toMatchObject([{ status: 'reauth_required', expiresAt }]);
+    expect(await models.find('mistral-medium-3.5')).toMatchObject({ state: 'login', note: expect.stringContaining('expired. Use /login') });
+    await reopened.removeMistralKey();
+    expect(await reopened.listAccounts()).toEqual([]);
+    await expect(reopened.acquireSession({ ...session, routingContract: contract })).rejects.toThrow();
   } finally {
     release();
     await host?.stop();

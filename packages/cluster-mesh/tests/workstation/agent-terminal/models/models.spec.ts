@@ -24,7 +24,7 @@ it('reports the status of direct Mistral models from account state and authentic
   vi.stubGlobal('fetch', inventory);
   const ensure = vi.fn(async () => ({ endpoint: 'http://127.0.0.1:1', token: 'synthetic' }));
   const models = createModels({ folder: '/synthetic-workspace', stateDir: '/synthetic-state', idleMs: 200,
-    gateway: { ensure, accounts: async () => account ? [account] : [], stop: async () => {}, importKey: async () => {} } });
+    gateway: { removeKey: async () => {}, ensure, accounts: async () => account ? [account] : [], stop: async () => {}, importKey: async () => {} } });
   expect(await models.find(offered)).toMatchObject({ state: 'login', note: TEXTS.keyNeeded });
   expect(ensure).not.toHaveBeenCalled();
   setStatus('reauth_required');
@@ -61,7 +61,7 @@ it('verifies keys with Mistral before persisting them', async () => {
     .mockResolvedValueOnce(new Response(null, { status: 503 })).mockResolvedValueOnce(Response.json({ data: [] }));
   vi.stubGlobal('fetch', fetch);
   const models = createModels({ folder: '/work', stateDir: '/state', idleMs: 0, gateway: {
-    importKey, accounts: async () => [], ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+    importKey, removeKey: async () => {}, accounts: async () => [], ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
   } });
   await expect(models.importKey('wrong')).rejects.toThrow('HTTP 403');
   await expect(models.importKey('offline')).rejects.toThrow('HTTP 503');
