@@ -29,6 +29,11 @@
   - [x] `packages/remote/tests/chat-answers-ui.test.ts`
   - [x] `packages/remote/tests/chat-ui.test.ts`
   - [x] `packages/remote/tests/browser-gate/pane.browser.ts`
+  - [x] `packages/remote/tests/fixtures/ui/browser.ts`
+  - [x] `packages/remote/tests/asset-fingerprints.test.ts`
+  - [x] `packages/remote/equivalence.json`
+  - [x] `packages/remote/tests/browser-gate/login.browser.ts`
+  - [x] `packages/remote/tests/candidate/image-smoke.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`

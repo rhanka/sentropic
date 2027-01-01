@@ -25,13 +25,15 @@ test('should fingerprint every asset in the shell and both passkey pages with it
   build();
   const { liveRuntime } = await import('./fixtures/live/runtime.ts');
   const { request } = await liveRuntime(t, { REMOTE_UI_DIST_DIR: join(dir, 'dist/ui') });
-  for (const [path, count] of [['/', 7], ['/auth/step-up/blank', 4], ['/auth/step-up/done', 4]] as const) {
+  for (const [path, count] of [['/', 9], ['/auth/step-up/blank', 4], ['/auth/step-up/done', 4]] as const) {
     const page = await request(path);
     assert.equal(page.status, 200, path);
     assert.equal(page.headers.get('cache-control'), 'no-store');
     const refs = (await page.text()).match(/\/assets\/[^"'\s<>]*/gu) ?? [];
     assert.equal(refs.length, count, path);
     assert.equal(refs.some(ref => ref.startsWith('/assets/pane.css?v=')), path === '/');
+    assert.equal(refs.some(ref => ref.startsWith('/assets/manifest.webmanifest?v=')), path === '/');
+    assert.equal(refs.some(ref => ref.startsWith('/assets/apple-touch-icon.png?v=')), path === '/');
     for (const ref of refs) {
       assert.match(ref, /^\/assets\/[\w.-]+\?v=[a-f0-9]{16}$/u, path);
       const asset = await request(ref);
