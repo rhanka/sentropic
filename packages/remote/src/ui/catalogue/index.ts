@@ -227,7 +227,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const alone = phone.visible && place === empty.panel && !isWide();
     empty.host(alone);
     if (alone) phoneClosed = false;
-    const bare = alone && !catalogue.size && !notice.querySelector('.remote-text');
+    const bare = alone && !notice.querySelector('.remote-text');
     if (!phone.ready || activeRow?.nodeId !== target?.node || !activeRow?.row.shareRevision) { confirmStop.hide(); withdrawal.remove(); }
     else if (!withdrawal.parentElement) bar.append(withdrawal);
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {

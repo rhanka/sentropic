@@ -245,8 +245,8 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     /** The workstation whose sessions are on screen, while it is connected. */
     phoneTarget(preferred?: string) {
       const connected = [...published].filter(([, slice]) => !slice.offline);
-      const chosen = preferred ? connected.find(([node]) => node === preferred) : connected[0];
-      if (chosen) return { node: chosen[0], station: connected.length > 1 ? chosen[1].station : undefined };
+      const chosen = connected.find(([node]) => node === preferred) ?? connected[0];
+      if (chosen) return { node: chosen[0], station: published.size > 1 ? chosen[1].station : undefined };
     },
     /** Whether the site has said what it knows: until then, an empty list means nothing. */
     get announced() { return phase === 'announced'; },
