@@ -88,7 +88,11 @@ it('serves the same projected snapshot through h2a with the local grant and no s
     expect(await server.callTool(name, { extra: true })).toMatchObject({ isError: true });
     expect(readFileSync(file, 'utf8')).toBe(before);
     expect(await cli('mcp-access', 'off')).toBe(0);
-    expect(await server.callTool(name, {})).toMatchObject({ isError: true });
+    const closed = await server.callTool(name, {});
+    expect(closed).toMatchObject({ isError: true });
+    if (!('content' in closed)) throw new Error('Expected an MCP tool result');
+    expect(closed.content[0].text).toContain('cluster-mesh accounts mcp-access on');
+    expect(closed.content[0].text).not.toContain('private seat');
   } finally {
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });

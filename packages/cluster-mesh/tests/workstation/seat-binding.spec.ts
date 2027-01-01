@@ -204,6 +204,26 @@ describe('account attribution', () => {
     expect(await command('record', 'muse', 'account 1', '7d', '40', new Date(now).toISOString())).toBe(0);
   });
 
+  it('shows the closed-list reason and command in text, json and mcp, with no account name in mcp', async () => {
+    await command('add', 'claude', 'private seat');
+    await command('use', 'claude', 'private seat');
+    const unavailable = { reason: 'timeout', command: 'claude -p /usage --strict-mcp-config' } as const;
+    probe = () => ({ issue: 'unavailable', unavailable: { ...unavailable } });
+    now += minute;
+    expect(await command('refresh')).toBe(3);
+    expect(read().accounts[0].unavailable).toEqual(unavailable);
+    expect(output.join('\n')).toContain('sans réponse à temps');
+    expect(output.join('\n')).toContain('claude -p /usage --strict-mcp-config');
+    output.length = 0;
+    expect(await command('--json')).toBe(0);
+    expect(JSON.parse(output[0]).accounts[0].unavailable).toEqual(unavailable);
+    expect(await command('mcp-access', 'on')).toBe(0);
+    const mcp = readAccounts(stateDir, uid, now, 'mcp')!;
+    expect(mcp.accounts[0].unavailable).toEqual(unavailable);
+    expect(mcp.accounts[0].name).toBe('account 1');
+    expect(JSON.stringify(mcp)).not.toContain('private seat');
+  });
+
   it('reports the first unreadable time through retries and refuses to overwrite after a backward clock step', async () => {
     await command('add', 'claude', 'account 1');
     await command('use', 'claude', 'account 1');

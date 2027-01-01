@@ -67,7 +67,9 @@ if (process.env.HOME !== ${JSON.stringify(home)} ||
     expect(readdirSync(outside)).toEqual(['keep']);
   }
   install('muse', 'process.exit(1);');
-  expect(await collect('muse', binding, 0, home, uid, () => observed, env, state)).toEqual({ issue: 'unavailable' });
+  expect(await collect('muse', binding, 0, home, uid, () => observed, env, state)).toEqual({
+    issue: 'unavailable', unavailable: { reason: 'failed', command: 'muse usage' },
+  });
 });
 
 it('reads the newest Codex journal in a 200-file tree and detects a newer unknown form', () => {
@@ -102,14 +104,51 @@ it('reads the newest Codex journal in a 200-file tree and detects a newer unknow
   expect(read()).toMatchObject({ cells: [{ reading: { usedPct: 42, measured: observed } }] });
   expect(read(observed)).toEqual({ idle: true });
   write('rollout-new.jsonl', 'changed_form', observed + 1000);
-  expect(read(observed)).toEqual({ issue: 'unavailable' });
+  // A journal with no token_count at all says nothing and is skipped.
+  expect(read()).toMatchObject({ cells: [{ reading: { usedPct: 42, measured: observed } }] });
+  expect(read(observed)).toEqual({ idle: true });
   rmSync(join(folder, 'rollout-new.jsonl'));
   const current = join(folder, 'rollout-current.jsonl');
   const changed = new Date(observed + 1000);
   appendFileSync(current, JSON.stringify({ type: 'event_msg', timestamp: changed.toISOString(),
     payload: { type: 'token_count', usage_limits: {} } }) + '\n');
   utimesSync(current, changed, changed);
-  expect(read(observed)).toEqual({ issue: 'unavailable' });
+  const codexGone = { issue: 'unavailable', unavailable: { reason: 'not-understood', command: 'codex' } };
+  expect(read(observed)).toEqual(codexGone);
   chmodSync(folder, 0o777);
-  expect(read()).toEqual({ issue: 'unavailable' });
+  expect(read()).toEqual(codexGone);
+});
+
+it('names not-installed when the tool binary is absent', async () => {
+  const bin = join(home, 'bin');
+  mkdirSync(bin);
+  const binding = { alias: 1, revision: 1, since: observed - 1 };
+  expect(await collect('agy', binding, 0, home, uid, () => observed, { HOME: home, PATH: bin }, home)).toEqual({
+    issue: 'unavailable', unavailable: { reason: 'not-installed', command: 'agy usage' },
+  });
+});
+
+it('skips a just-opened Codex journal with no token_count, then refuses when its last token_count is not understood', () => {
+  const folder = join(home, '.codex', 'sessions', '2026', '12', '31');
+  mkdirSync(folder, { recursive: true });
+  const good = join(folder, 'rollout-good.jsonl');
+  const line = (at: number, payload: unknown) => `${JSON.stringify({
+    type: 'event_msg', timestamp: new Date(at).toISOString(), payload,
+  })}\n`;
+  const tokenCount = (at: number) => line(at, { type: 'token_count', rate_limits: {
+    limit_id: 'codex', primary: { used_percent: 36, window_minutes: 10080,
+      resets_at: (observed + 86_400_000) / 1000 }, secondary: null } });
+  writeFileSync(good, tokenCount(observed));
+  utimesSync(good, new Date(observed), new Date(observed));
+  const fresh = join(folder, 'rollout-fresh.jsonl');
+  writeFileSync(fresh, line(observed + 1000, { type: 'user_message', message: { content: [] } }));
+  utimesSync(fresh, new Date(observed + 1000), new Date(observed + 1000));
+  expect(collectCodex(home, uid, observed + 2000, observed - 1000, 0)).toMatchObject({
+    cells: [{ reading: { usedPct: 36, measured: observed } }],
+  });
+  appendFileSync(good, line(observed + 2000, { type: 'token_count', usage_limits: {} }));
+  utimesSync(good, new Date(observed + 2000), new Date(observed + 2000));
+  expect(collectCodex(home, uid, observed + 3000, observed - 1000, 0)).toEqual({
+    issue: 'unavailable', unavailable: { reason: 'not-understood', command: 'codex' },
+  });
 });
