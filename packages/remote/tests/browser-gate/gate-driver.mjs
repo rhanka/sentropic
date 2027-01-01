@@ -413,6 +413,33 @@ async function controlLasts(page) {
   await release(page, shells.grant);
 }
 
+async function phoneCheck(page) {
+  let connection, node;
+  const listen = socket => {
+    if (!socket.url().endsWith('/ws/v1')) return;
+    socket.on('framereceived', ({ payload }) => {
+      const frame = JSON.parse(String(payload));
+      if (frame.t === 'conn.state' && frame.mode === 'full') connection = frame.phone;
+      if (frame.t === 'cat.snapshot.end') node = frame.nodeId;
+    });
+  };
+  page.on('websocket', listen);
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await sessionRow(page, shells.main).waitFor();
+    assert.match(connection ?? '', /^conn_[\w-]{21}[AQgw]$/);
+    assert.match(node ?? '', /^[a-f0-9]{32}$/);
+    const answer = await page.evaluate(async ({ connection, node }) => {
+      const response = await fetch('/api/v1/phone', { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        headers: { 'Content-Type': 'application/json', 'X-Remote-Connection': connection, 'X-Remote-Node': node },
+        body: JSON.stringify({ op: 'check', args: {} }) });
+      return { status: response.status, protocol: response.headers.get('Sentropic-Phone'),
+        cache: response.headers.get('Cache-Control'), body: await response.json() };
+    }, { connection, node });
+    assert.deepEqual(answer, { status: 200, protocol: '1', cache: 'no-store', body: { value: { allowed: false } } });
+  } finally { page.off('websocket', listen); }
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -444,6 +471,7 @@ try {
   watch(page, 'page');
   watch(second, 'second');
   await run('sign-in', page, signIn);
+  await run('phone-check', page, phoneCheck);
   await run('enrollment', second, enroll);
   await run('success', page, success);
   await run('refusal', page, refusal);

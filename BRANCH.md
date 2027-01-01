@@ -49,6 +49,7 @@
     - [ ] blocked — The catalogue controller and gesture tests exceed the 260-line product budget with the server checks intact.
   - [ ] Wire catalogue authorization, sharing and withdrawals.
   - [x] Add the browser credential ceremony probe in `packages/remote/tests/browser-gate/phone.browser.ts`.
+  - [x] Verify the packed candidate phone check in the browser gate.
 - [ ] **Lot 3 — Final validation**
   - [ ] Push the site branch and verify GitHub Remote jobs.
   - [ ] Conductor integrates, pins releases and opens the PR.
