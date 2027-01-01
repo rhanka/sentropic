@@ -46,6 +46,15 @@ test('should allow only the exact verbatim h2a port files their npm payload stri
   assert.equal(violations(portFile, 'node scripts/ci/lock-authoring.mjs --write-locks').length, 1);
 });
 
+test('should allow stp to display its install command and still refuse to run one', () => {
+  const file = 'packages/cluster-mesh/src/workstation/agent-terminal/peers.ts';
+  const text = "const line = 'Install: npm install package@1.0.0'";
+  assert.deepEqual(violations(file, text), []);
+  assert.equal(violations('packages/cluster-mesh/src/workstation/agent-terminal/other.ts', text).length, 1);
+  assert.equal(violations(file, "spawn('npm', ['install', 'package@1.0.0'])").length, 1);
+  assert.equal(violations(file, "spawn('npx', ['package@1.0.0'])").length, 1);
+});
+
 test('should install tool graphs with npm ci and refuse uncommitted profiles', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lock-guard-'));
   try {

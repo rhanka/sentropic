@@ -19,6 +19,15 @@ const VERBATIM_PORT_NPM_STRING_FILES = new Set([
   'packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/tools.ts',
   'packages/cluster-mesh/src/workstation/local/h2a/runtime/upgrade/index.ts',
 ]);
+// stp prints, and never runs, the command that adds its missing packages. Exact files only, and only the
+// text: a program call of npm or npx in them stays refused. Reviewed exemption:
+// .security/ci-lockfile-policy.json `stp-displayed-install-command`.
+const DISPLAYED_COMMAND_FILES = new Set([
+  'packages/cluster-mesh/src/workstation/agent-terminal/peers.ts',
+  'packages/cluster-mesh/tests/packaging/stp-chat-core.spec.ts',
+  'packages/cluster-mesh/tests/workstation/agent-terminal/peers.spec.ts',
+  'packages/cluster-mesh/tests/workstation/agent-terminal/program.spec.ts',
+]);
 
 function authorizedMakeLines(source, targets) {
   const allowed = new Set();
@@ -74,7 +83,7 @@ export function violations(file, source) {
     const verb = '(?:install|i|add|exec|x)';
     const call = new RegExp(`['"]npm['"]\\s*,\\s*\\[\\s*(?:(?:['"]--[^'"]+['"]|['"]-[^-'"][^'"]*['"])\\s*,\\s*(?:['"][^'"]+['"]\\s*,\\s*)?)*['"]${verb}['"]`).exec(span);
     const npxCall = /['"]npx['"]\s*,\s*\[\s*(?=['"])(?!['"]--no-install['"])/.exec(span);
-    if (new RegExp(`(?:\\bnpm|\\$\\(NPM\\))\\s+(?:(?:--[^\\s]+|-[^-\\s][^\\s]*)\\s+(?:[^\\s-]+\\s+)?)*${verb}\\b`).test(line)
+    if (new RegExp(`(?:\\bnpm|\\$\\(NPM\\))\\s+(?:(?:--[^\\s]+|-[^-\\s][^\\s]*)\\s+(?:[^\\s-]+\\s+)?)*${verb}\\b`).test(line) && !DISPLAYED_COMMAND_FILES.has(file)
       || (call && call.index < line.length)
       || (npxCall && npxCall.index < line.length)
       || /(?:^|[;&|"'\s])npx\s+(?!--no-install\b)/.test(line.replace(/command\s+-v\s+npx\b/g, ''))
