@@ -1,67 +1,50 @@
-# Feature: Remote — kept prepared messages (increment 2)
+# Feature: Remote — durable sign-out and kept prepared messages
 
 ## Objective
-Keep prepared Remote conversation messages on the installed device across restarts using the shared kept store, mark outgoing messages before requests leave, reconcile against live session digests and threads, and support confirmed and offline sign-out cleanup.
+- [ ] Join the durable sign-out of Remote, recorded in PostgreSQL for Remote alone and for the shared instance, with the prepared messages kept on the installed device and their erase-first sign-out.
 
 ## Scope / Guardrails
-- Scope limited to increment 2 in `packages/site-header/src/kept.ts` and `packages/remote/**`.
-- No service worker, no kept list, no kept conversation, nothing in `packages/pages`, no migration, no published package changed, no version raised.
-- Work in isolated worktree `tmp/pages-split` on branch `feat/remote-kept-message` from `origin/feat/pages-kept-comments`.
-- Atomic commits under 150 lines via `make -s commit MSG="..."` after separate `git add`.
-- All code, comments, commits and PR text in English; user-facing copy in French and English per design section 6.
+- [x] Scope limited to the joined work of `feat/remote-signout` and `feat/remote-kept-message`.
+- [x] No service worker, no kept list, no kept conversation, no published package changed, no version raised, no timeout raised.
+- [x] Work in isolated worktree `tmp/claude-questions` on branch `feat/remote-trial-next`, local only.
+- [x] No push, no CI, no container and no local suite in this join.
+- [x] Atomic commits under 150 lines via `make -s commit MSG="..."` after separate `git add`.
+- [x] All code, comments, commits and PR text in English; user-facing copy in French and English per design section 6.
 
 ## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths (implementation scope)**:
-  - `BRANCH.md`
-  - `packages/site-header/src/kept.ts`
-  - `packages/remote/equivalence.json`
-  - `packages/remote/src/ui/i18n/messages.ts`
-  - `packages/remote/src/ui/chat/drafts.ts`
-  - `packages/remote/src/ui/chat/commands.ts`
-  - `packages/remote/src/ui/chat/model.ts`
-  - `packages/remote/src/ui/chat/session.ts`
-  - `packages/remote/src/ui/chat/controls.ts`
-  - `packages/remote/src/ui/chat/Conversation.svelte`
-  - `packages/remote/src/ui/chat/Composer.svelte`
-  - `packages/remote/src/ui/catalogue/index.ts`
-  - `packages/remote/src/ui/catalogue/view.ts`
-  - `packages/remote/src/ui/shell/header.ts`
-  - `packages/remote/src/ui/shell/app.ts`
-  - `packages/remote/tests/chat-drafts.test.ts`
-  - `packages/remote/tests/chat-commands.test.ts`
-  - `packages/remote/tests/live-shell-ui.test.ts`
-  - `packages/remote/tests/header-ui.test.ts`
-  - `packages/remote/tests/ui-language.test.ts`
-  - `packages/remote/tests/kept-messages.test.ts`
-  - `packages/remote/tests/fixtures/ui/site.ts`
-  - `packages/remote/tests/pipeline.test.ts`
-  - `packages/remote/tests/browser-gate/kept.browser.ts`
-  - `packages/remote/tests/browser-gate/login.browser.ts`
-- **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
-  - `docker-compose*.yml`
-  - `.cursor/rules/**`
-  - `plan/NN-BRANCH_*.md`
-  - `packages/pages/**`
-- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `api/drizzle/*.sql`
-  - `.github/workflows/**`
-- **Exception process**:
-  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+- [x] **Allowed Paths (implementation scope)**:
+  - [x] `BRANCH.md`
+  - [x] `packages/remote/**`
+  - [x] `packages/site-header/src/kept.ts`
+  - [x] `apps/instance/**`
+  - [x] `scripts/instance/**`
+- [x] **Forbidden Paths (must not change in this branch)**:
+  - [x] `Makefile`
+  - [x] `docker-compose*.yml`
+  - [x] `.cursor/rules/**`
+  - [x] `plan/NN-BRANCH_*.md`
+  - [x] `packages/pages/**`
+- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - [x] `api/drizzle/*.sql`
+  - [x] `.github/workflows/**`
+  - [x] `package-lock.json` (Remote member range only, see BR-SIGNOUT-EX1)
+- [x] **Exception process**:
+  - [x] Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
 
 ## Feedback Loop
-- No active blockers.
+- [x] BR-SIGNOUT-EX1 — `package-lock.json` records the `~0.19.8` range of `packages/remote/package.json`. Impact: one line, no resolved version change. Rollback: revert the merge.
 
 ## AI Flaky tests
-- Not applicable (no AI tests in scope).
+- [x] Not applicable (no AI tests in scope).
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** (single focused increment on one branch)
+- [x] **Mono-branch + cherry-pick** (one merge, then small commits)
 - [ ] **Multi-branch**
-- Rationale: Increment 2 is a single tightly coupled feature slice owned by one builder.
+- [x] Rationale: both features meet in the sign-out path of `packages/remote/src/ui/shell/app.ts`.
 
 ## UAT Management (in orchestration context)
-- UAT runs on preproduction phone (iPhone and Android installed app) after CI passes.
+- [ ] UAT runs on preproduction phone (iPhone and Android installed app) after CI passes.
+- [ ] Owner trial in preproduction: sign out, restart, and check that the former cookie leads to the sign-in page.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -90,7 +73,7 @@ Keep prepared Remote conversation messages on the installed device across restar
   - [x] Add unit tests covering increment 2 and every requirement in `packages/remote/tests/kept-messages.test.ts`, `chat-drafts.test.ts`, `live-shell-ui.test.ts`, `header-ui.test.ts`, and `ui-language.test.ts`.
   - [x] Add `packages/remote/tests/browser-gate/kept.browser.ts`, register it in `login.browser.ts`, and update `packages/remote/equivalence.json`.
 
-- [ ] **Lot 6 — Increment 2 review**
+- [x] **Lot 6 — Increment 2 review**
   - [x] Integrate the corrected Pages base.
   - [x] Bound kept message writes and check restored messages against their thread.
   - [x] Add regression coverage for draft return and sign-out with unavailable storage.
@@ -98,4 +81,20 @@ Keep prepared Remote conversation messages on the installed device across restar
   - [x] Plumb abort signals into kept erase and owner sync, require a published list for give-back, settle committed writes and mounted erase retries, clear dismissed drafts, and avoid caching failed digests.
   - [x] Add regression tests for aborted erase and owner sync and for writes committed before abort.
   - [x] Add regression tests for pre-list give-back and dismissed or copied draft non-resurrection.
-  - [ ] Push `feat/remote-kept-message`, dispatch CI and write `FIX-3-OUT.md`.
+  - [x] Push `feat/remote-kept-message` and dispatch CI.
+
+- [x] **Lot 7 — Durable sign-out**
+  - [x] Record each sign-out in `remote.site_session_revocations` and open the store in the composition shared by Remote alone and the instance.
+  - [x] Keep the typed 503 answers of the chat and phone routes during an outage.
+  - [x] Render `session-revocations.sql` in the migration of the instance and check its file list.
+  - [x] Cover a database without the table: start, closed data and recovery without restart.
+
+- [ ] **Lot 8 — Join of both branches**
+  - [x] Merge `feat/remote-signout` into `feat/remote-trial-next`.
+  - [x] Keep the page for a retry when the connection of a failed sign-out is refused, with its test.
+  - [ ] Send a pending sign-out once more on a refused session and settle its mark on that answer, with its test.
+  - [ ] Review the other 401 answers, the expected test counts and `equivalence.json`.
+
+- [ ] **Lot 9 — Final validation**
+  - [ ] CI green: `validate-remote`, database shards (105 and 47), manifests, `test-instance`, instance image.
+  - [ ] Owner trial, then remove `BRANCH.md` and merge.

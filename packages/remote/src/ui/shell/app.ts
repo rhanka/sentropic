@@ -437,6 +437,7 @@ function mountRemoteShell(
         if (!disposed && !signedOut) { signedOut = true; teardown(true); onOfflineSignOut(); }
         return false;
       }
+      logoutFailedOn = links;
       if (fromConfirm) header.signOutFailed(true);
       return true;
     } finally { signOutBusy = false; }

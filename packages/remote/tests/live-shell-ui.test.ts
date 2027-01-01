@@ -755,6 +755,31 @@ test('should follow a 401 session check to sign-in after a failed Sign out', asy
   await settleProbe();
   assert.deepEqual(fixture.redirects, ['/auth/login']);
 });
+test('should keep the page for a retry when the connection of a failed Sign out is refused', async (t) => {
+  const fixture = desktopFixture();
+  let sessionStatus = 200;
+  const fetchImpl: typeof fetch = async (url) => url === '/auth/logout' ? new Response(null, { status: 503 })
+    : sessionStatus === 200 ? Response.json(sessionOk) : new Response(null, { status: sessionStatus });
+  const shell = await bootstrapRemoteShell(fixture.root, { ...fixture, fetchImpl, schedule: () => () => {} });
+  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+  fixture.sockets[0].ready();
+  button(fixture.root, 'Sign out').click();
+  await flow();
+
+  // The refusal comes after the 503, on the connection of that attempt.
+  sessionStatus = 401;
+  fixture.sockets[0].handlers.close({ code: 4401 });
+  await flow();
+  assert.deepEqual(fixture.redirects, []);
+  assert.match(fixture.root.textContent!, /Sign-out failed/);
+  assert.equal(button(fixture.root, 'Sign out').getAttribute('aria-busy'), 'false');
+
+  // The next connection is refused on its own account.
+  button(fixture.root, 'Reconnect').click();
+  fixture.sockets[1].handlers.close({ code: 4401 });
+  await flow();
+  assert.deepEqual(fixture.redirects, ['/auth/login']);
+});
 test('should drive split-pane visibility from matchMedia(min-width: 48rem) rather than innerWidth', async (t) => {
   const fixture = browserFixture();
   fixture.window.happyDOM.setInnerWidth(800);
