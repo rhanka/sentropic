@@ -141,7 +141,8 @@ describe('module registry', () => {
     ['0.58.0', true],
     ['0.59.0', true],
     ['0.60.0', true],
-    ['0.61.0', false],
+    ['0.61.0', true],
+    ['0.62.0', false],
   ] as const)('should enforce the qualified feedbacks boundary for %s (%s)', async (version, admitted) => {
     tree.install('app', { name: '@sentropic/cluster-mesh', version, exports: {
       './feedbacks': { source: moduleSource('feedbacks', [

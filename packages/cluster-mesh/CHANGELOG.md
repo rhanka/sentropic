@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.61.0
+
+- The owner can share sessions again from a phone: a passkey registered with the code of `autostart` signs the exact list shown. A withdrawal of these shares needs no key.
+- `h2a remote status` shows the fingerprint of the phone key.
+- `@simplewebauthn/server` becomes a dependency.
+- The `comments` and `feedbacks` modules accept cluster-mesh 0.61.
+
 ## 0.60.0
 
 - Remote runs as a user service of its own, `sentropic-remote`. `sentropic-mesh` no longer runs or lists it. Run `h2a remote autostart --confirm autostart` once after installing the unit: a former choice is not carried over.
