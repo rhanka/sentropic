@@ -691,6 +691,41 @@ lock-markdown-it-direct: ## Bump markdown-it 14.3.0/14.1.1 -> 14.3.2 in root + u
 	@! grep -q 'markdown-it-14\.1\.1\.tgz' ui/package-lock.json || (echo "❌ stale markdown-it 14.1.1 reference remains" && exit 1)
 	@echo "✅ markdown-it 14.3.2 in both locks"
 
+define LOCK_STP_PACKAGE_PINS_SCRIPT
+const fs = require("node:fs");
+const load = file => JSON.parse(fs.readFileSync(file, "utf8"));
+const save = (file, lock) => fs.writeFileSync(file, JSON.stringify(lock, null, 2) + "\n");
+const train = ["cluster-mesh", "llm-mesh", "llm-gateway"];
+for (const file of ["package-lock.json", "api/package-lock.json", "ui/package-lock.json"]) {
+	const lock = load(file);
+	for (const name of train) {
+		const path = "packages/" + name;
+		const entry = lock.packages[path] ?? lock.packages["../" + path];
+		if (entry) entry.version = load(path + "/package.json").version;
+	}
+	save(file, lock);
+}
+const fixture = "packages/cluster-mesh/tests/packaging/fixtures/selected/";
+const file = fixture + "package-lock.json", lock = load(file);
+const { dependencies } = load(fixture + "package.json");
+for (const slug of train) {
+	const name = "@sentropic/" + slug, spec = dependencies[name];
+	const entry = lock.packages["node_modules/" + name];
+	const version = load("packages/" + slug + "/package.json").version;
+	if (entry.version === version) continue;
+	lock.packages[""].dependencies[name] = spec;
+	entry.version = version;
+	entry.resolved = spec.startsWith("file:") ? spec : "https://registry.npmjs.org/" + name + "/-/" + slug + "-" + version + ".tgz";
+	delete entry.integrity;
+}
+save(file, lock);
+endef
+
+.PHONY: lock-stp-package-pins
+lock-stp-package-pins: export LOCK_STP_PACKAGE_PINS = $(LOCK_STP_PACKAGE_PINS_SCRIPT)
+lock-stp-package-pins: ## Sync version-only stp train pins without resolving dependencies
+	@node -e "$$LOCK_STP_PACKAGE_PINS"
+
 .PHONY: lock-root
 lock-root: ## Update root package-lock.json using Node container (workspace root)
 	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
@@ -1465,7 +1500,7 @@ ci-package-qualification: ci-package-verify
 	    case "$(PACKAGE_LANE)" in \
 	      installed) target=cluster-mesh-comments-installed ;; \
 	      major) target=cluster-mesh-pg-major-upgrade ;; \
-	      install) exec $(MAKE) qualify-published-install TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json PEERS=@sentropic/llm-mesh@0.38.25,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.38.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7 REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=$(ENV) ;; \
+	      install) exec $(MAKE) qualify-published-install TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json PEERS=@sentropic/llm-mesh@0.38.26,@sentropic/llm-gateway@0.26.7,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.38.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7 REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=$(ENV) ;; \
 	    esac; \
 	    $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk "$$target" CM_COMMENTS_TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json CM_COMMENTS_REPORT=tmp/ci-manifest-guard/qualify-cluster-mesh/$(PACKAGE_LANE) ENV=$(ENV) ;; \
 	  *) echo 'Unknown package qualification lane' >&2; exit 1 ;; \
