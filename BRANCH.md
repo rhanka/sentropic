@@ -44,21 +44,21 @@ agy, Claude Code and Codex readings that the tools do answer must parse; unreada
   - [x] Confirm worktree `tmp/claude-questions` clean; branch `fix/accounts-readings` from `origin/main`.
   - [x] Create this `BRANCH.md` from `plan/BRANCH_TEMPLATE.md`.
 
-- [ ] **Lot 1 — Parser fixes for the three real outputs**
-  - [ ] agy: 100% remaining with empty reset reads as 0% used, reset unknown; any other missing reset refused; four cells or nothing.
-  - [ ] Claude Code: optional `day N of M` piece before `resets`; nothing wider.
-  - [ ] Codex: journal with no `token_count` skipped; last `token_count` not understood still unavailable when newest.
-  - [ ] One test per real output, failing without the change.
-  - [ ] Lot gate: `node --check --experimental-strip-types` on changed files; `make scope-check`.
+- [x] **Lot 1 — Parser fixes for the three real outputs**
+  - [x] agy: 100% remaining with empty reset reads as 0% used, reset unknown; any other missing reset refused; four cells or nothing.
+  - [x] Claude Code: optional `day N of M` piece before `resets`; nothing wider.
+  - [x] Codex: journal with no `token_count` skipped; last `token_count` not understood still unavailable when newest.
+  - [x] One test per real output, failing without the change.
+  - [x] Lot gate: `node --check --experimental-strip-types` on changed files; `make scope-check`.
 
-- [ ] **Lot 2 — Closed-list unreadable reason and MCP hint**
-  - [ ] Reason from closed list (not installed, timeout, failed, not understood) with the command run, in text, `--json` and MCP; never raw output, never an address.
-  - [ ] MCP closed-access answer names `cluster-mesh accounts mcp-access on`, no account name.
-  - [ ] Lot gate: `node --check --experimental-strip-types` on changed files; `make scope-check`.
+- [x] **Lot 2 — Closed-list unreadable reason and MCP hint**
+  - [x] Reason from closed list (not installed, timeout, failed, not understood) with the command run, in text, `--json` and MCP; never raw output, never an address.
+  - [x] MCP closed-access answer names `cluster-mesh accounts mcp-access on`, no account name.
+  - [x] Lot gate: `node --check --experimental-strip-types` on changed files; `make scope-check`.
 
-- [ ] **Lot 3 — README**
-  - [ ] Short `cluster-mesh accounts` part in `packages/cluster-mesh/README.md`, true to the code.
-  - [ ] Lot gate: `make scope-check`.
+- [x] **Lot 3 — README**
+  - [x] Short `cluster-mesh accounts` part in `packages/cluster-mesh/README.md`, true to the code.
+  - [x] Lot gate: `make scope-check`.
 
 - [ ] **Lot N — Final validation**
   - [ ] No version bump (explicit order).

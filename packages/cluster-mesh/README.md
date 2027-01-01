@@ -1301,6 +1301,35 @@ Package-level `engines.node` remains `>=24.15.0 <25.0.0 || >=25.9.0` solely for
 the `node:sqlite` subpaths; `./workstation/*`, `./trunk`, and
 `./node-enrolment/wire` use only Node 22+ built-ins.
 
+## cluster-mesh accounts
+
+`cluster-mesh accounts` tracks local subscription usage for the tools
+`agy`, `claude`, `codex`, `muse` and `vibe` in a private local store.
+`use <tool> "<name>"` makes a registered seat the active one whose usage
+`refresh` reads: `agy`, `claude` and `muse` through their usage command,
+`codex` through its rollout journals. `vibe` is recorded, not read.
+
+- `add|use|forget|rename <tool> "<name>"` registers and binds seats.
+- `refresh` measures every active tool and exits `3` when any active
+  tool could not be measured.
+- `record <tool> "<name>" <period> <used percent> <observed ISO time>
+  [reset ISO time]` stores a manual reading (for `agy`, prefix the
+  period with `<gemini|claude-gpt>/`); `denied` and `login-required`
+  record those outcomes instead of a reading.
+- `share <tool> "<name>" <on|off>` controls whether the MCP reader
+  shows the real name or only `account N`.
+- `mcp-access <on|off>` gates the read-only `cluster_mesh_accounts`
+  MCP tool (`cluster-mesh accounts mcp` serves it over stdio). When
+  access is off, its answer names the command to run:
+  `cluster-mesh accounts mcp-access on`.
+- `--json` prints the same snapshot as the text listing, machine
+  readable.
+
+When a tool cannot be read, the listing, `--json` and the MCP answer
+show one short reason from a closed list — not installed, did not
+answer in time, ended with an error, or answer not understood — with
+the command that was run. Raw tool output and paths are never shown.
+
 ## Terminal input during recovery
 
 When a slow reader misses output, the workstation can replace it with a
