@@ -12,6 +12,7 @@ import { createTrunkAdapter } from '../src/server/trunk-v1.ts';
 import type { TrunkConfig } from '../src/server/trunk-v1.ts';
 import type { TrunkAdapter, UpgradeSocket } from '../src/server/trunk-v1.ts';
 import { Clock, Socket } from './fixtures/broker/scenario.ts';
+import { parseReadyGenerationAuthority } from './fixtures/ready-0.48.3.ts';
 
 /**
  * Wire-compatibility tests mirroring `h2a` `trunk-client.ts`, `types.ts`,
@@ -402,6 +403,22 @@ test('a site without an end names the end of the pairing and closes the link the
   assert.equal(adapter.activeLinkCount(), 1);
   clock.advance(1);
   assert.equal(adapter.activeLinkCount(), 0);
+  assert.equal(peer.records().some((record) => record.t === 'enrol.lifecycle'), false);
+});
+
+test('an older workstation reads the ready of a site without an end, and that site never announces one', () => {
+  const pairingEnd = startTimeMs + 30 * 86_400_000;
+  const { adapter } = harness({ v1ExpiresAtMs: Infinity,
+    lookup: () => ({ publicKey: keys.publicKey, expiresAt: pairingEnd, hardExpiresAt: pairingEnd, operate: true }) });
+  const { peer } = completeH2aHandshake(adapter);
+  const ready = peer.last('ready');
+  const read = parseReadyGenerationAuthority(ready, startTimeMs);
+  assert.ok(read.ok);
+  assert.equal(read.hardExpiresAtMs, pairingEnd);
+  assert.deepEqual(parseReadyGenerationAuthority({ ...ready, hardExpiresAt: undefined }, startTimeMs),
+    { ok: false, reason: 'hard-deadline-malformed', field: 'hardExpiresAt' });
+  adapter.enforceHardExpiry();
+  assert.equal(adapter.activeLinkCount(), 1);
   assert.equal(peer.records().some((record) => record.t === 'enrol.lifecycle'), false);
 });
 

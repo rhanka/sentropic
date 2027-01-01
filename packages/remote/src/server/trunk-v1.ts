@@ -382,7 +382,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   }
 
   function enforceHardExpiry(): void {
-    if (hardExpired || config.clockQualified?.() === false) return;
+    // A site without an end has no hard expiry to announce.
+    if (hardExpired || config.v1ExpiresAtMs === Infinity || config.clockQualified?.() === false) return;
     hardExpired = true;
     cancelTimeboxTimer?.();
     cancelTimeboxTimer = undefined;
