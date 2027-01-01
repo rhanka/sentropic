@@ -138,6 +138,7 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
             input.instances?.length || !hasRequiredUsages(input.usages)) {
           return json(400, 'invalid-request');
         }
+        if (clientProfile && bearer === null) return json(401, 'workstation-sign-in-refused');
         if (bearer !== null) {
           const signIn = await verifyWorkstationSignIn(bearer, input.userId, input.tenantId);
           if (signIn === 'issuer-unavailable') return json(503, signIn);
