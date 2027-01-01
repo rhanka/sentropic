@@ -16,11 +16,11 @@ hooks.deregister();
 
 const texts = (answer: string) => spoken(answer, 'en').map(({ text }) => text);
 
-function reader(t: TestContext, voices?: Parameters<typeof speech>[0]) {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+function reader(t: TestContext, voices?: Parameters<typeof speech>[0], userAgent = 'Android') {
+  if (userAgent !== 'iPhone') t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = speech(voices);
   let now: Speaking = { missing: false };
-  const win = Object.assign(new EventTarget(), f.api, { navigator: { languages: ['fr-CA'] },
+  const win = Object.assign(new EventTarget(), f.api, { navigator: { languages: ['fr-CA'], userAgent },
     document: Object.assign(new EventTarget(), { visibilityState: 'visible' }) });
   const read = speaker(win as unknown as Window & typeof globalThis, () => 'fr', next => { now = next; })!;
   return { ...f, win, read, get now() { return now; } };
@@ -36,9 +36,9 @@ test('reads the sentences alone, with short links and paths', () => {
   assert.ok(long.length > 3 && long.every(text => text.length <= 240));
 });
 
-test('gives each paragraph its language, and a short one that of the answer', () => {
-  assert.deepEqual(spoken('Le menu est dans la barre.\n\nThe focus is not in the menu.\n\nLe test passe et la page est là.\n\nParfait.', 'en')
-    .map(({ lang }) => lang), ['fr', 'en', 'fr', 'fr']);
+test('gives each sentence its language, with fallbacks to its paragraph, answer and page', () => {
+  assert.deepEqual(spoken('Le menu est dans la barre. The focus is not in the menu. Le test passe et la page est là. By me.\n\nParfait.', 'en')
+    .map(({ lang }) => lang), ['fr', 'en', 'fr', 'fr', 'fr']);
   assert.equal(spoken('Parfait.', 'en')[0].lang, 'en', 'then that of the page');
 });
 
@@ -83,10 +83,11 @@ test('never uses a voice of a server, and says that none is left', t => {
   assert.equal(speaker(new EventTarget() as never, () => 'fr', () => {}), undefined);
 });
 
-test('hands-free reads the last text of each new answer that ends well, and says once that the agent waits', t => {
-  const f = reader(t);
-  const answer = (id: string, text: string, more = {}) => ({ id, role: 'assistant', status: 'completed',
+const answer = (id: string, text: string, more = {}) => ({ id, role: 'assistant', status: 'completed',
     blocks: [{ type: 'text', id: 'x', text: 'Avant.' }, { type: 'text', id, text }], ...more }) as unknown as ChatMessage;
+
+test('hands-free reads only the last text block and skips work notes, history and failed answers', t => {
+  const f = reader(t);
   const heard = (next: ChatMessage[], writing = false) => { f.said.length = 0; f.read.follow(next, writing); const now = f.said.map(({ text }) => text); if (now.length) f.end(); return now; };
   const past = [answer('past', 'Passé.')];
   heard(past);
@@ -98,9 +99,88 @@ test('hands-free reads the last text of each new answer that ends well, and says
   const now = [...past, answer('a', 'Fini.')];
   assert.deepEqual([heard(now), heard(now)], [['Fini.'], []]);
   assert.deepEqual(heard([...now, answer('b', 'Raté.', { status: 'failed', outcome: 'x' })]), []);
-  assert.deepEqual([heard([...now, answer('c', 'Tapé.')], true), heard([...now, answer('c', 'Tapé.')])], [[], []]);
-  const asks = answer('d', '', { status: 'processing', blocks: [{ type: 'permission', labels: { title: 'x' } }] });
-  assert.deepEqual([heard([...now, asks]), heard([...now, asks])], [['L’agent attend ta réponse.'], []]);
+  assert.deepEqual([heard([...now, answer('c', 'Tapé.')], true), heard([...now, answer('c', 'Tapé.')])], [[], ['Tapé.']]);
   f.win.dispatchEvent(new Event('pagehide'));
   assert.deepEqual([heard([...now, answer('e', 'Tard.')]), f.now.handsFree], [[], false]);
+});
+
+test('can split sentences in browsers without Intl.Segmenter', t => {
+  const { Segmenter } = Intl;
+  Object.assign(Intl, { Segmenter: undefined });
+  t.after(() => Object.assign(Intl, { Segmenter }));
+  assert.deepEqual(texts('One sentence. Another sentence!'), ['One sentence.', 'Another sentence!']);
+});
+
+test('the first iPhone tap speaks immediately; Android waits at most two seconds and arms hands-free', t => {
+  const android = reader(t, []);
+  android.read.toggleHandsFree();
+  assert.deepEqual([android.now.handsFree, android.said.length], [true, 0]);
+  android.setVoices([{ name: 'local', lang: 'fr-FR', localService: true, default: true }]);
+  assert.equal(android.said[0]?.voice?.name, 'local');
+  android.end();
+  android.setVoices([]);
+  android.read.toggle('a', 'Le menu est prêt.');
+  t.mock.timers.tick(1999); assert.equal(android.now.missing, false);
+  t.mock.timers.tick(1);
+  assert.equal(android.now.missing, true);
+  t.mock.timers.tick(2000);
+  assert.equal(android.now.missing, false);
+  const iphone = reader(t, [], 'iPhone');
+  iphone.read.toggle('a', 'Le menu est prêt.');
+  assert.deepEqual(iphone.calls, ['cancel', 'Le menu est prêt.']);
+});
+
+test('only the newest waiting answer reads after a manual reading or after the page returns', t => {
+  const f = reader(t);
+  const thread = [answer('old', 'Passé.')];
+  f.read.follow(thread, false);
+  f.read.toggle('old', 'Je lis cette réponse.');
+  f.read.toggleHandsFree();
+  thread.push(answer('a', 'Première.'), answer('b', 'Deuxième.'));
+  f.read.follow([...thread], false);
+  thread.push(answer('c', 'Dernière.'));
+  f.read.follow([...thread], false);
+  assert.deepEqual(f.calls, ['cancel', 'Je lis cette réponse.']);
+  f.end();
+  assert.deepEqual(f.said.map(({ text }) => text), ['Je lis cette réponse.', 'Dernière.']);
+  f.win.document.visibilityState = 'hidden';
+  f.win.document.dispatchEvent(new Event('visibilitychange'));
+  assert.deepEqual([f.now.reading, f.calls.at(-1)], [undefined, 'cancel']);
+  f.read.follow([...thread, answer('d', 'Dehors.'), answer('e', 'Retour.')], false);
+  assert.equal(f.calls.at(-1), 'cancel');
+  f.win.document.visibilityState = 'visible';
+  f.win.document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(f.calls.at(-1), 'Retour.');
+});
+
+test('each active permission on the latest message is announced once', t => {
+  const f = reader(t);
+  const ask = (id: string, more = {}) => answer(id, '', { status: 'processing',
+    blocks: [{ type: 'permission', id, labels: { title: 'x' }, expiresAt: Date.now() + 1000, ...more }] });
+  const past = [ask('before', { outcome: 'answered' })];
+  f.read.follow(past, false);
+  f.read.toggleHandsFree();
+  f.end();
+  f.read.follow([...past, ask('expired', { expiresAt: 1 })], false);
+  f.read.follow([...past, ask('answered', { outcome: 'answered' })], false);
+  assert.equal(f.said.length, 1);
+  for (const id of ['first', 'second']) {
+    const thread = [...past, ask(id)];
+    f.read.follow(thread, false);
+    f.end();
+    f.read.follow(thread, false);
+  }
+  assert.deepEqual(f.said.slice(1).map(({ text }) => text), Array(2).fill('L’agent attend ta réponse.'));
+});
+
+test('reports missing voices for queued answers and clears the notice', t => {
+  const f = reader(t, [{ name: 'French', lang: 'fr-FR', localService: true, default: true }]);
+  const past = [answer('old', 'Passé.')];
+  f.read.follow(past, false);
+  f.read.toggleHandsFree();
+  f.read.follow([...past, answer('new', 'The test is in the list.')], false);
+  f.end();
+  assert.equal(f.now.missing, true);
+  t.mock.timers.tick(2000);
+  assert.equal(f.now.missing, false);
 });
