@@ -10,19 +10,19 @@ const node = '0123456789abcdef0123456789abcdef';
 const answers = (body: object, status = 200, headers: HeadersInit = { 'Sentropic-Phone': '1' }) => async () => Response.json(body, { status, headers });
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(setImmediate); };
 
-function opened(lang: 'fr' | 'en', site: () => Promise<Response>) {
+function opened(lang: 'fr' | 'en', site: (op: string, node: string | null) => Promise<Response>) {
   const window = new Window({ url: 'https://preprod.remote.sent-tech.ca/' });
   window.document.documentElement.lang = lang;
   const asked: { op: string; args: object }[] = [];
   const phone = phonePanel(window.document as unknown as Document, async (_url, init) => {
     asked.push(JSON.parse(String(init!.body)));
-    return site();
+    return site(asked.at(-1)!.op, new Headers(init?.headers).get('X-Remote-Node'));
   }, () => {});
   window.document.body.append(phone.panel as never);
   const says = () => phone.panel.querySelector('p')?.textContent;
   const main = () => [...phone.panel.querySelectorAll<HTMLButtonElement>('.st-button--primary')];
   const see = (none = true) => phone.see({ connection: 'conn_' + 'A'.repeat(22), node }, none);
-  return { phone, asked, says, main, see, close: () => window.happyDOM.close() };
+  return { window, phone, asked, says, main, see, close: () => window.happyDOM.close() };
 }
 
 // Each refusal, with the words and the only main action that it leads to.
@@ -30,7 +30,7 @@ const refusals: readonly (readonly [string, string, () => Promise<Response>])[] 
   ...Object.entries({
     bad: 'bad', large: 'large', 'signed-out': 'signed-out', login: 'signed-out', code: 'code', proof: 'cancelled', automatic: 'automatic',
     'no-key': 'noKeyEmpty', blocked: 'blocked', origin: 'blocked', 'site-ended': 'site-ended', 'pair-ended': 'pair-ended', busy: 'busy',
-    expired: 'expired', changed: 'changed', away: 'away', unavailable: 'unavailable', 'update-workstation': 'update-workstation',
+    expired: 'expired', changed: 'notApplied', away: 'away', unavailable: 'unavailable', 'update-workstation': 'update-workstation',
     uncertain: 'uncertain', 'another-one': 'unavailable',
   }).map(([code, screen]) => [code, screen, answers({ code }, 503)] as const),
   ['a site that has no such route', 'update-site', answers({}, 404, {})],
@@ -106,4 +106,63 @@ test('a withdrawal asks for these exact shares, and for no key', async () => {
   assert.deepEqual(page.asked.at(-1), { op: 'undo', args: { grants } });
   assert.equal(page.says(), messages['phone.withdrawn'].fr.replace('{n}', '1'));
   await page.close();
+});
+
+for (const [removed, key, expected] of [
+  [1, 'phone.withdrawnPartial', 'Shares stopped · 1 of 2.'],
+  [0, 'phone.withdrawnZero', 'These shares had already ended.'],
+] as const) {
+  test(`a withdrawal reports ${removed} of two matches and focuses the result`, async t => {
+    const grants = [['n-' + '1'.repeat(32), 'A'.repeat(22)], ['n-' + '2'.repeat(32), 'A'.repeat(22)]] as const;
+    const page = opened('en', op => answers({ value: op === 'undo' ? { removed } : { allowed: false } })());
+    t.after(page.close);
+    page.see();
+    await settled();
+    assert.deepEqual(await Promise.all([page.phone.withdraw(grants), page.phone.withdraw(grants)]), [true, false]);
+    assert.equal(page.says(), expected);
+    assert.equal(page.window.document.activeElement?.textContent, messages[key].en.replace('{n}', '1').replace('{total}', '2'));
+    assert.equal(page.asked.filter(({ op }) => op === 'undo').length, 1);
+  });
+}
+
+test('a malformed successful reply says the service is unavailable', async t => {
+  let checks = 0;
+  const page = opened('en', op => answers({ value: op === 'undo' ? { removed: '1' } : { allowed: checks++ === 0 ? 'yes' : false } })());
+  t.after(page.close);
+  page.see();
+  await settled();
+  assert.equal(page.says(), messages['phone.unavailable'].en);
+  await page.phone.withdraw([['n-' + '1'.repeat(32), 'A'.repeat(22)]]);
+  assert.equal(page.says(), messages['phone.unavailable'].en);
+  assert.deepEqual(page.asked.map(({ op }) => op), ['check', 'check', 'undo']);
+});
+
+test('a late withdrawal for the previous workstation cannot show under the next one', async t => {
+  let reply!: (value: Response) => void;
+  const page = opened('en', (op, id) => op === 'undo' ? new Promise(resolve => { reply = resolve; })
+    : answers({ value: id === node ? { allowed: false } : { allowed: true, fingerprint: '1'.repeat(16) } })());
+  t.after(page.close);
+  page.see();
+  await settled();
+  const stopped = page.phone.withdraw([['n-' + '1'.repeat(32), 'A'.repeat(22)]]);
+  page.phone.see({ connection: 'conn_' + 'A'.repeat(22), node: '2'.repeat(32), station: 'Workshop' }, false);
+  reply(await answers({ value: { removed: 1 } })());
+  assert.equal(await stopped, false);
+  await settled();
+  assert.equal(page.says(), messages['phone.returning'].en);
+  assert.equal(page.phone.panel.querySelector('.remote-phone-station')?.textContent, 'Workshop');
+});
+
+test('a kept screen returns after reconnecting to its workstation', async t => {
+  const page = opened('en', answers({ value: { allowed: false } }));
+  t.after(page.close);
+  page.see();
+  await settled();
+  page.main()[0].click();
+  page.phone.see(undefined, true);
+  assert.equal(page.phone.visible, false);
+  page.phone.see({ connection: 'conn_' + 'B'.repeat(22), node }, true);
+  assert.equal(page.phone.visible, true);
+  assert.equal(page.says(), messages['phone.browser'].en);
+  assert.deepEqual(page.asked.map(({ op }) => op), ['check']);
 });

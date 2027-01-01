@@ -61,5 +61,5 @@
   - [x] Update the English and French screen copy.
   - [x] Apply the phone panel state and focus transitions.
   - [x] Bind the panel and withdrawal controls to the displayed workstation.
-  - [ ] Cover panel outcomes and reconnection in the unit suite.
+  - [x] Cover panel outcomes and reconnection in the unit suite.
   - [ ] Cover the 390 px phone flow in the browser gate.
