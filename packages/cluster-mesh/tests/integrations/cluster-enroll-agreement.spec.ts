@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { runWorkstationCli } from '../../src/workstation/cli.js';
 import { resolveEnrolmentRecordPath } from '../../src/workstation/enrolment-client/enrolment-record.js';
 import { enrollmentSite } from './fixtures/cluster-enroll.js';
@@ -81,13 +81,38 @@ it.each([
   expect(french).toMatch(/^Le site et son service de connexion ne s’accordent pas sur ce poste de travail\. Appelez l’opérateur/);
 });
 
-it.each([
-  ['a 503', () => new Response(null, { status: 503 })],
-  ['no answer', () => Promise.reject(new DOMException('timed out', 'TimeoutError'))],
-])('reports an unreachable sign-in service after %s', async (_name, answer) => {
+const unreachable = 'The sign-in service could not be reached; check the network and try again.';
+
+it.each([503, 407, 408, 429])('reports an unreachable sign-in service after a %i, in both languages', async status => {
   const site = await enrollmentSite();
-  site.answerAuthorize(answer);
-  expect(await refused(site)).toBe('The sign-in service could not be reached; check the network and try again.');
+  site.answerAuthorize(() => new Response(null, { status }));
+  expect(await refused(site)).toBe(unreachable);
+  expect(await refused(site, 'fr_CA.UTF-8')).toBe('Le service de connexion est injoignable ; vérifiez le réseau et réessayez.');
+});
+
+it('gives up on a silent sign-in service after 15 seconds', async () => {
+  const site = await enrollmentSite();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  // The native time limit ignores the fake clock: give it one that follows it.
+  const limit = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms);
+    return controller.signal;
+  });
+  onTestFinished(() => { limit.mockRestore(); vi.useRealTimers(); });
+  const asked = Promise.withResolvers<AbortSignal>();
+  site.answerAuthorize((_url, init) => new Promise((_resolve, reject) => {
+    const signal = init!.signal!;
+    signal.addEventListener('abort', () => reject(signal.reason));
+    asked.resolve(signal);
+  }));
+  const run = refused(site);
+  const signal = await asked.promise;
+  vi.advanceTimersByTime(14_999);
+  expect(signal.aborted).toBe(false);
+  vi.advanceTimersByTime(1);
+  expect(signal.aborted).toBe(true);
+  expect(await run).toBe(unreachable);
 });
 
 it.each([

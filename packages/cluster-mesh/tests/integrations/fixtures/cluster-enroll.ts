@@ -88,7 +88,7 @@ export async function enrollmentSite() {
   let exchanges = 0;
   let issuerAvailable = true;
   const authorizeRequests: URL[] = [];
-  let authorize = (_url: URL): Response | Promise<Response> =>
+  let authorize = (_url: URL, _init?: RequestInit): Response | Promise<Response> =>
     new Response(null, { status: 302, headers: { location: issuer + '/auth/login?continue=sealed' } });
   const network = async (input: URL | RequestInfo, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -104,7 +104,7 @@ export async function enrollmentSite() {
     if (url.origin + url.pathname === issuer + '/authorize') {
       expect(init?.redirect).toBe('manual');
       authorizeRequests.push(url);
-      return authorize(url);
+      return authorize(url, init);
     }
     if (url.href === issuer + '/token') {
       exchanges += 1;

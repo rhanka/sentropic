@@ -32,7 +32,8 @@ async function checkAgreement(
   }
   await response.body?.cancel().catch(() => undefined);
   const { status } = response;
-  if (status >= 500) throw new SentropicPublishError('discovery', `authorization: network error (status ${status})`);
+  // A proxy that wants a sign-in, a late request or a rate limit says nothing about the agreement: try again.
+  if (status >= 500 || [407, 408, 429].includes(status)) throw new SentropicPublishError('discovery', `authorization: network error (status ${status})`);
   if (status === 400) throw new SignInAgreementError(registration);
   // A service may also show its sign-in page at the authorization address itself.
   if (status === 200) return;
