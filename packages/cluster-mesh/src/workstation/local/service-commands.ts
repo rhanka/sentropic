@@ -1,5 +1,8 @@
-import { callLocalSocket } from './client.js';
-import type { LocalModuleStatus } from './module-process.js';
+import { existsSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { callLocalSocket, LocalCallError } from './client.js';
+import type { LocalModuleName, LocalModuleStatus } from './module-process.js';
 import type { LocalServiceStatus, PossibleLoss } from './service.js';
 import { localServicePaths, type LocalServiceName } from './paths.js';
 
@@ -23,7 +26,7 @@ export interface LocalCliDeps {
 export type LocalServiceDeps = Pick<LocalCliDeps, 'env' | 'uid' | 'out' | 'err' | 'stop' | 'systemctl'>;
 
 const [DONE, FAILED, USAGE, ALREADY_RUNNING] = [0, 1, 2, 3];
-export { DONE, FAILED, USAGE, ALREADY_RUNNING };
+export { DONE, FAILED, USAGE };
 export const USAGE_TEXT = `Usage: cluster-mesh <command>
   serve                              run the local service, sentropic-mesh
   status [remote] [--json]           show the service and its modules, or sentropic-remote
@@ -54,7 +57,7 @@ export function defaultLocalServiceDeps(): LocalServiceDeps {
 }
 
 /** Every error of this folder has a stable code. A message is never printed: it may quote private data. */
-export function codeOf(error: unknown): string {
+function codeOf(error: unknown): string {
   const code = (error as { readonly code?: unknown } | null)?.code;
   return typeof code === 'string' ? code : 'internal-error';
 }
@@ -104,6 +107,58 @@ export function describe(status: LocalServiceStatus): string[] {
     ...(opening ? ['A module is not ready yet: run `cluster-mesh status` again in a moment.'] : [])];
 }
 
-export const NOT_RETRIED: ReadonlySet<string> = new Set(
+const NOT_RETRIED: ReadonlySet<string> = new Set(
   ['local-path-unsafe', 'local-path-too-long', 'local-state-filesystem-unsupported', 'local-machine-id-missing',
     'module-settings-invalid', 'service-lock-not-recovered']);
+
+export async function serve(deps: LocalServiceDeps, service: LocalServiceName = 'mesh'): Promise<number> {
+  const { serveLocal } = await import('./service.js');
+  try {
+    await serveLocal({ env: deps.env, uid: deps.uid, service, stop: deps.stop(), onReady: () => deps.out(`sentropic-${service}: ready`) });
+    return DONE;
+  } catch (error) {
+    const code = codeOf(error);
+    deps.err(`sentropic-${service}: ${explain(error)}`);
+    if (code === 'service-already-running' || code === 'local-socket-in-use') return ALREADY_RUNNING;
+    // The unit file does not retry these: only the owner can repair them.
+    return NOT_RETRIED.has(code) ? USAGE : FAILED;
+  }
+}
+
+export async function changeModule(deps: LocalServiceDeps, operation: string, module: string): Promise<number> {
+  let status: LocalServiceStatus;
+  try {
+    status = await control(deps, operation, module);
+  } catch (error) {
+    const stopped = error instanceof LocalCallError && !error.refused
+      && (error.code === 'local-socket-missing' || error.code === 'local-socket-refused');
+    if (!stopped || operation === 'restart') throw error;
+    const { setModuleOffline } = await import('./service.js');
+    await setModuleOffline(deps.env, deps.uid, module as LocalModuleName, operation === 'enable');
+    deps.out(`${module}: ${operation}d, applied when the service starts`);
+    return DONE;
+  }
+  for (const line of describe(status)) deps.out(line);
+  if (operation === 'disable') return DONE;
+  return isUp(status.modules[module as LocalModuleName]) ? DONE : FAILED;
+}
+
+async function runSystemctl(args: readonly string[]): Promise<number> {
+  const { spawnSync } = await import('node:child_process');
+  return spawnSync('systemctl', ['--user', ...args], { stdio: 'inherit' }).status === 0 ? DONE : FAILED;
+}
+
+/** `sentropic-remote`. Stopping it is a pause; removing it withdraws the switch and the shares first. */
+export async function runRemoteService(word: string, deps: LocalServiceDeps): Promise<number> {
+  if (word === 'run') return serve(deps, 'remote');
+  const unit = 'sentropic-remote.service';
+  const systemctl = deps.systemctl ?? runSystemctl;
+  if (word === 'stop') return systemctl(['stop', unit]);
+  await changeModule(deps, 'disable', 'remote');
+  const file = join(deps.env.XDG_CONFIG_HOME || join(deps.env.HOME ?? homedir(), '.config'), 'systemd', 'user', unit);
+  if (!existsSync(file)) return DONE;
+  const ended = await systemctl(['disable', '--now', unit]);
+  if (ended !== DONE) return ended;
+  rmSync(file);
+  return systemctl(['daemon-reload']);
+}

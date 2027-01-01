@@ -1,13 +1,11 @@
 #!/usr/bin/env node
-import { existsSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { callLocalSocket, LocalCallError } from './client.js';
-import type { LocalModuleName } from './module-process.js';
 import type { LocalServiceStatus } from './service.js';
-import { assertPrivateDirectory, assertSocketPathLength, localServicePaths, type LocalServiceName } from './paths.js';
-import { ALREADY_RUNNING, DONE, FAILED, NOT_RETRIED, USAGE, USAGE_TEXT, codeOf, control, defaultLocalServiceDeps, describe, describeLoss, explain, isOpening, isUp } from './service-commands.js';
+import { assertPrivateDirectory, assertSocketPathLength, localServicePaths } from './paths.js';
+import { DONE, FAILED, USAGE, USAGE_TEXT, changeModule, control, defaultLocalServiceDeps, describe, describeLoss, explain, isOpening, isUp, runRemoteService, serve } from './service-commands.js';
 import type { LocalCliDeps } from './service-commands.js';
 export type { LocalCliDeps };
 
@@ -40,58 +38,6 @@ async function runPagesFollow(argv: readonly string[], deps: LocalCliDeps): Prom
 async function runPortfolio(argv: readonly string[], { env, out, err }: LocalCliDeps): Promise<number> {
   const { runPortfolioCommand } = await import('../portfolio/index.js');
   return runPortfolioCommand(argv, { env, out, err });
-}
-
-async function serve(deps: LocalCliDeps, service: LocalServiceName = 'mesh'): Promise<number> {
-  const { serveLocal } = await import('./service.js');
-  try {
-    await serveLocal({ env: deps.env, uid: deps.uid, service, stop: deps.stop(), onReady: () => deps.out(`sentropic-${service}: ready`) });
-    return DONE;
-  } catch (error) {
-    const code = codeOf(error);
-    deps.err(`sentropic-${service}: ${explain(error)}`);
-    if (code === 'service-already-running' || code === 'local-socket-in-use') return ALREADY_RUNNING;
-    // The unit file does not retry these: only the owner can repair them.
-    return NOT_RETRIED.has(code) ? USAGE : FAILED;
-  }
-}
-
-async function changeModule(deps: LocalCliDeps, operation: string, module: string): Promise<number> {
-  let status: LocalServiceStatus;
-  try {
-    status = await control(deps, operation, module);
-  } catch (error) {
-    const stopped = error instanceof LocalCallError && !error.refused
-      && (error.code === 'local-socket-missing' || error.code === 'local-socket-refused');
-    if (!stopped || operation === 'restart') throw error;
-    const { setModuleOffline } = await import('./service.js');
-    await setModuleOffline(deps.env, deps.uid, module as LocalModuleName, operation === 'enable');
-    deps.out(`${module}: ${operation}d, applied when the service starts`);
-    return DONE;
-  }
-  for (const line of describe(status)) deps.out(line);
-  if (operation === 'disable') return DONE;
-  return isUp(status.modules[module as LocalModuleName]) ? DONE : FAILED;
-}
-
-async function runSystemctl(args: readonly string[]): Promise<number> {
-  const { spawnSync } = await import('node:child_process');
-  return spawnSync('systemctl', ['--user', ...args], { stdio: 'inherit' }).status === 0 ? DONE : FAILED;
-}
-
-/** `sentropic-remote`. Stopping it is a pause; removing it withdraws the switch and the shares first. */
-async function runRemoteService(word: string, deps: LocalCliDeps): Promise<number> {
-  if (word === 'run') return serve(deps, 'remote');
-  const unit = 'sentropic-remote.service';
-  const systemctl = deps.systemctl ?? runSystemctl;
-  if (word === 'stop') return systemctl(['stop', unit]);
-  await changeModule(deps, 'disable', 'remote');
-  const file = join(deps.env.XDG_CONFIG_HOME || join(deps.env.HOME ?? homedir(), '.config'), 'systemd', 'user', unit);
-  if (!existsSync(file)) return DONE;
-  const ended = await systemctl(['disable', '--now', unit]);
-  if (ended !== DONE) return ended;
-  rmSync(file);
-  return systemctl(['daemon-reload']);
 }
 
 async function doctor(deps: LocalCliDeps): Promise<number> {
