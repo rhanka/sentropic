@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.61.2
+
+- Forward native MCP argument diagnostics to the stateful host refusal formatter.
+
 ## 0.61.1
 
 - `stp` checks the packages it needs at the start of a command, and names all the missing or too old ones in one message, with the command that installs them.
