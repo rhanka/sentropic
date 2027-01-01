@@ -176,6 +176,8 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SessionFileType',
   'workstation/local/h2a/runtime/remote-agent/file-types.ts -> trunk/index.ts#SessionFileType',
   'workstation/local/h2a/runtime/remote-agent/phone-auth.ts -> trunk/index.ts#PhoneArgs',
+  // Phone key checks use isPhoneBytes, which only inspects its argument.
+  'workstation/local/h2a/runtime/remote-agent/phone-code.ts -> trunk/index.ts#isPhoneBytes',
   'workstation/local/h2a/runtime/remote-agent/phone.ts -> trunk/index.ts#PHONE_MAX_BYTES',
   'workstation/local/h2a/runtime/remote-agent/phone.ts -> trunk/index.ts#PhoneArgs',
   'workstation/local/h2a/runtime/remote-agent/phone.ts -> trunk/index.ts#PhoneCode',
@@ -196,9 +198,10 @@ const PINNED_CONSUMERS: readonly string[] = [
   // The trunk client recognizes validated Claude frames for relay.
   'workstation/local/h2a/runtime/remote-agent/trunk-client.ts -> trunk/claude-change.ts#isClaudeFrame',
   'workstation/local/h2a/runtime/remote-agent/trunk-client.ts -> trunk/index.ts#PHONE_CALL_ID',
-  // The relay contract uses the shared frame validator and byte bound.
+  // The relay contract uses the shared frame validator and byte bounds; each only inspects its argument.
   'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/claude-change.ts#CLAUDE_FRAME_BYTES',
   'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/claude-change.ts#isClaudeFrame',
+  'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/index.ts#PHONE_MAX_BYTES',
   'workstation/local/h2a/runtime/remote-agent/types.ts -> trunk/index.ts#sessionFileId',
   // The portfolio record keeps its names within the bounds of the row labels.
   'workstation/portfolio/record.ts -> trunk/index.ts#TRUNK_LABEL_MAX_JCS_BYTES',
@@ -227,7 +230,8 @@ const INVENTORY: Record<string, string> = {
   'labels.ts': 'TRUNK_LABEL_MAX_JCS_BYTES TRUNK_LABEL_MAX_UTF8_BYTES TRUNK_LABEL_TRUNCATION_PREFIX_BYTES sanitizeTrunkLabel trunkLabelJcsBytes trunkLabelUtf8Bytes',
   'lifecycle.ts': 'TRUNK_REFRESH_NONCE_TTL_MS TRUNK_REFRESH_NONCE_VERSION TrunkEnrolLifecycleInput TrunkEnrolLifecycleKind TrunkEnrolRefreshCore TrunkLinkPhase TrunkLinkRole TrunkRecordAdmission TrunkRecordBuild TrunkRecordRefusal TrunkRecordVerdict TrunkRefreshChallenge TrunkRefreshTuple TrunkRefreshVerifier TrunkRefreshVerifierOptions TrunkRefreshVerify TrunkRefreshVerifyRequest buildTrunkEnrolLifecycle buildTrunkPing buildTrunkPong createTrunkRefreshVerifier isTrunkLifecycleRecord signTrunkEnrolRefresh trunkClientFamily trunkInboundVerdict trunkNonBrowserHeaderViolation trunkOutboundVerdict trunkRecordDirection',
   'link.ts': 'TrunkInboundAcceptance TrunkInboundRefusal TrunkInboundResult TrunkInstanceStatus TrunkLifecycleToken TrunkLinkCapability TrunkLinkCreditLedger TrunkLinkDirection TrunkLinkOperations TrunkLinkOwner TrunkLinkOwnerOptions TrunkLinkPhase TrunkLinkRole TrunkLinkSnapshot TrunkLinkTerminalBind TrunkLinkTerminalBindRequest TrunkLinkTerminalClose TrunkLinkTerminalDispatch TrunkLinkTerminalOpen TrunkLinkTerminalRefusal TrunkLinkTerminalReopen TrunkLinkTerminalResume TrunkLinkTerminalTranslation TrunkLinkTermination TrunkOpenVerdict TrunkOutboundResult TrunkPropagationAck TrunkTerminalHandle TrunkTransport createTrunkLinkOwner',
-  'phone.ts': 'PHONE_CALL_ID PHONE_MAX_BYTES PhoneArgs PhoneCode PhoneGrants PhoneOp PhoneReply PhoneRequest PhoneRow PhoneValue isPhoneName isPhoneReply isPhoneRequest phoneCodes',
+  // isPhoneBytes only inspects its argument.
+  'phone.ts': 'PHONE_CALL_ID PHONE_MAX_BYTES PhoneArgs PhoneCode PhoneGrants PhoneOp PhoneReply PhoneRequest PhoneRow PhoneValue isPhoneBytes isPhoneName isPhoneReply isPhoneRequest phoneCodes',
   'records.ts': 'TRUNK_CAT_RECORD_ENVELOPE_MAX_JCS_BYTES TRUNK_CAT_ROW_MAX_JCS_BYTES TRUNK_STATE_ENTRY_MAX_JCS_BYTES TRUNK_STATE_PART_ENVELOPE_MAX_JCS_BYTES TRUNK_STATE_PART_MAX_JCS_BYTES TRUNK_SX_EVENT_MAX_ENVELOPE_BYTES TRUNK_SX_EVENT_MAX_PAYLOAD_BYTES TrunkRecordValidation TrunkSchemaErrorCode validateTrunkEnvelope validateTrunkRecord',
   'seq.ts': 'TrunkLinkSequencer TrunkSInput TrunkSequencePort TrunkSequenceSnapshot createTrunkLinkSequencer takeTrunkS',
   'session-files.ts': 'SESSION_EXTENSION_KEYS SESSION_FILE_MAX_BYTES SESSION_FILE_MAX_COUNT SESSION_FILE_PIECE_BYTES SESSION_FILE_REFUSALS SESSION_FILE_TEXT_BYTES SESSION_FILE_TYPES SESSION_IMAGE_MAX_BYTES SessionExtension SessionFilePiece SessionFileRefusal SessionFileReply SessionFileRequest SessionFileResponse SessionFileStart SessionFileType isSessionFileRequest isSessionFileResponse sessionExtension sessionExtensionFits sessionFileId sessionFileName sessionKeys',

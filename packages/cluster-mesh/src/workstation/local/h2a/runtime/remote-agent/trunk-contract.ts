@@ -47,7 +47,7 @@ import {
   isTrunkRecord
 } from "./types.js";
 import { CLAUDE_FRAME_BYTES, isClaudeFrame } from "../../../../../trunk/claude-change.js";
-import { PHONE_MAX_BYTES } from "../../../../../trunk/phone.js";
+import { PHONE_MAX_BYTES } from "../../../../../trunk/index.js";
 import type {
   CatalogueDelta,
   CatalogueSessionRow,
