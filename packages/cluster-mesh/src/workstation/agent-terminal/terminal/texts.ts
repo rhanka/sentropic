@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+import type { AccountPublic } from '@sentropic/llm-mesh/enrollment';
+import { inFrench } from '../repeat/text.js';
 import type { ModelRow, PeerSession, SessionRow, Status } from '../types.js';
 
 /** Every text that the owner reads. One object, so that a French one can be added beside it. */
@@ -10,8 +12,34 @@ const day = (iso: string): string => {
 };
 const CONNECTION_HELP = [
   '  stp login            Connect with your Mistral subscription',
-  '  stp key              Enter a Mistral API key',
+  '  stp logout           Disconnect Mistral', '  stp key              Enter a Mistral API key',
 ].join('\n');
+
+export function connectionText(env = process.env) {
+  const french = inFrench(env);
+  const text = (en: string, fr: string) => french ? fr : en;
+  return {
+    open: (seconds: number) => text(`Open this address within ${seconds}s. Ctrl-C cancels sign-in.`, `Ouvrez cette adresse dans les ${seconds} s. Ctrl-C annule la connexion.`),
+    saved: text('Mistral subscription connected.', 'Abonnement Mistral connecté.'), cancelled: text('Mistral sign-in cancelled.', 'Connexion à Mistral annulée.'),
+    expired: text('The Mistral connection expired. Use /login to reconnect.', 'La connexion à Mistral a expiré. Relancez /login.'),
+    refused: text('Mistral refused the connection. Use /login to reconnect.', 'Mistral a refusé la connexion. Relancez /login.'),
+    network: text('Network connection lost.', 'Connexion réseau perdue.'), keyRefused: text('Mistral did not accept the key.', 'Mistral a refusé la clé.'),
+    busy: text('Another request is running. Try again when the answer is finished.', 'Une autre demande est en cours. Réessayez quand la réponse sera terminée.'),
+    failed: text('Mistral sign-in could not be completed.', 'La connexion à Mistral a échoué.'),
+    reconnect: text('Connect with /login or stp login.', 'Connectez-vous à Mistral avec /login ou stp login.'),
+    savePresent: text('A Mistral connection is saved.', 'Une connexion Mistral est enregistrée.'),
+    saveNone: text('No Mistral connection is saved.', 'Aucune connexion Mistral enregistrée.'),
+    saveUnknown: text('Could not verify the saved connection.', 'Impossible de vérifier la connexion enregistrée.'),
+    confirm: text('Disconnect Mistral for this account? [y/N] ', 'Déconnecter Mistral pour ce compte ? [o/N] '), yes: french ? /^(o|oui)$/i : /^(y|yes)$/i,
+    removed: text('Mistral disconnected.', 'Mistral déconnecté.'), removeFailed: text('Mistral sign-out failed.', 'La déconnexion de Mistral a échoué.'),
+    terminal: text('Run stp logout in a terminal.', 'Lancez stp logout dans un terminal.'),
+  };
+}
+
+export function accountNotice(account: AccountPublic | undefined, words: ReturnType<typeof connectionText>, absent = words.reconnect, active = words.savePresent) {
+  return !account ? absent : account.status !== 'reauth_required' ? active
+    : Date.parse(account.expiresAt ?? '') <= Date.now() ? words.expired : words.refused;
+}
 
 const STATES: Readonly<Record<ModelRow['state'], string>> = { ready: 'Ready', answers: 'Answers only, no tools', login: 'Not connected', down: 'Cannot serve' };
 export const TEXTS = {
@@ -25,6 +53,7 @@ export const TEXTS = {
     '  stp models           models and readiness',
     CONNECTION_HELP].join('\n'),
   commandHelp: ['Commands:', '  /model [name]              change the model, the conversation stays', '  /login                     Connect with your Mistral subscription',
+    '  /logout                    Disconnect Mistral',
     '  /key                       Enter a Mistral API key',
     '  /memory                    recalled memory and recording status', '  /sessions                  running sessions of all CLIs',
     '  /inbox                     read the messages', '  /send <session> <text>     send a message', '  /seat                      conductor: address and seat',
@@ -69,15 +98,10 @@ export const TEXTS = {
   sessionsBusy: 'The sessions of this folder are open in other terminals: this is a new one.',
   unknownEffect: (name: string) => `${name}: interrupted, effects unknown. It is not run again.`,
 
-  loginOpen: 'Open this address to connect with your Mistral subscription:',
-  loginSaved: 'Mistral subscription connected.',
-  loginCancelled: 'Mistral sign-in cancelled.',
-  loginExpired: 'Mistral sign-in timed out.',
-  loginFailed: 'Mistral sign-in could not be completed.',
   keyCooldown: 'The Mistral account is temporarily rate limited.',
   keyNeeded: 'Use stp login to connect.',
   connectionHelp: CONNECTION_HELP,
-  loginTakesNoArgs: 'Sign-in takes no arguments.',
+  connectionTakesNoArgs: 'This command takes no arguments.',
   loginNeedsTerminal: 'Run stp login in a terminal to connect.',
   printLogin: 'Connect with your Mistral subscription using stp login.',
   keyPrompt: 'Mistral API key (hidden, Enter to cancel) > ',

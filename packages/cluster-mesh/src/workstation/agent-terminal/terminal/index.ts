@@ -11,7 +11,7 @@ import { saysNothing } from '../session/loop.js';
 import { readArguments } from './arguments.js';
 import { chosenSession, enterKey, modelInventory, startModel, type ChoosingParts } from './choosing.js';
 import { createCommands, IN_CONDUCTOR, NEED_MESSAGES } from './commands.js';
-import { login } from './login.js';
+import { login, logout } from './login.js';
 import type { TerminalParts } from './parts.js';
 import { TEXTS } from './texts.js';
 import { projectInstructions, trustedFolder } from './trust.js';
@@ -180,6 +180,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       case 'login':
         if (!keyboard) { screen.line('error', TEXTS.loginNeedsTerminal); return 1; }
         return await login(choosing) ? 0 : 1;
+      case 'logout': return await logout(choosing) ? 0 : 1;
       case 'key': if (!keyboard) { screen.line('error', TEXTS.needsTerminal(parts.absent ?? '')); return 1; } return await enterKey(choosing) ? 0 : 1;
       case 'models': {
         const rows = await modelInventory({ ...choosing, keyboard }, () => models.models());
