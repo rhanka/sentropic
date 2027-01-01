@@ -11,6 +11,7 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `Makefile`
+  - `.github/workflows/ci.yml`
   - `packages/remote/package.json`
   - `packages/cluster-mesh/**`
   - `packages/llm-mesh/**`
@@ -32,6 +33,7 @@
 
 ## Feedback Loop
 - [x] BRSTP-EX1 permits the Makefile qualification peer pins and a lock target for manifest version changes. Revert both with the train pins.
+- [x] BRSTP-EX2 updates the CI post-publication qualification pins for the new release tuple. Revert the workflow pins with the train versions.
 
 ## AI Flaky tests
 - [ ] Record any CI failure requiring review.
