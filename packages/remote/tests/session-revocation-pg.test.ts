@@ -137,6 +137,24 @@ test('the revocation migration replays and matches the packaged shape', { skip }
   assert.ok(indexes.includes('site_session_revocations_expiry_idx'), 'the packaged expiry index exists');
 });
 
+test('a stray UPDATE privilege on the revocation table makes replay fail', { skip }, async () => {
+  const stray = witness.role('revoke_stray');
+  await witness.ensureOwnerRole(stray);
+  try {
+    await asRole(migration, (client) =>
+      client.query(`grant update on remote.site_session_revocations to ${stray}`));
+    await assert.rejects(
+      asRole(migration, (client) => client.query(boundRevocations)),
+      new RegExp(`unexpected privilege on remote\\.site_session_revocations for ${stray}`, 'u'),
+    );
+  } finally {
+    await witness.inspect((client) =>
+      client.query(`revoke all on remote.site_session_revocations from ${stray}`));
+    await witness.dropRole(stray);
+  }
+  await asRole(migration, (client) => client.query(boundRevocations));
+});
+
 test('least-privilege grants: the application reads and writes revocations but cannot delete', { skip }, async () => {
   const store = new PgSiteSessionRevocationStore({ connectionString: witness.urlFor(app) });
   try {
