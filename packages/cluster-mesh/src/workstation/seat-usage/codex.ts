@@ -36,11 +36,13 @@ function event(line: string, now: number): Event | 'unknown' | 'usage' | 'answer
       return answer ? 'answer' : null;
     }
     // Codex counts tokens before the service has sent any limit: nothing new to read, and nothing wrong.
-    if (row.payload.rate_limits === null) return 'no-limits';
+    // The count still carries a timestamp, and it must pass the same checks as a count with limits.
     if (typeof row.timestamp !== 'string') return 'unknown';
     const time = parseInstant(row.timestamp.replace(/(\.\d{3})\d+(?=Z|[+-])/, '$1'));
+    if (time === null || time > now) return 'unknown';
+    if (row.payload.rate_limits === null) return 'no-limits';
     const limits = row.payload.rate_limits;
-    if (time === null || time > now || limits?.limit_id !== 'codex') return 'unknown';
+    if (limits?.limit_id !== 'codex') return 'unknown';
     const cells = [limits.primary, limits.secondary].flatMap((slot) => {
       const period = slot?.window_minutes === 10080 ? '7d' : slot?.window_minutes === 300 ? '5h' : null;
       if (!period) return [];

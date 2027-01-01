@@ -223,4 +223,22 @@ describe('a second Codex read one minute after a good one', () => {
     expect(second(() => { journal(count(0) + count(1000, 37), 1000); return observed + 500; })).toEqual({ idle: true });
     expect(second()).toMatchObject({ cells: [{ reading: { usedPct: 37, measured: observed + 1000 } }] });
   });
+
+  it('checks the timestamp of a count without limits before accepting it', () => {
+    const bare = (offset: number, timestamp?: string) => `${JSON.stringify({
+      type: 'event_msg', ...(timestamp === undefined ? {} : { timestamp }), payload: { type: 'token_count', rate_limits: null },
+    })}\n`;
+    const unavailable = { issue: 'unavailable', unavailable: { reason: 'not-understood' } };
+    for (const added of [
+      bare(1000),
+      bare(1000, 'not-a-date'),
+      bare(1000, new Date(observed + 120_000).toISOString()),
+    ]) {
+      journal(count(0), 0);
+      journal(count(0) + added, 1000);
+      expect(second()).toEqual(unavailable);
+    }
+    journal(count(0) + bare(1000, new Date(observed + 1000).toISOString()), 1000);
+    expect(second()).toEqual({ idle: true });
+  });
 });
