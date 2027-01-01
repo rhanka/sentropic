@@ -307,7 +307,9 @@ function mountRemoteShell(
   }
   // Whether it failed: the session then stays open, and the menu says so.
   async function signOut(): Promise<boolean> {
-    const left = await fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin' }).then((res) => res.ok, () => false);
+    // The answer leads to the sign-in: the page goes there itself, and this request does not.
+    const left = await fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin', redirect: 'manual' })
+      .then((res) => res.ok || res.type === 'opaqueredirect', () => false);
     if (left) endSession();
     return !left;
   }
