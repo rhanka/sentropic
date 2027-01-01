@@ -5,6 +5,7 @@ import type {
   ServiceClientRecord,
   TokenMeta,
 } from '@sentropic/auth-hono';
+import { PLATFORM_TENANT_ID } from '../workspace-service';
 import { and, eq, gt, isNull, lt } from 'drizzle-orm';
 
 import { bindCmAppDatabase, type CmIdentityTransaction } from '../identity/cm-transaction';
@@ -77,6 +78,7 @@ export const createOauthStateStoreAdapter = (
         responseTypes: client.responseTypes,
         tokenEndpointAuthMethod: 'none',
         requireTenant: false,
+        tenantId: PLATFORM_TENANT_ID,
       }).onConflictDoNothing({ target: oauthClients.clientId }).returning();
       const existing = created ? toOauthClientRecord(created) : await this.findClient(client.clientId);
       if (!existing) throw new Error('Assistant client insert is not visible in the consent transaction.');

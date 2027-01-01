@@ -41,7 +41,7 @@ const normalizeRegistration = (body: Record<string, unknown>): AssistantRegistra
   const sanitizedName = typeof body.client_name === 'string'
     ? body.client_name.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').trim()
     : '';
-  const name = [...sanitizedName].slice(0, 60).join('') || new URL(redirectUris[0]).hostname;
+  const name = [...(sanitizedName || new URL(redirectUris[0]).hostname)].slice(0, 60).join('');
   const refresh = Array.isArray(body.grant_types) && body.grant_types.includes(refreshGrant);
   return {
     client_name: name,

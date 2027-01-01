@@ -16,6 +16,12 @@ describe('assistant approval', () => {
     expect(responseLocation(approved).searchParams.get('code')).toBeTruthy();
     expect(await fixture.consentStore.getGrant(oauthUser.id, clientId)).toEqual({ scopes: [READ] });
 
+    const logout = await fixture.router.request('/oauth/end_session?' + new URLSearchParams({
+      client_id: clientId, post_logout_redirect_uri: CALLBACK,
+    }), { headers: { 'sec-fetch-mode': 'cors' } });
+    expect(logout.status).toBe(200);
+    expect(logout.headers.has('location')).toBe(false);
+
     const second = responseLocation(await fixture.authorize(clientId));
     expect(second.pathname).toBe('/consent');
     expect(second.searchParams.has('code')).toBe(false);

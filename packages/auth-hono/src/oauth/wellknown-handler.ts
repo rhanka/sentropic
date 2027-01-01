@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 
 import type { AuthHonoPorts } from '../ports.js';
 import { createJwksService } from './jwks-service.js';
+import { findAuthorizationClient } from './assistant-authorization.js';
 import type { OAuthAssistants } from './assistant-policy.js';
 import { isRefreshEligibleClient } from './offline-policy.js';
 
@@ -89,7 +90,7 @@ export const createWellKnownRouter = (options: CreateWellKnownRouterOptions): Ho
   // OIDC Discovery + the RFC 8414 alias resolve to the identical metadata document.
   const discover = async (c: import('hono').Context) => {
     const clientId = c.req.query('client_id');
-    const client = clientId ? await options.ports.oauthStateStore.findClient(clientId) : null;
+    const client = clientId ? await findAuthorizationClient(options, clientId) : null;
     // Without `client_id` the document states what this server supports (RFC 8414); with one, what
     // that client may use. An unknown client is never told that it may renew.
     const eligible = Boolean(options.ports.oauthRefresh) &&

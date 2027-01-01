@@ -56,6 +56,14 @@ describe('assistant registration', () => {
     expect(await response.json()).toMatchObject({ error: 'invalid_redirect_uri' });
   });
 
+  it('keeps registrations usable with a long fallback name', async () => {
+    const fixture = await assistantFixture();
+    const callback = 'https://' + 'a'.repeat(62) + '.example/callback';
+    const id = await fixture.registerId({ client_name: '', redirect_uris: [callback] });
+    const authorized = await fixture.authorize(id, { redirect_uri: callback });
+    expect(responseLocation(authorized).pathname).toBe('/consent');
+  });
+
   it('limits body bytes, callback count and identifier length', async () => {
     const { register } = await assistantFixture();
     expect((await register({ extra: 'a'.repeat(8192) })).status).toBe(413);

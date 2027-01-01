@@ -33,7 +33,8 @@ describe('module registry', () => {
     ['0.19.0', true],
     ['0.19.6', true],
     ['0.19.9', true],
-    ['0.20.0', false],
+    ['0.20.0', true],
+    ['0.21.0', false],
   ] as const)('should enforce the qualified auth-hono boundary for %s (%s)', async (version, admitted) => {
     tree.install('app', fakeMesh('mesh'));
     tree.install('app', fakeGateway('gateway'));
