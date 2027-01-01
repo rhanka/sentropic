@@ -141,6 +141,19 @@ Install in this order, in preproduction first:
    (no option for production). Before it shows an address, the command asks the sign-in service
    whether it accepts this client and resource, and names both if it does not.
 
+In production, add to that order:
+
+- Before step 2, when the release brings a migration, wait for its Job as described above and confirm
+  `session-revocation grants verified` in its log. Production also needs the owner's direct GO, as in
+  [Activation gates](#activation-gates).
+- Before step 3, detach the workstation from preproduction as
+  [the mandatory detachment](ROLLBACK-r4.md#mandatory-workstation-detachment-r4-44--before-production-activation)
+  requires: stop the link, revoke every shared session, then check that the preproduction site shows
+  no active connection of this workstation.
+- In step 3, a workstation enrolled elsewhere needs `--replace`: the command stops without it, and
+  asks for a typed confirmation with it. Once enrolled, restart the link and share each session again.
+  Nothing shared in preproduction moves to production.
+
 From step 2, the site refuses an enrollment that carries no workstation sign-in. Existing links
 keep working. For a pinned profile, supply `--profile <https-url> --sha256 <64-hex>` with the digest
 obtained out of band; the digest changes each quarter.
