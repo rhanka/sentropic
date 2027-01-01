@@ -38,6 +38,18 @@ export function connectionText(env = process.env) {
   };
 }
 
+export function trustText(env = process.env) {
+  const french = inFrench(env);
+  return {
+    notTrusted: french
+      ? 'Dossier non approuvé : ses instructions et ses réglages ne sont pas utilisés. Pour l’approuver, lancez stp dans ce dossier dans votre propre terminal et répondez y.'
+      : TEXTS.notTrusted,
+    notTrustedConductor: french
+      ? 'Dossier non approuvé. Un conducteur ignore les instructions et les réglages du dépôt même dans un dossier approuvé.'
+      : TEXTS.notTrustedConductor,
+  };
+}
+
 export function accountNotice(account: AccountPublic | undefined, words: ReturnType<typeof connectionText>, absent: string, active = words.savePresent) {
   return !account ? absent : account.status !== 'reauth_required' ? active
     : Date.parse(account.expiresAt ?? '') <= Date.now() ? words.expired : words.refused;
@@ -87,7 +99,7 @@ export const TEXTS = {
       `${conductor.requests} calls, ${conductor.input} + ${conductor.output} tokens`] : [`commands: ${commands}`])].join(' | '),
 
   trustPrompt: (folder: string) => `Trust this folder? stp can follow its project instructions and use its choice of model.\n${folder}\n[y] yes  [Enter] no > `,
-  notTrusted: 'Folder not trusted: its instructions and its settings are not used.',
+  notTrusted: 'Folder not trusted: its instructions and its settings are not used. To trust it, start stp in this folder in your own terminal and answer y.',
   notTrustedConductor: 'Folder not trusted. A conductor ignores repository instructions and settings even in trusted folders.',
   instructionsAvailable: (files: readonly string[]) => `Trusted project instructions: ${files.join(', ')}`,
   continueOffer: (row: SessionRow) => `Last session: "${row.title}" (${day(row.updatedAt)})\n[c] continue  [Enter] new session > `,

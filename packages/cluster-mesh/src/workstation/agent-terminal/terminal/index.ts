@@ -13,7 +13,7 @@ import { chosenSession, enterKey, modelInventory, startModel, type ChoosingParts
 import { createCommands, IN_CONDUCTOR, NEED_MESSAGES } from './commands.js';
 import { login, logout } from './login.js';
 import type { TerminalParts } from './parts.js';
-import { TEXTS } from './texts.js';
+import { TEXTS, trustText } from './texts.js';
 import { projectInstructions, trustedFolder } from './trust.js';
 
 const MESSAGES_WAIT_MS = 1_500, INTERRUPT_MS = 2_000;
@@ -196,7 +196,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     if (trusted && !conductor) {
       instructions = projectInstructions(folder);
       if (instructions.length > 0) screen.line('notice', TEXTS.instructionsAvailable(instructions));
-    } else if (!trusted && !script) screen.line('notice', conductor ? TEXTS.notTrustedConductor : TEXTS.notTrusted);
+    } else if (!trusted && !script) screen.line('notice', conductor ? trustText(env).notTrustedConductor : trustText(env).notTrusted);
 
     const id = request.do === 'answer' ? undefined : await chosenSession(request.session, { store, keyboard: choosing.keyboard, screen, conductor: conductor !== null });
     if (id === null) return 0;
