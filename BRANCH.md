@@ -50,6 +50,8 @@
   - [x] `autostart` replaces an agent started by hand and reopens Remote after `down`, never after `kill`.
   - [x] Service `sentropic-remote`, with commands to stop and remove it.
   - [x] Permission code: one use, 14 days, stored only.
+  - [x] An interrupted `down` or `disable` stays a stop; a step that fails in `autostart` leaves the former state.
+  - [x] `autostart` checks the ends of the last renewal, names the saved pairing and tells about the start at login.
   - [x] `status` shows the agent version, its start time, the site and the returned shares.
 - [ ] **Lot 3 — Release 0.60.0 and final validation**
   - [x] README, changelog, version lines and locks.

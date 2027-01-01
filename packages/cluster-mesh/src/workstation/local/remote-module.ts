@@ -7,9 +7,14 @@ export const REMOTE_STANDBY = 21;
 
 const FORWARD = /^(?:HOME|USER|LOGNAME|PATH|SHELL|TZ|TMPDIR|LANG|LC_[A-Z]+|XDG_[A-Z_]+|H2A_REMOTE_(CONTROL|OFF)|SENTROPIC_WORKSTATION_NAME)$/;
 
-/** Disarm once, then repeat the same address-wide down on every attempt. */
+/** Record the stop, disarm once, then repeat the same address-wide down on every attempt. */
 export async function disableRemoteModule(env: RemoteEnvironment, stopOwned?: () => Promise<void>): Promise<void> {
   let choice;
+  const { disableRemoteControlServing } = await import('./h2a/runtime/remote-agent/serving-state.js');
+  try {
+    const armed = readRemoteSetting(env);
+    if (armed) disableRemoteControlServing(armed.root, Date.now(), 'down');
+  } catch { /* The stop below writes it again and reports a failure. */ }
   try { choice = disarmRemote(env); }
   catch { throw new LocalRefusal('remote-stop-unconfirmed'); }
   finally { await stopOwned?.(); }

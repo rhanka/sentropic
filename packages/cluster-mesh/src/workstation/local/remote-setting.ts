@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, rmSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { resolveRemoteControlEnabled } from '../consent/env.js';
 import { remoteControlKillFlagFile, resolveShareServingStatePath } from '../consent/stop-state.js';
@@ -99,9 +99,26 @@ export function automaticStartEnabled(env: RemoteEnvironment, root?: string): bo
   } catch { return false; }
 }
 
-/** The caller has checked terminal consent. Check stops again while serialized with down. */
+/** Copies made while nothing has changed yet: putting a file back then needs no room on the disk. */
+function keepFiles(files: readonly string[]) {
+  const copy = (file: string) => file + '.previous';
+  const present = files.filter(file => lstatSync(file, { throwIfNoEntry: false }));
+  const forget = () => { for (const file of present) try { rmSync(copy(file), { force: true }); } catch { /* Nothing reads it. */ } };
+  try { for (const file of present) copyFileSync(file, copy(file)); }
+  catch (error) { forget(); throw error; }
+  return { forget, restore() {
+    for (const file of files) if (present.includes(file)) renameSync(copy(file), file); else rmSync(file, { force: true });
+    syncDirectory(dirname(files[0]));
+  } };
+}
+
+/**
+ * The caller has checked terminal consent. Check stops again while serialized with down.
+ * `prepare` runs before the switch is written and `open` after it. If a step fails, the files are as before.
+ */
 export function armRemote(env: RemoteEnvironment,
-  select: (previous: RemoteSetting | null) => Omit<RemoteSetting, 'version' | 'id'>): RemoteSetting {
+  select: (previous: RemoteSetting | null) => Omit<RemoteSetting, 'version' | 'id'>,
+  steps: { prepare?(): void; open?(): void } = {}): RemoteSetting {
   const path = remoteStateFile(env);
   ensurePrivateDirectory(dirname(path), userId());
   return withLockSync(path + '.lock', () => {
@@ -112,11 +129,18 @@ export function armRemote(env: RemoteEnvironment,
           previous.clusterId !== chosen.clusterId || previous.pairing !== chosen.pairing) {
         throw new LocalRefusal('remote-already-configured');
       }
-      return previous;
     }
-    const value = { ...chosen, version: 1 as const, id: randomUUID() };
-    saveRecovery(path, chosen);
-    replaceDurably(path + '.' + value.id, path, JSON.stringify(value) + '\n');
+    const value = previous ?? { ...chosen, version: 1 as const, id: randomUUID() };
+    const kept = keepFiles([...(previous ? [] : [path, path + '.stop', path + '.stop.bak']), join(dirname(path), PHONE_CODE_FILE)]);
+    try {
+      steps.prepare?.();
+      if (!previous) {
+        saveRecovery(path, chosen);
+        replaceDurably(path + '.' + value.id, path, JSON.stringify(value) + '\n');
+      }
+      steps.open?.();
+    } catch (error) { kept.restore(); throw error; }
+    kept.forget();
     return value;
   });
 }
