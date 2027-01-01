@@ -296,6 +296,25 @@ describe('the program stp', () => {
     expect(sent.slice(2).map(({ model, messages }) => [model, messages.length])).toEqual([['two', 5], ['two', 1]]);
   });
 
+  it('resumes with -c the last conversation with an owner message, showing and sending failed turns too', async () => {
+    replies = [Response.json({ content: [], stop_reason: 'refusal' }), text('continued')];
+    await run([], ['', 'first question']);
+    // Open and leave an empty conversation after it (model switch only, no owner prompt).
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await run([], ['', '']);
+    out = '';
+    sent = [];
+    expect(await run(['-c'], ['', 'follow up'])).toBe(0);
+    expect(out).toContain('first question');
+    expect(out).toContain('This turn stopped before its answer');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.messages).toEqual([
+      { role: 'user', content: 'first question' },
+      { role: 'assistant', content: expect.stringContaining('This turn stopped before its answer') },
+      { role: 'user', content: 'follow up' },
+    ]);
+  });
+
   it('should refuse a folder that holds the home, and still list the models there', async () => {
     expect(await run([], [''], { start: base })).toBe(1);
     expect(out).toContain('holds the home folder');

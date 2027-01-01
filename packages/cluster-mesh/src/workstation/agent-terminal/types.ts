@@ -175,6 +175,7 @@ export type SessionRow = {
   updatedAt: string;
   model: string | null;
   turns: number;
+  hasOwnerMessage?: boolean;
   /** Another stp writes in it now. */
   busy: boolean;
   conductor: boolean;

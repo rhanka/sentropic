@@ -407,7 +407,12 @@ describe('stp loop: stop, failures, resume', () => {
     expect(await loop.turn('read')).toMatchObject({ status: 'failed', cause: expect.stringContaining('use the tool directly') });
     expect(lines.some(([kind]) => kind === 'assistant')).toBe(false);
     expect(await loop.turn('read')).toEqual({ status: 'done', text: 'I can explain ' + echo });
-    expect(sent[1].messages).toEqual([{ role: 'user', content: 'read' }]);
+    expect(sent[1].messages).toEqual([
+      { role: 'user', content: 'read' },
+      { role: 'assistant', content: expect.stringContaining('use the tool directly') },
+      { role: 'user', content: 'read' },
+    ]);
+    expect(JSON.stringify(sent[1].messages)).not.toContain(echo);
   });
 
   it('replays only completed pairs from a mixed batch after switching models', async () => {

@@ -6,7 +6,7 @@ import type { Memory } from '../memory/index.js';
 import { configuredModel } from '../models/config.js';
 import { repeat } from '../repeat/index.js';
 import { loopText } from '../repeat/text.js';
-import type { Loop, ModelRow, Session, TurnEnd } from '../types.js';
+import type { Loop, ModelRow, Session, SessionMessage, TurnEnd } from '../types.js';
 import { saysNothing } from '../session/loop.js';
 import { readArguments } from './arguments.js';
 import { chosenSession, enterKey, modelInventory, startModel, type ChoosingParts } from './choosing.js';
@@ -47,8 +47,23 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       commands: parts.sandboxedShell ? 'sandboxed shell' : parts.offlineBash === false ? 'off' : 'offline bash', ...(conductor && { conductor: conductor.status() }) });
   }
 
+  function showHistory(history: readonly SessionMessage[]): void {
+    for (const message of history) {
+      if (message.role === 'peer') { screen.line('message', message.content); continue; }
+      if (typeof message.content === 'string') {
+        screen.line(message.role === 'user' ? 'notice' : 'assistant', message.role === 'user' ? `> ${message.content}` : message.content);
+        continue;
+      }
+      for (const block of message.content) {
+        if (block.type === 'text' && block.text.trim()) screen.line('assistant', block.text);
+        else if (block.type === 'tool_use') screen.line('tool', block.name);
+      }
+    }
+  }
+
   async function open(id: string | undefined): Promise<void> {
     session = await store.open(id, conductor !== null);
+    if (id !== undefined && !script) showHistory(session.history());
     for (const { to } of session.mail().uncertain) screen.line('warning', uncertain(to));
     for (const { name } of session.unknownEffects) screen.line('warning', TEXTS.unknownEffect(name));
   }

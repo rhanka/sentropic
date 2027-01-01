@@ -72,18 +72,28 @@ describe('stp session on disk', () => {
     await third.close();
   });
 
-  it('omits unanswered failures from replay without moving the summary boundary on restart', async () => {
+  it('keeps unanswered failures in replay and tracks owner messages in list', async () => {
     const session = await store().open();
     await write(session, prompt('hello'), { type: 'end', status: 'failed', cause: 'No gateway.' });
-    expect(session.history()).toEqual([]);
-    await write(session, prompt('hello'), said('welcome'), { type: 'end', status: 'done' },
-      prompt('next'), said('latest'), { type: 'end', status: 'done' }, { type: 'compact', covered: 2, summary: 'greeting' });
+    expect(session.history()).toEqual([
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: '(This turn stopped before its answer. No gateway.)' },
+    ]);
+    await write(session, prompt('second'), said('welcome'), { type: 'end', status: 'done' },
+      prompt('next'), said('latest'), { type: 'end', status: 'done' }, { type: 'compact', covered: 4, summary: 'greeting' });
     await session.close();
     const again = await store().open(session.id);
     expect(again.history().map(m => m.content)).toEqual([expect.stringContaining('greeting'), expect.any(String),
       'next', [{ type: 'text', text: 'latest' }]]);
     expect(again.turnCount?.()).toBe(3);
     await again.close();
+    const empty = await store().open();
+    await write(empty, { type: 'switch', model: 'm' });
+    await empty.close();
+    expect(await store().list()).toMatchObject([
+      { id: empty.id, turns: 0, hasOwnerMessage: false },
+      { id: session.id, turns: 3, hasOwnerMessage: true },
+    ]);
   });
 
   it('replaces the covered messages with the summary, inside a turn too', async () => {

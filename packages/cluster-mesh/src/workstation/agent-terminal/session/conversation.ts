@@ -20,6 +20,7 @@ export class Conversation {
   /** A turn started and did not end. */
   open = false;
   turns = 0;
+  ownerMessages = 0;
   lastSkippedTurn = 0;
   title = '';
   model: string | null = null;
@@ -80,7 +81,10 @@ export class Conversation {
         this.turns += 1;
         this.worked(at, { turns: 1 });
         // The words of another session or of the loop never name the conversation.
-        if (!record.origin) this.title ||= visibleLine(record.text.replace(/\s+/g, ' ').trim().slice(0, 80));
+        if (!record.origin) {
+          this.ownerMessages += 1;
+          this.title ||= visibleLine(record.text.replace(/\s+/g, ' ').trim().slice(0, 80));
+        }
         if (record.origin?.from === 'messages') for (const { id, from } of record.origin.messages) this.exchanges.push({ way: 'in', id, peer: from, at });
         break;
       case 'reply':
@@ -109,11 +113,6 @@ export class Conversation {
       case 'end':
         if (this.scheduled && this.schedule) this.schedule.last = record.status;
         this.scheduled = false;
-        if (record.status === 'failed' && this.open && this.messages.length === this.base + 1) {
-          this.lastSkippedTurn = this.turns;
-          this.skipped.add(this.base);
-          this.skipped.add(this.base + 1);
-        }
         this.end(record.cause ?? 'The turn did not end.');
         break;
     }
