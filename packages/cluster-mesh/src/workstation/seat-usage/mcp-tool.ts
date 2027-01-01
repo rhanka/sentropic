@@ -5,5 +5,8 @@ export const accountsTool = {
 } as const;
 
 export const accountsGrantError = {
-  code: 'read_grant_required', message: 'Owner read grant required', retriable: false,
+  code: 'read_grant_required',
+  message: 'Owner read grant required. Run: cluster-mesh accounts mcp-access on',
+  command: 'cluster-mesh accounts mcp-access on',
+  retriable: false,
 } as const;

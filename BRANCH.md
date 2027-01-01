@@ -53,6 +53,10 @@
   - [x] An interrupted `down` or `disable` stays a stop; a step that fails in `autostart` leaves the former state.
   - [x] `autostart` checks the ends of the last renewal, names the saved pairing and tells about the start at login.
   - [x] `status` shows the agent version, its start time, the site and the returned shares.
+- [x] **Lot 2b — Account readings (joined from PR 1482)**
+  - [x] agy, Claude Code and Codex answers are read; an unreadable tool gives one short reason.
+  - [x] A live Codex turn keeps the earlier figure.
+  - [x] The MCP tool is named `cluster_mesh_accounts`.
 - [ ] **Lot 3 — Release 0.60.0 and final validation**
   - [x] README, changelog, version lines and locks.
   - [ ] Draft pull request; cluster-mesh and remote jobs green on GitHub.

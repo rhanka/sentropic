@@ -56,6 +56,12 @@ describe('account attribution', () => {
     await command('use', 'claude', 'account 1');
     await command('refresh');
     expect(read().accounts[0].reason).toBe('to-confirm');
+    const held = readStore(stateDir, uid);
+    expect(fileRefresh(held, 'claude', held.active.claude!.revision, {
+      issue: 'unavailable', unavailable: { reason: 'timeout' },
+    }, now, now)).toBe(true);
+    expect(held.seats[0].unavailable).toBeUndefined();
+    expect(held.seats[0].unreadableSince).toBeUndefined();
     expect(week(0).last?.usedPct).toBe(80);
     expect(output.join('\n')).toContain('cluster-mesh accounts use claude "account 1"');
     expect(output.join('\n')).toContain('utilisé');
@@ -141,7 +147,7 @@ describe('account attribution', () => {
     await command('add', 'claude', 'account 2');
     await command('use', 'claude', 'account 1');
     const usage = 'Current week (all models):';
-    probe = () => ({ cells: parseUsage('claude', `${usage} ${used}% used · resets Jan 4 at 1:30pm`, ++now) });
+    probe = () => ({ cells: parseUsage('claude', `${usage} ${used}% used · day 1 of 7 · resets Jan 7, 10pm (America/Toronto)`, ++now) });
     used = 92;
     expect(await command('refresh')).toBe(0);
     used = 90.1;
@@ -149,7 +155,7 @@ describe('account attribution', () => {
     used = 88.1;
     output.length = 0;
     expect(await command('refresh')).toBe(3);
-    expect(week(0).last).toMatchObject({ usedPct: 90.1, resetHint: 'Jan 4 1:30PM', resetsAt: null });
+    expect(week(0).last).toMatchObject({ usedPct: 90.1, resetHint: 'Jan 7 10:00PM America/Toronto', resetsAt: null });
     expect(output).toContainEqual(expect.stringContaining('claude account 1 (en place)'));
     expect(output.join('\n')).not.toContain('5h');
     used = 12;
@@ -181,6 +187,11 @@ describe('account attribution', () => {
     expect(week(0).last?.measuredAt).toBe(new Date(heldAt).toISOString());
     probe = () => ({ idle: true });
     expect(await command('refresh')).toBe(0);
+    probe = () => ({ issue: 'unavailable', unavailable: { reason: 'not-understood' } });
+    expect(await command('refresh')).toBe(3);
+    expect(read().accounts[0].unavailable).toEqual({ reason: 'not-understood' });
+    expect(output.at(-1)).toContain('réponse non comprise · semaine');
+    expect(output.at(-1)).not.toContain(' · codex');
     expect(await command('record', 'codex', 'account 1', '7d', '7', new Date(now).toISOString())).toBe(0);
     const olderEvent = now;
     now += minute;
@@ -204,6 +215,63 @@ describe('account attribution', () => {
     expect(await command('record', 'muse', 'account 1', '7d', '40', new Date(now).toISOString())).toBe(0);
   });
 
+  it('shows the closed-list reason and command in text, json and mcp, with no account name in mcp', async () => {
+    await command('add', 'claude', 'private seat');
+    await command('use', 'claude', 'private seat');
+    const unavailable = { reason: 'timeout', command: 'claude -p /usage --strict-mcp-config' } as const;
+    probe = () => ({ issue: 'unavailable', unavailable: { ...unavailable } });
+    const observed = new Date(now).toISOString();
+    await command('record', 'claude', 'private seat', '7d', '15', observed);
+    now += minute;
+    expect(await command('refresh')).toBe(3);
+    expect(readStore(stateDir, uid).seats[0].unavailable).toEqual({ ...unavailable, at: now });
+    now += minute;
+    expect(await command('record', 'claude', 'private seat', '7d', '13', new Date(Date.parse(observed) - 1).toISOString())).toBe(0);
+    expect(read().accounts[0].unavailable).toEqual(unavailable);
+    expect(output.join('\n')).toContain('sans réponse à temps');
+    expect(output.join('\n')).toContain('claude -p /usage --strict-mcp-config');
+    output.length = 0;
+    expect(await command('--json')).toBe(0);
+    expect(JSON.parse(output[0]).accounts[0].unavailable).toEqual(unavailable);
+    expect(await command('mcp-access', 'on')).toBe(0);
+    const mcp = readAccounts(stateDir, uid, now, 'mcp')!;
+    expect(mcp.accounts[0].unavailable).toEqual(unavailable);
+    expect(mcp.accounts[0].name).toBe('account 1');
+    expect(JSON.stringify(mcp)).not.toContain('private seat');
+  });
+
+  it('reads a 0.58.0 failure and ignores a newer-format cause left behind by 0.58.0', async () => {
+    await command('add', 'claude', 'account 1');
+    await command('use', 'claude', 'account 1');
+    const file = join(stateDir, 'seat-usage.json');
+    const data = readStore(stateDir, uid);
+    const row = data.seats[0];
+    const writeLegacyFailure = () => {
+      row.unreadableSince ??= row.issue === 'unavailable' ? row.checked ?? now : now;
+      row.issue = 'unavailable';
+      row.checked = row.started = now;
+      writeFileSync(file, JSON.stringify(data));
+    };
+    writeLegacyFailure();
+    expect(read().accounts[0].unavailable).toBeNull();
+    await command();
+    expect(output.at(-1)).not.toContain('réponse non comprise');
+    row.unavailable = { reason: 'not-installed', command: 'claude -p /usage --strict-mcp-config', at: now };
+    writeFileSync(file, JSON.stringify(data));
+    expect(read().accounts[0].unavailable?.reason).toBe('not-installed');
+    // The older writer changes the check but leaves unfamiliar fields in place.
+    row.issue = null;
+    delete row.unreadableSince;
+    row.checked = row.started = ++now;
+    writeFileSync(file, JSON.stringify(data));
+    expect(read().accounts[0].unavailable).toBeNull();
+    ++now;
+    writeLegacyFailure();
+    expect(read().accounts[0].unavailable).toBeNull();
+    await command();
+    expect(output.at(-1)).not.toContain('non installé');
+  });
+
   it('reports the first unreadable time through retries and refuses to overwrite after a backward clock step', async () => {
     await command('add', 'claude', 'account 1');
     await command('use', 'claude', 'account 1');
@@ -212,6 +280,7 @@ describe('account attribution', () => {
     now -= 5;
     expect(await command('refresh')).toBe(3);
     const first = new Date(now).toISOString();
+    expect(read().accounts[0].unavailable).toBeNull();
     expect(week(0).last?.usedPct).toBe(80);
     probe = () => ({ issue: 'unavailable' });
     now += minute;

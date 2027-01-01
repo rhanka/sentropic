@@ -5,39 +5,44 @@ import { isAbsolute, join } from 'node:path';
 import { ensurePrivateDirectory } from '../local/paths.js';
 import { collectCodex } from './codex.js';
 import { parseUsage } from './reports.js';
-import type { Binding, Report, Tool } from './model.js';
+import { toolCommand, type Binding, type Report, type Tool, type UnavailableReason } from './model.js';
 
 type NativeTool = Exclude<Tool, 'codex' | 'vibe'>;
 type Result = { text: string } | { failure: 'timeout' | 'failed' };
 type Run = (args: readonly string[], timeout: number) => Promise<Result>;
 const noSession = '--no-session-persistence';
+const fail = (tool: NativeTool, reason: UnavailableReason, command: string | undefined = toolCommand(tool)): Report => ({ issue: 'unavailable',
+  unavailable: { reason, command } });
 
 export async function collectNative(tool: NativeTool, run: Run, now: () => number): Promise<Report> {
   const args = tool === 'claude' ? ['-p', '/usage', '--strict-mcp-config'] : ['usage'];
   const timeout = tool === 'claude' ? 90_000 : 15_000;
   if (tool === 'claude') {
     const help = await run(['--help'], 15_000);
-    if (!('text' in help)) return { issue: 'unavailable' };
+    if (!('text' in help)) return fail(tool, help.failure, 'claude --help');
     if (/(?:^|\s)--no-session-persistence(?=\s|,|$)/m.test(help.text)) args.push(noSession);
   }
   let report = await run(args, timeout);
   if (tool === 'claude' && 'failure' in report && report.failure === 'timeout') report = await run(args, timeout);
-  if (!('text' in report)) return { issue: 'unavailable' };
+  if (!('text' in report)) return fail(tool, report.failure);
   const cells = parseUsage(tool, report.text, now());
-  return cells.length ? { cells } : { issue: 'unavailable' };
+  return cells.length ? { cells } : fail(tool, 'not-understood');
 }
 
 function executable(tool: NativeTool, pathValue: string, uid: number): string | null {
   for (const folder of pathValue.split(':').filter(isAbsolute)) {
+    const candidate = join(folder, tool);
     try {
-      const path = realpathSync(join(folder, tool));
-      const stat = lstatSync(path);
-      if (!stat.isFile() || (stat.uid !== uid && stat.uid !== 0) || (stat.mode & 0o6002) !== 0) return null;
-      accessSync(path, constants.X_OK);
-      return path;
+      lstatSync(candidate);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
     }
+    const path = realpathSync(candidate);
+    const stat = lstatSync(path);
+    if (!stat.isFile() || (stat.uid !== uid && stat.uid !== 0) || (stat.mode & 0o6002) !== 0) throw new Error('Unsafe executable');
+    accessSync(path, constants.X_OK);
+    return path;
   }
   return null;
 }
@@ -75,9 +80,9 @@ export async function collect(tool: Exclude<Tool, 'vibe'>, binding: Binding, cur
     if (/^(?:XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|LANG|LANGUAGE|LC_[A-Z_]+)$/.test(name) &&
         !/key|token|secret|password/i.test(name)) childEnv[name] = value;
   }
-  const file = executable(tool, childEnv.PATH!, uid);
-  if (!file) return { issue: 'unavailable' };
   try {
+    const file = executable(tool, childEnv.PATH!, uid);
+    if (!file) return fail(tool, 'not-installed');
     if (tool === 'claude') {
       const parent = join(stateDir, 'seat-usage-claude');
       ensurePrivateDirectory(parent, uid);
@@ -91,6 +96,6 @@ export async function collect(tool: Exclude<Tool, 'vibe'>, binding: Binding, cur
     }
     return await collectNative(tool, runInFreshDirectory(file, join(tmpdir(), 'mesh-usage-'), childEnv), now);
   } catch {
-    return { issue: 'unavailable' };
+    return fail(tool, 'failed');
   }
 }

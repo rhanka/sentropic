@@ -7,6 +7,7 @@
 - `autostart` shows a permission code: ten characters, one use, 14 days. No page asks for it yet. It also shows the name of a pairing it saved, and says when Remote returns at login only.
 - A returned share keeps every right it had, answers to question cards included. The end date of a site only pauses an automatic agent.
 - `h2a remote status` shows the version, the start time and the site of the agent, and how many shares came back.
+- `accounts` reads the present answers of agy, Claude Code and Codex. A reading that fails says why in a few words. The MCP tool is named `cluster_mesh_accounts`.
 - The `comments` and `feedbacks` modules accept cluster-mesh 0.60.
 
 ## 0.59.0
