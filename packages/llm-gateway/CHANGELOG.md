@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.26.6
+
+- Accept auth-hono 0.20 in the optional session authentication peer range.
+
 ## 0.26.5
 
 - Relicense the package under Apache-2.0 and include the release notice.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.58.1
+
+- Accept auth-hono 0.20 and auth-ui 0.10 as optional peers.
+
 ## 0.58.0
 
 - The workstation `accounts` command records declared subscription usage by account and window. Local MCP clients can read the roster after the owner grants access.
