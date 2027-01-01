@@ -78,4 +78,4 @@
   - [x] Reproduce the missing CLI entry point and bearer refusal with local tests.
   - [x] Wire the CLI to profile discovery and the existing consent ceremony.
   - [x] Read the active enrollment in the interactive and automatic Remote start paths.
-  - [ ] Verify isolated enrollment, renewal, and replacement against the in-memory site.
+  - [x] Verify isolated enrollment, renewal, and replacement against the in-memory site.

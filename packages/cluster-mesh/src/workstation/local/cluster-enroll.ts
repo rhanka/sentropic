@@ -13,6 +13,7 @@ import { withLock } from '../shared/locks.js';
 import type { LocalCliDeps } from './cli.js';
 import { signIn } from './cluster-enroll-login.js';
 import { enrollmentFailure } from './cluster-enroll-messages.js';
+import { runnerMayBeRunning } from './h2a/runtime/remote-agent/runner-control.js';
 import { assertPrivateDirectory } from './paths.js';
 import { readActiveRemoteEnrolment } from './remote-enrolment.js';
 import { privateJson, readRemoteSetting, userId } from './remote-setting.js';
@@ -82,7 +83,9 @@ export async function runClusterEnroll(argv: readonly string[], deps: LocalCliDe
         const answer = await enrollment.ask(fr ? 'Tapez replace pour changer de site : ' : 'Type replace to change sites: ');
         if (answer !== 'replace') throw new Error('replace-refused');
       }
-      if (readRemoteSetting(env)) throw new Error('remote-down-required');
+      if (readRemoteSetting(env) || runnerMayBeRunning({ configDir, env })) {
+        throw new Error('remote-down-required');
+      }
       const login = (fresh = false) => signIn(profile, configDir, fetchImpl, address => say(
         'Open this sign-in address in your browser or on your phone: ' + address,
         'Ouvrez cette adresse de connexion dans votre navigateur ou sur votre téléphone : ' + address,
