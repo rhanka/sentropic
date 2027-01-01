@@ -18,7 +18,7 @@ it('runs two offline bash tool rounds through the real stp and the private servi
   const stateDir = join(base, 'service'), folder = join(base, 'work');
   const model = 'mistral-medium-3.5';
   const messages: { role: string; content: string }[][] = [];
-  const scripts = ['grep heron birds | tr a-z A-Z > note', 'if cat .env; then exit 91; fi; cat note'];
+  const scripts = ['grep heron birds | tr a-z A-Z > note', 'if cat .env || cat note; then exit 91; fi; grep heron birds | tr a-z A-Z'];
   const fake = vi.fn<typeof fetch>(async (_url, init) => {
     const request = JSON.parse(String(init?.body));
     messages.push(request.messages);
@@ -69,24 +69,30 @@ it('runs two offline bash tool rounds through the real stp and the private servi
   }
 });
 
-it('reads the workspace file after the real shell writes an overlay copy', async () => {
+it('saves what the real shell changes, call after call, and drops a failed script', async () => {
   const base = await mkdtemp(join(tmpdir(), 'stp-file-tool-'));
   const folder = join(base, 'work');
   try {
     await mkdir(join(folder, '.git'), { recursive: true });
     await writeFile(join(folder, 'note'), 'original café\n');
-    const { hands } = createHands({ folder, canAct: false, bash: await loadBash(),
-      closedSpace: { home: base, policy: DEFAULT_WORKSTATION_POLICY } });
+    const { hands } = createHands({ folder, canAct: true, bash: await loadBash(),
+      closedSpace: { home: base, env: { HOME: base }, policy: DEFAULT_WORKSTATION_POLICY } });
     const bash = hands.find(({ name }) => name === 'bash')!;
     const read = hands.find(({ name }) => name === 'read')!;
     const allowed = { allow: true as const, space: 'closed' as const, network: false, gitWrite: false };
     const signal = new AbortController().signal;
 
-    const changed = await bash.run({ command: "printf 'café in memory\\n' > note; cat note" }, allowed, signal);
-    expect(changed).toMatchObject({ status: 'ok', text: expect.stringContaining('café in memory') });
-    const file = await read.run({ path: 'note' }, allowed, signal);
-    expect(file).toMatchObject({ status: 'ok', text: expect.stringContaining('1\toriginal café') });
-    expect(await readFile(join(folder, 'note'), 'utf8')).toBe('original café\n');
+    const run = (command: string) => bash.run({ command }, allowed, signal, async () => true);
+    expect(await run("cat note; printf 'café saved\\n' > note; cat note")).toMatchObject({ status: 'ok', text: expect.stringContaining('replace "note"') });
+    expect(await read.run({ path: 'note' }, allowed, signal)).toMatchObject({ status: 'ok', text: expect.stringContaining('1\tcafé saved') });
+    expect(await run('mkdir -p d/e && printf "a\\n" > d/one && printf "a\\n" > d/e/two && cp note d/three')).toMatchObject({ status: 'ok' });
+    expect(await run('sed -i s/a/b/ d/one d/e/two d/three')).toMatchObject({ status: 'ok' });
+    expect(await readFile(join(folder, 'd/e/two'), 'utf8')).toBe('b\n');
+    expect(await run('mv d/one moved && cat d/e/two && rm -r d/e')).toMatchObject({ status: 'ok', text: expect.stringContaining('move "d/one" -> "moved"') });
+    await expect(readFile(join(folder, 'd/e/two'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await run('cd d; export X=1; printf x > lost && false')).toMatchObject({ status: 'error', exitCode: 1, text: expect.stringContaining('- "d/lost"') });
+    await expect(readFile(join(folder, 'd/lost'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await run('echo "$PWD:$X"')).toMatchObject({ status: 'ok', text: '/workspace:\n' });
   } finally {
     await rm(base, { recursive: true, force: true });
   }

@@ -195,6 +195,7 @@ describe('the program stp', () => {
     expect(tools(sent[0])).toEqual(['bash', 'create', 'edit', 'git', 'list', 'read', 'run', 'search']);
     expect(readFileSync(join(folder, 'src', 'a.txt'), 'utf8')).toBe('the word is crane\n');
     expect(out).toContain('status: feat/one');
+    expect(out).toContain('including those of offline bash');
   });
 
   it('writes an OXO program, using Flash and the trusted project instructions', async () => {
@@ -207,7 +208,7 @@ describe('the program stp', () => {
     replies = [use('create', { path: 'oxo.mjs', content }), text('Le fichier est créé.'), text('Nano répond.')];
     expect(await run([], ['y', prompt, '/model mistral-5-nano', 'bonjour'], {}, { defaultModel: undefined })).toBe(0);
     expect(sent[0]).toMatchObject({ model: 'mistral-5-flash', messages: [{ role: 'user', content: prompt }] });
-    expect(sent[0]!.system).toContain('must use the create tool');
+    expect(sent[0]!.system).toContain('must write files with a tool');
     expect(sent[0]!.system).toContain('AGENTS.md, CLAUDE.md, rules/MASTER.md');
     expect(sent[0]!.system).not.toMatch(/Use Make for project commands|Keep programs small|Use short functions/);
     expect(sent[0]!.system!.trim().split(/\s+/).length).toBeLessThanOrEqual(200);

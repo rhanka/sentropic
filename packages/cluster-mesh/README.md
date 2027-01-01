@@ -1334,7 +1334,7 @@ the byte twice. The page still controls when it can send a key.
 
 Launch stp with `h2a run stp`. Enter the Mistral API key at its hidden prompt or with `/key` in the pane. The detached llm-gateway service uses an encrypted keyring under the stp state directory and stays up while any stp client or request is active. The service shuts down after the configured idle period once both are gone. Use `/model` to choose from the exact Mistral API models.
 
-The pane's bash tool reads the workspace, runs without network access and keeps writes in memory. Use the Git tool for repository history. The pane records tool results in the session journal.
+The pane's bash tool reads the workspace and runs without network access. In auto mode a script that exits with zero saves up to 32 changes: text files, moves, deletions and new folders; a script that fails saves nothing. Elsewhere, and for turns that the owner did not type, its writes are dropped at the end of each call. Use the Git tool for repository history. The pane records tool results in the session journal.
 
 Launch the conductor with `h2a run stp` and pass `--conductor` to the stp profile in the main clone on Linux. Give the current pane the conductor seat through Swarm. A previous address cannot start reviews.
 Use `${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/stp/config.json` and separate UTF-8 briefs of at most 65,536 bytes. Own each regular file, use mode 0600 and avoid symbolic and hard links.

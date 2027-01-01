@@ -214,6 +214,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     if (conductor) screen.line('notice', parts.offlineBash === false ? TEXTS.conductorReads : TEXTS.conductorOn);
     else if (env.H2A_NATIVE_PTY_SESSION !== undefined) screen.line('notice', parts.sandboxedShell ? TEXTS.paneAuto : parts.offlineBash === false ? TEXTS.paneReadOnly : TEXTS.paneReads);
     else if (parts.absent !== null) screen.line('warning', TEXTS.readOnly(parts.absent, parts.offlineBash !== false));
+    else if (parts.sandboxedShell && request.do === 'talk' && (request.approval ?? 'auto') === 'auto') screen.line('notice', TEXTS.autoWrites);
     screen.line('notice', TEXTS.helpHint);
     const recording = memory?.state();
     if (recording?.on === false) screen.line('notice', TEXTS.memoryOff(recording.why));
