@@ -99,6 +99,7 @@
   - [x] Let the first press of the sign-out settle before the second one in its unit test.
   - [x] Await each count of the kept texts in the browser gate, on the clock of the test process.
   - [x] Name the button that erases a returned text after what it does, in both languages.
+  - [x] Finish a pending sign-out from an open page that the site refuses, as at the start, with its test.
 
 - [ ] **Lot 10 — Final validation**
   - [ ] CI green: `validate-remote`, database shards (105 and 47), manifests, `test-instance`, instance image.

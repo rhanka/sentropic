@@ -187,9 +187,11 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
     }
   };
   const showOfflineSignedOut = () => { mounted = undefined; renderCard('account.signOutOffline', false, true); };
+  // The site refuses an open page that still has a sign-out to finish: the same path as at the start, under the same card.
+  const finishRefused = () => { showOfflineSignedOut(); void settle({ kind: 'unauthenticated' }); };
   const mount = (session: RemoteShellSessionInfo, person?: string, keptDrafts?: KeptDrafts) => {
     offlineCard = undefined;
-    mounted = mountRemoteShell(root, session, fetchFn, options, kept, storage, person, keptDrafts, showOfflineSignedOut, tryErase, (chrome) => {
+    mounted = mountRemoteShell(root, session, fetchFn, options, kept, storage, person, keptDrafts, showOfflineSignedOut, finishRefused, tryErase, (chrome) => {
       eraseHost = chrome;
       showEraseFailure(eraseFailed);
     });
@@ -269,6 +271,7 @@ function mountRemoteShell(
   person: string | undefined,
   keptDrafts: KeptDrafts | undefined,
   onOfflineSignOut: () => void,
+  onRefusedSignOut: () => void,
   tryErase: () => Promise<boolean>,
   putEraseNotice: (chrome: HTMLElement) => void,
 ): { dispose(): void } {
@@ -382,7 +385,7 @@ function mountRemoteShell(
         const clearing = keptDrafts ? keptDrafts.markUnauthorized() : kept.clearCopies();
         remote?.clearDrafts();
         await clearing;
-        endSession();
+        endSession(readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY) ? onRefusedSignOut : undefined);
         return;
       }
       // Two questions can cross: the answer to the older one says nothing of now.
@@ -426,7 +429,7 @@ function mountRemoteShell(
     enrollment?.dispose(); remote?.dispose(); remote = undefined;
     if (disposeShell) shell.dispose();
   }
-  function endSession() { if (disposed || signedOut) return; signedOut = true; teardown(true); redirectToLogin(root); }
+  function endSession(next = () => redirectToLogin(root)) { if (disposed || signedOut) return; signedOut = true; teardown(true); next(); }
   let signOutBusy = false;
   async function performSignOut(fromConfirm: boolean): Promise<boolean> {
     if (signOutBusy || disposed || signedOut) return false;
@@ -439,7 +442,7 @@ function mountRemoteShell(
       if (reply.ok) { clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY); endSession(); return false; }
       if (kept.isInstalled() && (reply.status === undefined || reply.status >= 500)) {
         if (person) recordPendingSignOut({ person, sessionEndsAt: session.expiresAt }, storage, REMOTE_PENDING_SIGNOUT_KEY);
-        if (!disposed && !signedOut) { signedOut = true; teardown(true); onOfflineSignOut(); }
+        endSession(onOfflineSignOut);
         return false;
       }
       logoutFailedOn = links;

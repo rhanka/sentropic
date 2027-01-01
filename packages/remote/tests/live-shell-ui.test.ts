@@ -1101,6 +1101,40 @@ test('a pending sign-out on a refused session is sent once more and its mark goe
   }
 });
 
+test('an open page that the site refuses finishes a pending sign-out before the sign-in', async (t) => {
+  const fixture = desktopFixture();
+  const storage = fixture.window.localStorage as unknown as Storage;
+  const kept = openKeptStore({ installed: true, backend: createMemoryBackend(), channel: null, now: () => 5_000, storage });
+  let sessionStatus = 200;
+  let logoutStatus = 503;
+  let logouts = 0;
+  const fetchImpl: typeof fetch = async (url) => {
+    if (url === '/auth/logout') { logouts += 1; return new Response(null, { status: logoutStatus }); }
+    return sessionStatus === 200 ? Response.json(sessionOk) : new Response(null, { status: sessionStatus });
+  };
+  const shell = await bootstrapRemoteShell(fixture.root, { ...fixture, fetchImpl, kept, storage, now: () => 5_000 });
+  t.after(async () => { shell.dispose(); kept.close(); await fixture.window.happyDOM.close(); });
+  fixture.sockets[0].ready();
+
+  // Another window of the app signed out, and the site has not recorded it yet.
+  const mark = { person: await remotePersonMark(sessionOk.tenantId, sessionOk.userId), sessionEndsAt: sessionOk.expiresAt };
+  recordPendingSignOut(mark, storage, REMOTE_PENDING_SIGNOUT_KEY);
+  sessionStatus = 401;
+  fixture.sockets[0].handlers.close({ code: 4401 });
+  await flow();
+  assert.equal(logouts, 1);
+  assert.deepEqual(readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY), mark);
+  assert.equal(fixture.root.querySelector('[role=alert]')?.textContent, messages['account.signOutOffline'].en);
+  assert.deepEqual(fixture.redirects, []);
+
+  logoutStatus = 401;
+  button(fixture.root, 'Try again').click();
+  await flow();
+  assert.equal(logouts, 2);
+  assert.equal(readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY), null);
+  assert.deepEqual(fixture.redirects, ['/auth/login']);
+});
+
 test('browser tab sign-out erases shared kept storage', async (t) => {
   const backend = createMemoryBackend();
   const person = await remotePersonMark(sessionOk.tenantId, sessionOk.userId);
