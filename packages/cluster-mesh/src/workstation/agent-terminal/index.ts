@@ -16,7 +16,7 @@ import { createMessages } from './messages/index.js';
 import { createMessageHands } from './messages/hands.js';
 import { gatewayIdleMs } from './models/config.js';
 import { createModels, type Models } from './models/index.js';
-import { lackingPeers, peersMessage } from './peers.js';
+import { lackingPeers, peersMessage, reinstallCommand } from './peers.js';
 import type { CreateAgent } from './session/agent.js';
 import { createLoop } from './session/loop.js';
 import { masked } from './session/mask.js';
@@ -60,7 +60,7 @@ export function branchOf(root: string): string | null {
 
 /**
  * chat-core is an optional peer, so the other users of cluster-mesh do not install it, or keep an older one.
- * Before 0.3.7, `createAgentSession` ignores `maxRounds` and `maxTokens` without a word: the limits of stp would not hold.
+ * Before the version that `stpPeers` requires, `createAgentSession` ignores `maxRounds` and `maxTokens` without a word: the limits of stp would not hold.
  */
 export async function loadAgent(): Promise<CreateAgent> {
   // The number first: 0.3.4 has no `agent` entry at all.
@@ -98,7 +98,11 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
     // The lists of models and accounts work in any folder; a conversation needs one that stp accepts.
     const works = script || request.do === 'talk';
     const bash = works ? await loadBash().catch(() => undefined) : undefined;
-    if (works && !bash) screen.line('notice', [TEXTS.bashMissing, ...(lacking.length > 0 ? [peersMessage(lacking)] : [])].join('\n'));
+    // A Bash that passes the version check but does not load is reinstalled with the command of its own line.
+    if (works && !bash) {
+      const reinstall = lackingPeers(['@sentropic/bash']).length === 0 ? [reinstallCommand('@sentropic/bash')] : [];
+      screen.line('notice', [TEXTS.bashMissing, ...reinstall, ...(lacking.length > 0 ? [peersMessage(lacking)] : [])].join('\n'));
+    }
     const hands = works ? createHands({ folder, canAct, single: conducts, closedSpace: { home, env }, ...(bash && { bash }) }) : null;
     const store = works ? createSessionStore({ folder, env }) : null;
     const createAgent = works ? options.createAgent ?? await loadAgent() : null;
