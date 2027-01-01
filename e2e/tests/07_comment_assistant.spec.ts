@@ -50,14 +50,9 @@ test.describe('Comment assistant', () => {
     await menuButton.click();
     const threadList = widget.locator('div.max-h-56');
     const targetThread = threadList.locator('button').filter({ hasText: label }).first();
-    if (await targetThread.isVisible().catch(() => false)) {
-      await targetThread.click();
-      return;
-    }
-    const firstThread = threadList.locator('button').first();
-    if (await firstThread.isVisible().catch(() => false)) {
-      await firstThread.click();
-    }
+    // The list loads after the picker opens: wait for the thread instead of skipping the click.
+    await expect(targetThread).toBeVisible({ timeout: 10_000 });
+    await targetThread.click();
   }
 
   test.use({ storageState: USER_A_STATE });
