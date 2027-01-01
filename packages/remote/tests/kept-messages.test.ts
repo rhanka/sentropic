@@ -8,8 +8,9 @@ import {
 import {
   REMOTE_DRAFT_EXPIRE_MS, REMOTE_DRAFT_MAX_BYTES, REMOTE_DRAFT_MAX_SESSIONS,
   REMOTE_PENDING_SIGNOUT_KEY, arrivedInThread, createKeptDrafts, draftBook,
-  messageKeyDigest, remotePersonMark, sessionDigest, type KeptMessageRecord,
+  messageKeyDigest, remotePersonMark, restoredArrivalCheck, sessionDigest, type KeptMessageRecord,
 } from '../src/ui/chat/drafts.ts';
+import { flow, mockDigest } from './fixtures/ui/site.ts';
 import { commands, type Reach } from '../src/ui/chat/commands.ts';
 import type { CatalogueRow } from '../src/catalogue/read-model.ts';
 import type { Message } from '../src/ui/chat/model.ts';
@@ -44,7 +45,8 @@ function fakeStorage(): Storage {
   };
 }
 
-test('browser tab keeps nothing and terminal drafts never touch kept storage', async () => {
+test('browser tab keeps nothing and terminal drafts never touch kept storage', async (t) => {
+  mockDigest(t);
   const backend = createMemoryBackend();
   const tabKept = openKeptStore({ installed: false, backend, channel: null, now: () => 1_000 });
   const tabDrafts = createKeptDrafts({ kept: tabKept, now: () => 1_000 });
@@ -64,14 +66,20 @@ test('browser tab keeps nothing and terminal drafts never touch kept storage', a
   const book = draftBook(() => {}, { kept: appDrafts, titleOf: () => 'Build review' });
   const entry = book.of('node-1', baseRow);
   assert.equal(entry.terminal.kept, undefined, 'terminal field has no persistence hooks');
-  entry.terminal.text = 'sudo secret-command';
+  const terminal = commands(baseRow.sid, fetch, mockTerminal(), entry.terminal, () => ({
+    state: 'live', capabilities: undefined, requests: 0, waiting: false, turn: undefined,
+  }), () => {}, () => {});
+  terminal.edit('sudo secret-command');
+  terminal.dispose();
   await appDrafts.flushAll();
   assert.equal(backend.data.texts.size, 0);
   // Owner never holds an email address, and texts never hold raw session identifiers.
   const owner = backend.data.owner.get('current') as { displayName: string | null };
   assert.equal(owner.displayName, null);
   entry.conversation.kept!.edited('conversation message');
+  await flow();
   await appDrafts.flushAll();
+  assert.equal(backend.data.texts.size, 1);
   const raw = JSON.stringify([...backend.data.texts.entries()]);
   for (const secret of ['node-1', 'session-1', 'inc-1', 'rev-1']) assert.equal(raw.includes(secret), false, secret);
   appDrafts.dispose();
@@ -206,10 +214,18 @@ test('arrivedInThread distinguishes messages sent before vs after the send momen
   const before = [mkUser('user:t1', 'continue', 5_000), mkAssistant('assistant:t1', 'done')];
   assert.equal(await arrivedInThread(before, { text: 'continue', leftAt: 10_000, afterDigest: anchor }), false);
   assert.equal(await arrivedInThread([mkAssistant('assistant:t2', 'continue')], { text: 'continue', leftAt: 10_000 }), false);
-  assert.equal(await arrivedInThread([mkUser('user:old', 'continue', 9_999)], { text: 'continue', leftAt: 10_000 }), false);
-  assert.equal(await arrivedInThread([mkUser('user:new', 'continue', 10_000)], { text: 'continue', leftAt: 10_000 }), true);
+  const replayed = [mkUser('user:old', 'continue', 25_000)];
+  assert.equal(await arrivedInThread(replayed, { text: 'continue', leftAt: 10_000 }), false);
+  assert.equal(await arrivedInThread(replayed, { text: 'continue', leftAt: 10_000, afterDigest: anchor }), false);
   assert.equal(await arrivedInThread([...before, mkUser('user:t2', 'continue', 10_100)], { text: 'continue', leftAt: 10_000, afterDigest: anchor }), true);
   assert.equal(await arrivedInThread([mkUser('user:first', 'hello', 10_100)], { text: 'hello', leftAt: 10_000, wasEmpty: true }), true);
+  const record = { text: 'continue', leftAt: 10_000, afterDigest: anchor };
+  const check = restoredArrivalCheck();
+  assert.equal(await check(before, record), false);
+  assert.equal(check([...before], record), undefined);
+  before[1].version = '2';
+  assert.ok(check(before, record));
+  assert.equal(await check([...before, mkUser('user:new', 'continue', 10_100)], record), true);
 });
 
 function tracedBackend() {
@@ -241,7 +257,8 @@ function mockTerminal(submit: Reach['submit'] = () => false): Reach {
   };
 }
 
-test('direct HTTP send writes left transaction-complete before fetch, falls back on refusal, and settles', async () => {
+test('direct HTTP send writes left transaction-complete before fetch, falls back on refusal, and settles', async (t) => {
+  mockDigest(t);
   const { backend, log } = tracedBackend();
   const person = await remotePersonMark('tenant-1', 'user-1');
   const digest = await sessionDigest('node-1', baseRow);
@@ -263,31 +280,32 @@ test('direct HTTP send writes left transaction-complete before fetch, falls back
   }), () => {}, () => {});
 
   ctrl.edit('Direct message'); ctrl.send('Direct message');
-  await new Promise((r) => setTimeout(r, 10));
+  await flow();
   assert.ok(log.indexOf('tx:complete') >= 0 && log.indexOf('tx:complete') < log.findIndex((e) => e.startsWith('fetch:')));
   assert.equal(backend.data.texts.size, 0, 'applied settles and removes record');
 
   nextStatus = 403;
   ctrl.edit('Refused message'); ctrl.send('Refused message');
-  await new Promise((r) => setTimeout(r, 10));
+  await flow();
   const afterRefusal = backend.data.texts.get('remote-draft:' + digest) as KeptMessageRecord;
   assert.deepEqual([afterRefusal?.state, afterRefusal?.text], ['draft', 'Refused message']);
 
   nextStatus = 500;
   ctrl.edit('Uncertain message'); ctrl.send('Uncertain message');
-  await new Promise((r) => setTimeout(r, 10));
+  await flow();
   assert.equal((backend.data.texts.get('remote-draft:' + digest) as KeptMessageRecord)?.state, 'left');
   ctrl.takeBack();
 
   refusing = true; backend.setRefuseWrites(true); nextStatus = 200;
   const fetchesBefore = log.filter((e) => e.startsWith('fetch:')).length;
   ctrl.edit('Fallback message'); ctrl.send('Fallback message');
-  await new Promise((r) => setTimeout(r, 10));
+  await flow();
   assert.equal(log.filter((e) => e.startsWith('fetch:')).length, fetchesBefore + 1);
   ctrl.dispose(); keptDrafts.dispose(); store.close();
 });
 
-test('terminal send writes left transaction-complete before submit, falls back on refusal, and settles', async () => {
+test('terminal send writes left transaction-complete before submit, falls back on refusal, and settles', async (t) => {
+  mockDigest(t);
   const { backend, log } = tracedBackend();
   const person = await remotePersonMark('tenant-1', 'user-1');
   const digest = await sessionDigest('node-1', baseRow);
@@ -309,22 +327,110 @@ test('terminal send writes left transaction-complete before submit, falls back o
   }), () => {}, () => {});
 
   ctrl.edit('Terminal hello'); ctrl.send('Terminal hello');
-  await new Promise((r) => setTimeout(r, 10));
+  await flow();
   assert.ok(log.indexOf('tx:complete') >= 0 && log.indexOf('tx:complete') < log.indexOf('submit:Terminal hello'));
   lastDone!('sent');
-  await new Promise((r) => setTimeout(r, 10));
+  await flow();
   assert.equal(backend.data.texts.size, 0, 'sent settles and deletes kept record');
 
   ctrl.edit('Terminal busy'); ctrl.send('Terminal busy');
-  await new Promise((r) => setTimeout(r, 10));
+  await flow();
   lastDone!('refused', 'session-busy');
-  await new Promise((r) => setTimeout(r, 10));
+  await flow();
   assert.equal((backend.data.texts.get('remote-draft:' + digest) as KeptMessageRecord)?.state, 'draft');
 
   refusing = true; backend.setRefuseWrites(true);
   ctrl.edit('Terminal fallback'); ctrl.send('Terminal fallback');
-  await new Promise((r) => setTimeout(r, 10));
+  await flow();
   assert.ok(log.includes('submit:Terminal fallback'));
   ctrl.dispose(); keptDrafts.dispose(); store.close();
 });
 
+
+test('the send deadline leaves a stalled write behind without restoring the answered message', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const backend = createMemoryBackend();
+  const store = openKeptStore({ installed: true, backend, channel: null, now: () => 5_000 });
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const attempted = Promise.withResolvers<void>();
+  const drafts = createKeptDrafts({ kept: {
+    ...store,
+    async putText(key, value, guard, count, accept, signal) {
+      started.resolve();
+      await release.promise;
+      const result = await store.putText(key, value, guard, count, accept, signal);
+      attempted.resolve();
+      return result;
+    },
+  }, now: () => 5_000, schedule: () => () => {} });
+  await drafts.sync('person', 90_000);
+  const digest = await sessionDigest('node-1', baseRow);
+  const draft = { text: 'Send despite storage', kept: {
+    edited() {},
+    markLeft: (text: string, _after?: string, _empty?: boolean, signal?: AbortSignal) =>
+      drafts.markLeft(digest, text, 'Build review', undefined, true, signal),
+    settled: () => drafts.settle(digest, 'applied', '', 'Build review'),
+  } };
+  let sends = 0;
+  const ctrl = commands(baseRow.sid, async (_url, init) => {
+    sends++;
+    return Response.json({ inputId: new Headers(init?.headers).get('Idempotency-Key'), disposition: 'applied' });
+  }, mockTerminal(), draft, () => ({
+    state: 'live', capabilities: { literalInput: 'installed-qualified', readyForInput: true, revision: 4 },
+    requests: 0, waiting: false, turn: undefined,
+  }), () => {}, () => {});
+  t.after(() => { ctrl.dispose(); drafts.dispose(); store.close(); });
+
+  ctrl.send(draft.text);
+  await started.promise;
+  t.mock.timers.tick(499);
+  assert.equal(sends, 0);
+  t.mock.timers.tick(1);
+  await flow();
+  assert.equal(sends, 1);
+  assert.equal(draft.text, '');
+  release.resolve();
+  await attempted.promise;
+  assert.equal(backend.data.texts.size, 0);
+});
+
+test('file text waits for the kept write before submit and an attachment receipt settles it after remount', async () => {
+  const mark = Promise.withResolvers<boolean>();
+  const marked = Promise.withResolvers<void>();
+  const submitted = Promise.withResolvers<void>();
+  const settled: string[] = [];
+  const draft: import('../src/ui/chat/drafts.ts').Draft = { text: 'Read this', kept: {
+    edited() {},
+    markLeft() { marked.resolve(); return mark.promise; },
+    settled(outcome) { settled.push(outcome); },
+  } };
+  const files: import('../src/ui/chat/files.ts').FileOffer = { revision: 4, maxFiles: 4, maxBytes: 10 * 1024 * 1024, types: ['text'] };
+  const context = () => ({
+    state: 'live' as const, capabilities: { literalInput: 'unavailable', readyForInput: true, revision: 4 },
+    requests: 0, waiting: false, turn: undefined, plain: true, files: { ...files, types: [...files.types] },
+  });
+  const current = context();
+  const terminal = mockTerminal(() => { submitted.resolve(); return true; });
+  const ctrl = commands(baseRow.sid, async () => Response.json(
+    { file: 'f'.repeat(22), name: 'readme.txt' }, { status: 201 },
+  ), terminal, draft, () => current, () => {}, () => {});
+  await ctrl.addFiles([new File(['content'], 'readme.txt')], {} as Document);
+  let didSubmit = false;
+  void submitted.promise.then(() => { didSubmit = true; });
+  ctrl.send(draft.text);
+  await marked.promise;
+  assert.equal(didSubmit, false);
+  mark.resolve(true);
+  await submitted.promise;
+  ctrl.dispose();
+
+  draft.sent = { doubt: true, fileEpoch: 7 };
+  Object.assign(draft.deliveries!.at(-1)!, { status: 'unconfirmed', expected: 'Read this (attached: readme.txt )' });
+  const remounted = commands(baseRow.sid, fetch, terminal, draft, () => current, () => {}, () => {});
+  Object.assign(remounted.delivery!, { status: 'applied', echo: 'user:receipt' });
+  remounted.restoreAttachmentReceipt();
+  assert.equal(draft.text, '');
+  assert.deepEqual(settled, ['applied']);
+  remounted.dispose();
+});
