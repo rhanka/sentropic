@@ -43,14 +43,14 @@
 - [x] **Lot 1 — Site without an end**
   - [x] `REMOTE_V1_EXPIRES_AT` is optional; a given value keeps its rules.
   - [x] The link names the end of the pairing when the site has none.
-- [ ] **Lot 2 — Workstation**
-  - [ ] The end of the site only pauses an automatic agent.
-  - [ ] A returned share keeps every right it had.
+- [x] **Lot 2 — Workstation**
+  - [x] The end of the site only pauses an automatic agent.
+  - [x] A returned share keeps every right it had.
   - [x] `autostart` writes the pairing file, for a listed site only.
   - [x] `autostart` replaces an agent started by hand and reopens Remote after `down`, never after `kill`.
   - [x] Service `sentropic-remote`, with commands to stop and remove it.
   - [x] Permission code: one use, 14 days, stored only.
   - [x] `status` shows the agent version, its start time, the site and the returned shares.
 - [ ] **Lot 3 — Release 0.60.0 and final validation**
-  - [ ] README, changelog, version lines and locks.
+  - [x] README, changelog, version lines and locks.
   - [ ] Draft pull request; cluster-mesh and remote jobs green on GitHub.
