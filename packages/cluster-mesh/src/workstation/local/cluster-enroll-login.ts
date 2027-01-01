@@ -50,8 +50,8 @@ export async function signIn(
         throw new Error('sign-in-callback-invalid');
       }
       // Use the same receiver and issuer checks as a local browser callback.
-      await globalThis.fetch(callback, { redirect: 'error', signal: prompt.signal });
-      return receiver.code;
+      await fetchImpl(callback, { redirect: 'error', signal: AbortSignal.timeout(15_000) });
+      return await receiver.code;
     });
     const code = await (pasted ? Promise.race([receiver.code, pasted]) : receiver.code);
     prompt.abort();

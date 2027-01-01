@@ -1,5 +1,6 @@
 import { RemoteProfileError } from '../profile/schema.js';
 import { SentropicPublishError } from '../enrolment-client/publish-errors.js';
+import { LockTimeoutError } from '../shared/locks.js';
 
 const messages: Record<string, readonly [string, string]> = {
   'terminal-required': ['Enrollment requires an interactive terminal.', 'L’inscription exige un terminal interactif.'],
@@ -35,7 +36,10 @@ const messages: Record<string, readonly [string, string]> = {
     'Le site a renvoyé une demande d’inscription invalide.'],
   'ceremony-poll-outcome-invalid': ['The site returned an invalid enrollment status.',
     'Le site a renvoyé un état d’inscription invalide.'],
-  'remote-pairing-invalid': ['The current enrollment record is invalid.', 'Le dossier d’inscription actuel est invalide.'],
+  'remote-pairing-invalid': ['The current enrollment record is invalid. Remove enrolment-record.json from the configuration directory, then run the command again.',
+    'Le dossier d’inscription actuel est invalide. Supprimez enrolment-record.json du dossier de configuration, puis relancez la commande.'],
+  'remote-home-required': ['Enrollment requires an absolute home or state directory.',
+    'L’inscription exige un dossier personnel ou d’état absolu.'],
   'remote-file-unsafe': ['An existing enrollment file is unsafe.', 'Un fichier d’inscription existant n’est pas sûr.'],
   'expired': ['The site profile expired.', 'Le profil du site a expiré.'],
   'untrusted': ['The site profile did not match its trust requirements.', 'Le profil du site ne satisfait pas aux exigences de confiance.'],
@@ -46,12 +50,21 @@ export function enrollmentFailure(error: unknown, fr: boolean): string {
   const message = error instanceof Error ? error.message : '';
   const http = /(?:^enrolment-http-|\bHTTP )([1-5][0-9]{2})\b/.exec(message);
   if (http) return pick(`The enrollment request received HTTP ${http[1]}.`, `La demande d’inscription a reçu une réponse HTTP ${http[1]}.`);
+  if (error instanceof LockTimeoutError) {
+    return pick('Another enrollment is running for this workstation.',
+      'Une autre inscription est en cours pour ce poste de travail.');
+  }
   const key = error instanceof RemoteProfileError ? error.reason : (error as NodeJS.ErrnoException | null)?.code ?? message;
   const known = Object.hasOwn(messages, key) ? messages[key] : undefined;
   if (known) return pick(...known);
   if (error instanceof SentropicPublishError) {
+    // Only the loopback receiver running out of time means the person did not finish in time;
+    // a slow or unreachable authorization server is a network failure, never an expired sign-in.
     if (error.code === 'timeout') return pick(...messages['sign-in-expired']!);
-    if (message.includes('network error')) return pick('Sign-in failed because of a network error.', 'La connexion a échoué à cause d’une erreur réseau.');
+    if (error.code === 'discovery' || error.code === 'token' || message.includes('network error')) {
+      return pick('The sign-in service could not be reached; check the network and try again.',
+        'Le service de connexion est injoignable ; vérifiez le réseau et réessayez.');
+    }
     return pick('The authorization server refused sign-in.', 'Le serveur d’autorisation a refusé la connexion.');
   }
   if (error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError')) {
