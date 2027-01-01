@@ -504,10 +504,10 @@ test('the migration Job probes are executed end to end by a real-database witnes
     'an all-skipped database run cannot read green: the pass count is pinned');
   const fixture = new URL('./fixtures/migration-job-pg.ts', import.meta.url);
   const witnessText = readFileSync(witness, 'utf8') + '\n' + readFileSync(fixture, 'utf8');
-  // The witness applies all four reviewed files in the Job's order as the
+  // The witness applies all five reviewed files in the Job's order as the
   // non-superuser migration login and executes the per-role probes plus the
   // barrier guard on real connections.
-  for (const marker of ['step-up-schema.sql', 'audit-schema.sql', 'asMigration',
+  for (const marker of ['step-up-schema.sql', 'audit-schema.sql', 'session-revocations.sql', 'asMigration',
     'ensurePlatformRoles', 'reconcile_unmatched_intents',
     'remote_purge_expired_stepup_jtis', "payload->>'reason' = 'reconciled-no-outcome'",
     'reconciliation caller rejected', 'extractFingerprintSql']) {
@@ -521,7 +521,7 @@ test('the migration Job probes are executed end to end by a real-database witnes
     'make test-remote-db is the entry point for the real-database witness');
 });
 
-test('the migration Job is the single executable owner of all four reviewed SQL files', () => {
+test('the migration Job is the single executable owner of all five reviewed SQL files', () => {
   const sql = new URL('../deploy/sql/', import.meta.url);
   // The enrollment store follows the control and audit schemas.
   assert.ok(existsSync(new URL('step-up-schema.sql', sql)), 'the step-up SQL is carried verbatim from the server branch');
@@ -535,14 +535,14 @@ test('the migration Job is the single executable owner of all four reviewed SQL 
   assert.match(auditSchema, /run_state = 'running'/u);
   assert.match(auditSchema, /fenced_through_generation >= p_current_generation - 1/u);
 
-  // The generator carries all four reviewed files, keyed by their own names, in
+  // The generator carries all five reviewed files, keyed by their own names, in
   // dependency order: the step-up migration creates remote.v1_control_state,
   // which the audit reconciler reads.
   const generator = read('../sql/kustomization.yaml') as unknown as { configMapGenerator: unknown };
   assert.deepEqual(generator.configMapGenerator,
-    [{ name: 'remote-sql', files: ['step-up-schema.sql', 'audit-schema.sql', 'enrollment.sql', 'identity-tenancy.sql'] }]);
+    [{ name: 'remote-sql', files: ['step-up-schema.sql', 'audit-schema.sql', 'enrollment.sql', 'identity-tenancy.sql', 'session-revocations.sql'] }]);
 
-  // The Job applies all four mounted files in the same order and names the server
+  // The Job applies all five mounted files in the same order and names the server
   // branch as the content owner of the step-up file, so first provisioning
   // needs no manual application with the owner credential.
   const job = read('base/migration-job.yaml');
@@ -555,6 +555,11 @@ test('the migration Job is the single executable owner of all four reviewed SQL 
     'the step-up migration is applied before the audit schema');
   assert.ok(script.indexOf('/sql/audit-schema.sql') < script.indexOf('/sql/enrollment.sql'));
   assert.ok(script.indexOf('/sql/enrollment.sql') < script.indexOf('/sql/identity-tenancy.sql'));
+  assert.ok(script.includes('/sql/session-revocations.sql'), 'the Job applies the session-revocation migration');
+  assert.ok(script.indexOf('/sql/identity-tenancy.sql') < script.indexOf('/sql/session-revocations.sql'),
+    'the session-revocation migration runs last, on the schema the step-up migration creates');
+  assert.match(script, /remote_purge_expired_session_revocations/u);
+  assert.match(script, /session-revocation grants verified/u);
   // The identity tables are read-only for the application and closed to the writer.
   assert.match(script, /\[ "\$\$identity" = "4" \]/u);
   for (const statement of ['INSERT INTO', 'DELETE FROM', 'TRUNCATE']) {
@@ -580,7 +585,9 @@ test('the migration Job is the single executable owner of all four reviewed SQL 
   // The latch is rewritten in place by remote_app and never deleted, and the
   // consumed-proof table has no DELETE either: the purge function is the only
   // deletion path.
-  for (const statement of ['DELETE FROM remote.v1_control_state', 'TRUNCATE remote.v1_control_state', 'DELETE FROM remote.step_up_jti']) {
+  for (const statement of ['DELETE FROM remote.v1_control_state', 'TRUNCATE remote.v1_control_state', 'DELETE FROM remote.step_up_jti',
+    'UPDATE remote.site_session_revocations SET expires_at_ms = 0 WHERE false', 'DELETE FROM remote.site_session_revocations',
+    'TRUNCATE remote.site_session_revocations']) {
     assert.ok(script.includes(statement), 'missing app probe: ' + statement);
   }
 });

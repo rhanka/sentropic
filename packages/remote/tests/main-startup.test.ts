@@ -182,6 +182,29 @@ test('should require the operator UTC bound and pin the live-auth allowlists (BL
   );
 });
 
+test('live auth refuses construction without an application database credential', () => {
+  const readCredential = (path: string) => {
+    if (path.endsWith('/REMOTE_DB_URL')) return '';
+    if (/\/(REMOTE_SESSION_KEY|REMOTE_REFRESH_NONCE_KEY)$/u.test(path)) {
+      return Buffer.alloc(32, 1).toString('base64');
+    }
+    return readFakeCredential(path);
+  };
+  const config = readMondayServerConfig(mondayEnv(), { readCredential, now: () => nowMs });
+  const construct = (reader: typeof readCredential) => createMondayRemoteRuntime(config, {
+    useLiveAuth: true,
+    readCredential: reader,
+    auditSink: { isReady: () => true, append: async () => {} },
+    stepUpJtiStore: { isReady: () => true, consumeOnce: async () => true },
+    controlStateStore: new InMemoryControlStateStore(),
+  });
+  assert.throws(() => construct(readCredential), { message: 'Invalid Remote database credential' });
+  assert.throws(() => construct((path) => {
+    if (path.endsWith('/REMOTE_DB_URL')) throw new Error('not projected');
+    return readCredential(path);
+  }), { message: /^Remote credential unavailable: .*REMOTE_DB_URL$/u });
+});
+
 test('serving requires configured auth and keeps emergency stops reachable without an audit writer', async (t) => {
   const clock = new Clock();
   clock.advance(nowMs);

@@ -7,15 +7,18 @@
 # Job cannot drift from them.
 #
 # Ownership split (r4, post-merge): first application has one executable
-# owner — this Job. It applies the four reviewed files from `deploy/sql` in
+# owner — this Job. It applies the five reviewed files from `deploy/sql` in
 # dependency order: the step-up / control-state migration
 # (`remote.step_up_jti`, `remote.v1_control_state`, the two restricted
 # maintenance functions and their grants), carried verbatim from the server
 # branch `feat/remote-monday-server` (`packages/remote/deploy/sql/step-up-schema.sql`
 # there; content stays server-owned), runs first because the audit reconciler
 # reads `remote.v1_control_state`; then this branch's own `audit-schema.sql`,
-# followed by `enrollment.sql` and `identity-tenancy.sql` for Cluster Mesh. The
-# probes below verify the objects and privileges with real connections and fail closed if anything is missing.
+# followed by `enrollment.sql` and `identity-tenancy.sql` for Cluster Mesh, and
+# finally `session-revocations.sql` (durable logout revocations in the
+# `remote` schema the step-up migration creates). The probes below verify
+# the objects and privileges with real connections and fail closed if
+# anything is missing.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -31,7 +34,7 @@ metadata:
 spec:
   backoffLimit: 0
   # A bounded overall deadline: the probes are local catalog reads and the
-  # apply is four small files, so ten minutes is generous. Without it a Job
+  # apply is five small files, so ten minutes is generous. Without it a Job
   # whose database is unreachable at connect time would retry forever.
   activeDeadlineSeconds: 600
   # The finished Job and its credential-projecting pod spec persist for 24
@@ -130,12 +133,12 @@ spec:
                   "/* neighbor-fingerprint */ select md5(coalesce(string_agg(x, ',' order by x), '')) from (select n.nspname || '.' || c.relname || ':' || c.relkind::text as x from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit', 'cm_identity') and c.relkind in ('r', 'v', 'm', 'S', 'f') union all select n.nspname || '.' || c.relname || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod) from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit', 'cm_identity') and c.relkind in ('r', 'v', 'm', 'S', 'f') and a.attnum > 0 and not a.attisdropped union all select n.nspname || '.' || c.relname || ':owner=' || o.rolname || ':acl=' || coalesce(c.relacl::text, '-') from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_roles o on o.oid = c.relowner where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit', 'cm_identity') and c.relkind in ('r', 'v', 'm', 'S', 'f') union all select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit', 'cm_identity') union all select n.nspname || '.' || p.proname || ':owner=' || o.rolname || ':acl=' || coalesce(p.proacl::text, '-') || ':args=' || p.proargtypes::text || ':argnames=' || coalesce(array_to_string(p.proargnames, ','), '-') || ':src=' || md5(coalesce(p.prosrc, '')) || ':bin=' || md5(coalesce(p.probin::text, '')) from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_roles o on o.oid = p.proowner where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit', 'cm_identity')) t"
               }
               neighbor_before="$$(neighbor_fingerprint)"
-              # One executable owner: this Job applies the four reviewed files in
+              # One executable owner: this Job applies the five reviewed files in
               # dependency order — the step-up / control-state migration first
               # (carried verbatim from feat/remote-monday-server), then the
-              # audit schema whose reconciler reads the control row, then enrollment
-              # and the identity tables.
-              for script in /sql/step-up-schema.sql /sql/audit-schema.sql /sql/enrollment.sql /sql/identity-tenancy.sql; do
+              # audit schema whose reconciler reads the control row, then enrollment,
+              # the identity tables, and the durable session revocations.
+              for script in /sql/step-up-schema.sql /sql/audit-schema.sql /sql/enrollment.sql /sql/identity-tenancy.sql /sql/session-revocations.sql; do
                 printf 'applying %s\n' "$$script"
                 psql "$$migration_url" -v ON_ERROR_STOP=1 -q -f "$$script"
               done
@@ -232,11 +235,14 @@ spec:
               # must never be deleted: a role that could empty it would erase the
               # kill and quarantine record. The consumed-proof table has no
               # DELETE either: the purge function is the only deletion path.
-              # Probe the three refusals.
+              # Probe the destructive statements.
               app_url="$$(cat "$$APP_URL_FILE")"
               for statement in 'DELETE FROM remote.v1_control_state' \
                                'TRUNCATE remote.v1_control_state' \
-                               'DELETE FROM remote.step_up_jti'; do
+                               'DELETE FROM remote.step_up_jti' \
+                               'UPDATE remote.site_session_revocations SET expires_at_ms = 0 WHERE false' \
+                               'DELETE FROM remote.site_session_revocations' \
+                               'TRUNCATE remote.site_session_revocations'; do
                 expect_denied "$$app_url" "$$statement"
               done
               # Verify the actual app connection can read the service list and lock a request.
@@ -258,6 +264,25 @@ spec:
               expect_denied "$$app_url" "UPDATE cm_identity.cm_workspace_members SET role = 'admin'"
               printf 'identity grants verified\n'
               printf 'control-state grants verified\n'
+
+              # Durable session revocations: the table exists and is owned by
+              # remote_owner, and remote_app holds SELECT/INSERT/UPDATE only
+              # (the DELETE/TRUNCATE refusals ran above) — deletion runs
+              # exclusively through the owner purge function, which the
+              # application may execute. The audit writer holds nothing.
+              revocations="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                "select count(*) from pg_tables where schemaname = 'remote' and tablename = 'site_session_revocations'")"
+              [ "$$revocations" = "1" ] || { printf 'session-revocation migration incomplete: %s of 1 table present\n' "$$revocations" >&2; exit 1; }
+              revocation_matrix="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                "select count(*) from (values ('select', not has_table_privilege('remote_app', 'remote.site_session_revocations', 'SELECT')), ('insert', not has_table_privilege('remote_app', 'remote.site_session_revocations', 'INSERT')), ('update', has_table_privilege('remote_app', 'remote.site_session_revocations', 'UPDATE')), ('delete', has_table_privilege('remote_app', 'remote.site_session_revocations', 'DELETE')), ('truncate', has_table_privilege('remote_app', 'remote.site_session_revocations', 'TRUNCATE')), ('owner', pg_get_userbyid((select relowner from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'remote' and c.relname = 'site_session_revocations')) <> 'remote_owner'), ('writer-select', has_table_privilege('remote_audit_writer', 'remote.site_session_revocations', 'SELECT')), ('writer-insert', has_table_privilege('remote_audit_writer', 'remote.site_session_revocations', 'INSERT')), ('writer-delete', has_table_privilege('remote_audit_writer', 'remote.site_session_revocations', 'DELETE')), ('writer-execute', has_function_privilege('remote_audit_writer', 'remote.remote_purge_expired_session_revocations(bigint)', 'EXECUTE'))) violations(name, holds) where holds")"
+              [ "$$revocation_matrix" = "0" ] || { printf 'session-revocation grants do not hold\n' >&2; exit 1; }
+              expect_denied "$$writer_url" 'SELECT site_session_id FROM remote.site_session_revocations LIMIT 0'
+              expect_denied "$$writer_url" 'SELECT remote.remote_purge_expired_session_revocations(0)'
+              if ! psql "$$app_url" -v ON_ERROR_STOP=1 -tA -c 'SELECT remote.remote_purge_expired_session_revocations(0)' >/dev/null 2>&1; then
+                printf 'remote_app cannot execute remote.remote_purge_expired_session_revocations(bigint)\n' >&2
+                exit 1
+              fi
+              printf 'session-revocation grants verified\n'
 
               # r4 D4: remote_app holds EXECUTE on both maintenance functions.
               if ! psql "$$app_url" -v ON_ERROR_STOP=1 -tA -c 'SELECT remote.remote_purge_expired_stepup_jtis()' >/dev/null 2>&1; then

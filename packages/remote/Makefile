@@ -60,7 +60,7 @@ REMOTE_PAGE = $(REMOTE_PAGE_VERIFY) node_modules/@sentropic/chat-ui
 REMOTE_STANDALONE = $(REMOTE_SERVER_TOOLS); $(REMOTE_PAGE)
 REMOTE_SERVER_TOOLS = set -eu; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
 	npm ci --no-audit --no-fund --loglevel=error >/dev/null; mesh=/cluster-mesh; $(REMOTE_BRIDGE_SOURCES); \
-	mkdir .auth; cp -R /auth-hono/dist /auth-hono/package.json .auth/; rm -rf node_modules/@sentropic/auth-hono; ln -s ../../.auth node_modules/@sentropic/auth-hono
+	mkdir .auth; cp -R /auth-hono/dist /auth-hono/package.json /auth-hono/assets .auth/; rm -rf node_modules/@sentropic/auth-hono; ln -s ../../.auth node_modules/@sentropic/auth-hono
 # The bridge uses type stripping. Emit the pinned trunk entry point and declarations
 # in scratch space. The mesh package gates typecheck it and packed Remote consumes
 # the same commit through the real public export without this source condition.
@@ -188,17 +188,17 @@ REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
 REMOTE_REPOSITORY_TESTS := tests/repository/ci-workflow.repo-test.ts
 # The migration file includes real crash and lease waits. Keep it apart
 # from the heartbeat fault campaign, and keep copy on its old/new pair.
-REMOTE_DB_migration := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts
+REMOTE_DB_migration := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts tests/session-revocation-pg.test.ts
 REMOTE_DB_heartbeat := tests/migration-job-heartbeat-pg.test.ts tests/migration-job-linkquery-pg.test.ts
 REMOTE_DB_TESTS := $(REMOTE_DB_migration) $(REMOTE_DB_heartbeat)
 # Node applies the timeout to the whole file. The six server crash cases
 # include a real 60 s database lock on top of the real lease waits.
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
-REMOTE_DB_EXPECTED_PASS := 144
+REMOTE_DB_EXPECTED_PASS := 150
 ifeq ($(REMOTE_DB_SHARD),migration)
 REMOTE_DB_TESTS := $(REMOTE_DB_migration)
-REMOTE_DB_EXPECTED_PASS := 97
+REMOTE_DB_EXPECTED_PASS := 103
 else ifeq ($(REMOTE_DB_SHARD),heartbeat)
 REMOTE_DB_TESTS := $(REMOTE_DB_heartbeat)
 REMOTE_DB_EXPECTED_PASS := 47

@@ -224,6 +224,7 @@ function mountRemoteShell(
 
   let disposed = false;
   let signedOut = false;
+  let logoutNeedsConfirmation = false;
   let probeSeq = 0;
   let probeAnswered = 0;
   let authReprobeCancel: (() => void) | undefined;
@@ -265,7 +266,8 @@ function mountRemoteShell(
     void probeSession(fetchFn).then((probe) => {
       if (disposed || signedOut) return;
       if (probe.kind === 'unauthenticated') {
-        endSession();
+        // Logout can close the socket and reject this cookie before persisting revocation.
+        if (!logoutNeedsConfirmation) endSession();
         return;
       }
       // Two questions can cross: the answer to the older one says nothing of now.
@@ -307,9 +309,11 @@ function mountRemoteShell(
   }
   // Whether it failed: the session then stays open, and the menu says so.
   async function signOut(): Promise<boolean> {
+    logoutNeedsConfirmation = true;
     // The answer leads to the sign-in: the page goes there itself, and this request does not.
+    // A 401 says that this session is already over.
     const left = await fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin', redirect: 'manual' })
-      .then((res) => res.ok || res.type === 'opaqueredirect', () => false);
+      .then((res) => res.ok || res.type === 'opaqueredirect' || res.status === 401, () => false);
     if (left) endSession();
     return !left;
   }

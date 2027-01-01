@@ -276,6 +276,12 @@ assets and read-only session probe and send a stop. New logins, data and
 reopening wait for the claim. Health probes stay available. Each retry keeps the boot ID and the
 observed predecessor. A lost reply cannot supersede its own worker.
 
+If the revocation store fails or times out, a valid owner cookie can still load
+the shell and its assets, read the minimal `/auth/session` response marked
+`verified: false`, and submit `POST /api/v1/kill` from the exact site origin.
+Sign-out can still be retried. Other routes return 503 for that cookie, including
+new browser WebSocket upgrades. A known revocation invalidates the cookie for Stop.
+
 The next heartbeat starts two seconds after the previous request. Checkout
 and execution share a 1.5 second monotonic deadline. A failed attempt discards its
 connection and retries once immediately with a fresh clock sample. Only a
