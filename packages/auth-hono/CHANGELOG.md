@@ -2,7 +2,7 @@
 
 ## 0.20.1
 
-- List the OAuth connections of the signed-in user when the Node server hands over an empty body stream. A list request that carries a body is still refused.
+- List the OAuth connections of the signed-in user when the Node server hands over an empty body stream. A list request that carries a body is still refused, and each refusal now names the rule it applied.
 
 ## 0.20.0
 

@@ -48,9 +48,14 @@ const listen = async () => {
   servers.push(server);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const post = (path: string, body?: string, headers: Record<string, string> = {}) =>
+  const post = (path: string, body?: string | Uint8Array<ArrayBuffer>, headers: Record<string, string> = {}) =>
     fetch(base + path, { method: 'POST', body, headers: { origin, cookie: 'token', ...headers } });
   return { post, store };
+};
+
+const refused = async (response: Response, reason: string) => {
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ error: 'invalid_request', error_description: reason });
 };
 
 describe('OAuth connections over a Node server', () => {
@@ -64,8 +69,11 @@ describe('OAuth connections over a Node server', () => {
 
   it('refuses a list request that carries a body or a query', async () => {
     const { post, store } = await listen();
-    expect((await post('/connections', '{}')).status).toBe(400);
-    expect((await post('/connections?all=1')).status).toBe(400);
+    const byteOrderMark = new Uint8Array([0xef, 0xbb, 0xbf]);
+    for (const body of ['{}', ' ', byteOrderMark]) {
+      await refused(await post('/connections', body), 'Listing connections takes no request body.');
+    }
+    await refused(await post('/connections?all=1'), 'A connection request takes no query string.');
     expect(store.list).not.toHaveBeenCalled();
   });
 
@@ -73,8 +81,10 @@ describe('OAuth connections over a Node server', () => {
     const { post, store } = await listen();
     expect((await post('/connections/cut', JSON.stringify(key))).status).toBe(204);
     expect(store.cut).toHaveBeenCalledWith(user.id, key);
-    expect((await post('/connections/cut')).status).toBe(400);
-    expect((await post('/connections/cut', JSON.stringify({ ...key, all: true }))).status).toBe(400);
+    const rule = 'Cutting a connection takes exactly "client" (text) and "resource" (text or null).';
+    await refused(await post('/connections/cut'), rule);
+    await refused(await post('/connections/cut', JSON.stringify({ ...key, all: true })), rule);
+    await refused(await post('/connections/cut', JSON.stringify({ ...key, resource: 1 })), rule);
     expect(store.cut).toHaveBeenCalledTimes(1);
   });
 
