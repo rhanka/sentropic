@@ -1069,12 +1069,13 @@ export class LocalAccountTransportService {
         || await this.isPublicRecordRemoved(record)
         || !(await this.isPublicRecordOwnerClaimValid(record))
       ) continue;
+      const expiresAt = record.providerId === 'mistral-key' ? (JSON.parse(await this.keyring.getSecret(`sentropic-llm-mesh:${accountId}:envelope`) ?? '{}') as Partial<CredentialEnvelope>).expiresAt : undefined;
       accounts.push({
         accountId: record.accountId,
         ...(record.accountLabel ? { accountLabel: record.accountLabel } : {}),
         providerId: record.providerId,
-        status: record.providerId === 'mistral-key' && this.requiresReauth(record.account) ? 'reauth_required' : record.status,
-        ...(record.providerId === 'mistral-key' && record.account.expiresAt ? { expiresAt: record.account.expiresAt } : {}),
+        status: this.isCredentialExpired({ expiresAt }) ? 'reauth_required' : record.status,
+        ...(expiresAt ? { expiresAt } : {}),
         createdAt: record.createdAt,
         updatedAt: record.updatedAt,
       });

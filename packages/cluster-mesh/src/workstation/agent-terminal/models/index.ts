@@ -53,8 +53,7 @@ export function createModels(options: ModelsOptions): Models {
         await gateway.importKey(key, signal, expiresAt);
         signal?.throwIfAborted();
       } catch (cause) {
-        const words = connectionText();
-        const accounts = await gateway.accounts().catch(() => null);
+        const words = connectionText(), accounts = await gateway.accounts().catch(() => null);
         const saved = !accounts ? words.saveUnknown : accountNotice(accounts[0], words, words.saveNone);
         throw new ModelProblem(`${connectionFailure(cause, words)} ${saved}`, { cause });
       }

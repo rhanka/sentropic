@@ -103,7 +103,7 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
   constructor(options: MistralVibeEnrollmentOptions = {}) {
     const send = options.fetchFn ?? fetch;
     this.fetchFn = (url, init) => {
-      const signal = AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(10_000)]);
+      const signal = (AbortSignal as typeof AbortSignal & { any(signals: AbortSignal[]): AbortSignal }).any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(10_000)]);
       return send(url, { ...init, redirect: 'error', signal }).catch(() => { throw new MistralSignInError('network', 'Mistral Vibe sign-in network request failed'); });
     };
     this.sleepFn = options.sleep ?? defaultSleep;
