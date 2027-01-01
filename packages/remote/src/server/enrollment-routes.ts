@@ -8,7 +8,7 @@ import {
   ENROL_APPROVE_PURPOSE as approve, ENROL_DENY_PURPOSE as deny,
 } from '@sentropic/cluster-mesh/node-enrolment';
 import type { LiveAuth } from '../auth/site-login-live.ts';
-import { clientProfilePath, siteConnection, siteConnectionPath, type VerifiedClientProfile } from '../config/client-profile.ts';
+import { clientProfilePath, siteConnection, siteConnectionPath, type WorkstationRegistration } from '../config/client-profile.ts';
 import type { RemoteConfig } from '../config/startup.ts';
 import { remoteMounts, type StepUpGatePort } from '../ports/remote.ts';
 import { stepUpDonePath } from './control-routes.ts';
@@ -26,13 +26,13 @@ const hasRequiredUsages = (usages: readonly string[]) =>
 type WorkstationSignIn = 'verified' | 'refused' | 'issuer-unavailable';
 
 /** The workstation registration is the public OAuth client configured for this site. */
-function workstationSignIn(profile?: VerifiedClientProfile) {
-  if (!profile) return async (): Promise<WorkstationSignIn> => 'refused';
-  const { issuer, audience, oauthClientId } = JSON.parse(profile.bytes);
+function workstationSignIn(registration?: WorkstationRegistration) {
+  if (!registration) return async (): Promise<WorkstationSignIn> => 'refused';
+  const { issuer, audience, clientId } = registration;
   const jwksUrl = issuer.replace(/\/+$/u, '') + '/.well-known/jwks.json';
   return async (authorization: string, subject: string): Promise<WorkstationSignIn> => {
     const token = /^Bearer ([^\s]+)$/i.exec(authorization)?.[1];
-    if (!token || typeof audience !== 'string' || !audience) return 'refused';
+    if (!token) return 'refused';
     let keys: Parameters<typeof verifyWithJwks>[1]['keys'];
     try {
       const response = await fetch(jwksUrl, { redirect: 'error', signal: AbortSignal.timeout(5_000) });
@@ -44,7 +44,7 @@ function workstationSignIn(profile?: VerifiedClientProfile) {
     }
     try {
       const claims = await verifyWithJwks(token, { keys, verification: { iss: issuer, aud: audience }, allowedAlgorithms: ['EdDSA'] });
-      const verified = typeof claims.exp === 'number' && claims.sub === subject && claims.client_id === oauthClientId &&
+      const verified = typeof claims.exp === 'number' && claims.sub === subject && claims.client_id === clientId &&
         claims.cnf === undefined;
       return verified ? 'verified' : 'refused';
     } catch {
@@ -54,13 +54,13 @@ function workstationSignIn(profile?: VerifiedClientProfile) {
 }
 
 export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin: string,
-  siteLogin: SiteLoginAdapter, auth: LiveAuth, gate: StepUpGatePort, clientProfile?: VerifiedClientProfile,
+  siteLogin: SiteLoginAdapter, auth: LiveAuth, gate: StepUpGatePort, workstation?: WorkstationRegistration,
   profile: RemoteConfig['profile'] = 'production') {
   const { authority, serialized } = enrollment;
   const router = createRouter({ authority, publicOrigin });
   const json = (status: number, code: string) => Response.json({ code }, { status });
   const bounded = bodyLimit({ maxSize: 4096 });
-  const verifyWorkstationSignIn = workstationSignIn(clientProfile);
+  const verifyWorkstationSignIn = workstationSignIn(workstation);
 
   for (const path of [remoteMounts.enrollment + '/*', '/api/v1/enrollment/*']) {
     app.use(path, async (c, next) => {
@@ -70,8 +70,8 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
   }
 
   app.get(clientProfilePath, () => {
-    if (!clientProfile) return json(404, 'profile-unavailable');
-    return new Response(clientProfile.bytes, {
+    if (!workstation) return json(404, 'profile-unavailable');
+    return new Response(workstation.profile(), {
       headers: {
         'content-type': 'application/json; charset=utf-8',
         'cache-control': 'no-store',
@@ -138,7 +138,7 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
             input.instances?.length || !hasRequiredUsages(input.usages)) {
           return json(400, 'invalid-request');
         }
-        if (clientProfile && bearer === null) return json(401, 'workstation-sign-in-refused');
+        if (workstation && bearer === null) return json(401, 'workstation-sign-in-refused');
         if (bearer !== null) {
           const signIn = await verifyWorkstationSignIn(bearer, input.userId);
           if (signIn === 'issuer-unavailable') return json(503, signIn);

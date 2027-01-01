@@ -28,6 +28,7 @@ const configKeys = new Set([
   'REMOTE_OIDC_ISSUER',
   'REMOTE_OIDC_CLIENT_ID',
   'REMOTE_OIDC_REDIRECT_URI',
+  'REMOTE_WORKSTATION_CLIENT_ID',
   'REMOTE_MAX_ENROLMENT_AGE_DAYS',
   'REMOTE_ENROLMENT_USAGES_ENABLED',
   'REMOTE_MAX_STEP_UP_PROOF_AGE',
@@ -106,6 +107,8 @@ export interface RemoteConfig extends RemoteAuthorityBinding {
   readonly oidcIssuer: string;
   readonly oidcClientId: string;
   readonly oidcRedirectUri: string;
+  /** Public OAuth client of the workstations. Without it the site publishes no workstation profile. */
+  readonly workstationClientId?: string;
   readonly ownerUserId: string;
   readonly pinnedNodeId: string;
   readonly v1ExpiresAt?: string;
@@ -232,6 +235,9 @@ function readEnrolmentUsagesEnabled(env: Environment): readonly RemoteEnrolmentU
   }
   return Object.freeze([...items] as RemoteEnrolmentUsage[]);
 }
+
+/** An OAuth client identifier: printable ASCII without spaces. */
+export const workstationClientId = /^[\x21-\x7e]{1,256}$/u;
 
 const clusterIdentifier = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
@@ -393,6 +399,12 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     invalid('REMOTE_OIDC_REDIRECT_URI', 'must identify a canonical callback under the tier login mount');
   }
 
+  const oidcClientId = required(env, 'REMOTE_OIDC_CLIENT_ID');
+  const workstation = env.REMOTE_WORKSTATION_CLIENT_ID;
+  if (workstation !== undefined && (!workstationClientId.test(workstation) || workstation === oidcClientId)) {
+    invalid('REMOTE_WORKSTATION_CLIENT_ID', 'must be 1 to 256 printable ASCII characters, other than REMOTE_OIDC_CLIENT_ID');
+  }
+
   const age = env.REMOTE_MAX_ENROLMENT_AGE_DAYS ?? '90';
   const maxEnrolmentAgeDays = Number(age);
   if (!/^[0-9]+$/u.test(age) || maxEnrolmentAgeDays < 7 || maxEnrolmentAgeDays > 365) {
@@ -456,8 +468,9 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     tenantId,
     publicOrigin,
     oidcIssuer,
-    oidcClientId: required(env, 'REMOTE_OIDC_CLIENT_ID'),
+    oidcClientId,
     oidcRedirectUri,
+    ...(workstation !== undefined && { workstationClientId: workstation }),
     ownerUserId,
     pinnedNodeId: pinnedNode,
     ...(v1ExpiresAt !== undefined && { v1ExpiresAt }),
