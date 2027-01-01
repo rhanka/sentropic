@@ -73,7 +73,7 @@ function runInFreshDirectory(file: string, prefix: string, env: NodeJS.ProcessEn
 
 export async function collect(tool: Exclude<Tool, 'vibe'>, binding: Binding, cursor: number,
   home: string, uid: number, now: () => number, env: NodeJS.ProcessEnv, stateDir: string): Promise<Report> {
-  if (tool === 'codex') return collectCodex(home, uid, now(), binding.since, cursor);
+  if (tool === 'codex') return collectCodex(home, uid, now, binding.since, cursor);
   const childEnv: NodeJS.ProcessEnv = { HOME: home, PATH: env.PATH ?? `${join(home, '.local', 'bin')}:/usr/local/bin:/usr/bin:/bin`,
     NO_COLOR: '1', MUSE_NO_AUTO_UPDATE: '1', DISABLE_AUTOUPDATER: '1' };
   for (const [name, value] of Object.entries(env)) {

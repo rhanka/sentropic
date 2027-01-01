@@ -138,7 +138,7 @@ const openAiToolChoice = (choice: GenerateRequest['toolChoice']): unknown =>
     : choice;
 
 const toWireMessage = (message: LlmMeshMessage): Record<string, unknown> => {
-  const content = typeof message.content === 'string'
+  const rawContent = typeof message.content === 'string'
     ? message.content
     : message.content
         .map((part): WireContentPart | null => {
@@ -151,6 +151,7 @@ const toWireMessage = (message: LlmMeshMessage): Record<string, unknown> => {
           return null;
         })
         .filter((part): part is WireContentPart => part !== null);
+  const content = Array.isArray(rawContent) && rawContent.length === 0 ? '' : rawContent;
   const wire: Record<string, unknown> = {
     role: message.role === 'developer' ? 'system' : message.role,
     content,
@@ -175,25 +176,45 @@ const textOf = (value: unknown): string | null =>
 const numOf = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
-const extractText = (payload: unknown): string => {
-  if (typeof payload === 'string') return payload;
-  if (!payload || typeof payload !== 'object') return '';
-  const record = payload as Record<string, unknown>;
-  const choices = record.choices;
-  if (!Array.isArray(choices) || choices.length === 0) return '';
-  const first = choices[0] as Record<string, unknown>;
-  const message = first.message;
+const extractContentParts = (content: unknown): { text: string; reasoning: string } => {
+  if (typeof content === 'string') return { text: content, reasoning: '' };
+  if (!Array.isArray(content)) return { text: '', reasoning: '' };
+  let text = '';
+  let reasoning = '';
+  for (const block of content) {
+    if (!block || typeof block !== 'object') continue;
+    const record = block as Record<string, unknown>;
+    if (record.type === 'text' && typeof record.text === 'string') {
+      text += record.text;
+    } else if (record.type === 'thinking' && Array.isArray(record.thinking)) {
+      for (const inner of record.thinking) {
+        if (!inner || typeof inner !== 'object') continue;
+        const entry = inner as Record<string, unknown>;
+        if (entry.type === 'text' && typeof entry.text === 'string') reasoning += entry.text;
+      }
+    }
+  }
+  return { text, reasoning };
+};
+
+const extractContent = (payload: unknown): { text: string; reasoning: string } => {
+  if (typeof payload === 'string') return { text: payload, reasoning: '' };
+  if (!payload || typeof payload !== 'object') return { text: '', reasoning: '' };
+  const choices = (payload as Record<string, unknown>).choices;
+  if (!Array.isArray(choices) || choices.length === 0) return { text: '', reasoning: '' };
+  const first = choices[0];
+  if (!first || typeof first !== 'object') return { text: '', reasoning: '' };
+  const message = (first as Record<string, unknown>).message;
   if (message && typeof message === 'object') {
-    const content = (message as Record<string, unknown>).content;
-    if (typeof content === 'string' && content) return content;
+    const parts = extractContentParts((message as Record<string, unknown>).content);
+    if (parts.text || parts.reasoning) return parts;
   }
-  const delta = first.delta;
-  if (typeof delta === 'string' && delta) return delta;
+  const delta = (first as Record<string, unknown>).delta;
+  if (typeof delta === 'string' && delta) return { text: delta, reasoning: '' };
   if (delta && typeof delta === 'object') {
-    const dContent = (delta as Record<string, unknown>).content;
-    if (typeof dContent === 'string' && dContent) return dContent;
+    return extractContentParts((delta as Record<string, unknown>).content);
   }
-  return '';
+  return { text: '', reasoning: '' };
 };
 
 const extractUsage = (payload: unknown): TokenUsage | undefined => {
@@ -346,10 +367,13 @@ export class MistralRuntimeClient implements MistralAdapterClient {
       const sseState: { sawCleanEnd?: boolean } = {};
       const toolCallIds = new Map<number, string>();
       for await (const raw of parseSseJson(response.body!, sseState)) {
-        const text = extractText(raw);
+        const { text, reasoning } = extractContent(raw);
         const usage = extractUsage(raw);
         const finish = rawFinishOf(raw);
         if (finish) rawFinish = finish;
+        if (reasoning) {
+          yield { type: 'reasoning_delta', data: { delta: reasoning, kind: 'summary' } };
+        }
         if (text) {
           sawText = true;
           yield { type: 'content_delta', data: { delta: text } };
@@ -418,7 +442,7 @@ export class MistralRuntimeClient implements MistralAdapterClient {
   async generate(request: GenerateRequest, context?: ProviderRuntimeContext): Promise<GenerateResponse> {
     const response = await this.post(request, context, 'application/json');
     const payload: unknown = await response.json();
-    const text = extractText(payload);
+    const { text } = extractContent(payload);
     const usage = extractUsage(payload);
     const rawId = payload && typeof payload === 'object'
       ? textOf((payload as Record<string, unknown>).id)
@@ -449,10 +473,12 @@ export class MistralRuntimeClient implements MistralAdapterClient {
       },
       text,
       toolCalls,
-      finishReason: toolCalls.length > 0 ? 'tool_calls'
-        : rawFinish === 'length' ? 'length'
-        : rawFinish === 'content_filter' ? 'content_filter'
-        : text ? 'stop' : 'unknown',
+      finishReason: terminalFinish({
+        sawToolCalls: toolCalls.length > 0,
+        rawFinish: rawFinish ?? undefined,
+        sawText: Boolean(text),
+        sawCleanEnd: true,
+      }),
       ...(usage ? { usage } : {}),
       ...(rawFinish ? { providerRawFinishReason: rawFinish } : {}),
     };

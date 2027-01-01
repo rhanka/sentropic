@@ -35,6 +35,13 @@ it('asks once before it lists a folder’s instruction paths', async () => {
   await desk.run();
   expect(desk.instructions).toBeUndefined();
   expect(isTrusted(desk.stateDir, desk.folder)).toBe(false);
+  expect(desk.out).toContain('Folder not trusted: its instructions and its settings are not used. To trust it, start stp in this folder in your own terminal and answer y.');
+  desk.out = '';
+  desk.parts = { env: { HOME: desk.base, LANG: 'fr_CA' } };
+  desk.typed = [''];
+  await desk.run();
+  expect(desk.out).toContain('Dossier non approuvé : ses instructions et ses réglages ne sont pas utilisés. Pour l’approuver, lancez stp dans ce dossier dans votre propre terminal et répondez y.');
+  desk.parts = {};
   desk.typed = ['y'];
   await desk.run();
   expect(desk.instructions).toEqual(['CLAUDE.md', 'rules/MASTER.md']);

@@ -1352,7 +1352,9 @@ the `node:sqlite` subpaths; `./workstation/*`, `./trunk`, and
 
 - `add|use|forget|rename <tool> "<name>"` registers and binds seats.
 - `refresh` measures every active tool and exits `3` when any active
-  tool could not be measured.
+  tool could not be measured. It prints one line on the error output as
+  soon as a tool is read, with the tools still being read; the listing
+  follows on the standard output.
 - `record <tool> "<name>" <period> <used percent> <observed ISO time>
   [reset ISO time]` stores a manual reading (for `agy`, prefix the
   period with `<gemini|claude-gpt>/`); `denied` and `login-required`
@@ -1404,6 +1406,8 @@ the byte twice. The page still controls when it can send a key.
 Connect with your Mistral subscription using `stp login` or `/login` in stp.
 For an API key, use the hidden prompt in `stp key` or `/key`.
 Use `stp models` or `/model` to see which Mistral models are ready.
+
+stp needs four optional peers of cluster-mesh: `@sentropic/chat-core`, `@sentropic/llm-mesh`, `@sentropic/llm-gateway` and `@sentropic/bash`. They stay optional because a server host of cluster-mesh installs only the ones it uses, and must share one llm-mesh copy with its gateway. When some are missing or too old, stp names all of them at start and prints the `npm install` command with exact versions. Without bash alone, it goes on without its shell. The oldest versions it accepts are in `stpPeers`, in the manifest.
 
 Launch stp with `h2a run stp`. The detached llm-gateway service uses an encrypted keyring under the stp state directory and stays up while any stp client or request is active. The service shuts down after the configured idle period once both are gone.
 

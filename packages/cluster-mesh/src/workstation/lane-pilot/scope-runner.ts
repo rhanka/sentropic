@@ -62,7 +62,7 @@ export function buildLaneScopeArgs(input: {
     unit,
     argv: [
       '--user', '--scope', `--slice=${LANE_SLICE}`, `--unit=${unit}`,
-      '-p', 'MemoryHigh=6G', '-p', 'MemoryMax=8G', '-p', 'MemorySwapMax=0',
+      '-p', 'MemoryMax=8G', '-p', 'MemorySwapMax=0',
       '-p', 'CPUQuota=300%', '-p', 'IOWeight=50', '-p', 'TasksMax=512',
       '-p', `RuntimeMaxSec=${runtimeSec}`,
       '--', 'nice', '-n', '19', input.bwrapBin ?? '/usr/bin/bwrap', ...input.bwrapArgs,

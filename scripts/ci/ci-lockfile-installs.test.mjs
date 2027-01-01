@@ -46,6 +46,20 @@ test('should allow only the exact verbatim h2a port files their npm payload stri
   assert.equal(violations(portFile, 'node scripts/ci/lock-authoring.mjs --write-locks').length, 1);
 });
 
+test('should allow stp to display its install command and still refuse to run one', () => {
+  const source = 'packages/cluster-mesh/src/workstation/agent-terminal/peers.ts', spec = 'packages/cluster-mesh/tests/workstation/agent-terminal/program.spec.ts';
+  const shown = "  const manager = path.split(/x/).includes('.pnpm') ? 'pnpm add' : 'npm install';", asserted = "expect(out).toContain('npm install one@1.2.3');";
+  assert.deepEqual(violations(source, shown), []);
+  assert.deepEqual(violations(spec, asserted), []);
+  assert.equal(violations('packages/cluster-mesh/src/workstation/agent-terminal/other.ts', shown).length, 1);
+  assert.equal(violations(source, asserted).length, 1);
+  for (const call of ["execSync('npm install a@1')", "const cmd = 'npm install a@1';\nexecSync(cmd)", "exec(\n// a\n// b\n// c\n// d\n'npm install a@1')",
+    "promisify(exec)('npm install a@1')", 'await execa`npm install a@1`', "runShell('npm install a@1')", "spawn('npm', ['install', 'a@1'])", "spawn('npx', ['a@1'])",
+    "expect(execSync('npm install a@1')).toBe('')", "expect(out).toContain('npm install a@1'); execSync('npm install b@1')"]) {
+    for (const file of [source, spec]) assert.equal(violations(file, call).length, 1, call);
+  }
+});
+
 test('should install tool graphs with npm ci and refuse uncommitted profiles', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lock-guard-'));
   try {

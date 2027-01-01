@@ -100,6 +100,7 @@ it('runs default shell calls on one guarded overlay without host writes or a net
         await volume.utimes('/workspace/src/note', new Date(0), new Date(0));
         await expect(volume.readFile('/workspace/src/note')).resolves.toBe('safe+memory');
         await volume.cp('/workspace/visible.txt', '/workspace/copy');
+        expect(readFileBuffer.mock.calls.map(([path]) => path)).not.toContain('/workspace/visible.txt');
         await volume.writeFile('/workspace/visible.txt', 'memory');
       }
       const stdout = await volume.readFile('/workspace/copy');
@@ -127,10 +128,10 @@ it('runs default shell calls on one guarded overlay without host writes or a net
     const command = 'cat visible.txt | grep original > /workspace/copy';
     expect(await hand.preview({ command })).toMatchObject({ asks: 'nothing', network: false });
     const signal = new AbortController().signal;
-    expect(await hand.run({ command }, allowed, signal)).toMatchObject({ status: 'ok', text: 'original' });
+    expect(await hand.run({ command }, allowed, signal))
+      .toMatchObject({ status: 'ok', text: expect.stringMatching(/^Offline bash writes nothing to disk[\s\S]*Discarded changes:[\s\S]*- "copy"[\s\S]*\noriginal$/) });
     expect(await hand.run({ command: 'rm visible.txt && mkdir visible.txt && ls visible.txt' }, allowed, signal))
-      .toMatchObject({ status: 'ok', text: 'new' });
-    expect(readFileBuffer.mock.calls.map(([path]) => path)).not.toContain('/workspace/visible.txt');
+      .toMatchObject({ status: 'ok', text: expect.stringMatching(/^Offline bash writes nothing to disk[\s\S]*Discarded changes:[\s\S]*- "visible\.txt\/new"[\s\S]*\nnew$/) });
     expect(await readFile(join(root, 'src', 'note'), 'utf8')).toBe('safe');
     expect(mounted).toBe(2);
     expect(await readFile(host, 'utf8')).toBe('original');

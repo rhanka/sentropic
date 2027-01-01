@@ -1,6 +1,7 @@
 import { day, hour, minute } from './model.js';
 import { countdown } from './reports.js';
 import type { projectAccounts } from './read.js';
+import type { Progress } from './refresh.js';
 
 const french: Record<string, string> = {
   ready: 'disponible', 'nearly empty': 'presque épuisé', empty: 'épuisé', unknown: 'inconnu',
@@ -28,6 +29,14 @@ const errors: Record<string, string> = {
   'Account monitor command failed': 'Échec de la commande de suivi des comptes.',
 };
 export const formatError = (message: string, locale: string) => isFrench(locale) ? errors[message] ?? message : message;
+
+/** One line for each step of a refresh. It names the tools only: one account of each is in place. */
+export function formatProgress(remaining: Parameters<Progress>[0], done: Parameters<Progress>[1], locale: string): string {
+  const fr = isFrench(locale);
+  const result = (measured: boolean) => measured ? (fr ? 'à jour' : 'up to date') : (fr ? 'pas de mesure à jour' : 'no current reading');
+  const waiting = remaining.length ? `${fr ? 'lecture en cours : ' : 'still reading: '}${remaining.join(', ')}` : '';
+  return [done && `${done.tool} · ${result(done.measured)}`, waiting].filter(Boolean).join(' · ');
+}
 
 export function formatAccounts(snapshot: ReturnType<typeof projectAccounts>, locale: string): string[] {
   const fr = isFrench(locale);

@@ -25,6 +25,8 @@ export function connectionText(env = process.env) {
     expired: text('The Mistral connection expired. Use /login to reconnect.', 'La connexion à Mistral a expiré. Relancez /login.'),
     refused: text('Mistral refused the connection. Use /login to reconnect.', 'Mistral a refusé la connexion. Relancez /login.'),
     network: text('Network connection lost.', 'Connexion réseau perdue.'), keyRefused: text('Mistral did not accept the key.', 'Mistral a refusé la clé.'),
+    unreadable: text('Mistral returned an unreadable answer. Use /login to reconnect.', 'Mistral a renvoyé une réponse illisible. Relancez /login.'),
+    http: (status: number) => text(`Mistral returned HTTP ${status}. Use /login to reconnect.`, `Mistral a renvoyé HTTP ${status}. Relancez /login.`),
     busy: text('Another request is running. Try again when the answer is finished.', 'Une autre demande est en cours. Réessayez quand la réponse sera terminée.'),
     failed: text('Mistral sign-in could not be completed.', 'La connexion à Mistral a échoué.'),
     savePresent: text('A Mistral connection is saved.', 'Une connexion Mistral est enregistrée.'),
@@ -33,6 +35,18 @@ export function connectionText(env = process.env) {
     confirm: text('Disconnect Mistral for this account? [y/N] ', 'Déconnecter Mistral pour ce compte ? [o/N] '), yes: french ? /^(o|oui)$/i : /^(y|yes)$/i,
     removed: text('Mistral disconnected.', 'Mistral déconnecté.'), removeFailed: text('Mistral sign-out failed.', 'La déconnexion de Mistral a échoué.'),
     terminal: text('Run stp logout in a terminal.', 'Lancez stp logout dans un terminal.'),
+  };
+}
+
+export function trustText(env = process.env) {
+  const french = inFrench(env);
+  return {
+    notTrusted: french
+      ? 'Dossier non approuvé : ses instructions et ses réglages ne sont pas utilisés. Pour l’approuver, lancez stp dans ce dossier dans votre propre terminal et répondez y.'
+      : TEXTS.notTrusted,
+    notTrustedConductor: french
+      ? 'Dossier non approuvé. Un conducteur ignore les instructions et les réglages du dépôt même dans un dossier approuvé.'
+      : TEXTS.notTrustedConductor,
   };
 }
 
@@ -67,14 +81,12 @@ export const TEXTS = {
   unknownWord: (word: string) => `Not understood: ${word}`,
   printNeedsText: '-p needs a text.',
   needsTerminal: (why: string) => `stp needs your terminal${why ? ` (${why})` : ''}. For a script: stp -p "text".`,
-  bashMissing: 'Offline bash is unavailable. Add the package @sentropic/bash@0.1.0-rc.0 beside cluster-mesh.',
+  bashMissing: 'Offline bash is unavailable. stp goes on without it.',
   readOnly: (why: string, bash = true) => `${bash ? 'Offline bash and read-only tools' : 'Read-only tools'}: ${why}. Memory and messages are off. If you are not inside an agent, for example in an old tmux session, remove that variable (unset NAME) and start stp again.`,
   continuationPrompt: '. ',
   interruptAgain: 'Ctrl-C again to leave.',
   stopped: 'Stopped.',
   failed: 'The turn failed.',
-  agentMissing: 'stp needs @sentropic/chat-core, which is not installed beside cluster-mesh.',
-  agentTooOld: (range: string, found: string) => `stp needs @sentropic/chat-core ${range}, but ${found} is installed beside cluster-mesh.`,
   compacted: 'The start of the conversation is a summary now.',
   cleared: 'New conversation. The previous one stays in: stp -r',
   unknownCommand: (name: string) => `Unknown command: /${name}. /help shows the commands.`,
@@ -87,7 +99,7 @@ export const TEXTS = {
       `${conductor.requests} calls, ${conductor.input} + ${conductor.output} tokens`] : [`commands: ${commands}`])].join(' | '),
 
   trustPrompt: (folder: string) => `Trust this folder? stp can follow its project instructions and use its choice of model.\n${folder}\n[y] yes  [Enter] no > `,
-  notTrusted: 'Folder not trusted: its instructions and its settings are not used.',
+  notTrusted: 'Folder not trusted: its instructions and its settings are not used. To trust it, start stp in this folder in your own terminal and answer y.',
   notTrustedConductor: 'Folder not trusted. A conductor ignores repository instructions and settings even in trusted folders.',
   instructionsAvailable: (files: readonly string[]) => `Trusted project instructions: ${files.join(', ')}`,
   continueOffer: (row: SessionRow) => `Last session: "${row.title}" (${day(row.updatedAt)})\n[c] continue  [Enter] new session > `,
