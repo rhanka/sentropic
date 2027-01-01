@@ -44,6 +44,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - **Exception process**: `STPA-EXn`, declared in `## Feedback Loop` with reason, impact and rollback before use.
 
 ## Feedback Loop
+- [x] Save up to 32 stp Bash changes per call after one check of all of them, with one question under `--ask`. Rollback: revert the stp Bash write commits together.
 - [x] Preserve Bash refusal messages, error codes and numeric exit statuses through the shell port.
 - [x] Report memory recording only after a confirmed write and downgrade after a failed write.
 - [x] Track and stop observed descendants of an approved host command and report unknown leftovers.

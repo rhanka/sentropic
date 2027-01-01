@@ -5,6 +5,7 @@ import type { OauthClientRecord } from './state-store-types.js';
 import type { OAuthContinuationCodec, OAuthContinuationState } from './state-codec.js';
 import { appendParams, oauthJsonError, redirectWithOAuthError } from './http-utils.js';
 import { issueAuthorizedCode } from './issue-authorized-code.js';
+import { isClientPolicyCurrent } from './client-policy.js';
 import { validateRedirectUri } from './redirect-utils.js';
 import { resolveOAuthAcr, resolveOAuthAmr, resolveOAuthSession } from './session-resolver.js';
 import { hasOfflineCoverage, isRefreshEligibleClient } from './offline-policy.js';
@@ -242,6 +243,9 @@ const resumeLoginContinuation = async (
 
   const client = await options.ports.oauthStateStore.findClient(payload.clientId);
   if (!client) return oauthJsonError(c, 400, 'invalid_request', 'Unknown OAuth client.');
+  if (!isClientPolicyCurrent(client, { now })) {
+    return oauthJsonError(c, 400, 'invalid_grant', 'The client is no longer authorized for this request.');
+  }
 
   const redirectError = validateRedirectUri(client, payload.redirectUri);
   if (redirectError) return oauthJsonError(c, 400, 'invalid_request', redirectError);
@@ -368,6 +372,9 @@ const validateAuthorizeRequest = async (
   }
 
   const state = c.req.query('state') ?? null;
+  if (!isClientPolicyCurrent(client, { now: ports.clock.now() })) {
+    return redirectWithOAuthError(redirectUri, 'invalid_grant', state, c.req.url, issuer);
+  }
   if (c.req.query('response_type') !== 'code') {
     return redirectWithOAuthError(redirectUri, 'unsupported_response_type', state, c.req.url, issuer);
   }

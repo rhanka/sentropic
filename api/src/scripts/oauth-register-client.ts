@@ -570,6 +570,12 @@ async function upsertClient(database: typeof db, values: OAuthClientRegistration
       set: {
         allowedScopes: values.allowedScopes,
         allowedUserIds: policy.allowedUserIds,
+        // Static registration takes ownership of the row: any metadata-document
+        // provenance from a previous managed life is cleared, so the row is
+        // spent (and listed) as a plain static client from now on.
+        clientMetadataCheckedAt: null,
+        clientMetadataDocumentDigest: null,
+        clientMetadataDocumentUrl: null,
         clientSecretHash: values.clientSecretHash,
         dpopBoundAccessTokens: values.dpopBoundAccessTokens,
         grantTypes: policy.grantTypes ?? values.grantTypes,

@@ -11,6 +11,7 @@ import { TOKEN_EXCHANGE_GRANT_TYPE } from './state-store-types.js';
 import { handleTokenExchange } from './token-exchange-handler.js';
 import { handleRefreshToken } from './refresh-handler.js';
 import { handleInitialRefresh } from './initial-refresh-handler.js';
+import { isClientPolicyCurrent } from './client-policy.js';
 
 const DEFAULT_SERVICE_ACCESS_TOKEN_TTL_SECONDS = 900;
 
@@ -78,6 +79,14 @@ export const createOAuthTokenHandler =
     }
     if (codePayload.scope.split(/\s+/).includes('offline_access')) {
       return oauthJsonError(c, 400, 'invalid_grant', 'Transactional offline issuance is required.');
+    }
+    if (!isClientPolicyCurrent(auth.client, {
+      now: options.ports.clock.now(),
+      redirectUri: codePayload.redirectUri,
+      resource: codePayload.resource,
+      scope: codePayload.scope,
+    })) {
+      return oauthJsonError(c, 400, 'invalid_grant', 'The client is no longer authorized for this request.');
     }
     if (form.get('redirect_uri') !== codePayload.redirectUri) {
       return oauthJsonError(c, 400, 'invalid_grant', 'redirect_uri does not match the authorization request.');

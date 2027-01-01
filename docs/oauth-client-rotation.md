@@ -97,6 +97,67 @@ Restore: re-run the same Job once per row, with its normal registration file (ne
 
 The Job replaces the stored addresses, scopes and resources: before switching off, compare the stored row with these values and keep a copy of what differs. `OAUTH_CLIENT_ALLOWED_USER_IDS` need not be repeated — checked: the program preserves the stored allowlist when it is empty or absent (`resolvePolicyUpdate`); give it only to replace it.
 
+## Allowlisted client metadata documents (Pages pilot)
+
+Assistants whose clients publish a metadata document can be provisioned into
+`oauth_clients` from that document instead of a hand-made row. This is off
+until a tier opts in; existing static clients (including `pages-mcp`) are
+untouched either way.
+
+Per tier:
+
+1. Apply migration `0052_oauth_clients_client_metadata_document` on the tier
+   database with the normal deploy migration step.
+2. Set `OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_JSON` on the tier IdP api environment
+   (the same secret/config that carries the tier database settings). One JSON
+   array entry per approved document; local policy lives here, never in the
+   fetched document. Preprod ChatGPT entry (prod: resource host
+   `pages.sent-tech.ca` instead of `preprod.pages.sent-tech.ca`):
+
+   ```json
+   [{"clientId":"https://chatgpt.com/oauth/client.json","label":"ChatGPT","redirectUris":["https://chatgpt.com/connector_platform_oauth_redirect"],"resource":"https://preprod.pages.sent-tech.ca/api/v1/mcp/apps/pages","scopes":["pages:artifacts:read","pages:artifacts:write"],"refresh":true,"requireTenant":false}]
+   ```
+
+   `refresh:true` adds the `offline_access` scope and the `refresh_token`
+   grant, and requires the document to grant `refresh_token` itself. A second
+   entry (for example Claude) is added the same way, with its confirmed
+   document URL and callback. Scopes outside the two Pages scopes, non-443
+   ports, comma-bearing URIs and resources other than the Pages path are
+   refused. A malformed allowlist fails api startup. Discovery advertises
+   `client_id_metadata_document_supported` only while a provisioned row for
+   an allowlisted entry is usable (fresh document check), so step 3 is what
+   turns it on.
+3. Run the provisioning entry against the tier database: in the api image,
+   `node dist/scripts/oauth-provision-client-documents.js` (the registration
+   Job shape in `deploy/k8s/base/36-oauth-register-client-job.yaml` with this
+   command; locally in `api/`, `npm run oauth:provision-client-documents`).
+   The pod needs the tier database env plus egress to postgres and to the
+   document hosts on 443. Run it after step 2 and again on a schedule (for
+   example daily) so checks stay recent: managed clients stop being spent
+   once their last successful check is over seven days old. Output is one
+   line per client: `create`, `revalidate`, `promote`, `review_required`,
+   `refuse_unmanaged` or `disable`; the run exits non-zero when any client
+   fails. Every run also narrows off managed rows whose entry left the
+   allowlist or whose fetched document failed validation, revoking their
+   consents, codes and token rows (a withdrawn row's digest stamp is
+   cleared). A fetch failure alone never disables a row; it is reported and
+   leaves the last validated state in place.
+4. Discovery follows provisioning with no restart: while a usable row
+   exists, `/.well-known/openid-configuration` advertises
+   `client_id_metadata_document_supported`. Restart/redeploy the api only
+   when the allowlist environment itself changes.
+5. If a run reports `review_required`, the document changed since the last
+   check: review its redirect URIs, grant types and auth methods, update the
+   allowlist entry if the change is approved, then rerun with
+   `OAUTH_CIMD_PROMOTE_DIGEST=<digest printed in the output>`. If it reports
+   `refuse_unmanaged`, a hand-made row already uses that client id: remove
+   that row through the normal registration path first (this pilot never
+   adopts a static row), then rerun.
+6. To withdraw a client: remove its entry from the allowlist (and from the
+   api environment), then run the entry once; the managed row is narrowed
+   off with the switch-off values above and its grants are revoked.
+   Re-adding the entry later needs a promoted digest (step 5).
+
 ## Account approval (governed Job path, `cm-account-approve-job`)
 
 Operator path to approve a `cm_identity` account or change its global role when

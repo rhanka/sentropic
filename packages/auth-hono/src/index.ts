@@ -16,6 +16,7 @@ export * from './magic-link.js';
 export * from './middleware.js';
 export * from './oauth/audit.js';
 export * from './oauth/authorize-handler.js';
+export * from './oauth/client-policy.js';
 export * from './oauth/consent-decision-handler.js';
 export * from './oauth/crypto-utils.js';
 export * from './oauth/dpop.js';
