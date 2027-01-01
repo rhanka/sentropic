@@ -140,3 +140,33 @@ export interface KeptChannel {
   removeEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
   close(): void;
 }
+
+function defaultStorage(): Storage | null {
+  try { return typeof localStorage === 'undefined' ? null : localStorage; } catch { return null; }
+}
+export function recordPendingSignOut(mark: PendingSignOut, storage = defaultStorage()): void {
+  try { storage?.setItem(PENDING_SIGNOUT_KEY, JSON.stringify({ person: mark.person, sessionEndsAt: mark.sessionEndsAt })); } catch { /* ignore */ }
+}
+export function readPendingSignOut(storage = defaultStorage()): PendingSignOut | null {
+  try {
+    const raw = storage?.getItem(PENDING_SIGNOUT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { person?: unknown; sessionEndsAt?: unknown };
+    if (typeof parsed?.person !== 'string' || !parsed.person || typeof parsed.sessionEndsAt !== 'number' || !Number.isFinite(parsed.sessionEndsAt)) return null;
+    return { person: parsed.person, sessionEndsAt: parsed.sessionEndsAt };
+  } catch { return null; }
+}
+export function clearPendingSignOut(storage = defaultStorage()): void {
+  try { storage?.removeItem(PENDING_SIGNOUT_KEY); } catch { /* ignore */ }
+}
+export function shouldFinishSignOut(mark: PendingSignOut, current: { person?: string; sessionEndsAt?: number } | null): boolean {
+  return !!current && current.person === mark.person && current.sessionEndsAt === mark.sessionEndsAt;
+}
+
+export interface KeptStoreOptions {
+  installed?: boolean | (() => boolean);
+  backend?: KeptBackend;
+  channel?: KeptChannel | null;
+  now?: () => number;
+  persist?: () => Promise<boolean>;
+}
