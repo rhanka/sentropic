@@ -1,69 +1,54 @@
-# Feature: Share again from the phone, workstation side
+# Feature: Durable Remote sign-out
 
 ## Objective
-- [ ] An authorized phone lists the unshared sessions of the workstation, shares them and withdraws them.
-- [ ] The workstation takes every decision; the site only relays.
+- [ ] A sign-out of Remote holds after a restart and on every copy of the site, for Remote alone and for the shared instance.
 
 ## Scope / Guardrails
-- [x] Work only in `tmp/stp-cli` on branch `feat/remote-phone`, based on `feat/remote-kept-shares`.
-- [x] No docker, npx, dependency installation, build or test run on this machine; GitHub runs them.
-- [x] At most 260 lines of product code; no Python, no longer timeout.
-- [x] Versions, pins and lock files are set by the conductor.
+- [x] Work only in `tmp/comment-follow` on branch `feat/remote-signout`, based on `feat/remote-phone`.
+- [x] The branch merges the commits of pull request 1384 and replaces it.
+- [x] No container, full suite or browser suite on this machine; GitHub runs them.
+- [x] No published package changed, no timeout raised, no Python.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `packages/cluster-mesh/**`
-  - [x] `packages/remote/src/ui/**` (BR-FIX-SCREENS-EX1)
-  - [x] `packages/remote/tests/**` (BR-FIX-SCREENS-EX1)
+  - [x] `packages/remote/**`
   - [x] `apps/instance/**`
+  - [x] `scripts/instance/**`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
   - [x] `plan/NN-BRANCH_*.md`
 - [x] **Conditional Paths**:
-  - [x] `package-lock.json` (conductor only)
+  - [x] `package-lock.json` (Remote member range only, from pull request 1384)
 - [x] **Exception process**:
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
-- [x] BR-FIX-SCREENS-EX1 — Conductor order authorizes the phone screen follow-up on the integrated branch. Impact: site UI and regression tests. Rollback: revert the phone screen follow-up commits.
+- [x] BR-SIGNOUT-EX1 — `package-lock.json` records the `~0.19.8` range of `packages/remote/package.json`. Impact: one line, no resolved version change. Rollback: revert the merge.
 
 ## AI Flaky tests
 - [x] No AI test touched.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Multi-branch** (the site branch merges into this one before the single pull request).
+- [x] **Mono-branch** (one merge, then small commits).
 
 ## UAT Management (in orchestration context)
-- [ ] One owner trial in preproduction, with the site side.
+- [ ] One owner trial in preproduction: sign out, restart, and check that the former cookie leads to the sign-in page.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Shared types and vector (W1)**
-  - [x] Closed bodies and guards in `src/trunk/phone.ts`, vector `tests/workstation/fixtures/phone-v1.json`.
-  - [x] Tests of the vector and of every shape.
-- [x] **Lot 2 — Permission of one phone (W2)**
-  - [x] One-use code, stored key, fingerprint in `status`, with tests.
-  - [x] Both ceremonies, verified on the workstation, with tests.
-- [x] **Lot 3 — List, grant and withdrawal (W3)**
-  - [x] Phone list, strict batch grant, withdrawal of exact grants.
-- [x] **Lot 4 — Link (W4)**
-  - [x] Numbers and permission of a phone.
-  - [x] Order of a phone: list, share, withdraw.
-  - [x] Dispatch on channel 0, worker guards.
-  - [x] Tests of the permission, the list, the order and the link.
-  - [x] Consumers of the trunk contract listed in the ownership closure.
-  - [x] Suites that verify signatures run in `tests/phone`, in the lanes that install the verifier.
-- [ ] **Lot 5 — Final validation**
-  - [x] Draft pull request open, phone suites green on GitHub.
-  - [ ] Root lock and selected fixture lock refreshed by the conductor, then all cluster-mesh jobs green.
-- [ ] **Lot 6 — Phone screen follow-up**
-  - [x] Update the English and French screen copy.
-  - [x] Apply the phone panel state and focus transitions.
-  - [x] Bind the panel and withdrawal controls to the displayed workstation.
-  - [x] Cover panel outcomes and reconnection in the unit suite.
-  - [x] Cover the 390 px phone flow in the browser gate.
-  - [x] Preserve same-workstation steps during reconnect and report unreadable write confirmations as uncertain.
-  - [x] Give the panel the page below 768 px, with aligned rows and plain buttons after a share.
-  - [x] Accept an absent `REMOTE_V1_EXPIRES_AT` in the shared instance while keeping checks on given and empty values.
+- [x] **Lot 1 — Merge of pull request 1384**
+  - [x] Keep the current composition shared by Remote alone and the instance, and open the store there.
+  - [x] Open the store after all credential checks and release it with the other pools.
+  - [x] Keep the typed 503 answers of the chat and phone routes during an outage.
+  - [x] Treat a 401 on sign-out as already signed out.
+- [x] **Lot 2 — Shared instance**
+  - [x] Render `session-revocations.sql` in the migration of the instance (`apps/instance/deploy/migration.mjs`).
+  - [x] Check that the files of the Job and its ConfigMap agree (`apps/instance/deploy/render.test.mjs`).
+  - [x] Check that the bundled host opens the store (`apps/instance/integration.mjs`).
+- [x] **Lot 3 — Database without the table**
+  - [x] Cover start, closed data and recovery without restart (`packages/remote/tests/session-revocation-pg.test.ts`).
+- [ ] **Lot 4 — Final validation**
+  - [ ] CI green: `validate-remote`, database shards (104 and 47), manifests, `test-instance`, instance image.
+  - [ ] Owner trial, then remove `BRANCH.md` and merge.
