@@ -139,3 +139,74 @@ it('waits while another stp changes files in the same folder', async () => {
   await other;
   expect(await pending).toMatchObject({ status: 'ok' });
 });
+
+it('writes nothing when the folder changed before the approval, the owner refuses, or time runs out', async () => {
+  const { base, root, go, text, confirm } = setup({ a: '1\n', 'd/b': '1\n' });
+  const both: Script = async (fs) => { await sed(fs, 'a', '1', '2'); await sed(fs, 'd/b', '1', '2'); };
+  confirm.mockImplementationOnce(async () => { writeFileSync(join(root, 'd/b'), '3\n'); return true; });
+  expect(await go(both)).toMatchObject({ status: 'error', text: expect.stringMatching(/^No files changed by this call\.[\s\S]*"d\/b" changed since/) });
+  writeFileSync(join(root, 'd/b'), '1\n');
+  confirm.mockImplementationOnce(async () => {
+    renameSync(join(root, 'd'), join(base, 'd'));
+    symlinkSync(join(base, 'd'), join(root, 'd'));
+    return true;
+  });
+  expect(await go(both)).toMatchObject({ status: 'error' });
+  expect(readFileSync(join(base, 'd/b'), 'utf8')).toBe('1\n');
+  const one: Script = (fs) => sed(fs, 'a', '1', '2');
+  confirm.mockResolvedValueOnce(false);
+  expect((await go(one)).text).toContain('The owner refused');
+  const stop = new AbortController();
+  confirm.mockImplementationOnce(async () => { stop.abort(); return true; });
+  expect(await go(one, stop.signal)).toMatchObject({ status: 'interrupted', text: expect.stringContaining('No files changed') });
+  vi.useFakeTimers();
+  confirm.mockImplementationOnce(() => new Promise(() => {}));
+  const late = go(one);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(await late).toMatchObject({ status: 'error', exitCode: 124, text: expect.stringContaining('time limit') });
+  expect(text('a')).toBe('1\n');
+});
+
+it('discards a script that fails, names its changes, and never saves from the scratch variant', async () => {
+  const { root, go, hand, confirm } = setup({ a: '1\n' });
+  const act = (code: number): Script => async (fs) => { await sed(fs, 'a', '1', '2'); await fs.writeFile(`${W}note`, 'x'); return code; };
+  expect(await go(act(3))).toMatchObject({ status: 'error', exitCode: 3,
+    text: 'No files changed by this call.\nDiscarded changes:\n- "a"\n- "note"\nBash exited with code 3.\nprinted' });
+  expect(hand.scratch!.description).toContain('Writes disappear');
+  expect(await go(act(0), never(), hand.scratch)).toMatchObject({ status: 'ok', text: 'printed' });
+  expect(confirm).not.toHaveBeenCalled();
+  expect(readdirSync(root)).toEqual(['a']);
+});
+
+it('removes a tree that was read, one change per file', async () => {
+  const { root, go } = setup({ 'd/a': '1\n', 'd/e/b': '1\n' });
+  const end = await go(async (fs) => { await fs.readFile(`${W}d/a`); await fs.readFile(`${W}d/e/b`); await fs.rm(`${W}d`, { recursive: true }); });
+  expect(end.text).toContain('- delete "d/a"\n- delete "d/e/b"\n- remove folder "d/e"\n- remove folder "d"');
+  expect(readdirSync(root)).toEqual([]);
+});
+
+const key = `AKIA${'A1B2C3D4E5F6G7H8'}`;
+it.each<[string, Script, string]>([
+  ['an unread file', (fs) => fs.writeFile(`${W}a`, 'x'), 'read "a" before'],
+  ['an unread deletion', (fs) => fs.rm(`${W}a`), 'read "a" before'],
+  ['a stale reading', (fs) => sed(fs, 'stale', '1', '2'), '"stale" changed since it was read'],
+  ['a binary file', (fs) => fs.writeFile(`${W}n`, 'a\0'), 'binary'],
+  ['a secret', (fs) => fs.writeFile(`${W}n`, `${key}\n`), 'known secret form'],
+  ['a masked text', (fs) => fs.writeFile(`${W}n`, '[masked]'), 'known secret form'],
+  ['a program', async (fs) => { await fs.writeFile(`${W}n`, 'x'); await fs.chmod(`${W}n`, 0o755); }, 'mode of "n"'],
+  ['a time', (fs) => fs.utimes(`${W}a`, new Date(0), new Date(0)), 'times of "a"'],
+  ['a folder with a secret file', async (fs) => { await fs.readFile(`${W}s/b`); await fs.rm(`${W}s`, { recursive: true }); }, 'cannot remove'],
+  ['a handled refusal', async (fs) => { await fs.writeFile(`${W}n`, 'x'); await fs.writeFile(`${W}private/x`, 'x').catch(() => {}); }, 'protected'],
+  ['a long diff', async (fs) => { await fs.writeFile(`${W}n`, 'x\n'.repeat(800)); await fs.writeFile(`${W}m`, 'x\n'.repeat(800)); }, 'more than 1500 lines'],
+  ['a large file', (fs) => fs.writeFile(`${W}n`, 'x'.repeat(256 * 1024 + 1)), 'larger than 256 KiB'],
+])('refuses %s with every other change of the call', async (_name, act, cause) => {
+  const { root, go, confirm, ledger } = setup({ a: '1\n', stale: '1\n', 's/b': '1\n', 's/.env': 'A=1' });
+  mkdirSync(join(root, 'private'));
+  ledger.set('stale', sha256('0\n'));
+  const end = await go(async (fs) => { await fs.writeFile(`${W}good`, 'x'); await act(fs); });
+  expect(end).toMatchObject({ status: 'error', text: expect.stringContaining(cause) });
+  expect(end.text).toMatch(/^No files changed by this call\./);
+  expect(end.text).not.toContain(key);
+  expect(confirm).not.toHaveBeenCalled();
+  expect(readdirSync(root).sort()).toEqual(['a', 'private', 's', 'stale']);
+});
