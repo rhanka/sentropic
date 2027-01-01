@@ -1,3 +1,5 @@
+import { isDynamicAssistant } from './assistant-policy.js';
+import { parseAssistantCallback } from './assistant-registration.js';
 import type { OauthClientRecord } from './state-store-types.js';
 
 /** RFC 8252 §7.3 loopback IP literals (`localhost` is §8.3 NOT RECOMMENDED and stays exact-match). */
@@ -66,7 +68,10 @@ export const matchesRegisteredRedirectUri = (
  * "REGISTERED redirect URIs" requirement additive-minimal (no schema migration).
  */
 export const validateRedirectUri = (client: OauthClientRecord, redirectUri: string): string | null => {
-  if (!matchesRegisteredRedirectUri(client.redirectUris, redirectUri, client.tokenEndpointAuthMethod === 'none')) {
+  const matches = isDynamicAssistant(client.clientId)
+    ? matchesAssistantCallback(client.redirectUris, redirectUri)
+    : matchesRegisteredRedirectUri(client.redirectUris, redirectUri, client.tokenEndpointAuthMethod === 'none');
+  if (!matches) {
     return 'redirect_uri is not registered for this client.';
   }
 
@@ -82,4 +87,21 @@ export const validateRedirectUri = (client: OauthClientRecord, redirectUri: stri
   if (parsed.protocol === 'https:') return null;
   if (parsed.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) return null;
   return 'redirect_uri must use https except for loopback callbacks.';
+};
+
+const matchesAssistantCallback = (registered: readonly string[], requested: string): boolean => {
+  const target = parseAssistantCallback(requested);
+  if (!target) return false;
+  if (registered.includes(requested)) return true;
+  if (target.protocol !== 'http:') return false;
+
+  const withoutPort = (uri: string) => uri.replace(/^(http:\/\/(?:127\.0\.0\.1|localhost)):\d+/u, '$1');
+  const portless = withoutPort(requested);
+  return registered.some(uri => {
+    const entry = withoutPort(uri);
+    if (portless === entry) return true;
+    if (target.hostname !== '127.0.0.1') return false;
+    const prefix = /^(http:\/\/127\.0\.0\.1\/(?:[A-Za-z0-9_-]+\/)+)[A-Za-z0-9_-]{22}$/u.exec(entry)?.[1];
+    return Boolean(prefix && portless.startsWith(prefix) && CALLBACK_ID.test(portless.slice(prefix.length)));
+  });
 };
