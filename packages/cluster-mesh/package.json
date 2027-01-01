@@ -1464,7 +1464,7 @@
   "//peerDependencies": "@sentropic/chat-core is wider than what stp accepts, so that a consumer that keeps 0.3.4 or 0.3.5 and does not use stp has no conflict. stp itself refuses an older version than stpPeers when it starts (src/workstation/agent-terminal/peers.ts).",
   "stpPeers": {
     "@sentropic/chat-core": "0.3.7",
-    "@sentropic/llm-mesh": "0.38.26",
+    "@sentropic/llm-mesh": "0.38.27",
     "@sentropic/llm-gateway": "0.26.7"
   },
   "peerDependencies": {

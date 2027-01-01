@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.38.27
+
+- Read Mistral array content blocks (`thinking` and `text`), emit thinking deltas as `reasoning_delta`,
+  keep provider `stop` when text is empty, and serialize empty filtered assistant content as `""`.
+
 ## 0.38.26
 
 - Mistral sign-in requests have a time limit and refuse redirects. The expiry date of a key is kept.
