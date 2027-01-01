@@ -1605,8 +1605,10 @@ export class RemoteBroker {
     }
     const selected = body.op === 'share' ? slot?.list?.rows.filter(row => body.args.pick === 'all' ? row[1] : row[0] === body.args.pick) : undefined;
     if (body.op === 'share' && (!selected?.length || body.args.id !== slot?.list?.id)) return { code: 'bad' };
-    const call: NonNullable<Link['phoneCall']> = link.phoneCall = { browser };
     const q = randomUUID(), audit = this.#auditGate;
+    const frame = { t: 'x-phone', ch: 0, q, body } as const;
+    if (recordLength({ ...frame, v: 1, s: Number.MAX_SAFE_INTEGER }) > PHONE_MAX_BYTES) return { code: 'large' };
+    const call: NonNullable<Link['phoneCall']> = link.phoneCall = { browser };
     const write = body.op === 'allow' || body.op === 'share' || body.op === 'undo';
     let intent = false, dispatched = false, outcome: 'refused' | 'applied' | 'uncertain' = 'refused';
     try {
@@ -1632,7 +1634,7 @@ export class RemoteBroker {
           finish(answer);
         };
         dispatched = true;
-        try { if (!this.#sendTrunk(link, { t: 'x-phone', ch: 0, q, body })) cancel(); } catch { cancel(); }
+        try { if (!this.#sendTrunk(link, frame)) cancel(); } catch { cancel(); }
       });
       const afterSend = status();
       if (!reply || afterSend) {
