@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 import { createShell, shellFiles } from '../shell/svelte/host.ts';
 
 const assetsDir = fileURLToPath(new URL('../shell/svelte/assets/', import.meta.url));
@@ -69,28 +70,54 @@ test('icons exist with their real size, under 20 KB, on an opaque ground', async
   }
 });
 
-test('install head tags are on the list, not on a published page', async (t) => {
+test('maskable icon stays inside the 80% safe circle', async () => {
+  const bytes = await readFile(join(assetsDir, 'icon-512-maskable.png'));
+  const [w, h] = pngSize(bytes);
+  assert.ok(bytes[24] === 8 && bytes[28] === 0);
+  const ct = bytes[25], bpp = ct === 3 ? 1 : 3, stride = w * bpp, idats: Buffer[] = [];
+  let palette: Buffer | undefined;
+  for (let at = 8; at + 12 <= bytes.length;) {
+    const len = bytes.readUInt32BE(at), type = bytes.subarray(at + 4, at + 8).toString();
+    if (type === 'PLTE') palette = bytes.subarray(at + 8, at + 8 + len);
+    else if (type === 'IDAT') idats.push(bytes.subarray(at + 8, at + 8 + len));
+    else if (type === 'IEND') break;
+    at += 12 + len;
+  }
+  const raw = inflateSync(Buffer.concat(idats)), px = Buffer.alloc(h * stride);
+  for (let y = 0; y < h; y++) for (let x = 0, f = raw[y * (stride + 1)]; x < stride; x++) {
+    const a = x >= bpp ? px[y * stride + x - bpp] : 0, b = y > 0 ? px[(y - 1) * stride + x] : 0, c = x >= bpp && y > 0 ? px[(y - 1) * stride + x - bpp] : 0;
+    const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
+    px[y * stride + x] = (raw[y * (stride + 1) + 1 + x] + [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][f]) & 255;
+  }
+  const rgb = (x: number, y: number) => { const i = ct === 3 ? px[y * stride + x] * 3 : y * stride + x * 3, s = ct === 3 ? palette! : px; return `${s[i]},${s[i + 1]},${s[i + 2]}`; };
+  const ground = rgb(0, 0), cx = (w - 1) / 2, cy = (h - 1) / 2;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (Math.hypot(x - cx, y - cy) > 205) assert.equal(rgb(x, y), ground, `(${x},${y})`);
+});
+
+test('install head tags are on the list, theme-color is also on a page', async (t) => {
   const instance = await shell(t);
+  const viewport = '<meta name="viewport" content="width=device-width, initial-scale=1">';
+  const light = '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">';
+  const dark = '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080c10">';
   const list = Buffer.from(await (await instance.render('/'))!.arrayBuffer()).toString();
-  for (const tag of [
-    '<link rel="manifest" href="/manifest.webmanifest">',
-    '<link rel="apple-touch-icon" href="/apple-touch-icon.png">',
-    '<meta name="apple-mobile-web-app-title" content="Pages">',
-    '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">',
-    '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080c10">',
-    'viewport-fit=cover',
-  ]) assert.ok(list.includes(tag), tag);
-  // A published page keeps the plain head: Reader.svelte adds its own favicon
-  // link when reading, and the page must not offer itself as the Pages app.
+  for (const tag of [viewport, light, dark, '<link rel="manifest" href="/manifest.webmanifest">', '<link rel="apple-touch-icon" href="/apple-touch-icon.png">', '<meta name="apple-mobile-web-app-title" content="Pages">']) assert.ok(list.includes(tag), tag);
+  assert.ok(!list.includes('viewport-fit=cover'));
+  // A published page keeps theme-color, but drops manifest/apple tags.
   for (const html of [
     Buffer.from(await (await instance.render(`/p/${pageId}`, pageId))!.arrayBuffer()).toString(),
     Buffer.from(await (await createShell('https://pages.example.test', 'raw.example.test', 'pg0').render('/', pageId))!.arrayBuffer()).toString(),
   ]) {
-    assert.ok(html.includes('<link rel="icon" href="/favicon.ico">'));
-    assert.ok(html.includes('viewport-fit=cover'));
-    for (const absent of ['rel="manifest"', 'apple-touch-icon', 'apple-mobile-web-app-title', 'theme-color']) {
-      assert.ok(!html.includes(absent), absent);
-    }
+    for (const tag of ['<link rel="icon" href="/favicon.ico">', viewport, light, dark]) assert.ok(html.includes(tag), tag);
+    for (const absent of ['viewport-fit=cover', 'rel="manifest"', 'apple-touch-icon', 'apple-mobile-web-app-title']) assert.ok(!html.includes(absent), absent);
+  }
+});
+
+test('manifest and icons are not served on a page address', async (t) => {
+  const v0 = await shell(t);
+  const pg0 = createShell('https://pages.example.test', 'raw.example.test', 'pg0');
+  for (const file of ['manifest.webmanifest', ...iconFiles]) {
+    assert.equal(await v0.render('/' + file, pageId), undefined, `v0 /${file}`);
+    assert.equal(await pg0.render('/' + file, pageId), undefined, `pg0 /${file}`);
   }
 });
 

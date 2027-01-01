@@ -22,14 +22,6 @@ button, input, select, textarea, ::file-selector-button { font-family: inherit; 
   background: var(--st-semantic-surface-default);
 }
 
-/* Installed on a phone (standalone): keep the header clear of the notch and
-   of the side insets in landscape. env() is 0px where there is no inset. */
-.st-appHeader {
-  padding-top: env(safe-area-inset-top, 0px);
-  padding-left: env(safe-area-inset-left, 0px);
-  padding-right: env(safe-area-inset-right, 0px);
-}
-
 h1, h2 { margin: 0; font-family: var(--st-font-display); line-height: 1.2; }
 h1 { font-size: 1.875rem; }
 h2 { font-size: 1.25rem; }
@@ -176,7 +168,7 @@ main.reader .reader-error a {
 .reader.agent-missing > .reader-navigation { grid-row: 2; }
 .reader.navigation-pending > .reader-review { grid-row: 2; }
 .reader.agent-missing.navigation-pending > .reader-review { grid-row: 3; }
-.reader-surface .header-feedback { bottom: calc(var(--st-spacing-4) + env(safe-area-inset-bottom, 0px)); }
+.reader-surface .header-feedback { bottom: var(--st-spacing-4); }
 .header-feedback { z-index: 31; }
 
 .share-body { display: grid; gap: var(--st-spacing-4); }

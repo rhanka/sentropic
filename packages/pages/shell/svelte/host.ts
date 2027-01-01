@@ -18,6 +18,7 @@ export const shellFiles = new Map([
   ['/icon-512-maskable.png', 'image/png'],
   ['/apple-touch-icon.png', 'image/png'],
 ]);
+const installFiles = new Set(['/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/icon-512-maskable.png', '/apple-touch-icon.png']);
 
 export function createShell(siteOrigin: string, rawBase: string, mode: 'pg0' | 'v0' = 'pg0', assets?: string) {
   const site = new URL(siteOrigin);
@@ -45,14 +46,14 @@ export function createShell(siteOrigin: string, rawBase: string, mode: 'pg0' | '
       return new Response(`<!doctype html>
 <html lang="${mode === 'v0' ? 'fr' : 'en'}" data-st-theme="entropic">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sentropic Pages</title>
 <link rel="icon" href="/favicon.ico">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080c10">
 ${page ? '' : `<link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<meta name="apple-mobile-web-app-title" content="Pages">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080c10">`}
+<meta name="apple-mobile-web-app-title" content="Pages">`}
 <link rel="stylesheet" href="/shell.css">
 <body data-mode="${page ? 'artifact' : 'site'}"${mode === 'v0' && page ? ` data-artifact-id="${page}"` : ''}${storageKey}>
 <script type="module" src="/shell.js"></script>
@@ -60,7 +61,7 @@ ${page ? '' : `<link rel="manifest" href="/manifest.webmanifest">
 </html>`, { headers });
     }
     const type = shellFiles.get(path);
-    if (!type) return;
+    if (!type || (page && installFiles.has(path))) return;
     const bytes = await readFile(join(assets ?? fileURLToPath(build), path));
     return new Response(bytes, { headers: { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff' } });
   }

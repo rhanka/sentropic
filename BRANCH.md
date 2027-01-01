@@ -1,4 +1,4 @@
-# Feature: Pages can be installed like an app (PWA manifest, icons, safe areas)
+# Feature: Pages can be installed like an app (PWA manifest, icons)
 
 ## Objective
 - [ ] On iPhone (Share, Add to Home Screen), Android and desktop Chrome, Pages installs with its own name and icon and opens full screen on the list of pages; back gesture and sign-in keep working. No service worker, no offline copy.
@@ -42,11 +42,12 @@
 - [x] **Lot 1 — Manifest, icons and head tags**
   - [x] `manifest.webmanifest` in shell assets: name Sentropic Pages, short_name Pages, id/start_url/scope `/`, standalone, Entropic light surface colours, icons 192 + 512 + 512 maskable.
   - [x] PNG icons rasterised from `SENT-logo-squared.svg` on opaque white, each under 20 KB; build copies them (and the manifest) into `dist`.
-  - [x] `host.ts`: serve `/manifest.webmanifest` and the icons via `shellFiles` with the same headers as other shell assets; CSP gains `manifest-src 'self'` appended (without it the manifest fetch falls back to `default-src 'none'`); list head gains manifest link, apple-touch-icon 180, apple title, light/dark theme-color and `viewport-fit=cover`; a published page (`/p/<id>` or its own host) keeps the plain head so `Reader.svelte` keeps its own favicon.
-- [x] **Lot 2 — Safe areas**
-  - [x] Header `.st-appHeader` padded by `env(safe-area-inset-*)`; bottom flow bar and reader feedback lifted by `env(safe-area-inset-bottom)`.
+  - [x] `host.ts`: serve `/manifest.webmanifest` and the icons via `shellFiles` when `page` is unset, with the same headers as other shell assets; CSP gains `manifest-src 'self'`; viewport stays `width=device-width, initial-scale=1` (no `viewport-fit=cover`); light/dark `theme-color` emitted on both list and page; manifest link, apple-touch-icon 180 and apple title only on the list.
+- [x] **Lot 2 — Safe areas & review fixes**
+  - [x] Removed `viewport-fit=cover` and all `safe-area-inset` rules (`style.css` and `selection/review.css` match `origin/main`).
+  - [x] Re-rasterised `icon-512-maskable.png` at 290 px centred inside the 80% safe circle (opaque white, 5,070 bytes).
 - [x] **Lot 3 — Tests**
-  - [x] New `packages/pages/tests/installability.test.ts`: manifest valid and served with its type to a signed-out visitor (shell render needs no actor), icons exist with real size and under 20 KB, head tags on the list and absent on a page, `/raw` unchanged (no shell file serves there).
+  - [x] New `packages/pages/tests/installability.test.ts`: manifest valid and served with its type to a signed-out visitor, icons exist with real size and under 20 KB, maskable icon keeps non-ground pixels inside r=205 px, viewport and `theme-color` on list and page, manifest/icons omitted and not served on a page address, `/raw` unchanged.
   - [x] Syntax check with `node --check --experimental-strip-types`; `make scope-check` before each commit.
 - [x] **Lot 4 — PR**
   - [x] One DRAFT pull request (at most 4 pushes), read its CI run and correct real failures; never merge.

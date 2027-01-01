@@ -28,7 +28,7 @@
   min-height:0;
 }
 .reader-review .st-review-layer__frame { grid-area:1/1; min-height:0 }
-.reader-review .st-review-layer__flow { grid-area:2/1; margin:0; padding-bottom:env(safe-area-inset-bottom,0px) }
+.reader-review .st-review-layer__flow { grid-area:2/1; margin:0 }
 .reader-review .st-review-layer__panel { grid-area:1/2/3; overflow:auto; min-height:0 }
 .reader-review .review-layer:has(.st-review-layer__panel--open) {display:contents}
 .reader-review:has(.st-review-layer__panel--open) .st-review-layer__frame {grid-area:2/1}
