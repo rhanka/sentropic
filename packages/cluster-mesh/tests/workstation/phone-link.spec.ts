@@ -1,6 +1,6 @@
 /** The record of a phone on channel 0: consumed in every phase, answered only by a worker that may serve. */
 import { randomUUID } from 'node:crypto';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { canonicalTrunkJson } from '../../src/workstation/link/index.js';
 import { activeRemoteUpRunner, drainRemoteUpRunnerForCli, productionUpWiring } from '../../src/workstation/local/h2a/runtime/remote-agent/cli-up-runner.js';
 import type { PhoneDesk, PhoneLink } from '../../src/workstation/local/h2a/runtime/remote-agent/phone.js';
@@ -9,13 +9,17 @@ import { readShareAllowlist, setShareOptIn } from '../../src/workstation/local/h
 import { nativeCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
 import { pairedBox } from './fixtures/auto-start.js';
 import { querySite } from './fixtures/query-site.js';
+import { FAKE_ENROLMENT } from './fixtures/remote-agent-sandbox.js';
 
 const check = { op: 'check', args: {} };
 const call = (body: unknown = check, more = {}) => ({ body, q: randomUUID(), ...more });
 
 function linked(automatic: { selected(): boolean; bootDeadline: number } | undefined = { selected: () => true, bootDeadline: 1e9 }) {
   const links: PhoneLink[] = [], phone = vi.fn<PhoneDesk>(async link => { links.push(link); });
-  const site = querySite({ automatic, phone });
+  // Only the current endpoint renews its pairing, which a phone requires. The renewal service stays away.
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })));
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const site = querySite({ automatic, phone, enrolment: { ...FAKE_ENROLMENT, endpoint: 'wss://remote.example.invalid/trunk/v1' } });
   const socket = site.sockets[0]!;
   /** The admitted link has read six records. */
   let s = 6;
@@ -29,9 +33,7 @@ function linked(automatic: { selected(): boolean; bootDeadline: number } | undef
 
 it('ignores a call before the link is ready, and keeps the link', () => {
   const { site, socket, phone } = linked();
-  socket.receive('x-phone', call());
   socket.hello();
-  socket.receive('x-phone', call());
   socket.answer('clear');
   socket.receive('x-phone', call());
   socket.ready(true, 120_000, 5_800);
@@ -40,6 +42,11 @@ it('ignores a call before the link is ready, and keeps the link', () => {
   expect(socket.close).not.toHaveBeenCalled();
   socket.receive('x-phone', call());
   expect(phone).toHaveBeenCalledExactlyOnceWith(expect.anything(), check);
+  const syncing = linked();
+  syncing.socket.admit(false);
+  syncing.socket.receive('x-phone', call());
+  expect(syncing.phone).not.toHaveBeenCalled();
+  expect(syncing.socket.close).not.toHaveBeenCalled();
 });
 
 it('ignores another spelling, another channel, a wrong number and a field too many', () => {

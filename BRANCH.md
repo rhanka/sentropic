@@ -50,5 +50,6 @@
   - [x] Order of a phone: list, share, withdraw.
   - [x] Dispatch on channel 0, worker guards.
   - [x] Tests of the permission, the list, the order and the link.
+  - [x] Consumers of the trunk contract listed in the ownership closure.
 - [ ] **Lot 5 — Final validation**
   - [ ] Draft pull request; cluster-mesh jobs green on GitHub.
