@@ -26,7 +26,6 @@ export function connectionText(env = process.env) {
     network: text('Network connection lost.', 'Connexion réseau perdue.'), keyRefused: text('Mistral did not accept the key.', 'Mistral a refusé la clé.'),
     busy: text('Another request is running. Try again when the answer is finished.', 'Une autre demande est en cours. Réessayez quand la réponse sera terminée.'),
     failed: text('Mistral sign-in could not be completed.', 'La connexion à Mistral a échoué.'),
-    reconnect: text('Connect with /login or stp login.', 'Connectez-vous à Mistral avec /login ou stp login.'),
     savePresent: text('A Mistral connection is saved.', 'Une connexion Mistral est enregistrée.'),
     saveNone: text('No Mistral connection is saved.', 'Aucune connexion Mistral enregistrée.'),
     saveUnknown: text('Could not verify the saved connection.', 'Impossible de vérifier la connexion enregistrée.'),
@@ -36,7 +35,7 @@ export function connectionText(env = process.env) {
   };
 }
 
-export function accountNotice(account: AccountPublic | undefined, words: ReturnType<typeof connectionText>, absent = words.reconnect, active = words.savePresent) {
+export function accountNotice(account: AccountPublic | undefined, words: ReturnType<typeof connectionText>, absent: string, active = words.savePresent) {
   return !account ? absent : account.status !== 'reauth_required' ? active
     : Date.parse(account.expiresAt ?? '') <= Date.now() ? words.expired : words.refused;
 }

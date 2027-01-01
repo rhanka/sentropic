@@ -20,7 +20,7 @@ import type {
 } from '../session-service.js';
 import type { TurnCaptureRecord } from '../ports/capture-vault.js';
 
-export interface GatewayControlClient extends GatewayAccountControl {
+export interface GatewayControlClient extends Required<GatewayAccountControl> {
   acquireSession(input: AcquireSessionInput): Promise<IssuedSession>;
   migrateSessionPolicy(
     input: MigrateSessionPolicyInput,

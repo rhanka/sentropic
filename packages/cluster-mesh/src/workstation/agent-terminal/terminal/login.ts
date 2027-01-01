@@ -15,9 +15,7 @@ export async function login({ keyboard, screen, models, env }: ChoosingParts): P
   let discard: (() => Promise<void>) | undefined;
   try {
     const { MistralVibeEnrollmentProvider } = await import('@sentropic/llm-mesh/enrollment');
-    const provider = new MistralVibeEnrollmentProvider({
-      signal, sleep: (ms) => delay(ms, undefined, { signal }),
-    });
+    const provider = new MistralVibeEnrollmentProvider({ signal, sleep: (ms) => delay(ms, undefined, { signal }) });
     const session = await provider.start({ mode: 'cli', configRef: '', redirectUri: '', ownerScope: 'stp-local' });
     discard = () => provider.cancel(session.enrollmentId);
     if (session.kind !== 'authorization-url') throw new Error();

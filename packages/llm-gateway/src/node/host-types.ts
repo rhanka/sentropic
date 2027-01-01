@@ -13,7 +13,7 @@ import type { StageRewritePort } from '../rewrite/stage-rewrite.js';
 
 export interface GatewayAccountControl {
   importMistralKey(apiKey: string, expiresAt?: string, signal?: AbortSignal): Promise<EnrollmentCompletion>;
-  removeMistralKey(): Promise<void>;
+  removeMistralKey?(): Promise<void>;
   listAccounts(): Promise<readonly AccountPublic[]>;
 }
 

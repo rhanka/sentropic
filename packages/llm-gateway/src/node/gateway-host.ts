@@ -84,7 +84,7 @@ export const startGatewayHost = async (options: StartGatewayHostOptions): Promis
       return listed;
     },
     importMistralKey: (key: string, expiresAt?: string) => changeAccount(() => accountControl.importMistralKey(key, expiresAt)),
-    removeMistralKey: () => changeAccount(() => accountControl.removeMistralKey()),
+    ...(accountControl.removeMistralKey && { removeMistralKey: () => changeAccount(() => accountControl.removeMistralKey!()) }),
   };
   const control = new ControlServer({ service, ownerScopeRef, controlToken, beforeAcquire, captureVault, accounts });
   const loopbackSessionMint = options.enableLoopbackHttpSessionMint

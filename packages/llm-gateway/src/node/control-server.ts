@@ -65,9 +65,11 @@ export class ControlServer {
       case 'importMistralKey':
         if (!this.options.accounts || typeof supplied.apiKey !== 'string' ||
             (supplied.expiresAt !== undefined && typeof supplied.expiresAt !== 'string')) throw new ControlOpError(op);
-        return this.options.accounts.importMistralKey(supplied.apiKey, supplied.expiresAt as string | undefined);
+        return this.options.accounts.importMistralKey(supplied.apiKey, supplied.expiresAt as string | undefined).catch((error: { code?: string } | null) => {
+          throw error?.code === 'CONTROL-BUSY' ? error : new Error('Mistral API key could not be saved');
+        });
       case 'removeMistralKey':
-        if (!this.options.accounts) throw new ControlOpError(op);
+        if (!this.options.accounts?.removeMistralKey) throw new ControlOpError(op);
         return this.options.accounts.removeMistralKey();
       case 'listAccounts':
         if (!this.options.accounts) throw new ControlOpError(op);
