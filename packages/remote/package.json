@@ -12,7 +12,7 @@
   },
   "config": {
     "chatUiCandidate": "1.7.0",
-    "chatUiSha256": "fcc223b5e21f1984621a8abbfccff22f6f84c02d647642df0a69a51e3962ad45",
+    "chatUiSha256": "25481392ce45aa9ee3206618560d141429c8e57913a9cf119da93fbade28c19c",
     "chatServerCandidate": "0.5.1",
     "clusterMeshCandidate": "0.57.1"
   },

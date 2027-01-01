@@ -33,6 +33,7 @@
 - [x] Integrate the Remote 0.57.1 install update, installed-app wording and test corrections from `1601f87e42`.
 - [x] Address review C with reader, touch target and Android voice regression coverage.
 - [x] Verify the speech control's touch-target class in the scoped CSS guard.
+- [x] Pin the review C chat-ui archive digest from GitHub Actions run 53076368103.
 
 ## AI Flaky tests
 - [x] Device speech does not use an AI provider.
