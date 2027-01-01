@@ -240,7 +240,7 @@ test('a folded line counts every session that its sign stands for, also those th
   const f = page(t, [at('a', 0, 1, asks), at('b', 0, 1, asks), at('z', 0, 1)]);
   await f.search('session z');
   assert.equal(f.sessions().length, 1);
-  button(f.root, 'Réduire depot-1').click();
+  button(f.root, 'Replier depot-1').click();
   const line = f.root.querySelector('.groupLine .group[aria-label^="depot-1"]')!;
   assert.equal(line.getAttribute('aria-label'), 'depot-1 · Pas de conductor, 2 sessions attendent ta réponse');
 });
