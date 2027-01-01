@@ -387,9 +387,10 @@ export function createBashHand(folder: Folder, options: ClosedSpaceOptions = {},
           catch (error) { return await unsaved('error', `The changes were refused: ${explain(error)}\n${output}`); }
         }
         if (!writer) {
-          const names = await changes.names(volume.fs, volume.files, MOUNT).catch(() => []);
-          if (names.length === 0) return { ...result('ok', output), exitCode: 0 };
-          const note = `${NOTHING} Writes in offline bash are not kept on disk; use create or edit to write files when available.\nDiscarded changes:\n${list(names)}`;
+          const names = await changes.names(volume.fs, volume.files, MOUNT).catch(() => null);
+          if (names?.length === 0) return { ...result('ok', output), exitCode: 0 };
+          const note = `Offline bash writes nothing to disk: use create or edit when available.\n`
+            + (names ? `Discarded changes:\n${list(names)}` : 'Its discarded changes could not be listed.');
           return { ...result('ok', output ? `${note}\n${output}` : note), exitCode: 0 };
         }
         if (!plan) return { ...result('ok', output), exitCode: 0 };

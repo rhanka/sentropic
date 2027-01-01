@@ -102,14 +102,11 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
   }
 
   /** One turn. A failure is told in one line, with the reason that the provider gave. Nothing is sent again by itself. */
-  async function turn(work: (loop: Loop) => Promise<TurnEnd>, alone = false): Promise<{ ok: boolean; text: string }> {
-    const skipped = session!.lastSkippedTurn?.();
+  async function turn(work: (loop: Loop) => Promise<TurnEnd>): Promise<{ ok: boolean; text: string }> {
     const end = await perform(work);
     if (end.status === 'done') return { ok: true, text: end.text };
     if (end.status === 'stopped') { screen.line('notice', TEXTS.stopped); return { ok: false, text: '' }; }
-    const problem = end.cause ?? TEXTS.failed;
-    screen.line('error', !alone && session!.lastSkippedTurn?.() !== skipped
-      ? problem + ' This question was not kept in the conversation. Ask it again.' : problem);
+    screen.line('error', end.cause ?? TEXTS.failed);
     return { ok: false, text: '' };
   }
 
@@ -161,7 +158,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     for (;;) {
       const asked = conductor?.take();
       if (asked) {
-        const { ok, text } = await turn((running) => running.turn(asked.text, asked.origin), true);
+        const { ok, text } = await turn((running) => running.turn(asked.text, asked.origin));
         same = ok && asked.origin.from === 'loop' && saysNothing(text);
         continue;
       }

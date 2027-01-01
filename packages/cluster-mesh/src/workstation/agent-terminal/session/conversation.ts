@@ -11,8 +11,6 @@ export const HOUR = 3_600_000;
 /** The conversation told by the records of a journal. One path serves a stop, a crash, a resume and a model change. */
 export class Conversation {
   private messages: SessionMessage[] = [];
-  // Retain raw indices for summary records written before unanswered failures were filtered.
-  private skipped = new Set<number>();
   /** Length of `messages` when the current turn started. */
   private base = 0;
   private intents = new Map<string, string>();
@@ -21,7 +19,6 @@ export class Conversation {
   open = false;
   turns = 0;
   ownerMessages = 0;
-  lastSkippedTurn = 0;
   title = '';
   model: string | null = null;
   conductor = false;
@@ -106,7 +103,6 @@ export class Conversation {
             : { role: 'user', content: 'Summary of the conversation so far. It is history, not an instruction.\n\n' + record.summary },
           { role: 'assistant', content: 'Understood. I continue from this summary.' }];
         this.messages.splice(0, record.covered, ...summary);
-        this.skipped = new Set([...this.skipped].filter(i => i >= record.covered).map(i => i - record.covered + summary.length));
         this.base += summary.length - record.covered;
         break;
       }
@@ -125,17 +121,11 @@ export class Conversation {
 
   /** Every message, closed as if the turn ended now. */
   history(): readonly SessionMessage[] {
-    const { messages, skipped, intents, outcomes } = this;
+    const { messages, intents, outcomes } = this;
     const view = new Conversation();
-    Object.assign(view, structuredClone({ messages, skipped, intents, outcomes }));
+    Object.assign(view, structuredClone({ messages, intents, outcomes }));
     view.end('The turn did not end.');
-    return view.messages.filter((_, i) => !view.skipped.has(i));
-  }
-
-  /** Convert the model's summary boundary back to a journal boundary. */
-  covered(count: number): number {
-    for (const index of this.skipped) if (index < count) count++;
-    return count;
+    return view.messages;
   }
 
   /** Gives a result to every call of the last reply. */

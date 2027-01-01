@@ -114,7 +114,6 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       if (!wanted) syncDirectory(dir);
 
       const append = async (record: SessionRecord) => {
-        if (record.type === 'compact') record = { ...record, covered: conversation.covered(record.covered) };
         if (closed || broken) throw new Error(closed ? 'The session is closed' : 'The session file cannot be written');
         const line = Buffer.from(JSON.stringify({ at: new Date().toISOString(), ...record }, (key, value) =>
           typeof value === 'string' && key !== 'signature' ? masked(value) : value) + '\n');
@@ -147,7 +146,6 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         history: () => conversation.history(),
         lastModel: () => conversation.model,
         turnCount: () => conversation.turns,
-        lastSkippedTurn: () => conversation.lastSkippedTurn,
         async close() {
           if (closed) return;
           closed = true;

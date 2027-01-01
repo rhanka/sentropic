@@ -197,7 +197,7 @@ it('discards a script that fails, names its changes, and never saves from the sc
   expect(await go(async (fs) => { await fs.readFile(`${W}a`); }, never(), hand.scratch)).toMatchObject({ status: 'ok', text: 'printed' });
   expect(await go(act(0), never(), hand.scratch)).toMatchObject({
     status: 'ok', exitCode: 0,
-    text: expect.stringMatching(/^No files changed by this call\.[\s\S]*not kept on disk[\s\S]*Discarded changes:\n- "a"\n- "note"\nprinted$/),
+    text: expect.stringMatching(/^Offline bash writes nothing to disk[\s\S]*Discarded changes:\n- "a"\n- "note"\nprinted$/),
   });
   const created = await go(async (fs) => { await fs.mkdir(`${W}notes`, { recursive: true }); await fs.writeFile(`${W}notes/essai.txt`, 'bonjour\n'); }, never(), hand.scratch);
   expect(created).toMatchObject({ status: 'ok', exitCode: 0, text: expect.stringContaining('- "notes"\n- "notes/essai.txt"') });

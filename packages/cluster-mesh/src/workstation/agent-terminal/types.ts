@@ -158,8 +158,6 @@ export interface Session {
   /** Last selection or reply, null when there is none. */
   lastModel(): string | null;
   turnCount?(): number;
-  /** Number of the last failed turn omitted from replay, or zero. */
-  lastSkippedTurn?(): number;
   /** On disk when it settles. A rejection means that no further effect may start. */
   append(record: SessionRecord): Promise<void>;
   /** Releases the writer lock. */
