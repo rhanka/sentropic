@@ -38,8 +38,8 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 1 — Lanes**
   - [x] Remove `MemoryHigh` from the lane scope, keep `MemoryMax=8G`.
-- [ ] **Lot 2 — Codex reading**
-  - [ ] Reproduce a second read that fails after a good one, then correct it.
+- [x] **Lot 2 — Codex reading**
+  - [x] Reproduce a second read that fails after a good one, then correct it.
 - [ ] **Lot 3 — Progress of `accounts refresh`**
   - [ ] Print each tool as soon as it is read, with the tools still being read.
 - [ ] **Lot 4 — Packages of stp**

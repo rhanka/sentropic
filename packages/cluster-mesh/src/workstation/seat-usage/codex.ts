@@ -4,15 +4,19 @@ import type { Cell, Report } from './model.js';
 import { parseInstant, sample } from './reports.js';
 
 const tailSize = 256 * 1024;
+/** One compacted history or a burst of tool output can push the last count out of the first tail. */
+const wideTailSize = 4 * 1024 * 1024;
 interface Event { time: number; cells: Cell[]; ambiguous: boolean }
 const knownKinds = new Set([
   'response_item', 'token_usage_record', 'world_state', 'compacted', 'session_meta', 'turn_context',
 ]);
 const knownEvents = new Set(['raw_response_completed', 'agent_message', 'user_message', 'item_completed']);
+/** Their arguments, results and file names belong to the tools: a `limit` argument or a file named usage.ts is no report. */
+const toolEvents = /^(?:exec_command|mcp_tool_call|dynamic_tool_call|patch_apply)_/;
 const unavailable = (): Report => ({ issue: 'unavailable',
   unavailable: { reason: 'not-understood' } });
 
-function event(line: string, now: number): Event | 'unknown' | 'usage' | 'answer' | 'complete' | null {
+function event(line: string, now: number): Event | 'unknown' | 'usage' | 'answer' | 'complete' | 'no-limits' | null {
   try {
     let usage = false;
     let answer = false;
@@ -24,12 +28,15 @@ function event(line: string, now: number): Event | 'unknown' | 'usage' | 'answer
     });
     const kind = row?.type;
     const eventKind = kind === 'event_msg' ? row.payload?.type : undefined;
+    if (typeof eventKind === 'string' && toolEvents.test(eventKind)) return null;
     if (eventKind !== 'token_count') {
       if (usage && !knownKinds.has(kind) && !knownEvents.has(eventKind)) return 'unknown';
       if (kind === 'token_usage_record') return 'usage';
       if (eventKind === 'task_complete') return 'complete';
       return answer ? 'answer' : null;
     }
+    // Codex counts tokens before the service has sent any limit: nothing new to read, and nothing wrong.
+    if (row.payload.rate_limits === null) return 'no-limits';
     if (typeof row.timestamp !== 'string') return 'unknown';
     const time = parseInstant(row.timestamp.replace(/(\.\d{3})\d+(?=Z|[+-])/, '$1'));
     const limits = row.payload.rate_limits;
@@ -70,6 +77,8 @@ function scanTail(text: string, now: number, latest: Event | null = null) {
       usageSeen = true;
     } else if (next === 'answer') {
       answerSeen = true;
+    } else if (next === 'no-limits') {
+      usageSeen = answerSeen = false;
     } else if (next && typeof next === 'object') {
       latest = newerEvent(latest, next);
       unrecognized = usageSeen = answerSeen = false;
@@ -94,12 +103,12 @@ export function parseRollouts(tails: Iterable<string>, now: number, since: numbe
   return report(latest, since, cursor);
 }
 
-function tail(path: string, uid: number) {
+function tail(path: string, uid: number, size: number) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o002) !== 0) throw new Error('Unsafe rollout');
-    const start = Math.max(0, stat.size - tailSize);
+    const start = Math.max(0, stat.size - size);
     const buffer = Buffer.alloc(stat.size - start);
     const length = readSync(fd, buffer, 0, buffer.length, start);
     const text = buffer.subarray(0, length).toString('utf8');
@@ -135,7 +144,7 @@ function* rolloutFiles(folder: string, uid: number, depth = 0): Iterable<{ path:
   }
 }
 
-export function collectCodex(home: string, uid: number, now: number, since: number, cursor: number): Report {
+export function collectCodex(home: string, uid: number, now: () => number, since: number, cursor: number): Report {
   try {
     const base = join(home, '.codex');
     if (!directory(base, uid)) return { idle: true };
@@ -145,9 +154,14 @@ export function collectCodex(home: string, uid: number, now: number, since: numb
     for (const file of files) {
       // An older, unmodified journal cannot contain a later event or a tied event.
       if (latest && file.modified < latest.time) break;
-      const { text, trimmed, short } = tail(file.path, uid);
-      const scanned = scanTail(text, now);
-      if (scanned.unrecognized || short || (trimmed && !scanned.latest)) {
+      const read = (size: number) => {
+        const { text, trimmed, short } = tail(file.path, uid, size);
+        // The clock comes after the read: a running Codex can add an event while the journals are being listed.
+        return { ...scanTail(text, now()), trimmed, short };
+      };
+      let scanned = read(tailSize);
+      if (scanned.trimmed && !scanned.latest) scanned = read(wideTailSize);
+      if (scanned.unrecognized || scanned.short || (scanned.trimmed && !scanned.latest)) {
         unknownModified = Math.max(unknownModified, file.modified, (scanned.latest?.time ?? 0) + 1);
       }
       if (scanned.latest) latest = newerEvent(latest, scanned.latest);

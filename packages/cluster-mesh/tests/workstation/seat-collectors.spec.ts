@@ -1,7 +1,7 @@
 import { appendFileSync, chmodSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { collect } from '../../src/workstation/seat-usage/collect.js';
 import { collectCodex } from '../../src/workstation/seat-usage/codex.js';
 
@@ -99,7 +99,7 @@ it('reads the newest Codex journal in a 200-file tree and detects a newer unknow
       }, secondary: null } } }) + '\n');
     utimesSync(path, new Date(modified), new Date(modified));
   };
-  const read = (cursor = 0) => collectCodex(home, uid, observed + 2000, observed - 1000, cursor);
+  const read = (cursor = 0) => collectCodex(home, uid, () => observed + 2000, observed - 1000, cursor);
   write('rollout-current.jsonl', 'token_count', observed);
   expect(read()).toMatchObject({ cells: [{ reading: { usedPct: 42, measured: observed } }] });
   expect(read(observed)).toEqual({ idle: true });
@@ -110,7 +110,7 @@ it('reads the newest Codex journal in a 200-file tree and detects a newer unknow
   const newer = join(folder, 'rollout-new.jsonl');
   for (const content of [
     JSON.stringify({ payload: { accountLimitV2: {} } }) + '\n',
-    JSON.stringify({ padding: 'x'.repeat(256 * 1024) }) + '\n',
+    JSON.stringify({ padding: 'x'.repeat(4 * 1024 * 1024) }) + '\n',
   ]) {
     writeFileSync(newer, content);
     utimesSync(newer, new Date(observed + 1000), new Date(observed + 1000));
@@ -159,10 +159,10 @@ it('keeps the last Codex reading as the newest journal records a live turn', () 
   const fresh = join(folder, 'rollout-fresh.jsonl');
   writeFileSync(fresh, line(observed + 1000, { type: 'user_message', message: { content: [] } }));
   utimesSync(fresh, new Date(observed + 1000), new Date(observed + 1000));
-  expect(collectCodex(home, uid, observed + 2000, observed - 1000, 0)).toMatchObject({
+  expect(collectCodex(home, uid, () => observed + 2000, observed - 1000, 0)).toMatchObject({
     cells: [{ reading: { usedPct: 36, measured: observed } }],
   });
-  const read = () => collectCodex(home, uid, observed + 3000, observed - 1000, 0);
+  const read = () => collectCodex(home, uid, () => observed + 3000, observed - 1000, 0);
   for (const row of [
     { type: 'response_item', payload: { type: 'message', role: 'assistant' } },
     { type: 'event_msg', payload: { type: 'agent_message' } },
@@ -183,7 +183,44 @@ it('keeps the last Codex reading as the newest journal records a live turn', () 
   expect(read()).toMatchObject({ cells: [{ reading: { usedPct: 36, measured: observed + 1000 } }] });
   appendFileSync(good, line(observed + 2000, { type: 'token_count', usage_limits: {} }));
   utimesSync(good, new Date(observed + 2000), new Date(observed + 2000));
-  expect(collectCodex(home, uid, observed + 3000, observed - 1000, 0)).toEqual({
+  expect(collectCodex(home, uid, () => observed + 3000, observed - 1000, 0)).toEqual({
     issue: 'unavailable', unavailable: { reason: 'not-understood' },
+  });
+});
+
+describe('a second Codex read one minute after a good one', () => {
+  const at = (offset: number) => new Date(observed + offset);
+  const row = (offset: number, payload: unknown) =>
+    `${JSON.stringify({ type: 'event_msg', timestamp: at(offset).toISOString(), payload })}\n`;
+  const count = (offset: number, used_percent = 36) => row(offset, { type: 'token_count', rate_limits: {
+    limit_id: 'codex', primary: { used_percent, window_minutes: 10080, resets_at: (observed + 86_400_000) / 1000 }, secondary: null } });
+  const journal = (content: string, offset: number) => {
+    const folder = join(home, '.codex', 'sessions', '2026', '12', '31');
+    mkdirSync(folder, { recursive: true });
+    const path = join(folder, 'rollout-live.jsonl');
+    writeFileSync(path, content);
+    utimesSync(path, at(offset), at(offset));
+  };
+  const second = (now = () => observed + 60_000) => collectCodex(home, uid, now, observed - 1000, observed);
+
+  it.each([
+    ['a count without limits', row(1000, { type: 'token_count', info: null, rate_limits: null })],
+    ['a whole turn without limits', JSON.stringify({ type: 'token_usage_record', payload: {} }) + '\n' +
+      row(1000, { type: 'token_count', info: {}, rate_limits: null }) + row(1000, { type: 'task_complete' })],
+    ['a tool call with a limit argument', row(1000, { type: 'mcp_tool_call_end', invocation: { arguments: { limit: 50 } } })],
+    ['a patch on a file named usage', row(1000, { type: 'patch_apply_end', changes: { '/work/usage.ts': { type: 'update' } } })],
+    ['a compacted history longer than the first tail', JSON.stringify({ type: 'compacted', payload: 'x'.repeat(300 * 1024) }) + '\n'],
+  ])('keeps the reading after %s', (_name, added) => {
+    journal(count(0), 0);
+    expect(collectCodex(home, uid, () => observed, observed - 1000, 0)).toMatchObject({ cells: [{ reading: { usedPct: 36 } }] });
+    journal(count(0) + added, 1000);
+    expect(second()).toEqual({ idle: true });
+  });
+
+  it('never takes a count written during the refresh for a count of the future', () => {
+    journal(count(0), 0);
+    // A running Codex writes as soon as the clock has been looked at.
+    expect(second(() => { journal(count(0) + count(1000, 37), 1000); return observed + 500; })).toEqual({ idle: true });
+    expect(second()).toMatchObject({ cells: [{ reading: { usedPct: 37, measured: observed + 1000 } }] });
   });
 });
