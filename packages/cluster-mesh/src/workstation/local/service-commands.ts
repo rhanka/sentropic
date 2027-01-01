@@ -162,3 +162,18 @@ export async function runRemoteService(word: string, deps: LocalServiceDeps): Pr
   rmSync(file);
   return systemctl(['daemon-reload']);
 }
+
+/** The Remote service commands as the host routes them, with the CLI defaults. */
+export async function runRemoteServiceCli(args: readonly string[], overrides: Partial<LocalServiceDeps> = {}): Promise<number> {
+  const deps: LocalServiceDeps = { ...defaultLocalServiceDeps(), ...overrides };
+  if (args.length === 1 && ['run', 'stop', 'uninstall'].includes(args[0]!)) {
+    try {
+      return await runRemoteService(args[0]!, deps);
+    } catch (error) {
+      deps.err(`Failed: ${explain(error, args[0])}`);
+      return FAILED;
+    }
+  }
+  deps.err(USAGE_TEXT);
+  return USAGE;
+}
