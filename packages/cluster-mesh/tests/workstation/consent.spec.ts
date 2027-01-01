@@ -59,7 +59,7 @@ describe('workstation/consent canonical cluster enroll CLI parser', () => {
       preprodClusterId: 'preprod-1',
       profileUrl: 'https://preprod.example.com/client-profile.json',
       sha256Hex: DIGEST,
-    })).toBe(`h2a cluster enroll --preprod preprod-1 --profile https://preprod.example.com/client-profile.json --sha256 ${DIGEST}`);
+    })).toBe(`cluster-mesh cluster enroll --preprod preprod-1 --profile https://preprod.example.com/client-profile.json --sha256 ${DIGEST}`);
     expect(CLUSTER_ENROLL_MESSAGES.approvalPrompt).toMatch(/view and control/i);
   });
 

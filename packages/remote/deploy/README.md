@@ -111,7 +111,8 @@ obtained out of band.
 
 The workstation OAuth client must support PKCE S256 with the native loopback
 redirect `http://127.0.0.1/callback` and a port chosen at sign-in time. The issuer
-must issue Bearer access tokens for the profile audience and publish its JWKS.
+must issue Bearer access tokens for a profile audience on the Remote origin
+and publish its JWKS.
 The owner approves the enrollment with a passkey on the Remote site.
 
 Increase the revision for each update. A changed cluster, origin, mesh, tenant,

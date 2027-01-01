@@ -23,6 +23,7 @@ export interface RunCeremonyOptions {
   readonly profile: RemoteClientProfile;
   readonly userId: string;
   readonly accessToken: string;
+  readonly activeRecord?: boolean;
   readonly deviceName: string;
   readonly clientMeta: ClientMetaTuple;
   readonly usages?: readonly EnrolmentUsage[];
@@ -57,7 +58,8 @@ async function postJson(
   if (accessToken) headers.authorization = `Bearer ${accessToken}`;
   const res = await fetchImpl(url, {
     method: 'POST',
-    redirect: 'error',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15_000),
     headers,
     body: JSON.stringify(body),
   });
@@ -95,23 +97,27 @@ export async function openEnrolmentCeremony(
   const open = parseCeremonyOpenOutcome(raw);
   if (!open) throw new Error('ceremony-open-outcome-invalid');
   if (open.fingerprint !== identity.fingerprint) throw new Error('ceremony-fingerprint-mismatch');
-  const approvalUrl = open.approvalUrl ?? buildEnrolmentApprovalUrl(
+  const approvalUrl = buildEnrolmentApprovalUrl(
     opts.profile.publicOrigin,
     open.ceremonyRef,
     opts.approvalPagePath,
   );
+  if (open.approvalUrl !== undefined && open.approvalUrl !== approvalUrl) {
+    throw new Error('ceremony-approval-origin');
+  }
   return { open, approvalUrl, nodeId: identity.nodeId, fingerprint: identity.fingerprint };
 }
 
 export async function pollEnrolmentCeremony(
-  opts: RunCeremonyOptions & { readonly ceremonyRef: string; readonly initialPollNonce: string },
+  opts: RunCeremonyOptions & { readonly ceremonyRef: string; readonly initialPollNonce: string; readonly expiresAt?: string },
 ): Promise<CeremonyPollOutcome> {
   const identity = loadOrCreateKeyringNodeIdentity(opts.stateRootDir);
   const privKey = nodePrivateKeyObject(identity);
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
   const sleep = opts.sleepImpl ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const intervalMs = opts.pollIntervalMs ?? 2_000;
-  const maxPolls = opts.maxPolls ?? 150;
+  const maxPolls = opts.maxPolls ?? 300;
+  const now = () => opts.nowIso ? Date.parse(opts.nowIso()) : Date.now();
   let pollNonce = opts.initialPollNonce;
 
   for (let i = 0; i < maxPolls; i += 1) {
@@ -126,7 +132,9 @@ export async function pollEnrolmentCeremony(
     if (!outcome) throw new Error('ceremony-poll-outcome-invalid');
     if (outcome.status !== 'pending') return outcome;
     if (outcome.pollNonce) pollNonce = outcome.pollNonce;
-    await sleep(intervalMs);
+    const remaining = opts.expiresAt ? Date.parse(opts.expiresAt) - now() : intervalMs;
+    if (remaining <= 0) break;
+    await sleep(Math.min(intervalMs, remaining));
   }
   return { status: 'expired' };
 }
@@ -143,6 +151,7 @@ export async function runEnrolmentCeremony(opts: RunCeremonyOptions): Promise<Ru
     ...opts,
     ceremonyRef: opened.open.ceremonyRef,
     initialPollNonce: opened.open.pollNonce,
+    expiresAt: opened.open.expiresAt,
   });
   if (outcome.status !== 'enrolled' || !outcome.enrolmentRef || !outcome.hardExpiresAt || !outcome.refreshExpiresAt) {
     throw new Error(`ceremony-not-enrolled:${outcome.status}`);
@@ -161,6 +170,6 @@ export async function runEnrolmentCeremony(opts: RunCeremonyOptions): Promise<Ru
     refreshExpiresAt: outcome.refreshExpiresAt,
     enrolledAt: (opts.nowIso ?? (() => new Date().toISOString()))(),
   };
-  saveEnrolmentRecord(opts.stateRootDir, record, opts.profile.clusterId);
+  saveEnrolmentRecord(opts.stateRootDir, record, opts.activeRecord ? null : opts.profile.clusterId);
   return { record, approvalUrl: opened.approvalUrl, code: opened.open.code };
 }

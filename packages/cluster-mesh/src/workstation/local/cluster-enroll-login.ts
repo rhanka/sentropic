@@ -54,6 +54,7 @@ export async function signIn(
       return receiver.code;
     });
     const code = await (pasted ? Promise.race([receiver.code, pasted]) : receiver.code);
+    prompt.abort();
     const tokens = await exchangeAuthorizationCode(fetchImpl, meta, {
       ...expected, code, redirectUri: receiver.redirectUri, verifier: request.verifier,
     });
