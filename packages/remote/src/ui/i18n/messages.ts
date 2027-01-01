@@ -82,6 +82,10 @@ export const messages = {
     en: 'Copies erased. Sign-out will finish when the app is online.',
     fr: 'Copies effacées. La déconnexion finira quand l’app sera en ligne.',
   },
+  'account.signOutUnfinished': {
+    en: 'Copies erased. Sign-out not finished. Try again.',
+    fr: 'Copies effacées. Déconnexion non terminée. Réessaie.',
+  },
   'session.unavailable': { en: 'Your session cannot be verified right now.', fr: 'Impossible de vérifier ta session pour le moment.' },
   'session.checking': { en: 'Checking your session…', fr: 'Vérification de la session…' },
   'session.retry': { en: 'Try again', fr: 'Réessayer' },

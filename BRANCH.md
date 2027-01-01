@@ -105,6 +105,8 @@
   - [x] Give a running sign-out ownership of the outcome after copy clearing, with a regression test.
   - [x] Restore the retry action after ten seconds without a session or sign-out answer, with a fake-clock test.
   - [x] Move focus to the open page replacement card and wait for one settlement at a time, with a regression test.
+  - [x] Keep the confirmed emergency stop on the accepted-session sign-out card without opening sessions, with a regression test.
+  - [x] Show different French and English copy for an answered failure and a sign-out without an answer.
 
 - [ ] **Lot 11 — Final validation**
   - [ ] CI green: `validate-remote`, database shards (105 and 47), manifests, `test-instance`, instance image.

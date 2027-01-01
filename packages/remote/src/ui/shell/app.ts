@@ -132,6 +132,38 @@ async function postLogout(fetchFn: typeof fetch): Promise<{ readonly ok: boolean
   }, REQUEST_LIMIT_MS);
   return reply ?? { ok: false };
 }
+
+function pendingSignOutStop(parent: HTMLElement, session: RemoteShellSessionInfo, fetcher: typeof fetch, schedule: typeof defaultSchedule) {
+  const doc = parent.ownerDocument;
+  const area = Object.assign(doc.createElement('section'), { className: 'st-empty-state remote-stop' });
+  const status = doc.createElement('p');
+  status.setAttribute('role', 'status');
+  const texts: Record<StopNews, MessageKey> = {
+    placed: 'stop.writing', writing: 'stop.writing', silent: 'stop.noAnswer',
+    confirmed: 'stop.done', lifted: 'stop.lifted', conflict: 'stop.refused',
+  };
+  const stops = stopOrders({
+    owner: [session.tenantId, session.userId], win: doc.defaultView, fetcher, schedule,
+    leaves() {}, signIn() {},
+    changed(news) { setText(status, texts[news]); },
+  });
+  const stop = action(area, 'stop.remote', () => {
+    if (stops.pending) stops.go(true); else confirm.show('stop.explain');
+  }, 'danger');
+  const confirm = confirmation(area, 'stop.remote', () => { stops.place(); stop.focus(); }, () => stop.focus(), { danger: true });
+  area.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.target === stop) return;
+    event.preventDefault();
+    confirm.hide();
+    stop.focus();
+  });
+  area.append(status);
+  parent.append(area);
+  if (stops.pending) setText(status, 'stop.writing');
+  stops.go();
+  return () => stops.dispose();
+}
+
 export async function bootstrapRemoteShell(root: HTMLElement, options: BootstrapRemoteShellOptions = {}): Promise<{ dispose(): void }> {
   const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const doc = root.ownerDocument, win = doc.defaultView;
@@ -139,6 +171,8 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
   const ownedKept = !options.kept;
   const kept = options.kept ?? openKeptStore({ installed: () => isStandaloneApp(win), storage, now: options.now });
   let disposed = false, mounted: { dispose(): void } | undefined, offlineListener: (() => void) | undefined;
+  let disposeCardStop: (() => void) | undefined;
+  const clearCardStop = () => { disposeCardStop?.(); disposeCardStop = undefined; };
   const eraseNotice = Object.assign(doc.createElement('section'), { className: 'st-alert st-alert--error' });
   let eraseFailed = false;
   let eraseHost: HTMLElement | undefined;
@@ -184,8 +218,9 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
   }
   const retrySettlement = (focus: boolean) => runSettlement(async () => settle(await probeSession(fetchFn), focus));
   const clearOffline = () => { if (offlineListener) { win?.removeEventListener('online', offlineListener); offlineListener = undefined; } };
-  const renderCard = (key: MessageKey, focusRetry = false, watchOnline = false) => {
+  const renderCard = (key: MessageKey, focusRetry = false, watchOnline = false, session?: RemoteShellSessionInfo) => {
     clearOffline();
+    clearCardStop();
     const container = Object.assign(doc.createElement('main'), { className: 'st-appShell' });
     const card = Object.assign(doc.createElement('section'), { className: 'st-empty-state' });
     const message = doc.createElement('p');
@@ -196,25 +231,34 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
     updateRetryButtons();
     container.append(card);
     eraseHost = container;
-    offlineCard = key === 'account.signOutOffline' ? card : undefined;
+    offlineCard = key === 'session.unavailable' ? undefined : card;
     showEraseFailure(eraseFailed);
     root.replaceChildren(container);
+    if (session) disposeCardStop = pendingSignOutStop(container, session, fetchFn, options.schedule ?? defaultSchedule);
     if (focusRetry) (eraseFailed ? eraseRetry : retry).focus();
     if (watchOnline && win) {
       offlineListener = () => { void retrySettlement(false); };
       win.addEventListener('online', offlineListener);
     }
   };
-  const showOfflineSignedOut = () => { mounted = undefined; renderCard('account.signOutOffline', true, true); };
+  const renderPending = (focusRetry: boolean, status?: number, session?: RemoteShellSessionInfo) => {
+    if (status === undefined) renderCard('account.signOutOffline', focusRetry, true);
+    else renderCard('account.signOutUnfinished', focusRetry, false, session);
+  };
+  const showPendingSignOut = (status?: number, session?: RemoteShellSessionInfo) => {
+    mounted = undefined;
+    renderPending(true, status, session);
+  };
   // The site refuses an open page that still has a sign-out to finish: the same path as at the start, under the same card.
   const finishRefused = () => {
-    showOfflineSignedOut();
+    showPendingSignOut();
     void runSettlement(() => settle({ kind: 'unauthenticated' }, true));
   };
   const mount = (session: RemoteShellSessionInfo, person?: string, keptDrafts?: KeptDrafts) => {
+    clearCardStop();
     offlineCard = undefined;
     retryButton = undefined;
-    mounted = mountRemoteShell(root, session, fetchFn, options, kept, storage, person, keptDrafts, showOfflineSignedOut, finishRefused, tryErase, (chrome) => {
+    mounted = mountRemoteShell(root, session, fetchFn, options, kept, storage, person, keptDrafts, showPendingSignOut, finishRefused, tryErase, (chrome) => {
       eraseHost = chrome;
       showEraseFailure(eraseFailed);
     });
@@ -233,7 +277,8 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
       if (disposed) return;
       unmount();
       // Once the site has answered, only the button asks again. Without an answer, the return of the network does too.
-      if (reply && !reply.ok) return renderCard('account.signOutOffline', focusRetry, reply.status === undefined);
+      if (reply && !reply.ok) return renderPending(focusRetry, reply.status);
+      clearCardStop();
       if (reply) clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY);
       return redirectToLogin(root);
     }
@@ -254,8 +299,8 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
         const reply = await postLogout(fetchFn);
         if (disposed) return;
         unmount();
-        if (reply.ok) { clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY); redirectToLogin(root); }
-        else renderCard('account.signOutOffline', focusRetry, true);
+        if (reply.ok) { clearCardStop(); clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY); redirectToLogin(root); }
+        else renderPending(focusRetry, reply.status, probe.session);
         return;
       }
       if (person) clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY);
@@ -278,6 +323,7 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
     dispose() {
       disposed = true;
       clearOffline();
+      clearCardStop();
       if (mounted) mounted.dispose(); else root.replaceChildren();
       if (ownedKept) kept.close();
     },
@@ -293,7 +339,7 @@ function mountRemoteShell(
   storage: Storage | null,
   person: string | undefined,
   keptDrafts: KeptDrafts | undefined,
-  onOfflineSignOut: () => void,
+  onPendingSignOut: (status?: number, session?: RemoteShellSessionInfo) => void,
   onRefusedSignOut: () => void,
   tryErase: () => Promise<boolean>,
   putEraseNotice: (chrome: HTMLElement) => void,
@@ -466,7 +512,7 @@ function mountRemoteShell(
       if (reply.ok) { clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY); endSession(); return false; }
       if (kept.isInstalled() && (reply.status === undefined || reply.status >= 500)) {
         if (person) recordPendingSignOut({ person, sessionEndsAt: session.expiresAt }, storage, REMOTE_PENDING_SIGNOUT_KEY);
-        endSession(onOfflineSignOut);
+        endSession(() => onPendingSignOut(reply.status, session));
         return false;
       }
       logoutFailedOn = links;

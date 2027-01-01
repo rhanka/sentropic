@@ -1036,6 +1036,7 @@ test('sign-out confirms when a text waits, erases before logout, and finishes of
   await flow();
   assert.equal(backend.data.texts.size, 0);
   assert.equal(f2.root.querySelector('[role="alert"]')!.textContent, messages['account.signOutOffline'].en);
+  assert.equal(f2.root.textContent?.includes(messages['stop.remote'].en), false);
   const mark = readPendingSignOut(f2.window.localStorage as unknown as Storage, REMOTE_PENDING_SIGNOUT_KEY);
   assert.deepEqual(mark, { person, sessionEndsAt: sessionOk.expiresAt });
   const saved = f2.window.localStorage.getItem(REMOTE_PENDING_SIGNOUT_KEY)!;
@@ -1064,6 +1065,43 @@ test('sign-out confirms when a text waits, erases before logout, and finishes of
   assert.equal(f4.window.localStorage.getItem(REMOTE_PENDING_SIGNOUT_KEY), null);
 });
 
+test('an accepted session with an unfinished sign-out can confirm an emergency stop without opening sessions', async (t) => {
+  const fixture = desktopFixture();
+  const storage = fixture.window.localStorage as unknown as Storage;
+  const person = await remotePersonMark(sessionOk.tenantId, sessionOk.userId);
+  const mark = { person, sessionEndsAt: sessionOk.expiresAt };
+  recordPendingSignOut(mark, storage, REMOTE_PENDING_SIGNOUT_KEY);
+  const { fetchImpl, calls } = makeFetch({
+    'GET /auth/session': { status: 200, body: sessionOk },
+    'POST /auth/logout': { status: 503 },
+  });
+  const orders: { orderId: string; revokeKey: boolean }[] = [];
+  const shell = await bootstrapRemoteShell(fixture.root, { ...fixture, storage, fetchImpl: async (input, init) => {
+    if (input !== '/api/v1/kill') return fetchImpl(input, init);
+    const order = JSON.parse(String(init?.body)) as (typeof orders)[number];
+    orders.push(order);
+    return Response.json({ orderId: order.orderId, ok: true, fenced: true, persisted: true, enforced: true, stateGeneration: '1' });
+  } });
+  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+  assert.equal(fixture.sockets.length, 0);
+  assert.equal(fixture.root.querySelector('[role=alert]')?.textContent, messages['account.signOutUnfinished'].en);
+  fixture.window.dispatchEvent(new fixture.window.Event('online'));
+  await flow();
+  assert.equal(calls.filter(({ url }) => url === '/auth/logout').length, 1);
+  button(fixture.root, 'Disconnect Remote').click();
+  const confirm = fixture.root.querySelector<HTMLElement>('[role=group][aria-label="Disconnect Remote"]')!;
+  assert.match(confirm.textContent!, /To reopen it, you will need your passkey/);
+  assert.equal(orders.length, 0);
+  button(confirm, 'Confirm').click();
+  await flow();
+  assert.equal(orders.length, 1);
+  assert.ok(orders[0].orderId);
+  assert.equal(orders[0].revokeKey, false);
+  assert.equal(fixture.root.querySelector('[role=status]')?.textContent, messages['stop.done'].en);
+  assert.deepEqual(readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY), mark);
+  assert.deepEqual(fixture.redirects, []);
+});
+
 test('a pending sign-out on a refused session is sent once more and its mark goes only when it is recorded', async (t) => {
   const mark = { person: 'person', sessionEndsAt: sessionOk.expiresAt };
   // A site that answers waits for the button. A request without an answer leaves again with the network.
@@ -1086,7 +1124,8 @@ test('a pending sign-out on a refused session is sent once more and its mark goe
     await flow();
     assert.equal(logouts, 1);
     assert.deepEqual(readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY), mark);
-    assert.equal(fixture.root.querySelector('[role=alert]')?.textContent, messages['account.signOutOffline'].en);
+    const message = first === 'network' ? 'account.signOutOffline' : 'account.signOutUnfinished';
+    assert.equal(fixture.root.querySelector('[role=alert]')?.textContent, messages[message].en);
     assert.deepEqual(fixture.redirects, []);
 
     logoutStatus = 204;
@@ -1229,7 +1268,7 @@ test('an open page that the site refuses finishes a pending sign-out before the 
   await flow();
   assert.equal(logouts, 1);
   assert.deepEqual(readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY), mark);
-  assert.equal(fixture.root.querySelector('[role=alert]')?.textContent, messages['account.signOutOffline'].en);
+  assert.equal(fixture.root.querySelector('[role=alert]')?.textContent, messages['account.signOutUnfinished'].en);
   assert.deepEqual(fixture.redirects, []);
 
   logoutStatus = 401;
