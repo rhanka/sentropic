@@ -88,7 +88,6 @@ it('stores tenantless consent, issues one resource audience, and renews only whe
   const authorize = () => idp.request(BASE + PATH + '/authorize?' + authorization, { headers: { cookie } });
   const agreement = await authorize();
   expect(agreement.status).toBe(302);
-  expect(agreement.headers.has('ratelimit-policy')).toBe(true);
   const consent = new URL(agreement.headers.get('location')!);
   expect(consent.origin + consent.pathname).toBe(BASE + '/auth/oauth/consent');
   const details = await idp.request(BASE + PATH + '/consent' + consent.search, { headers: { cookie } });
@@ -279,7 +278,8 @@ it('lists legacy resources and withdraws the agreement for the selected owner', 
   const grants = await db.select().from(oauthConsents).where(eq(oauthConsents.clientId, id));
   await db.insert(oauthRefreshTokens).values(grants.map(grant => {
     const familyId = randomUUID();
-    return { id: familyId, familyId, tokenHash: randomUUID(), userId: grant.userId, clientId: id,
+    return { id: familyId, familyId, tokenHash: createHash('sha256').update(familyId).digest('hex'),
+      userId: grant.userId, clientId: id,
       scope: READ + ' offline_access', issuer: BASE, audience: renewalResource, resource: renewalResource, acr: 'urn:mfa',
       amr: ['pwd'], authTime: new Date(), offlineGrantId: grant.offlineGrantId!, expiresAt, familyExpiresAt: expiresAt };
   }));

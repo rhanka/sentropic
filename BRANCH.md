@@ -51,6 +51,7 @@
   - [x] Record any exception ID, rationale, impact and rollback in Feedback Loop before touching the path.
 
 ## Feedback Loop
+- [x] Use a schema-valid refresh fixture and exercise IdP approval through the consent redirect.
 - [x] Validate agreement dates before rendering the connection list.
 - [x] Match both selected auth archive integrities to the GitHub package candidates.
 - [x] Exercise renewal coverage, malformed agreement entries and owner isolation in the IdP integration suite.
