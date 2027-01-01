@@ -9,6 +9,7 @@ import {
 } from '@sentropic/auth-hono';
 import { ALL_MCP_SCOPES } from '@sentropic/mcp-auth';
 import { Hono, type Context } from 'hono';
+import { createOAuthConnectionsStore } from '../../services/auth/consent-store-adapter';
 import { runCmAuthHttp } from './auth/cm-http';
 
 import {
@@ -114,7 +115,7 @@ export const createOAuthIngressAudit = (oauthAudit?: OAuthAuditLogger): OAuthIng
 };
 
 export const createSentropicOAuthIngress = (
-  publicPath: string, oauthAudit?: OAuthAuditLogger, assistants?: OAuthAssistants,
+  publicPath: string, oauthAudit?: OAuthAuditLogger, assistants?: OAuthAssistants, connections = false,
 ): Hono => {
   const ingress = new Hono();
   const forward = async (c: Context) => {
@@ -122,11 +123,12 @@ export const createSentropicOAuthIngress = (
     const agreement: { event?: Parameters<OAuthAssistants['logAgreement']> } = {};
     let response: Response | undefined;
     try {
-      response = await runCmAuthHttp(c, null, binding => audit.routerForAttempt(() => {
+      response = await runCmAuthHttp(c, null, (binding, tx) => audit.routerForAttempt(() => {
         delete agreement.event;
         return createOAuthRouter({
           ...createSentropicOAuthOptions(c.req.raw),
           ports: binding.ports,
+          connections: connections ? createOAuthConnectionsStore(tx) : undefined,
           assistants: assistants && {
             ...assistants,
             logAgreement(...event) {
@@ -140,7 +142,7 @@ export const createSentropicOAuthIngress = (
           scopesSupported: OAUTH_AUDIT_SCOPES_SUPPORTED,
           ...(oauthAudit ? { oauthAudit: audit.sink } : {}),
         });
-      }), undefined, { readOnly: c.req.method === 'GET' && (c.req.path.endsWith('/consent') || c.req.path.endsWith('/login-policy')) });
+      }), undefined, { readOnly: c.req.path === publicPath + '/connections' || c.req.method === 'GET' && (c.req.path.endsWith('/consent') || c.req.path.endsWith('/login-policy')) });
       return response;
     } finally {
       // try/finally (not try/catch): a failed request still returns its
@@ -155,6 +157,10 @@ export const createSentropicOAuthIngress = (
     }
   };
 
+  if (connections) {
+    ingress.post('/connections', forward);
+    ingress.post('/connections/cut', forward);
+  }
   for (const [method, path] of OAUTH_ROUTES) ingress.on(method, path, forward);
   return ingress;
 };

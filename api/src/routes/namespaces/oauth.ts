@@ -26,7 +26,7 @@ export interface CreateOAuthNamespaceModuleOptions {
 const AUTHOR = 'auth-hono-oauth-module';
 export const OAUTH_PATHS = [
   '/authorize', '/login-policy', '/consent', '/consent/decision', '/token', '/userinfo',
-  '/revoke', '/introspect', '/end_session', '/s2s/ping', '/s2s/self-check',
+  '/connections', '/connections/cut', '/revoke', '/introspect', '/end_session', '/s2s/ping', '/s2s/self-check',
 ] as const;
 const WELL_KNOWN_PATHS = [
   '/openid-configuration', '/oauth-authorization-server', '/jwks.json',
@@ -101,7 +101,8 @@ export const createOAuthNamespaceModule = (
   createRouter() {
     const router = new Hono();
     applyAuthorFence(router, options.compositionRoot, OAUTH_PATHS);
-    router.route('/', createSentropicOAuthIngress(options.publicPath, options.oauthAudit, options.assistants));
+    router.route('/', createSentropicOAuthIngress(options.publicPath, options.oauthAudit, options.assistants,
+      options.compositionRoot === 'auth-idp'));
     router.route('/s2s', createServiceS2sRouter({
       oauthPublicPath: options.publicPath,
       servicePublicPath: `${options.publicPath}/s2s`,

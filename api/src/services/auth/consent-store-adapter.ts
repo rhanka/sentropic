@@ -1,9 +1,9 @@
-import { hasOfflineCoverage, type AuthHonoConsentGrant, type AuthHonoConsentStorePort } from '@sentropic/auth-hono';
+import { hasOfflineCoverage, type AuthHonoConsentGrant, type AuthHonoConsentStorePort, type OAuthConnectionsStore } from '@sentropic/auth-hono';
 import { IdentityCustodyErrorV1, oauthTenantStoreV1 } from '@sentropic/cluster-mesh';
 import { randomUUID } from 'node:crypto';
-import { and, eq, isNull, type SQL } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql, type SQL } from 'drizzle-orm';
 
-import { oauthClients, oauthConsents } from '../../db/schema';
+import { authorizationCodes, oauthClients, oauthConsents, oauthRefreshTokens } from '../../db/schema';
 import { bindCmAppDatabase, runCmIdentityWrite, type CmIdentityTransaction } from '../identity/cm-transaction';
 import { lockOAuthRefresh } from './oauth-refresh-adapter';
 import { issueCmOAuthTid, isCmTenantRefusal, requireCmOAuthTransaction } from '../identity/cm-oauth-tenancy';
@@ -75,7 +75,7 @@ export const createConsentStoreAdapter = (
   };
 
   return {
-    async getGrant(userId, clientId, tenantId): Promise<AuthHonoConsentGrant | null> {
+    async getGrant(userId, clientId, tenantId, resource): Promise<AuthHonoConsentGrant | null> {
       const tx = requireCmOAuthTransaction(options.transaction);
       let key;
       try { key = await resolveConsentKey(tx, userId, clientId, tenantId); }
@@ -86,10 +86,14 @@ export const createConsentStoreAdapter = (
         .from(oauthConsents)
         .where(grantFilter(userId, clientId, key.tid))
         .limit(1);
-      return row ?? null;
+      if (!row || !row.scopes.some(scope => scope.startsWith(evidencePrefix))) return row ?? null;
+      const evidence = readEvidence(row.scopes);
+      if (resource === undefined) return { ...row, scopes: evidence.flatMap(item => item.scopes) };
+      const agreement = evidence.find(item => item.resource === resource);
+      return agreement ? { ...row, scopes: agreement.scopes } : null;
     },
 
-    async saveGrant(userId, clientId, scopes, tenantId, offline): Promise<void> {
+    async saveGrant(userId, clientId, scopes, tenantId, offline, agreement): Promise<void> {
       const identity = requireCmOAuthTransaction(options.transaction);
       if (identity.mode !== 'write') throw new IdentityCustodyErrorV1('identity_transaction_unbound');
       await identity.lockSubject(userId);
@@ -106,7 +110,16 @@ export const createConsentStoreAdapter = (
         .where(grantFilter(userId, clientId, key.tid))
         .limit(1);
       const live = await hasAuthority(identity, key);
-      const merged = Array.from(new Set([...(live ? existing?.scopes ?? [] : []), ...scopes]));
+      const oldScopes = live ? existing?.scopes ?? [] : [];
+      let merged = [...new Set([...oldScopes, ...scopes])];
+      if (agreement) {
+        const previous = live && existing ? await agreements(tx, existing) : [];
+        const same = previous.find(item => item.resource === agreement.resource);
+        merged = agreementScopes([...previous.filter(item => item.resource !== agreement.resource), {
+          resource: agreement.resource, returnUris: [agreement.redirectUri], agreedAt: timestamp.toISOString(),
+          scopes: [...new Set([...(same?.scopes ?? []), ...scopes])],
+        }]);
+      }
       // An approval that the live offline grant already covers keeps its epoch: a new one would revoke the
       // renewals of the account's other agents that share this client (0022). A wider approval replaces
       // the offline set and epoch; online unions confer no offline authority.
@@ -137,6 +150,86 @@ export const createConsentStoreAdapter = (
         });
       await identity.stores.oauth.grantConsent({ consentId: key.consentId,
         userId, clientId, tenantId: key.tenantId, grantedAt: timestamp.toISOString() });
+    },
+  };
+};
+
+// Agreement display evidence lives alongside the scope union. The space makes the
+// prefix disjoint from OAuth scope tokens; getGrant exposes only protocol scopes.
+const evidencePrefix = 'agreement ';
+type ConsentRow = typeof oauthConsents.$inferSelect;
+interface AgreementEvidence {
+  resource: string | null;
+  returnUris: string[];
+  scopes: string[];
+  agreedAt: string;
+}
+const readEvidence = (scopes: string[]): AgreementEvidence[] => scopes
+  .filter(scope => scope.startsWith(evidencePrefix))
+  .map(scope => JSON.parse(scope.slice(evidencePrefix.length)) as AgreementEvidence);
+const agreementScopes = (items: AgreementEvidence[]): string[] => [
+  ...new Set(items.flatMap(item => item.scopes)),
+  ...items.map(item => evidencePrefix + JSON.stringify(item)),
+];
+
+const codeResource = sql<string | null>`(${authorizationCodes.payload} ->> 'resource')`;
+const agreements = async (db: ReturnType<typeof bindCmAppDatabase>, row: ConsentRow): Promise<AgreementEvidence[]> => {
+  const stored = readEvidence(row.scopes);
+  if (stored.length) return stored;
+  const [client] = await db.select().from(oauthClients).where(eq(oauthClients.clientId, row.clientId));
+  const [code] = await db.select({ resource: codeResource, uri: authorizationCodes.redirectUri })
+    .from(authorizationCodes).where(and(eq(authorizationCodes.userId, row.userId),
+      eq(authorizationCodes.clientId, row.clientId), sql`${authorizationCodes.tenantId} IS NOT DISTINCT FROM ${row.tenantId}`))
+    .orderBy(desc(authorizationCodes.createdAt)).limit(1);
+  const resource = row.defaultAudienceApproved ? null :
+    row.approvedResources[0] ?? (code ? code.resource : client?.resourceIndicators?.[0]) ?? null;
+  return [{ resource, scopes: row.scopes, agreedAt: row.updatedAt.toISOString(),
+    returnUris: code && code.resource === resource ? [code.uri] : client?.redirectUris ?? [] }];
+};
+
+export const createOAuthConnectionsStore = (tx: CmIdentityTransaction): OAuthConnectionsStore => {
+  const db = bindCmAppDatabase(tx);
+  const rows = (userId: string) => db.select({ grant: oauthConsents, id: oauthClients.id, name: oauthClients.name })
+    .from(oauthConsents).innerJoin(oauthClients, eq(oauthClients.clientId, oauthConsents.clientId))
+    .where(eq(oauthConsents.userId, userId)).orderBy(desc(oauthConsents.updatedAt));
+  return {
+    async list(userId) {
+      return (await Promise.all((await rows(userId)).map(async ({ grant, id, name }) =>
+        (await agreements(db, grant)).map(item => ({ ...item, client: id, name }))))).flat();
+    },
+    async cut(userId, key) {
+      await tx.lockSubject(userId);
+      for (const { grant, id } of await rows(userId)) {
+        if (id !== key.client) continue;
+        const items = await agreements(db, grant);
+        if (!items.some(item => item.resource === key.resource)) continue;
+        const remaining = items.filter(item => item.resource !== key.resource);
+        const filter = grantFilter(userId, grant.clientId, grant.tenantId);
+        await lockOAuthRefresh(db, { userId, clientId: grant.clientId });
+        await db.delete(authorizationCodes).where(and(eq(authorizationCodes.userId, userId),
+          eq(authorizationCodes.clientId, grant.clientId), sql`${authorizationCodes.tenantId} IS NOT DISTINCT FROM ${grant.tenantId}`,
+          sql`${codeResource} IS NOT DISTINCT FROM ${key.resource}`));
+        await db.update(oauthRefreshTokens).set({ revokedAt: new Date(), revokedReason: 'consent_revoked' })
+          .where(and(eq(oauthRefreshTokens.userId, userId), eq(oauthRefreshTokens.clientId, grant.clientId),
+            sql`${oauthRefreshTokens.tenantId} IS NOT DISTINCT FROM ${grant.tenantId}`,
+            sql`${oauthRefreshTokens.resource} IS NOT DISTINCT FROM ${key.resource}`, isNull(oauthRefreshTokens.revokedAt)));
+        if (remaining.length) {
+          const offlineCut = key.resource === null ? grant.defaultAudienceApproved : grant.approvedResources.includes(key.resource);
+          await db.update(oauthConsents).set({ scopes: agreementScopes(remaining), ...(offlineCut ? {
+            offlineGrantId: null, offlineIssuer: null, offlineScopes: [], approvedResources: [],
+            defaultAudienceApproved: false, offlineConsentedAt: null,
+          } : {}) }).where(filter);
+        } else {
+          const tenant = grant.tenantId === null ? null : await tx.stores.tenants.findTenantBySlug(grant.tenantId);
+          if (grant.tenantId === null || tenant) {
+            const consentId = tenant ? cmOAuthConsentId(userId, grant.clientId, tenant.tenantId)
+              : cmTenantlessOAuthConsentId(userId, grant.clientId);
+            await tx.stores.oauth.revokeConsent(consentId, new Date().toISOString());
+          }
+          await db.delete(oauthConsents).where(filter);
+        }
+        await tx.advanceSubjectRevision(userId, new Date().toISOString(), false);
+      }
     },
   };
 };
