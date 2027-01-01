@@ -19,8 +19,8 @@ const VERBATIM_PORT_NPM_STRING_FILES = new Set([
   'packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/tools.ts',
   'packages/cluster-mesh/src/workstation/local/h2a/runtime/upgrade/index.ts',
 ]);
-// stp prints, and never runs, the command that adds its missing packages. Exact files only, and only the
-// text: a program call of npm or npx in them stays refused. Reviewed exemption:
+// stp prints, and never runs, the command that adds its missing packages. Exact files only, and only a
+// text: near a program call, or in a source that can start programs, the same words stay refused. Reviewed exemption:
 // .security/ci-lockfile-policy.json `stp-displayed-install-command`.
 const DISPLAYED_COMMAND_FILES = new Set([
   'packages/cluster-mesh/src/workstation/agent-terminal/peers.ts',
@@ -71,6 +71,7 @@ export function violations(file, source) {
   const lines = source.split('\n');
   const problems = [];
   const targets = file === 'Makefile' ? AUTHORING_MAKE_TARGETS : PACKAGE_AUTHORING_MAKE_TARGETS.get(file);
+  const displays = DISPLAYED_COMMAND_FILES.has(file) && !(file.includes('/src/') && /\bchild_process\b/.test(source));
   const makeAllowed = targets ? authorizedMakeLines(source, targets) : new Set();
   lines.forEach((line, i) => {
     if (/^\s*(#|\/\/|\*)/.test(line)) return;
@@ -83,7 +84,7 @@ export function violations(file, source) {
     const verb = '(?:install|i|add|exec|x)';
     const call = new RegExp(`['"]npm['"]\\s*,\\s*\\[\\s*(?:(?:['"]--[^'"]+['"]|['"]-[^-'"][^'"]*['"])\\s*,\\s*(?:['"][^'"]+['"]\\s*,\\s*)?)*['"]${verb}['"]`).exec(span);
     const npxCall = /['"]npx['"]\s*,\s*\[\s*(?=['"])(?!['"]--no-install['"])/.exec(span);
-    if (new RegExp(`(?:\\bnpm|\\$\\(NPM\\))\\s+(?:(?:--[^\\s]+|-[^-\\s][^\\s]*)\\s+(?:[^\\s-]+\\s+)?)*${verb}\\b`).test(line) && !DISPLAYED_COMMAND_FILES.has(file)
+    if (new RegExp(`(?:\\bnpm|\\$\\(NPM\\))\\s+(?:(?:--[^\\s]+|-[^-\\s][^\\s]*)\\s+(?:[^\\s-]+\\s+)?)*${verb}\\b`).test(line) && !(displays && !/\b(?:exec|spawn)\w*\s*\(/.test(lines.slice(Math.max(0, i - 3), i + 1).join('\n')))
       || (call && call.index < line.length)
       || (npxCall && npxCall.index < line.length)
       || /(?:^|[;&|"'\s])npx\s+(?!--no-install\b)/.test(line.replace(/command\s+-v\s+npx\b/g, ''))

@@ -53,6 +53,10 @@ test('should allow stp to display its install command and still refuse to run on
   assert.equal(violations('packages/cluster-mesh/src/workstation/agent-terminal/other.ts', text).length, 1);
   assert.equal(violations(file, "spawn('npm', ['install', 'package@1.0.0'])").length, 1);
   assert.equal(violations(file, "spawn('npx', ['package@1.0.0'])").length, 1);
+  for (const call of ["execSync('npm install package@1.0.0')", "spawn('npm install package@1.0.0', { shell: true })", 'exec(\n`npm install ${name}`)']) {
+    assert.equal(violations(file, call).length, 1, call);
+  }
+  assert.equal(violations(file, `import { execSync } from 'node:child_process'\n${text}`).length, 1);
 });
 
 test('should install tool graphs with npm ci and refuse uncommitted profiles', () => {
