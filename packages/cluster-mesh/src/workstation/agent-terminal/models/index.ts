@@ -39,10 +39,21 @@ async function inventoryAt(url: string, headers: Record<string, string>, source:
 
 export function createModels(options: ModelsOptions): Models {
   const gateway = options.gateway ?? createGateway(options);
+  const savedState = async (words: ReturnType<typeof connectionText>) => {
+    const accounts = await gateway.accounts().catch(() => null);
+    return !accounts ? words.saveUnknown : accountNotice(accounts[0], words, words.saveNone);
+  };
   const models: Models = {
     ensure: () => gateway.ensure(),
     stop: () => gateway.stop(),
-    removeKey: () => gateway.removeKey(),
+    async removeKey() {
+      try {
+        await gateway.removeKey();
+      } catch (cause) {
+        const words = connectionText();
+        throw new ModelProblem(`${connectionFailure(cause, { ...words, failed: words.removeFailed })} ${await savedState(words)}`, { cause });
+      }
+    },
     async importKey(apiKey, signal, expiresAt) {
       const key = apiKey.trim();
       if (!/^[!-~]{1,4096}$/.test(key)) throw new KeyRefused('Invalid Mistral API key.');
@@ -53,9 +64,8 @@ export function createModels(options: ModelsOptions): Models {
         await gateway.importKey(key, signal, expiresAt);
         signal?.throwIfAborted();
       } catch (cause) {
-        const words = connectionText(), accounts = await gateway.accounts().catch(() => null);
-        const saved = !accounts ? words.saveUnknown : accountNotice(accounts[0], words, words.saveNone);
-        throw new ModelProblem(`${connectionFailure(cause, words)} ${saved}`, { cause });
+        const words = connectionText();
+        throw new ModelProblem(`${connectionFailure(cause, words)} ${await savedState(words)}`, { cause });
       }
     },
     async models() {

@@ -58,7 +58,11 @@ export async function logout({ keyboard, screen, models, env }: ChoosingParts): 
   const answer = await keyboard.read(words.confirm);
   if (answer.kind !== 'line' || !words.yes.test(answer.text.trim())) return false;
   try { await models.removeKey(); }
-  catch (error) { screen.line('warning', connectionFailure(error, { ...words, failed: words.removeFailed })); return false; }
+  catch (error) {
+    screen.line('warning', error instanceof ModelProblem && error.cause !== undefined
+      ? error.message : connectionFailure(error, { ...words, failed: words.removeFailed }));
+    return false;
+  }
   screen.line('notice', words.removed);
   return true;
 }

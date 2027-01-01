@@ -192,3 +192,31 @@ it.each([
   expect(terminal.out).toContain(expected);
   expect(terminal.out).not.toContain(connected);
 });
+
+it.each([
+  ['removed despite error', false, 'none', 'Mistral sign-out failed. No Mistral connection is saved.'],
+  ['still saved', false, 'active', 'Mistral sign-out failed. A Mistral connection is saved.'],
+  ['busy while saved', true, 'active', 'Another request is running. Try again when the answer is finished. A Mistral connection is saved.'],
+  ['unverifiable state', false, 'error', 'Mistral sign-out failed. Could not verify the saved connection.'],
+] as const)('re-checks saved accounts after a failed sign-out (%s)', async (_case, busy, state, expected) => {
+  const terminal = desk = createDesk();
+  const active = { providerId: 'mistral-key', accountId: 'synthetic-id', status: 'active' as const,
+    createdAt: '2035-01-02T03:04:05.000Z', updatedAt: '2035-01-02T03:04:05.000Z' };
+  const accounts = vi.fn(async () => {
+    if (state === 'error') throw new Error('unreachable');
+    return state === 'none' ? [] : [active];
+  });
+  const removeKey = vi.fn(async () => {
+    throw busy ? Object.assign(new Error(), { code: 'CONTROL-BUSY' }) : new Error();
+  });
+  const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
+    importKey: async () => {}, accounts, removeKey, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+  } });
+  terminal.typed = ['yes'];
+  terminal.parts = { models };
+  expect(await terminal.run('logout')).toBe(1);
+  expect(removeKey).toHaveBeenCalledTimes(1);
+  expect(accounts).toHaveBeenCalledTimes(1);
+  expect(terminal.out).toContain(expected);
+  expect(terminal.out).not.toContain('Mistral disconnected.');
+});
