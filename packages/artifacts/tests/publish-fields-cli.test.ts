@@ -29,11 +29,15 @@ const profileInput = (): ArtifactProviderProfile => ({
   selectedCapabilities: [
     'artifacts_ensure', 'artifacts_publish', 'artifacts_list', 'artifacts_get',
     'artifacts_publish_bundle', 'artifacts_publish_bundle_v2', 'artifacts_set_access',
+    'artifacts_fetch_app_source', 'artifacts_git_commit', 'artifacts_live_write',
   ],
   operations: [
     ...RADAR_ARTIFACTS_PROFILE.operations,
     { operation: 'publish_bundle', limits: { idempotencyKeyMaxUnits: 256 }, defaults: { profile: {} } },
     { operation: 'publish_bundle_v2', limits: { idempotencyKeyMaxUnits: 256 }, defaults: { profile: {} } },
+    { operation: 'fetch_app_source', limits: {}, defaults: {} },
+    { operation: 'git_commit', limits: { idempotencyKeyMaxUnits: 256, gitMessageMaxUnits: 200 }, defaults: {} },
+    { operation: 'live_write', limits: { idempotencyKeyMaxUnits: 256 }, defaults: {} },
   ],
 });
 const compiled = compileArtifactsProfile(profileInput());
@@ -161,6 +165,60 @@ describe('profile validation and extension-based MIME derivation', () => {
       const error = refusal(() => compiled.validate(name, { ...bundleArgs }));
       expect(error.details).toMatchObject({ field: 'files', reason: 'send at least one of files or assets' });
     });
+
+  it('refuses git trio and set_access combinator violations and names the violated field', () => {
+    const sha = 'a'.repeat(40);
+    const fetchNeither = refusal(() => compiled.validate('artifacts_fetch_app_source', { ref: 'main' }));
+    expect(fetchNeither.details).toMatchObject({
+      field: 'artifactId',
+      reason: 'send at least one of artifactId or repoId',
+    });
+
+    const gitCommitNoChange = refusal(() => compiled.validate('artifacts_git_commit', {
+      artifactId: ARTIFACT,
+      expectedHeadSha: sha,
+      message: 'chore: empty commit',
+      idempotencyKey: 'git-commit-empty',
+    }));
+    expect(gitCommitNoChange.details).toMatchObject({
+      field: 'files',
+      reason: 'send at least one of edits, files or deletes',
+    });
+
+    const liveWriteNoChange = refusal(() => compiled.validate('artifacts_live_write', {
+      artifactId: ARTIFACT,
+      expectedHeadSha: sha,
+      expectedLiveRevision: 'rev-1',
+      idempotencyKey: 'live-write-empty',
+    }));
+    expect(liveWriteNoChange.details).toMatchObject({
+      field: 'files',
+      reason: 'send at least one of edits, files or deletes',
+    });
+
+    const grantWithoutGrant = refusal(() => compiled.validate('artifacts_set_access', {
+      artifactId: ARTIFACT,
+      action: 'grant',
+      principalId: 'bob',
+      idempotencyKey: 'set-access-grant-missing',
+    }));
+    expect(grantWithoutGrant.details).toMatchObject({
+      field: 'grant',
+      reason: 'is required when action is grant',
+    });
+
+    const revokeWithGrant = refusal(() => compiled.validate('artifacts_set_access', {
+      artifactId: ARTIFACT,
+      action: 'revoke',
+      principalId: 'bob',
+      grant: 'read',
+      idempotencyKey: 'set-access-revoke-with-grant',
+    }));
+    expect(revokeWithGrant.details).toMatchObject({
+      field: 'grant',
+      reason: 'must be omitted when action is revoke',
+    });
+  });
 
   it('names missing required fields, wrong UUIDs and unknown properties without echoing values', () => {
     const missing = refusal(() => compiled.validate('artifacts_publish', { idempotencyKey: 'sentinel-key-value' }));

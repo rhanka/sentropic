@@ -25,6 +25,7 @@
   - [x] `packages/artifacts/src/server/outcome-projection.ts`
   - [x] `packages/artifacts/probe/packed-consumer.mjs`
   - [x] `packages/artifacts/tests/publish-fields-cli.test.ts`
+  - [x] `packages/artifacts/tests/publish-fields-mcp-wire.test.ts`
   - [x] `packages/artifacts/tests/files-parity-lot1.test.ts`
   - [x] `packages/artifacts/tests/files-parity-lot2.test.ts`
   - [x] `packages/artifacts/tests/live-invitation-definitions.test.ts`
@@ -48,11 +49,12 @@
   - [x] `packages/pages/package-lock.json`
 - [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - [x] `.github/workflows/**`
+  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
 - [x] **Exception process**:
   - [x] Record exception ID, reason, impact and rollback in the feedback loop before editing any conditional or forbidden path.
 
 ## Feedback Loop
-- [x] No scope exceptions required.
+- [x] `BR01-EX1` (`packages/cluster-mesh/tests/packaging/fixtures/selected/**`): reason — the packed consumer must pin the released versions; impact — fixture `package.json` and `package-lock.json` align with `@sentropic/artifacts@0.2.41` and published `@sentropic/llm-mesh@0.38.27`; rollback — revert the fixture manifest and lockfile changes together with the release bump.
 
 ## AI Flaky tests
 - [x] No model calls in scope.
@@ -78,4 +80,5 @@
   - [x] Bump `@sentropic/artifacts` to `0.2.41` in `package.json`, `ARTIFACTS_PROVIDER_VERSION`, `CHANGELOG.md`, `package-lock.json` and `api/package-lock.json`.
   - [x] Refresh `tests/snapshots/tools-list-catalogue.json`, definition hash pins and `APP_P1_MANIFEST_DIGEST`.
   - [x] Add property, public MCP adapter and real HTTP socket round-trip tests in `packages/artifacts/tests/publish-fields-cli.test.ts`.
+  - [x] Add real MCP wire-layer test in `packages/artifacts/tests/publish-fields-mcp-wire.test.ts`, validate-level git/set_access refusal cases, and restored historical APP-P1 manifest digest pins in `api/tests/api/app-mcp-registry.test.ts`.
   - [ ] Run full package/API/Pages suites in CI where workspace dependencies are installed.
