@@ -48,7 +48,7 @@ export class SessionFactsReader {
    */
   collect(record: PortfolioRecord | null, sessions: readonly LiveSession[]): SessionFacts[] {
     if (!record?.namesAllowedAt || sessions.length > PLACEMENT_MAX_ROWS) return sessions.map(({ sid }) => ({ sid }));
-    if (!this.running) {
+    if (!this.running && sessions.some(({ pid }) => pid !== undefined && pid > 1)) {
       this.running = true;
       void this.refresh(sessions).catch(() => {}).finally(() => { this.running = false; });
     }
@@ -56,7 +56,7 @@ export class SessionFactsReader {
     return sessions.map(({ sid, nativeId, pid, conversationId: proven }) => {
       if (!nativeId) return { sid };
       const known = this.live.get(nativeId);
-      const live = known?.pid === pid ? known : undefined;
+      const live = pid === undefined || known?.pid === pid ? known : undefined;
       const conversationId = live?.conversationId ?? proven;
       const parentSid = sids.get(this.parents.get(nativeId) ?? '');
       return { sid, ...(live?.folder ? { folder: live.folder } : {}), ...(live?.repository ? { repository: live.repository } : {}),
@@ -84,7 +84,10 @@ export class SessionFactsReader {
     };
     for (let i = 0; i < due.length; i += BATCH) {
       await Promise.all(due.slice(i, i + BATCH).map(async ({ nativeId, pid, tool }) => {
-        this.live.set(nativeId, { pid, at: now, ...await this.look(bind, pid, tool) });
+        const found = await this.look(bind, pid, tool);
+        const known = this.live.get(nativeId);
+        const facts = !found.folder && !found.conversationId && known?.pid === pid ? known : found;
+        this.live.set(nativeId, { ...facts, pid, at: now });
       }));
     }
   }

@@ -366,8 +366,10 @@ export function createCatalogueProjector(
     });
     const facts = sessionFacts.collect(record, live.map(item => item.session));
     for (const [index, { memory, pid }] of live.entries()) {
-      // A finished session keeps its last facts, and so its place.
-      if (pid) memory.facts = facts[index];
+      const item = facts[index]!;
+      if (pid !== undefined) memory.facts = item;
+      else if (item.folder || item.repository || item.conversationId || item.parentSid)
+        memory.facts = { ...memory.facts, ...item };
     }
   }
 

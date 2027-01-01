@@ -125,3 +125,43 @@ if (import.meta.main) test('the private record and workstation seat arrange the 
       row(lead)?.role === undefined && row(lead)?.repoId === repoId);
   assert.doesNotMatch(JSON.stringify([desk.sent, desk.shown]), /conversation-one|\.workstation-|tools-lane|harbour/);
 });
+
+if (import.meta.main) test('a session that finishes before the second poll keeps its repository and parent', async t => {
+  const workstation = import.meta.resolve('#cluster-mesh/workstation');
+  const { SessionFactsReader } = await import(new URL('../../../../portfolio/session-facts.js', workstation).href);
+  const { registerH2aRuntimeLoader, resetInjectionsForTesting } = await import(new URL('../../inject-ports.js', workstation).href);
+  registerH2aRuntimeLoader(async () => ({ resolveRegistryPath: () => '/registry',
+    readTempAuditRegistryAsync: async () => ({ state: 'ok', entries: [
+      { tmuxSession: 'worker', delegationOrigin: 'cli:h2a-delegate', delegatorTmuxSession: 'lead' },
+    ] }) }));
+  t.after(resetInjectionsForTesting);
+  let read = false;
+  const nextPoll = Promise.withResolvers<void>();
+  t.after(nextPoll.resolve);
+  const refresh = SessionFactsReader.prototype.refresh;
+  t.mock.method(SessionFactsReader.prototype, 'refresh', async function (this: unknown, ...args: unknown[]) {
+    await refresh.apply(this, args);
+    read = true;
+  });
+  const desk = portfolioDesk(t, async poll => { if (poll === 2) await nextPoll.promise; });
+  const garden = desk.folder('garden');
+  const seat = await seatIn(t, garden, 'lead', 'conversation-lead', false);
+  const lead = desk.share('lead', 'Water the plants', 'claude', seat.pid);
+  const linked = desk.folder('tools-lane');
+  git(garden, 'worktree', 'add', '--quiet', '--detach', linked);
+  const worker = desk.share('worker', 'Sharpen the tools', 'codex', desk.process(linked));
+  const [portfolioId, repoId] = ['01JGAAAAAAAAAAAAAAAAAAAAAA', '01JGBBBBBBBBBBBBBBBBBBBBBB'];
+  desk.save({ version: 1, revision: 1, namesAllowedAt: '2026-01-01T00:00:00.000Z',
+    portfolios: [{ id: portfolioId, name: 'Orchard', order: 3 }],
+    workspaces: [{ id: repoId, portfolioId, label: 'garden', order: 7, active: true, folder: garden, seats: [] }] });
+  desk.start();
+  const row = (sid: string) => desk.rows().find(item => item.sid === sid);
+  await desk.until('the first poll publishes an unplaced worker', () => row(worker)?.operable === true);
+  assert.equal(row(worker)?.repoId, undefined);
+  await desk.until('the first facts reading completes', () => read);
+  desk.finish('worker');
+  nextPoll.resolve();
+  await desk.until('the finished worker shares the running parent’s repository', () =>
+    row(worker)?.operable === false && row(worker)?.repoId === repoId && row(worker)?.parentSid === lead &&
+    row(lead)?.operable === true && row(lead)?.repoId === repoId);
+});
