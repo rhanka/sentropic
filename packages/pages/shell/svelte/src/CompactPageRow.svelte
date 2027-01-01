@@ -91,7 +91,7 @@
     } catch {
       copied = false;
       feedback = $translate('Impossible de copier le lien', 'Could not copy the link');
-      oncopy($translate('Impossible de copier le lien. Ouvrez la page pour copier son adresse.', 'Could not copy the link. Open the page to copy its address.'));
+      oncopy($translate('Impossible de copier le lien. Ouvre la page pour copier son adresse.', 'Could not copy the link. Open the page to copy its address.'));
     }
     clearTimeout(timer);
     timer = setTimeout(() => { feedback = ''; copied = false; }, copied ? 2000 : 5000);
