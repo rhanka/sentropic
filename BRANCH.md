@@ -36,6 +36,7 @@
   - [x] `packages/remote/equivalence.json`
   - [x] `packages/remote/tests/browser-gate/login.browser.ts`
   - [x] `packages/remote/tests/candidate/image-smoke.ts`
+  - [x] `packages/pages/tests/public-rules-load.test.ts` and `packages/pages/tests/fixtures/any-page/gestures.ts` (joined from pull request 1479 to save a CI round)
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
