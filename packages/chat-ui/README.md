@@ -40,6 +40,7 @@ Missing host permission approval denies local execution in the runtime.
 - `renderers/registry`: pure host-configured tool-result renderers.
 - `comments`: normalized comment types and pure formatting; `comments/CommentsPanel.svelte` receives host-owned state/actions.
 - `documents`: attachment/card types and format labels; attachment trays, generated cards and lightbox are views.
+- `speech`: reading answers aloud with a voice that the host hands over, never an engine name; `speech/SpeechControl.svelte` is its controls.
 - `context`: normalized chip/picker data types. Context selection/retrieval lives in the runtime.
 - `stores/chatWidgetLayout` and `state/chatPlacement*`: visual layout and placement intent.
 - `theme.css`: opt-in compiled theme stylesheet; see `THEMING.md`.

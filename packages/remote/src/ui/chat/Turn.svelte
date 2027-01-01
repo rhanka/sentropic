@@ -6,24 +6,34 @@
   import MessageAttachments from '@sentropic/chat-ui/documents/MessageAttachments.svelte';
   import ImageLightbox from '@sentropic/chat-ui/documents/ImageLightbox.svelte';
   import FileIcon from '@lucide/svelte/icons/file';
+  import SpeechControl from '@sentropic/chat-ui/speech/SpeechControl.svelte';
+  import type { Line } from '@sentropic/chat-ui/speech';
   import type { ChatMessage as Turn } from '../ds/contract.ts';
   import type { Locale } from '../i18n/text.ts';
   import type { scrollSurface } from './scroll.ts';
+  import { linesOf } from './speech.ts';
   import { words } from './words.ts';
   import Arguments from './Arguments.svelte';
   import AssistantMarkdown from './AssistantMarkdown.svelte';
   import RequestCard from './RequestCard.svelte';
 
-  let { turn, locale, surface, reuse, recovery, deliveryText, retryFile }: {
+  let { turn, locale, surface, reuse, recovery, deliveryText, retryFile, reading = false, read, number }: {
     turn: Turn; locale: Locale; surface: ReturnType<typeof scrollSurface>; reuse?: (text: string, refused: boolean) => void;
     recovery?: Snippet<[number]>;
     deliveryText?: string;
     retryFile?: () => void;
+    reading?: boolean;
+    number?: number;
+    /** Reads this answer, or stops. Absent in a browser without speech. */
+    read?: (id: string, lines: readonly Line[]) => void;
   } = $props();
   const content = $derived(turn.blocks.map(block => block.type === 'text' ? block.text : '').join(''));
   const original = $derived(deliveryText ?? content);
   const labels = $derived(words(locale));
   const editLabel = $derived(turn.delivery?.refused ? messages['chat.takeBack'][locale] : labels.edit);
+  const answer = $derived(turn.blocks.flatMap(block => block.type === 'text' ? block.text : []).join('\n\n'));
+  const lines = $derived(read && turn.role === 'assistant' && turn.status === 'completed' && !turn.outcome ? linesOf(answer, locale) : []);
+  const lastText = $derived(lines.length ? turn.blocks.filter(block => block.type === 'text').at(-1)?.id : undefined);
   let copied = $state(false);
   let preview = $state<{ src: string; alt: string } | null>(null);
   let feedback = $state('');
@@ -43,6 +53,10 @@
   }
 </script>
 
+{#snippet aloud()}
+  <SpeechControl kind="read" on={reading} label={`${reading ? labels.stopReading : labels.read} · ${turn.authorLabel} ${number}`}
+    onclick={() => read?.(turn.id, lines)}/>
+{/snippet}
 {#if turn.notice}<p>{turn.notice}</p>{/if}
 {#if turn.role === 'user'}
   <ChatMessage role="user" aria-label={turn.authorLabel}>
@@ -101,7 +115,7 @@
 {:else}
   {#each turn.blocks as block, index (block.id)}
     {#if block.type === 'text'}
-      <ChatMessage role="assistant" aria-label={turn.authorLabel}>
+      <ChatMessage role="assistant" aria-label={turn.authorLabel} actions={block.id === lastText ? aloud : undefined}>
         <div data-message={turn.id} data-part={block.id}>
           <AssistantMarkdown text={block.text} streaming={turn.status === 'processing' && index === turn.blocks.length - 1}/>
         </div>

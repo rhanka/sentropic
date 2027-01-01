@@ -322,6 +322,17 @@
       "exists": true,
       "_propSnapshot": "Props: attachments (ChatMessageAttachment[]), onResolveSrc? (fn: attachment→string), onEnlarge? (fn: src,alt→void), enlargeLabel? (string)"
     },
+    "./speech": {
+      "kind": "ts",
+      "file": "dist/speech/index.js",
+      "exports": ["Line", "Voice", "Message", "Reading", "ReaderHost", "answerReader", "MarkdownPart", "spoken"]
+    },
+    "./speech/SpeechControl.svelte": {
+      "kind": "svelte",
+      "file": "dist/speech/SpeechControl.svelte",
+      "exists": true,
+      "_propSnapshot": "Props: kind (read|hands-free|stop), label (string), on (boolean), onclick (fn: →void)"
+    },
     "./comments": {
       "kind": "ts",
       "file": "src/comments/index.ts",

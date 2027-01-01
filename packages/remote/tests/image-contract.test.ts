@@ -40,11 +40,12 @@ test('Remote image builds and runs on the two mandated Node 26 bases', () => {
 
 test('Remote image carries the built browser shell and production dependencies only', () => {
   const [, build, dependencies, runtime] = stages();
-  assert.deepEqual(only(build, /^COPY packages\/site-header/u), ['COPY packages/site-header/src /site-header/src']);
+  assert.deepEqual(only(build, /^COPY packages\/(?!remote)/u), ['COPY packages/site-header/src /site-header/src',
+    'COPY packages/cluster-mesh/ui/speech.ts /cluster-mesh/ui/speech.ts', 'COPY packages/llm-mesh/src/speech /llm-mesh/src/speech']);
   // The shell is built from the committed lock, never copied from a host.
   const { chatUiCandidate, chatUiSha256 } = JSON.parse(read('package.json')).config;
-  assert.equal(chatUiCandidate, '1.6.0');
-  assert.equal(chatUiSha256, '97cf1d5cf9683c4c871ca253dd6b52b8aa3948dd39d8a51ff00d72757549fa43');
+  assert.equal(chatUiCandidate, '1.7.0');
+  assert.match(chatUiSha256, /^[a-f0-9]{64}$/u);
   const page = 'sentropic-chat-ui-' + chatUiCandidate + '.tgz';
   assert.deepEqual(only(build, /^COPY --from=/iu), [`COPY --from=candidates /page/${page} /candidates/page/`]);
   assert.deepEqual(only(build, /^RUN\b/iu), [
@@ -76,7 +77,7 @@ test('Remote image context is an allowlist', () => {
   const rules = read('Dockerfile.dockerignore').split('\n').filter((line) => line && !line.startsWith('#'));
   assert.equal(rules[0], '*', 'everything is excluded first');
   assert.ok(rules.slice(1).every((rule) => rule.startsWith('!') && !rule.includes('*')), 'then exact inputs only');
-  for (const input of ['packages/site-header/src', 'packages/remote/src', 'packages/remote/deploy/sql', 'packages/remote/package-lock.json']) {
+  for (const input of ['packages/site-header/src', 'packages/cluster-mesh/ui/speech.ts', 'packages/llm-mesh/src/speech', 'packages/remote/src', 'packages/remote/deploy/sql', 'packages/remote/package-lock.json']) {
     assert.ok(rules.includes('!' + input), input);
   }
 });

@@ -278,7 +278,7 @@ test('should skip only test members of the real workflow and keep build, publica
 // image guards and candidates gate in every mode; a failed member never passes.
 test('should publish a tested tree only from successful builds and never past a failed barrier', () => {
   const builds = new Set(['changes', 'build-api-image', 'build-e2e', 'build-ui', 'build-ui-static', 'api-image-guards',
-    'package-candidates', 'publish-llm-mesh', 'publish-llm-gateway', 'publish-oauth-verify', 'publish-mcp-platform',
+    'package-candidates', 'publish-llm-mesh', 'publish-llm-gateway', 'publish-chat-core', 'publish-oauth-verify', 'publish-mcp-platform',
     'publish-events', 'publish-contracts', 'publish-artifacts']);
   const dispatch = (name, testedTree, overrides = {}) => evaluateSelection(ci.jobs[name].if, key => {
     if (key === 'github.ref') return 'refs/heads/main';

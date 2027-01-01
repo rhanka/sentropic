@@ -69,6 +69,15 @@ describe('train lock integrity', () => {
     expect(url.out).toContain('lock resolved file:/x/mesh.tgz is not the registry URL');
   });
 
+  it('should require the verified archive integrity for a release pin without a frozen digest', () => {
+    const committed = lock('new.json', { version: '0.22.3', resolved: MESH_URL });
+    const working = lock('installed.json', { version: '0.22.3', resolved: 'file:../mesh.tgz', integrity: INTEGRITY });
+    const tampered = lock('tampered.json', { version: '0.22.3', resolved: 'file:../mesh.tgz', integrity: 'sha512-tampered' });
+    expect(run('siblings', committed, dir, working).status).toBe(0);
+    expect(run('siblings', committed, dir).status).toBe(1);
+    expect(run('siblings', committed, dir, tampered).status).toBe(1);
+  });
+
   it('should refresh sibling entries to the registry URL and sibling integrity, never the candidate', () => {
     const working = lock('working.json', { version: '0.22.3', resolved: 'file:x/mesh.tgz', integrity: 'sha512-provisional' });
     const committed = join(dir, 'committed.json');

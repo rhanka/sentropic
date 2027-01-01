@@ -253,6 +253,7 @@ it.each([
     enterWait();
     plugin.permission();
     plugin.state();
+    await plugin.advance(1000); // Run the hook's delayed publish retry on the fake clock.
     await until(() => events().some(row => row.metadata?.toolName === 'Bash' && row.metadata.target === 'ls'));
     expect(plugin.read('ask').grant + '?').toBe(digest());
     expect(JSON.stringify(events())).not.toContain(oldApproval);

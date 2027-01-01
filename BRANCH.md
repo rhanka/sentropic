@@ -1,82 +1,74 @@
-# Feature: Installable Remote and corrected French texts
+# Feature: Read Remote answers through the shared voice chain
 
 ## Objective
-- [x] Remote installs like Pages (manifest, icons, head tags) with no service worker.
-- [x] Apply the French text corrections to Remote messages and quoting tests.
+- [x] Route Remote read-aloud from chat-ui through cluster-mesh to the device voice in llm-mesh.
 
 ## Scope / Guardrails
-- [x] Work only in `tmp/pages-split` on branch `feat/remote-install`.
-- [x] No docker, npx, dependency installation, build or test run on this machine; GitHub runs them.
-- [x] No deployment file change; unrouted new paths are listed in the report.
-- [x] No PR and no GitHub run in this branch; push once at the end.
+- [x] Build change 1 in `tmp/stp-engines`; preserve the Remote install integration and the reviewed reading behavior.
+- [x] GitHub runs builds and tests. Keep PR 1475 in draft with at most three pushes for the review fixes and no timeout increases.
 
 ## Branch Scope Boundaries (MANDATORY)
-- [x] **Allowed Paths (implementation scope)**:
-  - [x] `BRANCH.md`
-  - [x] `packages/remote/src/ui/shell/manifest.webmanifest`
-  - [x] `packages/remote/src/ui/shell/icon-192.png`
-  - [x] `packages/remote/src/ui/shell/icon-512.png`
-  - [x] `packages/remote/src/ui/shell/icon-512-maskable.png`
-  - [x] `packages/remote/src/ui/shell/apple-touch-icon.png`
-  - [x] `packages/remote/src/ui/shell/index.html`
-  - [x] `packages/remote/src/ui/shell/app.ts`
-  - [x] `packages/remote/src/ui/i18n/messages.ts`
-  - [x] `packages/remote/build.mjs`
-  - [x] `packages/remote/src/main.ts`
-  - [x] `packages/remote/tests/installability.test.ts`
-  - [x] `packages/remote/tests/step-up-recovery-ui.test.ts`
-  - [x] `packages/remote/tests/ui-language.test.ts`
-  - [x] `packages/remote/tests/fleet-ui.test.ts`
-  - [x] `packages/remote/tests/live-shell-ui.test.ts`
-  - [x] `packages/remote/tests/chat-answers-ui.test.ts`
-  - [x] `packages/remote/tests/chat-ui.test.ts`
-  - [x] `packages/remote/tests/browser-gate/pane.browser.ts`
-  - [x] `packages/remote/tests/fixtures/ui/browser.ts`
-  - [x] `packages/remote/tests/asset-fingerprints.test.ts`
-  - [x] `packages/remote/equivalence.json`
-  - [x] `packages/remote/tests/browser-gate/login.browser.ts`
-  - [x] `packages/remote/tests/candidate/image-smoke.ts`
-  - [x] `packages/pages/tests/public-rules-load.test.ts` and `packages/pages/tests/fixtures/any-page/gestures.ts` (joined from pull request 1479 to save a CI round)
-- [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`
-  - [x] `docker-compose*.yml`
-  - [x] `.cursor/rules/**`
-  - [x] `plan/NN-BRANCH_*.md`
-  - [x] `packages/remote/deploy/**`
-  - [x] `apps/joint/**`
-- [x] **Conditional Paths**:
-  - [x] None; any need stops for an explicit exception first.
-- [x] **Exception process**:
-  - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `packages/llm-mesh/**`
+  - `packages/cluster-mesh/**`
+  - `packages/chat-ui/**`
+  - `packages/remote/**`
+  - `package-lock.json`
+  - `api/package-lock.json`
+  - `ui/package-lock.json`
+  - `packages/pages/tests/fixtures/any-page/gestures.ts`
+  - `packages/pages/tests/public-rules-load.test.ts`
+  - `packages/chat-core/**`
+  - `packages/llm-gateway/**`
+  - `api/tests/unit/gateway-package-version.test.ts`
+  - `scripts/ci/ci-dag.test.mjs`
+  - `scripts/ci/package-candidate.mjs`
+  - `scripts/ci/package-candidate.test.mjs`
+  - `scripts/ci/package-qualification-dag.test.mjs`
+  - `scripts/ci/publishable-ci-wiring.test.mjs`
+  - `scripts/ci/tested-tree.test.mjs`
+  - `Makefile`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `api/drizzle/*.sql`
+  - `.github/workflows/**`
+- **Exception process**:
+  - [x] Record any exception in Feedback Loop with rationale, impact and rollback.
 
 ## Feedback Loop
-- [x] No exception required; deployment routing gaps are reported, not edited.
+- [x] Align the llm-mesh 0.38.25 candidate, lock entries, train fixtures and CI pins.
+- [x] `BR1475-EX1` — Integrate the stp release-train changes in Makefile and the CI workflow and align their voice pins. Rollback: revert the stp integration and voice release pins together.
+- [x] Merge the existing Remote install branch with its corrected French wording.
+- [x] Integrate the Remote 0.57.1 install update, installed-app wording and test corrections from `1601f87e42`.
+- [x] Address review C with reader, touch target and Android voice regression coverage.
+- [x] Verify the speech control's touch-target class in the scoped CSS guard.
+- [x] Pin the review C chat-ui archive digest from GitHub Actions run 53076368103.
 
 ## AI Flaky tests
-- [x] No AI test touched.
+- [x] Device speech does not use an AI provider.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** (single branch on top of pull request 1457, one test cycle on GitHub).
-
-## UAT Management (in orchestration context)
-- [x] UAT after GitHub CI, on the integrated branch only.
+- [x] **Mono-branch + cherry-pick**: one integrated change and PR, with the explicit install merge.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Installable Remote**
-  - [x] Add `manifest.webmanifest` (Sentropic Remote / Remote, `/`, standalone, Pages colours, 192/512/maskable icons).
-  - [x] Copy Pages icons byte for byte beside the manifest (same logo; name tells the apps apart).
-  - [x] Add manifest, apple-touch-icon, theme-color light/dark and Apple title to `index.html`; keep the present viewport line; no `viewport-fit=cover`.
-  - [x] Serve `.webmanifest` as `application/manifest+json` through the existing static mount; add only `manifest-src 'self'` to the CSP.
-  - [x] Copy manifest and icons to `dist/ui/assets` in `build.mjs`, a folder the ingress already routes.
-  - [x] Add `packages/remote/tests/installability.test.ts` (served signed-out with its type, icon sizes, head tags, CSP).
-  - [x] Lot gate: `node --check --experimental-strip-types` on touched TypeScript; GitHub CI runs the rest.
-- [x] **Lot 2 — French texts**
-  - [x] Apply every correction in `.tmp/remote-install/FRENCH-TEXTS.md` to French texts only; no key or English text changes.
-  - [x] Typographic apostrophes and no-break spaces before `:` and `?` across French texts.
-  - [x] Update tests quoting the changed texts.
-  - [x] Lot gate: `node --check --experimental-strip-types` on touched TypeScript; GitHub CI runs the rest.
-- [x] **Final validation**
-  - [x] `make scope-check` before every commit.
-  - [x] Two commits, each under 150 lines, named files only, no AI attribution.
-  - [x] Push `feat/remote-install` once; no pull request, no GitHub run.
-  - [x] Report in `.tmp/remote-install/OUT.md` (at most 25 lines, last line `DONE`).
+- [x] **Lot 0 — Baseline & constraints**: verify branch, read design and both reviews, and resolve the install merge.
+- [x] **Lot 1 — Device voice and selection**
+  - [x] Implement and export the llm-mesh device voice and update the catalogue.
+  - [x] Cover device speech in `speech-voice.test.ts` and its package export.
+  - [x] Select the browser voice in cluster-mesh and check both contracts in `read-aloud.ts` and `speech.spec.ts`.
+- [x] **Lot 2 — Shared reader and controls**
+  - [x] Move sentence extraction, reading state and shared controls to chat-ui.
+  - [x] Cover reviewed reader behavior in `speech-reader.spec.ts` and check exports and version fixtures.
+- [ ] **Lot 3 — Remote integration**
+  - [x] Wire the shared controls and message adapters; update the build, image and dependency pins.
+  - [ ] Verify `chat-speech.test.ts`, `chat-ui.test.ts`, `image-contract.test.ts`, `asset-fingerprints.test.ts` and the browser gate in CI.
+  - [ ] On iPhone and Android, confirm initial sound, Stop and focus, hands-free draft deferral and backgrounding, and the 320 px layout.
+- [ ] **Lot N — Final validation**
+  - [x] Verify package versions and chat-ui archive digest.
+  - [ ] Read PR 1475 CI and fix branch failures.
+- [x] Join the final terminal branch `feat/stp-cli` (subscription sign-in and the gateway lock scan): one qualification cycle and one publication.

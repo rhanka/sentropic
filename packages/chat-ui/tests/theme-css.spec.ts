@@ -129,6 +129,10 @@ describe('theme stylesheet drift guard', () => {
           continue;
         }
         if (file.startsWith(SRC_ROOT + '/pane/') && SCOPED_PANE_CLASSES.has(cls)) continue;
+        if (file === join(SRC_ROOT, 'speech', 'SpeechControl.svelte') && ['reading', 'active', 'speech-icon'].includes(cls)) {
+          expect(source).toMatch(cls === 'speech-icon' ? /<style>[^]*\.speech-icon\s+:global\(button\)/ : /<style>[^]*\.reading:not\(\.active\)/);
+          continue;
+        }
         const selector = `.${cssEscapeClass(cls)}`;
         if (!css.includes(selector)) {
           missing.push(`${file.replace(PKG_ROOT + '/', '')}: ${cls}`);

@@ -230,7 +230,7 @@ describe('ChatCoreHost — export surface registration', () => {
   });
 
   it('should identify the chat-core Node agent release', () => {
-    expect(pkgJson.version).toBe('0.3.6');
+    expect(pkgJson.version).toBe('0.3.7');
   });
 
   it('should resolve the compiled chat-core-host entry to an existing path', () => {
