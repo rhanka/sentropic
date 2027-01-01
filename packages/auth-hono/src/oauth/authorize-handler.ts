@@ -6,10 +6,10 @@ import type { OAuthContinuationCodec, OAuthContinuationState } from './state-cod
 import { appendParams, oauthJsonError, redirectWithOAuthError } from './http-utils.js';
 import { issueAuthorizedCode } from './issue-authorized-code.js';
 import { isClientPolicyCurrent } from './client-policy.js';
-import { validateRedirectUri } from './redirect-utils.js';
+import { isDynamicAssistant, validateRedirectUri } from './redirect-utils.js';
 import { resolveOAuthAcr, resolveOAuthAmr, resolveOAuthSession } from './session-resolver.js';
 import { findAuthorizationClient, validateAssistantAuthorization, withAssistantUi } from './assistant-authorization.js';
-import { isDynamicAssistant, type OAuthAssistants } from './assistant-policy.js';
+import type { OAuthAssistants } from './assistant-policy.js';
 import { hasOfflineCoverage, isRefreshEligibleClient } from './offline-policy.js';
 
 export interface OAuthAuthorizeHandlerOptions {

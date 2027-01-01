@@ -3,8 +3,7 @@ import type { Context } from 'hono';
 import type { AuthHonoPorts } from '../ports.js';
 import { appendParams } from './http-utils.js';
 import { createJwksService } from './jwks-service.js';
-import { isDynamicAssistant } from './assistant-policy.js';
-import { validateRedirectUri } from './redirect-utils.js';
+import { isDynamicAssistant, validateRedirectUri } from './redirect-utils.js';
 import type { OauthClientRecord } from './state-store-types.js';
 
 export interface OAuthEndSessionHandlerOptions {

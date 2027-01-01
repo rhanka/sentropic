@@ -1,8 +1,9 @@
 import type { Context } from 'hono';
 import type { AuthHonoPorts } from '../ports.js';
 import type { OAuthAuthorizeHandlerOptions, ValidatedAuthorizeRequest } from './authorize-handler.js';
-import { isDynamicAssistant, type OAuthAssistants } from './assistant-policy.js';
+import type { OAuthAssistants } from './assistant-policy.js';
 import { oauthJsonError } from './http-utils.js';
+import { isDynamicAssistant } from './redirect-utils.js';
 import type { OauthClientRecord } from './state-store-types.js';
 
 export const findAuthorizationClient = (

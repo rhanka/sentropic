@@ -8,9 +8,9 @@ import { isSubjectAllowed, meetsRequiredAcr } from './authorize-handler.js';
 import { resolveOAuthAcr, resolveOAuthSession } from './session-resolver.js';
 import { isClientPolicyCurrent } from './client-policy.js';
 import { findAuthorizationClient, withAssistantUi } from './assistant-authorization.js';
-import { isDynamicAssistant, type OAuthAssistants } from './assistant-policy.js';
+import type { OAuthAssistants } from './assistant-policy.js';
 import type { OauthClientRecord } from './state-store-types.js';
-import { validateRedirectUri } from './redirect-utils.js';
+import { isDynamicAssistant, validateRedirectUri } from './redirect-utils.js';
 import { isRefreshEligibleClient } from './offline-policy.js';
 
 export interface OAuthConsentHandlerOptions {

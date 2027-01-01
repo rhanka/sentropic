@@ -81,4 +81,5 @@
   - [x] Check changed JavaScript and TypeScript syntax and run the harness scope gate.
   - [x] Lock Remote to published Auth Hono 0.19.10 for clean workspace installs.
   - [x] Keep callback validation available to the IdP SQL checks.
+  - [x] Keep the authorize handler independent of the registration router at load time.
   - [ ] Open a draft pull request and inspect auth-hono, auth-ui, API and sign-in site CI.

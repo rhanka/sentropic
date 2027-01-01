@@ -23,8 +23,6 @@ export interface OAuthAssistantOptions {
   }) => void;
 }
 
-export { isDynamicAssistant } from './redirect-utils.js';
-
 const offlineAccess = 'offline_access';
 
 export const createOAuthAssistants = (options: OAuthAssistantOptions) => {
