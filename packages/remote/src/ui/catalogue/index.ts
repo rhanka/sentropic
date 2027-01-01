@@ -212,13 +212,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     catalogue.hush(closed || resuming);
     workspace.dataset.hasSessions = String(catalogue.available);
     const vacant = ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced);
+    const focused = doc.activeElement as HTMLElement | null, scroll = phone.panel.scrollTop, asideScroll = list.scrollTop;
     empty.update(vacant, missing, catalogue.available, resuming, repositoryPanel);
     const target = catalogue.phoneTarget(activeRow?.nodeId);
     phone.see(ready && hint && serves(hint) && target && NODE_ID.test(target.node) ? { connection: hint.phone, ...target } : undefined, !catalogue.size);
     const place = vacant && !missing && !catalogue.available && !repository && !drawer ? empty.panel : notice;
     if (!phone.visible) phone.panel.remove();
     else if (phone.panel.parentElement !== place) {
-      const focused = doc.activeElement as HTMLElement | null, scroll = phone.panel.scrollTop, asideScroll = list.scrollTop;
       place.append(phone.panel);
       if (phone.panel.contains(focused)) focused?.focus({ preventScroll: true });
       phone.panel.scrollTop = scroll;
