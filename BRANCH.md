@@ -54,7 +54,7 @@
   - [x] Remove the restart recipe from the empty page.
   - [x] Align the workstation absence and language tests.
   - [x] Align the shell and browser tests with the empty page.
-  - [ ] Cover every refusal of the panel in both languages.
+  - [x] Cover every refusal of the panel in both languages.
   - [ ] Add the 390 px site fixture with a virtual authenticator.
   - [ ] Cover the 390 px flows in both languages.
   - [x] Add the browser credential ceremony probe in `packages/remote/tests/browser-gate/phone.browser.ts`.
