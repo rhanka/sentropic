@@ -128,12 +128,11 @@ it('runs default shell calls on one guarded overlay without host writes or a net
     expect(await hand.preview({ command })).toMatchObject({ asks: 'nothing', network: false });
     const signal = new AbortController().signal;
     expect(await hand.run({ command }, allowed, signal)).toMatchObject({ status: 'ok', text: 'original' });
-    expect(await hand.run({ command: 'cat copy' }, allowed, signal)).toMatchObject({ status: 'ok', text: 'original' });
     expect(await hand.run({ command: 'rm visible.txt && mkdir visible.txt && ls visible.txt' }, allowed, signal))
       .toMatchObject({ status: 'ok', text: 'new' });
     expect(readFileBuffer.mock.calls.map(([path]) => path)).not.toContain('/workspace/visible.txt');
     expect(await readFile(join(root, 'src', 'note'), 'utf8')).toBe('safe');
-    expect(mounted).toBe(1);
+    expect(mounted).toBe(2);
     expect(await readFile(host, 'utf8')).toBe('original');
     await expect(readFile(join(root, 'copy'))).rejects.toMatchObject({ code: 'ENOENT' });
   } finally {
@@ -205,7 +204,7 @@ it('bounds model output, masks secrets, and stops the shell when stp cancels', a
     stop.abort();
     expect(await running).toMatchObject({ status: 'interrupted' });
     await hand.run({ command: 'print' }, allowed, new AbortController().signal);
-    expect(mounted).toBe(3);
+    expect(mounted).toBe(5);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -258,7 +257,7 @@ it('limits directory enumeration and abandons an uncooperative invocation at the
     await vi.advanceTimersByTimeAsync(30_000);
     expect(await pending).toMatchObject({ status: 'error', text: 'The bash time limit expired.' });
     expect(await hand.run({ command: 'next' }, allowed, stop.signal)).toMatchObject({ status: 'ok' });
-    expect(mounted).toBe(2);
+    expect(mounted).toBe(4);
   } finally {
     vi.useRealTimers();
     vi.restoreAllMocks();

@@ -6,6 +6,7 @@ import type { BashPackage } from './bash-port.js';
 import { createCommandHand } from './command.js';
 import { createCreateHand, createEditHand } from './editing.js';
 import { openFolder } from './folder.js';
+import { folderLock } from './lock.js';
 import { createGitHand } from './git.js';
 import { createListHand, createReadHand, createSearchHand, type ReadLedger } from './reading.js';
 
@@ -31,10 +32,10 @@ export function createHands(options: HandsOptions): Hands {
   const folder = openFolder(options.folder, options.closedSpace?.home, options.single), ledger: ReadLedger = new Map();
   const closedSpace = createClosedSpace(folder, options.closedSpace);
   const reading = [createListHand(folder), createReadHand(folder, ledger), createSearchHand(folder), createGitHand(folder, closedSpace)];
-  const { bash } = options;
-  if (bash) reading.push(createBashHand(folder, options.closedSpace, async () => bash));
-  const acting = options.canAct
-    ? [createEditHand(folder, ledger), createCreateHand(folder, ledger), createCommandHand(folder.root, closedSpace, options.closedSpace?.env?.PATH)] : [];
+  const { bash, canAct } = options, lock = folderLock(folder.root, options.closedSpace?.env ?? process.env);
+  if (bash) reading.push(createBashHand(folder, options.closedSpace, async () => bash, canAct ? { ledger, lock } : undefined));
+  const acting = canAct
+    ? [createEditHand(folder, ledger, lock), createCreateHand(folder, ledger, lock), createCommandHand(folder.root, closedSpace, options.closedSpace?.env?.PATH, lock)] : [];
   return { hands: [...reading, ...acting], root: folder.root };
 }
 
