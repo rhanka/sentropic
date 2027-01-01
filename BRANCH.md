@@ -14,6 +14,8 @@
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
   - [x] `packages/cluster-mesh/**`
+  - [x] `packages/remote/src/ui/**` (BR-FIX-SCREENS-EX1)
+  - [x] `packages/remote/tests/**` (BR-FIX-SCREENS-EX1)
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -25,7 +27,7 @@
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
-- [x] No exception required so far.
+- [x] BR-FIX-SCREENS-EX1 — Conductor order authorizes the phone screen follow-up on the integrated branch. Impact: site UI and regression tests. Rollback: revert the phone screen follow-up commits.
 
 ## AI Flaky tests
 - [x] No AI test touched.
@@ -55,3 +57,9 @@
 - [ ] **Lot 5 — Final validation**
   - [x] Draft pull request open, phone suites green on GitHub.
   - [ ] Root lock and selected fixture lock refreshed by the conductor, then all cluster-mesh jobs green.
+- [ ] **Lot 6 — Phone screen follow-up**
+  - [x] Update the English and French screen copy.
+  - [ ] Apply the phone panel state and focus transitions.
+  - [ ] Bind the panel and withdrawal controls to the displayed workstation.
+  - [ ] Cover panel outcomes and reconnection in the unit suite.
+  - [ ] Cover the 390 px phone flow in the browser gate.
