@@ -616,7 +616,7 @@ test('a block draft whose block is gone is offered on the whole page', async t =
   await orphan.waitFor();
   assert.match(await orphan.textContent() ?? '',/Ton brouillon est conservé/);
   assert.match(await orphan.textContent() ?? '',/Draft for a vanished block/);
-  await page.getByRole('button',{name:'Porter sur la page entière'}).click();
+  await page.getByRole('button',{name:'Déplacer sur la page entière'}).click();
   const entry = page.locator('.st-review-panel').getByRole('textbox',{name:'Page entière'});
   assert.equal(await entry.inputValue(),'Draft for a vanished block');
   await page.locator('.st-review-panel').getByRole('button',{name:'Publier',exact:true}).click();
@@ -1157,7 +1157,7 @@ test('Annuler, Escape and a closed text draft keep their text reachable', async 
   const orphans = page.locator('.review-orphan');
   await orphans.filter({hasText:'Text draft kept'}).waitFor();
   assert.equal(await orphans.count(),2,'the closed block text is offered too');
-  await orphans.filter({hasText:'Text draft kept'}).getByRole('button',{name:'Porter sur la page entière'}).click();
+  await orphans.filter({hasText:'Text draft kept'}).getByRole('button',{name:'Déplacer sur la page entière'}).click();
   const entry = page.locator('.st-review-panel').getByRole('textbox',{name:'Page entière'});
   assert.equal(await entry.inputValue(),'Text draft kept');
   assert.equal(store.writes.length,0);
@@ -1197,7 +1197,7 @@ test('a block comment recorded with a lost answer moved to the whole page exists
   await draft.waitFor({state:'detached'});
   const orphan = page.locator('.review-orphan').filter({hasText:'Moved whole note'});
   await orphan.waitFor();
-  await orphan.getByRole('button',{name:'Porter sur la page entière'}).click();
+  await orphan.getByRole('button',{name:'Déplacer sur la page entière'}).click();
   const entry = page.locator('.st-review-panel').getByRole('textbox',{name:'Page entière'});
   assert.equal(await entry.inputValue(),'Moved whole note');
   await page.locator('.st-review-panel').getByRole('button',{name:'Publier',exact:true}).click();
@@ -1349,7 +1349,7 @@ test('two drawings closed with text are both offered in the panel', async t => {
   assert.equal(await orphans.count(),2,'both closed drawings are offered at once');
   assert.match(await orphans.nth(0).textContent() ?? '',/First drawing text/);
   assert.match(await orphans.nth(1).textContent() ?? '',/Second drawing text/);
-  await orphans.nth(0).getByRole('button',{name:'Porter sur la page entière'}).click();
+  await orphans.nth(0).getByRole('button',{name:'Déplacer sur la page entière'}).click();
   const entry = page.locator('.st-review-panel').getByRole('textbox',{name:'Page entière'});
   assert.equal(await entry.inputValue(),'First drawing text');
   assert.equal(await orphans.count(),1,'moving the first offer leaves the second one offered');

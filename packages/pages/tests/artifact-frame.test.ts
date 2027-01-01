@@ -964,7 +964,7 @@ test('header pin stays out of standalone and yields to load errors and consent',
 test('the signed-in owner header fits phones and keeps all page actions available', { timeout: 120_000 }, async t => {
   const labels = {
     fr: {
-      pin: "Détacher l'en-tête", comments: 'Commentaires, 12 fils ouverts', menu: 'Menu du site', close: 'Fermer',
+      pin: "Désépingler l'en-tête", comments: 'Commentaires, 12 fils ouverts', menu: 'Menu du site', close: 'Fermer',
       actions: ['Partager', 'Copier le lien', 'Ouvrir seule', 'Versions', 'Supprimer', 'Compte de Camille', 'Se déconnecter',
         'Clair', 'Sombre', 'Automatique', 'Langue du navigateur', 'Français', 'English'],
       exports: ['Télécharger les commentaires (Markdown)', 'Télécharger les commentaires (JSON)'],

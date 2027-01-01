@@ -123,7 +123,7 @@
     } catch (cause) {
       error = pageError(cause, $translate('Impossible de télécharger les commentaires.', 'The comments could not be downloaded.'), {
         denied: $translate('Tu n’as pas accès aux commentaires de cette page.', 'You do not have access to the comments of this page.'),
-        forbidden: $translate('Accepte d’abord de lire cette page.', 'Agree to read this page first.'),
+        forbidden: $translate('Accepte d’abord les conditions pour lire cette page.', 'Agree to read this page first.'),
         export_busy: $translate('D’autres téléchargements sont en cours. Réessaie dans quelques secondes.',
           'Other downloads are running. Try again in a few seconds.'),
         export_timeout: $translate('Le téléchargement a pris trop de temps et a été arrêté. Réessaie plus tard.',
@@ -189,9 +189,9 @@
   const services = $derived.by((): HeaderService[] => {
     const result: HeaderService[] = [];
     if (reader && canFold) result.push({
-      label: pinned ? $translate("Détacher l'en-tête", 'Unpin the header') : $translate("Épingler l'en-tête", 'Pin the header'),
+      label: pinned ? $translate("Désépingler l'en-tête", 'Unpin the header') : $translate("Épingler l'en-tête", 'Pin the header'),
       tooltip: pinned
-        ? $translate(`Détacher l'en-tête (${shortcut})`, `Unpin the header (${shortcut})`)
+        ? $translate(`Désépingler l'en-tête (${shortcut})`, `Unpin the header (${shortcut})`)
         : $translate(`Épingler l'en-tête. ${shortcut} pour masquer`, `Pin the header. ${shortcut} to hide`),
       icon: pinned ? Pin : PinOff, pin: true, pressed: pinned, keyShortcuts: 'Alt+H', mobileBar: true,
       onclick: (event) => choosePin(!pinned, !!event?.detail),
