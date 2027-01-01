@@ -40,8 +40,8 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**: verify branch, read design and both reviews, and resolve the install merge.
 - [ ] **Lot 1 — Device voice and selection**
-  - [ ] Implement and export the llm-mesh device voice and update the catalogue.
-  - [ ] Cover device speech in `speech-voice.test.ts` and its package export.
+  - [x] Implement and export the llm-mesh device voice and update the catalogue.
+  - [x] Cover device speech in `speech-voice.test.ts` and its package export.
   - [ ] Select the browser voice in cluster-mesh and check both contracts in `read-aloud.ts` and `speech.spec.ts`.
 - [ ] **Lot 2 — Shared reader and controls**
   - [ ] Move sentence extraction, reading state and shared controls to chat-ui.
