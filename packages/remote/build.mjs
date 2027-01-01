@@ -156,7 +156,7 @@ await Promise.all([
 ]);
 const installFiles = ['manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-512-maskable.png', 'apple-touch-icon.png'];
 await Promise.all(installFiles.map(async file =>
-  writeAtomic(new URL(file, distUi), await readFile(new URL('./src/ui/shell/' + file, import.meta.url)))));
+  writeAtomic(new URL(file, distAssets), await readFile(new URL('./src/ui/shell/' + file, import.meta.url)))));
 await Promise.all([
   writePage('shell/index.html', 'index.html'),
   writePage('step-up/blank.html', 'auth/step-up/blank.html'),

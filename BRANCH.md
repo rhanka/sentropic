@@ -59,7 +59,7 @@
   - [x] Copy Pages icons byte for byte beside the manifest (same logo; name tells the apps apart).
   - [x] Add manifest, apple-touch-icon, theme-color light/dark and Apple title to `index.html`; keep the present viewport line; no `viewport-fit=cover`.
   - [x] Serve `.webmanifest` as `application/manifest+json` through the existing static mount; add only `manifest-src 'self'` to the CSP.
-  - [x] Copy manifest and icons to the dist root in `build.mjs`.
+  - [x] Copy manifest and icons to `dist/ui/assets` in `build.mjs`, a folder the ingress already routes.
   - [x] Add `packages/remote/tests/installability.test.ts` (served signed-out with its type, icon sizes, head tags, CSP).
   - [x] Lot gate: `node --check --experimental-strip-types` on touched TypeScript; GitHub CI runs the rest.
 - [x] **Lot 2 — French texts**

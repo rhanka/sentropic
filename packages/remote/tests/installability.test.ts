@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -14,7 +14,8 @@ const signedOut = { verifyOwnerSession: async () => null } as Parameters<typeof 
 async function servedShell(t: { after: (fn: () => Promise<void>) => void }) {
   const dir = await mkdtemp(join(tmpdir(), 'remote-install-'));
   t.after(async () => { await rm(dir, { recursive: true, force: true }); });
-  for (const file of installFiles) await copyFile(join(shellDir, file), join(dir, file));
+  await mkdir(join(dir, 'assets'));
+  for (const file of installFiles) await copyFile(join(shellDir, file), join(dir, 'assets', file));
   const app = new Hono();
   mountStaticUi(app, dir, 'https://remote.example.test', signedOut);
   return app;
@@ -34,7 +35,7 @@ function pngSize(bytes: Buffer, file: string): [number, number] {
 
 test('manifest is valid and served with its type to a signed-out visitor', async (t) => {
   const app = await servedShell(t);
-  const served = await app.request('/manifest.webmanifest');
+  const served = await app.request('/assets/manifest.webmanifest');
   assert.equal(served.status, 200);
   assert.equal(served.headers.get('content-type'), 'application/manifest+json');
   assert.equal(served.headers.get('x-content-type-options'), 'nosniff');
@@ -49,9 +50,9 @@ test('manifest is valid and served with its type to a signed-out visitor', async
   assert.equal(manifest.theme_color, '#ffffff');
   assert.equal(manifest.background_color, '#ffffff');
   assert.deepEqual(manifest.icons, [
-    { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-    { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-    { src: '/icon-512-maskable.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    { src: '/assets/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: '/assets/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: '/assets/icon-512-maskable.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
   ]);
 });
 
@@ -64,7 +65,7 @@ test('icons exist with their real size, under 20 KB, on an opaque ground', async
     const source = await readFile(join(shellDir, file));
     assert.ok(source.length < 20 * 1024, `${file} is ${source.length} bytes`);
     assert.deepEqual(pngSize(source, file), [size, size], file);
-    const served = await app.request('/' + file);
+    const served = await app.request('/assets/' + file);
     assert.equal(served.status, 200, file);
     assert.equal(served.headers.get('content-type'), 'image/png', file);
     assert.deepEqual(Buffer.from(await served.arrayBuffer()), source, file);
@@ -77,8 +78,8 @@ test('install head tags are present and the viewport line is unchanged', async (
     '<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">',
     '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">',
     '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080c10">',
-    '<link rel="manifest" href="/manifest.webmanifest">',
-    '<link rel="apple-touch-icon" href="/apple-touch-icon.png">',
+    '<link rel="manifest" href="/assets/manifest.webmanifest">',
+    '<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">',
     '<meta name="apple-mobile-web-app-title" content="Remote">',
   ]) assert.ok(html.includes(tag), tag);
   assert.ok(!html.includes('viewport-fit=cover'));
