@@ -380,7 +380,7 @@ const TRAIN_VALIDATES = [['validate-llm-mesh', 'llm_mesh'], ['validate-llm-gatew
 const TRAIN_UPSTREAMS = {
   'publish-llm-mesh': [],
   'publish-llm-gateway': [['publish-llm-mesh', 'llm_mesh_publish']],
-  'publish-cluster-mesh': [['publish-llm-mesh', 'llm_mesh_publish'], ['publish-llm-gateway', 'llm_gateway_publish'], ['publish-events', 'events_publish'], ['publish-contracts', 'contracts_publish'], ['publish-mcp-platform', 'mcp_platform_publish'], ['publish-artifacts', 'artifacts_publish']],
+  'publish-cluster-mesh': [['publish-llm-mesh', 'llm_mesh_publish'], ['publish-llm-gateway', 'llm_gateway_publish'], ['publish-chat-core', 'chat_core_publish'], ['publish-events', 'events_publish'], ['publish-contracts', 'contracts_publish'], ['publish-mcp-platform', 'mcp_platform_publish'], ['publish-artifacts', 'artifacts_publish']],
 };
 
 test('publisher ordering: gateway waits for mesh; N1 lockstep siblings gate mcp-auth and cluster-mesh', () => {
@@ -480,12 +480,16 @@ test('chat pair qualifies both archives emitted by their guarded pack steps', ()
 });
 
 // Release train (BRDP-EX10): every cluster-mesh leaf imports its optional peers (release-matrix tuple).
-const CLUSTER_MESH_PEERS = ' PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.38.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75';
+const CLUSTER_MESH_PEERS = ' PEERS=@sentropic/llm-mesh@0.38.24,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.38.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7';
 
-test('cluster-mesh qualification installs every declared optional Sentropic peer', () => {
+test('cluster-mesh qualification installs all optional Sentropic peers except the unpublished Bash peer', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'packages/cluster-mesh/package.json'), 'utf8'));
+  // Remove this exception and add Bash to all three tuples when 0.1.0-rc.0 is published.
+  const unpublishedPeer = '@sentropic/bash';
+  assert.equal(manifest.peerDependencies[unpublishedPeer], '0.1.0-rc.0');
+  assert.equal(manifest.peerDependenciesMeta?.[unpublishedPeer]?.optional, true);
   const required = Object.keys(manifest.peerDependencies).filter((name) =>
-    name.startsWith('@sentropic/') && manifest.peerDependenciesMeta?.[name]?.optional);
+    name.startsWith('@sentropic/') && name !== unpublishedPeer && manifest.peerDependenciesMeta?.[name]?.optional);
   const steps = [
     { name: 'Cluster Mesh candidate install lane', run: recipe('ci-package-qualification').match(/install\) exec (.*) ;;/)?.[1] },
     jobs['publish-cluster-mesh'].steps.find((s) => s.run?.includes('make qualify-published-install PKG=')),
@@ -579,7 +583,7 @@ test('release train: validation barrier, strict chain, serialization, lock-sync 
   assert.deepEqual(check.env, { LLM_MESH_PUBLISH_RESULT: '${{ needs.publish-llm-mesh.result }}', LLM_GATEWAY_PUBLISH_RESULT: '${{ needs.publish-llm-gateway.result }}' });
   assert.match(check.run, /if \[ "\$LLM_MESH_PUBLISH_RESULT" = success \]; then required="@sentropic\/llm-mesh"; fi/);
   assert.match(check.run, /if \[ "\$LLM_GATEWAY_PUBLISH_RESULT" = success \]; then required="[^\n]*@sentropic\/llm-gateway"; fi/);
-  assert.match(check.run, /make -f packages\/cluster-mesh\/packaging\.mk check-train-lock-integrity REQUIRE_PUBLISHED="\$required" ENV=test-ci-cluster-mesh$/m);
+  assert.match(check.run, /make -f packages\/cluster-mesh\/packaging\.mk check-train-lock-integrity SIBLING_ARCHIVES_FILE=tmp\/ci-manifest-guard\/siblings\/cluster-mesh\/receipts\.json REQUIRE_PUBLISHED="\$required" ENV=test-ci-cluster-mesh$/m);
   assert.ok(needsOf('delete-transport-artifacts').includes('verify-train-lock-integrity'), 'cleanup must preserve artifacts after integrity failure');
   for (const name of Object.keys(jobs).filter(name => name !== 'delete-transport-artifacts')) {
     assert.ok(!needsOf(name).includes('verify-train-lock-integrity'), `${name}: integrity check never stops the chain`);

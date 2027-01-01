@@ -694,6 +694,15 @@ host supplies a qualified runner, seats remain **enrollment only** and execution
 is **`not-covered`**. The Terms of use and suspension/refused-call risks above
 apply equally when the official CLI executes requests.
 
+## Direct Mistral account
+
+The administrative facade's `importDirectApiKey('mistral-key', key, ownerScope)`
+enrolls an owner-scoped Mistral API account. Re-enter the key to replace its
+credential. The existing keyring seals the key, and the public account record
+contains the transport and status. A trusted local gateway host can expose
+import on its authenticated Unix socket. Launch routing contracts select
+`mistral-key` explicitly for exact models on the Mistral API.
+
 ## Route quote
 
 `quoteRoute(input, { council, profiles })` (or `routePlanner.quote(input)`)

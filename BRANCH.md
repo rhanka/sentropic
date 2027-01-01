@@ -19,6 +19,16 @@
   - `ui/package-lock.json`
   - `packages/pages/tests/fixtures/any-page/gestures.ts`
   - `packages/pages/tests/public-rules-load.test.ts`
+  - `packages/chat-core/**`
+  - `packages/llm-gateway/**`
+  - `api/tests/unit/gateway-package-version.test.ts`
+  - `scripts/ci/ci-dag.test.mjs`
+  - `scripts/ci/package-candidate.mjs`
+  - `scripts/ci/package-candidate.test.mjs`
+  - `scripts/ci/package-qualification-dag.test.mjs`
+  - `scripts/ci/publishable-ci-wiring.test.mjs`
+  - `scripts/ci/tested-tree.test.mjs`
+  - `Makefile`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -31,6 +41,7 @@
   - [x] Record any exception in Feedback Loop with rationale, impact and rollback.
 
 ## Feedback Loop
+- [x] `BR1475-EX1` — Integrate the stp release-train changes in Makefile and the CI workflow and align their voice pins. Rollback: revert the stp integration and voice release pins together.
 - [x] Merge the existing Remote install branch with its corrected French wording.
 - [x] Integrate the Remote 0.57.1 install update, installed-app wording and test corrections from `1601f87e42`.
 - [x] Address review C with reader, touch target and Android voice regression coverage.

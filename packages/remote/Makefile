@@ -122,7 +122,8 @@ test-remote-workspace: check-remote-env remote-page-candidate
 		mesh=/repo/packages/cluster-mesh; cd packages/remote; $(REMOTE_BRIDGE_SOURCES); $(REMOTE_PAGE); npm run typecheck; $(REMOTE_SUITE)'
 
 # The archives this commit would publish, shared by the packed topology and the
-# production image: both must run the same candidates.
+# production image: both must run the same candidates. Include the LLM peers
+# whose current versions are workspace links in the root lock.
 REMOTE_CANDIDATES_DIR := $(REMOTE_REPO_DIR)/tmp/remote-candidates
 .PHONY: pack-remote-candidates remote-page-candidate
 remote-page-candidate: check-remote-env
@@ -131,10 +132,10 @@ remote-page-candidate: check-remote-env
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile pack-chat-ui PACK_DESTINATION="$(REMOTE_CANDIDATES_DIR)/page" ENV=$(ENV)
 
 pack-remote-candidates: check-remote-env remote-page-candidate
-	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-contracts build-cluster-mesh build-auth-hono ENV=$(ENV)
+	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-contracts build-cluster-mesh build-auth-hono build-llm-gateway ENV=$(ENV)
 	@mkdir -p "$(REMOTE_CANDIDATES_DIR)"
 	@$(REMOTE_REPO_RUN) $(REMOTE_PAGE_INPUTS) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates" $(REMOTE_NODE_IMAGE) sh -ec 'rm -f /candidates/*.tgz; \
-		for sibling in contracts cluster-mesh auth-hono; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /candidates >/dev/null); done; \
+		for sibling in contracts cluster-mesh auth-hono llm-mesh llm-gateway; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /candidates >/dev/null); done; \
 		cp -R /repo/packages/chat-server /work/chat-server; ln -s /repo/node_modules /work/node_modules; \
 		(cd /work/chat-server && /work/node_modules/.bin/tsc -p tsconfig.json && npm pack --silent --pack-destination /candidates >/dev/null); \
 		cd /repo/packages/remote; $(REMOTE_PAGE_VERIFY); sha256sum /candidates/*.tgz /candidates/page/*.tgz'
