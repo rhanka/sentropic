@@ -111,7 +111,7 @@ describe('module registry', () => {
   });
 
   it('should refuse the next unqualified comments leaf minor before evaluation', async () => {
-    tree.install('app', { name: '@sentropic/cluster-mesh', version: '0.62.0', exports: {
+    tree.install('app', { name: '@sentropic/cluster-mesh', version: '0.63.0', exports: {
       './comments': { source: moduleSource('comments', ['createCommentsModule', 'createCommentsPostgresStorage']) },
     } });
     await expect(registry().load('comments')).rejects.toMatchObject({
