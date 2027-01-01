@@ -48,7 +48,7 @@ export const createOAuthConsentDetailsHandler =
         offline: { issuer: options.issuer, resource: payload.resource ?? null,
           audience: payload.resource ?? `${options.issuer}${new URL(c.req.url).pathname.replace(/\/consent$/u, '/userinfo')}`,
           scopes: payload.scope.split(/\s+/).filter(Boolean),
-          familyLifetimeDays: product ? (options.refreshTokenTtlSeconds ?? 1296000) / 86400 : 15 },
+          familyLifetimeDays: product ? Math.round((options.refreshTokenTtlSeconds ?? 1296000) / 86400) : 15 },
       } : {}),
     });
   };

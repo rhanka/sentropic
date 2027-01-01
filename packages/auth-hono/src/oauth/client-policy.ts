@@ -4,7 +4,6 @@ import type { OauthClientRecord } from './state-store-types.js';
 /**
  * @deprecated Provisioned client policy is enforced without a freshness deadline.
  */
-export const CLIENT_METADATA_MAX_STALENESS_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * Revalidate a sealed request against the client's CURRENT row. Anything

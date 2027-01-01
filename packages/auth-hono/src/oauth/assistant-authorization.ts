@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 import type { AuthHonoPorts } from '../ports.js';
 import type { OAuthAuthorizeHandlerOptions, ValidatedAuthorizeRequest } from './authorize-handler.js';
 import type { OAuthAssistants } from './assistant-policy.js';
-import { oauthJsonError } from './http-utils.js';
+import { oauthJsonError, redirectWithOAuthError } from './http-utils.js';
 import { isDynamicAssistant } from './redirect-utils.js';
 import type { OauthClientRecord } from './state-store-types.js';
 
@@ -39,26 +39,27 @@ export const validateAssistantAuthorization = async (
     return oauthJsonError(c, 400, 'invalid_request', 'A PKCE S256 challenge is required.');
   }
 
+  const state = c.req.query('state') ?? null;
   const requestedScopes = (c.req.query('scope') ?? '').split(/\s+/u).filter(Boolean);
   const resources = c.req.queries('resource') ?? [];
   const assistants = options.assistants;
   const product = resources.length ? assistants?.product(resources[0]) : assistants?.inferProduct(requestedScopes);
   if (resources.length > 1 || !product) {
-    return oauthJsonError(c, 400, 'invalid_target', 'One enabled product is required.');
+    return redirectWithOAuthError(redirectUri, 'invalid_target', state, c.req.url, options.issuer);
   }
   const known = product.scopes.filter(scope => requestedScopes.includes(scope));
   const scopes = [...new Set(known.length ? known : product.scopes)];
   if (options.ports.oauthRefresh && options.ports.consentStore &&
-      (requestedScopes.includes('offline_access') || await assistants?.declaresRenewal(client.clientId))) {
+      await assistants?.declaresRenewal(client)) {
     scopes.push('offline_access');
   }
   const scope = scopes.join(' ');
   if (!assistants?.allowsGrant(client, product.resource, scope)) {
-    return oauthJsonError(c, 400, 'invalid_scope', 'The requested product permissions are unavailable.');
+    return redirectWithOAuthError(redirectUri, 'invalid_scope', state, c.req.url, options.issuer);
   }
   return {
     client, codeChallenge, redirectUri, scope, resource: product.resource, nonce: null,
-    dpopJkt: c.req.query('dpop_jkt') ?? null, state: c.req.query('state') ?? null,
+    dpopJkt: c.req.query('dpop_jkt') ?? null, state,
   };
 };
 

@@ -71,14 +71,15 @@ export const createOAuthAssistants = (options: OAuthAssistantOptions) => {
       const at = new Date(now());
       return {
         id: clientId, clientId, name: metadata.client_name, redirectUris: metadata.redirect_uris,
-        allowedScopes, resourceIndicators: resources, grantTypes: ['authorization_code', 'refresh_token'],
+        allowedScopes, resourceIndicators: resources, grantTypes: metadata.grant_types,
         responseTypes: ['code'], tokenEndpointAuthMethod: 'none', requirePkce: true,
         dpopBoundAccessTokens: false, requireTenant: false, tenantId: null, ownerUserId: null,
         clientSecretHash: null, createdAt: at, updatedAt: at,
       };
     },
-    async declaresRenewal(clientId: string): Promise<boolean> {
-      return (await registrationCodec().unseal(clientId))?.grant_types.includes('refresh_token') ?? false;
+    async declaresRenewal(client: OauthClientRecord): Promise<boolean> {
+      const metadata = await registrationCodec().unseal(client.clientId);
+      return (metadata?.grant_types ?? client.grantTypes).includes('refresh_token');
     },
     product(resource: string | null | undefined) {
       return resource ? productByResource.get(resource) : undefined;

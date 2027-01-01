@@ -66,7 +66,7 @@ export const createOAuthAuthorizeHandler =
     if (assistant) {
       options = withAssistantUi(options);
       if (prompts.has('none')) {
-        return oauthJsonError(c, 400, 'consent_required', 'This assistant requires approval.');
+        return redirectWithOAuthError(validation.redirectUri, 'consent_required', validation.state, c.req.url, options.issuer);
       }
     }
     const session = await resolveOAuthSession(c.req.raw, options.ports);
@@ -268,7 +268,7 @@ const resumeLoginContinuation = async (
   if (assistant) {
     options = withAssistantUi(options);
     if (!options.assistants?.allowsGrant(client, payload.resource, payload.scope)) {
-      return oauthJsonError(c, 400, 'invalid_grant', 'The requested product permissions have changed.');
+      return redirectWithOAuthError(payload.redirectUri, 'invalid_scope', payload.state, c.req.url, options.issuer);
     }
   }
   const scopeResult = assistant ? payload.scope :

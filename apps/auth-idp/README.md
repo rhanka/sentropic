@@ -103,3 +103,6 @@ The registration endpoint accepts at most 300 requests per minute per running si
 It stores a client only after approval. Each registered client stays bound to its first approved product.
 IPv6 loopback is excluded because the sign-in site form navigation policy permits IPv4 loopback and localhost.
 OAuth renewal continues to use the configured refresh token lifetime and rotation.
+An assistant that asks for no product permission receives the product’s normal set, which the agreement screen shows.
+Accepting an agreement screen already open when the connection was cut creates a new acceptance.
+Provisioned document clients remain active until an operator revokes them.

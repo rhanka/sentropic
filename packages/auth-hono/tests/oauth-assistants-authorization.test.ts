@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validateRedirectUri } from '../src/index.js';
+import { createOAuthAssistants, validateRedirectUri } from '../src/index.js';
 import { createOauthClient, oauthUser } from './__fixtures__/oauth-fixtures.js';
 import {
   assistantFixture, CALLBACK, IMMO, IMMO_READ, ISSUER, PAGES, READ, responseLocation, WRITE,
@@ -26,9 +26,9 @@ describe('assistant approval', () => {
     expect(second.pathname).toBe('/consent');
     expect(second.searchParams.has('code')).toBe(false);
     const silent = await fixture.authorize(clientId, { prompt: 'none' });
-    expect(silent.status).toBe(400);
-    expect(silent.headers.has('location')).toBe(false);
-    expect(await silent.json()).toMatchObject({ error: 'consent_required' });
+    expect(silent.status).toBe(302);
+    expect(responseLocation(silent).href).toBe(CALLBACK +
+      '?error=consent_required&iss=' + encodeURIComponent(ISSUER) + '&state=assistant-state');
     expect(fixture.store.authCodes.size).toBe(1);
 
     fixture.setSignedIn(false);
@@ -40,6 +40,21 @@ describe('assistant approval', () => {
     const resumed = responseLocation(await fixture.router.request('/oauth/authorize?' + params));
     expect(resumed.pathname).toBe('/consent');
     expect(fixture.store.authCodes.size).toBe(1);
+  });
+
+  it.each([false, true])('retains the declared renewal choice after rotation (%s)', async (renewal) => {
+    const fixture = await assistantFixture();
+    const grants = renewal ? ['authorization_code', 'refresh_token'] : ['authorization_code'];
+    const id = await fixture.registerId(renewal ? { grant_types: grants } : undefined);
+    const consent = responseLocation(await fixture.authorize(id));
+    expect((await fixture.decide(consent.searchParams.get('state'))).status).toBe(302);
+    const rotated = createOAuthAssistants({
+      mode: 'open', registrationSecret: () => 'rotated-assistant-signing-material',
+      products: [{ name: 'Pages', resource: PAGES, scopes: [READ] }],
+    });
+    const stored = await rotated.findClient(fixture.store, id);
+    expect(stored?.grantTypes).toEqual(grants);
+    expect(await rotated.declaresRenewal(stored!)).toBe(renewal);
   });
 
   it('keeps consent bound to the exact identifier for same-name registrations', async () => {
@@ -54,8 +69,9 @@ describe('assistant approval', () => {
     expect(responseLocation(await fixture.authorize(other, { redirect_uri: otherCallback })).pathname).toBe('/consent');
 
     const secondProduct = await fixture.authorize(original, { resource: IMMO, scope: IMMO_READ });
-    expect(secondProduct.status).toBe(400);
-    expect(secondProduct.headers.has('location')).toBe(false);
+    expect(secondProduct.status).toBe(302);
+    expect(responseLocation(secondProduct).href).toBe(CALLBACK +
+      '?error=invalid_scope&iss=' + encodeURIComponent(ISSUER) + '&state=assistant-state');
   });
 
   it.each([
@@ -70,7 +86,7 @@ describe('assistant approval', () => {
     expect(await details.json()).toMatchObject({ scopes: expected, assistant: { productName: 'Pages' } });
   });
 
-  it('infers an unambiguous product and refuses missing or multiple resources without a redirect', async () => {
+  it('infers an unambiguous product and refuses missing or multiple resources at the verified callback', async () => {
     const fixture = await assistantFixture();
     const id = await fixture.registerId();
     const url = new URL(responseLocation(await fixture.authorize(id)).href);
@@ -78,16 +94,17 @@ describe('assistant approval', () => {
     for (const scope of [READ, READ + ' ' + IMMO_READ, 'openid']) {
       const query = new URLSearchParams({
         client_id: id, redirect_uri: CALLBACK, response_type: 'code',
-        code_challenge: 'A'.repeat(43), code_challenge_method: 'S256', scope,
+        code_challenge: 'A'.repeat(43), code_challenge_method: 'S256', scope, state: 'target-state',
       });
       const inferred = await fixture.router.request('/oauth/authorize?' + query);
-      expect(inferred.status).toBe(scope === READ ? 302 : 400);
-      if (scope !== READ) expect(inferred.headers.has('location')).toBe(false);
+      expect(inferred.status).toBe(302);
+      const targetError = CALLBACK + '?error=invalid_target&iss=' + encodeURIComponent(ISSUER) + '&state=target-state';
+      if (scope !== READ) expect(responseLocation(inferred).href).toBe(targetError);
       query.append('resource', PAGES);
       query.append('resource', IMMO);
       const multiple = await fixture.router.request('/oauth/authorize?' + query);
-      expect(multiple.status).toBe(400);
-      expect(multiple.headers.has('location')).toBe(false);
+      expect(multiple.status).toBe(302);
+      expect(responseLocation(multiple).href).toBe(targetError);
     }
   });
 
@@ -126,13 +143,13 @@ describe('assistant approval', () => {
 
   it('permits loopback ports and the canonical callback path only for registered assistants', async () => {
     const fixture = await assistantFixture();
-    const first = 'http://127.0.0.1:48123/app/' + 'A'.repeat(22);
+    const first = 'HTTP://127.0.0.1:48123/app/' + 'A'.repeat(22);
     const second = 'http://127.0.0.1:48124/app/' + 'B'.repeat(22);
     const id = await fixture.registerId({ redirect_uris: [first, 'http://localhost:48123/callback'] });
     const consent = responseLocation(await fixture.authorize(id, { redirect_uri: second }));
     expect((await fixture.decide(consent.searchParams.get('state'))).status).toBe(302);
     expect(fixture.store.clients.get(id)?.redirectUris).toContain('http://127.0.0.1/app/{callback-id}');
-    const local = await fixture.authorize(id, { redirect_uri: 'http://localhost:48124/callback' });
+    const local = await fixture.authorize(id, { redirect_uri: 'HTTP://LOCALHOST:48124/callback' });
     expect(responseLocation(local).pathname).toBe('/consent');
     const changedPath = await fixture.authorize(id, { redirect_uri: 'http://localhost:48124/other' });
     expect(changedPath.status).toBe(400);
@@ -147,8 +164,8 @@ describe('assistant authorization validation', () => {
     [{ response_type: 'token' }, 'unsupported_response_type'],
     [{ code_challenge: '' }, 'invalid_request'],
     [{ code_challenge_method: 'plain' }, 'invalid_request'],
-    [{ resource: 'https://unconfigured.example/mcp' }, 'invalid_target'],
-    [{ redirect_uri: 'https://unregistered.example/callback' }, 'invalid_request'],
+    [{ redirect_uri: 'https://unregistered.example/callback', prompt: 'none',
+      resource: 'https://unconfigured.example/mcp' }, 'invalid_request'],
   ])('keeps the error response local for %j', async (overrides, error) => {
     const fixture = await assistantFixture();
     const clientId = await fixture.registerId();

@@ -7,12 +7,12 @@ export const isDynamicAssistant = (clientId: string): boolean =>
 
 export const parseAssistantCallback = (value: unknown): URL | null => {
   if (typeof value !== 'string' || /[\p{White_Space}\p{Cc}\p{Cf}\\#*{}]/u.test(value)) return null;
-  const authority = /^https?:\/\/([^/?#]+)/u.exec(value)?.[1];
+  const authority = /^https?:\/\/([^/?#]+)/iu.exec(value)?.[1];
   if (!authority || authority.includes('@')) return null;
   try {
     const url = new URL(value);
     if (url.protocol === 'https:' && !/^[\d.]+$|^\[/u.test(url.hostname)) return url;
-    if (url.protocol === 'http:' && /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/u.test(authority)) return url;
+    if (url.protocol === 'http:' && /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/iu.test(authority)) return url;
   } catch {
     return null;
   }
@@ -106,19 +106,20 @@ export const validateRedirectUri = (client: OauthClientRecord, redirectUri: stri
   return 'redirect_uri must use https except for loopback callbacks.';
 };
 
+export const normalizeAssistantCallback = (uri: string): string => uri
+  .replace(/^https?(?=:\/\/)/iu, scheme => scheme.toLowerCase())
+  .replace(/^http:\/\/(localhost|127\.0\.0\.1)(?::\d+)?(?=[/?]|$)/iu,
+    (_, host: string) => 'http://' + host.toLowerCase());
+
 const matchesAssistantCallback = (registered: readonly string[], requested: string): boolean => {
   const target = parseAssistantCallback(requested);
   if (!target) return false;
-  if (registered.includes(requested)) return true;
-  if (target.protocol !== 'http:') return false;
-
-  const withoutPort = (uri: string) => uri.replace(/^(http:\/\/(?:127\.0\.0\.1|localhost)):\d+/u, '$1');
-  const portless = withoutPort(requested);
+  const normalized = normalizeAssistantCallback(requested);
   return registered.some(uri => {
-    const entry = withoutPort(uri);
-    if (portless === entry) return true;
-    if (target.hostname !== '127.0.0.1') return false;
+    const entry = normalizeAssistantCallback(uri);
+    if (normalized === entry) return true;
+    if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1') return false;
     const prefix = isCallbackIdRedirectUri(entry) ? entry.slice(0, -CALLBACK_ID_MARKER.length) : null;
-    return Boolean(prefix && portless.startsWith(prefix) && CALLBACK_ID.test(portless.slice(prefix.length)));
+    return Boolean(prefix && normalized.startsWith(prefix) && CALLBACK_ID.test(normalized.slice(prefix.length)));
   });
 };

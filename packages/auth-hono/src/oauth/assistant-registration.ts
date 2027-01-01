@@ -2,7 +2,7 @@ import { bodyLimit } from 'hono/body-limit';
 import type { Context, Hono } from 'hono';
 import { CompactSign, compactVerify } from 'jose';
 import { oauthJsonError } from './http-utils.js';
-import { DYNAMIC_CLIENT_PREFIX, parseAssistantCallback } from './redirect-utils.js';
+import { DYNAMIC_CLIENT_PREFIX, normalizeAssistantCallback, parseAssistantCallback } from './redirect-utils.js';
 
 const MAX_CLIENT_ID = 1500;
 const encode = new TextEncoder();
@@ -37,8 +37,7 @@ const normalizeRegistration = (body: Record<string, unknown>): AssistantRegistra
 };
 
 const canonicalCallback = (uri: string): string => {
-  const portless = uri.replace(/^(http:\/\/(?:127\.0\.0\.1|localhost)):\d+/u, '$1');
-  return portless.replace(/^(http:\/\/127\.0\.0\.1\/(?:[A-Za-z0-9_-]+\/)+)[A-Za-z0-9_-]{22}$/u,
+  return normalizeAssistantCallback(uri).replace(/^(http:\/\/127\.0\.0\.1\/(?:[A-Za-z0-9_-]+\/)+)[A-Za-z0-9_-]{22}$/u,
     '$1' + callbackMarker);
 };
 
