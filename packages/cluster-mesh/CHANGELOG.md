@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.58.0
+
+- The workstation `accounts` command records declared subscription usage by account and window. Local MCP clients can read the roster after the owner grants access.
+- The `comments` and `feedbacks` modules accept cluster-mesh 0.58.
+
 ## 0.57.1
 
 - Shared conductor terminals carry the role from the workstation seat in the Remote catalogue, including across conversation changes.

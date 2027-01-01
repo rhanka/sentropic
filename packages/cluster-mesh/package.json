@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.57.1",
+  "version": "0.58.0",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "Apache-2.0",
@@ -1410,7 +1410,7 @@
     "access": "public"
   },
   "bin": {
-    "cluster-mesh": "./dist/workstation/local/cli.js",
+    "cluster-mesh": "./dist/workstation/cli.js",
     "session-archive": "./dist/session-archive/bin.js",
     "cluster-mesh-lane": "./dist/workstation/lane-pilot/cli.js"
   },

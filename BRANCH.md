@@ -1,97 +1,89 @@
-# Feature: Follow the conductor seat and integrate offline comments
+# Feature: Monitor subscription accounts in cluster-mesh
 
 ## Objective
-- [x] Project the read-only conductor seat onto the shared terminal catalogue.
+- [x] Keep per-account usage and reset times for Codex, agy, Muse, Claude and Vibe, available to the workstation CLI and local MCP.
 
 ## Scope / Guardrails
-- [x] Work in `tmp/claude-questions` from `origin/main`.
-- [x] Use temporary fixtures, syntax checks on the host and GitHub Actions on the draft pull request.
+- [x] Work in `tmp/remote-attach` on `feat/account-monitor`.
+- [x] Use synthetic data in CI and perform local syntax checks only. Provider qualification takes place on the workstation.
+- [x] Monitor declared subscription accounts. Exclude Remote, background collection, credential handling and switching.
+- [x] Keep `ENV` last in make commands and write code and Markdown in English.
 
 ## Branch Scope Boundaries (MANDATORY)
-- [x] **Allowed Paths (implementation scope)**:
-  - [x] `packages/comments/**`
-  - [x] `packages/remote/tests/fleet-ui.test.ts`
-  - [x] `BRANCH.md`
-  - [x] `packages/cluster-mesh/**`
-  - [x] `packages/remote/package.json`
-  - [x] `packages/remote/tests/portfolio-path.test.ts`
-  - [x] `packages/remote/tests/portfolio-path-limits.test.ts`
-  - [x] `packages/remote/tests/fixtures/portfolio/desk.ts`
-  - [x] `package-lock.json`
-  - [x] `api/package-lock.json`
-  - [x] `packages/pages/shell/svelte/host.ts`
-  - [x] `packages/pages/shell/svelte/build.mjs`
-  - [x] `packages/pages/shell/svelte/assets/**`
-  - [x] `packages/pages/tests/installability.test.ts`
-- [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`
-  - [x] `docker-compose*.yml`
-  - [x] `.cursor/rules/**`
-  - [x] `plan/NN-BRANCH_*.md`
-  - [x] `packages/remote/src/**`
-- [x] **Conditional Paths**:
-  - [x] `.github/workflows/**`
-  - [x] `packages/remote/Makefile`
-  - [x] `scripts/ci/ci-expected-results.test.mjs`
-- [x] **Exception process**:
-  - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `packages/cluster-mesh/src/workstation/seat-usage/**`
+  - `packages/cluster-mesh/src/workstation/cli.ts`
+  - `packages/cluster-mesh/src/workstation/local/cli.ts`
+  - `packages/cluster-mesh/src/workstation/local/h2a/mcp.ts`
+  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/server.ts`
+  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/tools.ts`
+  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp-central-descriptor.js`
+  - `packages/cluster-mesh/tests/workstation/seat-*.spec.ts`
+  - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
+  - `packages/cluster-mesh/assets/remote-capture/gemini/gemini-extension.json`
+  - `packages/remote/package.json`
+  - `package-lock.json`
+  - `api/package-lock.json`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `api/drizzle/*.sql`
+  - `.github/workflows/**`
+- **Exception process**:
+  - [x] Declare an exception with reason, impact and rollback in Feedback Loop before editing a conditional path.
 
 ## Feedback Loop
-
-- [x] BRJOIN-EX1. Integrate the offline comments lot so the API can qualify both packages together. Adds the Comments package scope and keeps the existing Mesh packaging scope. Rollback is a revert of the comments merge and the joint qualification commits.
-
-- [x] BR1457-EX2. Order Comments publication after Cluster Mesh when both candidates publish, so the widened peer range ships first. Comments-only publications retain their existing gate. The workflow contract tests cover the dependency for joint publication and the independent Comments path. Rollback is reverting the dependency, condition and assertions.
-
-- [x] BR1457-EX3. Add Git to the disposable Remote test images so the wire and page tests use real linked worktrees. Production images keep their current base. Rollback is reverting the test container setup and Git fixture together.
-
-- [x] BR1457-EX4. Join the reviewed installable Pages change so both merge after one test cycle. Adds its shell assets, head and test file. Rollback is a revert of that merge.
+- [x] Defect cause: `isMp4` / `isAvif` look for `ftyp` at byte 0 and read the brand at byte 8, so a real file (size at 0-3, `ftyp` at 4-7, brand at 8-11) never matches; the brand regex is also case-sensitive, refusing `M4A ` / `M4V `.
+- [x] The `video/mp4` / `image/avif` entries in `MAGIC_BYTES` repeat the byte-0 assumption; `validateFileBytes` already branches to `isMp4` / `isAvif` before that table, so the wrong entries are dropped rather than kept as a second, divergent rule.
+- [x] Publication pattern (commit `f99245c0d5`, 0.2.39): bump `package.json`, `ARTIFACTS_PROVIDER_VERSION`, `CHANGELOG`, workspace lock entries, `APP_P1_MANIFEST_DIGEST` and its pins, selected fixture version + resolved URL with the integrity line dropped until the archive is published; commit `8ad2d90ffb` then re-pinned the verified integrity. Same pattern here, minus `packages/pages`.
+- [x] 0.2.40 APP-P1 digest computed, not guessed: from the published 0.2.39 tarball (sha512 verified against the registry and the selected fixture), reproducing both historical digests (0.2.39 `ab0be04f…`, 0.2.38 `076a1e91…`) with an independent canonical-JSON replica and with the `mcp-platform` library function; 0.2.40 digest `c569a8ea…`. Tool definitions are unchanged, so only the version moves.
+- [x] No integrity value is invented: 0.2.40 is not on the registry yet (latest is 0.2.39), so the selected fixture drops its integrity line pre-publication, exactly as `f99245c0d5` did; re-pinning the published archive is a follow-up after publication.
 
 ## AI Flaky tests
-
-- [x] Use synthetic sessions and files for offline verification.
+- [x] Tests use deterministic reports and clocks.
 
 ## Orchestration Mode (AI-selected)
-
-- [x] Use the integrated workstation branch.
+- [x] **Mono-branch + cherry-pick** — one capability and one CI cycle.
+- [ ] **Multi-branch**
 
 ## UAT Management (in orchestration context)
-
-- [ ] Verify repository routing after the page dependency lands.
+- [ ] Qualify the exact candidate with declared accounts on the workstation.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot JOIN — Comments and conductor**
-  - [x] Add qualification coverage for the packed Comments and Mesh pair.
-  - [x] Check the installed root exports and archive integrity in `comments-tuple.spec.ts` and `lock-integrity.spec.ts`.
-  - [x] Validate API image pruning in Actions (run 53051060211).
-  - [x] Cover the comments import and damaged-storage review findings.
-  - [x] Keep imported messages in their original threads and accept cross-thread deletions.
-  - [x] Keep the first completed repository and parent reading when a session exits between polls.
-  - [x] Open the conductor in a new conversation from its repository line.
-  - [x] Separate Git placement from seat election and cover author, metadata and persistence conflicts.
-  - [x] Resolve the packed Comments candidate in the working lock before checking its integrity.
-- [x] **Lot 0 — Muse fixture**. Synchronize process lifetime in `muse-process.spec.ts`.
-- [x] **Lot R — Workstation**
-  - [x] Batch read-only elections with one journal, registry and presence snapshot.
-  - [x] Retain the proven holder after grant expiry for catalogue display.
-  - [x] Read seats off the catalogue thread.
-  - [x] Map the seat snapshot to shared terminal rows.
-  - [x] Verify seat transfer, terminal renewal, expiry and unread state in `conductor-view.spec.ts`.
-  - [x] Verify consent, reader failure, grouping and wire projection in `portfolio-names.spec.ts`, `portfolio-facts.spec.ts`, `portfolio-placement.spec.ts`, `catalogue-placement.spec.ts` and `placement-wire.spec.ts`.
-  - [x] Record new sources in the trunk ownership coverage.
-- [x] **Lot R2 — Review corrections**
-  - [x] Add installed worker and 60-repository qualification in `seats-consumer.spec.ts`.
-  - [x] Bound proof retention and refresh placement on journal changes in `portfolio-facts.spec.ts`.
-  - [x] Check holder continuity, release and isolated Git reads in `conductor-view.spec.ts`.
-  - [x] Check capture proof and seat-derived roles independently in `kernel-gate.spec.ts`.
-- [x] **Lot R3 — Seat refresh**
-  - [x] Keep a running conductor through a short journal refresh and publish a seat move in one repository batch.
-  - [x] Verify refresh, failure and contested claims with distinct agent and tool identities.
-  - [x] Include the seat worker in Remote's compiled workstation entry point.
-  - [x] Document reconnect behavior after an agent restart.
-  - [x] Use a journal seat in `portfolio-path.test.ts` and `portfolio-path-limits.test.ts` while preserving the placement and frame assertions.
-- [x] **Lot R4 — Remote catalogue limits**
-  - [x] Check the fully placed page snapshot and the workstation updates that supplied it.
-- [ ] **Version and final validation**
-  - [x] Align published package metadata, pins and packaging fixture locks.
-  - [x] Run targeted workstation checks.
-  - [ ] Check Actions for the draft pull request.
+- [ ] **Independent review corrections**
+  - [x] Resolve guarded readings and support manual observations across tools.
+  - [x] Harden native collectors against unrecognized, partial and unreadable reports.
+  - [x] Show readability failures and preserve last readings.
+  - [x] Expose the read grant in h2a MCP.
+  - [x] Cover attribution, manual recovery, clocks and per-tool locking with synthetic reports.
+  - [x] Add fake-program coverage and a 200-file Codex tree.
+  - [x] Keep new Codex events fenced by each declaration while accepting the held event explicitly.
+  - [x] Ignore symlinked Codex journals and avoid opening older unrelated files.
+  - [x] Address the second review's five corrections and strengthen its four regression cases.
+  - [x] Route accounts from the workstation entry point, assert the active Claude row on the fixed clock, and gate the stdio test on its MCP dependencies.
+  - [ ] Verify draft PR CI.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Verify the branch mechanically and confirm 0.58.0 is available.
+- [x] **Lots 1 and 2 — Inventory, collectors and attribution**
+  - [x] Register, declare, rename and forget accounts. Persist private readings and derive freshness.
+  - [x] Cover Codex replay, agy pools, Muse countdowns, concurrent changes and reset transitions.
+  - [ ] Verify CLI text and JSON against the workstation reports.
+- [x] **Lot 3 — Claude and Vibe**
+  - [x] Collect the bounded Claude report and record typed Vibe observations.
+  - [x] Cover retry, partial resets and manual observations.
+- [x] **Lot 5 — Local MCP**
+  - [x] Expose the projected snapshot with a revocable read grant over stdio.
+  - [x] Cover tool list, invocation, grant refusal, projection and invalid arguments.
+- [ ] **Final validation**
+  - [x] Verify changed files with Node syntax checks and scope-check.
+  - [ ] Open one draft PR and inspect GitHub CI.
