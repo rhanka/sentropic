@@ -480,7 +480,7 @@ test('chat pair qualifies both archives emitted by their guarded pack steps', ()
 });
 
 // Release train (BRDP-EX10): every cluster-mesh leaf imports its optional peers (release-matrix tuple).
-const CLUSTER_MESH_PEERS = ' PEERS=@sentropic/llm-mesh@0.38.24,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.38.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7';
+const CLUSTER_MESH_PEERS = ' PEERS=@sentropic/llm-mesh@0.38.25,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.38.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7';
 
 test('cluster-mesh qualification installs all optional Sentropic peers except the unpublished Bash peer', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'packages/cluster-mesh/package.json'), 'utf8'));

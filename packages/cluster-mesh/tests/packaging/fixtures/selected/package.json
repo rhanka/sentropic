@@ -11,7 +11,7 @@
     "@sentropic/contracts": "0.3.5",
     "@sentropic/comments": "file:../sentropic-comments-0.6.0.tgz",
     "@sentropic/llm-gateway": "0.26.6",
-    "@sentropic/llm-mesh": "0.38.24",
+    "@sentropic/llm-mesh": "0.38.25",
     "@sentropic/mcp-auth": "0.2.4",
     "@sentropic/artifacts": "0.2.40",
     "@sentropic/auth-hono": "0.19.10",

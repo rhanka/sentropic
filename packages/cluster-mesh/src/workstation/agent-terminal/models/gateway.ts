@@ -34,7 +34,7 @@ const START_MS = 15_000;
 const SESSION_MS = 5 * 60_000;
 const REFRESH_MARGIN_MS = 30_000;
 const MODEL_PEERS = [
-  ['@sentropic/llm-mesh', '^0.38.24'],
+  ['@sentropic/llm-mesh', '^0.38.25'],
   ['@sentropic/llm-gateway', '^0.26.6'],
 ] as const;
 

@@ -41,6 +41,7 @@
   - [x] Record any exception in Feedback Loop with rationale, impact and rollback.
 
 ## Feedback Loop
+- [x] Align the llm-mesh 0.38.25 candidate, lock entries, train fixtures and CI pins.
 - [x] `BR1475-EX1` — Integrate the stp release-train changes in Makefile and the CI workflow and align their voice pins. Rollback: revert the stp integration and voice release pins together.
 - [x] Merge the existing Remote install branch with its corrected French wording.
 - [x] Integrate the Remote 0.57.1 install update, installed-app wording and test corrections from `1601f87e42`.
