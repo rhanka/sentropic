@@ -40,6 +40,7 @@
   - [x] Verify branch, worktree and scope.
 - [ ] **Lot 1 — Exchange and HTTP**
   - [x] Relay requests and validate replies against the live link.
+    - [x] Cancel replaced challenge expiry timers and refuse oversized encoded credential fields.
   - [x] Share bounded HTTP reader and origin gate with chat.
   - [x] Cover the mounted phone endpoint in `packages/remote/tests/phone.test.ts`.
 - [ ] **Lot 2 — Browser**

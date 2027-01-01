@@ -58,6 +58,7 @@ test('the phone route validates the origin, authentication, exact fields and siz
   await expect(await post(app, check, { 'X-Remote-Connection': 'conn_' + 'A'.repeat(21) + 'B' }), 400, { code: 'bad' });
   await expect(await post(app, check, { 'X-Remote-Node': '' }), 400, { code: 'bad' });
   await expect(await post(app, ' '.repeat(8193)), 413, { code: 'large' });
+  await expect(await post(app, JSON.stringify({ op: 'allow', args: { attestation: 'A'.repeat(4098) } })), 413, { code: 'large' });
   await expect(await post(app, JSON.stringify({ op: 'undo', args: { grants: Array(65).fill(['n-' + '1'.repeat(32), 'A'.repeat(22)]) } })), 413, { code: 'large' });
   assert.equal(calls, 0);
   await expect(await post(app, check), 200, { value: { allowed: false } });

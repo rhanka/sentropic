@@ -211,7 +211,7 @@ interface Cursor {
 
 type PhoneSiteCode = PhoneCode | 'signed-out' | 'login' | 'away' | 'update-workstation';
 type PhoneAnswer = { code: PhoneSiteCode } | { value: PhoneValue<PhoneRequest['op']> };
-type PhoneSlot = { session: string; expires: number; nonce: string; list?: Pick<PhoneValue<'list'>, 'id'> & { rows: readonly (readonly [string, boolean])[] } };
+type PhoneSlot = { cancel: () => void; session: string; expires: number; nonce: string; list?: Pick<PhoneValue<'list'>, 'id'> & { rows: readonly (readonly [string, boolean])[] } };
 
 interface Browser {
   phoneId?: string;
@@ -814,7 +814,7 @@ export class RemoteBroker {
    */
   invalidateAuthorizations(reason: string): void {
     this.#authorizationFence += 1;
-    this.#phoneSlots.clear();
+    for (const key of this.#phoneSlots.keys()) this.#dropPhoneSlot(key);
     for (const { link } of this.#nodes.values()) link?.phoneCall?.cancel?.();
     for (const browser of this.#browsers.values()) {
       browser.controlGrant = undefined;
@@ -989,7 +989,7 @@ export class RemoteBroker {
   }
 
   logout(siteSessionId: string, expiresAt: number): void {
-    for (const [key, slot] of this.#phoneSlots) if (slot.session === siteSessionId) this.#phoneSlots.delete(key);
+    for (const [key, slot] of this.#phoneSlots) if (slot.session === siteSessionId) this.#dropPhoneSlot(key);
     // An HTTP upgrade may already hold verified claims before auth revokes them.
     if (Number.isFinite(expiresAt) && expiresAt > this.#clock.now()) {
       const previous = this.#loggedOutSessions.get(siteSessionId) ?? 0;
@@ -1569,6 +1569,11 @@ export class RemoteBroker {
       browser.session.siteSessionId === siteSessionId;
   }
 
+  #dropPhoneSlot(key: string): void {
+    this.#phoneSlots.get(key)?.cancel();
+    this.#phoneSlots.delete(key);
+  }
+
   async phone(session: BrowserSession, connection: string, nodeId: string, body: PhoneRequest, signal: AbortSignal): Promise<PhoneAnswer> {
     const browser = [...this.#browsers.values()].find(candidate => candidate.phoneId === connection);
     const socket = browser?.socket, fence = this.#authorizationFence;
@@ -1596,7 +1601,7 @@ export class RemoteBroker {
     const slot = this.#phoneSlots.get(slotKey);
     if (body.op === 'allow' || body.op === 'share') {
       if (!slot || slot.expires <= performance.now() || slot.nonce !== body.args.nonce || !!slot.list !== (body.op === 'share')) return { code: 'expired' };
-      this.#phoneSlots.delete(slotKey);
+      this.#dropPhoneSlot(slotKey);
     }
     const selected = body.op === 'share' ? slot?.list?.rows.filter(row => body.args.pick === 'all' ? row[1] : row[0] === body.args.pick) : undefined;
     if (body.op === 'share' && (!selected?.length || body.args.id !== slot?.list?.id)) return { code: 'bad' };
@@ -1638,8 +1643,9 @@ export class RemoteBroker {
       if (reply.op === 'check') link.phoneChecked = true;
       if (reply.op === 'begin' || reply.op === 'list') {
         const saved = { session: session.siteSessionId, nonce: reply.value.nonce, expires: performance.now() + 120_000, ...(reply.op === 'list' && { list: { id: reply.value.id, rows: reply.value.rows.map(row => [row[0], row[5]] as const) } }) };
-        this.#phoneSlots.set(slotKey, saved);
-        setTimeout(() => { if (this.#phoneSlots.get(slotKey) === saved) this.#phoneSlots.delete(slotKey); }, 120_000).unref();
+        this.#dropPhoneSlot(slotKey);
+        const cancel = this.#clock.schedule(120_000, () => this.#dropPhoneSlot(slotKey));
+        this.#phoneSlots.set(slotKey, { ...saved, cancel });
       }
       outcome = 'applied';
       return { value: reply.value };

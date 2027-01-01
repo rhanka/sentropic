@@ -1709,6 +1709,7 @@ test('a platform authenticator creates and uses the dedicated Remote key on the 
   await cdp.send('WebAuthn.enable');
   const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
     protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true,
+    automaticPresenceSimulation: true,
   } });
   t.after(() => cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId }).catch(() => {}));
   const modulePath = '/phone-key-fixture.js';
