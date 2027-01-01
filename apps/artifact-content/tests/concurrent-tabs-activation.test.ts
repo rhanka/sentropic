@@ -27,6 +27,7 @@ function createBrowserJar() {
       }
     },
     header: () => [...cookies].map(([name, value]) => `${name}=${value}`).join('; '),
+    has: (name: string) => cookies.has(name),
   };
 }
 function setupWorld() {
@@ -55,7 +56,10 @@ function setupWorld() {
       const candidates = Array.isArray(input.nonce) ? input.nonce : [input.nonce];
       const matched = candidates.find((c) => /^[A-Za-z0-9_-]{43,128}$/.test(c) && digest(c) === flow.nonceDigest);
       if (!matched) return undefined;
-      return store.consume({ flowId: input.flowId, ticketId: input.ticketId, expected: { ...flow, nonceDigest: digest(matched) } }, async () => canRead);
+      const ticket = await store.consume({ flowId: input.flowId, ticketId: input.ticketId,
+        expected: { ...flow, nonceDigest: digest(matched) } }, async () => canRead);
+      if (!ticket) return undefined;
+      return { ticket, nonce: matched };
     },
   });
   async function issueFlow(nonce: string) {
@@ -72,7 +76,9 @@ function setupWorld() {
     const response = await host.fetch(new Request(`${targetOrigin}/_reader/nonce`));
     expect(response.status).toBe(200);
     jar.apply(response);
-    return { nonce: (await response.json() as { nonce: string }).nonce, cookieHeader: jar.header() };
+    const pair = response.headers.getSetCookie()[0]!.split(';', 1)[0]!;
+    return { nonce: (await response.json() as { nonce: string }).nonce,
+      name: pair.slice(0, pair.indexOf('=')), cookieHeader: jar.header() };
   }
   const activate = (cookieHeader: string, flow: { flowId: string; ticketId: string }) => host.fetch(new Request(`${targetOrigin}/_reader/activate`, {
     method: 'POST',
@@ -93,9 +99,14 @@ describe('two openings of one private page from one browser', () => {
     const secondFlow = await world.issueFlow(second.nonce);
     const firstRes = await world.activate(jar.header(), firstFlow);
     jar.apply(firstRes);
+    expect(firstRes.status).toBe(204);
+    // The first redemption clears exactly the first opening's nonce cookie; the second opening keeps its own.
+    expect(jar.has(first.name)).toBe(false);
+    expect(jar.has(second.name)).toBe(true);
     const secondRes = await world.activate(jar.header(), secondFlow);
     jar.apply(secondRes);
-    expect([firstRes.status, secondRes.status]).toEqual([204, 204]);
+    expect(secondRes.status).toBe(204);
+    expect(jar.has(second.name)).toBe(false);
     const pages = await Promise.all([
       world.host.fetch(new Request(`${targetOrigin}/index.html`, { headers: { cookie: jar.header() } })),
       world.host.fetch(new Request(`${targetOrigin}/index.html`, { headers: { cookie: jar.header() } })),
@@ -104,6 +115,21 @@ describe('two openings of one private page from one browser', () => {
     const reused = await world.activate(first.cookieHeader, firstFlow);
     expect(reused.status).toBe(403);
     expect(reused.headers.get('set-cookie')).toBeNull();
+  });
+  it('sixty openings one after another in the same jar all succeed', async () => {
+    world = setupWorld();
+    const jar = createBrowserJar();
+    for (let opening = 1; opening <= 60; opening++) {
+      const { nonce } = await world.requestNonce(jar);
+      const flow = await world.issueFlow(nonce);
+      const response = await world.activate(jar.header(), flow);
+      jar.apply(response);
+      expect(response.status, `opening ${opening}`).toBe(204);
+    }
+    // Every redemption cleared its own nonce cookie, so only the grant cookie remains in the jar.
+    expect(jar.header()).not.toContain('__Host-artifacts_nonce_');
+    const page = await world.host.fetch(new Request(`${targetOrigin}/index.html`, { headers: { cookie: jar.header() } }));
+    expect(page.status).toBe(200);
   });
   it('a revoked read right, a different jar, and a duplicated cookie each refuse activation with no grant cookie', async () => {
     world = setupWorld();

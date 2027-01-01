@@ -8,12 +8,14 @@ import { LIVE_CONTROL_PATH, LIVE_FENCE_PATH, type LiveProxy } from './live';
 import type { SupervisorRelay } from './supervisor-relay';
 
 export interface ContentActivationInput { flowId: string; ticketId: string; nonce: string | readonly string[]; targetOrigin: string }
+/** A successful activation: the consumed ticket the grant is issued from, beside the nonce whose cookie matched it. */
+export interface ContentActivationResult { ticket: TicketRecord; nonce: string }
 export interface ContentHostOptions {
   baseDomain: string;
   enabled(): boolean;
   grants: GrantSigner;
   current(claims: ContentGrantClaims): Promise<boolean>;
-  activate(input: ContentActivationInput): Promise<TicketRecord | undefined>;
+  activate(input: ContentActivationInput): Promise<ContentActivationResult | undefined>;
   acls: Pick<ContentHandlerDeps['acls'], 'getArtifactAcl'>;
   lifecycle: Pick<ContentHandlerDeps['lifecycle'], 'stateOf' | 'canRead'>;
   publication: {
@@ -34,6 +36,8 @@ const NONCE_VALUE = /^[A-Za-z0-9_-]{43}$/;
 const NONCE_TAG = /^[0-9a-f]{16}$/;
 const nonceTag = (nonce: string) => createHash('sha256').update(nonce).digest('hex').slice(0, 16);
 const nonceCookieName = (nonce: string) => `${NONCE_COOKIE_PREFIX}${nonceTag(nonce)}`;
+/** Empties the matched nonce cookie (same name and Path as issuance, Max-Age=0) and no other. */
+const clearNonceCookie = (nonce: string) => `${nonceCookieName(nonce)}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
 function nonceCookies(header: string | null): readonly string[] | undefined {
   const seen = new Set<string>();
   const nonces: string[] = [];
@@ -52,12 +56,13 @@ function nonceCookies(header: string | null): readonly string[] | undefined {
   }
   return nonces.length > 0 ? nonces : undefined;
 }
-function json(status: number, value: unknown, headers: Record<string, string> = {}) {
+function json(status: number, value: unknown, headers: Record<string, string> | Headers = {}) {
   const body = JSON.stringify(value);
-  return new Response(status === 204 ? null : body, { status, headers: {
-    ...contentHeaders({ mimeType: 'application/json', size: status === 204 ? 0 : Buffer.byteLength(body) }),
-    'content-security-policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'", ...headers,
-  } });
+  const merged = new Headers({ ...contentHeaders({ mimeType: 'application/json', size: status === 204 ? 0 : Buffer.byteLength(body) }),
+    'content-security-policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'" });
+  if (headers instanceof Headers) headers.forEach((headerValue, key) => merged.append(key, headerValue));
+  else for (const [key, headerValue] of Object.entries(headers)) merged.set(key, headerValue);
+  return new Response(status === 204 ? null : body, { status, headers: merged });
 }
 const fail = (status: number) => json(status, { error: status === 404 ? 'not_found' : 'content_request_refused' });
 
@@ -151,10 +156,15 @@ export function createContentHost(options: ContentHostOptions) {
         const consumed = await options.activate({
           ...input, nonce: nonces.length === 1 ? nonces[0]! : nonces, targetOrigin: url.origin,
         });
-        if (!consumed || consumed.ticketId !== input.ticketId ||
-          (consumed.channel === 'stable' ? consumed.artifactId : consumed.releaseId) !== origin.id) return fail(403);
-        const token = options.grants.issue(consumed);
-        return json(204, null, { 'set-cookie': grantCookie(token, CONTENT_GRANT_TTL_SECONDS) });
+        if (!consumed || consumed.ticket.ticketId !== input.ticketId ||
+          (consumed.ticket.channel === 'stable' ? consumed.ticket.artifactId : consumed.ticket.releaseId) !== origin.id) return fail(403);
+        const token = options.grants.issue(consumed.ticket);
+        // The grant cookie is appended first so a reader that takes a single set-cookie value still reads the grant;
+        // the second cookie clears exactly the nonce that matched, and no other opening's cookie.
+        const headers = new Headers();
+        headers.append('set-cookie', grantCookie(token, CONTENT_GRANT_TTL_SECONDS));
+        headers.append('set-cookie', clearNonceCookie(consumed.nonce));
+        return json(204, null, headers);
       } catch { return fail(403); }
     }
     if (url.pathname === '/_reader' || url.pathname.startsWith('/_reader/') || !['GET', 'HEAD'].includes(request.method)) return fail(404);

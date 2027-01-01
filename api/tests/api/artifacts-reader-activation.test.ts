@@ -179,8 +179,21 @@ describe('trusted app reader activation', () => {
       targetOrigin: `https://${randomUUID()}.${config.baseDomain}` })).toBeUndefined();
     expect(await reader().consumeForContentOrigin({ ...input(issued),
       targetOrigin: `https://${releaseId}.pinned.${config.baseDomain}` })).toBeUndefined();
-    expect(await reader().consumeForContentOrigin(input(issued))).toEqual(issued.ticket);
+    expect(await reader().consumeForContentOrigin(input(issued))).toEqual({ ticket: issued.ticket, nonce: target.nonce });
     expect(await reader().consumeForContentOrigin(input(issued))).toBeUndefined();
+  });
+
+  it('should choose the matching candidate among several and leave the ticket usable when none matches', async () => {
+    const issued = await reader().issue(session, target);
+    const others = ['z'.repeat(43), 'y'.repeat(43)];
+    // No candidate digests to the flow's nonce: refused, and the ticket row is still there.
+    expect(await reader().consumeForContentOrigin({ ...input(issued), nonce: others })).toBeUndefined();
+    expect((await pool.query('SELECT count(*)::int AS n FROM artifact_host.activation_tickets')).rows[0].n).toBe(1);
+    // The matching candidate is chosen among several and returned beside the consumed ticket.
+    expect(await reader().consumeForContentOrigin({ ...input(issued), nonce: [...others, target.nonce] }))
+      .toEqual({ ticket: issued.ticket, nonce: target.nonce });
+    // The consume is single-use.
+    expect(await reader().consumeForContentOrigin({ ...input(issued), nonce: [...others, target.nonce] })).toBeUndefined();
   });
 
   it.each(['expiry', 'generation', 'session'])('should refuse content-origin activation after %s revocation', async reason => {

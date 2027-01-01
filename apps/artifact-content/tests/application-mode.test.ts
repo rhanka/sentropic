@@ -40,8 +40,8 @@ function setup(mode?: 'safe' | 'application') {
     publication: { getCurrent: vi.fn(async (id: string) => id === artifactId ? { releaseId: releaseA, manifest } : undefined),
       getRelease: vi.fn(async (id: string) => id === releaseA ? { releaseId: releaseA, artifactId, manifest } : undefined) },
     blobs: { getBlob: vi.fn(async () => bytes) },
-    activate: vi.fn(async () => ({ subjectId: 'reader', artifactId, releaseId: releaseA, channel: 'stable' as const,
-      ticketId: 'ticket', expiresAt: now + 60000 })),
+    activate: vi.fn(async () => ({ ticket: { subjectId: 'reader', artifactId, releaseId: releaseA, channel: 'stable' as const,
+      ticketId: 'ticket', expiresAt: now + 60000 }, nonce: 'a'.repeat(43) })),
     ...(mode === undefined ? {} : { contentMode: mode }),
   };
   host = createContentHost(options);
