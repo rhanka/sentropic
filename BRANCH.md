@@ -53,4 +53,5 @@
   - [x] Consumers of the trunk contract listed in the ownership closure.
   - [x] Suites that verify signatures run in `tests/phone`, in the lanes that install the verifier.
 - [ ] **Lot 5 — Final validation**
-  - [ ] Draft pull request; cluster-mesh jobs green on GitHub.
+  - [x] Draft pull request open, phone suites green on GitHub.
+  - [ ] Root lock and selected fixture lock refreshed by the conductor, then all cluster-mesh jobs green.
