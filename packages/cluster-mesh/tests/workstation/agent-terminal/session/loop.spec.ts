@@ -346,6 +346,31 @@ describe('stp loop: stop, failures, resume', () => {
     expect(sent[1].messages.at(-1)?.content).toMatchObject([{ type: 'tool_result', content: 'output from bash', is_error: false }]);
   });
 
+  it('asks once for the changes of bash, after the script, and records the intent only then', async () => {
+    const change = { target: 'create "n"', detail: '1 changes', diff: '+x' }, given: boolean[] = [];
+    const bash = (writes: boolean) => ({ ...hand('bash', 'nothing', async (_args, _verdict, signal, confirm) => {
+      if (writes) given.push(await confirm!(change, signal), await confirm!(change, signal));
+      return done('ran');
+    }), preview: async () => ({ hand: 'bash', verb: 'bash', target: 'x', asks: 'nothing' as const, space: 'closed' as const, network: false, gitWrite: false }) });
+    const append = vi.spyOn(session, 'append');
+    for (const writes of [false, true]) {
+      answers = [ask(use(`a${writes}`, 'bash', { command: 'x' })), text('ok')];
+      const { loop, ask: question } = start({ hands: [bash(writes)] });
+      await loop.turn('go');
+      expect(question.mock.calls.map(([preview]) => preview.asks)).toEqual(writes ? ['nothing', 'command'] : ['nothing']);
+      expect(append.mock.calls.filter(([record]) => record.type === 'intent')).toHaveLength(writes ? 1 : 0);
+    }
+    expect(given).toEqual([true, false]);
+  });
+
+  it.each(['messages', 'schedule', 'loop'] as const)('gives the scratch bash to a turn of %s', async from => {
+    const scratch = hand('bash', 'nothing', async () => done('dropped')), bash = { ...hand('bash', 'nothing', async () => done('saved')), scratch };
+    for (const one of [scratch, bash]) one.preview = async () => ({ hand: 'bash', verb: 'bash', target: 'x', asks: 'nothing', space: 'closed', network: false, gitWrite: false });
+    answers = [ask(use('a', 'bash', { command: 'x' })), text('ok')];
+    await start({ hands: [bash] }).loop.turn('go', from === 'messages' ? { from, messages: [] } : { from });
+    expect([scratch.run.mock.calls.length, bash.run.mock.calls.length]).toEqual([1, 0]);
+  });
+
   it('stops at the question: nothing runs, even with a late yes', async () => {
     answers = [ask(use('a', 'run'))];
     let accept!: (verdict: Verdict) => void;

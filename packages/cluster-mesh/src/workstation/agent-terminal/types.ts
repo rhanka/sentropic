@@ -31,6 +31,9 @@ export type Preview = {
   turn?: string;
 };
 
+/** Shows the changes of a call that already ran in memory. True when they may be written, once. */
+export type Confirm = (change: Required<Pick<Preview, 'target' | 'detail' | 'diff'>>, signal: AbortSignal) => Promise<boolean>;
+
 export interface Hand {
   name: string;
   /** Text for the model. */
@@ -42,7 +45,9 @@ export interface Hand {
   /** Arguments come from the model and are not validated. A wrong argument gives a `refusal`. */
   preview(args: object): Promise<Preview>;
   /** Errors are results, never exceptions. After an abort it settles in 2 seconds, with `interrupted`. */
-  run(args: object, verdict: Verdict, signal: AbortSignal): Promise<HandResult>;
+  run(args: object, verdict: Verdict, signal: AbortSignal, confirm?: Confirm): Promise<HandResult>;
+  /** The same hand without any write to disk, for every turn that the owner did not type. */
+  scratch?: Hand;
 }
 
 export interface Approver {

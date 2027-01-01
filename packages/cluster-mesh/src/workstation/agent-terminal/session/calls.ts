@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { Approver, Hand, HandResult, LineKind, Session } from '../types.js';
+import type { Approver, Confirm, Hand, HandResult, LineKind, Session } from '../types.js';
 import { masked } from './mask.js';
 
 export const failure = (text: string, status: HandResult['status'] = 'error'): HandResult => ({ status, text, truncated: false });
@@ -38,7 +38,17 @@ export function createCalls({ session, approver, show, stopMs }: CallHost) {
       await session.append({ type: 'intent', callId: id, name: hand.name });
     }
     if (signal.aborted) return failure('Not done: the owner stopped the turn.', 'interrupted');
-    const result = await hand.run(args, verdict, signal);
+    let asked = false;
+    const confirm: Confirm = async (change, limit) => {
+      if (asked) return false;
+      asked = true;
+      const proposal = { ...preview, ...change, asks: 'command' as const };
+      if (!(await approver.ask(proposal, limit)).allow || limit.aborted) return false;
+      show('tool', `${proposal.verb.padEnd(7)}  ${proposal.target}  ${proposal.detail}`);
+      await session.append({ type: 'intent', callId: id, name: hand.name });
+      return !limit.aborted;
+    };
+    const result = await hand.run(args, verdict, signal, confirm);
     if (result.status !== 'ok') show('warning', `${hand.name}: ${result.text.split('\n', 1)[0].slice(0, 200)}`);
     return result;
   }

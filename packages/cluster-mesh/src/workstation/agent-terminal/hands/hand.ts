@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash } from 'node:crypto';
-import type { Hand, HandResult, Preview, Verdict } from '../types.js';
+import type { Confirm, Hand, HandResult, Preview, Verdict } from '../types.js';
 import { Refusal, explain } from './folder.js';
 import { byteLength, clip, headBytes, makeVisible, maskText } from './text.js';
 
@@ -17,7 +17,7 @@ export interface HandParts {
   readonly asks: Preview['asks'];
   readonly resultBytes?: number;
   preview(args: Args): Promise<Asked> | Asked;
-  run(args: Args, verdict: Verdict, signal: AbortSignal): Promise<HandResult>;
+  run(args: Args, verdict: Verdict, signal: AbortSignal, confirm?: Confirm): Promise<HandResult>;
 }
 
 export const result = (status: HandResult['status'], text: string, max = RESULT_BYTES): HandResult => {
@@ -55,14 +55,14 @@ export function defineHand(parts: HandParts): Hand {
       try { return { ...base, ...await parts.preview(checkArgs(parts, args)) }; }
       catch (error) {
         const asked = (args ?? {}) as Args, target = asked['path'] ?? asked['command'] ?? asked['text'] ?? '';
-        return { ...base, target: typeof target === 'string' ? makeVisible(headBytes(target, 200)) : '', refusal: makeVisible(maskText(explain(error))) };
+        return { ...base, target: typeof target === 'string' ? headBytes(makeVisible(maskText(target)), 200) : '', refusal: makeVisible(maskText(explain(error))) };
       }
     },
-    async run(args, verdict, signal) {
+    async run(args, verdict, signal, confirm) {
       if (verdict.allow !== true) return result('error', 'Refused by the owner. Nothing was done.', resultBytes);
       if (signal.aborted) return result('interrupted', 'Stopped before the start. Nothing was done.', resultBytes);
       try {
-        const done = await parts.run(checkArgs(parts, args), verdict, signal);
+        const done = await parts.run(checkArgs(parts, args), verdict, signal, confirm);
         return byteLength(done.text) <= resultBytes ? done : { ...done, ...clip(done.text, resultBytes), truncated: true };
       } catch (error) {
         return signal.aborted ? result('interrupted', 'Stopped.', resultBytes) : result('error', explain(error), resultBytes);
