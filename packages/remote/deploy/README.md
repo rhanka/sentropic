@@ -95,13 +95,13 @@ settings describe it, one on each side. They must name the same client.
 | Sign-in service | `https://preprod.auth.sent-tech.ca` | `https://auth.sent-tech.ca` |
 | Site option `REMOTE_WORKSTATION_CLIENT_ID` | `remote-workstation` | `remote-workstation` |
 
-`OAUTH_WORKSTATION_CLIENTS_JSON` on the preproduction sign-in service:
+Set the variable in the ConfigMap `auth-idp` of the tier. Preproduction `OAUTH_WORKSTATION_CLIENTS_JSON`:
 
 ```json
 [{"clientId":"remote-workstation","resource":"https://preprod.remote.sent-tech.ca/enrolment/v1"}]
 ```
 
-`OAUTH_WORKSTATION_CLIENTS_JSON` on the production sign-in service:
+Production `OAUTH_WORKSTATION_CLIENTS_JSON`:
 
 ```json
 [{"clientId":"remote-workstation","resource":"https://remote.sent-tech.ca/enrolment/v1"}]
