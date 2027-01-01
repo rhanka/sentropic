@@ -4,7 +4,7 @@ import { spoken as spokenParts } from '@sentropic/chat-ui/speech';
 import { markdownParts } from './markdown.ts';
 import { words } from './words.ts';
 
-import type { Line } from '@sentropic/chat-ui/speech';
+import type { Line, Voice } from '@sentropic/chat-ui/speech';
 export interface Speaking {
   /** The answer that is read. Empty for a sentence of the page itself. */
   readonly reading?: string;
@@ -16,20 +16,13 @@ export interface Speaking {
 export const spoken = (text: string, page: Locale) => spokenParts(markdownParts(text), page);
 
 /** Reads with the voices of the device alone. Undefined in a browser that has no speech. */
-export function speaker(win: Window & typeof globalThis, page: () => Locale, changed: (now: Speaking) => void) {
-  const synth = win.speechSynthesis;
-  if (!synth || !win.SpeechSynthesisUtterance) return undefined;
-  let voices = synth.getVoices();
-  const ios = /iPhone|iPad|iPod/u.test(win.navigator.userAgent) ||
-    (win.navigator.platform === 'MacIntel' && win.navigator.maxTouchPoints > 1);
+export function speaker(win: Window & typeof globalThis, voice: Voice | undefined, page: () => Locale, changed: (now: Speaking) => void) {
+  if (!voice) return undefined;
   type Spoken = Line & { readonly id: string };
   let queue: Spoken[] = [];
   let current: Spoken | undefined;
-  // Chrome forgets the end of a sentence that nothing holds.
-  let utterance: SpeechSynthesisUtterance | undefined;
   let missing = false;
   let waitingForVoice = false;
-  let useDefault = false;
   let automatic = false;
   let turn = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -43,68 +36,37 @@ export function speaker(win: Window & typeof globalThis, page: () => Locale, cha
   const tell = () => changed({ reading: current?.id, missing, handsFree });
   const request = () => shown.at(-1)?.blocks.findLast(block => block.type === 'permission' &&
     block.labels.title && !block.chosen && !block.outcome && (block.expiresAt ?? 0) > Date.now())?.id;
-  function voiceFor(lang: Locale) {
-    const tag = (value: string) => value.replace('_', '-').toLowerCase();
-    const mine = win.navigator.languages.map(tag);
-    const rank = (voice: SpeechSynthesisVoice) => (mine.includes(tag(voice.lang)) ? 2 : 0) + (voice.default ? 1 : 0);
-    // Any other voice would send the answer to a server.
-    return voices.filter(voice => voice.localService && tag(voice.lang).split('-')[0] === lang)
-      .sort((a, b) => rank(b) - rank(a))[0];
-  }
-  function next(wait = true) {
+  function next(tap = false) {
     clearTimeout(timer);
-    waitingForVoice = false;
     const own = ++turn;
-    if (queue.length && !voices.length && !ios && wait) {
-      current = queue[0];
-      waitingForVoice = true;
-      timer = setTimeout(() => next(false), 2000);
-      tell();
-      return;
-    }
-    missing = false;
-    while ((current = queue.shift())) {
-      const { text, lang } = current;
-      const voice = voiceFor(lang);
-      if (!voice && !useDefault) { missing = true; continue; }
-      utterance = Object.assign(new win.SpeechSynthesisUtterance(text), { voice: voice ?? null, lang: voice?.lang ?? lang });
-      utterance.onend = () => { if (own === turn) next(); };
-      utterance.onerror = ({ error }) => own !== turn ? undefined
-        : ['not-allowed', 'interrupted', 'canceled'].includes(error) ? stop() : next();
-      // iPhone can lose the end of a sentence: the next ones then wait for `cancel`.
-      timer = setTimeout(() => { turn++; synth.cancel(); next(); }, 4000 + text.length * 150);
-      tell();
-      synth.speak(utterance);
-      return;
-    }
-    utterance = undefined;
-    if (missing) timer = setTimeout(() => { missing = false; tell(); }, 2000);
+    current = queue.shift();
+    if (!current && missing) timer = setTimeout(() => { missing = false; tell(); }, 2000);
     tell();
-    drain();
-  }
-  function voicesChanged() {
-    voices = synth.getVoices();
-    if (voices.length) useDefault = false;
-    if (waitingForVoice && voices.length) next();
+    if (!current) { drain(); return; }
+    waitingForVoice = true;
+    voice!.say(current, event => {
+      if (own !== turn) return;
+      waitingForVoice = false;
+      if (event === 'started') return;
+      if (event === 'refused') { stop(); return; }
+      missing ||= event === 'missing';
+      next();
+    }, tap);
   }
   function stop() {
     if (!current && !missing) return;
     clearTimeout(timer);
     turn++;
-    [queue, current, missing, waitingForVoice, utterance] = [[], undefined, false, false, undefined];
-    synth.cancel();
+    [queue, current, missing, waitingForVoice] = [[], undefined, false, false];
+    voice!.stop();
     tell();
   }
   function say(id: string, text: string, gesture = false) {
-    if (gesture) {
-      turn++;
-      synth.cancel();
-      voices = synth.getVoices();
-      useDefault = ios && !voices.length;
-    }
+    if (gesture) voice!.stop();
+    missing = false;
     automatic = !gesture || !id;
     queue = spoken(text, page()).map(line => ({ ...line, id }));
-    next();
+    next(gesture);
   }
   function drain() {
     if (current || !handsFree || writing || win.document.visibilityState !== 'visible') return;
@@ -145,7 +107,6 @@ export function speaker(win: Window & typeof globalThis, page: () => Locale, cha
   }
   win.addEventListener('pagehide', close);
   win.document.addEventListener('visibilitychange', visibility);
-  synth.addEventListener('voiceschanged', voicesChanged);
   return {
     stop, close,
     toggleHandsFree() {
@@ -181,7 +142,7 @@ export function speaker(win: Window & typeof globalThis, page: () => Locale, cha
       close();
       win.removeEventListener('pagehide', close);
       win.document.removeEventListener('visibilitychange', visibility);
-      synth.removeEventListener('voiceschanged', voicesChanged);
+      voice!.close();
     },
   };
 }

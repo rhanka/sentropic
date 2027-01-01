@@ -12,6 +12,7 @@
   import { scrollSurface } from './scroll.ts';
   import { sessionChat } from './session.ts';
   import { speaker, type Speaking } from './speech.ts';
+  import { readAloudVoice } from '@sentropic/cluster-mesh/ui/speech';
   import { attach } from './surface.ts';
   import Composer from './Composer.svelte';
   import { words } from './words.ts';
@@ -93,7 +94,8 @@
       jump = visible;
       news = changed;
     });
-    reader = speaker(log.ownerDocument.defaultView!, () => props.locale, now => speech = now);
+    const win = log.ownerDocument.defaultView!;
+    reader = speaker(win, readAloudVoice(win), () => props.locale, now => speech = now);
     const mount = attach(status, props.terminal, {
       thread: surface.thread,
       composer(parent, commands) {
