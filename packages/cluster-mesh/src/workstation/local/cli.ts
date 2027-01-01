@@ -20,6 +20,7 @@ const USAGE_TEXT = `Usage: cluster-mesh <command>
   doctor                             check the folders, the service and its modules
   enable|disable|restart <module>    module: memory or messaging
   disable|restart remote             enable from a paired terminal with h2a remote autostart --confirm autostart
+  cluster enroll                     link this workstation to a Remote site
   remote run                         run the Remote service, sentropic-remote
   remote stop                        stop it and keep the shares for its next start
   remote uninstall                   end every share, then remove the unit file
@@ -37,6 +38,7 @@ export interface LocalCliDeps {
   readonly memory: (argv: readonly string[], deps: LocalCliDeps) => Promise<number>;
   /** Runs `cluster-mesh pages follow ...`. */
   readonly pagesFollow: (argv: readonly string[], deps: LocalCliDeps) => Promise<number>;
+  readonly enrollment?: import('./cluster-enroll.js').EnrollmentInteraction;
   readonly accounts?: (argv: readonly string[], deps: LocalCliDeps) => Promise<number>;
   /** Ends `serve`. */
   readonly stop: () => AbortSignal;
@@ -229,6 +231,10 @@ export async function runLocalCli(argv: readonly string[], overrides: Partial<Lo
   };
   const [command, ...args] = argv;
   try {
+    if (command === 'cluster' && args[0] === 'enroll') {
+      const { runClusterEnroll } = await import('./cluster-enroll.js');
+      return await runClusterEnroll(args.slice(1), deps);
+    }
     if (command === 'memory') return await deps.memory(args, deps);
     if (command === 'pages' && args[0] === 'follow') return await deps.pagesFollow(args.slice(1), deps);
     if (command === 'portfolio') return await runPortfolio(args, deps);
