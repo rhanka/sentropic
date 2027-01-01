@@ -312,6 +312,7 @@
     "tests/fixtures/pipeline/unpinned-run/Makefile",
     "tests/fixtures/pipeline/uv-command/Dockerfile",
     "tests/fixtures/portfolio/desk.ts",
+    "tests/fixtures/ready-0.48.3.ts",
     "tests/fixtures/role-names.ts",
     "tests/fixtures/ui/fleet.ts",
     "tests/fixtures/ui/language.ts",
