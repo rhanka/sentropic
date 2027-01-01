@@ -315,6 +315,7 @@ function mountRemoteShell(
     const left = await fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin', redirect: 'manual' })
       .then((res) => res.ok || res.type === 'opaqueredirect' || res.status === 401, () => false);
     if (left) endSession();
+    else logoutNeedsConfirmation = false;
     return !left;
   }
   // Keep the account and recovery controls available while the workspace is inert.
