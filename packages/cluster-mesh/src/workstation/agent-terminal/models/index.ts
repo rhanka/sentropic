@@ -15,16 +15,25 @@ export interface ModelsOptions extends GatewayOptions {
 export class KeyRefused extends ModelProblem {}
 
 async function inventoryAt(url: string, headers: Record<string, string>, source: string, signal?: AbortSignal) {
-  const timeout = AbortSignal.timeout(10_000);
-  const response = await fetch(url, { headers, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
-    .catch(() => { throw new ModelProblem(`${TEXTS.modelsUnreadable} Could not reach ${source}.`); });
-  if (response.status === 401 || response.status === 403) {
-    throw new KeyRefused(`${source} refused the credentials (HTTP ${response.status}).`);
+  const request = new AbortController();
+  const abort = () => request.abort();
+  const timer = setTimeout(abort, 10_000);
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    signal?.throwIfAborted();
+    const response = await fetch(url, { headers, redirect: 'error', signal: request.signal })
+      .catch(() => { throw new ModelProblem(`${TEXTS.modelsUnreadable} Could not reach ${source}.`); });
+    if (response.status === 401 || response.status === 403) {
+      throw new KeyRefused(`${source} refused the credentials (HTTP ${response.status}).`);
+    }
+    if (!response.ok) throw new ModelProblem(`${TEXTS.modelsUnreadable} ${source} returned HTTP ${response.status}.`);
+    const body = await response.json().catch(() => null) as { data?: unknown } | null;
+    if (!Array.isArray(body?.data)) throw new ModelProblem(`${TEXTS.modelsUnreadable} Invalid response from ${source}.`);
+    return body.data;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
   }
-  if (!response.ok) throw new ModelProblem(`${TEXTS.modelsUnreadable} ${source} returned HTTP ${response.status}.`);
-  const body = await response.json().catch(() => null) as { data?: unknown } | null;
-  if (!Array.isArray(body?.data)) throw new ModelProblem(`${TEXTS.modelsUnreadable} Invalid response from ${source}.`);
-  return body.data;
 }
 
 export function createModels(options: ModelsOptions): Models {

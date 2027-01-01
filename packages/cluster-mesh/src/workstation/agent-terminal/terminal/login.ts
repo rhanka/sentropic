@@ -6,10 +6,11 @@ import { TEXTS } from './texts.js';
 
 export async function login({ keyboard, screen, models, env }: ChoosingParts): Promise<boolean> {
   if (!keyboard) return false;
-  const cancel = new AbortController();
-  const timeout = AbortSignal.timeout(5 * 60_000);
-  let signal = AbortSignal.any([cancel.signal, timeout]);
-  const free = keyboard.onInterrupt(() => cancel.abort());
+  const cancel = new AbortController(), { signal } = cancel;
+  const deadline = Date.now() + 5 * 60_000;
+  const expire = () => cancel.abort(TEXTS.loginExpired);
+  let timer = setTimeout(expire, deadline - Date.now());
+  const free = keyboard.onInterrupt(() => cancel.abort(TEXTS.loginCancelled));
   let discard: (() => Promise<void>) | undefined;
   try {
     const { MistralVibeEnrollmentProvider } = await import('@sentropic/llm-mesh/enrollment');
@@ -20,12 +21,10 @@ export async function login({ keyboard, screen, models, env }: ChoosingParts): P
     const session = await provider.start({ mode: 'cli', configRef: '', redirectUri: '', ownerScope: 'stp-local' });
     discard = () => provider.cancel(session.enrollmentId);
     if (session.kind !== 'authorization-url') throw new Error();
-    const expires = Date.parse(session.expiresAt) - Date.now();
-    if (!(expires > 0)) {
-      screen.line('warning', TEXTS.loginExpired);
-      return false;
-    }
-    signal = AbortSignal.any([signal, AbortSignal.timeout(Math.min(expires, 5 * 60_000))]);
+    const remaining = Math.min(Date.parse(session.expiresAt), deadline) - Date.now();
+    clearTimeout(timer);
+    if (remaining > 0) timer = setTimeout(expire, remaining);
+    else expire();
     signal.throwIfAborted();
     const url = new URL(session.url);
     screen.text(`${TEXTS.loginOpen}\n${url.href}`);
@@ -41,10 +40,11 @@ export async function login({ keyboard, screen, models, env }: ChoosingParts): P
     screen.line('notice', TEXTS.loginSaved);
     return true;
   } catch {
-    screen.line('warning', cancel.signal.aborted ? TEXTS.loginCancelled
+    screen.line('warning', signal.reason === TEXTS.loginCancelled ? TEXTS.loginCancelled
       : signal.aborted ? TEXTS.loginExpired : TEXTS.loginFailed);
     return false;
   } finally {
+    clearTimeout(timer);
     free();
     await discard?.();
   }
