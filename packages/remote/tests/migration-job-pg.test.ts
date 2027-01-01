@@ -345,6 +345,7 @@ test('lost commit replies reconcile the stop and owner release by id without rep
   const { live, activate } = await timedSite(t);
   await activate();
   const pool = new pg.Pool({ connectionString: url(app) });
+  pool.on('error', () => undefined); // the database is dropped while this pool still holds idle connections
   t.after(() => pool.end());
   const query = pool.query.bind(pool);
   const store = new PgControlStateStore({ pool: { query: (async (sql: string, args: unknown[]) => {
@@ -591,8 +592,12 @@ for (const meshVersion of ['0.48.3', '0.48.5']) {
     assert.equal(reply.status, 200);
     assert.equal('workstationAcked' in await reply.json(), false);
     await eventually(async () => Date.now() > deadline && machine.status().state === 'handshake-busy', 'no retry across expiry');
-    const refusals = tap.events.slice(start).filter(e => e.from === 'broker');
-    assert.ok(refusals.length > 0);
+    const answers = tap.events.slice(start).filter(e => e.from === 'broker');
+    const first = answers.findIndex(e => e.record.t === 'err');
+    assert.ok(first >= 0);
+    // A renewal already on its way may arrive before the stop takes effect, never after the first refusal.
+    assert.ok(answers.slice(0, first).every(e => e.record.t === 'authority.renew'));
+    const refusals = answers.slice(first);
     for (const { record } of refusals) {
       assert.deepEqual([record.t, record.code, record.retryable, record.retryAfterMs], ['err', 'handshake_busy', true, 5000]);
     }
