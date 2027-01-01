@@ -19,14 +19,18 @@ const VERBATIM_PORT_NPM_STRING_FILES = new Set([
   'packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/tools.ts',
   'packages/cluster-mesh/src/workstation/local/h2a/runtime/upgrade/index.ts',
 ]);
-// stp prints, and never runs, the command that adds its missing packages. Exact files only, and only a
-// text: near a program call, or in a source that can start programs, the same words stay refused. Reviewed exemption:
-// .security/ci-lockfile-policy.json `stp-displayed-install-command`.
-const DISPLAYED_COMMAND_FILES = new Set([
-  'packages/cluster-mesh/src/workstation/agent-terminal/peers.ts',
-  'packages/cluster-mesh/tests/packaging/stp-chat-core.spec.ts',
-  'packages/cluster-mesh/tests/workstation/agent-terminal/peers.spec.ts',
-  'packages/cluster-mesh/tests/workstation/agent-terminal/program.spec.ts',
+// stp prints, and never runs, the command that adds its missing packages. Only the exact lines that build or
+// assert this text are let through, in exact files: any other line with the same words stays refused, whatever
+// runs it. Reviewed exemption: .security/ci-lockfile-policy.json `stp-displayed-install-command`.
+const ASSERTED_TEXT = /(\.(?:toBe|toContain)\([`'](?:Install: )?)npm install\b/;
+const DISPLAYED_COMMAND_LINES = new Map([
+  ['packages/cluster-mesh/src/workstation/agent-terminal/peers.ts',
+    [/^(\s*const manager = path\.split\(.*\)\.includes\('\.pnpm'\) \? 'pnpm add' : ')npm install(?=';$)/]],
+  ['packages/cluster-mesh/tests/packaging/stp-chat-core.spec.ts',
+    [ASSERTED_TEXT, /(\.toEqual\(\{ refused: `stp needs a package beside cluster-mesh:[^`]*\\nInstall: )npm install\b/]],
+  ['packages/cluster-mesh/tests/workstation/agent-terminal/peers.spec.ts',
+    [ASSERTED_TEXT, /^(\s*`Install: )npm install(?= \$\{mesh\} \$\{gateway\} \$\{bash\}`,$)/]],
+  ['packages/cluster-mesh/tests/workstation/agent-terminal/program.spec.ts', [ASSERTED_TEXT]],
 ]);
 
 function authorizedMakeLines(source, targets) {
@@ -71,7 +75,6 @@ export function violations(file, source) {
   const lines = source.split('\n');
   const problems = [];
   const targets = file === 'Makefile' ? AUTHORING_MAKE_TARGETS : PACKAGE_AUTHORING_MAKE_TARGETS.get(file);
-  const displays = DISPLAYED_COMMAND_FILES.has(file) && !(file.includes('/src/') && /\bchild_process\b/.test(source));
   const makeAllowed = targets ? authorizedMakeLines(source, targets) : new Set();
   lines.forEach((line, i) => {
     if (/^\s*(#|\/\/|\*)/.test(line)) return;
@@ -84,7 +87,7 @@ export function violations(file, source) {
     const verb = '(?:install|i|add|exec|x)';
     const call = new RegExp(`['"]npm['"]\\s*,\\s*\\[\\s*(?:(?:['"]--[^'"]+['"]|['"]-[^-'"][^'"]*['"])\\s*,\\s*(?:['"][^'"]+['"]\\s*,\\s*)?)*['"]${verb}['"]`).exec(span);
     const npxCall = /['"]npx['"]\s*,\s*\[\s*(?=['"])(?!['"]--no-install['"])/.exec(span);
-    if (new RegExp(`(?:\\bnpm|\\$\\(NPM\\))\\s+(?:(?:--[^\\s]+|-[^-\\s][^\\s]*)\\s+(?:[^\\s-]+\\s+)?)*${verb}\\b`).test(line) && !(displays && !/\b(?:exec|spawn)\w*\s*\(/.test(lines.slice(Math.max(0, i - 3), i + 1).join('\n')))
+    if (new RegExp(`(?:\\bnpm|\\$\\(NPM\\))\\s+(?:(?:--[^\\s]+|-[^-\\s][^\\s]*)\\s+(?:[^\\s-]+\\s+)?)*${verb}\\b`).test((DISPLAYED_COMMAND_LINES.get(file) ?? []).reduce((left, shown) => left.replace(shown, '$1'), line))
       || (call && call.index < line.length)
       || (npxCall && npxCall.index < line.length)
       || /(?:^|[;&|"'\s])npx\s+(?!--no-install\b)/.test(line.replace(/command\s+-v\s+npx\b/g, ''))
