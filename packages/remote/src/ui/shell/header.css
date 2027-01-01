@@ -86,8 +86,9 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 .remote-phone :is(p, pre) { margin: 0; min-inline-size: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .remote-phone .st-field { max-inline-size: none; }
 aside .remote-phone { max-block-size: 55dvh; overflow-y: auto; }
-#main-panel [slot=header-actions] > .st-button { margin-inline-start: auto; }
-#main-panel .remote-confirmation { flex: 1 0 100%; }
+.remote-withdrawal { display: contents; }
+.remote-withdrawal > .st-button { margin-inline-start: auto; }
+.remote-withdrawal > .remote-confirmation { flex: 1 0 100%; }
 @media (min-width: 768px) {
   #remote-root st-chat-code-workspace[data-rail=false] {
     grid-template-columns: 20rem minmax(0, 1fr);

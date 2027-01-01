@@ -57,6 +57,7 @@
   - [x] Cover every refusal of the panel in both languages.
   - [x] Add the 390 px site fixture with a virtual authenticator.
   - [x] Cover the 390 px flows in both languages.
+    - [x] Keep the withdrawal control out of the page until it can be used, and read a lost answer once the workstation is back.
   - [x] Add the browser credential ceremony probe in `packages/remote/tests/browser-gate/phone.browser.ts`.
   - [x] Verify the packed candidate phone check in the browser gate.
     - [x] Exercise mismatched and oversized replies with distinguishable outcomes.

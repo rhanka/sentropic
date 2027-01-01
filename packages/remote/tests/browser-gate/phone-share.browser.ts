@@ -73,7 +73,7 @@ async function phone(t: TestContext, lang: 'fr' | 'en') {
   return {
     ...browser, asked, state, panel, say,
     shares: () => desk.list([...shared]),
-    /** The page has seen it leave, then come back. */
+    /** The page has seen it leave, and says so until it comes back. */
     async returns() {
       const gone = page.locator('.st-empty-state__message').getByText(say('workstation.gone'), { exact: true });
       await gone.waitFor({ state: 'attached', timeout: 5_000 });
@@ -92,6 +92,11 @@ async function phone(t: TestContext, lang: 'fr' | 'en') {
       ]), [true, [], 1, []], key);
     },
     tap: (key: MessageKey, values?: Record<string, string>) => panel.getByRole('button', { name: say(key, values), exact: true }).tap({ timeout: 5_000 }),
+    /** The workstation has taken the key. */
+    async authorized() {
+      for (const until = Date.now() + 5_000; !state.fingerprint && Date.now() < until;) await page.waitForTimeout(20);
+      assert.notEqual(state.fingerprint, '');
+    },
     /** How many times the key has signed. */
     signed: async () => (await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials[0].signCount,
     /** The person closes the verification, until `again`. */
@@ -119,6 +124,7 @@ for (const lang of ['fr', 'en'] as const) {
     await site.enters('abcde-fgh23');
     await reads('phone.create');
     await tap('phone.create.action');
+    await site.authorized();
     await reads('phone.allowed', { f: state.fingerprint });
     await tap('phone.allowed.action');
     await reads('phone.list', { n: 3, m: 2 });
@@ -183,8 +189,8 @@ for (const lang of ['fr', 'en'] as const) {
     await site.enters(code);
     state.lose = true;
     await tap('phone.create.action');
-    await reads('phone.uncertainKey');
     await site.returns();
+    await reads('phone.uncertainKey');
     await tap('phone.uncertainKey.action');
     await reads('phone.registered', { f: state.fingerprint });
     await tap('phone.registered.action');
@@ -200,15 +206,15 @@ for (const lang of ['fr', 'en'] as const) {
     await reads('phone.list', { n: 3, m: 2 });
     state.lose = true;
     await tap('phone.list.action');
-    await reads('phone.uncertain');
     await site.returns();
+    await reads('phone.uncertain');
     await tap('phone.uncertain.action');
     // What is left goes one at a time: there is no group.
     await reads('phone.individual', { n: 1, m: 0 });
     assert.equal(await site.panel.getByText(site.say('phone.separate'), { exact: true }).count(), 1);
     assert.equal(asked.filter(({ op }) => op === 'share').length, 1, 'never sent a second time');
 
-    await page.getByRole('button', { name: site.say('account.menu'), exact: true }).tap();
+    await page.getByRole('button', { name: 'Menu', exact: true }).tap();
     await page.getByRole('button', { name: site.say('account.signOut'), exact: true }).tap();
     await page.getByRole('button', { name: 'Passkey', exact: true }).waitFor();
     assert.equal(await site.panel.count(), 0);

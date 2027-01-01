@@ -94,7 +94,7 @@ test('the broker binds a phone check to the verified browser and the one admitte
   const attachment = { ...session, nodeId, enrolmentRef: 'test-node' };
   const trunk = broker.connectTrunk(attachment, { ...socket, write: frame => { trunkFrames.push(frame); return true; } }, () => true);
   assert.ok(trunk);
-  browser.receive({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 32, sendLimitBytes: 256 * 1024 });
+  browser.receive({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   trunk.receive({ v: 1, s: 1, t: 'cat.snapshot.end', ch: 1, catSeq: 1, snapId: 'initial', partCount: 0, totalRows: 0, truncatedRows: 0, nodeId }, 170);
   const call = (who = session, op: 'check' | 'list' = 'check') => broker.phone(who, conn.phone!, nodeId, { op, args: {} }, new AbortController().signal);
   assert.deepEqual(await call({ ...session, siteSessionId: 'different' }), { code: 'signed-out' });
@@ -127,7 +127,7 @@ function linked(append: () => Promise<void> = async () => {}) {
   const conn = browserFrames.find(frame => frame.t === 'conn.state')!;
   const trunk = broker.connectTrunk({ ...session, nodeId, enrolmentRef: 'test-node' },
     { ...socket, write: frame => { if (frame.t === 'x-phone') sent.push(frame); return true; } }, () => true)!;
-  browser.receive({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 32, sendLimitBytes: 256 * 1024 });
+  browser.receive({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   trunk.receive({ v: 1, s: 1, t: 'cat.snapshot.end', ch: 1, catSeq: 1, snapId: 'initial', partCount: 0, totalRows: 0, truncatedRows: 0, nodeId }, 170);
   const call = (body: PhoneRequest) => broker.phone(session, conn.phone!, nodeId, body, new AbortController().signal);
   /** The call, and the answer of the workstation to it. */

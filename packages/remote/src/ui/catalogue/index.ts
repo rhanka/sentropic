@@ -170,9 +170,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const schedule = options.schedule ?? defaultSchedule;
   const catalogue = catalogueView(nodes, open, showRepository, shell);
   const phone = phonePanel(doc, options.fetchImpl ?? globalThis.fetch.bind(globalThis), () => syncPane());
-  const withdrawal = action(bar, 'phone.shared.action', () => confirmStop.show('phone.confirmStop'));
+  /** In the bar only while the share of the open session can be withdrawn from here. */
+  const withdrawal = Object.assign(doc.createElement('div'), { className: 'remote-withdrawal' });
+  action(withdrawal, 'phone.shared.action', () => confirmStop.show('phone.confirmStop'));
   /** Its open session closes with its share. The answer is read above the list. */
-  const confirmStop = confirmation(bar, 'phone.shared', () => {
+  const confirmStop = confirmation(withdrawal, 'phone.shared', () => {
     const { sid, row: { shareRevision } } = activeRow!;
     void phone.withdraw([[sid, shareRevision!]]).then(() => { if (list.hidden) showPane('portfolios'); });
   });
@@ -210,8 +212,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const place = vacant && !missing && !catalogue.available && !repository && !drawer ? empty.panel : notice;
     if (!phone.visible) phone.panel.remove();
     else if (phone.panel.parentElement !== place) place.append(phone.panel);
-    withdrawal.hidden = !phone.ready || activeRow?.nodeId !== node || !activeRow?.row.shareRevision;
-    if (withdrawal.hidden) confirmStop.hide();
+    if (!phone.ready || activeRow?.nodeId !== node || !activeRow?.row.shareRevision) { confirmStop.hide(); withdrawal.remove(); }
+    else if (!withdrawal.parentElement) bar.append(withdrawal);
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
@@ -634,6 +636,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       active?.localize();
       localizeTexts(root);
       localizeTexts(phone.panel);
+      localizeTexts(withdrawal);
       syncPane();
     },
     visibilityChanged() { active?.visibilityChanged(); },
