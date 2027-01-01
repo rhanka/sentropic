@@ -60,6 +60,11 @@ export const TEXTS = {
   sessionsBusy: 'The sessions of this folder are open in other terminals: this is a new one.',
   unknownEffect: (name: string) => `${name}: interrupted, effects unknown. It is not run again.`,
 
+  loginOpen: 'Open this address to connect with your Mistral subscription:',
+  loginSaved: 'Mistral subscription connected.',
+  loginCancelled: 'Mistral sign-in cancelled.',
+  loginExpired: 'Mistral sign-in timed out.',
+  loginFailed: 'Mistral sign-in could not be completed.',
   keyCooldown: 'The Mistral account is temporarily rate limited.',
   keyNeeded: 'Enter a Mistral API key with /key.',
   keyPrompt: 'Mistral API key (hidden, Enter to cancel) > ',

@@ -21,7 +21,7 @@ export interface GatewayOptions {
 export interface Gateway {
   ensure(): Promise<{ endpoint: string; token: string; expires?: number }>;
   accounts(): Promise<readonly AccountPublic[]>;
-  importKey(apiKey: string): Promise<void>;
+  importKey(apiKey: string, signal?: AbortSignal): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -167,8 +167,10 @@ export function createGateway(options: GatewayOptions): Gateway {
       return { endpoint, token, expires };
     },
     accounts: async () => (await connection()).accounts,
-    async importKey(apiKey) {
-      await (await connection()).control.importMistralKey(apiKey);
+    async importKey(apiKey, signal) {
+      const { control } = await connection();
+      signal?.throwIfAborted();
+      await control.importMistralKey(apiKey);
       issued = undefined;
     },
     stop() {

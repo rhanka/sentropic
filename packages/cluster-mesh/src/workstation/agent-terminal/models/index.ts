@@ -5,7 +5,7 @@ import { createGateway, ModelProblem, type Gateway, type GatewayOptions } from '
 
 export interface Models extends ModelAccess {
   find(id: string): Promise<ModelRow | null>;
-  importKey(apiKey: string): Promise<void>;
+  importKey(apiKey: string, signal?: AbortSignal): Promise<void>;
 }
 
 export interface ModelsOptions extends GatewayOptions {
@@ -14,8 +14,9 @@ export interface ModelsOptions extends GatewayOptions {
 
 export class KeyRefused extends ModelProblem {}
 
-async function inventoryAt(url: string, headers: Record<string, string>, source: string) {
-  const response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(10_000) })
+async function inventoryAt(url: string, headers: Record<string, string>, source: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(10_000);
+  const response = await fetch(url, { headers, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
     .catch(() => { throw new ModelProblem(`${TEXTS.modelsUnreadable} Could not reach ${source}.`); });
   if (response.status === 401 || response.status === 403) {
     throw new KeyRefused(`${source} refused the credentials (HTTP ${response.status}).`);
@@ -31,12 +32,13 @@ export function createModels(options: ModelsOptions): Models {
   const models: Models = {
     ensure: () => gateway.ensure(),
     stop: () => gateway.stop(),
-    async importKey(apiKey) {
+    async importKey(apiKey, signal) {
       const key = apiKey.trim();
       if (!/^[!-~]{1,4096}$/.test(key)) throw new KeyRefused('Invalid Mistral API key.');
       // The gateway catalog reflects routing policy, so verify the key with Mistral before saving it.
-      await inventoryAt('https://api.mistral.ai/v1/models', { authorization: `Bearer ${key}` }, 'Mistral');
-      await gateway.importKey(key);
+      await inventoryAt('https://api.mistral.ai/v1/models', { authorization: `Bearer ${key}` }, 'Mistral', signal);
+      signal?.throwIfAborted();
+      await gateway.importKey(key, signal);
     },
     async models() {
       const { directModels, MISTRAL_TRANSPORT, directToolCalls } = await import('./policy.js');
