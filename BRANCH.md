@@ -84,6 +84,6 @@ Keep submitted Pages comments on the installed device until the server confirms 
   - [x] Add `packages/pages/tests/kept-comments-browser.test.ts`.
 
 - [ ] **Lot 5 — Final validation**
-  - [ ] Verify scope via `harness check scope`.
+  - [x] Verify scope via `harness check scope`.
   - [ ] Push `feat/pages-kept-comments` and open draft PR targeting `feat/remote-phone`.
   - [ ] Record CI run number and report in `BUILD-1-OUT.md`.

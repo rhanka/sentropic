@@ -173,7 +173,7 @@
     } catch (cause) {
       const status = requestStatus(cause);
       if (status === 401) { clearPendingSignOut(); account = null; location.assign('/'); }
-      else if (status === undefined || status >= 500) { if (mark) recordPendingSignOut(mark); account = null; offlineSignedOut = true; }
+      else if (kept.isInstalled() && (status === undefined || status >= 500)) { if (mark) recordPendingSignOut(mark); account = null; offlineSignedOut = true; }
       else error = pageError(cause, $translate('Impossible de se déconnecter.', 'Could not sign out.'));
     } finally { signOutBusy = false; }
   }

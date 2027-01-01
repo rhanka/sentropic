@@ -321,7 +321,7 @@ export function createCommentOutbox(options: CommentOutboxOptions) {
     onOnline() { if (!hidden) void drain(); },
     async onVisibilityChange(visible: boolean) { if (!visible) return clearRetry(); await checkState(); if (!hidden) void drain(); },
     async onPageShow() { await checkState(); if (!hidden) void drain(); },
-    async markUnauthorized() { await kept.clearCopies(); hide(true); },
+    async markUnauthorized() { if (!kept.isInstalled()) return; await kept.clearCopies(); hide(true); },
     async remove(id: string) {
       const guard = currentGuard();
       if (!guard) return;
