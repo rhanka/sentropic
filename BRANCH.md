@@ -72,11 +72,11 @@ Keep submitted Pages comments on the installed device until the server confirms 
   - [x] Implement installed-mode guard, transactional generation guard, clock rollback and session end checks, `BroadcastChannel` notifications, IndexedDB and memory backends, and offline sign-out mark helpers.
   - [x] Add `packages/pages/tests/kept.test.ts`.
 
-- [ ] **Lot 3 — Pages comment outbox and reader comments client**
-  - [ ] Update `packages/pages/shell/svelte/src/api.ts` with `person`, `sessionEndsAt`, and logout request helper.
-  - [ ] Update `packages/pages/shell/svelte/src/reader-comments.ts` to send `x-pages-person` and prepare exact create/reply payloads.
-  - [ ] Create `packages/pages/shell/svelte/src/outbox.ts` storing exact request bodies and release header, handling all response statuses, 409 check, 7-day/30-day/50-comment limits, and retry triggers.
-  - [ ] Add `packages/pages/tests/comment-outbox.test.ts`.
+- [x] **Lot 3 — Pages comment outbox and reader comments client**
+  - [x] Update `packages/pages/shell/svelte/src/api.ts` with `person`, `sessionEndsAt`, and logout request helper.
+  - [x] Update `packages/pages/shell/svelte/src/reader-comments.ts` to send `x-pages-person` and prepare exact create/reply payloads.
+  - [x] Create `packages/pages/shell/svelte/src/outbox.ts` storing exact request bodies and release header, handling all response statuses, 409 check, 7-day/30-day/50-comment limits, and retry triggers.
+  - [x] Add `packages/pages/tests/comment-outbox.test.ts`.
 
 - [ ] **Lot 4 — Shell UI integration and browser tests**
   - [ ] Wire outbox submit, 401 handling, and person change handling in `packages/pages/shell/svelte/src/Reader.svelte`.

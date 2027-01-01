@@ -144,3 +144,111 @@ test('408, 429, 5xx wait and retry after 30 s only while visible; 409 checks lis
   assert.equal(outbox.snapshot().items.length, 0);
   outbox.dispose(); kept.close();
 });
+
+test('400, 403, 404, 413 and unlanded 409 mark refused; 403 and 404 strip title and quote', async () => {
+  const backend = createMemoryBackend();
+  const kept = openKeptStore({ installed: true, backend, channel: null, now: () => 5_000 });
+  const statuses = [400, 403, 404, 413, 409];
+  const fetchFn: typeof globalThis.fetch = async (input) => {
+    if (String(input).includes('/comments?')) return Response.json({ records: [], nextCursor: null });
+    const status = statuses.shift() ?? 500;
+    return Response.json({ code: 'refused_' + status }, { status });
+  };
+  const outbox = createCommentOutbox({ kept, fetch: fetchFn, now: () => 5_000, isVisible: () => false });
+  await outbox.sync({ person, sessionEndsAt: 9_000_000 });
+
+  for (const [index, status] of [400, 403, 404, 413, 409].entries()) {
+    const res = await outbox.enqueueAndSend(makeCreate(`c-ref-${status}`, `Body ${status}`), `Title ${index}`);
+    assert.equal(res, 'refused');
+  }
+  const byId = new Map(outbox.snapshot().items.map((item) => [item.id, item]));
+  assert.equal(byId.get('c-ref-400')?.pageTitle, 'Title 0');
+  assert.equal(byId.get('c-ref-403')?.pageTitle, '');
+  assert.equal((byId.get('c-ref-403') as PreparedCreate).quote, undefined);
+  assert.equal(byId.get('c-ref-403')?.text, 'Body 403');
+  assert.equal(byId.get('c-ref-404')?.pageTitle, '');
+  assert.equal((byId.get('c-ref-404') as PreparedCreate).quote, undefined);
+  assert.equal(byId.get('c-ref-413')?.pageTitle, 'Title 3');
+  assert.equal(byId.get('c-ref-409')?.status, 'refused');
+  // Refused items are never sent again on drain.
+  let extra = 0;
+  const outbox2 = createCommentOutbox({ kept, fetch: async () => { extra += 1; return Response.json({}); }, now: () => 5_000, isVisible: () => false });
+  await outbox2.sync({ person, sessionEndsAt: 9_000_000 });
+  assert.equal(extra, 0);
+  outbox.dispose(); outbox2.dispose(); kept.close();
+});
+
+test('person mismatch on server or changed owner in store hides record without sending', async () => {
+  const backend = createMemoryBackend();
+  const kept = openKeptStore({ installed: true, backend, channel: null, now: () => 6_000 });
+  let calls = 0;
+  const outbox = createCommentOutbox({
+    kept,
+    fetch: async () => { calls += 1; return Response.json({ code: 'person_mismatch' }, { status: 403 }); },
+    now: () => 6_000, isVisible: () => false,
+  });
+  await outbox.sync({ person, sessionEndsAt: 9_000_000 });
+  assert.equal(await outbox.enqueueAndSend(makeReply('c-mis'), 'Doc'), 'waiting');
+  assert.equal(calls, 1);
+  assert.equal(outbox.snapshot().hidden, true);
+  assert.equal(backend.data.texts.size, 1, 'record stays stored under its person');
+
+  // If the store owner changes before a retry request leaves, fetch is never called.
+  const outbox2 = createCommentOutbox({
+    kept, fetch: async () => { calls += 1; throw new TypeError('offline'); },
+    now: () => 6_000, isVisible: () => false,
+  });
+  await outbox2.sync({ person, sessionEndsAt: 9_000_000 });
+  await kept.syncOwner({ person: 'bbbb2222bbbb2222', sessionEndsAt: 9_000_000 });
+  const before = calls;
+  await outbox2.drain();
+  assert.equal(await outbox2.enqueueAndSend(makeReply('c-stale'), 'Doc'), 'stale');
+  assert.equal(calls, before);
+  outbox.dispose(); outbox2.dispose(); kept.close();
+});
+
+test('7-day auto-send limit, 30-day expiry, 50-comment limit, 8 KiB limit, and store refusal fallback', async () => {
+  const backend = createMemoryBackend();
+  let t = 1_000_000;
+  const kept = openKeptStore({ installed: true, backend, channel: null, now: () => t });
+  let fetches = 0;
+  let failNetwork = true;
+  const outbox = createCommentOutbox({
+    kept, now: () => t, isVisible: () => false,
+    fetch: async () => { fetches += 1; if (failNetwork) throw new TypeError('offline'); return Response.json({ hash: 'ok' }); },
+  });
+  await outbox.sync({ person, sessionEndsAt: t + 40 * 24 * 60 * 60 * 1000 });
+  assert.equal(await outbox.enqueueAndSend(makeReply('c-age'), 'Doc'), 'waiting');
+  assert.equal(fetches, 1);
+
+  // Older than 7 days: marked stale, never auto-sent.
+  failNetwork = false;
+  t += 7 * 24 * 60 * 60 * 1000 + 1;
+  await outbox.drain();
+  assert.equal(fetches, 1);
+  assert.equal(outbox.snapshot().items[0]?.status, 'stale');
+
+  // Older than 30 days: purged from storage.
+  t += 23 * 24 * 60 * 60 * 1000;
+  await outbox.drain();
+  assert.equal(outbox.snapshot().items.length, 0);
+  assert.equal(backend.data.texts.size, 0);
+
+  // Body over 8 KiB rejected before writing.
+  await assert.rejects(() => outbox.enqueueAndSend(makeReply('c-big', 'a'.repeat(8193)), 'Doc'), /body_too_large/);
+
+  // Store refused: returns fallback so the caller sends online as today and nothing says waiting.
+  backend.setRefuseWrites(true);
+  assert.equal(await outbox.enqueueAndSend(makeReply('c-refused-store'), 'Doc'), 'fallback');
+  assert.equal(outbox.snapshot().items.length, 0);
+
+  // 50-comment cap: 51st falls back.
+  backend.setRefuseWrites(false);
+  failNetwork = true;
+  for (let i = 0; i < 50; i += 1) {
+    assert.equal(await outbox.enqueueAndSend(makeReply(`c-cap-${i}`), 'Doc'), 'waiting');
+  }
+  assert.equal(await outbox.enqueueAndSend(makeReply('c-cap-51'), 'Doc'), 'fallback');
+  assert.equal(outbox.snapshot().items.length, 50);
+  outbox.dispose(); kept.close();
+});
