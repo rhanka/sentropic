@@ -72,6 +72,7 @@
   export function focus() { input.focus(); }
   export async function reuse(text: string, refused = false) {
     if (controls.readOnly || controls.disabled) return;
+    write?.(true);
     // Preserve an unsent draft when bringing a previous turn back into it.
     const value = controls.draft && !(refused && controls.draft === text) ? controls.draft + '\n' + text : text;
     commands.edit(value);
@@ -83,8 +84,8 @@
   function send() {
     if (composing || controls.running || controls.blocked || commands.blocked()) return;
     commands.send(input.value);
-    write?.(false);
     if (!touch()) focus();
+    write?.(false);
   }
   function key(event: KeyboardEvent) {
     if (event.target !== input || event.key !== 'Enter' || event.shiftKey || event.isComposing || composing || touch()) return;
@@ -119,9 +120,9 @@
         placeholder={controls.fieldWhy || writing} aria-label={writing} aria-describedby={controls.fieldWhy ? fieldReasonId : undefined}
         title={controls.fieldWhy || undefined} readonly={controls.readOnly} disabled={controls.disabled}
         oncompositionstart={() => { composing = true; commands.protectDraft(); }} oncompositionend={() => composing = false}
-        onbeforeinput={(event) => edits.before(input, event)} onpaste={paste} onpointerdown={() => write?.(true)} onblur={() => write?.(false)}
+        onbeforeinput={(event) => edits.before(input, event)} onpaste={paste} onpointerdown={() => write?.(true)} onfocus={() => write?.(true)} onblur={() => write?.(false)}
         oninput={(event) => {
-          write?.(true);
+          write?.(!!input.value.trim());
           const appended = edits.after(input, event as InputEvent);
           if (controls.readOnly || controls.disabled) return;
           commands.edit(input.value, appended);
@@ -140,10 +141,6 @@
             {#snippet itemIcon()}<Paperclip size={16} aria-hidden="true"/>{/snippet}
           </SettingsMenu>
         {/if}
-        {#if handsFree}
-          <IconButton size="sm" aria-label={labels.handsFree} aria-pressed={handsFree.on} variant={handsFree.on ? 'secondary' : 'ghost'}
-            onclick={handsFree.toggle}><Headphones size={16}/></IconButton>
-        {/if}
         <div class="settings">
           {#if info?.settings}
             <ModelSettings {locale} settings={info.settings} locked={controls.running || controls.disabled || controls.readOnly || !!commands.blocked()}/>
@@ -151,6 +148,10 @@
             <SettingsMenu label={labels.lastModel} model groups={[]} display={info.model}/>
           {/if}
         </div>
+        {#if handsFree}
+          <IconButton size="sm" aria-label={labels.handsFree} aria-pressed={handsFree.on} variant={handsFree.on ? 'secondary' : 'ghost'}
+            onclick={handsFree.toggle}><Headphones size={16}/></IconButton>
+        {/if}
       </div>
     {/snippet}
     {#snippet renderRightActions()}
@@ -191,6 +192,9 @@
     gap: .375rem; min-width: 0; }
   .settings:empty { display: none; }
   .left-controls { display: flex; align-items: center; min-width: 0; gap: .375rem; }
+  @media (any-pointer: coarse) {
+    .left-controls > :global(button[aria-pressed]) { min-width: 44px; min-height: 44px; margin-block: -4px -8px; }
+  }
   .left-controls:has(> .settings:only-child:empty) { display: none; }
   .file-error, .file-status { margin: .25rem 0; font: var(--remote-chat-detail) var(--st-font-sans); }
   .file-error { color: var(--st-semantic-text-danger, var(--st-semantic-text-primary)); }

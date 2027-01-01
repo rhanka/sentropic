@@ -17,12 +17,13 @@
   import AssistantMarkdown from './AssistantMarkdown.svelte';
   import RequestCard from './RequestCard.svelte';
 
-  let { turn, locale, surface, reuse, recovery, deliveryText, retryFile, reading = false, read }: {
+  let { turn, locale, surface, reuse, recovery, deliveryText, retryFile, reading = false, read, number }: {
     turn: Turn; locale: Locale; surface: ReturnType<typeof scrollSurface>; reuse?: (text: string, refused: boolean) => void;
     recovery?: Snippet<[number]>;
     deliveryText?: string;
     retryFile?: () => void;
     reading?: boolean;
+    number?: number;
     /** Reads this answer, or stops. Absent in a browser without speech. */
     read?: (id: string, text: string) => void;
   } = $props();
@@ -53,7 +54,7 @@
 </script>
 
 {#snippet aloud()}
-  <IconButton size="sm" aria-label={reading ? labels.stopReading : labels.read} aria-pressed={reading}
+  <IconButton size="sm" aria-label={`${reading ? labels.stopReading : labels.read} · ${turn.authorLabel} ${number}`} aria-pressed={reading}
     onclick={() => read?.(turn.id, answer)}>
     {#if reading}<Square size={16} fill="currentColor"/>{:else}<Volume size={16}/>{/if}
   </IconButton>

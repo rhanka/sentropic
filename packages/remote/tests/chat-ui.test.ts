@@ -108,7 +108,7 @@ test('model and effort menus require a session action and never send draft input
 test('a finished answer is read on a tap, until Stop, a word of the person or the end of the session', async t => {
   const { calls, api } = speech();
   const f = await fixture(t, 202, undefined, api);
-  const find = (label: string) => f.root.querySelector<HTMLButtonElement>(`#conversation button[aria-label="${label}"]`);
+  const find = (label: string) => f.root.querySelector<HTMLButtonElement>(`#conversation button[aria-label^="${label} · "]`);
   f.emit({ delta: 'The menu is ready.' }, 'content_delta');
   await f.read();
   same(find('Read aloud'), null, 'it is still written');
@@ -116,6 +116,8 @@ test('a finished answer is read on a tap, until Stop, a word of the person or th
   await f.paint();
   for (const stop of [() => find('Stop reading')!.click(), () => f.root.querySelector<HTMLButtonElement>('.reading button')!.click(), () => f.edit('wait'),
     () => f.socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason: 'opt-out' })]) {
+    f.edit('');
+    await f.paint();
     calls.length = 0;
     find('Read aloud')!.click();
     assert.deepEqual(calls, ['cancel', 'The menu is ready.']);
@@ -145,7 +147,12 @@ test('hands-free reads a new answer, nothing over a draft, and a failed one has 
   await tell('Second');
   await tell('Broken', 'error');
   assert.equal(calls.at(-1), 'cancel');
-  assert.equal(f.root.querySelectorAll('[aria-label="Read aloud"]').length, 3);
+  const buttons = [...f.root.querySelectorAll('[aria-label^="Read aloud · "]')];
+  assert.equal(buttons.length, 3);
+  assert.equal(new Set(buttons.map(node => node.getAttribute('aria-label'))).size, 3);
+  f.edit('');
+  await f.paint();
+  assert.equal(calls.at(-1), 'Second');
 });
 
 test('the composer leaves both settings blank when the current values are unknown', async t => {

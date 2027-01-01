@@ -26,7 +26,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] **Lot A1: read on a tap**
-  - [x] `speech.ts`: skipped parts, language per paragraph, local voices only, lost end. Button under each finished answer, Stop above the field, notice without a voice.
+  - [x] `speech.ts`: skipped parts, language per sentence, local voice selection, lost end. Button under each finished answer, Stop above the field, notice without a voice.
 - [x] **Lot A2: hands-free**
   - [x] New answers only; silent while the person writes; one sentence when the agent waits; screen kept on.
 - [ ] **Lot N: validation**
