@@ -1,3 +1,8 @@
+import { callLocalSocket } from './client.js';
+import type { LocalModuleStatus } from './module-process.js';
+import type { LocalServiceStatus, PossibleLoss } from './service.js';
+import { localServicePaths, type LocalServiceName } from './paths.js';
+
 export interface LocalCliDeps {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly uid: number;
@@ -70,3 +75,35 @@ export function explain(error: unknown, module?: string): string {
   }
   return REPAIRS[code] ? `${code} (${REPAIRS[code]})` : code;
 }
+
+/** `status` answers at once. A change waits for the module. */
+const STATUS_CALL_MS = 3_000;
+const CHANGE_CALL_MS = 80_000;
+
+export const control = (deps: LocalServiceDeps, operation: string, module?: string,
+  service: LocalServiceName = module === 'remote' ? 'remote' : 'mesh'): Promise<LocalServiceStatus> =>
+  callLocalSocket(localServicePaths(deps.env, deps.uid, service).controlSocket, deps.uid,
+    { operation, ...(module === undefined ? {} : { message: { module } }) },
+    { timeoutMs: operation === 'status' ? STATUS_CALL_MS : CHANGE_CALL_MS }) as Promise<LocalServiceStatus>;
+
+/** Standby is healthy too: the same program already serves from outside this service. */
+export const isUp = ({ state }: LocalModuleStatus): boolean => state === 'serving' || state === 'standby';
+
+export const isOpening = ({ state }: LocalModuleStatus): boolean => state === 'starting' || state === 'restarting';
+
+export const describeLoss = ({ at, messages }: PossibleLoss): string =>
+  `${messages === null ? 'messages, number unknown,' : `${messages} message${messages === 1 ? '' : 's'}`} may have been lost at the last stop, ${at}`;
+
+export function describe(status: LocalServiceStatus): string[] {
+  const opening = Object.values(status.modules).some(isOpening);
+  return [`service: running, pid ${status.pid}, since ${status.startedAt}`,
+    ...Object.entries(status.modules).map(([name, { enabled, state, degraded, pid, failures, reason }]) =>
+      `${name}: ${enabled ? 'enabled' : 'disabled'}, ${state}${degraded ? ', degraded' : ''}${pid ? `, pid ${pid}` : ''}`
+      + `${failures ? `, failures ${failures}` : ''}${reason ? `, reason ${reason}` : ''}`),
+    ...Object.entries(status.modules).flatMap(([name, { possibleLoss }]) => (possibleLoss ? [`${name}: ${describeLoss(possibleLoss)}`] : [])),
+    ...(opening ? ['A module is not ready yet: run `cluster-mesh status` again in a moment.'] : [])];
+}
+
+export const NOT_RETRIED: ReadonlySet<string> = new Set(
+  ['local-path-unsafe', 'local-path-too-long', 'local-state-filesystem-unsupported', 'local-machine-id-missing',
+    'module-settings-invalid', 'service-lock-not-recovered']);

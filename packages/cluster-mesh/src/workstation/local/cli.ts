@@ -4,18 +4,15 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { callLocalSocket, LocalCallError } from './client.js';
-import type { LocalModuleName, LocalModuleStatus } from './module-process.js';
-import type { LocalServiceStatus, PossibleLoss } from './service.js';
+import type { LocalModuleName } from './module-process.js';
+import type { LocalServiceStatus } from './service.js';
 import { assertPrivateDirectory, assertSocketPathLength, localServicePaths, type LocalServiceName } from './paths.js';
-import { ALREADY_RUNNING, DONE, FAILED, USAGE, USAGE_TEXT, codeOf, defaultLocalServiceDeps, explain, stopOnSignal } from './service-commands.js';
+import { ALREADY_RUNNING, DONE, FAILED, NOT_RETRIED, USAGE, USAGE_TEXT, codeOf, control, defaultLocalServiceDeps, describe, describeLoss, explain, isOpening, isUp } from './service-commands.js';
 import type { LocalCliDeps } from './service-commands.js';
 export type { LocalCliDeps };
 
 // Only light imports above: hooks go through this file at every turn of a CLI.
 
-/** `status` answers at once. A change waits for the module. */
-const STATUS_CALL_MS = 3_000;
-const CHANGE_CALL_MS = 80_000;
 /** The memory commands belong to the memory module, so they are loaded only when asked for. */
 async function runMemory(argv: readonly string[], deps: LocalCliDeps): Promise<number> {
   // First and alone: a hook runs at every turn, and the other commands are slower to load.
@@ -44,34 +41,6 @@ async function runPortfolio(argv: readonly string[], { env, out, err }: LocalCli
   const { runPortfolioCommand } = await import('../portfolio/index.js');
   return runPortfolioCommand(argv, { env, out, err });
 }
-
-const control = (deps: LocalCliDeps, operation: string, module?: string,
-  service: LocalServiceName = module === 'remote' ? 'remote' : 'mesh'): Promise<LocalServiceStatus> =>
-  callLocalSocket(localServicePaths(deps.env, deps.uid, service).controlSocket, deps.uid,
-    { operation, ...(module === undefined ? {} : { message: { module } }) },
-    { timeoutMs: operation === 'status' ? STATUS_CALL_MS : CHANGE_CALL_MS }) as Promise<LocalServiceStatus>;
-
-/** Standby is healthy too: the same program already serves from outside this service. */
-const isUp = ({ state }: LocalModuleStatus): boolean => state === 'serving' || state === 'standby';
-
-const isOpening = ({ state }: LocalModuleStatus): boolean => state === 'starting' || state === 'restarting';
-
-const describeLoss = ({ at, messages }: PossibleLoss): string =>
-  `${messages === null ? 'messages, number unknown,' : `${messages} message${messages === 1 ? '' : 's'}`} may have been lost at the last stop, ${at}`;
-
-function describe(status: LocalServiceStatus): string[] {
-  const opening = Object.values(status.modules).some(isOpening);
-  return [`service: running, pid ${status.pid}, since ${status.startedAt}`,
-    ...Object.entries(status.modules).map(([name, { enabled, state, degraded, pid, failures, reason }]) =>
-      `${name}: ${enabled ? 'enabled' : 'disabled'}, ${state}${degraded ? ', degraded' : ''}${pid ? `, pid ${pid}` : ''}`
-      + `${failures ? `, failures ${failures}` : ''}${reason ? `, reason ${reason}` : ''}`),
-    ...Object.entries(status.modules).flatMap(([name, { possibleLoss }]) => (possibleLoss ? [`${name}: ${describeLoss(possibleLoss)}`] : [])),
-    ...(opening ? ['A module is not ready yet: run `cluster-mesh status` again in a moment.'] : [])];
-}
-
-const NOT_RETRIED: ReadonlySet<string> = new Set(
-  ['local-path-unsafe', 'local-path-too-long', 'local-state-filesystem-unsupported', 'local-machine-id-missing',
-    'module-settings-invalid', 'service-lock-not-recovered']);
 
 async function serve(deps: LocalCliDeps, service: LocalServiceName = 'mesh'): Promise<number> {
   const { serveLocal } = await import('./service.js');
