@@ -205,6 +205,8 @@
   .compose :global(.ml-auto .chat-composer-stop-button:hover:not(:disabled)) { --remote-action-background: var(--st-semantic-surface-subtle); }
   @media (any-pointer: coarse) {
     .compose :global(.ml-auto) { gap: 12px; }
+    /* Keep the 44 px hands-free touch area aligned to the 32 px row, matching Send and SettingsMenu. */
+    .left-controls :global(.speech-icon) { display: flex; position: relative; margin: -4px 0 -8px; }
     /* Keep the artwork on the 32 px row. Its native button includes the surrounding touch area. */
     .compose :global(.ml-auto button) {
       --remote-action-inset: 4px 6px 8px;
