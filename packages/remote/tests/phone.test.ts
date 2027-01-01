@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import type { PhoneRequest } from '#cluster-mesh/trunk';
 import { Hono } from 'hono';
-import { BrokerAudit } from '../src/audit/broker.ts';
+import { BrokerAudit, type BrokerReceipt } from '../src/audit/broker.ts';
 import { RemoteBroker } from '../src/broker/broker.ts';
 import { systemClock, type BrowserFrame, type BrowserSession, type TrunkFrame, type TrunkRecord } from '../src/broker/protocol.ts';
 import { mountPhone } from '../src/server/phone-route.ts';
@@ -118,41 +118,60 @@ test('the broker binds a phone check to the verified browser and the one admitte
 });
 
 /** A signed-in phone and its admitted workstation, whose clock and audit are held by the test. */
-function linked(append: () => Promise<void> = async () => {}) {
-  const clock = new Clock();
-  const broker = new RemoteBroker(clock, new BrokerAudit({ log() {}, metric() {}, audit: { isReady: () => true, append } }), { durableAudit: true });
+function linked(options: {
+  append?: () => Promise<void>;
+  canMutate?: () => boolean | Promise<boolean>;
+  write?: (frame: TrunkFrame) => boolean;
+} = {}) {
+  const clock = new Clock(), receipts: BrokerReceipt[] = [];
+  const broker = new RemoteBroker(clock, new BrokerAudit({
+    log(receipt) { receipts.push(receipt); }, metric() {},
+    audit: { isReady: () => true, append: options.append ?? (async () => {}) },
+  }), { durableAudit: true, ...(options.canMutate ? { canMutate: options.canMutate } : {}) });
   const browserFrames: BrowserFrame[] = [], sent: Extract<TrunkFrame, { t: 'x-phone' }>[] = [];
   const socket = { flush: async () => {}, close() {} };
   const browser = broker.connectBrowser(session, { ...socket, write: frame => { browserFrames.push(frame); return true; } })!;
   const conn = browserFrames.find(frame => frame.t === 'conn.state')!;
-  const trunk = broker.connectTrunk({ ...session, nodeId, enrolmentRef: 'test-node' },
-    { ...socket, write: frame => { if (frame.t === 'x-phone') sent.push(frame); return true; } }, () => true)!;
+  const connectTrunk = (write = options.write) => {
+    const t = broker.connectTrunk({ ...session, nodeId, enrolmentRef: 'test-node' },
+      { ...socket, write: frame => { if (frame.t === 'x-phone') sent.push(frame); return write ? write(frame) : true; } }, () => true)!;
+    t.receive({ v: 1, s: 1, t: 'cat.snapshot.end', ch: 1, catSeq: 1, snapId: 'initial', partCount: 0, totalRows: 0, truncatedRows: 0, nodeId }, 170);
+    return t;
+  };
   browser.receive({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
-  trunk.receive({ v: 1, s: 1, t: 'cat.snapshot.end', ch: 1, catSeq: 1, snapId: 'initial', partCount: 0, totalRows: 0, truncatedRows: 0, nodeId }, 170);
-  const call = (body: PhoneRequest) => broker.phone(session, conn.phone!, nodeId, body, new AbortController().signal);
+  const trunk = connectTrunk();
+  const call = (body: PhoneRequest, signal = new AbortController().signal) => broker.phone(session, conn.phone!, nodeId, body, signal);
   /** The call, and the answer of the workstation to it. */
-  const exchange = async (body: PhoneRequest, value: object) => {
+  const exchange = async (body: PhoneRequest, reply: { value: object } | { code: string }, target = trunk) => {
     const before = sent.length, answer = call(body);
     for (let turn = 0; turn < 50 && sent.length === before; turn++) await new Promise(setImmediate);
     assert.equal(sent.length, before + 1, body.op + ' reaches the workstation');
-    trunk.receive({ t: 'x-phone-result', ch: 0, q: sent.at(-1)!.q, body: { op: body.op, value } } as TrunkRecord, 400);
+    target.receive({ t: 'x-phone-result', ch: 0, q: sent.at(-1)!.q, body: { op: body.op, ...reply } } as TrunkRecord, 400);
     return answer;
   };
-  return { clock, sent, call, exchange };
+  return { clock, broker, browser, trunk, sent, receipts, call, exchange, connectTrunk };
 }
 const number = Buffer.alloc(32, 1).toString('base64url');
+const number2 = Buffer.alloc(32, 3).toString('base64url');
+const sid1 = 'n-' + '1'.repeat(32), sid2 = 'n-' + '2'.repeat(32), rev = 'A'.repeat(22);
 const begun = { nonce: number, user: Buffer.alloc(16, 2).toString('base64url') };
 const made = { op: 'allow', args: { nonce: number, id: 'AQ', client: 'AQ', attestation: 'AQ' } } as const;
+const listValue = (nonce = number, rows = [[sid1, 'g1', 'i1', 'claude', 'conversation', true, 'Atlas'],
+  [sid2, 'g2', 'i2', null, 'terminal', false, 'Beta']]) =>
+  ({ scope: 'a'.repeat(64), stamp: 'b'.repeat(64), nonce, id: 'AQ', rows, kept: 0, excluded: 0, other: 0 });
+const shareOrder = (nonce = number, pick = 'all', id = 'AQ'): PhoneRequest =>
+  ({ op: 'share', args: { nonce, pick, id, client: 'AQ', auth: Buffer.alloc(37, 4).toString('base64url'),
+    signature: Buffer.alloc(8, 5).toString('base64url'), user: null } });
 
 test('a number lasts two minutes and serves once', async () => {
   const { clock, sent, call, exchange } = linked();
   const begin = { op: 'begin', args: { code: 'ABCDEFGH23' } } as const;
-  await exchange({ op: 'check', args: {} }, { allowed: false });
-  await exchange(begin, begun);
+  await exchange({ op: 'check', args: {} }, { value: { allowed: false } });
+  await exchange(begin, { value: begun });
   clock.advance(119_999);
-  assert.deepEqual(await exchange(made, { fingerprint: 'a'.repeat(16) }), { value: { fingerprint: 'a'.repeat(16) } });
+  assert.deepEqual(await exchange(made, { value: { fingerprint: 'a'.repeat(16) } }), { value: { fingerprint: 'a'.repeat(16) } });
   assert.deepEqual(await call({ ...made }), { code: 'expired' }, 'used');
-  await exchange({ ...begin }, begun);
+  await exchange({ ...begin }, { value: begun });
   clock.advance(120_000);
   const before = sent.length;
   assert.deepEqual(await call({ ...made }), { code: 'expired' });
@@ -160,11 +179,48 @@ test('a number lasts two minutes and serves once', async () => {
 });
 
 test('nothing that changes a share leaves for the workstation without its audit', async () => {
-  const { sent, call, exchange } = linked(async () => { throw new Error('audit away'); });
-  assert.deepEqual(await exchange({ op: 'check', args: {} }, { allowed: false }), { value: { allowed: false } }, 'a read needs none');
-  const undo = { op: 'undo', args: { grants: [['n-' + '1'.repeat(32), 'A'.repeat(22)]] } } as const;
+  const { sent, call, exchange } = linked({ append: async () => { throw new Error('audit away'); } });
+  assert.deepEqual(await exchange({ op: 'check', args: {} }, { value: { allowed: false } }), { value: { allowed: false } }, 'a read needs none');
+  const undo = { op: 'undo', args: { grants: [[sid1, rev]] } } as const;
   assert.deepEqual(await call(undo), { code: 'unavailable' });
   assert.deepEqual(sent.map(({ body }) => body.op), ['check']);
+});
+
+test('a write refused or throwing before trunk dispatch answers away or unavailable, never uncertain', async () => {
+  let mode: 'ok' | 'refuse' | 'throw' = 'ok';
+  const { call, exchange, receipts, connectTrunk } = linked({
+    write: frame => {
+      if (frame.t !== 'x-phone' || mode === 'ok') return true;
+      if (mode === 'throw') throw new Error('encode');
+      return false;
+    },
+  });
+  await exchange({ op: 'check', args: {} }, { value: { allowed: false } });
+  const undo: PhoneRequest = { op: 'undo', args: { grants: [[sid1, rev]] } };
+  mode = 'throw';
+  assert.deepEqual(await call(undo), { code: 'unavailable' });
+  assert.equal(receipts.filter(r => r.event === 'phone-outcome').at(-1)?.outcome, 'refused');
+  mode = 'refuse';
+  assert.deepEqual(await call(undo), { code: 'away' });
+  assert.equal(receipts.filter(r => r.event === 'phone-outcome').at(-1)?.outcome, 'refused');
+  // Link was dropped on write false; re-admitting starts cleanly.
+  mode = 'ok';
+  const next = connectTrunk();
+  assert.deepEqual(await exchange({ op: 'check', args: {} }, { value: { allowed: false } }, next), { value: { allowed: false } });
+});
+
+test('a bad share id or pick does not spend the slot, while a second list replaces it', async () => {
+  const { sent, call, exchange } = linked();
+  await exchange({ op: 'check', args: {} }, { value: { allowed: true, fingerprint: 'a'.repeat(16) } });
+  await exchange({ op: 'list', args: {} }, { value: listValue(number) });
+  await exchange({ op: 'list', args: {} }, { value: listValue(number2) });
+  const before = sent.length;
+  assert.deepEqual(await call(shareOrder(number, 'all')), { code: 'expired' });
+  assert.deepEqual(await call(shareOrder(number2, 'all', 'Ag')), { code: 'bad' });
+  assert.deepEqual(await call(shareOrder(number2, 'n-' + '9'.repeat(32))), { code: 'bad' });
+  assert.equal(sent.length, before, 'bad requests never reach the workstation');
+  assert.deepEqual(await exchange(shareOrder(number2, 'all'), { value: { grants: [[sid1, rev]] } }), { value: { grants: [[sid1, rev]] } });
+  assert.deepEqual(await call(shareOrder(number2, 'all')), { code: 'expired' });
 });
 
 test('a workstation that does not know the phone is said to need an update, and nothing else is asked of it', async t => {
