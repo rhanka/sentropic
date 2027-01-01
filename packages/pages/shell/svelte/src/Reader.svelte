@@ -11,7 +11,7 @@
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
   import { locale, translate } from './locale.ts';
   import { controlReaderBridge, type ReaderBridge } from './reader-bridge.ts';
-  import { CommentsRequestError, fetchCommentsContext, openReaderComments, retryCommentRead, type PreparedComment, type ReaderComments, type ReaderRow } from './reader-comments.ts';
+  import { CommentsRequestError, fetchCommentsContext, openReaderComments, personTransition, readerAccount, retryCommentRead, type PreparedComment, type ReaderComments, type ReaderRow } from './reader-comments.ts';
   import type { CommentOutbox, OutboxRecord } from './outbox.ts';
   import { createCommentsWait } from './reader-comments-wait.ts';
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
@@ -211,7 +211,7 @@
   let activations = $state(0);
   const readerState = $derived(reading ? `reading-${activations}` : 'idle');
   let legacyAccount = $state<Awaited<typeof accountReady>>(null);
-  const account = $derived(artifactId ? siteAccount : legacyAccount);
+  const account = $derived(readerAccount(siteAccount, legacyAccount));
   let handshake = $state(0);
   let saving = $state(false);
   // Opening a page records the reader's consent without a click. The automatic
@@ -617,13 +617,13 @@
     comments = [];
     commentsListed = false;
     activeId = null;
-    retryDrafts.clear();
+    if (personTransition(account?.person, personAtOpen).forgetRetry) retryDrafts.clear();
   }
 
   $effect(() => {
     const person = account?.person;
     untrack(() => {
-      if (!commentsStarted || recoveringPerson || person === personAtOpen) return;
+      if (!commentsStarted || recoveringPerson || !personTransition(person, personAtOpen).reset) return;
       resetCommentsForPerson();
       void reopenComments?.();
     });
@@ -633,7 +633,7 @@
     if (!recover || recoveringPerson || !(cause instanceof CommentsRequestError) || cause.code !== 'person_mismatch') return false;
     recoveringPerson = true;
     try { await onPersonChanged?.(); } finally { recoveringPerson = false; }
-    if (personAtOpen === account?.person || disposed) return false;
+    if (!personTransition(account?.person, personAtOpen).reset || disposed) return false;
     resetCommentsForPerson();
     await reopenComments?.(false);
     return true;

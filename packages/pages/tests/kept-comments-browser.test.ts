@@ -84,7 +84,7 @@ async function submitBlockComment(page: Page, text: string) {
   await composer.getByRole('textbox').fill(text);
   await composer.getByRole('button', { name: 'Post', exact: true }).click();
 }
-function readKeptTexts(expected?: number): Promise<number | boolean> {
+function readKeptTexts(expected: number | void): Promise<number | boolean> {
   return new Promise((resolve, reject) => {
     const measured = (count: number) => expected === undefined ? count : expected === count;
     const req = indexedDB.open('kept', 1);
@@ -403,4 +403,46 @@ test('sign-out closes the session after two failed erases and the next start ret
     await page.waitForURL(`${site}/`);
     await page.getByRole('link', { name: 'Sign in' }).waitFor();
     assert.equal((await call('/auth/me', { headers: { Cookie: commenter } })).status, 401);
+  });
+
+test('a start whose erasure keeps failing opens the page online, keeps the retry message, and sends nothing kept',
+  { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+    const { port, commenter, artifactId, countText } = await startStack(t, 'pages_kept_comments_erase_open');
+    const page = await openPagesBrowser(t, port, commenter);
+    await enableStandalone(page);
+    let blockPosts = true;
+    await page.route(`**/api/comments/${artifactId}/**`, (route) =>
+      route.request().method() === 'POST' && blockPosts ? route.abort('failed') : route.continue());
+    await page.goto(`${site}/p/${artifactId}`);
+    await submitBlockComment(page, 'Kept before failed erase');
+    await page.getByText('Waiting. It will be sent when the app is open and online.').waitFor({ timeout: 15_000 });
+    assert.equal(await keptTextsCount(page), 1);
+
+    // The next start must erase first and the store keeps refusing, as after a kill during sign-out.
+    await page.evaluate(() => localStorage.setItem('sentropic:pending-kept-erase', '1'));
+    await page.addInitScript(() => {
+      const clear = IDBObjectStore.prototype.clear;
+      IDBObjectStore.prototype.clear = function () {
+        if (this.name === 'texts') {
+          this.transaction.abort();
+          throw new DOMException('Erase refused', 'AbortError');
+        }
+        return clear.call(this);
+      };
+    });
+    await page.reload();
+    await page.getByText('Copies not erased. Try again.').waitFor({ timeout: 15_000 });
+    await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }).waitFor({ timeout: 30_000 });
+    assert.equal(await page.getByText('Kept before failed erase', { exact: false }).count(), 0, 'nothing kept is shown');
+    assert.equal(await countText('Kept before failed erase'), 0, 'nothing kept is sent');
+    assert.equal(await keptTextsCount(page), 1);
+
+    blockPosts = false;
+    await submitBlockComment(page, 'Posted online after failed erase');
+    await page.getByText('Posted online after failed erase', { exact: true }).waitFor({ timeout: 15_000 });
+    assert.equal(await countText('Posted online after failed erase'), 1);
+    assert.equal(await countText('Kept before failed erase'), 0);
+    assert.equal(await keptTextsCount(page), 1);
+    await page.getByText('Copies not erased. Try again.').waitFor();
+    await page.getByRole('button', { name: 'Try again', exact: true }).waitFor();
   });

@@ -4,6 +4,7 @@ import { createMemoryBackend, openKeptStore } from '../../site-header/src/kept.t
 import {
   OUTBOX_PREFIX, OUTBOX_RETRY_DELAY_MS, createCommentOutbox,
 } from '../shell/svelte/src/outbox.ts';
+import { personTransition, readerAccount } from '../shell/svelte/src/reader-comments.ts';
 import type { PreparedCreate, PreparedReply } from '../shell/svelte/src/reader-comments.ts';
 
 const person = 'aaaa1111aaaa1111';
@@ -330,4 +331,44 @@ test('7-day auto-send limit, 30-day expiry, 50-comment limit, 8 KiB limit, and s
   assert.equal(await outbox.enqueueAndSend(makeReply('c-cap-51'), 'Doc'), 'fallback');
   assert.equal(outbox.snapshot().items.length, 50);
   outbox.dispose(); kept.close();
+});
+
+test('while erasure is pending nothing kept is shown or sent, and a new comment falls back online', async () => {
+  const backend = createMemoryBackend();
+  const kept = openKeptStore({ installed: true, backend, channel: null });
+  let fetches = 0;
+  const outbox = createCommentOutbox({
+    kept, isVisible: () => false,
+    fetch: async () => { fetches += 1; throw new TypeError('offline'); },
+  });
+  await outbox.sync({ person });
+  assert.equal(await outbox.enqueueAndSend(makeReply('c-kept-before-erase'), 'Doc'), 'waiting');
+  assert.equal(fetches, 1);
+  backend.setRefuseWrites(true);
+  assert.equal(await kept.erase(), false);
+  assert.equal(kept.needsErase(), true);
+  await outbox.sync({ person });
+  assert.deepEqual(outbox.snapshot().items, []);
+  assert.equal(await outbox.enqueueAndSend(makeReply('c-online-after-erase-failed'), 'Doc'), 'fallback');
+  assert.equal(fetches, 1, 'the kept record is never sent while erasure is pending');
+  assert.equal(backend.data.texts.size, 1, 'the kept record stays stored, untouched');
+  outbox.dispose(); kept.close();
+});
+
+test('a resynced site account replaces the legacy account read at load', () => {
+  const legacy = { person: 'aaaa1111aaaa1111' };
+  const resynced = { person: 'bbbb2222bbbb2222' };
+  assert.equal(readerAccount(resynced, legacy), resynced);
+  assert.equal(readerAccount(null, legacy), legacy);
+  assert.equal(readerAccount(undefined, legacy), legacy);
+  assert.equal(readerAccount(null, null), null);
+});
+
+test('retry ids are forgotten only when a different definite person is read', () => {
+  const other = 'bbbb2222bbbb2222';
+  assert.deepEqual(personTransition(undefined, person), { reset: false, forgetRetry: false });
+  assert.deepEqual(personTransition('', person), { reset: false, forgetRetry: false });
+  assert.deepEqual(personTransition(person, person), { reset: false, forgetRetry: false });
+  assert.deepEqual(personTransition(other, person), { reset: true, forgetRetry: true });
+  assert.deepEqual(personTransition(person, undefined), { reset: true, forgetRetry: false });
 });
