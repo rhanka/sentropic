@@ -71,6 +71,9 @@ agy, Claude Code and Codex readings that the tools do answer must parse; unreada
   - [x] Scope failure details to their check and preserve pending confirmations and newer readings.
   - [x] Show reason-only Codex failures and distinguish missing programs from unusable ones.
 
+- [x] **Review — Codex live journals**
+  - [x] Preserve the last reading during a live turn and reject unresolved usage evidence with parser and collector coverage.
+
 - [ ] **Lot N — Final validation**
   - [x] Keep the package version unchanged per the review order.
   - [x] Use draft PR #1482 for `fix/accounts-readings`.

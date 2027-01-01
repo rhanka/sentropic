@@ -12,11 +12,11 @@ const event = (used_percent: number, timestamp = new Date(time).toISOString()) =
 });
 
 describe('subscription usage reports', () => {
-  it('uses the Codex event time and primary week and refuses torn tails, replay and conflicts', () => {
+  it('uses the Codex event time and primary week, ignores a torn final line and refuses replay and conflicts', () => {
     const line = event(36);
     const unknown = JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', usage_limits: {} } });
     const tail = `${unknown}\n${line}\n`;
-    expect(parseRollouts([tail + event(92)], time, time - 1, 0)).toEqual(gone('not-understood'));
+    expect(parseRollouts([tail + event(92)], time, time - 1, 0)).toEqual(parseRollouts([tail], time, time - 1, 0));
     expect(parseRollouts([tail + unknown + '\n'], time, time - 1, 0)).toEqual(gone('not-understood'));
     expect(parseRollouts([tail], time + 2, time - 1, 0)).toMatchObject({
       cells: [{ period: '7d', reading: { usedPct: 36, measured: time, source: 'rollout' } }],
@@ -25,6 +25,38 @@ describe('subscription usage reports', () => {
     expect(parseRollouts([tail], time, time - 1, time)).toEqual({ idle: true });
     expect(parseRollouts([tail], time + 1, time + 1, time)).toEqual({ idle: true });
     expect(parseRollouts([tail, `${event(51)}\n`], time, time - 1, 0)).toEqual(gone('not-understood'));
+  });
+
+  const record = (row: unknown) => JSON.stringify(row) + '\n';
+  const usage = record({ type: 'token_usage_record', payload: { token_usage: {} } });
+  const answer = record({ type: 'response_item', payload: { type: 'message', role: 'assistant' } });
+  const complete = record({ type: 'event_msg', payload: { type: 'task_complete' } });
+  const count = event(36) + '\n';
+
+  it.each([
+    ['unrecognized token count', record({ type: 'event_msg', payload: { type: 'token_count' } })],
+    ['second usage record', usage + usage],
+    ['completion after a usage record', usage + complete],
+    ['completion after an answer', answer + complete],
+    ['unknown event with a limit field', record({ type: 'event_msg', payload: { type: 'new_event', rateLimit: {} } })],
+    ['unknown row with a usage field', record({ type: 'new_row', nested: { usage: {} } })],
+    ['malformed complete line', '{"payload":\n'],
+  ])('refuses %s until an understood token count', (_name, lines) => {
+    const read = (text: string) => parseRollouts([text], time, time - 1, 0);
+    expect(read(lines)).toEqual(gone('not-understood'));
+    expect(read(count + lines + '{"unfinished":')).toEqual(gone('not-understood'));
+    expect(read(lines + count + usage + '{"unfinished":')).toMatchObject({ cells: [{ reading: { usedPct: 36 } }] });
+  });
+
+  it('ignores usage fields on known rows and clears both turn markers at a token count', () => {
+    const known = ['response_item', 'world_state', 'compacted', 'session_meta', 'turn_context']
+      .map((type) => record({ type, metadata: { fallback_token_limit_override: 100 } }));
+    const knownEvents = ['raw_response_completed', 'agent_message', 'user_message', 'item_completed']
+      .map((type) => record({ type: 'event_msg', payload: { type, usage: {} } }));
+    expect(parseRollouts([[...known, ...knownEvents, usage, count, complete].join('')], time, time - 1, 0))
+      .toMatchObject({ cells: [{ reading: { usedPct: 36 } }] });
+    expect(parseRollouts([[count, ...known, ...knownEvents, usage].join('')], time, time - 1, 0))
+      .toMatchObject({ cells: [{ reading: { usedPct: 36 } }] });
   });
 
   it('inverts agy remaining once and keeps the pools and resets independent', () => {

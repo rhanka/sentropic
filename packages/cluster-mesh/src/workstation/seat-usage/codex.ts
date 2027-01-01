@@ -5,23 +5,35 @@ import { parseInstant, sample } from './reports.js';
 
 const tailSize = 256 * 1024;
 interface Event { time: number; cells: Cell[]; ambiguous: boolean }
-const unrecognizedTokenCount = Symbol('unrecognized token count');
+const knownKinds = new Set([
+  'response_item', 'token_usage_record', 'world_state', 'compacted', 'session_meta', 'turn_context',
+]);
+const knownEvents = new Set(['raw_response_completed', 'agent_message', 'user_message', 'item_completed']);
 const unavailable = (): Report => ({ issue: 'unavailable',
   unavailable: { reason: 'not-understood' } });
 
-function event(line: string, now: number): Event | typeof unrecognizedTokenCount | null {
+function event(line: string, now: number): Event | 'unknown' | 'usage' | 'answer' | 'complete' | null {
   try {
     let usage = false;
+    let answer = false;
     const row = JSON.parse(line, (key, value) => {
-      if (/usage|limit/i.test(key) || (key === 'role' && value === 'assistant') ||
-          (key === 'type' && (value === 'agent_message' || value === 'assistant_message'))) usage = true;
+      if (/usage|limit/i.test(key)) usage = true;
+      if ((key === 'role' && value === 'assistant') ||
+          (key === 'type' && (value === 'agent_message' || value === 'assistant_message'))) answer = true;
       return value;
     });
-    if (row?.type !== 'event_msg' || row.payload?.type !== 'token_count') return usage ? unrecognizedTokenCount : null;
-    if (typeof row.timestamp !== 'string') return unrecognizedTokenCount;
+    const kind = row?.type;
+    const eventKind = kind === 'event_msg' ? row.payload?.type : undefined;
+    if (eventKind !== 'token_count') {
+      if (usage && !knownKinds.has(kind) && !knownEvents.has(eventKind)) return 'unknown';
+      if (kind === 'token_usage_record') return 'usage';
+      if (eventKind === 'task_complete') return 'complete';
+      return answer ? 'answer' : null;
+    }
+    if (typeof row.timestamp !== 'string') return 'unknown';
     const time = parseInstant(row.timestamp.replace(/(\.\d{3})\d+(?=Z|[+-])/, '$1'));
     const limits = row.payload.rate_limits;
-    if (time === null || time > now || limits?.limit_id !== 'codex') return unrecognizedTokenCount;
+    if (time === null || time > now || limits?.limit_id !== 'codex') return 'unknown';
     const cells = [limits.primary, limits.secondary].flatMap((slot) => {
       const period = slot?.window_minutes === 10080 ? '7d' : slot?.window_minutes === 300 ? '5h' : null;
       if (!period) return [];
@@ -33,7 +45,7 @@ function event(line: string, now: number): Event | typeof unrecognizedTokenCount
     return { time, cells, ambiguous: cells.length === 0 || cells.length !== [limits.primary, limits.secondary].filter(Boolean).length ||
       cells.some((cell) => cell.reading.reset === null) || new Set(cells.map((cell) => cell.period)).size !== cells.length };
   } catch {
-    return unrecognizedTokenCount;
+    return 'unknown';
   }
 }
 
@@ -47,13 +59,23 @@ function newerEvent(latest: Event | null, next: Event): Event {
 
 function scanTail(text: string, now: number, latest: Event | null = null) {
   let unrecognized = false;
+  let usageSeen = false;
+  let answerSeen = false;
   for (const line of text.split('\n').slice(0, -1)) {
     if (!line.trim()) continue;
     const next = event(line, now);
-    if (next === unrecognizedTokenCount) unrecognized = true;
-    else if (next) { latest = newerEvent(latest, next); unrecognized = false; }
+    if (next === 'unknown' || (next === 'complete' && (usageSeen || answerSeen))) unrecognized = true;
+    if (next === 'usage') {
+      if (usageSeen) unrecognized = true;
+      usageSeen = true;
+    } else if (next === 'answer') {
+      answerSeen = true;
+    } else if (next && typeof next === 'object') {
+      latest = newerEvent(latest, next);
+      unrecognized = usageSeen = answerSeen = false;
+    }
   }
-  return { latest, unrecognized: unrecognized || (text.length > 0 && !text.endsWith('\n')) };
+  return { latest, unrecognized };
 }
 
 function report(latest: Event | null, since: number, cursor: number): Report {

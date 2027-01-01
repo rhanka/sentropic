@@ -110,8 +110,6 @@ it('reads the newest Codex journal in a 200-file tree and detects a newer unknow
   const newer = join(folder, 'rollout-new.jsonl');
   for (const content of [
     JSON.stringify({ payload: { accountLimitV2: {} } }) + '\n',
-    JSON.stringify({ type: 'response_item', payload: { role: 'assistant' } }) + '\n',
-    '{"payload":',
     JSON.stringify({ padding: 'x'.repeat(256 * 1024) }) + '\n',
   ]) {
     writeFileSync(newer, content);
@@ -146,7 +144,7 @@ it('names not-installed when the tool binary is absent', async () => {
   }
 });
 
-it('skips a just-opened Codex journal with no token_count, then refuses when its last token_count is not understood', () => {
+it('keeps the last Codex reading as the newest journal records a live turn', () => {
   const folder = join(home, '.codex', 'sessions', '2026', '12', '31');
   mkdirSync(folder, { recursive: true });
   const good = join(folder, 'rollout-good.jsonl');
@@ -164,6 +162,25 @@ it('skips a just-opened Codex journal with no token_count, then refuses when its
   expect(collectCodex(home, uid, observed + 2000, observed - 1000, 0)).toMatchObject({
     cells: [{ reading: { usedPct: 36, measured: observed } }],
   });
+  const read = () => collectCodex(home, uid, observed + 3000, observed - 1000, 0);
+  for (const row of [
+    { type: 'response_item', payload: { type: 'message', role: 'assistant' } },
+    { type: 'event_msg', payload: { type: 'agent_message' } },
+    { type: 'token_usage_record', payload: { token_usage: {} } },
+    { type: 'response_item', payload: { type: 'function_call_output' },
+      metadata: { fallback_token_limit_override: 100 } },
+  ]) {
+    appendFileSync(fresh, JSON.stringify(row) + '\n');
+    utimesSync(fresh, new Date(observed + 1000), new Date(observed + 1000));
+    expect(read()).toMatchObject({ cells: [{ reading: { usedPct: 36, measured: observed } }] });
+  }
+  appendFileSync(fresh, '{"payload":');
+  utimesSync(fresh, new Date(observed + 1000), new Date(observed + 1000));
+  expect(read()).toMatchObject({ cells: [{ reading: { usedPct: 36, measured: observed } }] });
+  appendFileSync(fresh, 'null}\n' + tokenCount(observed + 1000));
+  appendFileSync(fresh, line(observed + 1500, { type: 'task_complete' }));
+  utimesSync(fresh, new Date(observed + 1500), new Date(observed + 1500));
+  expect(read()).toMatchObject({ cells: [{ reading: { usedPct: 36, measured: observed + 1000 } }] });
   appendFileSync(good, line(observed + 2000, { type: 'token_count', usage_limits: {} }));
   utimesSync(good, new Date(observed + 2000), new Date(observed + 2000));
   expect(collectCodex(home, uid, observed + 3000, observed - 1000, 0)).toEqual({
