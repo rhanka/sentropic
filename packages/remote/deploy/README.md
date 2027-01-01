@@ -54,7 +54,7 @@ Only qualification seeds the provisioned node using `REMOTE_PINNED_NODE_ID`,
 overwrite a revoked record. A replacement requires a fresh enrollment.
 The activation deadline still applies to all links.
 
-Use `h2a cluster enroll` for the selected cluster. For a fleet the swarm
+Use `cluster-mesh cluster enroll` for the selected cluster. For a fleet the swarm
 starts one signed ceremony per workstation. Each has its own code, key and
 ten-minute deadline. Check the site, code and fingerprint, then use a passkey
 for that workstation. A denial affects only its request.
@@ -103,15 +103,16 @@ On success, mount the file at `REMOTE_CLIENT_PROFILE_PATH`. The site verifies it
 binding fields at startup and serves the exact bytes unchanged (including the
 trailing newline) at `GET /enrolment/v1/profile`.
 
-The Remote empty page does not fetch or display the profile SHA-256 pin: no
-running code shows that value in the page, so the pin currently has no channel
-there and must be obtained out of band. The page instead fetches the
-authenticated `GET /api/v1/enrollment/site-connection` for the non-secret site
-values (`endpoint`, `meshId`, `tenantId`, and on the qualification profile
-only, `enrolmentRef`). The enrolment commands keep their form:
+The workstation command reads this public profile over HTTPS. Run
+`cluster-mesh cluster enroll` for production or
+`cluster-mesh cluster enroll --site <https-origin>` for any other site. For a
+pinned profile, supply `--profile <https-url> --sha256 <64-hex>` with the digest
+obtained out of band.
 
-- Qualification (`--preprod`): `h2a cluster enroll --preprod <clusterId> --profile <publicOrigin>/enrolment/v1/profile --sha256 <64 hex>`
-- Production or enterprise: `h2a cluster enroll --profile <publicOrigin>/enrolment/v1/profile --sha256 <64 hex>`
+The workstation OAuth client must support PKCE S256 with the native loopback
+redirect `http://127.0.0.1/callback` and a port chosen at sign-in time. The issuer
+must issue Bearer access tokens for the profile audience and publish its JWKS.
+The owner approves the enrollment with a passkey on the Remote site.
 
 Increase the revision for each update. A changed cluster, origin, mesh, tenant,
 issuer, subject mapping, client ID, audience, profile kind or trunk requires a new binding. Never repoint an existing

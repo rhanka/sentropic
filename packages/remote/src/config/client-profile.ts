@@ -42,7 +42,7 @@ export function enrollmentCommand(
   sha256: string,
 ): string {
   const preprod = profile === 'qualification' ? ` --preprod ${clusterId}` : '';
-  return `h2a cluster enroll${preprod} --profile ${publicOrigin}${clientProfilePath} --sha256 ${sha256}`;
+  return `cluster-mesh cluster enroll${preprod} --profile ${publicOrigin}${clientProfilePath} --sha256 ${sha256}`;
 }
 
 export function verifyClientProfileBytes(

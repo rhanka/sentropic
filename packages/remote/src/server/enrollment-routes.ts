@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { verifyWithJwks } from 'hono/jwt';
 import { bodyLimit } from 'hono/body-limit';
 import {
   createEnrolmentRouter as createRouter, parseCeremonyOpenRequest, parseCeremonyPollRequest,
@@ -22,6 +23,27 @@ const requiredUsages = ['sessions.observe', 'sessions.operate'] as const;
 const hasRequiredUsages = (usages: readonly string[]) =>
   usages.length === requiredUsages.length && requiredUsages.every(u => usages.includes(u));
 
+/** The workstation registration is the public OAuth client configured for this site. */
+function workstationSignIn(profile?: VerifiedClientProfile) {
+  if (!profile) return async () => false;
+  const { issuer, audience, oauthClientId } = JSON.parse(profile.bytes);
+  return async (authorization: string, subject: string, tenantId: string) => {
+    const token = /^Bearer ([^\s]+)$/i.exec(authorization)?.[1];
+    if (!token || typeof audience !== 'string' || !audience) return false;
+    try {
+      const claims = await verifyWithJwks(token, {
+        jwks_uri: issuer.replace(/\/+$/u, '') + '/.well-known/jwks.json',
+        verification: { iss: issuer, aud: audience },
+        allowedAlgorithms: ['EdDSA', 'RS256', 'ES256'],
+      }, { redirect: 'error', signal: AbortSignal.timeout(5_000) });
+      return typeof claims.exp === 'number' && claims.sub === subject && claims.client_id === oauthClientId &&
+        claims.cnf === undefined && (claims.tid === undefined || claims.tid === tenantId);
+    } catch {
+      return false;
+    }
+  };
+}
+
 export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin: string,
   siteLogin: SiteLoginAdapter, auth: LiveAuth, gate: StepUpGatePort, clientProfile?: VerifiedClientProfile,
   profile: RemoteConfig['profile'] = 'production') {
@@ -29,6 +51,7 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
   const router = createRouter({ authority, publicOrigin });
   const json = (status: number, code: string) => Response.json({ code }, { status });
   const bounded = bodyLimit({ maxSize: 4096 });
+  const verifyWorkstationSignIn = workstationSignIn(clientProfile);
 
   for (const path of [remoteMounts.enrollment + '/*', '/api/v1/enrollment/*']) {
     app.use(path, async (c, next) => {
@@ -65,7 +88,10 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
     const maxSize = path === signed + 'open' ? 65536 : path === paths.refreshChallenge ? 1024 : 4096;
     app.post(path, bodyLimit({ maxSize }), async c => {
       const request = c.req.raw;
-      if (request.headers.has('origin') || request.headers.has('cookie') || request.headers.has('authorization')) return json(400, 'browser-refused');
+      const bearer = request.headers.get('authorization');
+      if (request.headers.has('origin') || request.headers.has('cookie') || (bearer !== null && path !== paths.ceremonyOpen)) {
+        return json(400, 'browser-refused');
+      }
       const body = await c.req.json().catch(() => null);
       const forward = async () => router.fetch(new Request(request.url, {
         method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' },
@@ -102,6 +128,9 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
             input.workspaceScope !== 'personal' ||
             input.instances?.length || !hasRequiredUsages(input.usages)) {
           return json(400, 'invalid-request');
+        }
+        if (bearer !== null && !await verifyWorkstationSignIn(bearer, input.userId, input.tenantId)) {
+          return json(401, 'workstation-sign-in-refused');
         }
         await enrollment.initialize();
         return forward();

@@ -14,6 +14,9 @@
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
   - [x] `packages/cluster-mesh/**`
+  - [x] `packages/remote/src/server/enrollment-routes.ts` (BR-CLUSTER-ENROLL-EX1)
+  - [x] `packages/remote/src/config/client-profile.ts` (BR-CLUSTER-ENROLL-EX1)
+  - [x] `packages/remote/deploy/README.md` (BR-CLUSTER-ENROLL-EX1)
   - [x] `packages/remote/src/ui/**` (BR-FIX-SCREENS-EX1)
   - [x] `packages/remote/tests/**` (BR-FIX-SCREENS-EX1)
   - [x] `apps/instance/**`
@@ -28,6 +31,8 @@
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
+- [x] BR-CLUSTER-ENROLL-EX1 — The workstation enrollment order authorizes the Remote ceremony route. Impact is scoped to workstation OAuth at ceremony open and workstation enrollment instructions. Rollback is to revert the route change.
+
 - [x] BR-FIX-SCREENS-EX1 — Conductor order authorizes the phone screen follow-up on the integrated branch. Impact: site UI and regression tests. Rollback: revert the phone screen follow-up commits.
 
 ## AI Flaky tests
@@ -68,3 +73,9 @@
   - [x] Give the panel the page below 768 px, with aligned rows and plain buttons after a share.
   - [x] Accept an absent `REMOTE_V1_EXPIRES_AT` in the shared instance while keeping checks on given and empty values.
   - [x] Serve the account reader from cluster-mesh alone: the h2a server neither lists nor answers it.
+
+- [ ] **Workstation enrollment command**
+  - [x] Reproduce the missing CLI entry point and bearer refusal with local tests.
+  - [x] Wire the CLI to profile discovery and the existing consent ceremony.
+  - [x] Read the active enrollment in the interactive and automatic Remote start paths.
+  - [ ] Verify isolated enrollment, renewal, and replacement against the in-memory site.

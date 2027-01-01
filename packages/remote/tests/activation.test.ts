@@ -48,13 +48,13 @@ test('should export only the pinned h2a #1182 profile and preserve the enterpris
   assert.equal(verifiedEnterprise.bytes, bytes);
   assert.equal(
     verifiedEnterprise.command,
-    `h2a cluster enroll --profile ${site.REMOTE_PUBLIC_ORIGIN}/enrolment/v1/profile --sha256 ${sha256}`,
+    `cluster-mesh cluster enroll --profile ${site.REMOTE_PUBLIC_ORIGIN}/enrolment/v1/profile --sha256 ${sha256}`,
   );
   const preprodExport = exportClientProfile({ site: preprodConfig, client }, now);
   const verifiedPreprod = verifyClientProfileBytes(preprodExport.bytes, readRemoteConfig(preprodConfig));
   assert.equal(
     verifiedPreprod.command,
-    `h2a cluster enroll --preprod acme-cluster-1 --profile ${preprodConfig.REMOTE_PUBLIC_ORIGIN}/enrolment/v1/profile --sha256 ${preprodExport.sha256}`,
+    `cluster-mesh cluster enroll --preprod acme-cluster-1 --profile ${preprodConfig.REMOTE_PUBLIC_ORIGIN}/enrolment/v1/profile --sha256 ${preprodExport.sha256}`,
   );
   assert.throws(() => verifyClientProfileBytes(bytes, readRemoteConfig(preprodConfig)));
   assert.throws(() => verifyClientProfileBytes('x'.repeat(17000), readRemoteConfig(site)));
