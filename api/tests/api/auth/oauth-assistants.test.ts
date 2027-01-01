@@ -196,14 +196,14 @@ it('cuts a typed assistant for one product and clears only that product’s pend
   );
   clientId = 'typed-' + randomUUID();
   await db.insert(oauthClients).values({
-    id: clientId, clientId, name: 'Typed assistant', redirectUris: [CALLBACK], allowedScopes: [READ],
-    resourceIndicators: [PAGES, OTHER], requireTenant: false, tokenEndpointAuthMethod: 'none',
+    id: clientId, clientId, name: 'Typed assistant', redirectUris: [CALLBACK], allowedScopes: [READ, 'offline_access'],
+    grantTypes: ['authorization_code', 'refresh_token'], resourceIndicators: [PAGES, OTHER], requireTenant: false, tokenEndpointAuthMethod: 'none',
   });
   await ensureSigningKey('typed-assistant-flow-test-key');
   const idp = createIdpApp();
   const verifier = 'typed-assistant-consent-test-verifier-' + randomUUID();
   const authorize = (resource: string) => idp.request(BASE + PATH + '/authorize?' + new URLSearchParams({
-    client_id: clientId!, response_type: 'code', redirect_uri: CALLBACK, resource, scope: READ,
+    client_id: clientId!, response_type: 'code', redirect_uri: CALLBACK, resource, scope: resource === OTHER ? READ + ' offline_access' : READ,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
   }), { headers: { cookie } });
   async function approve(resource: string) {
@@ -228,7 +228,17 @@ it('cuts a typed assistant for one product and clears only that product’s pend
     }),
   });
   expect((await exchange(pagesCode)).status).toBe(400);
-  expect((await exchange(otherCode)).status).toBe(200);
+  const otherExchange = await exchange(otherCode);
+  expect(otherExchange.status).toBe(200);
+  const { refresh_token } = await otherExchange.json();
+  expect(refresh_token).toEqual(expect.any(String));
+  const cutAgain = await approve(PAGES);
+  expect((await connectionRequest(idp, cookie, { client: clientId, resource: PAGES })).status).toBe(204);
+  expect((await exchange(cutAgain)).status).toBe(400);
+  const renewal = await idp.request(BASE + PATH + '/token', {
+    method: 'POST', body: new URLSearchParams({ client_id: clientId!, grant_type: 'refresh_token', refresh_token }),
+  });
+  expect(renewal.status).toBe(200);
   expect(new URL((await authorize(PAGES)).headers.get('location')!).pathname).toBe('/auth/oauth/consent');
   expect(new URL((await authorize(OTHER)).headers.get('location')!).href).toContain(CALLBACK);
 });

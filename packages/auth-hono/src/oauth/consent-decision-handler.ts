@@ -132,7 +132,7 @@ export const createOAuthConsentDecisionHandler =
         payload.tenantId ?? undefined,
         payload.scope.split(/\s+/).includes('offline_access')
           ? { issuer: options.issuer, resource: payload.resource ?? null } : undefined,
-        ...(options.connections ? [{ resource: payload.resource ?? null, redirectUri: payload.redirectUri }] : [])
+        options.connections ? { resource: payload.resource ?? null, redirectUri: payload.redirectUri } : undefined
       );
     }
 
