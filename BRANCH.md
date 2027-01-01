@@ -89,7 +89,7 @@
 - [ ] **Workstation sign-in by configuration**
   - [x] Share the revocation of the grants of a withdrawn client.
   - [x] Write the workstation clients of the configuration when the sign-in service starts.
-  - [ ] Cover the variable, the rows and a full sign-in (PostgreSQL suites run on GitHub).
+  - [x] Cover the variable, the rows and a full sign-in (PostgreSQL suites run on GitHub).
   - [ ] Build the workstation profile of a site from its own settings, on both servers.
   - [ ] Check that the site and its sign-in service agree before showing an address.
   - [ ] State the values, the order of installation and the way back.
