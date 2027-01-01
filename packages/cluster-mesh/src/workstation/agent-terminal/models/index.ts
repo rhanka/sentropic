@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
+import type { AccountPublic } from '@sentropic/llm-mesh/enrollment';
 import type { ModelAccess, ModelRow } from '../types.js';
 import { accountNotice, connectionText, TEXTS } from '../terminal/texts.js';
 import { createGateway, ModelProblem, type Gateway, type GatewayOptions } from './gateway.js';
 
 export interface Models extends ModelAccess {
   find(id: string): Promise<ModelRow | null>;
+  accounts?(): Promise<readonly AccountPublic[]>;
   importKey(apiKey: string, signal?: AbortSignal, expiresAt?: string): Promise<void>;
   removeKey(): Promise<void>;
 }
@@ -46,6 +48,7 @@ export function createModels(options: ModelsOptions): Models {
   const models: Models = {
     ensure: () => gateway.ensure(),
     stop: () => gateway.stop(),
+    accounts: () => gateway.accounts(),
     async removeKey() {
       try {
         await gateway.removeKey();

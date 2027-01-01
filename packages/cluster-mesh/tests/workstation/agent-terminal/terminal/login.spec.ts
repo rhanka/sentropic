@@ -202,7 +202,9 @@ it.each([
   const terminal = desk = createDesk();
   const active = { providerId: 'mistral-key', accountId: 'synthetic-id', status: 'active' as const,
     createdAt: '2035-01-02T03:04:05.000Z', updatedAt: '2035-01-02T03:04:05.000Z' };
+  let calls = 0;
   const accounts = vi.fn(async () => {
+    if (calls++ === 0) return [active];
     if (state === 'error') throw new Error('unreachable');
     return state === 'none' ? [] : [active];
   });
@@ -216,7 +218,24 @@ it.each([
   terminal.parts = { models };
   expect(await terminal.run('logout')).toBe(1);
   expect(removeKey).toHaveBeenCalledTimes(1);
-  expect(accounts).toHaveBeenCalledTimes(1);
+  expect(accounts).toHaveBeenCalledTimes(2);
   expect(terminal.out).toContain(expected);
+  expect(terminal.out).not.toContain('Mistral disconnected.');
+});
+
+it.each([['logout'], ['/logout']] as const)('reports no saved connection and exits cleanly for %s', async (command) => {
+  const terminal = desk = createDesk();
+  const removeKey = vi.fn(async () => {});
+  const accounts = vi.fn(async () => []);
+  const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
+    importKey: async () => {}, accounts, removeKey, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+  } });
+  terminal.typed = command === '/logout' ? ['', command, '/exit'] : [];
+  terminal.parts = { models: { ...models, models: async () => [row('mistral-a', 'mistral')], find: async () => row('mistral-a', 'mistral') } };
+  expect(command === '/logout' ? await terminal.run() : await terminal.run(command)).toBe(0);
+  expect(accounts).toHaveBeenCalledTimes(1);
+  expect(removeKey).not.toHaveBeenCalled();
+  expect(terminal.prompts.filter(prompt => prompt.includes('Disconnect Mistral'))).toEqual([]);
+  expect(terminal.out).toContain('No Mistral connection is saved.');
   expect(terminal.out).not.toContain('Mistral disconnected.');
 });

@@ -55,6 +55,12 @@ export async function login({ keyboard, screen, models, env }: ChoosingParts): P
 export async function logout({ keyboard, screen, models, env }: ChoosingParts): Promise<boolean> {
   const words = connectionText(env);
   if (!keyboard) { screen.line('warning', words.terminal); return false; }
+  try {
+    if ((await models.accounts?.())?.length === 0) { screen.line('notice', words.saveNone); return true; }
+  } catch (error) {
+    screen.line('warning', connectionFailure(error, { ...words, failed: words.removeFailed }));
+    return false;
+  }
   const answer = await keyboard.read(words.confirm);
   if (answer.kind !== 'line' || !words.yes.test(answer.text.trim())) return false;
   try { await models.removeKey(); }
