@@ -33,7 +33,7 @@
   const editLabel = $derived(turn.delivery?.refused ? messages['chat.takeBack'][locale] : labels.edit);
   const answer = $derived(turn.blocks.flatMap(block => block.type === 'text' ? block.text : []).join('\n\n'));
   const lines = $derived(read && turn.role === 'assistant' && turn.status === 'completed' && !turn.outcome ? linesOf(answer, locale) : []);
-  const lastText = $derived(lines.length ? turn.blocks.findLast(block => block.type === 'text')?.id : undefined);
+  const lastText = $derived(lines.length ? turn.blocks.filter(block => block.type === 'text').at(-1)?.id : undefined);
   let copied = $state(false);
   let preview = $state<{ src: string; alt: string } | null>(null);
   let feedback = $state('');
