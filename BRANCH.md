@@ -65,8 +65,8 @@ Keep prepared Remote conversation messages on the installed device across restar
   - [x] Confirm worktree `tmp/pages-split` on `feat/remote-kept-message` via `harness check branch`.
   - [x] Validate scope boundaries and author `BRANCH.md` from `plan/BRANCH_TEMPLATE.md`.
 
-- [ ] **Lot 1 — Shared kept store extensions**
-  - [ ] Allow window injection in `isStandaloneApp`, per-site pending sign-out keys, and transactional write/delete predicates in `packages/site-header/src/kept.ts`.
+- [x] **Lot 1 — Shared kept store extensions**
+  - [x] Allow window injection in `isStandaloneApp`, per-site pending sign-out keys, and transactional write/delete predicates in `packages/site-header/src/kept.ts`.
 
 - [ ] **Lot 2 — Remote messages and kept draft book**
   - [ ] Add bilingual copy in `packages/remote/src/ui/i18n/messages.ts`.

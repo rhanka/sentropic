@@ -27,10 +27,12 @@ export interface KeptBackend {
   transaction<T>(stores: readonly KeptStoreName[], mode: 'readonly' | 'readwrite', run: (tx: KeptTx) => Promise<T> | T, existingOnly?: boolean): Promise<T>;
   close(): void;
 }
-export function isStandaloneApp(): boolean {
-  if (typeof window === 'undefined') return false;
-  if (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches) return true;
-  return (navigator as Navigator & { standalone?: boolean }).standalone === true;
+export function isStandaloneApp(
+  win: Pick<Window, 'matchMedia' | 'navigator'> | null | undefined = typeof window === 'undefined' ? undefined : window,
+): boolean {
+  if (!win) return false;
+  if (typeof win.matchMedia === 'function' && win.matchMedia('(display-mode: standalone)').matches) return true;
+  return (win.navigator as Navigator & { standalone?: boolean }).standalone === true;
 }
 function idbRequest<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -147,20 +149,20 @@ export interface KeptChannel {
 function defaultStorage(): Storage | null {
   try { return typeof localStorage === 'undefined' ? null : localStorage; } catch { return null; }
 }
-export function recordPendingSignOut(mark: PendingSignOut, storage = defaultStorage()): void {
-  try { storage?.setItem(PENDING_SIGNOUT_KEY, JSON.stringify({ person: mark.person, sessionEndsAt: mark.sessionEndsAt })); } catch { /* ignore */ }
+export function recordPendingSignOut(mark: PendingSignOut, storage = defaultStorage(), key = PENDING_SIGNOUT_KEY): void {
+  try { storage?.setItem(key, JSON.stringify({ person: mark.person, sessionEndsAt: mark.sessionEndsAt })); } catch { /* ignore */ }
 }
-export function readPendingSignOut(storage = defaultStorage()): PendingSignOut | null {
+export function readPendingSignOut(storage = defaultStorage(), key = PENDING_SIGNOUT_KEY): PendingSignOut | null {
   try {
-    const raw = storage?.getItem(PENDING_SIGNOUT_KEY);
+    const raw = storage?.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { person?: unknown; sessionEndsAt?: unknown };
     if (typeof parsed?.person !== 'string' || !parsed.person || typeof parsed.sessionEndsAt !== 'number' || !Number.isFinite(parsed.sessionEndsAt)) return null;
     return { person: parsed.person, sessionEndsAt: parsed.sessionEndsAt };
   } catch { return null; }
 }
-export function clearPendingSignOut(storage = defaultStorage()): void {
-  try { storage?.removeItem(PENDING_SIGNOUT_KEY); } catch { /* ignore */ }
+export function clearPendingSignOut(storage = defaultStorage(), key = PENDING_SIGNOUT_KEY): void {
+  try { storage?.removeItem(key); } catch { /* ignore */ }
 }
 export function shouldFinishSignOut(mark: PendingSignOut, current: { person?: string; sessionEndsAt?: number } | null): boolean {
   return !!current && current.person === mark.person && current.sessionEndsAt === mark.sessionEndsAt;
@@ -206,12 +208,21 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
   };
   const ownerMatches = (cur: KeptOwner | undefined, guard: { person: string; generation?: number }) =>
     !!cur && cur.person === guard.person && (guard.generation === undefined || cur.generation === guard.generation);
-  const putEntry = async <T>(store: 'texts' | 'copies', key: string, value: T, guard: KeptGuard, maxCount?: number): Promise<KeptWriteResult> => {
+  const putEntry = async <T>(
+    store: 'texts' | 'copies',
+    key: string,
+    value: T,
+    guard: KeptGuard,
+    maxCount?: number,
+    accept?: (existing: T | undefined) => boolean,
+  ): Promise<KeptWriteResult> => {
     if (!installed() || !backend.available || needsErase()) return 'refused';
     try {
       return await backend.transaction(['owner', store], 'readwrite', async (tx) => {
         if (!ownerMatches(await tx.get<KeptOwner>('owner', OWNER_KEY), guard)) return 'stale';
-        if (maxCount !== undefined && (await tx.get(store, key)) === undefined && (await tx.entries(store)).length >= maxCount) return 'refused';
+        const existing = await tx.get<T>(store, key);
+        if (accept && !accept(existing)) return 'stale';
+        if (maxCount !== undefined && existing === undefined && (await tx.entries(store)).length >= maxCount) return 'refused';
         await tx.put(store, key, value);
         return 'written';
       });
@@ -302,13 +313,15 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
         return true;
       }
     },
-    putText: <T>(key: string, value: T, guard: KeptGuard, maxCount?: number) => putEntry('texts', key, value, guard, maxCount),
+    putText: <T>(key: string, value: T, guard: KeptGuard, maxCount?: number, accept?: (existing: T | undefined) => boolean) =>
+      putEntry('texts', key, value, guard, maxCount, accept),
     listTexts: <T>(guard: { person: string; generation?: number }) => listEntries<T>('texts', guard),
-    async deleteText(key: string, guard: KeptGuard): Promise<boolean> {
+    async deleteText<T = unknown>(key: string, guard: KeptGuard, accept?: (existing: T | undefined) => boolean): Promise<boolean> {
       if (!installed() || !backend.available) return false;
       try {
         return await backend.transaction(['owner', 'texts'], 'readwrite', async (tx) => {
           if (!ownerMatches(await tx.get<KeptOwner>('owner', OWNER_KEY), guard)) return false;
+          if (accept && !accept(await tx.get<T>('texts', key))) return false;
           await tx.delete('texts', key);
           return true;
         });
