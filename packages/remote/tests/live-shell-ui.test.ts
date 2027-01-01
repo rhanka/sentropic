@@ -1014,6 +1014,8 @@ test('sign-out confirms when a text waits, erases before logout, and finishes of
   assert.deepEqual(order, []);
   button(signOutGroup(f1.root), 'Cancel').click();
   assert.equal(backend.data.texts.size, 1, 'cancel keeps stored text');
+  // The header takes another sign-out once the first press has settled.
+  await flow();
   button(f1.root, 'Account').click();
   button(f1.root, 'Sign out').click();
   button(signOutGroup(f1.root), 'Confirm').click();

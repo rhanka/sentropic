@@ -95,6 +95,11 @@
   - [x] Send a pending sign-out once more on a refused session and settle its mark on that answer, with its test.
   - [x] Review the other 401 answers, the expected test counts and `equivalence.json`.
 
-- [ ] **Lot 9 — Final validation**
+- [x] **Lot 9 — Remote tests of CI run 53137186378**
+  - [x] Let the first press of the sign-out settle before the second one in its unit test.
+  - [x] Await each count of the kept texts in the browser gate, on the clock of the test process.
+  - [x] Name the button that erases a returned text after what it does, in both languages.
+
+- [ ] **Lot 10 — Final validation**
   - [ ] CI green: `validate-remote`, database shards (105 and 47), manifests, `test-instance`, instance image.
   - [ ] Owner trial, then remove `BRANCH.md` and merge.

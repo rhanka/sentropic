@@ -3,6 +3,7 @@
 // sends as may-have-arrived if closed before confirmation, and returns texts when re-shared.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { BrowserContext, Page } from 'playwright';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
@@ -28,17 +29,26 @@ async function enableStandalone(context: BrowserContext) {
 const openRow = (page: Page) => page.locator('button[data-session-id]:not([aria-disabled])')
   .and(page.getByRole('button', { name: new RegExp('^' + name + ' · ') }));
 
-const waitKeptCount = (page: Page, expected: number) => page.waitForFunction((want) => new Promise<boolean>((resolve) => {
-  const req = indexedDB.open('kept', 1);
-  req.onerror = () => resolve(false);
-  req.onsuccess = () => {
-    const db = req.result;
-    if (!db.objectStoreNames.contains('texts')) { db.close(); return resolve(want === 0); }
-    const count = db.transaction('texts', 'readonly').objectStore('texts').count();
-    count.onsuccess = () => { db.close(); resolve(count.result === want); };
-    count.onerror = () => { db.close(); resolve(false); };
-  };
-}), expected, { timeout: 5_000 });
+/** The kept texts in the database of the page. It is read only where the app made it: this creates none. */
+const keptCount = (page: Page) => page.evaluate(async () => {
+  if (!(await indexedDB.databases()).some(({ name }) => name === 'kept')) return 0;
+  return new Promise<number>((resolve, reject) => {
+    const open = indexedDB.open('kept');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const count = db.transaction('texts', 'readonly').objectStore('texts').count();
+      count.onsuccess = () => { db.close(); resolve(count.result); };
+      count.onerror = () => { db.close(); reject(count.error); };
+    };
+  });
+});
+/** `waitForFunction` takes the promise of its predicate for a yes: each count is awaited here, on the clock of the test process. */
+async function waitKeptCount(page: Page, expected: number) {
+  let count = await keptCount(page);
+  for (const deadline = Date.now() + 5_000; count !== expected && Date.now() < deadline; count = await keptCount(page)) await sleep(50);
+  assert.equal(count, expected, 'kept texts');
+}
 
 test('browser tab keeps nothing; installed app restores typed draft without sending and sends once on tap', async (t) => {
   const { live, page, context, origin } = await liveBrowser(t, {}, 'fr-CA');

@@ -328,7 +328,7 @@ export const messages = {
   // Empty page
   'empty.resuming': { en: 'The site resumes by itself.', fr: 'Le site reprend seul.' },
   'empty.none': { en: 'No workstation connected.', fr: 'Aucun poste connecté.' },
-  'empty.dismissText': { en: 'Dismiss', fr: 'Fermer' },
+  'empty.dismissText': { en: 'Erase this text', fr: 'Effacer ce texte' },
   'empty.textOf': { en: 'Text written for “{name}”', fr: 'Texte écrit pour «\u00a0{name}\u00a0»' },
   'empty.textKept': { en: 'Could not copy the text written for “{name}”.', fr: 'Impossible de copier le texte écrit pour «\u00a0{name}\u00a0».' },
   'empty.select': { en: 'Select a session', fr: 'Sélectionner une session' },
