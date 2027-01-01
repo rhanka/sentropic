@@ -364,6 +364,7 @@ describe('stp loop: stop, failures, resume', () => {
   });
 
   it.each(['messages', 'schedule', 'loop'] as const)('gives the scratch bash to a turn of %s', async from => {
+    if (from === 'schedule') vi.spyOn(session.loopBudget, 'reserve').mockResolvedValue(async () => {});
     const scratch = hand('bash', 'nothing', async () => done('dropped')), bash = { ...hand('bash', 'nothing', async () => done('saved')), scratch };
     for (const one of [scratch, bash]) one.preview = async () => ({ hand: 'bash', verb: 'bash', target: 'x', asks: 'nothing', space: 'closed', network: false, gitWrite: false });
     answers = [ask(use('a', 'bash', { command: 'x' })), text('ok')];

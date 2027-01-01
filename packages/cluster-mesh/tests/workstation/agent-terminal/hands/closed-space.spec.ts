@@ -53,7 +53,7 @@ describe('stp hands: what the closed space opens', () => {
     const preview = await hand.preview(host);
     expect((await approver.ask(preview, signal)).allow).toBe(false);
     const granted = await createApprover({ canAsk: true, mode: 'yolo' }).ask(preview, signal);
-    expect(await hand.run(host, granted, signal)).toMatchObject({ status: 'ok', text: 'sample' });
+    expect(await hand.run(host, granted, signal)).toMatchObject({ status: 'ok', text: 'sample\nRemaining host processes: unknown.' });
   });
 
   it('opens one writable folder, without network, with an empty home and its own processes', async () => {

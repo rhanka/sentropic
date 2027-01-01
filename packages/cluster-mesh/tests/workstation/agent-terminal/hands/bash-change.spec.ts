@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createBashHand } from '../../../../src/workstation/agent-terminal/hands/bash.js';
@@ -42,6 +42,7 @@ class Overlay {
     this.gone.add(path);
   }
   async chmod(path: string, mode: number) { this.entries.get(path)!.mode = mode; }
+  async utimes() {}
 }
 
 type Script = (fs: IFileSystem) => Promise<number | void>;
@@ -71,7 +72,7 @@ it('saves sed -i on three files after one question and keeps the modes', async (
   expect(statSync(join(root, 'a')).mode & 0o777).toBe(0o755);
   expect(ledger.has('a')).toBe(false);
   expect(confirm).toHaveBeenCalledOnce();
-  expect(confirm.mock.calls[0]![0]).toMatchObject({ target: expect.stringContaining('replace "d/c"'), diff: expect.stringContaining('-one\n+two'), detail: expect.stringContaining('s left') });
+  expect(confirm.mock.calls[0]![0]).toMatchObject({ target: expect.stringContaining('replace "d/c"'), diff: expect.stringContaining('-one\n+two'), detail: '3 changes, 6 lines' });
   expect(readdirSync(root).sort()).toEqual(['a', 'b', 'd']);
 });
 
@@ -120,7 +121,7 @@ it('stops when the second of three writes fails and lists exactly what happened'
   const end = await go(async (fs) => { for (const name of ['a', 'b', 'c']) await sed(fs, name, '1', '2'); });
   expect(end).toMatchObject({ status: 'error', exitCode: 1 });
   expect(end.text).toBe('Only a part of the changes was made. Nothing was rolled back.\nApplied:\n- replace "a"\nFailed:\n'
-    + '- replace "b": "b" changed since bash used it: read it again\nNot applied:\n- replace "c"\nprinted');
+    + '- replace "b": b changed since it was shown: read it again\nNot applied:\n- replace "c"\nprinted');
   expect([text('a'), text('b'), text('c')]).toEqual(['2\n', 'other session\n', '1\n']);
   other = () => stop.abort();
   const stopped = await go(async (fs) => { for (const name of ['a', 'b']) await sed(fs, name, '\n', '!\n'); }, stop.signal);
@@ -140,7 +141,7 @@ it('waits while another stp changes files in the same folder', async () => {
   expect(await pending).toMatchObject({ status: 'ok' });
 });
 
-it('writes nothing when the folder changed before the approval, the owner refuses, or time runs out', async () => {
+it('writes nothing when the folder changed before the approval, or the owner refuses or stops', async () => {
   const { base, root, go, text, confirm } = setup({ a: '1\n', 'd/b': '1\n' });
   const both: Script = async (fs) => { await sed(fs, 'a', '1', '2'); await sed(fs, 'd/b', '1', '2'); };
   confirm.mockImplementationOnce(async () => { writeFileSync(join(root, 'd/b'), '3\n'); return true; });
@@ -159,12 +160,31 @@ it('writes nothing when the folder changed before the approval, the owner refuse
   const stop = new AbortController();
   confirm.mockImplementationOnce(async () => { stop.abort(); return true; });
   expect(await go(one, stop.signal)).toMatchObject({ status: 'interrupted', text: expect.stringContaining('No files changed') });
-  vi.useFakeTimers();
-  confirm.mockImplementationOnce(() => new Promise(() => {}));
-  const late = go(one);
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(await late).toMatchObject({ status: 'error', exitCode: 124, text: expect.stringContaining('time limit') });
   expect(text('a')).toBe('1\n');
+});
+
+it('stops the clock during the question, then gives the writes their own 30 seconds', async () => {
+  let held = false;
+  const { go, text, confirm } = setup({ a: '1\n' }, (work, signal) => (held
+    ? new Promise((_, reject) => { signal.addEventListener('abort', () => reject(signal.reason)); }) : Promise.resolve(work())));
+  const one: Script = (fs) => sed(fs, 'a', '\n', '!\n');
+  vi.useFakeTimers();
+  confirm.mockImplementation(() => new Promise((answer) => { setTimeout(() => answer(true), 90_000); }));
+  const slow = go(one);
+  await vi.advanceTimersByTimeAsync(90_100);
+  expect(await slow).toMatchObject({ status: 'ok' });
+  held = true;
+  const settled = vi.fn(), late = go(one).finally(settled);
+  await vi.advanceTimersByTimeAsync(119_000);
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1_100);
+  expect(await late).toMatchObject({ status: 'error', exitCode: 124, text: expect.stringContaining('time limit') });
+  confirm.mockImplementationOnce(() => new Promise(() => {}));
+  const stop = new AbortController(), stopped = go(one, stop.signal);
+  await vi.advanceTimersByTimeAsync(60_000);
+  stop.abort();
+  expect(await stopped).toMatchObject({ status: 'interrupted' });
+  expect(text('a')).toBe('1!\n');
 });
 
 it('discards a script that fails, names its changes, and never saves from the scratch variant', async () => {
@@ -183,6 +203,36 @@ it('removes a tree that was read, one change per file', async () => {
   const end = await go(async (fs) => { await fs.readFile(`${W}d/a`); await fs.readFile(`${W}d/e/b`); await fs.rm(`${W}d`, { recursive: true }); });
   expect(end.text).toContain('- delete "d/a"\n- delete "d/e/b"\n- remove folder "d/e"\n- remove folder "d"');
   expect(readdirSync(root)).toEqual([]);
+});
+
+it('removes the old content of a folder that the script makes again, then writes the new one', async () => {
+  const { root, go, text } = setup({ 'build/old': '1\n', 'build/out': '1\n', 'build/keep': 'k\n', 'build/.env': 'A=1' });
+  const again: Script = async (fs) => {
+    for (const name of ['old', 'out', 'keep']) await fs.readFile(`${W}build/${name}`);
+    await fs.mv(`${W}build/keep`, `${W}kept`);
+    await fs.rm(`${W}build`, { recursive: true });
+    await fs.mkdir(`${W}build`);
+    await fs.writeFile(`${W}build/out`, 'x');
+  };
+  expect(await go(again)).toMatchObject({ status: 'error', text: expect.stringContaining('"build" holds an entry that bash cannot remove') });
+  expect(readdirSync(root)).toEqual(['build']);
+  unlinkSync(join(root, 'build/.env'));
+  expect((await go(again)).text).toBe('Files changed by this call:\n- move "build/keep" -> "kept"\n- delete "build/old"\n- delete "build/out"\n'
+    + '- remove folder "build"\n- new folder "build"\n- create "build/out"\nprinted');
+  expect([readdirSync(join(root, 'build')), text('build/out'), text('kept')]).toEqual([['out'], 'x', 'k\n']);
+});
+
+it('names a copied program that loses its mode, and the size of a file over the limit', async () => {
+  const { root, go } = setup({ prog: 'run\n', big: 'x'.repeat(8 * 1024 * 1024 + 1) });
+  chmodSync(join(root, 'prog'), 0o755);
+  expect((await go((fs) => fs.cp(`${W}prog`, `${W}new`))).text).toContain('- create "new" (executable mode not saved)\n');
+  expect(statSync(join(root, 'new')).mode & 0o111).toBe(0);
+  for (const act of [(fs) => fs.readFile(`${W}big`), async (fs) => { await fs.writeFile(`${W}good`, 'x'); await fs.rm(`${W}big`).catch(() => {}); }] as Script[]) {
+    const { status, text } = await go(act);
+    expect(status).toBe('error');
+    expect(text).toContain('big is larger than 8 MiB (8388609 bytes)');
+    expect(text).not.toContain('protected');
+  }
 });
 
 const key = `AKIA${'A1B2C3D4E5F6G7H8'}`;

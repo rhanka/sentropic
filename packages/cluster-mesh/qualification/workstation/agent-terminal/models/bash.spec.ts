@@ -90,6 +90,7 @@ it('saves what the real shell changes, call after call, and drops a failed scrip
     expect(await readFile(join(folder, 'd/e/two'), 'utf8')).toBe('b\n');
     expect(await run('mv d/one moved && cat d/e/two && rm -r d/e')).toMatchObject({ status: 'ok', text: expect.stringContaining('move "d/one" -> "moved"') });
     await expect(readFile(join(folder, 'd/e/two'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await run('cat d/three; rm -rf d; mkdir d; printf x > d/out')).toMatchObject({ status: 'ok', text: expect.stringContaining('- remove folder "d"\n- new folder "d"\n- create "d/out"') });
     expect(await run('cd d; export X=1; printf x > lost && false')).toMatchObject({ status: 'error', exitCode: 1, text: expect.stringContaining('- "d/lost"') });
     await expect(readFile(join(folder, 'd/lost'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await run('echo "$PWD:$X"')).toMatchObject({ status: 'ok', text: '/workspace:\n' });
