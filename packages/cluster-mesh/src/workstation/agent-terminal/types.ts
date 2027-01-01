@@ -173,6 +173,7 @@ export type SessionRow = {
   updatedAt: string;
   model: string | null;
   turns: number;
+  /** The owner wrote in it, or set a schedule. `stp -c` resumes only such a conversation. */
   hasOwnerMessage?: boolean;
   /** Another stp writes in it now. */
   busy: boolean;

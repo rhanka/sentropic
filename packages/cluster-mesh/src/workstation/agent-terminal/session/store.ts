@@ -173,7 +173,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       try {
         const { turns, ownerMessages, title, model, conductor, addresses, exchanges, mail, schedule } = read(fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)).conversation;
         return schedule || turns || model || addresses.length || exchanges.length || mail.state().received.size
-          ? [{ ...row, turns, hasOwnerMessage: ownerMessages > 0, title: title || '(no words of the owner yet)', model, conductor }] : [];
+          ? [{ ...row, turns, hasOwnerMessage: ownerMessages > 0 || schedule !== null, title: title || '(no words of the owner yet)', model, conductor }] : [];
       } catch (error) { return [{ ...row, turns: 0, hasOwnerMessage: false, title: `(${(error as Error).message})`, model: null, conductor: false }]; }
       finally { if (fd >= 0) closeSync(fd); }
     });
