@@ -6,13 +6,13 @@ import { createPagesServer } from '../server/app.ts';
 import { createFakeS3Fetch, FakeS3Store } from './fixtures/v0/s3.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
 import {
-  client, cookie, grantName, nonceName, rawBase, sameOrigin, signIn, site, testHtml, withoutLinkScript,
+  client, cookie, nonceName, rawBase, sameOrigin, signIn, site, testHtml, withoutLinkScript,
 } from './fixtures/v0/server-http.ts';
 import type { IncomingHttpHeaders } from 'node:http';
 
-// One browser cookie jar is shared by the two openings below. Each opening
-// requests its nonce before either opening redeems its ticket, and both
-// redemptions read the same private page.
+// One browser cookie jar is shared by the two openings of each test. Each opening
+// requests its nonce before either opening redeems its ticket, and both redemptions
+// read the same private page with the cookies of the jar.
 
 function browserJar() {
   const cookies = new Map<string, string>();
@@ -31,7 +31,7 @@ function browserJar() {
   };
 }
 
-async function start(t: TestContext) {
+async function twoOpenings(t: TestContext) {
   const idp = await startFakeIdp(t, site);
   const s3 = createFakeS3Fetch(new FakeS3Store(), {
     endpoint: 'https://s3.example.test', bucket: 'pages', writerKey: 'writer', readerKey: 'reader',
@@ -54,11 +54,7 @@ async function start(t: TestContext) {
   }));
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  return { call: client(address.port), idp };
-}
-
-test('two openings of one private page from one browser both redeem and read the page', async (t) => {
-  const { call, idp } = await start(t);
+  const call = client(address.port);
   const session = await signIn(call, (url) => idp.authorize(url, {
     claims: { sub: 'owner', email: 'owner@example.test', name: 'owner' },
   }));
@@ -101,38 +97,49 @@ test('two openings of one private page from one browser both redeem and read the
       ...sameOrigin(targetOrigin), Cookie: cookieHeader, 'Content-Type': 'application/json', 'X-Artifact-Activation': '1',
     }, body: JSON.stringify({ flowId, ticketId }),
   });
-  const readPage = async (grant: string) => {
-    const raw = await call('/index.html', { host, headers: { Cookie: grant, 'Sec-Fetch-Dest': 'iframe' } });
+  const readPage = async () => {
+    const raw = await call('/index.html', { host, headers: { Cookie: jar.header(), 'Sec-Fetch-Dest': 'iframe' } });
     assert.equal(raw.status, 200, raw.body);
     assert.equal(withoutLinkScript(raw.body), testHtml);
   };
+  return { jar, requestNonce, issueTicket, redeem, readPage };
+}
 
-  // Nonce of the first opening, then nonce of the second, then ticket issue
-  // and redemption for the first opening, then for the second.
+test('first opening redeemed first: both redeem and read the page with the jar cookies', async (t) => {
+  const { jar, requestNonce, issueTicket, redeem, readPage } = await twoOpenings(t);
   const first = await requestNonce();
   const second = await requestNonce();
   assert.notEqual(first.cookie.split('=', 1)[0], second.cookie.split('=', 1)[0]);
   const firstTicket = await issueTicket(first.nonce);
   const secondTicket = await issueTicket(second.nonce);
-
   const firstRedeemed = await redeem(firstTicket.flowId, firstTicket.ticketId, jar.header());
   assert.equal(firstRedeemed.status, 204, `first redemption refused: ${firstRedeemed.status} ${firstRedeemed.body}`);
   jar.apply(firstRedeemed.headers);
-  const firstGrant = cookie(firstRedeemed.headers, grantName);
-
+  await readPage();
   const secondRedeemed = await redeem(secondTicket.flowId, secondTicket.ticketId, jar.header());
   assert.equal(secondRedeemed.status, 204, `second redemption refused: ${secondRedeemed.status} ${secondRedeemed.body}`);
   jar.apply(secondRedeemed.headers);
-  const secondGrant = cookie(secondRedeemed.headers, grantName);
-
-  await readPage(firstGrant);
-  await readPage(secondGrant);
-
+  await readPage();
   // The first opening's nonce cookie presented with the second ticket.
   const withFirstNonce = await redeem(secondTicket.flowId, secondTicket.ticketId, first.cookie);
   assert.equal(withFirstNonce.status, 403, withFirstNonce.body);
-
   // A ticket that has already been redeemed.
   const reused = await redeem(firstTicket.flowId, firstTicket.ticketId, first.cookie);
   assert.equal(reused.status, 404, reused.body);
+});
+
+test('second opening redeemed first: both redeem and read the page with the jar cookies', async (t) => {
+  const { jar, requestNonce, issueTicket, redeem, readPage } = await twoOpenings(t);
+  const first = await requestNonce();
+  const second = await requestNonce();
+  const firstTicket = await issueTicket(first.nonce);
+  const secondTicket = await issueTicket(second.nonce);
+  const secondRedeemed = await redeem(secondTicket.flowId, secondTicket.ticketId, jar.header());
+  assert.equal(secondRedeemed.status, 204, `second redemption refused: ${secondRedeemed.status} ${secondRedeemed.body}`);
+  jar.apply(secondRedeemed.headers);
+  await readPage();
+  const firstRedeemed = await redeem(firstTicket.flowId, firstTicket.ticketId, jar.header());
+  assert.equal(firstRedeemed.status, 204, `first redemption refused: ${firstRedeemed.status} ${firstRedeemed.body}`);
+  jar.apply(firstRedeemed.headers);
+  await readPage();
 });
