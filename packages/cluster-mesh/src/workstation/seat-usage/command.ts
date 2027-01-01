@@ -83,6 +83,7 @@ export async function runAccounts(argv: readonly string[], deps: Deps): Promise<
             }
           } else if (observed.issue) {
             delete row.unreadableSince;
+            delete row.unavailable;
             clearDoubt(row);
             row.issue = observed.issue;
           }

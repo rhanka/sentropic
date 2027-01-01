@@ -1,4 +1,4 @@
-import { contradicts, key, nameKey, type Cell, type Inventory, type Report, type Seat, type Tool } from './model.js';
+import { contradicts, key, nameKey, toolCommand, type Cell, type Inventory, type Report, type Seat, type Tool } from './model.js';
 import { SeatError } from './store.js';
 
 export function findSeat(data: Inventory, tool: Tool, name: string): Seat {
@@ -14,6 +14,7 @@ export function distinctName(data: Inventory, tool: Tool, name: string, except?:
 
 export function clearDoubt(row: Seat): void {
   delete row.held;
+  delete row.unavailable;
   row.issue = row.unreadableSince === undefined ? null : 'unavailable';
 }
 
@@ -65,6 +66,7 @@ export function fileRefresh(data: Inventory, tool: Tool, revision: number, repor
     }
   }
   if ('issue' in report) {
+    row.unavailable = report.unavailable ?? { reason: 'not-understood', command: toolCommand(tool) };
     row.unreadableSince ??= row.issue === 'unavailable' ? row.checked ?? checked : checked;
     if (row.issue !== 'to-confirm') row.issue = report.issue;
   }

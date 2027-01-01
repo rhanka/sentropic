@@ -4,6 +4,7 @@ import { collectNative } from '../../src/workstation/seat-usage/collect.js';
 import { parseUsage } from '../../src/workstation/seat-usage/reports.js';
 
 const time = Date.parse('2026-12-31T17:00:00Z');
+const gone = (reason: string, command: string) => ({ issue: 'unavailable', unavailable: { reason, command } });
 const event = (used_percent: number, timestamp = new Date(time).toISOString()) => JSON.stringify({
   type: 'event_msg', timestamp, payload: { type: 'token_count', rate_limits: {
     limit_id: 'codex', primary: { used_percent, window_minutes: 10080, resets_at: 1798992000 }, secondary: null,
@@ -17,10 +18,10 @@ describe('subscription usage reports', () => {
     expect(parseRollouts([tail], time + 2, time - 1, 0)).toMatchObject({
       cells: [{ period: '7d', reading: { usedPct: 36, measured: time, source: 'rollout' } }],
     });
-    expect(parseRollouts([tail], time, time + 1, 0)).toEqual({ issue: 'unavailable' });
+    expect(parseRollouts([tail], time, time + 1, 0)).toEqual(gone('not-understood', 'codex'));
     expect(parseRollouts([tail], time, time - 1, time)).toEqual({ idle: true });
     expect(parseRollouts([tail], time + 1, time + 1, time)).toEqual({ idle: true });
-    expect(parseRollouts([tail, `${event(51)}\n`], time, time - 1, 0)).toEqual({ issue: 'unavailable' });
+    expect(parseRollouts([tail, `${event(51)}\n`], time, time - 1, 0)).toEqual(gone('not-understood', 'codex'));
   });
 
   it('inverts agy remaining once and keeps the pools and resets independent', () => {
@@ -64,19 +65,51 @@ Resets: 2026-12-31T21:00:00Z`;
     });
     const expected = [['-p', '/usage', '--strict-mcp-config', '--no-session-persistence'], 90_000];
     expect(run.mock.calls).toEqual([[['--help'], 15_000], expected, expected]);
-    for (const result of [{ failure: 'failed' }, { text: 'Unexpected report' },
-      { text: 'Current week (all models): 92% used · resets unknown' }]) {
+    for (const [result, reason] of [[{ failure: 'failed' }, 'failed'], [{ text: 'Unexpected report' }, 'not-understood'],
+      [{ text: 'Current week (all models): 92% used · resets unknown' }, 'not-understood']] as const) {
       const once = vi.fn().mockResolvedValueOnce({ text: 'Options:' }).mockResolvedValueOnce(result);
-      expect(await collectNative('claude', once, () => time)).toEqual({ issue: 'unavailable' });
+      expect(await collectNative('claude', once, () => time))
+        .toEqual(gone(reason, 'claude -p /usage --strict-mcp-config'));
       expect(once.mock.calls).toEqual([[['--help'], 15_000], [['-p', '/usage', '--strict-mcp-config'], 90_000]]);
     }
     const timeout = vi.fn().mockResolvedValueOnce({ text: 'Options:' }).mockResolvedValue({ failure: 'timeout' });
-    expect(await collectNative('claude', timeout, () => time)).toEqual({ issue: 'unavailable' });
+    expect(await collectNative('claude', timeout, () => time))
+      .toEqual(gone('timeout', 'claude -p /usage --strict-mcp-config'));
     expect(timeout).toHaveBeenCalledTimes(3);
   });
 
   it('refuses incomplete agy and Muse reports', () => {
     expect(parseUsage('agy', 'Gemini Models\nWeekly Limit Remaining: 30%\nResets: 2027-01-05T19:30:00Z', time)).toEqual([]);
     expect(parseUsage('muse', 'Weekly: 50% used, resets in 1d', time)).toEqual([]);
+  });
+
+  it('reads an untouched agy pool: 100% remaining with an empty reset column', () => {
+    const rows = [
+      'Gemini Models\tWeekly Limit Remaining\t44%\t2027-01-02T22:23:07Z',
+      'Gemini Models\tFive Hour Limit Remaining\t76%\t2027-01-01T04:04:46Z',
+      'Claude and GPT models\tWeekly Limit Remaining\t100%\t',
+      'Claude and GPT models\tFive Hour Limit Remaining\t100%\t',
+    ];
+    const cells = parseUsage('agy', rows.join('\n'), time);
+    expect(cells.map((cell) => [cell.pool, cell.period, cell.reading.usedPct,
+      cell.reading.reset === null ? null : new Date(cell.reading.reset).toISOString()])).toEqual([
+      ['gemini', '7d', 56, '2027-01-02T22:23:07.000Z'],
+      ['gemini', '5h', 24, '2027-01-01T04:04:46.000Z'],
+      ['claude-gpt', '7d', 0, null],
+      ['claude-gpt', '5h', 0, null],
+    ]);
+    const refused = [...rows];
+    refused[2] = 'Claude and GPT models\tWeekly Limit Remaining\t99%\t';
+    expect(parseUsage('agy', refused.join('\n'), time)).toEqual([]);
+  });
+
+  it('reads a Claude Code week with a day piece and no session line', () => {
+    const line = 'Current week (all models): 7% used · day 1 of 7 · resets Jan 7, 2027, 5pm (America/Toronto)';
+    const text = `${line}\nCurrent week (Fable): 0% used · resets Jan 7, 2027, 5pm (America/Toronto)`;
+    expect(parseUsage('claude', text, time)).toMatchObject([
+      { period: '7d', reading: { usedPct: 7, reset: Date.parse('2027-01-07T22:00:00Z') } },
+    ]);
+    const wider = 'Current week (all models): 7% used · day 1 of 7 of the week · resets Jan 7, 2027, 5pm (America/Toronto)';
+    expect(parseUsage('claude', wider, time)).toEqual([]);
   });
 });

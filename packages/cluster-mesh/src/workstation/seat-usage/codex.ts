@@ -1,11 +1,13 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Cell, Report } from './model.js';
+import { toolCommand, type Cell, type Report } from './model.js';
 import { parseInstant, sample } from './reports.js';
 
 const tailSize = 256 * 1024;
 interface Event { time: number; cells: Cell[]; ambiguous: boolean }
 const unrecognizedTokenCount = Symbol('unrecognized token count');
+const unavailable = (): Report => ({ issue: 'unavailable',
+  unavailable: { reason: 'not-understood', command: toolCommand('codex') } });
 
 function event(line: string, now: number): Event | typeof unrecognizedTokenCount | null {
   try {
@@ -43,14 +45,14 @@ function scanTail(text: string, now: number, latest: Event | null = null) {
   for (const line of text.split('\n').slice(0, -1)) {
     const next = event(line, now);
     if (next === unrecognizedTokenCount) unrecognized = true;
-    else if (next) latest = newerEvent(latest, next);
+    else if (next) { latest = newerEvent(latest, next); unrecognized = false; }
   }
   return { latest, unrecognized };
 }
 
 function report(latest: Event | null, since: number, cursor: number): Report {
   if (!latest) return { idle: true };
-  if (latest.ambiguous || (latest.time < since && latest.time !== cursor)) return { issue: 'unavailable' };
+  if (latest.ambiguous || (latest.time < since && latest.time !== cursor)) return unavailable();
   return latest.time <= cursor ? { idle: true } : { cells: latest.cells };
 }
 
@@ -110,12 +112,12 @@ export function collectCodex(home: string, uid: number, now: number, since: numb
       // An older, unmodified journal cannot contain a later event or a tied event.
       if (latest && file.modified < latest.time) break;
       const scanned = scanTail(tail(file.path, uid), now);
-      if (!scanned.latest || scanned.unrecognized) unknownModified = Math.max(unknownModified, file.modified);
+      if (scanned.unrecognized) unknownModified = Math.max(unknownModified, file.modified);
       if (scanned.latest) latest = newerEvent(latest, scanned.latest);
     }
-    if (unknownModified > Math.max(cursor, latest?.time ?? 0)) return { issue: 'unavailable' };
+    if (unknownModified > Math.max(cursor, latest?.time ?? 0)) return unavailable();
     return report(latest, since, cursor);
   } catch {
-    return { issue: 'unavailable' };
+    return unavailable();
   }
 }

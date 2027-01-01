@@ -1,4 +1,4 @@
-import { hour, iso, key, minute, nameKey, periods, pools, required, type Inventory, type Period, type Reading, type State } from './model.js';
+import { hour, iso, key, minute, nameKey, periods, pools, required, toolCommand, type Inventory, type Period, type Reading, type State } from './model.js';
 import { readStore } from './store.js';
 
 type WindowStatus = 'fresh' | 'stale' | 'reset' | 'last known' | 'unmeasured';
@@ -59,7 +59,9 @@ export function projectAccounts(data: Inventory, now: number, audience: 'cli' | 
     const collision = generated && Number(generated[1]) <= sameTool.length && Number(generated[1]) !== number;
     return { tool: row.tool, name: audience === 'cli' || (row.share && !collision) ? row.name : `account ${number}`,
       active, state, checkedAt: iso(row.checked), reason,
-      unreadableSince: iso(row.unreadableSince ?? (row.issue === 'unavailable' ? row.checked : null)), pools: groups };
+      unreadableSince: iso(row.unreadableSince ?? (row.issue === 'unavailable' ? row.checked : null)),
+      unavailable: row.issue === 'unavailable'
+        ? (row.unavailable ?? { reason: 'not-understood' as const, command: toolCommand(row.tool) }) : null, pools: groups };
   });
   accounts.sort((a, b) => a.tool.localeCompare(b.tool, 'en') || a.name.localeCompare(b.name, 'en', { numeric: true }));
   return { v: 1 as const, asOf: iso(now), accounts };
