@@ -40,6 +40,7 @@ interface Context {
   /** The reading of the conversation that goes on. */
   readonly place?: object;
   readonly lastMessage?: string;
+  readonly empty?: boolean;
   /** The sign of the session in the list. */
   readonly doing?: string;
 }
@@ -222,19 +223,31 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     }
     report(outcome === 'applied' ? 'applied' : doubt() ? 'unconfirmed' : value, why);
     if (value === 'uncertain') terminal.doubt();
+    if (outcome === 'applied') {
+      draft.restoredLeft = draft.restoredDraft = undefined;
+      draft.kept?.settled('applied', draft.text);
+    } else if ((value === 'refused' || value === 'oversize' || value === 'kept') && !doubt()) {
+      draft.restoredLeft = undefined;
+      draft.kept?.settled('refused', draft.text);
+    }
     changed();
   }
 
-  async function post(path: string, body: Fields) {
+  async function post(path: string, body: Fields, afterKey?: string, wasEmpty?: boolean) {
     const { epoch, view } = terminal.snapshot();
     const key = epoch + ':' + crypto.randomUUID();
-    current = { key, content: draft.text };
+    const attempt: PendingSend = current = { key, content: draft.text };
     if (delivery) delivery.inputId = key;
     outcome = 'pending';
     clearTimeout(deadline);
     const operation = request = new AbortController();
-    deadline = setTimeout(() => finish('uncertain'), WAIT_MS);
     changed();
+    const mark = draft.kept?.markLeft(attempt.content, afterKey, wasEmpty);
+    if (mark) {
+      try { await mark; } catch { /* write failed: send as today */ }
+      if (disposed || request !== operation || current !== attempt) return;
+    }
+    deadline = setTimeout(() => finish('uncertain'), WAIT_MS);
     try {
       const response = await fetcher(path, {
         method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
@@ -258,11 +271,21 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     if (current?.key === data.inputId) finish(disposition);
     else if (disposition !== 'uncertain') {
       const earlier = deliveries.find(entry => entry.inputId === data.inputId && entry.status === 'uncertain');
-      if (earlier) { earlier.status = disposition; changed(); }
+      if (earlier) {
+        earlier.status = disposition;
+        if (disposition === 'applied') {
+          draft.restoredLeft = undefined;
+          draft.kept?.settled('applied', draft.text === earlier.content ? '' : draft.text);
+        } else if (disposition === 'refused') {
+          draft.restoredLeft = undefined;
+          draft.kept?.settled('refused', draft.text);
+        }
+        changed();
+      }
     }
   }
 
-  async function leaveWithFiles(content: string) {
+  async function leaveWithFiles(content: string, afterKey?: string, wasEmpty?: boolean) {
     const offer = context().files;
     const { epoch, view } = terminal.snapshot();
     if (!offer || !view || epoch === undefined) { kept(); return; }
@@ -297,6 +320,12 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     }
     if (draft.sent) draft.sent.fileEpoch = epoch;
     request = undefined;
+    const mark = content.trim() ? draft.kept?.markLeft(content, afterKey, wasEmpty) : undefined;
+    if (mark) {
+      try { await mark; } catch { /* write failed: send as today */ }
+      if (disposed || current !== attempt) return;
+      if (!same() || context().files !== offer || held()) return finish('kept', 'file-cut');
+    }
     wait();
     const left = terminal.submit(text.trim() ? text : ' ', (result, reason) => {
       if (current !== attempt) return;
@@ -314,12 +343,16 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     // Control can take a while: what was true at the tap is read again. A text that is typed there was for the lines of then.
     if (content !== draft.text || (sent ? held() : blocked()) || (!direct() && terminal.snapshot().lines !== lines)) { kept(); return; }
     seen = false;
+    const { lastMessage: afterKey, empty: wasEmpty } = context();
+    draft.restoredDraft = undefined;
     if (hasFiles()) {
-      void leaveWithFiles(content);
+      draft.restoredLeft = undefined;
+      void leaveWithFiles(content, afterKey, wasEmpty);
       return;
     }
     if (direct()) {
-      void post(sessionPath(sid) + '/messages', { content, clientCapabilities: { serverToolApproval: true } });
+      draft.restoredLeft = undefined;
+      void post(sessionPath(sid) + '/messages', { content, clientCapabilities: { serverToolApproval: true } }, afterKey, wasEmpty);
       return;
     }
     const retryOf = sent?.doubt && delivery?.place ? delivery : undefined;
@@ -327,15 +360,27 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       report('unconfirmed', sent?.why);
       record('pending');
     }
-    current = { content, place: sent?.place, retryOf };
+    const attempt: PendingSend = current = { content, place: sent?.place, retryOf };
     if (delivery) delivery.place = context().place;
     if (sent) { sent.place = context().place; wait(); }
     outcome = 'pending';
-    const left = terminal.submit(line(), (result, reason) => finish(result === 'sent' ? 'applied' : result === 'refused' ? 'kept' : 'unconfirmed', reason),
-      // The session can close its field between a text and its return.
-      sent && (() => !held()));
-    if (!left) finish('kept');
-    changed();
+    draft.restoredLeft = undefined;
+    const dispatch = () => {
+      if (disposed || current !== attempt) return;
+      if (content !== draft.text || held() || terminal.snapshot().lines !== lines) { finish('kept'); return; }
+      const left = terminal.submit(line(), (result, reason) => finish(result === 'sent' ? 'applied' : result === 'refused' ? 'kept' : 'unconfirmed', reason),
+        // The session can close its field between a text and its return.
+        sent && (() => !held()));
+      if (!left) finish('kept');
+      changed();
+    };
+    const mark = draft.kept?.markLeft(content, afterKey, wasEmpty);
+    if (mark) {
+      changed();
+      void mark.then(dispatch, dispatch);
+    } else {
+      dispatch();
+    }
   }
   /** How the text of the field leaves now. */
   const way = () => direct() ? 'message' : single() ? 'alone' : 'typed';
@@ -417,7 +462,12 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
         if (current.returned) finish('applied');
         return;
       }
-      if (!current) { end('applied'); report('applied'); }
+      if (!current) {
+        end('applied');
+        report('applied');
+        draft.restoredLeft = draft.restoredDraft = undefined;
+        draft.kept?.settled('applied', draft.text);
+      }
     },
     /** The next text opens the terminal again by itself. */
     get seen() {
@@ -443,9 +493,11 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       if (!doubt()) return;
       draft.text = '';
       draft.files = draft.fileError = undefined;
+      draft.restoredLeft = draft.restoredDraft = undefined;
       release('cleared');
       delivery = undefined;
       seen = true;
+      draft.kept?.settled('cleared', '');
       changed();
     },
     /** The field holds a text without an answer: `takeBack` opens it again. */
@@ -513,14 +565,26 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     get running() { return !context().plain && running() !== undefined; },
     /** The stop left, and the answer has not ended yet. */
     get stopping() { return halt !== undefined && halt.silent === undefined && context().turn?.key === halt.turn; },
+    get mayHaveArrived() {
+      return draft.restoredLeft !== undefined && draft.text === draft.restoredLeft.text && !current && !doubt();
+    },
+    get keptReady() {
+      return draft.restoredDraft !== undefined && !draft.restoredLeft && !!draft.text && !current && !doubt()
+        ? draft.restoredDraft : undefined;
+    },
     /** A receipt can arrive before the input method commits any text. */
     protectDraft() { if (current) current.prefixChanged = true; },
     edit(value: string, appended = false) {
       if ((current && outcome === 'uncertain') || draft.sent) return;
       if (current && (!appended || !value.startsWith(current.content))) current.prefixChanged = true;
       draft.text = value;
-      if (!value) draft.unsure = undefined;
+      if (!value) { draft.unsure = undefined; draft.restoredLeft = undefined; draft.restoredDraft = undefined; }
+      else {
+        if (draft.restoredLeft && value !== draft.restoredLeft.text) draft.restoredLeft = undefined;
+        if (draft.restoredDraft !== undefined) draft.restoredDraft = undefined;
+      }
       if (!current) outcome = '';
+      draft.kept?.edited(value);
     },
     send(message: string) {
       if (blocked() || delivery?.status === 'pending' || draft.sent || message !== draft.text || (!message.trim() && !hasFiles())) { changed(); return; }

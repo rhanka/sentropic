@@ -200,7 +200,7 @@
   </div>
   <div>{#if reader}<SpeechControl kind="stop" on={speech.reading !== undefined} label={words(props.locale).stopReading} onclick={reader.stop}/>{/if}{#if recoveryId === undefined && (doubt || unsure || controls?.back)}{@render recoveryButtons()}{/if}</div>
   <p class="note" role="status">{#if controls?.stopNotice}{controls.stopNotice}{#if controls.controlNotice} <span>{messages[controls.controlNotice][props.locale]}</span>{/if}
-    {:else if controls?.back === 'copy' && copied}{copied}{:else if partial}{messages['chat.partial'][props.locale]}
+    {:else if controls?.back === 'copy' && copied}{copied}{:else if controls?.restoredNotice}{controls.restoredNotice}{:else if partial}{messages['chat.partial'][props.locale]}
     {:else if speech.missing}{words(props.locale).noVoice}{/if}</p>
   {#if controls && actions && refresh && (!unavailable || controls.draft)}
     <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} locale={props.locale}

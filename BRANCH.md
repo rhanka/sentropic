@@ -72,11 +72,11 @@ Keep prepared Remote conversation messages on the installed device across restar
   - [x] Add bilingual copy in `packages/remote/src/ui/i18n/messages.ts`.
   - [x] Implement SHA-256 person/session/message digests, debounced and hidden-flush persistence, two-window non-overwrite guard, and thread arrival matching in `packages/remote/src/ui/chat/drafts.ts`.
 
-- [ ] **Lot 3 — Chat commands, model, session, and composer UI**
+- [x] **Lot 3 — Chat commands, model, session, and composer UI**
   - [x] Parse `createdAt` on user messages in `packages/remote/src/ui/chat/model.ts`.
-  - [ ] Mark records left transaction-complete before requests on every sending path, fall back online if the write fails, and settle records on sent or refused answers in `packages/remote/src/ui/chat/commands.ts`.
-  - [ ] Remove restored left texts already shown in the live thread after their send moment in `packages/remote/src/ui/chat/session.ts`.
-  - [ ] Surface restored draft and may-have-arrived notices in `packages/remote/src/ui/chat/controls.ts` and `packages/remote/src/ui/chat/Conversation.svelte`.
+  - [x] Mark records left transaction-complete before requests on every sending path, fall back online if the write fails, and settle records on sent or refused answers in `packages/remote/src/ui/chat/commands.ts`.
+  - [x] Remove restored left texts already shown in the live thread after their send moment in `packages/remote/src/ui/chat/session.ts`.
+  - [x] Surface restored draft and may-have-arrived notices in `packages/remote/src/ui/chat/controls.ts` and `packages/remote/src/ui/chat/Conversation.svelte`.
 
 - [ ] **Lot 4 — Catalogue and shell sign-out integration**
   - [ ] Reconcile live catalogue rows by session digest and return unmatched kept texts to copy in `packages/remote/src/ui/catalogue/index.ts`.
