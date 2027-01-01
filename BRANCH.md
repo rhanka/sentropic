@@ -91,7 +91,7 @@ Keep submitted Pages comments on the installed device until the server confirms 
 - [ ] **Lot 6 — Increment 1 review**
   - [x] Share the server person mark and exercise both admission checks.
   - [x] Report and retry kept erasure and open existing storage without creating it in a tab.
-  - [ ] Keep the reader current after an account read and reuse the online retry path for an outstanding draft.
+  - [x] Keep the reader current after an account read and reuse the online retry path for an outstanding draft.
   - [ ] Adopt current generations, persist all request bodies before sending, and handle receipts and refusals.
   - [ ] Group waiting comments and restore focus after dismissing sign-out confirmation.
   - [ ] Cover the reviewed cases through the Pages unit and browser suites.
