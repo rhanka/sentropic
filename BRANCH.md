@@ -79,4 +79,5 @@
 - [ ] **Lot 2 — Release and GitHub validation**
   - [ ] Update versions, changelogs and lock and packaging pins.
   - [x] Check changed JavaScript and TypeScript syntax and run the harness scope gate.
+  - [x] Lock Remote to published Auth Hono 0.19.10 for clean workspace installs.
   - [ ] Open a draft pull request and inspect auth-hono, auth-ui, API and sign-in site CI.
