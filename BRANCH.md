@@ -43,9 +43,9 @@
   - [x] Implement and export the llm-mesh device voice and update the catalogue.
   - [x] Cover device speech in `speech-voice.test.ts` and its package export.
   - [ ] Select the browser voice in cluster-mesh and check both contracts in `read-aloud.ts` and `speech.spec.ts`.
-- [ ] **Lot 2 — Shared reader and controls**
-  - [ ] Move sentence extraction, reading state and shared controls to chat-ui.
-  - [ ] Cover reviewed reader behavior in `speech-reader.spec.ts` and check exports and version fixtures.
+- [x] **Lot 2 — Shared reader and controls**
+  - [x] Move sentence extraction, reading state and shared controls to chat-ui.
+  - [x] Cover reviewed reader behavior in `speech-reader.spec.ts` and check exports and version fixtures.
 - [ ] **Lot 3 — Remote integration**
   - [ ] Wire the shared controls and message adapters; update the build, image and dependency pins.
   - [ ] Verify `chat-speech.test.ts`, `chat-ui.test.ts`, `image-contract.test.ts`, `asset-fingerprints.test.ts` and the browser gate in CI.
