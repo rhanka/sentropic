@@ -1,29 +1,26 @@
-# Feature: Remote keeps its approved shares
+# Feature: Share again from the phone, workstation side
 
 ## Objective
-- [ ] Approved shares come back with the same rights after a crash, an update or a restart of the workstation.
-- [ ] Remote runs as a user service of its own, `sentropic-remote`, and a site may have no end.
+- [ ] An authorized phone lists the unshared sessions of the workstation, shares them and withdraws them.
+- [ ] The workstation takes every decision; the site only relays.
 
 ## Scope / Guardrails
-- [x] Work only in `tmp/pages-split` on branch `feat/remote-kept-shares`.
+- [x] Work only in `tmp/stp-cli` on branch `feat/remote-phone`, based on `feat/remote-kept-shares`.
 - [x] No docker, npx, dependency installation, build or test run on this machine; GitHub runs them.
-- [x] No new dependency, no Python, no longer timeout.
-- [x] `sentropic-mesh` and its state are not changed.
+- [x] At most 220 lines of product code; no Python, no longer timeout.
+- [x] Versions, pins and lock files are set by the conductor.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
-  - [x] `packages/remote/**`
   - [x] `packages/cluster-mesh/**`
-  - [x] `package-lock.json`
-  - [x] `api/package-lock.json`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
   - [x] `plan/NN-BRANCH_*.md`
 - [x] **Conditional Paths**:
-  - [x] `scripts/ci/**` (version lines only)
+  - [x] `package-lock.json` (conductor only)
 - [x] **Exception process**:
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
@@ -34,25 +31,20 @@
 - [x] No AI test touched.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** (one test cycle on GitHub).
+- [x] **Multi-branch** (the site branch merges into this one before the single pull request).
 
 ## UAT Management (in orchestration context)
-- [ ] One owner visit after h2a pins this version and installs the service.
+- [ ] One owner trial in preproduction, with the site side.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Site without an end**
-  - [x] `REMOTE_V1_EXPIRES_AT` is optional; a given value keeps its rules.
-  - [x] The link names the end of the pairing when the site has none.
-- [x] **Lot 2 — Workstation**
-  - [x] The end of the site only pauses an automatic agent.
-  - [x] A returned share keeps every right it had.
-  - [x] `autostart` writes the pairing file, for a listed site only.
-  - [x] `autostart` replaces an agent started by hand and reopens Remote after `down`, never after `kill`.
-  - [x] Service `sentropic-remote`, with commands to stop and remove it.
-  - [x] Permission code: one use, 14 days, stored only.
-  - [x] An interrupted `down` or `disable` stays a stop; a step that fails in `autostart` leaves the former state.
-  - [x] `autostart` checks the ends of the last renewal, names the saved pairing and tells about the start at login.
-  - [x] `status` shows the agent version, its start time, the site and the returned shares.
-- [ ] **Lot 3 — Release 0.60.0 and final validation**
-  - [x] README, changelog, version lines and locks.
-  - [ ] Draft pull request; cluster-mesh and remote jobs green on GitHub.
+- [ ] **Lot 1 — Shared types and vector (W1)**
+  - [ ] Closed bodies and guards in `src/trunk/phone.ts`, vector `tests/workstation/fixtures/phone-v1.json`.
+  - [ ] Tests of the vector and of every shape.
+- [ ] **Lot 2 — Permission of one phone (W2)**
+  - [ ] One-use code, stored key, both ceremonies, fingerprint in `status`.
+- [ ] **Lot 3 — List, grant and withdrawal (W3)**
+  - [ ] Phone list, strict batch grant, withdrawal of exact grants.
+- [ ] **Lot 4 — Link (W4)**
+  - [ ] Dispatch on channel 0, numbers, worker guards.
+- [ ] **Lot 5 — Final validation**
+  - [ ] Draft pull request; cluster-mesh jobs green on GitHub.
