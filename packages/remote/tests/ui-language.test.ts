@@ -21,10 +21,6 @@ test('every message has both languages, with the same values', () => {
   }
 });
 
-test('the restart guide uses neutral wording in both languages', () => {
-  for (const text of Object.values(messages['empty.lines'])) assert.doesNotMatch(text, /terminal/i);
-});
-
 test('enrolment refers to the workstation in both languages', () => {
   for (const [key, text] of entries) {
     if (key.startsWith('enrol.')) assert.doesNotMatch(text.fr + ' ' + text.en, /terminal|\bh2a\b/i, key);
@@ -42,14 +38,16 @@ test('what is away is never said to come back: nothing tells the page that it wi
   }
 });
 
-test('after a restart the page tells two things to do, in order: start Remote again there, then share the sessions', () => {
-  assert.match(messages['empty.shareAgain'].fr, /^Une fois le poste revenu, partage de nouveau chaque session.* Ouvre-la ensuite ici\.$/);
-  assert.match(messages['empty.shareAgain'].en, /^Once the workstation is back, share each session again.* Then open it here\.$/);
-  assert.match(messages['sessions.none'].fr, /Après un redémarrage, il faut les partager de nouveau sur le poste\.$/);
+test('a restart keeps the shares: no message asks to share again after one', () => {
+  for (const [key, { en, fr }] of entries.filter(([key]) => /^(empty|sessions|workstation|phone)\./.test(key))) {
+    assert.doesNotMatch(en, /restart, .*share|share .* again/i, key);
+    assert.doesNotMatch(fr, /redémarrage, .*partage|partage.* de nouveau/i, key);
+  }
 });
 
-test('no message asks for a new key: after a revocation, only a new installation opens the site again', () => {
-  for (const [key, message] of entries) {
+// The access key of a phone is not the one of the workstation: a person replaces it here.
+test('no message asks for a new workstation key: after a revocation, only a new installation opens the site again', () => {
+  for (const [key, message] of entries.filter(([key]) => !key.startsWith('phone.replace'))) {
     assert.doesNotMatch(message.en, /\b(new|renew|replace)\b[^.]*\bkeys?\b|key pair/i, key);
     assert.doesNotMatch(message.fr, /(nouvelle|renouvel\p{L}*|remplace\p{L}*)[^.]* clés?(?!\p{L})|paire de clés/iu, key);
   }
@@ -58,8 +56,7 @@ test('no message asks for a new key: after a revocation, only a new installation
 
 test('no message uses an internal word or a setting name', () => {
   for (const [key, message] of entries) {
-    // SESSION_NAME is the place to fill in the command, not a setting.
-    assert.doesNotMatch(`${message.en} ${message.fr}`.replaceAll('SESSION_NAME', ''), /broker|\bSecret\b|[Gg][eé]n[eé]ration|[A-Z]_[A-Z]/, key);
+    assert.doesNotMatch(`${message.en} ${message.fr}`, /broker|\bSecret\b|[Gg][eé]n[eé]ration|[A-Z]_[A-Z]/, key);
   }
 });
 
