@@ -143,3 +143,28 @@ describe('ceremony open over a real Node server', () => {
     }
   });
 });
+
+describe('ceremony refusal without a usable cause', () => {
+  const big = '{"code":"issuer-unavailable","pad":"' + 'x'.repeat(5000) + '"}';
+  it.each([
+    ['a declared length above the limit', big, { 'content-length': String(big.length) }],
+    ['a longer body than the limit', big, {}],
+    ['invalid JSON', '{"code":', {}],
+    ['a code outside the list', '{"code":"something-else"}', {}],
+    ['a body that is not an object', '["issuer-unavailable"]', {}],
+  ])('keeps the plain sentence and closes the answer: %s', async (_name, text, headers) => {
+    const site = await enrollmentSite();
+    let closed = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode(text)); if (text !== big) { closed = true; controller.close(); } },
+      cancel() { closed = true; },
+    });
+    const error = await openEnrolmentCeremony({
+      stateRootDir: site.dir, profile: site.profile, userId: 'user-1', accessToken: site.accessToken,
+      deviceName: 'test-workstation', clientMeta: { clientVersion: '0.62.0', platform: process.platform, arch: process.arch },
+      fetchImpl: async () => new Response(body, { status: 503, headers }),
+    }).catch(failure => failure);
+    expect(enrollmentFailure(error, false)).toBe('The enrollment request received HTTP 503.');
+    expect(closed).toBe(true);
+  });
+});

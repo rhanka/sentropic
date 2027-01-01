@@ -151,8 +151,8 @@ To go back, use the reverse order:
 2. Set `OAUTH_WORKSTATION_CLIENTS_JSON` to `[]` and release the sign-in service. It disables the
    client and revokes its grants. An access already given lasts until its own end.
 3. Only then return to earlier images if needed. If the earlier image has no sign-out store, replace
-   `REMOTE_SESSION_KEY` again in the same step. An earlier sign-in image does not read the variable,
-   so the row stays as step 2 left it.
+   `REMOTE_SESSION_KEY` again in the same step and leave the previous-key slot unset. An earlier
+   sign-in image does not read the variable, so the row stays as step 2 left it.
 
 Another issuer must register the client as follows:
 

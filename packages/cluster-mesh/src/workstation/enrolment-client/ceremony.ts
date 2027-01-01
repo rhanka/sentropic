@@ -53,7 +53,10 @@ const ENROLMENT_HTTP_ERROR_CODES = new Set(['issuer-unavailable', 'workstation-s
 
 async function readErrorCode(res: Response): Promise<string | undefined> {
   const declared = Number(res.headers.get('content-length') ?? '0');
-  if (Number.isFinite(declared) && declared > MAX_ERROR_BODY_BYTES) return undefined;
+  if (Number.isFinite(declared) && declared > MAX_ERROR_BODY_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
   const reader = res.body?.getReader();
   if (!reader) return undefined;
   const chunks: Uint8Array[] = [];
