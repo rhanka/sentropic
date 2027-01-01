@@ -16,9 +16,7 @@ import { pathToFileURL } from 'node:url';
 import { eq, isNotNull } from 'drizzle-orm';
 
 import { db, pool } from '../db/client';
-import {
-  authorizationCodes, oauthClients, oauthConsents, oauthTokens, revokedTokens,
-} from '../db/schema';
+import { oauthClients } from '../db/schema';
 import {
   buildDisabledOAuthClientDocumentEnv,
   buildOAuthClientDocumentRegistrationEnv,
@@ -30,6 +28,7 @@ import {
   type StoredOAuthClientDocumentState,
   type ValidatedOAuthClientDocument,
 } from '../services/auth/oauth-client-documents';
+import { revokeOAuthClientGrants } from '../services/auth/revoke-oauth-client-grants';
 import {
   buildOAuthClientRegistration,
   resolveTenantWrite,
@@ -129,31 +128,8 @@ const upsertClientDocumentRow = async (
   });
 };
 
-/** Revoke everything a withdrawn client could still spend: token rows, codes, consents. */
-const revokeWithdrawnClient = async (clientId: string): Promise<void> => {
-  await db.transaction(async (tx) => {
-    const tokenRows = await tx.select({
-      expiresAt: oauthTokens.expiresAt,
-      jti: oauthTokens.jti,
-      tenantId: oauthTokens.tenantId,
-      userId: oauthTokens.userId,
-    }).from(oauthTokens).where(eq(oauthTokens.clientId, clientId));
-    if (tokenRows.length > 0) {
-      const now = new Date();
-      await tx.insert(revokedTokens).values(tokenRows.map((row) => ({
-        clientId,
-        expiresAt: row.expiresAt,
-        jti: row.jti,
-        revokedAt: now,
-        tenantId: row.tenantId,
-        userId: row.userId,
-      }))).onConflictDoNothing();
-    }
-    await tx.delete(oauthTokens).where(eq(oauthTokens.clientId, clientId));
-    await tx.delete(authorizationCodes).where(eq(authorizationCodes.clientId, clientId));
-    await tx.delete(oauthConsents).where(eq(oauthConsents.clientId, clientId));
-  });
-};
+const revokeWithdrawnClient = (clientId: string): Promise<void> =>
+  db.transaction((tx) => revokeOAuthClientGrants(tx, clientId));
 
 /**
  * Hold one session advisory lock for a whole provisioning run, so scheduled

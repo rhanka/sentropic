@@ -20,6 +20,10 @@
   - [x] `packages/remote/src/ui/**` (BR-FIX-SCREENS-EX1)
   - [x] `packages/remote/tests/**` (BR-FIX-SCREENS-EX1)
   - [x] `apps/instance/**`
+  - [x] `apps/auth-idp/**` (BR-CLUSTER-ENROLL-EX2)
+  - [x] `api/src/config/env.ts`, `api/src/services/auth/**`, `api/src/scripts/oauth-provision-client-documents.ts`, `api/tests/**` (BR-CLUSTER-ENROLL-EX2)
+  - [x] `packages/remote/Makefile`, `packages/remote/scripts/**`, `packages/remote/src/main.ts`, `packages/remote/src/config/startup.ts` (BR-CLUSTER-ENROLL-EX2)
+  - [x] `scripts/ci/compatibility-classifier.test.mjs` (BR-CLUSTER-ENROLL-EX2)
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -32,6 +36,8 @@
 
 ## Feedback Loop
 - [x] BR-CLUSTER-ENROLL-EX1 — The workstation enrollment order authorizes the Remote ceremony route. Impact is scoped to workstation OAuth at ceremony open and workstation enrollment instructions. Rollback is to revert the route change.
+
+- [x] BR-CLUSTER-ENROLL-EX2 — The order for the workstation sign-in by configuration authorizes the sign-in service, both Remote servers and their tests. Impact: one optional variable per side, no change when absent. Rollback: remove the site option, set the service variable to an empty array, then revert.
 
 - [x] BR-FIX-SCREENS-EX1 — Conductor order authorizes the phone screen follow-up on the integrated branch. Impact: site UI and regression tests. Rollback: revert the phone screen follow-up commits.
 
@@ -79,3 +85,11 @@
   - [x] Wire the CLI to profile discovery and the existing consent ceremony.
   - [x] Read the active enrollment in the interactive and automatic Remote start paths.
   - [x] Verify isolated enrollment, renewal, and replacement against the in-memory site.
+
+- [ ] **Workstation sign-in by configuration**
+  - [x] Share the revocation of the grants of a withdrawn client.
+  - [ ] Write the workstation clients of the configuration when the sign-in service starts.
+  - [ ] Cover the variable, the rows and a full sign-in (PostgreSQL suites run on GitHub).
+  - [ ] Build the workstation profile of a site from its own settings, on both servers.
+  - [ ] Check that the site and its sign-in service agree before showing an address.
+  - [ ] State the values, the order of installation and the way back.
