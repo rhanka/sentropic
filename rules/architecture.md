@@ -1,8 +1,8 @@
 ---
 description: "Tech stack, architecture diagram, package boundaries, storage, AI, CI/CD, language policy"
 alwaysApply: false
-paths: ["api/src/**", "ui/src/**", "packages/**", "package.json", "api/package.json", "ui/package.json", "docker-compose*.yml"]
-globs: ["api/src/**", "ui/src/**", "packages/**", "package.json", "api/package.json", "ui/package.json", "docker-compose*.yml"]
+paths: ["spec/decision/**", "api/src/**", "ui/src/**", "packages/**", "package.json", "api/package.json", "ui/package.json", "docker-compose*.yml"]
+globs: ["spec/decision/**", "api/src/**", "ui/src/**", "packages/**", "package.json", "api/package.json", "ui/package.json", "docker-compose*.yml"]
 tags: [architecture, boundaries]
 ---
 
@@ -65,6 +65,19 @@ flowchart TB
     style API fill:#f3e5f5
     style DB fill:#e8f5e8
 ```
+
+## Architecture Drawings (MANDATORY)
+
+Owner, 1 January 2027: no architecture drawing of the ecosystem without attachment to the ecosystem diagram.
+
+- One model describes the components of the five repositories. Every drawing is a view of it: same identifiers, same names.
+- The first drawing of an architecture dossier is the ecosystem map: real Atlas drawing, folded, one block per repository and one for the places where things run. The subject opens at its place. Never a list of cards.
+- Every other drawing says in its title where it opens from ("Depuis « Pages » · …") and carries its attachment in the scene. A component that is not in the model is added there first, as proposed.
+- A drawing that is not about the ecosystem says so, with its subject and the reason.
+- State is a dated fact with its proof, never typed on a card: proposed, built, published, in service, supported, deprecated, withdrawn, unknown.
+- What another organisation runs on its own site is unknown until it declares it. Write "a private tenant", never a name.
+- Readable on a phone: two cards across at most, text at 14, 12 and 11 px at least, checked at 390 px before anyone says it is good.
+- Dossiers on related subjects link to each other.
 
 ## Bilingual Policy
 - FR-first for user-facing content, EN to-be
