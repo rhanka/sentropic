@@ -64,3 +64,4 @@
   - [x] Cover panel outcomes and reconnection in the unit suite.
   - [x] Cover the 390 px phone flow in the browser gate.
   - [x] Preserve same-workstation steps during reconnect and report unreadable write confirmations as uncertain.
+  - [x] Give the panel the page below 768 px, with aligned rows and plain buttons after a share.

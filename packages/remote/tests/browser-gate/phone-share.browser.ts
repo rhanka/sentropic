@@ -77,6 +77,7 @@ async function phone(t: TestContext, lang: 'fr' | 'en') {
     ...browser, asked, state, panel, say,
     drop: () => desk.drop(),
     shares: () => desk.list([...shared]),
+    lists: (...sids: string[]) => desk.list(sids),
     /** The page has seen it leave, and says so until it comes back. */
     async returns() {
       const gone = page.locator('.st-empty-state__message').getByText(say('workstation.gone'), { exact: true });
@@ -84,7 +85,7 @@ async function phone(t: TestContext, lang: 'fr' | 'en') {
       desk = await connect();
       await gone.waitFor({ state: 'detached', timeout: 5_000 });
     },
-    /** These words are on screen. Nothing goes past its side, and there is one main action at most. */
+    /** These words are on screen. Nothing goes past its side, and there is one main action, or none once sessions are shared. */
     async reads(key: MessageKey, values?: Record<string, string | number>) {
       await panel.getByText(say(key, values), { exact: true }).waitFor({ timeout: 5_000 });
       await page.screenshot({ path: `/shots/remote-pane-share-${lang}-${key.slice(6)}.png`, animations: 'disabled' });
@@ -93,7 +94,27 @@ async function phone(t: TestContext, lang: 'fr' | 'en') {
         [...node.querySelectorAll('*')].filter(part => part.getBoundingClientRect().right > innerWidth + 1).map(part => part.textContent),
         node.querySelectorAll('.st-button--primary').length,
         [...node.querySelectorAll('button, input')].filter(part => part.getBoundingClientRect().height < 44).map(part => part.outerHTML),
-      ]), [true, [], 1, []], key);
+      ]), [true, [], key === 'phone.success' || key === 'phone.oneShared' ? 0 : 1, []], key);
+    },
+    /** The panel has the page for itself: no pane above it, no other sentence, and a name that only a screen reader reads. */
+    async alone(key: MessageKey) {
+      assert.equal(await panel.evaluate(node => Boolean(node.closest('[slot=empty]'))), true, key);
+      assert.equal(await page.locator('aside[slot=side-pane]').isVisible(), false, key);
+      assert.equal(await page.getByText(say('empty.waiting'), { exact: true }).count(), 0, key);
+      const heading = page.locator('#main-panel').getByRole('heading', { name: say('phone.title'), exact: true });
+      assert.equal(await heading.evaluate(node => node.closest('.st-visually-hidden')!.getBoundingClientRect().width <= 1), true, key);
+    },
+    /** Each row: the name at the left, its button at the right on the same line, the note under the name. */
+    async rowsAlign(expected: number) {
+      const rows = await panel.locator('.remote-phone-row').evaluateAll(lines => lines.map(line => {
+        const [name, note] = [...line.querySelectorAll('p')].map(part => part.getBoundingClientRect());
+        const button = line.querySelector('button')!.getBoundingClientRect();
+        return { right: Math.round(button.right), beside: name.right <= button.left && name.top < button.bottom && button.top < name.bottom,
+          under: !note || (note.top >= name.bottom - 1 && note.right <= button.left) };
+      }));
+      assert.equal(rows.length, expected);
+      assert.deepEqual(rows.filter(({ beside, under }) => !beside || !under), []);
+      assert.equal(new Set(rows.map(({ right }) => right)).size, 1, 'the buttons share one edge');
     },
     tap: (key: MessageKey, values?: Record<string, string>) => doubleTap(panel.getByRole('button', { name: say(key, values), exact: true })),
     async focused(key: MessageKey, values?: Record<string, string | number>) {
@@ -128,8 +149,17 @@ for (const lang of ['fr', 'en'] as const) {
     const site = await phone(t, lang);
     const { page, asked, state, reads, tap, say } = site;
     await reads('phone.noKeyEmpty');
+    await site.alone('phone.noKeyEmpty');
+    // The menu still opens the pane. Closed by hand, it comes back with the first share below.
+    const pane = page.locator('aside[slot=side-pane]');
+    await page.getByRole('button', { name: say('pane.navigation'), exact: true }).tap();
+    await pane.waitFor({ timeout: 5_000 });
+    await page.keyboard.press('Escape');
+    await pane.waitFor({ state: 'hidden', timeout: 5_000 });
+    await site.alone('phone.noKeyEmpty');
     await tap('phone.noKeyEmpty.action');
     await reads('phone.codeForm');
+    await site.alone('phone.codeForm');
     await site.focused('phone.codeForm');
     for (const invalid of ['ABC', 'ABCD01EFGH', 'ABC!DEFGH23']) {
       await site.enters(invalid);
@@ -159,6 +189,8 @@ for (const lang of ['fr', 'en'] as const) {
     await tap('phone.allowed.action');
     await reads('phone.list', { n: 3, m: 2 });
     await site.focused('phone.list', { n: 3, m: 2 });
+    await site.alone('phone.list');
+    await site.rowsAlign(3);
     for (const [key, values] of [['phone.disclosure', {}], ['phone.counts', { k: 1, e: 2, o: 3 }], ['phone.separate', {}],
       ['phone.conversation', { name: 'Menu review', tool: ' · claude' }], ['phone.terminal', { name: rows[1][6], tool: '' }]] as const) {
       assert.equal(await site.panel.getByText(say(key, values), { exact: true }).count(), 1, key);
@@ -167,7 +199,7 @@ for (const lang of ['fr', 'en'] as const) {
     await tap('phone.list.action');
     await reads('phone.success', { n: 2 });
     await site.focused('phone.success', { n: 2 });
-    assert.equal(await site.panel.evaluate(node => Boolean(node.closest('[slot=empty]'))), true);
+    await site.alone('phone.success');
     site.shares();
     await page.getByRole('button', { name: /^Work in n/ }).first().waitFor({ timeout: 5_000 });
     await reads('phone.success', { n: 2 });
@@ -184,6 +216,7 @@ for (const lang of ['fr', 'en'] as const) {
     await tap('phone.withdrawn.action');
     await reads('phone.returning');
     await site.focused('phone.returning');
+    await site.alone('phone.returning');
 
     await tap('phone.returning.action');
     await reads('phone.list', { n: 3, m: 2 });
@@ -303,6 +336,18 @@ test('should keep the code on return, replace a key, and fit a full or empty lis
   await site.returns();
   await reads('phone.codeForm');
   assert.equal(await panel.getByLabel(say('enrol.code')).inputValue(), code);
+  // A first share brings the pane back, its end closes it: the person goes on typing.
+  const shared = page.getByRole('button', { name: /^Work in n/ });
+  const typing = panel.getByLabel(say('enrol.code'));
+  const typed = () => typing.evaluate(node => [(node as HTMLInputElement).value, node === document.activeElement, Boolean(node.closest('aside'))]);
+  await typing.focus();
+  site.lists(review);
+  await shared.waitFor({ timeout: 5_000 });
+  assert.deepEqual(await typed(), [code, true, true]);
+  site.lists();
+  await shared.waitFor({ state: 'detached', timeout: 5_000 });
+  assert.deepEqual(await typed(), [code, true, false]);
+  await site.alone('phone.codeForm');
   await tap('phone.codeForm.action');
   await reads('phone.replace');
   await site.focused('phone.replace');
@@ -323,6 +368,16 @@ test('should keep the code on return, replace a key, and fit a full or empty lis
     : route.continue());
   await tap('phone.allowed.action');
   await reads('phone.list', { n: 64, m: 64 });
+  await site.rowsAlign(64);
+  // The same rows stay in view when the panel moves above the first share, and back.
+  const main = page.locator('#main-panel');
+  assert.equal(await main.evaluate(node => { node.scrollTop = 300; return node.scrollTop; }), 300);
+  site.lists(review);
+  await shared.waitFor({ timeout: 5_000 });
+  assert.equal(await panel.evaluate(node => node.scrollTop), 300);
+  site.lists();
+  await shared.waitFor({ state: 'detached', timeout: 5_000 });
+  assert.equal(await main.evaluate(node => node.scrollTop), 300);
   assert.equal(await panel.getByRole('button', { name: say('phone.shareName', { name }), exact: true }).count(), 64);
   listed = [];
   await page.reload();
