@@ -4,7 +4,7 @@ import { resolve, posix } from 'node:path';
 import { loadBash, type IFileSystem } from './bash-port.js';
 import { loadWorkstationPolicy } from '../../lane-pilot/policy.js';
 import type { ClosedSpaceOptions } from './closed-space.js';
-import { at, explain, inside, locate, MAX_FILE_BYTES, readInside, Refusal, withDirectory, type Folder } from './folder.js';
+import { at, explain, inside, locate, MAX_FILE_BYTES, readInside, Refusal, SizeRefusal, withDirectory, type Folder } from './folder.js';
 import { BashChanges, list, type Applied, type Plan } from './bash-change.js';
 import { defineHand, result, RESULT_BYTES } from './hand.js';
 import type { Lock } from './lock.js';
@@ -89,6 +89,7 @@ function guardedFs(volume: Volume, folder: Folder, changes: BashChanges,
   const readHost = (path: string) => {
     try { return readInside({ root: folder.root, single: true }, relativePath(path), MAX_FILE_BYTES); }
     catch (error) {
+      if (error instanceof SizeRefusal) throw fsError('EFBIG', error.message);
       if (error instanceof Refusal) return denied();
       throw error;
     }
@@ -226,7 +227,7 @@ function guardedFs(volume: Volume, folder: Folder, changes: BashChanges,
   const noted = <A extends unknown[], T>(act: (...args: A) => Promise<T>) => async (...args: A): Promise<T> => {
     try { return await act(...args); }
     catch (error) {
-      if (['EACCES', 'E2BIG', 'ENOSPC'].includes((error as NodeJS.ErrnoException).code ?? '')) changes.reject((error as Error).message);
+      if (['EACCES', 'E2BIG', 'EFBIG', 'ENOSPC'].includes((error as NodeJS.ErrnoException).code ?? '')) changes.reject((error as Error).message);
       throw error;
     }
   };
@@ -335,12 +336,19 @@ export function createBashHand(folder: Folder, options: ClosedSpaceOptions = {},
       const volume: Volume = { fs: new pkg.OverlayFs({ root: folder.root, mountPoint: MOUNT, allowSymlinks: false,
         maxMemoryBytes: MAX_MEMORY, maxFileReadSize: MAX_FILE_BYTES }), files: new Set(), paths: new Set(), directoryMetadata: new Map() };
       const changes = new BashChanges(folder, writer?.ledger ?? new Map());
-      const deadline = performance.now() + BASH_TIMEOUT_MS;
       const controller = new AbortController(), combined = controller.signal;
       const stop = () => controller.abort(signal.reason);
       signal.addEventListener('abort', stop, { once: true });
       if (signal.aborted) stop();
-      const timer = setTimeout(() => controller.abort(), BASH_TIMEOUT_MS).unref();
+      let deadline = Infinity, timer: NodeJS.Timeout | undefined;
+      /** The script and the writes have 30 seconds each. The time of the question counts for neither. */
+      const pause = () => { clearTimeout(timer); deadline = Infinity; };
+      const start = () => {
+        pause();
+        deadline = performance.now() + BASH_TIMEOUT_MS;
+        timer = setTimeout(() => controller.abort(), BASH_TIMEOUT_MS).unref();
+      };
+      start();
       let onAbort: (() => void) | undefined, output = '';
       /** A call that saves nothing says so first, and names what the script had changed in memory. */
       const unsaved = async (status: 'error' | 'interrupted', text: string, exitCode?: number) => {
@@ -379,17 +387,20 @@ export function createBashHand(folder: Folder, options: ClosedSpaceOptions = {},
           catch (error) { return await unsaved('error', `The changes were refused: ${explain(error)}\n${output}`); }
         }
         if (!writer || !plan) return { ...result('ok', output), exitCode: 0 };
-        const { target, diff } = plan, detail = `${plan.detail}, ${Math.max(0, Math.floor((deadline - performance.now()) / 1000))} s left to answer`;
+        const { target, diff, detail } = plan;
+        gate();
+        pause();
         const accepted = confirm && await Promise.race([confirm({ target, detail, diff }, combined), aborted]);
         gate();
         if (!accepted) return await unsaved('error', `The owner refused these changes. Do not look for another way to do it.\n${output}`);
+        start();
         const agreed = plan, applied = await writer.lock(() => changes.apply(agreed, policy(), gate), combined);
         return { ...result(applied.failed ? 'error' : 'ok', `${outcome(applied)}\n${output}`), exitCode: applied.failed ? 1 : 0 };
       } catch (error) {
         if (signal.aborted) return await unsaved('interrupted', 'Stopped.');
         if (combined.aborted || performance.now() >= deadline) return await unsaved('error', 'The bash time limit expired.', 124);
         const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
-        const message = error instanceof Refusal || !code ? explain(error) : error.message;
+        const message = error instanceof Error && code && !(error instanceof Refusal) ? error.message : explain(error);
         return await unsaved('error', maskTerminalOutput(`${code && !message.startsWith(code) ? `${code}: ` : ''}${message}\n${output}`).trimEnd());
       } finally {
         clearTimeout(timer);

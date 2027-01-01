@@ -6,6 +6,7 @@ import { secretRule } from './secrets.js';
 
 /** A refusal is a sentence for the model. It never carries the content of a file. */
 export class Refusal extends Error {}
+export class SizeRefusal extends Refusal {}
 
 export const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
@@ -122,7 +123,7 @@ export function readAt(dir: number, name: string, shown: string, max = MAX_FILE_
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new Refusal(`${shown} is not a regular file`);
     if (single && stat.nlink > 1) throw new Refusal(`${shown} is a hard link: its other name can be outside the folder`);
-    if (stat.size > max) throw new Refusal(`${shown} is larger than ${max / 1024 / 1024} MiB`);
+    if (stat.size > max) throw new SizeRefusal(`${shown} is larger than ${max / 1024 / 1024} MiB (${stat.size} bytes)`);
     const chunks: Buffer[] = [];
     let size = 0;
     for (;;) {
@@ -130,7 +131,7 @@ export function readAt(dir: number, name: string, shown: string, max = MAX_FILE_
       const count = readSync(fd, chunk);
       if (!count) break;
       size += count;
-      if (size > max) throw new Refusal(`${shown} is larger than ${max / 1024 / 1024} MiB`);
+      if (size > max) throw new SizeRefusal(`${shown} is larger than ${max / 1024 / 1024} MiB`);
       chunks.push(chunk.subarray(0, count));
     }
     return { bytes: Buffer.concat(chunks, size), mode: stat.mode & 0o777 };
