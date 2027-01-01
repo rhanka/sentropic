@@ -278,7 +278,12 @@ export function createKeptDrafts(options: KeptDraftsOptions) {
       if (outcome === 'cleared' || !remainingText.trim()) void dropRecord(digest, current, updatedAt);
       else void writeRecord({ digest, text: remainingText, title, updatedAt, state: 'draft', windowId }, current);
     },
-    remove(digest: string) { cancelDirty(digest); records.delete(digest); if (isActive()) void dropRecord(digest, guard!); },
+    remove(digest: string) {
+      const had = dirty.has(digest) || records.has(digest);
+      cancelDirty(digest);
+      records.delete(digest);
+      if (had && isActive()) void dropRecord(digest, guard!);
+    },
     async markUnauthorized() { if (!kept.isInstalled()) return; clearDirty(); records.clear(); hidden = true; await kept.clearCopies(); },
     clearLocal: () => dropLocal(false),
     dispose() { clearDirty(); stopListening(); },
