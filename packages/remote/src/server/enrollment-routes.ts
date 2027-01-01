@@ -23,23 +23,32 @@ const requiredUsages = ['sessions.observe', 'sessions.operate'] as const;
 const hasRequiredUsages = (usages: readonly string[]) =>
   usages.length === requiredUsages.length && requiredUsages.every(u => usages.includes(u));
 
+type WorkstationSignIn = 'verified' | 'refused' | 'issuer-unavailable';
+
 /** The workstation registration is the public OAuth client configured for this site. */
 function workstationSignIn(profile?: VerifiedClientProfile) {
-  if (!profile) return async () => false;
+  if (!profile) return async (): Promise<WorkstationSignIn> => 'refused';
   const { issuer, audience, oauthClientId } = JSON.parse(profile.bytes);
-  return async (authorization: string, subject: string, tenantId: string) => {
+  const jwksUrl = issuer.replace(/\/+$/u, '') + '/.well-known/jwks.json';
+  return async (authorization: string, subject: string, tenantId: string): Promise<WorkstationSignIn> => {
     const token = /^Bearer ([^\s]+)$/i.exec(authorization)?.[1];
-    if (!token || typeof audience !== 'string' || !audience) return false;
+    if (!token || typeof audience !== 'string' || !audience) return 'refused';
+    let keys: Parameters<typeof verifyWithJwks>[1]['keys'];
     try {
-      const claims = await verifyWithJwks(token, {
-        jwks_uri: issuer.replace(/\/+$/u, '') + '/.well-known/jwks.json',
-        verification: { iss: issuer, aud: audience },
-        allowedAlgorithms: ['EdDSA', 'RS256', 'ES256'],
-      }, { redirect: 'error', signal: AbortSignal.timeout(5_000) });
-      return typeof claims.exp === 'number' && claims.sub === subject && claims.client_id === oauthClientId &&
-        claims.cnf === undefined && (claims.tid === undefined || claims.tid === tenantId);
+      const response = await fetch(jwksUrl, { redirect: 'error', signal: AbortSignal.timeout(5_000) });
+      if (!response.ok) return 'issuer-unavailable';
+      ({ keys } = await response.json());
+      if (!Array.isArray(keys)) return 'issuer-unavailable';
     } catch {
-      return false;
+      return 'issuer-unavailable';
+    }
+    try {
+      const claims = await verifyWithJwks(token, { keys, verification: { iss: issuer, aud: audience }, allowedAlgorithms: ['EdDSA'] });
+      const verified = typeof claims.exp === 'number' && claims.sub === subject && claims.client_id === oauthClientId &&
+        claims.cnf === undefined && (claims.tid === undefined || claims.tid === tenantId);
+      return verified ? 'verified' : 'refused';
+    } catch {
+      return 'refused';
     }
   };
 }
@@ -129,8 +138,10 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
             input.instances?.length || !hasRequiredUsages(input.usages)) {
           return json(400, 'invalid-request');
         }
-        if (bearer !== null && !await verifyWorkstationSignIn(bearer, input.userId, input.tenantId)) {
-          return json(401, 'workstation-sign-in-refused');
+        if (bearer !== null) {
+          const signIn = await verifyWorkstationSignIn(bearer, input.userId, input.tenantId);
+          if (signIn === 'issuer-unavailable') return json(503, signIn);
+          if (signIn !== 'verified') return json(401, 'workstation-sign-in-refused');
         }
         await enrollment.initialize();
         return forward();
