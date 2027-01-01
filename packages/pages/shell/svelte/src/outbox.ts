@@ -333,7 +333,8 @@ export function createCommentOutbox(options: CommentOutboxOptions) {
     },
     async enqueueAndSend(prepared: PreparedComment, pageTitle: string): Promise<'sent' | 'waiting' | 'refused' | 'fallback' | 'stale'> {
       const guard = currentGuard();
-      if (suspended || kept.needsErase()) return 'stale';
+      if (suspended) return 'stale';
+      if (kept.needsErase()) return 'fallback';
       if (!kept.isInstalled() || !guard) return 'fallback';
       if (prepared.person !== guard.person) return 'stale';
       if (new TextEncoder().encode(prepared.text).length > OUTBOX_MAX_BODY_BYTES) throw new Error('body_too_large');
@@ -342,7 +343,7 @@ export function createCommentOutbox(options: CommentOutboxOptions) {
       if (suspended || activePerson !== guard.person || generation !== guard.generation) return 'stale';
       const record: OutboxRecord = { ...prepared, id: prepared.commentId, person: guard.person, pageTitle, createdAt: now(), status: 'waiting' };
       const written = await kept.putText(OUTBOX_PREFIX + record.id, record, guard, OUTBOX_MAX_COMMENTS);
-      if (written === 'refused') return kept.needsErase() ? 'stale' : 'fallback';
+      if (written === 'refused') return 'fallback';
       if (written === 'stale') { items = []; hide(false); return 'stale'; }
       items = [...items, record]; kept.notifyTextsChanged(guard.generation); emit();
       const result = await sendOne(record, guard);

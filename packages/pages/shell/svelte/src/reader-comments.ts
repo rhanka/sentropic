@@ -7,6 +7,15 @@ export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnch
 export function createRetryKey(draftKey: string): string {
   return JSON.stringify(['create', draftKey]);
 }
+/** The account a reader follows: a resynced site account replaces the legacy one read at load. */
+export function readerAccount<T>(siteAccount: T | null | undefined, legacyAccount: T | null | undefined): T | null | undefined {
+  return siteAccount ?? legacyAccount;
+}
+/** An absent person keeps the listing and its retry ids; retry ids are forgotten only when a different definite person replaces the definite person at open. */
+export function personTransition(person: string | undefined, personAtOpen: string | undefined): { reset: boolean; forgetRetry: boolean } {
+  if (!person || person === personAtOpen) return { reset: false, forgetRetry: false };
+  return { reset: true, forgetRetry: !!personAtOpen };
+}
 // Reader-side comments client for a published page (CP3b/CP4).
 // `list()` is the production caller of the server assembler: it performs the
 // admitted LST1/LST2 GETs (with the x-pages-release header the mount expects)

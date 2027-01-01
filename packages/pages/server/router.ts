@@ -103,8 +103,6 @@ if (response.ok) {
 const errorResponse = (status: number, code: string) => Response.json({ code }, { status });
 const notFound = () => errorResponse(404, 'not_found');
 
-/** 16-character mark of a signed-in person, shared by the page header and comment requests. */
-
 /** Machine-readable v1 consent-grant outcome mapped to its HTTP status+code. */
 export function readerGrantResponse(result: ReaderGrantResult): Response {
   if (result === 'granted') return noContent();

@@ -395,7 +395,7 @@
     </div>
   {/if}
 
-  {#if !starting && !offlineSignedOut && !eraseFailed}
+  {#if !starting && !offlineSignedOut}
     {#if reader}
       <Reader bind:this={readerView} bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount}
         {accountReady} siteAccount={account} onLegacyAccount={(current) => { account = current; }}
