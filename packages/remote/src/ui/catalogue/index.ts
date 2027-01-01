@@ -242,7 +242,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         let returned = false;
         for (const record of store.list()) {
           const match = byDigest.get(record.digest);
-          if (match) {
+          if (match && openable(match.row)) {
             const notice = returnedTexts.get(record.digest);
             if (notice) { notice.remove(); returnedTexts.delete(record.digest); returned = true; }
             if (drafts.hydrate(match.nodeId, match.row, record)) hydrated = true;
