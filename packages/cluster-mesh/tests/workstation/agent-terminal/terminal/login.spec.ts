@@ -32,16 +32,32 @@ afterEach(async () => {
 it.each([
   ['approved', 0, 'Mistral subscription connected.'],
   ['in session', 0, 'Mistral subscription connected.'],
-  ['refused', 1, 'Mistral sign-in could not be completed.'],
-  ['expired', 1, 'Mistral sign-in could not be completed.'],
-  ['deadline elapsed', 1, 'Mistral sign-in timed out.'],
+  ['refused', 1, 'Mistral refused the connection. Use /login to reconnect.'],
+  ['refused in French', 1, 'Mistral a refusé la connexion. Relancez /login.'],
+  ['expired', 1, 'The Mistral connection expired. Use /login to reconnect.'],
+  ['deadline elapsed', 1, 'The Mistral connection expired. Use /login to reconnect.'],
   ['cancelled', 1, 'Mistral sign-in cancelled.'],
-  ['network lost', 1, 'Mistral sign-in could not be completed.'],
-  ['key refused', 1, 'Mistral sign-in could not be completed.'],
+  ['network lost', 1, 'Network connection lost.'],
+  ['key refused', 1, 'Mistral did not accept the key.'],
+  ['busy', 1, 'Another request is running. Try again when the answer is finished.'],
+  ['interrupted save', 1, 'Mistral sign-in cancelled. A Mistral connection is saved.'],
+  ['failed save', 1, 'Mistral sign-in could not be completed. No Mistral connection is saved.'],
 ] as const)('handles subscription sign-in when %s', async (outcome, code, message) => {
   const terminal = desk = createDesk();
   let saved = PREVIOUS;
-  const importKey = vi.fn(async (key: string) => { saved = key; });
+  const expiry = '2035-01-02T03:04:05.000Z';
+  const importKey = vi.fn(async (key: string, signal?: AbortSignal) => {
+    if (outcome === 'busy') throw Object.assign(new Error(), { code: 'CONTROL-BUSY' });
+    if (outcome === 'failed save') { saved = ''; throw new Error(); }
+    saved = key;
+    if (outcome === 'interrupted save') {
+      terminal.interrupt();
+      signal?.throwIfAborted();
+    }
+  });
+  const accounts = vi.fn(async () => saved ? [{
+    providerId: 'mistral-key', accountId: 'synthetic-id', status: 'active', createdAt: expiry, updatedAt: expiry,
+  }] : []);
   const requested: string[] = [];
   const exchangeTokens: unknown[] = [];
   const checkedKeys: (string | undefined)[] = [];
@@ -55,7 +71,7 @@ it.each([
         expires_at: new Date(Date.now() + (outcome === 'deadline elapsed' ? -1 : 60_000)).toISOString() });
     }
     if (path.endsWith('/poll')) {
-      if (outcome === 'refused') return json({ status: 'denied', message: `${TOKEN} ${KEY}` });
+      if (outcome === 'refused' || outcome === 'refused in French') return json({ status: 'denied', message: `${TOKEN} ${KEY}` });
       if (outcome === 'expired') return json({ message: `${TOKEN} ${KEY}` }, 410);
       if (outcome === 'network lost') return request.socket.destroy();
       return json({ status: 'completed', exchange_token: TOKEN });
@@ -65,7 +81,7 @@ it.each([
       for await (const chunk of request) body.push(chunk);
       exchangeTokens.push(JSON.parse(Buffer.concat(body).toString()).exchange_token);
       if (outcome === 'cancelled') terminal.interrupt();
-      return json({ api_key: KEY });
+      return json({ api_key: KEY, expires_at: expiry });
     }
     if (path === '/v1/models') {
       checkedKeys.push(request.headers.authorization);
@@ -87,29 +103,55 @@ it.each([
   }) satisfies typeof fetch);
   const logs = [vi.spyOn(console, 'log'), vi.spyOn(console, 'info'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')];
   const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
-    importKey, accounts: async () => [], ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+    importKey, accounts, removeKey: async () => {}, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
   } });
-  terminal.parts = { models: { ...models, models: async () => [row('mistral-a', 'mistral')] } };
+  terminal.parts = {
+    ...(outcome === 'refused in French' ? { env: { LANG: 'fr_CA' } } : {}),
+    models: { ...models, models: async () => [row('mistral-a', 'mistral')],
+      find: async () => row('mistral-a', 'mistral', 'answers') },
+  };
 
   if (outcome === 'in session') {
     terminal.typed = ['', '/login', 'hello', '/exit'];
     expect(await terminal.run()).toBe(code);
     expect(terminal.did).toContain('mistral-a <- hello');
+    expect(terminal.did).toContain('use mistral-a');
   } else {
     expect(await terminal.run('login')).toBe(code);
     expect(terminal.prompts).toEqual([]);
   }
   expect(terminal.out).toContain(message);
-  if (outcome !== 'deadline elapsed') expect(terminal.out).toContain(BROWSER);
+  if (outcome !== 'deadline elapsed') {
+    expect(terminal.out).toContain(BROWSER);
+    expect(terminal.out).toMatch(outcome === 'refused in French' ? /dans les \d+ s\. Ctrl-C/ : /within \d+s\. Ctrl-C/);
+  }
   if (code === 0 || outcome === 'key refused') {
     expect(requested).toEqual([SIGN_IN, `${SIGN_IN}/fake/poll`, `${SIGN_IN}/fake/exchange`, '/v1/models']);
     expect(exchangeTokens).toEqual([TOKEN]);
     expect(checkedKeys).toEqual([`Bearer ${KEY}`]);
   }
-  expect(saved).toBe(code === 0 ? KEY : PREVIOUS);
-  expect(importKey).toHaveBeenCalledTimes(code === 0 ? 1 : 0);
+  const attemptedSave = code === 0 || ['busy', 'interrupted save', 'failed save'].includes(outcome);
+  expect(saved).toBe(code === 0 || outcome === 'interrupted save' ? KEY : outcome === 'failed save' ? '' : PREVIOUS);
+  expect(importKey).toHaveBeenCalledTimes(Number(attemptedSave));
+  if (attemptedSave) expect(importKey).toHaveBeenCalledWith(KEY, expect.any(AbortSignal), expiry);
+  expect(accounts).toHaveBeenCalledTimes(Number(attemptedSave && code !== 0));
   const outputs = JSON.stringify([terminal.out, terminal.answer, terminal.prompts, terminal.did,
     terminal.records, terminal.instructions, logs.map((log) => log.mock.calls)]);
   expect(outputs).not.toContain(KEY);
   expect(outputs).not.toContain(TOKEN);
+});
+
+it.each([
+  ['logout', 'yes', true],
+  ['logout', '', false],
+  ['logout', 'no', false],
+  ['/logout', 'yes', true],
+] as const)('asks for confirmation once before %s with %j', async (command, answer, confirmed) => {
+  const terminal = desk = createDesk();
+  terminal.typed = command === '/logout' ? ['', command, answer, '/exit'] : [answer];
+  const code = command === '/logout' ? await terminal.run() : await terminal.run(command);
+  expect(code).toBe(confirmed ? 0 : 1);
+  expect(terminal.prompts.filter(prompt => prompt.includes('Disconnect Mistral'))).toHaveLength(1);
+  expect(terminal.did.filter(action => action === 'remove Mistral key')).toHaveLength(Number(confirmed));
+  expect(terminal.out.includes('Mistral disconnected.')).toBe(confirmed);
 });

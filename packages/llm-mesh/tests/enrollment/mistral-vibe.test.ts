@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MISTRAL_VIBE_SIGN_IN_URL,
   MistralVibeEnrollmentProvider,
@@ -63,7 +63,12 @@ describe('MistralVibeEnrollmentProvider', () => {
 
   it('polls to completion and exchanges the token for an api key', async () => {
     const polls: number[] = [];
+    const signals = new Set<AbortSignal>();
+    const expiresAt = '2035-01-02T03:04:05.000Z';
     const fetchFn = (async (url: unknown, init?: RequestInit) => {
+      expect(init?.redirect).toBe('error');
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      signals.add(init!.signal!);
       const target = String(url);
       if (target === MISTRAL_VIBE_SIGN_IN_URL) {
         return jsonResponse(200, signResponse());
@@ -80,14 +85,19 @@ describe('MistralVibeEnrollmentProvider', () => {
         exchange_token: 'ex_tok',
         code_verifier: expect.any(String),
       });
-      return jsonResponse(200, { api_key: 'mistral-key-1' });
+      return jsonResponse(200, { api_key: 'mistral-key-1', expires_at: expiresAt });
     }) as unknown as typeof fetch;
 
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
     const provider = new MistralVibeEnrollmentProvider({ fetchFn, sleep: async () => {} });
     const session = await provider.start(startInput);
     const completion = await provider.pollForCompletion(session.enrollmentId, 5);
+    expect(timeout.mock.calls).toEqual([[10_000], [10_000], [10_000], [10_000]]);
+    timeout.mockRestore();
 
     expect(completion.accountId).toMatch(/^acct_mistral_vibe_/);
+    expect(signals.size).toBe(4);
+    expect(completion.credential?.expiresAt).toBe(expiresAt);
     expect(completion.credential?.accessToken).toBe('mistral-key-1');
     expect(completion.credential?.refreshToken).toBeUndefined();
     expect(completion.ownerScope).toBe('cli:localhost');

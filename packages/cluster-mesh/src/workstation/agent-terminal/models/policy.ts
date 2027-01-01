@@ -23,7 +23,7 @@ const targets: Record<string, readonly TargetMapping[]> = Object.fromEntries(dir
 const revision = mappingContentSha256(targets);
 
 export function launchContract(accounts: readonly AccountPublic[]): LaunchRoutingContract | null {
-  const local = accounts.filter((account) => account.providerId === MISTRAL_TRANSPORT);
+  const local = accounts.filter((account) => account.providerId === MISTRAL_TRANSPORT && account.status !== 'reauth_required');
   if (local.length === 0) return null;
   return { version: 1, revision, ownerScopeRef: OWNER, exactModels: Object.keys(targets),
     authorizedAccountRefs: local.map(({ accountId }) => accountId).sort(), rotateAccounts: false,

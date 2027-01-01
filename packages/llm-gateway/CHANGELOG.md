@@ -2,6 +2,7 @@
 
 ## 0.26.7
 
+- Sign out of a directly enrolled Mistral account over the local control socket, and keep the expiry date of its key.
 - Accept auth-hono 0.20 in the optional session authentication peer range.
 
 ## 0.26.6

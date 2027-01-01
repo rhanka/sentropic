@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.38.26
+
+- Mistral sign-in requests have a time limit and refuse redirects. The expiry date of a key is kept.
+- A directly enrolled account can be removed by its owner.
+
 ## 0.38.25
 
 - The new `./speech/voice` entry holds the engines that a page can open. The first one is the

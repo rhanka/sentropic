@@ -7,7 +7,7 @@ import { loopText } from '../repeat/text.js';
 import type { Loop, ModelRow, Session } from '../types.js';
 import { readSend } from './arguments.js';
 import { modelMenu, namedModel, enterKey, type ChoosingParts } from './choosing.js';
-import { login } from './login.js';
+import { login, logout } from './login.js';
 import { TEXTS } from './texts.js';
 
 export type Command = (rest: string) => Promise<void | 'leave'>;
@@ -32,6 +32,14 @@ export interface CommandParts {
 /** What the owner types after `/`. */
 export function createCommands({ choosing, mask, memory, messages, session, poll, conductor, model, use, turn, restart, repeat }: CommandParts): Readonly<Record<string, Command>> {
   const { screen, models } = choosing;
+  async function refreshModel() {
+    const row = await models.find(model().id);
+    if (row && row.state !== model().state) await use(row);
+  }
+  const connect = (action: typeof login): Command => async rest => {
+    if (rest) return screen.line('warning', TEXTS.connectionTakesNoArgs);
+    if (await action(choosing)) await refreshModel();
+  };
   return {
     help: async () => screen.text(conductor ? TEXTS.conductorHelp : `${TEXTS.commandHelp}\n  ${loopText(choosing.env).usage}`),
     exit: async () => 'leave',
@@ -42,15 +50,11 @@ export function createCommands({ choosing, mask, memory, messages, session, poll
       await use(row);
       if (row.state === 'answers') screen.line('notice', TEXTS.modelAnswersOnly(row.id));
     },
-    async login(rest) {
-      if (rest) return screen.line('warning', TEXTS.loginTakesNoArgs);
-      await login(choosing);
-    },
+    login: connect(login),
+    logout: connect(logout),
     async key(rest) {
       if (rest) { screen.line('warning', TEXTS.keyTakesNoArgs); return; }
-      if (!await enterKey(choosing)) return;
-      const row = await models.find(model().id);
-      if (row && row.state !== model().state && (row.state === 'ready' || row.state === 'answers')) await use(row);
+      if (await enterKey(choosing)) await refreshModel();
     },
     async memory() {
       const state = memory?.state();
