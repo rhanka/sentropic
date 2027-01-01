@@ -348,6 +348,11 @@ export function openPagesComments<Actor>(
     if (release !== undefined && (typeof release !== 'string' || !new RegExp(`^${uuid}$`).test(release))) return invalid();
     const page = await authority?.open(actor, pageId, release);
     if (!page || !authority) return commentsMissing();
+    const claimed = request.req.headers['x-pages-person'];
+    if (claimed !== undefined) {
+      const expected = createHash('sha256').update('pages-header/v1:' + page.principal).digest('hex').slice(0, 16);
+      if (typeof claimed !== 'string' || claimed !== expected) return Response.json({ code: 'person_mismatch' }, { status: 403 });
+    }
     if (!page.consented) return Response.json({ code: 'forbidden' }, { status: 403 });
     return readerJson(await page.withContext(() => answer(request, tail, page, authority)));
   } };

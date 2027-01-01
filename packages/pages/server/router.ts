@@ -103,6 +103,10 @@ if (response.ok) {
 const errorResponse = (status: number, code: string) => Response.json({ code }, { status });
 const notFound = () => errorResponse(404, 'not_found');
 
+/** 16-character mark of a signed-in person, shared by the page header and comment requests. */
+export const personMark = (principal: string) =>
+  createHash('sha256').update('pages-header/v1:' + principal).digest('hex').slice(0, 16);
+
 /** Machine-readable v1 consent-grant outcome mapped to its HTTP status+code. */
 export function readerGrantResponse(result: ReaderGrantResult): Response {
   if (result === 'granted') return noContent();
@@ -1084,7 +1088,7 @@ export function createSiteRouter(options: SiteOptions) {
         status: 302, headers: { Location: `/auth/login?${new URLSearchParams({ return_to: returnTo })}` },
       });
     }
-    const person = createHash('sha256').update('pages-header/v1:' + principalOf(actor)).digest('hex').slice(0, 16);
+    const person = personMark(principalOf(actor));
     if (v1) {
       const requested = query(route);
       const release = requested.get('releaseId');
@@ -1238,6 +1242,10 @@ export function createSiteRouter(options: SiteOptions) {
     if (isComments) {
       if (readOnly && mutation(method)) return readOnlyResponse();
       const actor = await auth.session(webRequest(route, 'GET'));
+      const claimed = route.req.headers['x-pages-person'];
+      if (actor && claimed !== undefined && (typeof claimed !== 'string' || claimed !== personMark(principalOf(actor)))) {
+        return errorResponse(403, 'person_mismatch');
+      }
       return whileConnected(route, (client) =>
         comments.route({ ...route, signal: route.signal ? AbortSignal.any([client, route.signal]) : client }, actor));
     }
@@ -1266,6 +1274,7 @@ export function createSiteRouter(options: SiteOptions) {
       switch (endpoint) {
         case 'GET /auth/me': return actor ? Response.json({
           displayName: actor.name, email: actor.email, approved: actor.emailVerified, admin: actor.admin,
+          person: personMark(principalOf(actor)), sessionEndsAt: actor.exp * 1000,
           ...(v1 ? { artifacts: true, browserUpload: v1.browserUpload, readOnly } : readOnly && { readOnly }),
         }) : unauthorized();
         case 'GET /api/workspaces_list':

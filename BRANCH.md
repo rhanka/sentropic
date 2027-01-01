@@ -62,10 +62,10 @@ Keep submitted Pages comments on the installed device until the server confirms 
   - [x] Confirm worktree `tmp/stp-engines` on `feat/pages-kept-comments` via `harness check branch`.
   - [x] Validate scope boundaries and create `BRANCH.md` from `plan/BRANCH_TEMPLATE.md`.
 
-- [ ] **Lot 1 — Server person mark and session end**
-  - [ ] Return `person` and `sessionEndsAt` from `GET /auth/me` in `packages/pages/server/router.ts`.
-  - [ ] Refuse `/api/comments/**` requests carrying a mismatched `x-pages-person` header before any write in `packages/pages/server/router.ts` and `packages/pages/server/comments/comments.ts`.
-  - [ ] Add `packages/pages/tests/comments-person-header.test.ts`.
+- [x] **Lot 1 — Server person mark and session end**
+  - [x] Return `person` and `sessionEndsAt` from `GET /auth/me` in `packages/pages/server/router.ts`.
+  - [x] Refuse `/api/comments/**` requests carrying a mismatched `x-pages-person` header before any write in `packages/pages/server/router.ts` and `packages/pages/server/comments/comments.ts`.
+  - [x] Add `packages/pages/tests/comments-person-header.test.ts`.
 
 - [ ] **Lot 2 — Shared kept storage module**
   - [ ] Create `packages/site-header/src/kept.ts` and export `./kept` in `packages/site-header/package.json`.
