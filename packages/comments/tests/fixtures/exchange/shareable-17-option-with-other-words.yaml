@@ -1,0 +1,29 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: a question marked open. The chosen option is still there, with other words.
+# Expected: removed 1. Its old words are no longer in the document. No thread is left.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 1a1ccc6c-d1d0-44b7-a985-edd0f0e5f59f
+    created: 2027-02-22T08:00:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: f0e2c9f5-5a57-4e6b-b59c-b776175d7d08
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-22T08:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-m5c9zr"
+            words: "Yes, in summer"

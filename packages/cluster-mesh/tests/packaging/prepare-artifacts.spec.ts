@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { isPackOnlyDevBump, LATEST_PUBLISHED_CLUSTER_MESH, RESERVED_NEXT } from '../fixtures/reserved-versions.js';
 import { artifactsCompatible } from './helpers.js';
+import { satisfiesRange } from '../../src/modules/semver.js';
 
 type CandidatePackage = {
   name: string;
@@ -33,8 +34,8 @@ const checkCandidateAlignment = (
   lockPackages: Record<string, { version?: string; dependencies?: unknown; peerDependencies?: unknown }>,
 ): void => {
   const entry = lockPackages[`node_modules/${candidate.name}`];
-  const spec = candidate.name === '@sentropic/cluster-mesh'
-    ? `file:../sentropic-cluster-mesh-${candidate.version}.tgz`
+  const spec = ['@sentropic/cluster-mesh', '@sentropic/comments'].includes(candidate.name)
+    ? `file:../${candidate.name.replace('@sentropic/', 'sentropic-')}-${candidate.version}.tgz`
     : candidate.version;
   if (candidate.name === '@sentropic/cluster-mesh'
     && fixtureDependencies[candidate.name] !== spec) {
@@ -77,7 +78,7 @@ it('should keep the selected fixture aligned with the candidate release tuple', 
   const fixture = JSON.parse(readFileSync(new URL('./fixtures/selected/package.json', import.meta.url), 'utf8'));
   const lock = JSON.parse(readFileSync(new URL('./fixtures/selected/package-lock.json', import.meta.url), 'utf8'));
   expect(lock.packages[''].dependencies).toEqual(fixture.dependencies);
-  for (const slug of ['cluster-mesh', 'llm-mesh', 'llm-gateway', 'mcp-platform', 'artifacts', 'auth-ui']) {
+  for (const slug of ['cluster-mesh', 'comments', 'llm-mesh', 'llm-gateway', 'mcp-platform', 'artifacts', 'auth-ui']) {
     const candidate = JSON.parse(readFileSync(new URL(`../../../${slug}/package.json`, import.meta.url), 'utf8'));
     checkCandidateAlignment(candidate, fixture.dependencies, lock.packages);
   }
@@ -175,8 +176,21 @@ if (args[0] === 'pack') {
       ? meshCandidate.version : frozenBaseOf(fixture.dependencies);
     expect(requests.flatMap((args) => args.filter((arg) => arg.startsWith('@sentropic/cluster-mesh@'))))
       .toEqual(frozen === meshCandidate.version ? [] : [`@sentropic/cluster-mesh@${frozen}`]);
-    const dependency = (fixture: string) => JSON.parse(readFileSync(join(work, fixture, 'package.json'), 'utf8'))
-      .dependencies['@sentropic/artifacts'] as string;
+    const dependencies = (fixture: string) => JSON.parse(readFileSync(join(work, fixture, 'package.json'), 'utf8'))
+      .dependencies as Record<string, string>;
+    const comments = '@sentropic/comments';
+    const range = meshCandidate.peerDependencies[comments];
+    const candidate = JSON.parse(readFileSync(new URL('../../../comments/package.json', import.meta.url), 'utf8'));
+    expect(satisfiesRange(candidate.version, range)).toBe(true);
+    const commentsArchive = join(work, `sentropic-comments-${candidate.version}.tgz`);
+    expect(dependencies('selected')[comments]).toBe(`file:${commentsArchive}`);
+    const lock = (name: string) => JSON.parse(readFileSync(join(work, 'selected', name), 'utf8')).packages;
+    expect(lock('committed-lock.json')[`node_modules/${comments}`].version).toBe(candidate.version);
+    expect(lock('package-lock.json')[`node_modules/${comments}`]).toBeUndefined();
+    expect(dependencies('latest')[comments]).toBe(`file:${commentsArchive}`);
+    const packedComments = JSON.parse(execFileSync('tar', ['-xOf', commentsArchive, 'package/package.json'], { encoding: 'utf8' }));
+    expect({ name: packedComments.name, version: packedComments.version }).toEqual({ name: comments, version: candidate.version });
+    const dependency = (fixture: string) => dependencies(fixture)['@sentropic/artifacts'];
     if (!artifactsCompatible) {
       expect(dependency('selected')).toBeUndefined();
       expect(dependency('latest')).toBeUndefined();
@@ -191,8 +205,8 @@ if (args[0] === 'pack') {
     expect(dependency('latest')).toBe(archive);
     expect(readFileSync(join(work, 'selected', 'install-command.txt'), 'utf8')).toBe('install');
     const packed = JSON.parse(execFileSync('tar', ['-xOf', archive.slice(5), 'package/package.json'], { encoding: 'utf8' }));
-    const candidate = JSON.parse(readFileSync(new URL('../../../artifacts/package.json', import.meta.url), 'utf8'));
-    expect({ name: packed.name, version: packed.version }).toEqual({ name: candidate.name, version: candidate.version });
+    const artifacts = JSON.parse(readFileSync(new URL('../../../artifacts/package.json', import.meta.url), 'utf8'));
+    expect({ name: packed.name, version: packed.version }).toEqual({ name: artifacts.name, version: artifacts.version });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

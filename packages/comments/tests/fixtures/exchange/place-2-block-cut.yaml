@@ -1,0 +1,27 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the block was cut in two; the quoted words are now in the second part, gdn-y36104.
+# Expected: source-changed, missing "words". The pin is on gdn-4dax7a, the part that kept the id; nothing moves it to the other part.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.0"
+  title: "Elm Street garden notebook"
+threads:
+  - id: a0b5c72f-1d80-4c13-9828-67f31d2f2d09
+    created: 2027-02-10T09:10:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-4dax7a"
+      quote: "The last person locks the gate."
+      label: "1. Gate and shed, paragraph 1"
+    messages:
+      - id: a40f7e3c-d5f3-4c2a-925f-29b374987233
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-10T09:10:00.000Z
+        rev: 1
+        text: "And who checks that it is locked?"

@@ -297,6 +297,26 @@ for (const [locale, state] of [['fr', 'session ouverte'], ['en', 'session open']
   });
 }
 
+test('the repository line opens the conductor after it starts a new conversation', t => {
+  const lead = at(work.sid, 0, 1, {
+    role: 'conductor', name: undefined, summary: { name: 'First conversation' },
+  });
+  const f = page(t, [lead], undefined, 'en');
+  assert.match(f.line('depot-1').getAttribute('aria-label')!, /First conversation/);
+
+  f.change(
+    { ...lead, summary: { name: 'New conversation' } },
+    at('old-conversation', 0, 1, { name: 'First conversation' }),
+  );
+  const repository = f.line('depot-1');
+  assert.match(repository.getAttribute('aria-label')!, /^depot-1 · New conversation/);
+  assert.equal(f.socket.sent.some(frame => frame.t === 'term.open'), false);
+  repository.click();
+  assert.deepEqual(f.socket.sent.flatMap(frame => frame.t === 'term.open' ? [[frame.sid, frame.mode]] : []),
+    [[lead.sid, 'observe']]);
+  assert.deepEqual(f.current(), ['depot-1']);
+});
+
 test('unavailable and disputed conductors keep their session rows without a role label', (t) => {
   const lead = { role: 'conductor' };
   const f = page(t, [

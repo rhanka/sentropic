@@ -76,6 +76,7 @@ export interface GrantResolutionOutcome {
   readonly holder?: H2ASession;
   readonly error?: string;
   readonly bindingMismatch?: boolean;
+  readonly reconnectGrant?: ConductorClaimEvent;
 }
 
 function unsignedBody(row: ConductorClaimEvent): Record<string, unknown> {
@@ -513,7 +514,11 @@ export function resolveActiveOperatorGrant(input: {
   const matches = present.filter(sess => sess.sessionId === grantee.sessionId);
   // A reconnect mints a new sessionId: only the proven same launch takes its seat back.
   if (matches.length === 0 && present.length === 1 && isReattachedGrantee(input.root, grant, present[0]!, s)) matches.push(present[0]!);
-  if (matches.length !== 1) return { bindingMismatch: true };
+  if (matches.length !== 1) {
+    const reconnect = matches.length === 0 && present.length === 1 &&
+      (grantee.attachmentId === undefined || present[0]!.attachmentId === grantee.attachmentId);
+    return { bindingMismatch: true, ...(reconnect ? { reconnectGrant: grant } : {}) };
+  }
   if (grantee.attachmentId !== undefined && matches[0]!.attachmentId !== grantee.attachmentId) {
     return { bindingMismatch: true };
   }

@@ -19,7 +19,7 @@ import { attachment } from '../broker/scenario.ts';
 import { browserFixture, button } from '../ui/browser.ts';
 
 type Fields = Record<string, unknown>;
-export function portfolioDesk(t: TestContext) {
+export function portfolioDesk(t: TestContext, beforePoll?: (poll: number) => Promise<void>) {
   const h = controlledPages();
   const base = mkdtempSync(join(process.cwd(), '.workstation-'));
   const [root, configDir] = ['root', 'config'].map(name => join(base, name)) as [string, string];
@@ -28,8 +28,12 @@ export function portfolioDesk(t: TestContext) {
   const key = generateNodeKey({ configDir, env: box.env });
   const publicKey = createPublicKey(key.publicKeyPem);
   const [sessions, presences, stops]: [Fields[], Fields[], (() => void)[]] = [[], [], []];
+  let polls = 0;
   const catalogue = createCatalogueProjector({ ...box, pollIntervalMs: 20, coalesceWindowMs: 5, findConversation: async () => null,
-    readNativeInventory: async () => ({ complete: true, sessions: [...sessions] }), readPresences: () => [...presences] });
+    readNativeInventory: async () => {
+      await beforePoll?.(++polls);
+      return { complete: true, sessions: [...sessions] };
+    }, readPresences: () => [...presences] });
   /** What a wrong or a full workstation says in its rows, instead of what its list holds. */
   const says = { row: (row: Fields): Fields => row };
   const { meshId, tenantId, userId, enrolmentRef } = attachment;
@@ -97,6 +101,13 @@ export function portfolioDesk(t: TestContext) {
         heartbeatAt: at, interests: { scopes: [], negotiations: [] }, subscribedTopics: [], launchContext: { nativePty: { session: id } } });
       assert.equal(setShareOptIn({ ...box, sid, hostGeneration: 'g1', incarnation: 'i1' }).ok, true);
       return sid;
+    },
+    finish(id: string) {
+      const index = sessions.findIndex(session => session.id === id);
+      assert.ok(index >= 0);
+      sessions.splice(index, 1);
+      const presence = presences.findIndex(row => row.sessionId === `presence-${id}`);
+      if (presence >= 0) presences.splice(presence, 1);
     },
     /** The record as the owner's command leaves it: a new file in place of the old one. */
     save(record: unknown) {

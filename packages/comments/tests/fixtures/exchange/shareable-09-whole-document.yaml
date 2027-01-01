@@ -1,0 +1,24 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: a comment on the document as a whole.
+# Expected: removed 0. The thread is kept: it stands on no passage and quotes nothing.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 51e00ab9-95b8-499e-a59e-236739ea6e4c
+    created: 2027-03-15T09:20:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: document
+    messages:
+      - id: 5e67d464-bf00-407e-925b-08864398f431
+        name: "Ada"
+        key: e94d2a60-3c8b-4d17-a5f2-80b7c6e19f03
+        created: 2027-03-15T09:20:00.000Z
+        rev: 1
+        text: "Easy to read, thank you."

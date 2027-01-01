@@ -29,6 +29,12 @@ describe.each([['link', linkCodec], ['station', stationCodec]] as const)('placem
     expect(wire({ ...good, folder: '/home/example', conversationId: 'private' })).toEqual({ ...plain(), ...good });
   });
 
+  it('sends the seat role and grouping through the existing fields', () => {
+    const outside = { role: 'conductor', repoId: good.repoId, workspaceLabel: 'garden' };
+    expect(wire({ ...outside, folder: '/fixture/garden', instance: 'fixture', reason: 'fixture' }))
+      .toEqual({ ...plain(), ...outside });
+  });
+
   it('masks the names of a portfolio and of a role', () => {
     const row = wire({ ...good, portfolioName: 'token=orchid-moon', role: 'token=orchid-moon' });
     expect(row).toMatchObject({ portfolioId: good.portfolioId, portfolioName: 'token=[masked]', role: 'token=[masked]' });

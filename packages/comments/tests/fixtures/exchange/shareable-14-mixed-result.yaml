@@ -1,0 +1,67 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Result: old words, an internal question and a question under the mark of the volume are gone, and counted: 3.
+# The thread that held only a deleted message is gone, and not counted. The label of the open question is the one the document gives today.
+format: comments-exchange/1
+output: shareable
+removed: 3
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 198ecc3d-74d9-43b2-a14a-870cff7b0f05
+    created: 2027-02-13T09:00:00.000Z
+    version: "1.0"
+    state: closed
+    rev: 2
+    place:
+      kind: text
+      block: "gdn-ll4ocx"
+      quote: "the year written on them"
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: 9eb8707e-fde7-49ba-8001-bf3bb5cbca35
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-02-13T09:00:00.000Z
+        rev: 1
+        text: "The year of harvest?"
+      - id: 8d9457d6-b657-4b41-a372-92f9a1950420
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-13T09:30:00.000Z
+        rev: 1
+        text: "Yes."
+      - id: fa8da087-398d-4737-af74-2d0c34ad2a28
+        deleted: true
+  - id: 017e69c3-6372-43a2-9ea1-bffd8f9c4682
+    created: 2027-03-15T10:20:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: 6107ad8b-a457-42a2-81f0-bc81f649ad7b
+        name: "Ada"
+        key: e94d2a60-3c8b-4d17-a5f2-80b7c6e19f03
+        created: 2027-03-15T10:20:00.000Z
+        rev: 1
+        text: "Only in summer."
+  - id: 9ad5e5e8-88de-4034-b02b-4bad0686cf17
+    created: 2027-03-15T10:40:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: document
+    messages:
+      - id: f87eba02-f325-46c5-bcde-cb2a2a472759
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-15T10:40:00.000Z
+        rev: 1
+        text: "Please add a page about tools."

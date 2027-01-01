@@ -1,0 +1,29 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: two people answer the same question, each in their own copy. Each copy has opened its own thread.
+# Expected: a then b, b then a, once or twice: the text of the result file.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: c7a7e9ed-0ea4-447b-8cfc-63d300db8f67
+    created: 2027-03-25T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: 5bc0548d-ab9c-47b1-bf6a-4db18083350c
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-25T08:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-t8w2ka"
+            words: "Yes, every Friday"

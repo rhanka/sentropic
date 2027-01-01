@@ -1,0 +1,51 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Result, for Mina: same counter, so the later date is kept, whole. The option of one copy never goes with the text of the other. The check screen shows both: different 1.
+# Result, for Tomas: the higher counter is kept.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 485bc652-bc69-4e60-a7e3-dcc3643f6f77
+    created: 2027-03-24T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: 5bd6ebe9-3fb7-46a5-9b97-5fddfd465df6
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-24T08:00:00.000Z
+        rev: 2
+        edited: 2027-03-24T09:05:00.000Z
+        choice:
+          - id: "gdn-b4v6qx"
+            words: "No"
+  - id: 93e2f8f5-7b67-4db0-a3ec-49fae2d05f05
+    created: 2027-03-24T08:30:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-7mfq3e"
+      quote: "Who keeps the spare key in winter?"
+      label: "1. Gate and shed, question 2"
+    messages:
+      - id: bf3b2133-6269-45f3-a2ba-7f93b7a1c0e3
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-24T08:30:00.000Z
+        rev: 2
+        edited: 2027-03-24T10:00:00.000Z
+        choice:
+          - id: "gdn-y6h1tb"
+            words: "The corner shop"
+        text: "Team one is away in winter."
