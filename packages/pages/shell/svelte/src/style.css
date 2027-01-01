@@ -169,7 +169,14 @@ main.reader .reader-error a {
 .reader.navigation-pending > .reader-review { grid-row: 2; }
 .reader.agent-missing.navigation-pending > .reader-review { grid-row: 3; }
 .reader-surface .header-feedback { bottom: var(--st-spacing-4); }
-.header-feedback { z-index: 31; }
+.header-feedback {
+  z-index: 31;
+  display: grid;
+  gap: var(--st-spacing-2);
+  max-width: min(42rem, calc(100vw - 2 * var(--st-spacing-4)));
+}
+.outbox-title { font-weight: 600; }
+.outbox-text { white-space: pre-wrap; }
 
 .share-body { display: grid; gap: var(--st-spacing-4); }
 .share-form {
