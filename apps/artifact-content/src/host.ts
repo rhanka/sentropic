@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createContentHandler, isServiceWorkerRequest, type ContentHandlerDeps } from '@sentropic/artifacts/content/handler';
 import { contentHeaders, GRANT_COOKIE_NAME, grantCookie, parseGrantCookie, type ContentMode } from '@sentropic/artifacts/content/headers';
 import { CONTENT_GRANT_TTL_SECONDS, type ContentGrantClaims, type GrantSigner, type TicketRecord } from '@sentropic/artifacts/content/grants';
@@ -7,7 +7,7 @@ import { SUPERVISOR_RELAY_PATH } from '../../../api/src/services/artifacts/live/
 import { LIVE_CONTROL_PATH, LIVE_FENCE_PATH, type LiveProxy } from './live';
 import type { SupervisorRelay } from './supervisor-relay';
 
-export interface ContentActivationInput { flowId: string; ticketId: string; nonce: string; targetOrigin: string }
+export interface ContentActivationInput { flowId: string; ticketId: string; nonce: string | readonly string[]; targetOrigin: string }
 export interface ContentHostOptions {
   baseDomain: string;
   enabled(): boolean;
@@ -29,11 +29,28 @@ export interface ContentHostOptions {
   getScriptHashes?: (filePath: string) => readonly string[] | undefined;
   live?: LiveProxy;
 }
-const NONCE_COOKIE = '__Host-artifacts_nonce';
-function nonceCookie(header: string | null) {
-  const values = (header ?? '').split(';').map(part => part.trim()).filter(part => part.startsWith(`${NONCE_COOKIE}=`));
-  const value = values[0]?.slice(NONCE_COOKIE.length + 1);
-  return values.length === 1 && value && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : undefined;
+const NONCE_COOKIE_PREFIX = '__Host-artifacts_nonce_';
+const NONCE_VALUE = /^[A-Za-z0-9_-]{43}$/;
+const NONCE_TAG = /^[0-9a-f]{16}$/;
+const nonceTag = (nonce: string) => createHash('sha256').update(nonce).digest('hex').slice(0, 16);
+const nonceCookieName = (nonce: string) => `${NONCE_COOKIE_PREFIX}${nonceTag(nonce)}`;
+function nonceCookies(header: string | null): readonly string[] | undefined {
+  const seen = new Set<string>();
+  const nonces: string[] = [];
+  for (const raw of (header ?? '').split(';')) {
+    const part = raw.trim();
+    if (!part.startsWith(NONCE_COOKIE_PREFIX)) continue;
+    const eq = part.indexOf('=');
+    if (eq === -1) return undefined;
+    const name = part.slice(0, eq);
+    const tag = name.slice(NONCE_COOKIE_PREFIX.length);
+    const value = part.slice(eq + 1);
+    if (seen.has(name)) return undefined;
+    seen.add(name);
+    if (!NONCE_TAG.test(tag) || !NONCE_VALUE.test(value) || nonceTag(value) !== tag) continue;
+    nonces.push(value);
+  }
+  return nonces.length > 0 ? nonces : undefined;
 }
 function json(status: number, value: unknown, headers: Record<string, string> = {}) {
   const body = JSON.stringify(value);
@@ -102,13 +119,13 @@ export function createContentHost(options: ContentHostOptions) {
     if (url.pathname === '/_reader/nonce' && request.method === 'GET') {
       if (request.headers.has('origin') && request.headers.get('origin') !== url.origin) return fail(403);
       const nonce = randomBytes(32).toString('base64url');
-      return json(200, { nonce }, { 'set-cookie': `${NONCE_COOKIE}=${nonce}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=60` });
+      return json(200, { nonce }, { 'set-cookie': `${nonceCookieName(nonce)}=${nonce}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=60` });
     }
     if (url.pathname === '/_reader/activate' && request.method === 'POST') {
       if (request.headers.get('origin') !== url.origin || request.headers.get('x-artifact-activation') !== '1' ||
         request.headers.get('content-type')?.split(';')[0] !== 'application/json') return fail(403);
-      const nonce = nonceCookie(request.headers.get('cookie'));
-      if (!nonce) return fail(403);
+      const nonces = nonceCookies(request.headers.get('cookie'));
+      if (!nonces) return fail(403);
       // Bounded streaming read; never allocate an unbounded activation body.
       const reader = request.body?.getReader();
       let body = '';
@@ -131,7 +148,9 @@ export function createContentHost(options: ContentHostOptions) {
       } catch { return fail(400); }
       try {
         // W3.a resolves the current app session and commits the package flow+ticket consume.
-        const consumed = await options.activate({ ...input, nonce, targetOrigin: url.origin });
+        const consumed = await options.activate({
+          ...input, nonce: nonces.length === 1 ? nonces[0]! : nonces, targetOrigin: url.origin,
+        });
         if (!consumed || consumed.ticketId !== input.ticketId ||
           (consumed.channel === 'stable' ? consumed.artifactId : consumed.releaseId) !== origin.id) return fail(403);
         const token = options.grants.issue(consumed);

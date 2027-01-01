@@ -12,7 +12,7 @@ The database role reads app authority/publication tables and uses the existing W
 
 ## Reader transport
 
-The content-origin browser bridge obtains a 32-byte nonce with `GET /_reader/nonce`, receiving JSON and a Secure, HttpOnly, host-only `__Host-artifacts_nonce` cookie (Strict, 60 seconds). It conveys the nonce to the trusted app UI through that UI's explicit browser bridge. This service emits no CORS permission. W4.c owns the browser UI/bridge; W3.e owns its cross-browser acceptance.
+The content-origin browser bridge obtains a 32-byte nonce with `GET /_reader/nonce`, receiving JSON and a Secure, HttpOnly, host-only `__Host-artifacts_nonce_<tag>` cookie (Strict, 60 seconds), where `<tag>` is the first 16 hexadecimal characters of the nonce's SHA-256 digest, so each nonce has its own cookie in the browser jar. It conveys the nonce to the trusted app UI through that UI's explicit browser bridge. This service emits no CORS permission. W4.c owns the browser UI/bridge; W3.e owns its cross-browser acceptance.
 
 The existing authenticated app reader-activation port issues a flow for the exact content origin and nonce. The content-origin bridge posts **only** `{flowId,ticketId}` to `/_reader/activate` with exact same Origin, JSON Content-Type, `X-Artifact-Activation: 1` and its nonce cookie. The runtime resolves subject/session/workspace from durable issuing state, then W3.a atomically rechecks current authority and consumes the flow/ticket. Only an acknowledged consume sets the upstream host-only grant cookie. Replay, expiry, wrong browser, revoked session and uncertain commit yield no cookie. Both reader endpoints additionally require `APP_ARTIFACT_READER_ENABLED=1` in the standalone process.
 

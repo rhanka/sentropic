@@ -166,7 +166,7 @@ export function createArtifactReaderActivation(options: {
   };
   return { ...authority,
     /** Resolve issuing authority through the package flow port, never package-owned SQL. */
-    async consumeForContentOrigin(input: Parameters<typeof authority.consume>[1]) {
+    async consumeForContentOrigin(input: Omit<Parameters<typeof authority.consume>[1], 'nonce'> & { nonce: string | readonly string[] }) {
       const request = Object.freeze({ ...input });
       const url = new URL(request.targetOrigin);
       if (url.protocol !== 'https:' || url.origin !== request.targetOrigin || url.port) return undefined;
@@ -190,8 +190,12 @@ export function createArtifactReaderActivation(options: {
       // Package peek enforces expiry and namespace generation before resolving subject/session.
       const flow = await (await storage(namespace)).flows.peek(request.flowId);
       if (!flow || flow.artifactId !== artifactId || flow.targetOrigin !== request.targetOrigin) return undefined;
+      const candidates = Array.isArray(request.nonce) ? request.nonce : [request.nonce];
+      const matched = candidates.find(candidate =>
+        typeof candidate === 'string' && /^[A-Za-z0-9_-]{43,128}$/.test(candidate) && digest(candidate) === flow.nonceDigest);
+      if (!matched) return undefined;
       return authority.consume({ tenantId: bound[0] as string, workspaceId: bound[1] as string,
-        subjectId: flow.subjectId, sessionId: flow.sessionId }, request);
+        subjectId: flow.subjectId, sessionId: flow.sessionId }, { ...request, nonce: matched });
     },
   };
 }

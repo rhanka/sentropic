@@ -161,7 +161,7 @@ describe('content browser activation transport', () => {
     const started = await bootstrap();
     expect(started.status).toBe(200);
     expect((await started.json()).nonce).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(started.headers.get('set-cookie')).toMatch(/^__Host-artifacts_nonce=.+; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=60$/);
+    expect(started.headers.get('set-cookie')).toMatch(/^__Host-artifacts_nonce_[0-9a-f]{16}=.+; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=60$/);
     const response = await activate();
     expect(response.status).toBe(204);
     expect(response.headers.get('set-cookie')).toContain('__Host-artifacts_grant=');
