@@ -32,16 +32,32 @@ afterEach(async () => {
 it.each([
   ['approved', 0, 'Mistral subscription connected.'],
   ['in session', 0, 'Mistral subscription connected.'],
-  ['refused', 1, 'Mistral sign-in could not be completed.'],
-  ['expired', 1, 'Mistral sign-in could not be completed.'],
-  ['deadline elapsed', 1, 'Mistral sign-in timed out.'],
+  ['refused', 1, 'Mistral refused the connection. Use /login to reconnect.'],
+  ['refused in French', 1, 'Mistral a refusé la connexion. Relancez /login.'],
+  ['expired', 1, 'The Mistral connection expired. Use /login to reconnect.'],
+  ['deadline elapsed', 1, 'The Mistral connection expired. Use /login to reconnect.'],
   ['cancelled', 1, 'Mistral sign-in cancelled.'],
-  ['network lost', 1, 'Mistral sign-in could not be completed.'],
-  ['key refused', 1, 'Mistral sign-in could not be completed.'],
+  ['network lost', 1, 'Network connection lost.'],
+  ['key refused', 1, 'Mistral did not accept the key.'],
+  ['busy', 1, 'Another request is running. Try again when the answer is finished.'],
+  ['interrupted save', 1, 'Mistral sign-in cancelled. A Mistral connection is saved.'],
+  ['failed save', 1, 'Mistral sign-in could not be completed. No Mistral connection is saved.'],
 ] as const)('handles subscription sign-in when %s', async (outcome, code, message) => {
   const terminal = desk = createDesk();
   let saved = PREVIOUS;
-  const importKey = vi.fn(async (key: string) => { saved = key; });
+  const expiry = '2035-01-02T03:04:05.000Z';
+  const importKey = vi.fn(async (key: string, signal?: AbortSignal) => {
+    if (outcome === 'busy') throw Object.assign(new Error(), { code: 'CONTROL-BUSY' });
+    if (outcome === 'failed save') { saved = ''; throw new Error(); }
+    saved = key;
+    if (outcome === 'interrupted save') {
+      terminal.interrupt();
+      signal?.throwIfAborted();
+    }
+  });
+  const accounts = vi.fn(async () => saved ? [{
+    providerId: 'mistral-key', accountId: 'synthetic-id', status: 'active', createdAt: expiry, updatedAt: expiry,
+  }] : []);
   const requested: string[] = [];
   const exchangeTokens: unknown[] = [];
   const checkedKeys: (string | undefined)[] = [];
@@ -55,7 +71,7 @@ it.each([
         expires_at: new Date(Date.now() + (outcome === 'deadline elapsed' ? -1 : 60_000)).toISOString() });
     }
     if (path.endsWith('/poll')) {
-      if (outcome === 'refused') return json({ status: 'denied', message: `${TOKEN} ${KEY}` });
+      if (outcome === 'refused' || outcome === 'refused in French') return json({ status: 'denied', message: `${TOKEN} ${KEY}` });
       if (outcome === 'expired') return json({ message: `${TOKEN} ${KEY}` }, 410);
       if (outcome === 'network lost') return request.socket.destroy();
       return json({ status: 'completed', exchange_token: TOKEN });
@@ -65,7 +81,7 @@ it.each([
       for await (const chunk of request) body.push(chunk);
       exchangeTokens.push(JSON.parse(Buffer.concat(body).toString()).exchange_token);
       if (outcome === 'cancelled') terminal.interrupt();
-      return json({ api_key: KEY });
+      return json({ api_key: KEY, expires_at: expiry });
     }
     if (path === '/v1/models') {
       checkedKeys.push(request.headers.authorization);
@@ -87,29 +103,174 @@ it.each([
   }) satisfies typeof fetch);
   const logs = [vi.spyOn(console, 'log'), vi.spyOn(console, 'info'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')];
   const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
-    importKey, accounts: async () => [], ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+    importKey, accounts, removeKey: async () => {}, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
   } });
-  terminal.parts = { models: { ...models, models: async () => [row('mistral-a', 'mistral')] } };
+  terminal.parts = {
+    ...(outcome === 'refused in French' ? { env: { LANG: 'fr_CA' } } : {}),
+    models: { ...models, models: async () => [row('mistral-a', 'mistral')],
+      find: async () => row('mistral-a', 'mistral', 'answers') },
+  };
 
   if (outcome === 'in session') {
     terminal.typed = ['', '/login', 'hello', '/exit'];
     expect(await terminal.run()).toBe(code);
     expect(terminal.did).toContain('mistral-a <- hello');
+    expect(terminal.did).toContain('use mistral-a');
   } else {
     expect(await terminal.run('login')).toBe(code);
     expect(terminal.prompts).toEqual([]);
   }
   expect(terminal.out).toContain(message);
-  if (outcome !== 'deadline elapsed') expect(terminal.out).toContain(BROWSER);
+  if (outcome !== 'deadline elapsed') {
+    expect(terminal.out).toContain(BROWSER);
+    expect(terminal.out).toMatch(outcome === 'refused in French' ? /dans les \d+ s\. Ctrl-C/ : /within \d+s\. Ctrl-C/);
+  }
   if (code === 0 || outcome === 'key refused') {
     expect(requested).toEqual([SIGN_IN, `${SIGN_IN}/fake/poll`, `${SIGN_IN}/fake/exchange`, '/v1/models']);
     expect(exchangeTokens).toEqual([TOKEN]);
     expect(checkedKeys).toEqual([`Bearer ${KEY}`]);
   }
-  expect(saved).toBe(code === 0 ? KEY : PREVIOUS);
-  expect(importKey).toHaveBeenCalledTimes(code === 0 ? 1 : 0);
+  const attemptedSave = code === 0 || ['busy', 'interrupted save', 'failed save'].includes(outcome);
+  expect(saved).toBe(code === 0 || outcome === 'interrupted save' ? KEY : outcome === 'failed save' ? '' : PREVIOUS);
+  expect(importKey).toHaveBeenCalledTimes(Number(attemptedSave));
+  if (attemptedSave) expect(importKey).toHaveBeenCalledWith(KEY, expect.any(AbortSignal), expiry);
+  expect(accounts).toHaveBeenCalledTimes(Number(attemptedSave && code !== 0));
   const outputs = JSON.stringify([terminal.out, terminal.answer, terminal.prompts, terminal.did,
     terminal.records, terminal.instructions, logs.map((log) => log.mock.calls)]);
   expect(outputs).not.toContain(KEY);
   expect(outputs).not.toContain(TOKEN);
+});
+
+it.each([
+  ['logout', 'yes', true],
+  ['logout', '', false],
+  ['logout', 'no', false],
+  ['/logout', 'yes', true],
+] as const)('asks for confirmation once before %s with %j', async (command, answer, confirmed) => {
+  const terminal = desk = createDesk();
+  terminal.typed = command === '/logout' ? ['', command, answer, '/exit'] : [answer];
+  const code = command === '/logout' ? await terminal.run() : await terminal.run(command);
+  expect(code).toBe(confirmed ? 0 : 1);
+  expect(terminal.prompts.filter(prompt => prompt.includes('Disconnect Mistral'))).toHaveLength(1);
+  expect(terminal.did.filter(action => action === 'remove Mistral key')).toHaveLength(Number(confirmed));
+  expect(terminal.out.includes('Mistral disconnected.')).toBe(confirmed);
+});
+
+it.each([
+  ['English', {}, 'The Mistral connection is saved, but already expired. Use /login to reconnect.', 'Mistral subscription connected.'],
+  ['French', { LANG: 'fr_CA' }, 'La connexion à Mistral est enregistrée, mais déjà expirée. Relancez /login.', 'Abonnement Mistral connecté.'],
+] as const)('warns in %s when a saved subscription key is already expired', async (_language, env, expected, connected) => {
+  const terminal = desk = createDesk();
+  const expiredAt = '2000-01-01T00:00:00.000Z';
+  const importKey = vi.fn(async () => {});
+  server = createServer((request, response) => {
+    const path = request.url ?? '';
+    const json = (body: object) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    if (path === SIGN_IN) {
+      return json({ process_id: 'fake', sign_in_url: BROWSER, poll_url: `https://console.mistral.ai${SIGN_IN}/fake/poll`,
+        expires_at: new Date(Date.now() + 60_000).toISOString() });
+    }
+    if (path.endsWith('/poll')) return json({ status: 'completed', exchange_token: TOKEN });
+    if (path.endsWith('/exchange')) return json({ api_key: KEY, expires_at: expiredAt });
+    if (path === '/v1/models') return json({ data: [] });
+    return response.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Fake Mistral server did not listen');
+  vi.stubGlobal('fetch', ((url, init) => {
+    const target = new URL(String(url));
+    return nativeFetch(`http://127.0.0.1:${address.port}${target.pathname}`, init);
+  }) satisfies typeof fetch);
+  const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
+    importKey, accounts: async () => [], removeKey: async () => {}, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+  } });
+  terminal.parts = { env, models };
+  expect(await terminal.run('login')).toBe(1);
+  expect(importKey).toHaveBeenCalledWith(KEY, expect.any(AbortSignal), expiredAt);
+  expect(terminal.out).toContain(expected);
+  expect(terminal.out).not.toContain(connected);
+});
+
+it.each([
+  ['removed despite error', false, 'none', 'Mistral sign-out failed. No Mistral connection is saved.'],
+  ['still saved', false, 'active', 'Mistral sign-out failed. A Mistral connection is saved.'],
+  ['busy while saved', true, 'active', 'Another request is running. Try again when the answer is finished. A Mistral connection is saved.'],
+  ['unverifiable state', false, 'error', 'Mistral sign-out failed. Could not verify the saved connection.'],
+] as const)('re-checks saved accounts after a failed sign-out (%s)', async (_case, busy, state, expected) => {
+  const terminal = desk = createDesk();
+  const active = { providerId: 'mistral-key', accountId: 'synthetic-id', status: 'active' as const,
+    createdAt: '2035-01-02T03:04:05.000Z', updatedAt: '2035-01-02T03:04:05.000Z' };
+  let calls = 0;
+  const accounts = vi.fn(async () => {
+    if (calls++ === 0) return [active];
+    if (state === 'error') throw new Error('unreachable');
+    return state === 'none' ? [] : [active];
+  });
+  const removeKey = vi.fn(async () => {
+    throw busy ? Object.assign(new Error(), { code: 'CONTROL-BUSY' }) : new Error();
+  });
+  const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
+    importKey: async () => {}, accounts, removeKey, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+  } });
+  terminal.typed = ['yes'];
+  terminal.parts = { models };
+  expect(await terminal.run('logout')).toBe(1);
+  expect(removeKey).toHaveBeenCalledTimes(1);
+  expect(accounts).toHaveBeenCalledTimes(2);
+  expect(terminal.out).toContain(expected);
+  expect(terminal.out).not.toContain('Mistral disconnected.');
+});
+
+it.each([['logout'], ['/logout']] as const)('reports no saved connection and exits cleanly for %s', async (command) => {
+  const terminal = desk = createDesk();
+  const removeKey = vi.fn(async () => {});
+  const accounts = vi.fn(async () => []);
+  const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
+    importKey: async () => {}, accounts, removeKey, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+  } });
+  terminal.typed = command === '/logout' ? ['', command, '/exit'] : [];
+  terminal.parts = { models: { ...models, models: async () => [row('mistral-a', 'mistral')], find: async () => row('mistral-a', 'mistral') } };
+  expect(command === '/logout' ? await terminal.run() : await terminal.run(command)).toBe(0);
+  expect(accounts).toHaveBeenCalledTimes(1);
+  expect(removeKey).not.toHaveBeenCalled();
+  expect(terminal.prompts.filter(prompt => prompt.includes('Disconnect Mistral'))).toEqual([]);
+  expect(terminal.out).toContain('No Mistral connection is saved.');
+  expect(terminal.out).not.toContain('Mistral disconnected.');
+});
+
+it('ignores an unreadable sign-in expiry date and keeps the five-minute deadline', async () => {
+  const terminal = desk = createDesk();
+  const importKey = vi.fn(async () => {});
+  server = createServer((request, response) => {
+    const path = request.url ?? '';
+    const json = (body: object) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    if (path === SIGN_IN) {
+      return json({ process_id: 'fake', sign_in_url: BROWSER, poll_url: `https://console.mistral.ai${SIGN_IN}/fake/poll`,
+        expires_at: 'not-a-date' });
+    }
+    if (path.endsWith('/poll')) return json({ status: 'completed', exchange_token: TOKEN });
+    if (path.endsWith('/exchange')) return json({ api_key: KEY, expires_at: '2035-01-02T03:04:05.000Z' });
+    if (path === '/v1/models') return json({ data: [] });
+    return response.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Fake Mistral server did not listen');
+  vi.stubGlobal('fetch', ((url, init) => {
+    const target = new URL(String(url));
+    return nativeFetch(`http://127.0.0.1:${address.port}${target.pathname}`, init);
+  }) satisfies typeof fetch);
+  const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
+    importKey, accounts: async () => [], removeKey: async () => {}, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+  } });
+  terminal.parts = { models };
+  expect(await terminal.run('login')).toBe(0);
+  expect(terminal.out).toContain(BROWSER);
+  const seconds = Number(/within (\d+)s\. Ctrl-C/.exec(terminal.out)?.[1]);
+  expect(seconds).toBeGreaterThan(290);
+  expect(seconds).toBeLessThanOrEqual(300);
+  expect(terminal.out).toContain('Mistral subscription connected.');
 });

@@ -1,4 +1,5 @@
 import { isClaudeFrame } from "../../../../../trunk/claude-change.js";
+import { PHONE_CALL_ID } from "../../../../../trunk/index.js";
 /**
  * LH-07 outbound trunk client.
  *
@@ -47,6 +48,8 @@ import {
   type RunnerAuthorityStoreOptions
 } from "./runner-authority-store.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
+import type { PhoneDesk } from "./phone.js";
+import type { Revoked } from "./share-all.js";
 import type { RemoteRunnerAuthorityIds } from "./authority-ids.js";
 import { clearQualifiedClockAnchor, publishQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import {
@@ -174,6 +177,7 @@ const BACKOFF_BASE_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
 
+const SITE_ENDED = "v1-timebox-expired";
 const DEFINITIVE_AUTH_ERRORS = new Set([
   "unknown-enrolment",
   "enrolment-revoked",
@@ -234,6 +238,7 @@ export interface TrunkCatalogueSource {
   setInstanceStatus(instanceId: string, status: "live" | "revoked"): void;
   /** Sids whose share is currently admitted; null when unreadable. Absent sources do not filter. */
   currentShareSids?(): readonly string[] | null;
+  readonly revoked?: Revoked;
 }
 
 export interface TrunkChannelContext {
@@ -408,6 +413,8 @@ export interface TrunkClientOptions {
   readonly clock: TrunkClock;
   readonly random?: () => number;
   readonly catalogue: TrunkCatalogueSource;
+  /** Answers an authorized phone. Absent: its calls are ignored. */
+  readonly phone?: PhoneDesk;
   readonly terminalConsumer?: TrunkTerminalConsumer;
   /**
    * BRIEF §8: the native host's authorization for every PTY effect, carried so
@@ -676,7 +683,7 @@ interface ActiveConnectionState {
   lastPongAt: number;
   pingTimer: unknown;
   pongTimer: unknown;
-  wakeLoss?: "pong-timeout" | "sync-timeout" | "clock-discontinuity" | "broker-superseded";
+  wakeLoss?: "pong-timeout" | "sync-timeout" | "clock-discontinuity" | "broker-superseded" | typeof SITE_ENDED;
   livenessTimer: unknown;
   killWatchdogTimer: unknown;
   syncDeadlineTimer: unknown;
@@ -1309,6 +1316,7 @@ export class TrunkClient {
       env: this.#opts.nodeKeyOptions?.env ?? this.#resolveEnv() });
     return new PairingRenewal({
       clock: this.#opts.clock, boot: () => this.#bootNowMs(), random: this.#random,
+      pausesAtSiteEnd: !!this.#opts.automatic,
       renew: async (signal, force, checkStepUp) => {
         const pairedKey = () => {
           const key = this.#loadKey(this.#resolveEnv());
@@ -1405,7 +1413,7 @@ export class TrunkClient {
   }
 
   #expiryReason(): RenewalReason {
-    return this.#siteTimebox ? "v1-timebox-expired" : "enrolment-hard-expired";
+    return this.#siteTimebox && !this.#opts.automatic ? "v1-timebox-expired" : "enrolment-hard-expired";
   }
 
   #attemptConnect(early = false): { readonly ok: boolean; readonly reason?: string; readonly requiresEnrolment?: boolean } {
@@ -1669,7 +1677,7 @@ export class TrunkClient {
 
     const decoded = this.#opts.contract.decodeFrame(frame);
     if (!decoded.ok) {
-      if (conn.phase === "ready" && decoded.code === "invalid-claude-frame" &&
+      if ((decoded.code === "invalid-phone-record" || (conn.phase === "ready" && decoded.code === "invalid-claude-frame")) &&
           decoded.discardedSequence === conn.expectedInboundSeq) {
         conn.expectedInboundSeq += 1;
         return;
@@ -1710,7 +1718,12 @@ export class TrunkClient {
 
     // A hard-expired notice on a bound link ends authority immediately.
     // Read the rest of the same batch for a kill before ending the worker.
-    if (rec.t === "enrol.lifecycle" && rec.kind === "hard-expired") {
+    // The pairing has its own end, so an automatic worker drains and dials again.
+    if (rec.t === "enrol.lifecycle" && rec.kind === "hard-expired" && this.#opts.automatic) {
+      if (!conn.authority) return this.#handleConnectionLoss(conn, SITE_ENDED, true);
+      if (!this.#fenceIfExpired(conn)) this.#beginDrain(conn);
+      conn.wakeLoss ??= SITE_ENDED;
+    } else if (rec.t === "enrol.lifecycle" && rec.kind === "hard-expired") {
       this.#hardDeadlineBootMs = 0;
       if (!conn.authority) return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
     }
@@ -1781,6 +1794,9 @@ export class TrunkClient {
       }
       return;
     }
+
+    // Consumed in every phase. Answered only on a ready link.
+    if (rec.t === "x-phone") return this.#onPhone(conn, rec as unknown as Record<string, unknown>);
 
     // A probe accepts only the hello, the answer or a handshake refusal.
     if (rec.t.startsWith("x-") && !conn.queryWait) {
@@ -2024,7 +2040,7 @@ export class TrunkClient {
     }
     // An explicit expiry answers this attempt. Only a lost auth reply
     // leaves the broker's admission uncertain for the full hold-off.
-    const retryable = code === "challenge-expired" || err.retryable || SITE_STATE_REFUSALS.has(code);
+    const retryable = code === "challenge-expired" || (code === SITE_ENDED && !!this.#opts.automatic) || err.retryable || SITE_STATE_REFUSALS.has(code);
     if (!retryable || DEFINITIVE_AUTH_ERRORS.has(code)) {
       const at = this.#opts.clock.now();
       if (this.#pairing) this.#renewalFailure = renewalReason(code);
@@ -2747,6 +2763,21 @@ export class TrunkClient {
     }
   }
 
+  #onPhone(conn: ActiveConnectionState, rec: Record<string, unknown>): void {
+    const live = () => this.#activeConn === conn && !this.#terminalStopped && !conn.closed && !conn.draining &&
+      conn.phase === "ready" && !conn.queryWait && !conn.catalogueInvalid;
+    const { ch, q, body } = rec;
+    if (!live() || ch !== 0 || typeof q !== "string" || !PHONE_CALL_ID.test(q) || Object.keys(rec).length !== 6) return;
+    void this.#opts.phone?.({
+      conn,
+      refusal: () => !this.#opts.automatic ? "automatic" :
+        !live() || !conn.authority || !this.#mayServeAutomatically(conn) ? "blocked" :
+        this.#pairing?.pairingEnded ? "pair-ended" :
+        !this.#fenced(conn) && this.#pairing?.canProve() && !this.#pairing.stepUpRequired ? undefined : "blocked",
+      send: (answer, current) => live() && this.#sendRecord(conn, { t: "x-phone-result", ch: 0, q, body: answer }, current)
+    }, body);
+  }
+
   #mayServeAutomatically(conn: ActiveConnectionState): boolean {
     return !this.#opts.automatic || (conn.clockQualified === true && this.#opts.automatic.selected());
   }
@@ -3169,7 +3200,7 @@ export class TrunkClient {
     const at = this.#opts.clock.now();
     this.#persistStatus({
       state,
-      reason: state === "hard-expired" && this.#siteTimebox ? "v1-timebox-expired" : reason,
+      reason: state === "hard-expired" && this.#siteTimebox && !this.#opts.automatic ? "v1-timebox-expired" : reason,
       ...(conn?.linkGeneration !== undefined ? { linkGeneration: conn.linkGeneration } : {}),
       updatedAt: at
     });

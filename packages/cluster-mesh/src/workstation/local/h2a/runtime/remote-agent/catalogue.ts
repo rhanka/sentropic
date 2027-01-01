@@ -78,7 +78,7 @@ export function containsForbiddenLocalField(value: unknown): boolean {
   return containsKey(value) !== null;
 }
 
-function collectLocalLeakValues(session: H2ASession, socketPath?: string): Set<string> {
+export function collectLocalLeakValues(session: H2ASession, socketPath?: string): Set<string> {
   const blocked = new Set<string>();
   const add = (value: string | undefined): void => {
     if (typeof value === "string" && value.length > 0) {
@@ -201,7 +201,7 @@ function hasLeakPattern(value: string, localValues?: ReadonlySet<string>): boole
   return false;
 }
 
-function sanitizeCatalogueLabel(
+export function sanitizeCatalogueLabel(
   value: string | undefined,
   localValues?: ReadonlySet<string>
 ): string | undefined {

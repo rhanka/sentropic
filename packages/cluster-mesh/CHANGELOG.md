@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.61.0
+
+- The owner can share sessions again from a phone: a passkey registered with the code of `autostart` signs the exact list shown. A withdrawal of these shares needs no key.
+- `h2a remote status` shows the fingerprint of the phone key.
+- `@simplewebauthn/server` becomes a dependency.
+- The account reader belongs to cluster-mesh alone: `cluster-mesh accounts` and its own MCP server `cluster-mesh accounts mcp` serve it. The h2a server no longer lists or answers `cluster_mesh_accounts`.
+- The `comments` and `feedbacks` modules accept cluster-mesh 0.61.
+
+## 0.60.0
+
+- Remote runs as a user service of its own, `sentropic-remote`. `sentropic-mesh` no longer runs or lists it. Run `h2a remote autostart --confirm autostart` once after installing the unit: a former choice is not carried over.
+- `autostart` saves the pairing of a running agent when none is saved, replaces an agent started by hand while keeping its shares, and opens Remote again after `down`, even an interrupted one, with no share. If a step fails, the former state stays. It accepts the Remote sites of Sentropic only.
+- `autostart` shows a permission code: ten characters, one use, 14 days. It authorizes one phone, whose key then lists and shares the sessions of the workstation; `h2a remote status` shows the fingerprint of that key. It also shows the name of a pairing it saved, and says when Remote returns at login only.
+- A returned share keeps every right it had, answers to question cards included. The end date of a site only pauses an automatic agent.
+- `h2a remote status` shows the version, the start time and the site of the agent, and how many shares came back.
+- `accounts` reads the present answers of agy, Claude Code and Codex. A reading that fails says why in a few words. The MCP tool is named `cluster_mesh_accounts`.
+- `stp logout` and `/logout` remove the Mistral account of this workstation after a confirmation. Sign-in says what went wrong, and when a key expires.
+- Accept auth-hono 0.20 and auth-ui 0.10 as optional peers.
+- The `comments` and `feedbacks` modules accept cluster-mesh 0.60.
+
 ## 0.59.0
 
 - The `stp` workstation host launches from h2a. It uses a private llm-gateway

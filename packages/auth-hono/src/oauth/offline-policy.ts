@@ -41,7 +41,7 @@ export const isCurrentOfflineGrantAuthorized = async (ports: AuthHonoPorts,
   if (!user || !(await ports.accountPolicy.canAuthenticate(user, ports.clock.now())).allowed) return false;
   if (sealed.tenantId && (!ports.tenant ||
       !(await ports.tenant.isApprovedMember(sealed.userId, sealed.tenantId)))) return false;
-  const grant = await ports.consentStore?.getGrant(sealed.userId, sealed.clientId, sealed.tenantId ?? undefined);
+  const grant = await ports.consentStore?.getGrant(sealed.userId, sealed.clientId, sealed.tenantId ?? undefined, sealed.resource ?? null);
   return hasOfflineCoverage(grant ?? null, {
     issuer, offlineGrantId: sealed.offlineGrantId, scope: sealed.scope, resource: sealed.resource ?? null,
   });

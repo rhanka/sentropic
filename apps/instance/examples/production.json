@@ -33,7 +33,6 @@
         "REMOTE_OWNER_USER_ID": "example-owner",
         "REMOTE_AUTH_ALLOWED_USER_IDS": "example-owner",
         "REMOTE_PINNED_NODE_ID": "example-node",
-        "REMOTE_V1_EXPIRES_AT": "2000-01-01T00:00:00Z",
         "REMOTE_UTC_ERROR_BOUND_MS": "100",
         "REMOTE_OIDC_ISSUER": "https://identity.example.org",
         "REMOTE_OIDC_CLIENT_ID": "example-broker"

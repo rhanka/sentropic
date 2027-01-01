@@ -33,7 +33,8 @@ describe('module registry', () => {
     ['0.19.0', true],
     ['0.19.6', true],
     ['0.19.9', true],
-    ['0.20.0', false],
+    ['0.20.0', true],
+    ['0.21.0', false],
   ] as const)('should enforce the qualified auth-hono boundary for %s (%s)', async (version, admitted) => {
     tree.install('app', fakeMesh('mesh'));
     tree.install('app', fakeGateway('gateway'));
@@ -47,11 +48,12 @@ describe('module registry', () => {
     }
   });
 
-  it('should admit auth-hono 0.19.0 in the catalog range and refuse 0.14.x/0.20.0', () => {
+  it('should admit auth-hono 0.19 and 0.20 in the catalog range', () => {
     expect(satisfiesRange('0.19.0', AUTH_HONO_RANGE)).toBe(true);
     expect(satisfiesRange('0.14.9', AUTH_HONO_RANGE)).toBe(false);
     expect(satisfiesRange('0.14.0', AUTH_HONO_RANGE)).toBe(false);
-    expect(satisfiesRange('0.20.0', AUTH_HONO_RANGE)).toBe(false);
+    expect(satisfiesRange('0.20.0', AUTH_HONO_RANGE)).toBe(true);
+    expect(satisfiesRange('0.21.0', AUTH_HONO_RANGE)).toBe(false);
   });
 
   it('should admit jose 5 and 6 in the catalog range, matching the npm peer (N5)', () => {
@@ -109,7 +111,7 @@ describe('module registry', () => {
   });
 
   it('should refuse the next unqualified comments leaf minor before evaluation', async () => {
-    tree.install('app', { name: '@sentropic/cluster-mesh', version: '0.60.0', exports: {
+    tree.install('app', { name: '@sentropic/cluster-mesh', version: '0.62.0', exports: {
       './comments': { source: moduleSource('comments', ['createCommentsModule', 'createCommentsPostgresStorage']) },
     } });
     await expect(registry().load('comments')).rejects.toMatchObject({
@@ -138,7 +140,9 @@ describe('module registry', () => {
     ['0.57.1', true],
     ['0.58.0', true],
     ['0.59.0', true],
-    ['0.60.0', false],
+    ['0.60.0', true],
+    ['0.61.0', true],
+    ['0.62.0', false],
   ] as const)('should enforce the qualified feedbacks boundary for %s (%s)', async (version, admitted) => {
     tree.install('app', { name: '@sentropic/cluster-mesh', version, exports: {
       './feedbacks': { source: moduleSource('feedbacks', [

@@ -22,7 +22,7 @@ import { invalidateRunnerAuthority, readBootMs } from "./runner-authority-store.
 import type { QualifiedClockSampler, QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import { clearRemoteControlKillFlag, readRemoteControlKillFlag, retireRunnerAuthority } from "./service.js";
-import { disableRemoteControlServing, enableRemoteControlServing, stopStamp } from "./serving-state.js";
+import { disableRemoteControlServing, enableRemoteControlServing, readRemoteControlServingState, stopStamp } from "./serving-state.js";
 import { canResumeShares, readShareAllowlist, readShareOptIn, revokeAllShareOptIns } from "./share-allowlist.js";
 import { readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
 import { createShareRevocationController, type ShareRevocationController } from "./share-revocation.js";
@@ -42,6 +42,8 @@ import {
   type TrunkLinkTerminationCause,
   type TrunkTerminalConsumer
 } from "./trunk-client.js";
+import { listedRemoteOrigin } from "../../../../../remote/tiers.js";
+import { createPhoneDesk } from "./phone.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 import type { CatalogueClock } from "./catalogue-watch.js";
 
@@ -608,8 +610,17 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     runnerIncarnation = token;
     invalidateRunnerAuthority({ ...options });
     stopped = null;
+    const origin = listedRemoteOrigin(enrolment);
     client = new TrunkClient({
       automatic: options.automatic,
+      phone: origin === undefined ? undefined : createPhoneDesk({
+        root: options.root, configDir: options.configDir, env, clock, origin, scope: pairingScope(enrolment), revokeSession,
+        bootNowMs: () => readBootMs(options),
+        serving: () => runnerIncarnation === token && lock?.held() === true && readRemoteControlServingState(options.root).serving &&
+          options.automatic?.verify(enrolment) === true,
+        // A source that cannot tell counts every session as revoked.
+        revoked: (owner, presences) => catalogue.revoked?.(owner, presences) ?? true
+      }),
       root: options.root,
       env,
       enrolment,

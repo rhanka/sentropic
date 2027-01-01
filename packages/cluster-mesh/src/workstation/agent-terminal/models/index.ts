@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
+import type { AccountPublic } from '@sentropic/llm-mesh/enrollment';
 import type { ModelAccess, ModelRow } from '../types.js';
-import { TEXTS } from '../terminal/texts.js';
+import { accountNotice, connectionText, TEXTS } from '../terminal/texts.js';
 import { createGateway, ModelProblem, type Gateway, type GatewayOptions } from './gateway.js';
 
 export interface Models extends ModelAccess {
   find(id: string): Promise<ModelRow | null>;
-  importKey(apiKey: string, signal?: AbortSignal): Promise<void>;
+  accounts?(): Promise<readonly AccountPublic[]>;
+  importKey(apiKey: string, signal?: AbortSignal, expiresAt?: string): Promise<void>;
+  removeKey(): Promise<void>;
 }
 
 export interface ModelsOptions extends GatewayOptions {
@@ -22,7 +25,7 @@ async function inventoryAt(url: string, headers: Record<string, string>, source:
   try {
     signal?.throwIfAborted();
     const response = await fetch(url, { headers, redirect: 'error', signal: request.signal })
-      .catch(() => { throw new ModelProblem(`${TEXTS.modelsUnreadable} Could not reach ${source}.`); });
+      .catch(() => { throw Object.assign(new ModelProblem(`${TEXTS.modelsUnreadable} Could not reach ${source}.`), { code: 'network' }); });
     if (response.status === 401 || response.status === 403) {
       throw new KeyRefused(`${source} refused the credentials (HTTP ${response.status}).`);
     }
@@ -38,22 +41,41 @@ async function inventoryAt(url: string, headers: Record<string, string>, source:
 
 export function createModels(options: ModelsOptions): Models {
   const gateway = options.gateway ?? createGateway(options);
+  const savedState = async (words: ReturnType<typeof connectionText>) => {
+    const accounts = await gateway.accounts().catch(() => null);
+    return !accounts ? words.saveUnknown : accountNotice(accounts[0], words, words.saveNone);
+  };
   const models: Models = {
     ensure: () => gateway.ensure(),
     stop: () => gateway.stop(),
-    async importKey(apiKey, signal) {
+    accounts: () => gateway.accounts(),
+    async removeKey() {
+      try {
+        await gateway.removeKey();
+      } catch (cause) {
+        const words = connectionText();
+        throw new ModelProblem(`${connectionFailure(cause, { ...words, failed: words.removeFailed })} ${await savedState(words)}`, { cause });
+      }
+    },
+    async importKey(apiKey, signal, expiresAt) {
       const key = apiKey.trim();
       if (!/^[!-~]{1,4096}$/.test(key)) throw new KeyRefused('Invalid Mistral API key.');
       // The gateway catalog reflects routing policy, so verify the key with Mistral before saving it.
       await inventoryAt('https://api.mistral.ai/v1/models', { authorization: `Bearer ${key}` }, 'Mistral', signal);
       signal?.throwIfAborted();
-      if (signal) await gateway.importKey(key, signal);
-      else await gateway.importKey(key);
+      try {
+        await gateway.importKey(key, signal, expiresAt);
+        signal?.throwIfAborted();
+      } catch (cause) {
+        const words = connectionText();
+        throw new ModelProblem(`${connectionFailure(cause, words)} ${await savedState(words)}`, { cause });
+      }
     },
     async models() {
       const { directModels, MISTRAL_TRANSPORT, directToolCalls } = await import('./policy.js');
       const accounts = await gateway.accounts();
       const account = accounts.find(({ providerId }) => providerId === MISTRAL_TRANSPORT);
+      const words = connectionText();
       let needsKey = !account || account.status === 'reauth_required';
       const inventory = new Set<string>();
       if (account && !needsKey) {
@@ -71,13 +93,22 @@ export function createModels(options: ModelsOptions): Models {
         id: modelId, provider: providerId, contextWindow: capabilities.contextWindowTokens ?? 128_000,
         maxOutput: capabilities.maxOutputTokens ?? null,
         ...(inventory.has(modelId) ? { state: directToolCalls(capabilities.tools.support) ? 'ready' : 'answers' }
-          : needsKey ? { state: 'login', note: TEXTS.keyNeeded } : { state: 'down',
+          : needsKey ? { state: 'login', note: accountNotice(account, words, TEXTS.keyNeeded, words.refused) } : { state: 'down',
             note: account?.status === 'cooldown' ? TEXTS.keyCooldown : TEXTS.notOffered }),
       }));
     },
     async find(id) { return (await models.models()).find((row) => row.id === id) ?? null; },
   };
   return models;
+}
+
+export function connectionFailure(error: unknown, words: ReturnType<typeof connectionText>) {
+  if (error instanceof KeyRefused) return words.keyRefused;
+  if (error === words.cancelled || error === words.expired) return error;
+  const code = (error as { code?: string } | null)?.code;
+  if (code === 'CONTROL-BUSY') return words.busy;
+  if (code === 'network' || code === 'expired' || code === 'refused') return words[code];
+  return words.failed;
 }
 
 export { ModelProblem } from './gateway.js';

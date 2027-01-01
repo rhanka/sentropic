@@ -42,6 +42,7 @@ import {
   type RemoteRunnerRecordOptions,
   type RunnerSelfSignalRefusal
 } from "./runner-control.js";
+import type { ManualAgent } from "./legacy-pairing.js";
 import { liveRunnerIdentity, removeDeadRunnerLock } from "./runner-lock.js";
 import { disableRemoteControlServing, readRemoteControlServingState } from "./serving-state.js";
 import { drainHandoffs } from "../../../../conversation/handoff.js";
@@ -249,6 +250,30 @@ export async function stopDetachedRunner(
   };
 }
 
+/** The locks a worker writes its state under. */
+const stateLocks = (options: RemoteRunnerRecordOptions & { readonly root: string }): string[] => [
+  resolveExclusionsLockPath(options),
+  remoteControlLockPath(options.root),
+  join(dirname(linkStatusFilePath(options.root)), ".lock")
+];
+
+/**
+ * End a worker started by hand so that the service can take its place. A stop would withdraw the
+ * shares, so this ends it between two writes, as a crash would: its grants stay as they are.
+ */
+export async function endManualAgent(
+  options: RemoteRunnerRecordOptions & { readonly root: string }, agent: ManualAgent
+): Promise<boolean> {
+  const record = readRemoteRunnerRecord(options);
+  const target = resolveDetachedRunnerIdentity(options, record);
+  if (!record || target?.token !== agent.token || refuseSelfSignal(agent.pid) !== null) return false;
+  const locks = stateLocks(options);
+  const sent = await signalBetweenWrites(target, locks, () => agent.current() && killRunnerWorkerProcessGroup(agent.pid));
+  if (sent === false || !await endedWithin(target, REMOTE_RUNNER_DEATH_WAIT_MS)) return false;
+  cleanUpEndedRunner({ ...options, reason: "replaced", commitLocalStateOnly: true }, agent.pid, record.runnerId, locks);
+  return true;
+}
+
 async function stopWorker(
   options: StopDetachedRunnerOptions, worker: LockIdent | null | undefined, originalRunnerId: string | undefined
 ): Promise<StopDetachedRunnerResult> {
@@ -291,11 +316,7 @@ async function stopWorker(
     return { stopped: true, via: "socket", response };
   }
   const { fallbackSignal } = options;
-  const locks = [
-    resolveExclusionsLockPath(options),
-    remoteControlLockPath(options.root),
-    join(dirname(linkStatusFilePath(options.root)), ".lock")
-  ];
+  const locks = stateLocks(options);
   const signalled = await signalBetweenWrites(target, locks, () => {
     const latest = readRemoteRunnerRecord(options);
     if (latest?.runnerId !== record.runnerId || latest.pid !== pid) return false;

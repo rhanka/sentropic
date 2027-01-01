@@ -96,8 +96,8 @@ host, both issued by cert-manager with `letsencrypt-prod` DNS-01.
   Activation fails closed without clock evidence. The platform receipt must confirm
   the synchronization source on every eligible node, root distance at or below
   the approved bound and continuous monitoring.
-- `REMOTE_V1_EXPIRES_AT` is intentionally unset. The receipt issues it for each
-  deployment, at most 14 days ahead, together with the owner, the workstation id and
+- `REMOTE_V1_EXPIRES_AT` is intentionally unset: the site has no end. The receipt may
+  issue one, at most 14 days ahead, together with the owner, the workstation id and
   the clock bound. Each issue renders a new immutable ConfigMap and a new Deployment
   reference (`../README.md`, "Configuration issued at activation"); apply the migration before the rollout in that
   render and never edit an applied ConfigMap.
@@ -131,7 +131,7 @@ host, both issued by cert-manager with `letsencrypt-prod` DNS-01.
   ``Path(`/trunk/v1`)``, ``Path(`/ws/v1`)`` (both with the
   `remote-trunk-no-compression` middleware), ``PathPrefix(`/auth/`)``,
   ``Path(`/api/v1/kill`)``, ``Path(`/api/v1/reactivate`)``,
-  ``PathPrefix(`/api/v1/chat/`)``,
+  ``PathPrefix(`/api/v1/chat/`)``, ``Path(`/api/v1/phone`)``,
   ``Path(`/api/v1/quarantine/recover`)``, ``PathPrefix(`/enrolment/v1/`)``,
   ``Path(`/enrolment/approve`)``, ``PathPrefix(`/api/v1/enrollment/`)``, and
   the browser shell entry ``Path(`/`)`` plus its assets

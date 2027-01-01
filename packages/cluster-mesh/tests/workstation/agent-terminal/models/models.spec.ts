@@ -2,7 +2,7 @@
 import type { AccountPublic } from '@sentropic/llm-mesh/enrollment';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createModels } from '../../../../src/workstation/agent-terminal/models/index.js';
-import { TEXTS } from '../../../../src/workstation/agent-terminal/terminal/texts.js';
+import { connectionText, TEXTS } from '../../../../src/workstation/agent-terminal/terminal/texts.js';
 
 vi.mock(import('../../../../src/workstation/agent-terminal/models/policy.js'), async (original) => {
   const policy = await original();
@@ -24,11 +24,11 @@ it('reports the status of direct Mistral models from account state and authentic
   vi.stubGlobal('fetch', inventory);
   const ensure = vi.fn(async () => ({ endpoint: 'http://127.0.0.1:1', token: 'synthetic' }));
   const models = createModels({ folder: '/synthetic-workspace', stateDir: '/synthetic-state', idleMs: 200,
-    gateway: { ensure, accounts: async () => account ? [account] : [], stop: async () => {}, importKey: async () => {} } });
+    gateway: { removeKey: async () => {}, ensure, accounts: async () => account ? [account] : [], stop: async () => {}, importKey: async () => {} } });
   expect(await models.find(offered)).toMatchObject({ state: 'login', note: TEXTS.keyNeeded });
   expect(ensure).not.toHaveBeenCalled();
   setStatus('reauth_required');
-  expect(await models.find(offered)).toMatchObject({ state: 'login', note: TEXTS.keyNeeded });
+  expect(await models.find(offered)).toMatchObject({ state: 'login', note: connectionText().refused });
   setStatus('cooldown');
   expect(await models.find(offered)).toMatchObject({ state: 'down', note: TEXTS.keyCooldown });
   setStatus('active');
@@ -61,13 +61,13 @@ it('verifies keys with Mistral before persisting them', async () => {
     .mockResolvedValueOnce(new Response(null, { status: 503 })).mockResolvedValueOnce(Response.json({ data: [] }));
   vi.stubGlobal('fetch', fetch);
   const models = createModels({ folder: '/work', stateDir: '/state', idleMs: 0, gateway: {
-    importKey, accounts: async () => [], ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+    importKey, removeKey: async () => {}, accounts: async () => [], ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
   } });
   await expect(models.importKey('wrong')).rejects.toThrow('HTTP 403');
   await expect(models.importKey('offline')).rejects.toThrow('HTTP 503');
   expect(importKey).not.toHaveBeenCalled();
   await models.importKey(' good ');
-  expect(importKey.mock.calls).toEqual([['good']]);
+  expect(importKey.mock.calls).toEqual([['good', undefined, undefined]]);
   expect(fetch).toHaveBeenLastCalledWith('https://api.mistral.ai/v1/models',
     expect.objectContaining({ headers: { authorization: 'Bearer good' }, redirect: 'error' }));
 });

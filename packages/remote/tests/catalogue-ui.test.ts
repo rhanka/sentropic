@@ -274,21 +274,20 @@ test('an empty list always says why, and what to do next', async t => {
     .map(selector => f.root.querySelector(selector)!.textContent).join('').trim();
   const panel = f.root.querySelector<HTMLElement>('.st-empty-state')!;
   const nothing = { partCount: 0, totalRows: 0 };
-  const restart = 'Your workstation is connected, but no session is shared. After a restart, they have to be shared again on the workstation.';
+  const restart = 'Your workstation is connected, but no session is shared.';
   const [socket] = f.sockets;
   assert.match(said(), /^Connecting….*Loading your sessions…$/);
   socket.ready();
   assert.match(said(), /Loading your sessions…$/, 'a silence is not an answer yet');
   assert.equal(panel.hidden, true);
   // The site answers, and still names no workstation: the page beside the list says it, once.
-  app.setSiteConnection({});
+  app.siteAnswered();
   const absent = messages['empty.none'].en + messages['workstation.gone'].en;
   assert.doesNotMatch(said(), /workstation|Loading/);
   assert.deepEqual([panel.hidden, panel.textContent], [false, absent]);
   socket.emit({ ...snapshotEnd(1, 'desk', 'a'), ...nothing });
   assert.ok(said().endsWith(restart));
-  assert.equal(panel.querySelector('code')!.textContent, "h2a remote on 'SESSION_NAME' --confirm on");
-  assert.equal(button(panel, 'Copy').textContent, 'Copy');
+  assert.equal(panel.textContent, messages['empty.waiting'].en);
 
   // Its workstation leaves: what it shared stays on screen, and nothing opens on it.
   socket.emit(snapshotPart(2, 'desk', 'b', [work]));

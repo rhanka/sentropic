@@ -26,7 +26,7 @@ export const MCP_AUTH_RANGE = '>=0.2.1 <0.3.0';
 export const JOSE_RANGE = '>=5.10.0 <7.0.0';
 /** Follows llm-gateway's declared optional peer range, including the Zod 4 auth-hono release.
  * Spelled as a bounded interval: the minimal release-range parser has no `||`. */
-export const AUTH_HONO_RANGE = '>=0.15.0 <0.20.0';
+export const AUTH_HONO_RANGE = '>=0.15.0 <0.21.0';
 export const COMMENTS_RANGE = '^0.3.0 || ^0.4.0 || ^0.5.0 || ^0.6.0';
 export const NOTIFICATIONS_RANGE = '>=0.21.0 <0.28.0';
 /** The /memory namespace module is delivered by this release itself (6A-S1c). */
@@ -135,11 +135,11 @@ export const PROVIDER_CATALOG: Readonly<Record<ClusterMeshProviderModuleId, Prov
     range: MEMORY_MODULE_RANGE, meshCoherence: false, authPeers: [],
     requiredMembers: ['createMemoryAccessPort', 'guardTrackControlledWrite'], namespace: '/memory',
   },
-  comments: { id: 'comments', owner: 'comments', packageName: '@sentropic/cluster-mesh', subpath: './comments', range: '>=0.21.0 <0.60.0',
+  comments: { id: 'comments', owner: 'comments', packageName: '@sentropic/cluster-mesh', subpath: './comments', range: '>=0.21.0 <0.62.0',
     requiredMembers: ['createCommentsModule', 'createCommentsPostgresStorage'], namespace: '/comments', meshCoherence: false,
     authPeers: [{ packageName: '@sentropic/comments', subpath: '.', range: COMMENTS_RANGE, requiredMembers: ['createAnnotationRevision', 'validateCapacityDescriptor', 'hashRecord'] }] },
   feedbacks: { id: 'feedbacks', owner: 'feedbacks', packageName: '@sentropic/cluster-mesh', subpath: './feedbacks',
-    range: '>=0.54.1 <0.60.0',
+    range: '>=0.54.1 <0.62.0',
     requiredMembers: ['createFeedbacksRouter', 'createMemoryFeedbacksStorage', 'createPostgresFeedbacksStorage'],
     namespace: '/feedbacks', meshCoherence: false, authPeers: [] },
   notifications: { id: 'notifications', owner: 'notifications', packageName: '@sentropic/cluster-mesh', subpath: './notifications',

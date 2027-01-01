@@ -680,6 +680,8 @@ export function setShareOptIns(input: ShareAllowlistOptions & {
   })[];
   readonly expectedStoreStamp: string;
   readonly current: () => boolean;
+  /** All or nothing: an exclusion refuses the whole list, and `claim` runs last before the write. What it throws reaches the caller. */
+  readonly strict?: { claim(): void; onRenamed(): void };
 }): ShareManyResult {
   const dir = resolveExclusionsDir(input);
   const invalid = { ok: false, reason: "invalid-session", message: "invalid-session: a listed session has no valid identity" } as const;
@@ -701,6 +703,7 @@ export function setShareOptIns(input: ShareAllowlistOptions & {
       const before = new Map(file.file.entries.map(entry => [entry.sid, entry]));
       const excluded = input.requests.filter(({ sid, aliases = [] }) =>
         isSidExcluded(exclusions.file, sid, [...aliases, ...before.get(sid)?.priorSids ?? []])).map(item => item.sid);
+      if (input.strict && excluded.length > 0) return { ok: false, reason: "share-list-changed", message: "A session was excluded." };
       const optedInAt = new Date((input.now ?? Date.now)()).toISOString();
       const shared: StoredShareOptInEntry[] = [];
       for (const { reservation, ...request } of input.requests) {
@@ -712,12 +715,14 @@ export function setShareOptIns(input: ShareAllowlistOptions & {
       }
       if (shared.length === 0) return { ok: true, shared, excluded };
       const added = new Set(shared.map(entry => entry.sid));
+      input.strict?.claim();
       atomicWriteJson0600(dir, resolveShareAllowlistFilePath(input), shareFile(
         [...file.file.entries.filter(entry => !added.has(entry.sid)), ...shared].sort((a, b) => a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0),
-        file.file.withdrawnSids?.filter(sid => !added.has(sid))));
+        file.file.withdrawnSids?.filter(sid => !added.has(sid))), input.strict?.onRenamed);
       return { ok: true, shared, excluded };
     });
   } catch (err) {
+    if (input.strict) throw err;
     return { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) };
   }
 }
@@ -757,6 +762,32 @@ export function clearShareOptIn(target: string, options: ShareAllowlistOptions):
   }
 }
 
+/** The lock of every share and exclusion. Never wait for anything else inside it. */
+export function withShareLock<T>(options: ExclusionsLocationOptions, run: () => T): T {
+  const dir = resolveExclusionsDir(options);
+  ensurePrivateDir(dir);
+  return withLockSync(join(dir, ".exclusions.lock"), run);
+}
+
+/**
+ * Withdraw exactly these grants in one write: same session and same revision, never through a former identity.
+ * `published` gets the withdrawn sessions as soon as the file says so. False: a sender has not confirmed yet.
+ */
+export function clearShareGrants(grants: readonly (readonly [sid: string, shareRevision: string])[], options: ShareAllowlistOptions,
+  claim: () => void, published: (sids: readonly string[]) => void): boolean {
+  const dir = resolveExclusionsDir(options);
+  return withShareLock(options, () => {
+    const read = readShareAllowlist(options);
+    if (!read.ok || outdatedAgent(options)) throw new Error("share-allowlist-unavailable");
+    claim();
+    const { entries, withdrawnSids = [] } = read.file;
+    const gone = entries.filter(entry => grants.some(([sid, revision]) => entry.sid === sid && entry.shareRevision === revision));
+    const sids = gone.map(entry => entry.sid);
+    return gone.length === 0 || atomicWriteJson0600(dir, resolveShareAllowlistFilePath(options),
+      shareFile(entries.filter(entry => !gone.includes(entry)), [...new Set([...withdrawnSids, ...sids])]), () => published(sids));
+  }) || drainHandoffs(dir);
+}
+
 // A rename makes the denial visible. Signal the agent even if durability
 // could not be confirmed, without reporting a successful withdrawal.
 function withdrawalFailure(err: unknown, published: boolean) {
@@ -771,8 +802,6 @@ export const UNCHECKED_SHARES: ReadonlyMap<string, string> = new Map();
 /** Check both IDs, the grant and the two inventory snapshots in the writer's critical section.
  * The stamp includes even an off on a destination with no grant yet. One rename publishes all moves. */
 export function bindResumedShares(input: ShareAllowlistOptions & {
-  /** Receives the revision of each move. Nobody agreed to it. */
-  readonly returned?: Set<string>;
   readonly stamp: string;
   readonly current: () => boolean;
   readonly match: (grant: StoredShareOptInEntry) => {
@@ -806,7 +835,6 @@ export function bindResumedShares(input: ShareAllowlistOptions & {
         if (grant.captureConsent && (!same || proof)) return grant;
         if (grant.claudeProof ? grant.claudeProof !== proof : !same) return grant;
         const revision = same ? grant.shareRevision : mintShareRevision();
-        if (!same) input.returned?.add(revision);
         confirmed.set(sid, revision);
         if (same && grant.claudeProof === proof) return grant;
         changed = true;

@@ -150,7 +150,7 @@ export interface TerminalBridgeOptions {
   readonly catalogue: Pick<
     CatalogueProjector,
     "resolveOpen" | "withShareAllowed" | "onUnavailable"
-  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "conversationHandoff" | "answersAllowed" | "captureBindingAllowed" | "captureInstalled">>;
+  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "conversationHandoff" | "captureBindingAllowed" | "captureInstalled">>;
   readonly clock?: TerminalBridgeClock;
   readonly rangeIndex?: CoalescedRangeIndex;
   readonly connectNativeClient?: (
@@ -1523,7 +1523,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
               lastHumanActivityAt: state.lastHumanActivityAt, wallNow: clock.now() };
           },
         } : undefined,
-        withLease: chState.cliHost !== "claude" || !catalogue.answersAllowed?.(shareRevision) ? undefined : async (answer, publish) => {
+        withLease: chState.cliHost !== "claude" ? undefined : async (answer, publish) => {
           const { epoch, grantExpiresAtMs, decision } = answer;
           if (!input || !epoch || !grantExpiresAtMs || disposed || chState.closed || channels.get(ch) !== chState) return false;
           return input.withChatLease(ch, {

@@ -19,6 +19,7 @@ import { probePath } from './relay.ts';
 import { onSigterm } from './shutdown.ts';
 import type { Entry } from './registry.ts';
 import { pages } from './uses/pages.ts';
+import { remote } from './uses/remote.ts';
 
 const port = randomInt(20000, 25998);
 const host = { health: port + 1, cpuMilli: 100, memoryMi: 128 };
@@ -78,6 +79,35 @@ test('Pages claims just the site pair or both configured host pairs', () => {
   assert.throws(() => pages.parse(options, siteHosts, '/'));
   assert.throws(() => pages.parse(options, [...siteHosts, publicBase, 'other.example.test'], '/'));
   assert.throws(() => pages.parse({ ...options, PAGES_REPORT_CONTACT: '' }, hosts, '/'));
+});
+
+test('Remote accepts an absent end date, keeps a given one and refuses empty values', () => {
+  const hosts = ['preprod.remote.example.test'];
+  const base = {
+    REMOTE_CLUSTER_PROFILE: 'qualification',
+    REMOTE_MESH_ID: 'example-mesh',
+    REMOTE_TENANT_ID: 'example-tenant',
+    REMOTE_OWNER_USER_ID: 'subject-439',
+    REMOTE_AUTH_ALLOWED_USER_IDS: 'subject-439',
+    REMOTE_PINNED_NODE_ID: 'ws-765',
+    REMOTE_UTC_ERROR_BOUND_MS: '100',
+    REMOTE_OIDC_ISSUER: 'https://identity.example.test',
+    REMOTE_OIDC_CLIENT_ID: 'example-broker',
+  };
+  const derived = {
+    REMOTE_PUBLIC_ORIGIN: 'https://' + hosts[0],
+    REMOTE_OIDC_REDIRECT_URI: 'https://' + hosts[0] + '/auth/callback',
+    REMOTE_AUDIT_BACKEND: 'postgres',
+  };
+  const endless = remote.parse(base, hosts, '/');
+  assert.deepEqual(endless, { ...base, ...derived });
+  assert.equal(Object.hasOwn(endless as object, 'REMOTE_V1_EXPIRES_AT'), false);
+  const expiresAt = '2027-01-08T00:00:00.000Z';
+  assert.deepEqual(remote.parse({ ...base, REMOTE_V1_EXPIRES_AT: expiresAt }, hosts, '/'),
+    { ...base, REMOTE_V1_EXPIRES_AT: expiresAt, ...derived });
+  for (const bad of ['', '   ', null]) {
+    assert.throws(() => remote.parse({ ...base, REMOTE_V1_EXPIRES_AT: bad }, hosts, '/'), /invalid options/);
+  }
 });
 
 test('closed config, redaction, duplicate keys and references before loading', () => {

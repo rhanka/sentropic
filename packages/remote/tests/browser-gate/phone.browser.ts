@@ -1,6 +1,8 @@
 // A real conversation read on a phone, with one finger: each test starts from what a person could not do
 // on the page of a real trial. 412 px wide, on the page as it is built and served.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { Locator, Page } from 'playwright';
@@ -1729,4 +1731,50 @@ for (const width of [390, 1440]) test('should update only the last answer model 
   desk.drop();
   await model.waitFor({ state: 'detached' });
   assert.equal(await field.inputValue(), 'My draft');
+});
+
+test('a platform authenticator creates and uses the dedicated Remote key on the listed origin', async t => {
+  const { page, context, origin } = await liveBrowser(t, {}, 'en-US', 'light', { ...PHONE, viewport: { width: 390, height: 900 } });
+  assert.equal(origin, 'https://preprod.remote.sent-tech.ca');
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
+    protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true,
+    automaticPresenceSimulation: true,
+  } });
+  t.after(() => cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId }).catch(() => {}));
+  const modulePath = '/phone-key-fixture.js';
+  const source = stripTypeScriptTypes(readFileSync(new URL('../../src/ui/phone-key.ts', import.meta.url), 'utf8'));
+  await page.route(origin + modulePath, route => route.fulfill({ contentType: 'text/javascript', body: source }));
+  const options = { modulePath, nonce: Buffer.alloc(32, 1).toString('base64url'), user: Buffer.alloc(16, 2).toString('base64url') };
+  await page.evaluate(async ({ modulePath, nonce, user }) => {
+    const { phoneOrigin, createPhoneKey, usePhoneKey } = await import(modulePath);
+    if (phoneOrigin(window) !== location.origin) throw new Error('listed origin missing');
+    const signal = new AbortController().signal;
+    let created: { id: string } | undefined;
+    const output = document.body.appendChild(document.createElement('output'));
+    for (const name of ['Create test key', 'Use test key']) {
+      const button = document.body.appendChild(document.createElement('button'));
+      button.textContent = name;
+      button.addEventListener('click', async () => {
+        try {
+          if (!created) {
+            created = await createPhoneKey(window, location.hostname, { nonce, user }, signal);
+            output.value = 'created';
+          } else {
+            const proof = await usePhoneKey(window, location.hostname, nonce, 'all', created.id, new Uint8Array(32), signal);
+            output.value = proof.id === created.id && proof.user === user ? 'verified' : 'wrong credential';
+          }
+        } catch (error) { output.value = String(error); }
+      });
+    }
+  }, options);
+  await page.getByRole('button', { name: 'Create test key' }).tap();
+  await page.getByText('created', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Use test key' }).tap();
+  await page.getByText('verified', { exact: true }).waitFor();
+  const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId });
+  assert.equal(credentials.length, 1);
+  assert.equal(credentials[0].rpId, 'preprod.remote.sent-tech.ca');
+  assert.equal(credentials[0].isResidentCredential, true);
 });

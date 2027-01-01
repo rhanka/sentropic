@@ -1,4 +1,7 @@
 import { Hono } from 'hono';
+import { connectionHandler, type OAuthConnectionsStore } from './connections-handler.js';
+export type { OAuthConnectionsStore } from './connections-handler.js';
+import { createOAuthAssistants, type OAuthAssistantOptions } from './assistant-policy.js';
 
 import { createOAuthAuthorizeHandler, type OAuthAuthorizeHandlerOptions } from './authorize-handler.js';
 import {
@@ -14,7 +17,11 @@ import { createOAuthUserInfoHandler } from './userinfo-handler.js';
 import { createOAuthAuditMiddleware, type OAuthAuditEndpoint, type OAuthAuditLogger } from './audit.js';
 
 export interface CreateOAuthRouterOptions extends OAuthAuthorizeHandlerOptions {
+  accessTokenTtlSeconds?: number;
   refreshTokenTtlSeconds?: number;
+  assistantOptions?: OAuthAssistantOptions;
+  mountRegistration?: boolean;
+  connections?: OAuthConnectionsStore;
   authorizationCodeTtlSeconds?: number;
   /**
    * Scope values this router may grant, mirrored from the
@@ -37,7 +44,9 @@ export interface CreateOAuthRouterOptions extends OAuthAuthorizeHandlerOptions {
   oauthAudit?: OAuthAuditLogger;
 }
 
-export const createOAuthRouter = (options: CreateOAuthRouterOptions): Hono => {
+export const createOAuthRouter = (configuration: CreateOAuthRouterOptions): Hono => {
+  const options = { ...configuration, assistants: configuration.assistants ??
+    (configuration.assistantOptions ? createOAuthAssistants(configuration.assistantOptions) : undefined) };
   const router = new Hono();
   const prefix = normalizeRoutePrefix(options.routePrefix ?? '/oauth');
 
@@ -69,10 +78,15 @@ export const createOAuthRouter = (options: CreateOAuthRouterOptions): Hono => {
     }
   }
 
+  if (options.mountRegistration !== false) options.assistants?.mountRegistration(router, joinRoutePath(prefix, '/register'));
   router.get(joinRoutePath(prefix, '/authorize'), createOAuthAuthorizeHandler(options));
   router.get(joinRoutePath(prefix, '/login-policy'), createOAuthLoginPolicyHandler(options));
   router.get(joinRoutePath(prefix, '/consent'), createOAuthConsentDetailsHandler(options));
   router.post(joinRoutePath(prefix, '/consent/decision'), createOAuthConsentDecisionHandler(options));
+  if (options.connections) {
+    router.post(joinRoutePath(prefix, '/connections'), connectionHandler(options, options.connections, false));
+    router.post(joinRoutePath(prefix, '/connections/cut'), connectionHandler(options, options.connections, true));
+  }
   router.post(joinRoutePath(prefix, '/token'), createOAuthTokenHandler(options));
   router.get(joinRoutePath(prefix, '/userinfo'), createOAuthUserInfoHandler(options));
   router.post(joinRoutePath(prefix, '/userinfo'), createOAuthUserInfoHandler(options));

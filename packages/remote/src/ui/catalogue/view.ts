@@ -242,6 +242,12 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     /** The other sessions that wait for an answer. */
     get waiting() { return entries.filter((entry) => needsYou(entry) && !isActive(entry.nodeId, entry.row.sid)).length; },
     get linked() { return linked(); },
+    /** The workstation whose sessions are on screen, while it is connected. */
+    phoneTarget(preferred?: string) {
+      const connected = [...published].filter(([, slice]) => !slice.offline);
+      const chosen = connected.find(([node]) => node === preferred) ?? connected[0];
+      if (chosen) return { node: chosen[0], station: published.size > 1 ? chosen[1].station : undefined };
+    },
     /** Whether the site has said what it knows: until then, an empty list means nothing. */
     get announced() { return phase === 'announced'; },
     /** An empty list says nothing while the page says why. */

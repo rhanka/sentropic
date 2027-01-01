@@ -221,22 +221,61 @@ Hosts can call `runPortfolioCommand(argv, { env, out, err })` from
 
 ## Starting Remote at login
 
-The optional Remote module uses the existing `sentropic-mesh` user service.
-It runs separately from central and is off by default. It requires the host
-commands below, a paired workstation, and the same user and XDG paths for
-the service and the terminal. The host must be on the service's PATH.
+Remote runs as a user service of its own, `sentropic-remote`. It shares no
+folder, socket or setting with `sentropic-mesh`, which no longer lists it. It
+is off by default. It needs the host commands below, a paired workstation, and
+the same user and XDG paths for the service and the terminal.
+
+Update h2a first, to a version that knows `h2a remote service run`. Then
+install the unit, once: with an earlier h2a it ends at once and systemd does not
+try again. Restart it after each update of h2a:
+
+```sh
+unit=assets/local/sentropic-remote.service   # in the installed cluster-mesh package
+install -D -m 644 "$unit" ~/.config/systemd/user/sentropic-remote.service
+systemctl --user daemon-reload
+systemctl --user enable --now sentropic-remote
+loginctl enable-linger   # start at boot, before any login
+```
+
+Without `loginctl enable-linger`, the service starts at the first login and
+ends with the last session. `autostart` says so when it applies. It never
+changes this setting.
 
 * Enable once in a local terminal with `h2a remote autostart --confirm autostart`.
-  An offline service picks up the choice on its next start.
-* Use `cluster-mesh status` for the process and `h2a remote status` for the
-  link, clock and withheld grants. A running worker may be waiting for the
-  network, a qualified clock or the owner to reopen the site.
+  An offline service picks up the choice on its next start. The command accepts
+  the Remote sites of Sentropic only.
+* A workstation whose agent runs without a saved pairing needs no new one: the
+  command saves it from the running agent and its last renewal, and shows the
+  name it gave. With no running agent, it answers `remote-agent-required`: start
+  one or pair again.
+* An agent started by hand is replaced by the service and its shares stay. If
+  the service does not answer, that agent keeps running.
+* After `h2a remote down`, the same command opens Remote again with no share,
+  even if `down` was interrupted. If a step fails, for example on a full disk,
+  nothing is opened and the former state stays.
+  After `kill`, or a stop that was not confirmed, only `up` does.
+* The command shows a permission code: ten characters, one use, 14 days. A new
+  code replaces the former one. Entered on the Remote page, it authorizes one
+  phone: the key that phone creates replaces the former one, and
+  `h2a remote status` shows its fingerprint.
+* `cluster-mesh status remote` shows the process. `h2a remote status` shows the
+  link, the clock, the version, start time and site of the agent, and how many
+  shares came back. A running worker may be waiting for the network, a qualified
+  clock or the owner to reopen the site.
+* `h2a remote service stop` stops the service and keeps the shares.
+  `h2a remote service uninstall` ends every share, then removes the unit.
 * Use `cluster-mesh disable remote` to stop Remote and cancel automatic
-  starts. `h2a remote down` and a local kill also withdraw consent. Only
-  interactive `up` can reopen a latched runner. Enabling again is explicit.
+  starts. `h2a remote down` and a local kill also withdraw consent.
   Disable stops whichever worker is at the saved address, including one
   starting by hand. If you see `remote-stop-unconfirmed`, retry the command.
   Without a saved address, use `h2a remote down` for a manual worker.
+
+A returned share keeps every right it had, answers to question cards included.
+A share ends with `off`, `down`, `kill`, `disable remote`, an exclusion, the
+end of the pairing, or a gap longer than the renewal window (14 days at most).
+The end date of a site only pauses an automatic agent: it connects again when
+the site does. An agent started by hand still ends there.
 
 Each `remote on` can record a private fingerprint of the Claude session,
 working directory and transcript file, even before activation. After a
@@ -1302,6 +1341,36 @@ supporting types) with no runtime consumer yet.
 Package-level `engines.node` remains `>=24.15.0 <25.0.0 || >=25.9.0` solely for
 the `node:sqlite` subpaths; `./workstation/*`, `./trunk`, and
 `./node-enrolment/wire` use only Node 22+ built-ins.
+
+## cluster-mesh accounts
+
+`cluster-mesh accounts` tracks local subscription usage for the tools
+`agy`, `claude`, `codex`, `muse` and `vibe` in a private local store.
+`use <tool> "<name>"` makes a registered seat the active one whose usage
+`refresh` reads: `agy`, `claude` and `muse` through their usage command,
+`codex` through its rollout journals. `vibe` is recorded, not read.
+
+- `add|use|forget|rename <tool> "<name>"` registers and binds seats.
+- `refresh` measures every active tool and exits `3` when any active
+  tool could not be measured.
+- `record <tool> "<name>" <period> <used percent> <observed ISO time>
+  [reset ISO time]` stores a manual reading (for `agy`, prefix the
+  period with `<gemini|claude-gpt>/`); `denied` and `login-required`
+  record those outcomes instead of a reading.
+- `share <tool> "<name>" <on|off>` controls whether the MCP reader
+  shows the real name or only `account N`.
+- `mcp-access <on|off>` gates the read-only `cluster_mesh_accounts`
+  MCP tool. Only `cluster-mesh accounts mcp` serves it, over stdio: the
+  h2a server neither lists nor answers it. When
+  access is off, its answer names the command to run:
+  `cluster-mesh accounts mcp-access on`.
+- `--json` prints the same snapshot as the text listing, machine
+  readable.
+
+When a tool cannot be read, the listing, `--json` and the MCP answer
+show one short reason from a closed list — not installed, did not
+answer in time, ended with an error, or answer not understood — with
+the command that was run. Raw tool output and paths are never shown.
 
 ## Terminal input during recovery
 

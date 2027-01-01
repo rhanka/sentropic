@@ -62,6 +62,7 @@ async function run(argv: string[], typed: (string | Typed)[] = [], options: Prog
   const models: Models = {
     ensure: async () => ({ endpoint, token: 'gate' }), models: async () => rows, stop: async () => {}, find: async () => null,
     importKey: async () => {},
+    removeKey: async () => {},
   };
   mkdirSync(join(base, '.config', 'sentropic', 'stp'), { recursive: true });
   writeFileSync(join(base, '.config', 'sentropic', 'stp', 'config.json'),

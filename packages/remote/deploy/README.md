@@ -145,8 +145,8 @@ published until the generic cluster-mesh image exists.
 2. Check out its exact `source`. Export `REMOTE_DIGEST` from the receipt's
    `digest` field, `REMOTE_OWNER_USER_ID` from the IdP and `REMOTE_PINNED_NODE_ID`
    from the enrolled workstation. Check its Ed25519 key against the Secret.
-   Verify the 100 ms bound on all eligible nodes. The default expiry is seven
-   days from issue. Set `REMOTE_V1_EXPIRES_AT` to override it within 14 days.
+   Verify the 100 ms bound on all eligible nodes. The site has no
+   end by default. Set `REMOTE_V1_EXPIRES_AT` to give it one within 14 days.
 3. Render a new bundle with the following command.
 
 ```sh
@@ -250,19 +250,19 @@ refuses them when set.
 
 ## Configuration issued at activation
 
-The overlays stage placeholders that fail closed: without an expiry and a clock bound
+The overlays stage placeholders that fail closed: without a clock bound
 the server refuses to start. The platform receipt supplies the real values, per tier
 and per deployment:
 
 | Setting | Requirement |
 | --- | --- |
 | `REMOTE_UTC_ERROR_BOUND_MS` | Verified bound, whole milliseconds in 1..250, with its synchronization source. Preprod requires 100 ms. Production has no approved value yet. |
-| `REMOTE_V1_EXPIRES_AT` | Issued for each deployment, never staged in the overlays. Startup refuses a past value or one more than 14 days ahead. |
+| `REMOTE_V1_EXPIRES_AT` | Optional end of the site, never staged in the overlays. Left out: no end. Startup refuses an empty, malformed or past value, or one more than 14 days ahead. |
 | `REMOTE_OWNER_USER_ID`, `REMOTE_AUTH_ALLOWED_USER_IDS` | Real owner subject of the tier identity provider; both name the same owner. |
 | `REMOTE_PINNED_NODE_ID`, Secret `remote-pinned-node` | Real workstation id and its Ed25519 public key in PEM. |
 | Secret `remote-session` | Canonical base64 of 32 random bytes. |
 
-For a configuration-only dry run, provide all five settings in one values file.
+For a configuration-only dry run, provide these settings in one values file.
 The following combined render still carries the zero digest.
 
 ```sh

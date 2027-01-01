@@ -21,16 +21,17 @@ function openDirectAccounts(options: DirectAccountOptions) {
     throw new Error('A provider, owner scope and encrypted keyring directory are required');
   }
   const keyring = new EncryptedFileKeyring(keyringDir, Buffer.from(masterKey));
-  const fetchFn: typeof fetch = (url, init) => {
+  const sendWithHeaders: typeof fetch = (url, init) => {
     const headers = new Headers(init?.headers);
     headers.set('user-agent', '@sentropic/llm-mesh');
-    return send(url, { ...init, headers, redirect: 'error', credentials: 'omit' });
+    return send(url, { ...init, headers, credentials: 'omit' });
   };
+  const fetchFn: typeof fetch = (url, init) => sendWithHeaders(url, { ...init, redirect: 'error' });
   const profile = options.provider === 'claude-code' ? claudeDirectProfile(options.clientId) : undefined;
   const configResolver = { resolveConfig: async () => profile ?? {} };
   const enrollment = profile
     ? new ClaudeCodeEnrollmentProvider({ configResolver, fetchFn })
-    : new MistralVibeEnrollmentProvider({ fetchFn });
+    : new MistralVibeEnrollmentProvider({ fetchFn: sendWithHeaders });
   const service = new LocalAccountTransportService(keyring, new Map([[provider, enrollment]]), configResolver);
   return { service, profile, fetchFn, ownerScope: ownerScope.trim() };
 }

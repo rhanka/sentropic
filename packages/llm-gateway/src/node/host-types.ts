@@ -12,7 +12,8 @@ import type { GuardPort } from '../ports/guards.js';
 import type { StageRewritePort } from '../rewrite/stage-rewrite.js';
 
 export interface GatewayAccountControl {
-  importMistralKey(apiKey: string): Promise<EnrollmentCompletion>;
+  importMistralKey(apiKey: string, expiresAt?: string, signal?: AbortSignal): Promise<EnrollmentCompletion>;
+  removeMistralKey?(): Promise<void>;
   listAccounts(): Promise<readonly AccountPublic[]>;
 }
 

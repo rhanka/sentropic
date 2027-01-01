@@ -1,6 +1,7 @@
 import { day, hour, minute, percent, type Cell, type Period, type Pool, type Source, type Tool } from './model.js';
 
 const pct = '(\\d{1,3}(?:\\.\\d+)?)';
+
 const datePattern = '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,3})?)?(?:Z|[+-]\\d{2}:?\\d{2})';
 const dateOnly = new RegExp(`^${datePattern}$`);
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -43,8 +44,9 @@ function agy(text: string, now: number): Cell[] {
       const remaining = new RegExp(`^[\\s:|│]*${pct}\\s*%`).exec(field);
       const resets = field.match(new RegExp(datePattern, 'g'));
       const reset = resets?.length === 1 ? parseInstant(resets[0]) : null;
+      const emptyReset = remaining && /^[\s|│]*(?:Resets?[ \t]*:?[ \t]*)?[\s|│]*$/i.test(field.slice(remaining[0].length));
       const id = `${pool}/${period}`;
-      cells.set(id, !cells.has(id) && remaining && reset !== null
+      cells.set(id, !cells.has(id) && remaining && (reset !== null || (emptyReset && Number(remaining[1]) === 100))
         ? sample(pool, period, 100 - Number(remaining[1]), now, reset, 'usage') : null);
     }
   }
@@ -72,7 +74,7 @@ function zonedInstant(local: string, zone: string): number | null {
 function claudeReset(value: string): { reset: number | null; hint: string | null; rounding: number } {
   const instant = parseInstant(value);
   if (instant !== null) return { reset: instant, hint: null, rounding: value.includes('.') ? 0 : minute };
-  const match = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* (\d{1,2})(?:,? (\d{4}))?(?: (?:at )?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(?(UTC|GMT|[A-Z]{2,5}|[A-Z_]{2,18}(?:\/[A-Z0-9_+-]{2,20}){1,2}|[+-]\d{2}:?\d{2})\)?)?)?$/i.exec(value);
+  const match = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* (\d{1,2})(?:,? (\d{4}))?(?:,? (?:at )?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(?(UTC|GMT|[A-Z]{2,5}|[A-Z_]{2,18}(?:\/[A-Z0-9_+-]{2,20}){1,2}|[+-]\d{2}:?\d{2})\)?)?)?$/i.exec(value);
   if (!match) return { reset: null, hint: null, rounding: 0 };
   const [, rawMonth, date, year, h, m = '00', meridiem, zone] = match;
   const month = months.findIndex((entry) => entry.toLowerCase() === rawMonth.toLowerCase()) + 1;
@@ -95,7 +97,9 @@ export function parseUsage(tool: Exclude<Tool, 'codex' | 'vibe'>, raw: string, n
     ? [['Window', 'window'], ['Weekly', '7d']] as const
     : [['Current session', '5h'], ['Current week \\(all models\\)', '7d']] as const;
   const cells = labels.flatMap(([label, period]) => {
-    const matches = [...text.matchAll(new RegExp(`^[ \\t]*${label}[ \\t]*:?[ \\t]*(?:\\r?\\n[ \\t]*)?${pct}[ \\t]*% used[ \\t]*[,·–—-]?[ \\t]*(?:\\r?\\n[ \\t]*)?resets?[ \\t]+([^\\r\\n]+)\\r?$`, 'gim'))];
+    const sep = '[ \\t]*[,·–—-]?[ \\t]*(?:\\r?\\n[ \\t]*)?';
+    const dayPiece = tool === 'claude' ? `(?:day[ \\t]+\\d{1,3}[ \\t]+of[ \\t]+\\d{1,3}${sep})?` : '';
+    const matches = [...text.matchAll(new RegExp(`^[ \\t]*${label}[ \\t]*:?[ \\t]*(?:\\r?\\n[ \\t]*)?${pct}[ \\t]*% used${sep}${dayPiece}resets?[ \\t]+([^\\r\\n]+)\\r?$`, 'gim'))];
     if (matches.length !== 1) return [];
     const [, used, resetText] = matches[0];
     if (tool === 'muse') {

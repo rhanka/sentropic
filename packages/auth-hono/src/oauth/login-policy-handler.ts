@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 
 import type { OAuthAuthorizeHandlerOptions } from './authorize-handler.js';
+import { findAuthorizationClient } from './assistant-authorization.js';
 import { oauthJsonError } from './http-utils.js';
 
 /**
@@ -8,7 +9,7 @@ import { oauthJsonError } from './http-utils.js';
  * Unsealing `continue` ensures a caller cannot forge a policy flag for another client.
  */
 export const createOAuthLoginPolicyHandler =
-  (options: Pick<OAuthAuthorizeHandlerOptions, 'ports' | 'stateCodec'>) =>
+  (options: Pick<OAuthAuthorizeHandlerOptions, 'ports' | 'stateCodec' | 'assistants'>) =>
   async (c: Context): Promise<Response> => {
     const continuation = c.req.query('continue');
     if (!continuation) {
@@ -26,7 +27,7 @@ export const createOAuthLoginPolicyHandler =
       return oauthJsonError(c, 400, 'invalid_request', 'OAuth continuation is invalid or expired.');
     }
 
-    const client = await options.ports.oauthStateStore.findClient(payload.clientId);
+    const client = await findAuthorizationClient(options, payload.clientId);
     if (!client) {
       return oauthJsonError(c, 400, 'invalid_request', 'Unknown OAuth client.');
     }

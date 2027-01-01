@@ -47,6 +47,7 @@ export function readControlLatches(value: unknown, control?: unknown): ControlLa
 export function readConnStateHint(frame: {
   readonly t?: unknown;
   readonly mode?: unknown;
+  readonly phone?: unknown;
   readonly lastStop?: unknown;
   readonly control?: unknown;
   readonly controlGrant?: unknown;
@@ -76,6 +77,7 @@ export function readConnStateHint(frame: {
     t: 'conn.state',
     ch: 0,
     mode: frame.mode,
+    ...(frame.mode === 'full' && typeof frame.phone === 'string' && /^conn_[\w-]{21}[AQgw]$/.test(frame.phone) && { phone: frame.phone }),
     ...(lastStop && { lastStop }),
     ...(isOrderId(orderId) && { orderId }),
     controlGrant: frame.controlGrant,

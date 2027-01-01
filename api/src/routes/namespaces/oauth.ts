@@ -1,5 +1,5 @@
 import type { ClusterMeshHonoNamespaceModule } from '@sentropic/cluster-mesh';
-import type { OAuthAuditLogger } from '@sentropic/auth-hono';
+import type { OAuthAssistants, OAuthAuditLogger } from '@sentropic/auth-hono';
 import { Hono } from 'hono';
 
 import { clusterMeshAdapter } from '../../services/cluster-mesh-adapter';
@@ -14,6 +14,7 @@ export type OAuthCompositionRoot = 'product' | 'auth-idp';
 export interface CreateOAuthNamespaceModuleOptions {
   readonly compositionRoot: OAuthCompositionRoot;
   readonly publicPath: string;
+  readonly assistants?: OAuthAssistants;
   /**
    * Optional per-request OAuth outcome audit sink, forwarded to the
    * auth-hono router. The standalone IdP passes its JSON stdout logger;
@@ -25,7 +26,7 @@ export interface CreateOAuthNamespaceModuleOptions {
 const AUTHOR = 'auth-hono-oauth-module';
 export const OAUTH_PATHS = [
   '/authorize', '/login-policy', '/consent', '/consent/decision', '/token', '/userinfo',
-  '/revoke', '/introspect', '/end_session', '/s2s/ping', '/s2s/self-check',
+  '/connections', '/connections/cut', '/revoke', '/introspect', '/end_session', '/s2s/ping', '/s2s/self-check',
 ] as const;
 const WELL_KNOWN_PATHS = [
   '/openid-configuration', '/oauth-authorization-server', '/jwks.json',
@@ -100,7 +101,8 @@ export const createOAuthNamespaceModule = (
   createRouter() {
     const router = new Hono();
     applyAuthorFence(router, options.compositionRoot, OAUTH_PATHS);
-    router.route('/', createSentropicOAuthIngress(options.publicPath, options.oauthAudit));
+    router.route('/', createSentropicOAuthIngress(options.publicPath, options.oauthAudit, options.assistants,
+      options.compositionRoot === 'auth-idp'));
     router.route('/s2s', createServiceS2sRouter({
       oauthPublicPath: options.publicPath,
       servicePublicPath: `${options.publicPath}/s2s`,
@@ -114,6 +116,6 @@ export const createOAuthWellKnownProjection = (
 ): Hono => {
   const router = new Hono();
   applyAuthorFence(router, options.compositionRoot, WELL_KNOWN_PATHS);
-  router.route('/', createSentropicWellKnownIngress(options.publicPath));
+  router.route('/', createSentropicWellKnownIngress(options.publicPath, options.assistants));
   return router;
 };

@@ -27,7 +27,7 @@ async function refusal(response: Response, model: ModelRow, expired: boolean): P
     : status === 401 || status === 403 ? `the account of ${model.provider} is refused`
     : status === 429 ? `the allowance of ${model.provider} is used, or too many requests were sent`
       : status === 404 ? 'the model is unknown to the gateway' : 'the model service failed';
-  const enrol = !expired && model.provider === 'mistral' && (status === 401 || status === 403) ? ' Re-enter the Mistral API key with /key.' : '';
+  const enrol = !expired && model.provider === 'mistral' && (status === 401 || status === 403) ? ' Use /login to reconnect.' : '';
   const retryAfter = response.headers.get('retry-after')?.trim();
   const wait = status === 429 && retryAfter && /^\d+$/.test(retryAfter) ? ` Retry after ${retryAfter} seconds.` : '';
   return new TurnProblem(`${model.id}: ${cause} (HTTP ${status})${detail && ': ' + detail.slice(0, 300)}.${enrol}${wait} /model changes the model.`);

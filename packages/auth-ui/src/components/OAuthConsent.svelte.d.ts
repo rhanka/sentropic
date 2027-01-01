@@ -7,6 +7,7 @@ import type {
 } from '../contracts.js';
 
 export interface OAuthConsentProps {
+  connectionsLocale?: string;
   decisionAction?: string;
   initialDetails?: OAuthConsentDetails;
   labels?: Partial<OAuthConsentLabels>;

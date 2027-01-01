@@ -6,7 +6,7 @@ import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { defineElements } from '../ds/elements.ts';
 import { sign } from '../ds/icons.ts';
 import { localeOf, localizeTexts, setText, t } from '../i18n/text.ts';
-import { action } from '../session-controls/view.ts';
+import { action, confirmation } from '../session-controls/view.ts';
 import type { RecoveryChallenge } from '../step-up/port.ts';
 import { readRecoveryChallenge } from '../step-up/port.ts';
 import { openTerminal } from '../terminal/view.ts';
@@ -26,13 +26,15 @@ import { mountShell } from '#remote-shell';
 import type { Shortcut } from '../shell/Shell.svelte.js';
 import type { ShellMount } from '#remote-shell';
 import { sessionEmptyState } from './empty.ts';
-import type { SiteConnection } from './empty.ts';
+import { phonePanel } from './phone.ts';
 
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
 /** The longest of these waits while the person looks at the page. */
 const SEEN_DELAY_MS = 4_000;
 /** The site names the workstations it knows right after the connection. A silence as long means none. */
 export const ANNOUNCE_MS = 1_500;
+/** What the site takes as the name of a workstation in a request of the phone. */
+const NODE_ID = /^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/;
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
 
 export interface ConnectionStateDetail {
@@ -104,7 +106,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     setText(from, 'empty.textOf', { name });
     action(item, 'chat.takeBack', async () => {
       // The browser can answer late: this item alone is settled, whatever else is there by then.
-      try { await doc.defaultView!.navigator.clipboard.writeText(text); item.remove(); } catch { setText(from, 'empty.textKept', { name }); }
+      try { await doc.defaultView!.navigator.clipboard.writeText(text); item.remove(); syncPane(); } catch { setText(from, 'empty.textKept', { name }); }
     });
     notice.append(item);
   }
@@ -167,13 +169,32 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const win = doc.defaultView;
   const schedule = options.schedule ?? defaultSchedule;
   const catalogue = catalogueView(nodes, open, showRepository, shell);
+  const phone = phonePanel(doc, options.fetchImpl ?? globalThis.fetch.bind(globalThis), () => syncPane());
+  /** In the bar only while the share of the open session can be withdrawn from here. */
+  const withdrawal = Object.assign(doc.createElement('div'), { className: 'remote-withdrawal' });
+  const stopSharing = action(withdrawal, 'phone.shared.action', () => {
+    if (phone.ready) confirmStop.show('phone.confirmStop');
+  });
+  /** Its open session closes with its share. The answer is read above the list. */
+  const confirmStop = confirmation(withdrawal, 'phone.shared', () => {
+    if (!phone.ready || !activeRow?.row.shareRevision) return;
+    void phone.withdraw([[activeRow.sid, activeRow.row.shareRevision]]).then(didRun => {
+      if (!didRun) return;
+      if (list.hidden && list.contains(phone.panel)) showPane('portfolios', phone.focus);
+      else phone.focus();
+    });
+  }, () => stopSharing.focus());
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
   const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
   const drafts = draftBook((text, from) => giveBack(text, catalogue.source(from)));
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
+  /** What scrolls around the panel of the phone: the empty page, or the panel itself above the list. */
+  const phoneScroller = () => empty.panel.contains(phone.panel) ? mainPanel : phone.panel;
   const syncPane = () => {
+    // Read before anything changes on screen: what is hidden has no focus and no scroll.
+    const focused = doc.activeElement as HTMLElement | null, scroll = phoneScroller().scrollTop, asideScroll = list.scrollTop;
     const hint = lastConnState;
     // A stop or a quarantine: the card at the top of the page says it, with its way out. Nothing repeats it here.
     const closed = hint !== undefined && hasRestrictiveLatch(hint.latches);
@@ -183,7 +204,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     else if (ready && catalogue.announced) {
       absent.see([...(catalogue.linked ? [] : ['']), ...(activeRow && catalogue.away(activeRow.nodeId) ? [activeRow.nodeId] : [])]);
     }
-    // The commands are only for what is said: beside a session, its terminal says it.
+    // Beside a session, its terminal says it.
     const missing = activeRow ? active?.absent() : absence('');
     const repository = !closed && !resuming ? catalogue.repository() : undefined;
     const repositoryPanel = repository && {
@@ -194,7 +215,21 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     };
     catalogue.hush(closed || resuming);
     workspace.dataset.hasSessions = String(catalogue.available);
-    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), missing, catalogue.available, resuming, repositoryPanel);
+    const vacant = ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced);
+    empty.update(vacant, missing, catalogue.available, resuming, repositoryPanel);
+    const target = catalogue.phoneTarget(activeRow?.nodeId);
+    phone.see(ready && hint && serves(hint) && target && NODE_ID.test(target.node) ? { connection: hint.phone, ...target } : undefined, !catalogue.size);
+    const place = vacant && !missing && !catalogue.available && !repository && !drawer ? empty.panel : notice;
+    const moved = phone.visible && phone.panel.parentElement !== place;
+    if (!phone.visible) phone.panel.remove();
+    else if (moved) place.append(phone.panel);
+    // On a phone, the panel in the empty page has the screen for itself. A pane closed by hand there comes back with the first share.
+    const alone = phone.visible && place === empty.panel && !isWide();
+    empty.host(alone);
+    if (alone) phoneClosed = false;
+    const bare = alone && !notice.querySelector('.remote-text');
+    if (!phone.ready || activeRow?.nodeId !== target?.node || !activeRow?.row.shareRevision) { confirmStop.hide(); withdrawal.remove(); }
+    else if (!withdrawal.parentElement) bar.append(withdrawal);
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
@@ -214,7 +249,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       drawer = false;
       catalogue.resetSearch();
     }
-    list.hidden = isWide() ? collapsed : (Boolean(active || repository) || phoneClosed) && !drawer;
+    list.hidden = isWide() ? collapsed : (Boolean(active || repository) || phoneClosed || bare) && !drawer;
     workspace.dataset.rail = String(isWide() && collapsed);
     workspace.dataset.drawer = String(drawer);
     workspace.dataset.listHidden = String(list.hidden);
@@ -226,6 +261,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     bar.hidden = !active;
     conversation.hidden = !active;
     mainPanel.inert = drawer && !isWide();
+    // Its new place is on screen only now.
+    if (moved) {
+      if (phone.panel.contains(focused)) focused?.focus({ preventScroll: true });
+      phoneScroller().scrollTop = scroll;
+      list.scrollTop = asideScroll;
+    }
     header.hidden = !station.textContent || drawer;
     const session = catalogue.current();
     const doing = session?.state;
@@ -244,7 +285,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       pendingCount: pending, locale: localeOf(doc), title: named });
     active?.visibilityChanged();
   };
-  function showPane(target: Shortcut) {
+  function showPane(target: Shortcut, afterFocus?: () => void) {
     lastTarget = target;
     if (!drawer) opener = doc.activeElement as HTMLElement;
     if (!isWide() && !drawer) catalogue.resetSearch();
@@ -252,6 +293,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (isWide()) collapsed = false;
     else drawer = true;
     syncPane();
+    if (afterFocus) { void Promise.resolve(shell.focusSection(target)).then(afterFocus); return; }
     const row = activeRow;
     if (target !== 'portfolios' || !row) { void shell.focusSection(target); return; }
     // The drawer and section can each schedule initial focus. Restore the active row last.
@@ -273,7 +315,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     else shell.chrome.querySelector<HTMLButtonElement>('[aria-haspopup=dialog]')?.focus();
     opener = undefined;
   }
-  bar.append(about, empty.guide);
+  bar.prepend(about);
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);
   // Back on this page or on the network: do not sit out the rest of the wait. This try can come before the network answers,
@@ -442,6 +484,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       left = undefined;
       drafts.clear();
       closeTerminal();
+      phone.clear();
       for (const item of notice.querySelectorAll('.remote-text')) item.remove();
       catalogue.clear(false);
       if (row) previous?.send({ t: 'term.close', ch: row.ch, sid: row.sid });
@@ -471,6 +514,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // The names were waited for in vain while everything was closed here.
     if (previous && !serves(previous) && serves(hint) && !catalogue.announced) awaitNames();
     const stopped = sleptThrough(hint) || hint.latches.killed;
+    if (hint.latches.killed) phone.clear();
     syncPane();
     // Every hint re-evaluates the write controls (grant held / lease expiry).
     active?.hintUpdated();
@@ -580,7 +624,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
                 const repository = catalogue.repository();
                 if (repository) {
                   if (!repository.away && repository.claims.length === 1 && repository.choices.length === 1) catalogue.openEntry(repository.choices[0].id);
-                } else if (autoSelect && !drawer && !left) {
+                } else if (autoSelect && !drawer && !left && !phone.engaged) {
                   const preferred = catalogue.preferred();
                   if (preferred) open(preferred.nodeId, preferred.row);
                 }
@@ -608,12 +652,14 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     /** The person has stopped everything, or the site has said what became of it. */
     stopChanged: follow,
     // This answer took a longer way than the list of the workstations: without one now, there is none.
-    setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); settle(); },
+    siteAnswered: settle,
     localize() {
       shell.localize();
       catalogue.localize();
       active?.localize();
       localizeTexts(root);
+      localizeTexts(phone.panel);
+      localizeTexts(withdrawal);
       syncPane();
     },
     visibilityChanged() { active?.visibilityChanged(); },

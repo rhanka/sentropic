@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import { allowsAssistantToken } from './assistant-authorization.js';
 import type { OAuthRefreshRecord } from './refresh-types.js';
 import { isCurrentOfflineGrantAuthorized, isRefreshEligibleClient } from './offline-policy.js';
 import { oauthJsonError } from './http-utils.js';
@@ -41,7 +42,8 @@ export const handleRefreshToken = async (c: Context, form: URLSearchParams,
       return oauthJsonError(c, 400, 'invalid_grant', 'Refresh grant is invalid.');
     }
     const audience = resolveUserinfoAudience(options.issuer, c.req.raw, '/token');
-    if (!await isCurrentOfflineGrantAuthorized(ports, live.client, current, options.issuer, audience)) {
+    if (!allowsAssistantToken(options, live.client, current) ||
+        !await isCurrentOfflineGrantAuthorized(ports, live.client, current, options.issuer, audience)) {
       await ports.oauthRefresh!.revokeFamily(current.familyId, 'policy_denied', now);
       return oauthJsonError(c, 400, 'invalid_grant', 'Refresh authority is no longer valid.');
     }

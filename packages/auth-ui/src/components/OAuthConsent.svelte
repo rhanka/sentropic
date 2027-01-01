@@ -3,6 +3,7 @@
   import { Alert, Button, Collapsible, Typography } from '@sentropic/design-system-svelte';
   import {
     createDefaultOAuthConsentLabels,
+    defaultOAuthAssistantConsentLabels,
     describeOAuthScope,
     findOAuthScopeDescription,
     type AuthUiError,
@@ -10,9 +11,11 @@
     type OAuthConsentLabels,
     type OAuthConsentTransport,
   } from '../contracts.js';
+  import { connectionsTitle } from '../oauth-consent.js';
   import { createAuthUiError } from '../errors.js';
 
   interface Props {
+    connectionsLocale?: string;
     /**
      * When set, the approve/deny actions render as a native `<form>` POST to this URL, so the
      * consent decision + the resulting RP redirect (a server 302) no longer depend on JS for
@@ -28,9 +31,10 @@
     transport: OAuthConsentTransport;
   }
 
-  let { decisionAction, initialDetails, labels, onError, onRedirect, state: consentState, transport }: Props = $props();
+  let { connectionsLocale, decisionAction, initialDetails, labels, onError, onRedirect, state: consentState, transport }: Props = $props();
 
   const resolvedLabels = $derived(createDefaultOAuthConsentLabels(labels ?? {}));
+  const assistantLabels = $derived(resolvedLabels.assistant ?? defaultOAuthAssistantConsentLabels);
 
   let details = $state<OAuthConsentDetails | null>(initialDetails ?? null);
   let error = $state('');
@@ -81,17 +85,42 @@
   {:else if error}
     <Alert tone="error" title={error} />
   {:else if details}
+    {#if connectionsLocale}
+      <p>{connectionsLocale.startsWith('fr') ? 'Vous pouvez couper cet accès dans « ' : 'You can disconnect this assistant in “'}<a
+        href="/auth/connections">{connectionsTitle(connectionsLocale)}</a>{connectionsLocale.startsWith('fr') ? ' ».' : '”.'}</p>
+    {/if}
     <header class="auth-ui-header">
-      <Typography variant="h2" align="center">{resolvedLabels.title}</Typography>
-      <Typography variant="body" tone="muted" align="center">{details.clientName}</Typography>
+      {#if details.assistant}
+        <Typography variant="h2" align="center">{assistantLabels.title.replace('{product}', () => details!.assistant!.productName)}</Typography>
+        <Typography variant="body" tone="muted" align="center">
+          {assistantLabels.unverifiedName.split('{name}')[0]}<bdi>{details.clientName}</bdi>{assistantLabels.unverifiedName.split('{name}')[1]}
+        </Typography>
+      {:else}
+        <Typography variant="h2" align="center">{resolvedLabels.title}</Typography>
+        <Typography variant="body" tone="muted" align="center">{details.clientName}</Typography>
+      {/if}
     </header>
+
+    {#if details.assistant}
+      <section class="auth-ui-section">
+        {#if details.assistant.local}
+          <Typography variant="body-sm">{assistantLabels.localDestination}</Typography>
+        {:else}
+          <Typography variant="body-sm">{assistantLabels.destination}</Typography>
+          <strong class="auth-ui-value" dir="ltr">{details.assistant.returnSite}</strong>
+          <p class="auth-ui-value" dir="ltr">{details.redirectUri}</p>
+        {/if}
+      </section>
+    {/if}
 
     <section class="auth-ui-section" aria-labelledby="oauth-consent-scopes">
       <Typography variant="body-sm" weight="semibold" id="oauth-consent-scopes">{resolvedLabels.scopesTitle}</Typography>
       <ul class="auth-ui-scope-list">
         {#each [...new Set(details.scopes)] as scope (scope)}
           <li class="auth-ui-scope-list__item">
-            {#if findOAuthScopeDescription(resolvedLabels, scope)}
+            {#if details.assistant && details.offline && scope === 'offline_access'}
+              <span>{assistantLabels.renewal.replace('{days}', String(details.offline.familyLifetimeDays))}</span>
+            {:else if findOAuthScopeDescription(resolvedLabels, scope)}
               <slot name="scope-description" scope={scope}>
                 <span>{describeOAuthScope(resolvedLabels, scope)}</span>
               </slot>
@@ -104,24 +133,29 @@
       </ul>
     </section>
 
-    <section class="auth-ui-section">
-      {#if details.offline && !details.scopes.includes('offline_access')}
-        <p class="auth-ui-value">{resolvedLabels.offlineContinuation}</p>
-      {/if}
-      <Typography variant="body-sm" weight="semibold">{resolvedLabels.redirectUriLabel}</Typography>
-      <p class="auth-ui-value">{details.redirectUri}</p>
-      {#if details.offline}
-        <!-- The trigger is a native button: folded at first, opened with Enter or Space. -->
-        <Collapsible title={resolvedLabels.technicalDetailsLabel}>
-          <Typography variant="body-sm" weight="semibold">{resolvedLabels.issuerLabel}</Typography>
-          <p class="auth-ui-value">{details.offline.issuer}</p>
-          <Typography variant="body-sm" weight="semibold">
-            {details.offline.resource ? resolvedLabels.resourceLabel : resolvedLabels.defaultAudienceLabel}
-          </Typography>
-          <p class="auth-ui-value">{details.offline.audience}</p>
-        </Collapsible>
-      {/if}
-    </section>
+    {#if details.assistant}
+      <Typography variant="body-sm">{assistantLabels.accessBoundary}</Typography>
+      <Alert tone="warning" title={assistantLabels.warning} />
+    {:else}
+      <section class="auth-ui-section">
+        {#if details.offline && !details.scopes.includes('offline_access')}
+          <p class="auth-ui-value">{resolvedLabels.offlineContinuation}</p>
+        {/if}
+        <Typography variant="body-sm" weight="semibold">{resolvedLabels.redirectUriLabel}</Typography>
+        <p class="auth-ui-value">{details.redirectUri}</p>
+        {#if details.offline}
+          <!-- The trigger is a native button: folded at first, opened with Enter or Space. -->
+          <Collapsible title={resolvedLabels.technicalDetailsLabel}>
+            <Typography variant="body-sm" weight="semibold">{resolvedLabels.issuerLabel}</Typography>
+            <p class="auth-ui-value">{details.offline.issuer}</p>
+            <Typography variant="body-sm" weight="semibold">
+              {details.offline.resource ? resolvedLabels.resourceLabel : resolvedLabels.defaultAudienceLabel}
+            </Typography>
+            <p class="auth-ui-value">{details.offline.audience}</p>
+          </Collapsible>
+        {/if}
+      </section>
+    {/if}
 
     {#if decisionAction}
       <!-- Native form POST: the browser follows the server 302 to the RP redirect_uri, so the
@@ -131,19 +165,19 @@
       <form class="auth-ui-actions" method="POST" action={decisionAction}>
         <input type="hidden" name="state" value={consentState} />
         <Button variant="primary" type="submit" name="decision" value="approve">
-          {resolvedLabels.approve}
+          {details.assistant ? assistantLabels.accept : resolvedLabels.approve}
         </Button>
         <Button variant="secondary" type="submit" name="decision" value="deny">
-          {resolvedLabels.deny}
+          {details.assistant ? assistantLabels.refuse : resolvedLabels.deny}
         </Button>
       </form>
     {:else}
       <div class="auth-ui-actions">
         <Button variant="primary" type="button" disabled={submitting !== null} onclick={() => submit('approve')}>
-          {submitting === 'approve' ? resolvedLabels.approving : resolvedLabels.approve}
+          {submitting === 'approve' ? resolvedLabels.approving : details.assistant ? assistantLabels.accept : resolvedLabels.approve}
         </Button>
         <Button variant="secondary" type="button" disabled={submitting !== null} onclick={() => submit('deny')}>
-          {submitting === 'deny' ? resolvedLabels.denying : resolvedLabels.deny}
+          {submitting === 'deny' ? resolvedLabels.denying : details.assistant ? assistantLabels.refuse : resolvedLabels.deny}
         </Button>
       </div>
     {/if}

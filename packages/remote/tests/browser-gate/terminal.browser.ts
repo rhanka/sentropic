@@ -51,11 +51,8 @@ test('should keep the place of who reads above, and lead back to the last line',
   await screenshots(page, 'conversation-sent');
 });
 
-test('should retry a refused opening, reclaim control and keep the guide readable after a cut', async (t) => {
+test('should retry a refused opening, reclaim control and keep the conversation after a cut', async (t) => {
   const { live, page } = await liveBrowser(t);
-  await page.route('**/api/v1/enrollment/site-connection', (route) => route.fulfill({ json: {
-    endpoint: 'wss://remote.example/trunk/v1', meshId: 'mesh-1', tenantId: 'tenant-1', enrolmentRef: 'enrolment-1',
-  } }));
   const refusals: string[] = [];
   page.on('websocket', link => link.on('framereceived', ({ payload }) => {
     const frame = JSON.parse(String(payload));
@@ -94,15 +91,7 @@ test('should retry a refused opening, reclaim control and keep the guide readabl
   assert.ok(await answer.isVisible());
   await page.clock.fastForward(GONE_MS);
   assert.ok(await answer.isVisible());
-  await bar.getByText(fr('empty.guide')).click();
-  assert.ok(await bar.getByText(fr('empty.lines')).isVisible());
-  assert.match(await bar.locator('pre').first().innerText(), /'enrolment-1'\s+h2a remote down\s+h2a remote up --confirm up$/);
-  await screenshots(page, 'terminal-commands');
-  await page.setViewportSize({ width: 360, height: 780 });
-  await page.screenshot({ path: '/shots/terminal-commands-360.png', animations: 'disabled' });
-  const cut = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('.remote-guide, .remote-guide pre')]
-    .filter((node) => node.scrollWidth > node.clientWidth).map(({ tagName }) => tagName));
-  assert.deepEqual(cut, [], 'every command can be read');
+  assert.equal(await bar.locator('details, pre').count(), 0);
 });
 
 test('should send a stop again to the next server before anything opens there, when the first one dies on it', async (t) => {

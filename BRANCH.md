@@ -1,74 +1,70 @@
-# Feature: Read Remote answers through the shared voice chain
+# Feature: Share again from the phone, workstation side
 
 ## Objective
-- [x] Route Remote read-aloud from chat-ui through cluster-mesh to the device voice in llm-mesh.
+- [ ] An authorized phone lists the unshared sessions of the workstation, shares them and withdraws them.
+- [ ] The workstation takes every decision; the site only relays.
 
 ## Scope / Guardrails
-- [x] Build change 1 in `tmp/stp-engines`; preserve the Remote install integration and the reviewed reading behavior.
-- [x] GitHub runs builds and tests. Keep PR 1475 in draft with at most three pushes for the review fixes and no timeout increases.
+- [x] Work only in `tmp/stp-cli` on branch `feat/remote-phone`, based on `feat/remote-kept-shares`.
+- [x] No docker, npx, dependency installation, build or test run on this machine; GitHub runs them.
+- [x] At most 260 lines of product code; no Python, no longer timeout.
+- [x] Versions, pins and lock files are set by the conductor.
 
 ## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths (implementation scope)**:
-  - `BRANCH.md`
-  - `packages/llm-mesh/**`
-  - `packages/cluster-mesh/**`
-  - `packages/chat-ui/**`
-  - `packages/remote/**`
-  - `package-lock.json`
-  - `api/package-lock.json`
-  - `ui/package-lock.json`
-  - `packages/pages/tests/fixtures/any-page/gestures.ts`
-  - `packages/pages/tests/public-rules-load.test.ts`
-  - `packages/chat-core/**`
-  - `packages/llm-gateway/**`
-  - `api/tests/unit/gateway-package-version.test.ts`
-  - `scripts/ci/ci-dag.test.mjs`
-  - `scripts/ci/package-candidate.mjs`
-  - `scripts/ci/package-candidate.test.mjs`
-  - `scripts/ci/package-qualification-dag.test.mjs`
-  - `scripts/ci/publishable-ci-wiring.test.mjs`
-  - `scripts/ci/tested-tree.test.mjs`
-  - `Makefile`
-- **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
-  - `docker-compose*.yml`
-  - `.cursor/rules/**`
-  - `plan/NN-BRANCH_*.md`
-- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `api/drizzle/*.sql`
-  - `.github/workflows/**`
-- **Exception process**:
-  - [x] Record any exception in Feedback Loop with rationale, impact and rollback.
+- [x] **Allowed Paths (implementation scope)**:
+  - [x] `BRANCH.md`
+  - [x] `packages/cluster-mesh/**`
+  - [x] `packages/remote/src/ui/**` (BR-FIX-SCREENS-EX1)
+  - [x] `packages/remote/tests/**` (BR-FIX-SCREENS-EX1)
+  - [x] `apps/instance/**`
+- [x] **Forbidden Paths (must not change in this branch)**:
+  - [x] `Makefile`
+  - [x] `docker-compose*.yml`
+  - [x] `.cursor/rules/**`
+  - [x] `plan/NN-BRANCH_*.md`
+- [x] **Conditional Paths**:
+  - [x] `package-lock.json` (conductor only)
+- [x] **Exception process**:
+  - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
-- [x] Align the llm-mesh 0.38.25 candidate, lock entries, train fixtures and CI pins.
-- [x] `BR1475-EX1` — Integrate the stp release-train changes in Makefile and the CI workflow and align their voice pins. Rollback: revert the stp integration and voice release pins together.
-- [x] Merge the existing Remote install branch with its corrected French wording.
-- [x] Integrate the Remote 0.57.1 install update, installed-app wording and test corrections from `1601f87e42`.
-- [x] Address review C with reader, touch target and Android voice regression coverage.
-- [x] Verify the speech control's touch-target class in the scoped CSS guard.
-- [x] Pin the review C chat-ui archive digest from GitHub Actions run 53076368103.
+- [x] BR-FIX-SCREENS-EX1 — Conductor order authorizes the phone screen follow-up on the integrated branch. Impact: site UI and regression tests. Rollback: revert the phone screen follow-up commits.
 
 ## AI Flaky tests
-- [x] Device speech does not use an AI provider.
+- [x] No AI test touched.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick**: one integrated change and PR, with the explicit install merge.
+- [x] **Multi-branch** (the site branch merges into this one before the single pull request).
+
+## UAT Management (in orchestration context)
+- [ ] One owner trial in preproduction, with the site side.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**: verify branch, read design and both reviews, and resolve the install merge.
-- [x] **Lot 1 — Device voice and selection**
-  - [x] Implement and export the llm-mesh device voice and update the catalogue.
-  - [x] Cover device speech in `speech-voice.test.ts` and its package export.
-  - [x] Select the browser voice in cluster-mesh and check both contracts in `read-aloud.ts` and `speech.spec.ts`.
-- [x] **Lot 2 — Shared reader and controls**
-  - [x] Move sentence extraction, reading state and shared controls to chat-ui.
-  - [x] Cover reviewed reader behavior in `speech-reader.spec.ts` and check exports and version fixtures.
-- [ ] **Lot 3 — Remote integration**
-  - [x] Wire the shared controls and message adapters; update the build, image and dependency pins.
-  - [ ] Verify `chat-speech.test.ts`, `chat-ui.test.ts`, `image-contract.test.ts`, `asset-fingerprints.test.ts` and the browser gate in CI.
-  - [ ] On iPhone and Android, confirm initial sound, Stop and focus, hands-free draft deferral and backgrounding, and the 320 px layout.
-- [ ] **Lot N — Final validation**
-  - [x] Verify package versions and chat-ui archive digest.
-  - [ ] Read PR 1475 CI and fix branch failures.
-- [x] Join the final terminal branch `feat/stp-cli` (subscription sign-in and the gateway lock scan): one qualification cycle and one publication.
+- [x] **Lot 1 — Shared types and vector (W1)**
+  - [x] Closed bodies and guards in `src/trunk/phone.ts`, vector `tests/workstation/fixtures/phone-v1.json`.
+  - [x] Tests of the vector and of every shape.
+- [x] **Lot 2 — Permission of one phone (W2)**
+  - [x] One-use code, stored key, fingerprint in `status`, with tests.
+  - [x] Both ceremonies, verified on the workstation, with tests.
+- [x] **Lot 3 — List, grant and withdrawal (W3)**
+  - [x] Phone list, strict batch grant, withdrawal of exact grants.
+- [x] **Lot 4 — Link (W4)**
+  - [x] Numbers and permission of a phone.
+  - [x] Order of a phone: list, share, withdraw.
+  - [x] Dispatch on channel 0, worker guards.
+  - [x] Tests of the permission, the list, the order and the link.
+  - [x] Consumers of the trunk contract listed in the ownership closure.
+  - [x] Suites that verify signatures run in `tests/phone`, in the lanes that install the verifier.
+- [ ] **Lot 5 — Final validation**
+  - [x] Draft pull request open, phone suites green on GitHub.
+  - [ ] Root lock and selected fixture lock refreshed by the conductor, then all cluster-mesh jobs green.
+- [ ] **Lot 6 — Phone screen follow-up**
+  - [x] Update the English and French screen copy.
+  - [x] Apply the phone panel state and focus transitions.
+  - [x] Bind the panel and withdrawal controls to the displayed workstation.
+  - [x] Cover panel outcomes and reconnection in the unit suite.
+  - [x] Cover the 390 px phone flow in the browser gate.
+  - [x] Preserve same-workstation steps during reconnect and report unreadable write confirmations as uncertain.
+  - [x] Give the panel the page below 768 px, with aligned rows and plain buttons after a share.
+  - [x] Accept an absent `REMOTE_V1_EXPIRES_AT` in the shared instance while keeping checks on given and empty values.
+  - [x] Serve the account reader from cluster-mesh alone: the h2a server neither lists nor answers it.

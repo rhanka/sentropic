@@ -1,11 +1,12 @@
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { encodeTrunkFrame, isSxRecord, isSxWatch, trunkRecordDirection, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
 import { isSessionFileRequest, isSessionFileResponse, isSessionOptionsQuery, isSessionOptionsState } from '#cluster-mesh/trunk';
+import { isPhoneReply, PHONE_CALL_ID, PHONE_MAX_BYTES } from '#cluster-mesh/trunk';
 import type { KeyObject } from 'node:crypto';
 import { isRemoteDecision } from '../chat/decisions.ts';
 import type { ApprovedKey } from './enrollment-store.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
-import type { BrokerClock, BrokerSocket, SummaryNotice, TrunkFrame, TrunkRecord } from '../broker/protocol.ts';
+import type { BrokerClock, BrokerSocket, PhoneResult, SummaryNotice, TrunkFrame, TrunkRecord } from '../broker/protocol.ts';
 import { systemClock } from '../broker/protocol.ts';
 import type { CatalogueAttachment } from '../catalogue/read-model.ts';
 import { remoteMounts } from '../ports/remote.ts';
@@ -366,6 +367,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     cancelTimeboxTimer?.();
     cancelTimeboxTimer = undefined;
     const remaining = config.v1ExpiresAtMs - clock.now();
+    if (remaining === Infinity) return;
     if (remaining <= 0) {
       enforceHardExpiry();
       return;
@@ -381,7 +383,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   }
 
   function enforceHardExpiry(): void {
-    if (hardExpired || config.clockQualified?.() === false) return;
+    // A site without an end has no hard expiry to announce.
+    if (hardExpired || config.v1ExpiresAtMs === Infinity || config.clockQualified?.() === false) return;
     hardExpired = true;
     cancelTimeboxTimer?.();
     cancelTimeboxTimer = undefined;
@@ -424,6 +427,10 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
 
   // Check before x-* extension handling, casts and recursive canonicalization.
   function acceptInbound(frame: Record<string, unknown>, bytes: Buffer): boolean {
+    if (frame.t === 'x-phone-result') {
+      if (frame.ch === 0 && frame.v === 1 && Number.isSafeInteger(frame.s) && Object.keys(frame).length === 6 && typeof frame.q === 'string' && PHONE_CALL_ID.test(frame.q) && bytes.length <= PHONE_MAX_BYTES && isPhoneReply(frame.body) && bytes.equals(canonicalBytes(frame))) summaries.set(frame, bytes.length);
+      return true;
+    }
     if (frame.t === 'x-sx-summary') {
       if (frame.ch === 0 && bytes.length <= CATALOGUE_RECORD_MAX_BYTES && bounded(frame) &&
           bytes.equals(canonicalBytes(frame))) summaries.set(frame, bytes.length);
@@ -440,7 +447,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   }
 
   function emit(link: Link, record: Record<string, unknown>): boolean {
-    if (link.closed) return false;
+    if (link.closed || (record.t === 'x-phone' && (!link.live || link.probing || link.awaitingKillBye))) return false;
     if (record.t === 'x-sx-options' || record.t === 'x-sx-file') {
       const frame = { ...record, v: 1, s: link.outbound.last + 1 };
       if (!link.live || !(isSessionOptionsQuery(frame) || isSessionFileRequest(frame))) return false;
@@ -1052,9 +1059,12 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     const cutoff = Math.min(config.v1ExpiresAtMs, approved.expiresAt);
     if (cutoff <= clock.now()) return refuse(link, 'auth-refused', 'identity-mismatch');
     if (cutoff < config.v1ExpiresAtMs) {
-      link.cancelApproval = clock.schedule(cutoff - clock.now(), () => {
-        shutdown(link, 'disconnected', WS_POLICY_VIOLATION);
-      });
+      // One timer covers 24.8 days at most. A pairing may last longer.
+      const awaitCutoff = (): void => {
+        link.cancelApproval = clock.schedule(cutoff - clock.now(), () =>
+          clock.now() < cutoff ? awaitCutoff() : shutdown(link, 'disconnected', WS_POLICY_VIOLATION));
+      };
+      awaitCutoff();
     }
     link.authorityExpiresAtMs = Math.min(authority.authorityExpiresAtMs, cutoff);
     link.stateGeneration = authority.stateGeneration.toString(10);
@@ -1172,9 +1182,9 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   function deliver(link: Link, record: Record<string, unknown>): void {
     // Data already in flight cannot reach the broker or preempt the removal reply.
     if (link.awaitingKillBye && (record.ch !== 0 || record.t !== 'bye')) return;
-    if (record.t === 'x-sx-summary') {
+    if (record.t === 'x-sx-summary' || record.t === 'x-phone-result') {
       const bytes = summaries.get(record);
-      if (bytes && link.live && !link.probing && !link.closed) link.connection?.receive(record as SummaryNotice, bytes);
+      if (bytes && link.live && !link.probing && !link.closed) link.connection?.receive(record as SummaryNotice | PhoneResult, bytes);
       return;
     }
     if (handleChannel0(link, record)) return;

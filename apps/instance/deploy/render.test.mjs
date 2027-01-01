@@ -355,6 +355,9 @@ test('rejects bad input before writing and reports just the field', t => {
     ['REMOTE_PINNED_NODE_ID', { ...values, REMOTE_PINNED_NODE_ID: 'not a node' }],
     ['REMOTE_OWNER_USER_ID', { ...values, REMOTE_OWNER_USER_ID: 'example-owner', REMOTE_AUTH_ALLOWED_USER_IDS: 'example-owner' }],
     ['REMOTE_AUTH_ALLOWED_USER_IDS', { ...values, REMOTE_AUTH_ALLOWED_USER_IDS: 'someone-else' }],
+    ['REMOTE_V1_EXPIRES_AT', { ...values, REMOTE_V1_EXPIRES_AT: '' }],
+    ['REMOTE_V1_EXPIRES_AT', { ...values, REMOTE_V1_EXPIRES_AT: '   ' }],
+    ['REMOTE_V1_EXPIRES_AT', { ...values, REMOTE_V1_EXPIRES_AT: null }],
     ['REMOTE_V1_EXPIRES_AT', { ...values, REMOTE_V1_EXPIRES_AT: '2020-01-01T00:00:00Z' }],
     ['REMOTE_V1_EXPIRES_AT', { ...values, REMOTE_V1_EXPIRES_AT: new Date(Date.now() + 15 * 86400000).toISOString() }],
     ['REMOTE_UTC_ERROR_BOUND_MS', { ...values, REMOTE_UTC_ERROR_BOUND_MS: '101' }],
@@ -385,6 +388,21 @@ test('accepts example values only in a rehearsal', t => {
   const staged = { ...values, REMOTE_PINNED_NODE_ID: 'staged-node' };
   assert.equal(render(staged, 'prod').status, 1);
   assert.equal(render(staged, 'prod', ['--rehearsal']).status, 0);
+});
+
+test('renders both tiers without REMOTE_V1_EXPIRES_AT and omits the key', t => {
+  const { REMOTE_V1_EXPIRES_AT: _expiry, ...withoutExpiry } = values;
+  for (const tier of ['preprod', 'prod']) {
+    const { out, render } = fixture(t);
+    const input = tier === 'prod' ? { ...withoutExpiry, REMOTE_UTC_ERROR_BOUND_MS: '200' } : withoutExpiry;
+    const result = render(input, tier);
+    assert.equal(result.status, 0, result.stderr);
+    const docs = readFileSync(join(out, 'rollout.yaml'), 'utf8').split('\n---\n').map(s => JSON.parse(s));
+    const text = docs.find(d => d.kind === 'ConfigMap' && Object.hasOwn(d.data, 'config.json')).data['config.json'];
+    const [local] = parseConfig(text).modules;
+    assert.equal(Object.hasOwn(local.options, 'REMOTE_V1_EXPIRES_AT'), false);
+    assert.equal(text.includes('REMOTE_V1_EXPIRES_AT'), false);
+  }
 });
 
 test('rollout accepts the nginx part as an argument and refuses a pod above 1000m', () => {

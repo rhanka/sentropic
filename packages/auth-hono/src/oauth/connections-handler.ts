@@ -1,0 +1,44 @@
+import type { Context } from 'hono';
+
+import { withAssistantUi } from './assistant-authorization.js';
+import { oauthJsonError } from './http-utils.js';
+import type { CreateOAuthRouterOptions } from './router.js';
+import { resolveOAuthSession } from './session-resolver.js';
+
+export interface OAuthConnectionKey { client: string; resource: string | null }
+export interface OAuthConnection extends OAuthConnectionKey {
+  name: string;
+  returnUris: string[];
+  scopes: string[];
+  agreedAt: string;
+}
+
+export interface OAuthConnectionsStore {
+  list(userId: string): Promise<OAuthConnection[]>;
+  cut(userId: string, key: OAuthConnectionKey): Promise<void>;
+}
+
+export const connectionHandler = (options: CreateOAuthRouterOptions, store: OAuthConnectionsStore, cut: boolean) =>
+  async (c: Context): Promise<Response> => {
+    c.header('Cache-Control', 'no-store');
+    const consentUrl = new URL(withAssistantUi(options).consentUrl ?? '/auth/oauth/consent', c.req.url);
+    if (c.req.header('origin') !== consentUrl.origin) {
+      return oauthJsonError(c, 403, 'access_denied', 'Connections must be managed from the consent site.');
+    }
+    const session = await resolveOAuthSession(c.req.raw, options.ports);
+    if (!session) return oauthJsonError(c, 401, 'login_required', 'A valid user session is required.');
+    const body = cut ? await c.req.json<OAuthConnectionKey>().catch(() => null) : null;
+    if (new URL(c.req.url).search || (cut ? !body || Object.keys(body).length !== 2 ||
+        typeof body.client !== 'string' || (body.resource !== null && typeof body.resource !== 'string')
+        : c.req.raw.body !== null)) {
+      return oauthJsonError(c, 400, 'invalid_request', 'Invalid connection request.');
+    }
+    if (body) {
+      await store.cut(session.user.id, body);
+      return c.body(null, 204);
+    }
+    const connections = await store.list(session.user.id);
+    return c.json({ connections: connections.map(connection => ({
+      ...connection, product: options.assistants?.product(connection.resource)?.name ?? connection.resource,
+    })), accessTokenTtlSeconds: options.accessTokenTtlSeconds ?? 3600 });
+  };

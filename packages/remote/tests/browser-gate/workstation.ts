@@ -207,6 +207,14 @@ export function dialWorkstation(options: WorkstationOptions): Promise<() => void
         }
         case 'watch.start': case 'cat.refresh': publishCatalogue(); return;
         case 'ping': send({ t: 'pong', ch: 0, at: frame.at, ...(typeof frame.probeId === 'string' ? { probeId: frame.probeId } : {}) }); return;
+        case 'x-phone': {
+          const body = frame.body as { op?: string } | undefined;
+          if (frame.ch !== 0 || body?.op !== 'check') return;
+          const reply = { t: 'x-phone-result', ch: 0, q: frame.q, body: { op: 'check', value: { allowed: false } } };
+          send({ ...reply, q: '01234567-89ab-4cde-8123-456789abcdef', body: { op: 'check', code: 'blocked' } });
+          send(reply);
+          return;
+        }
         case 'x-sx-watch': {
           if (options.conversations) {
             const story = storyOf(String(frame.sid));

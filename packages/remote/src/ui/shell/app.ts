@@ -307,7 +307,9 @@ function mountRemoteShell(
   }
   // Whether it failed: the session then stays open, and the menu says so.
   async function signOut(): Promise<boolean> {
-    const left = await fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin' }).then((res) => res.ok, () => false);
+    // The answer leads to the sign-in: the page goes there itself, and this request does not.
+    const left = await fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin', redirect: 'manual' })
+      .then((res) => res.ok || res.type === 'opaqueredirect', () => false);
     if (left) endSession();
     return !left;
   }
@@ -829,21 +831,9 @@ function mountRemoteShell(
     onRecoverRefused,
     onUnlinked() {
       const read = ++siteRead;
-      // Only the last read counts: an older answer never replaces it.
-      const current = () => !disposed && !signedOut && read === siteRead;
-      void fetchFn('/api/v1/enrollment/site-connection', { credentials: 'same-origin' }).then(async (res) => {
-        const body: unknown = res.ok ? await res.json().catch(() => null) : null;
-        if (!current()) return;
-        const record = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-        const pick = (key: string) => {
-          const value = record[key];
-          return typeof value === 'string' ? value : undefined;
-        };
-        remote?.setSiteConnection({
-          endpoint: pick('endpoint'), meshId: pick('meshId'),
-          tenantId: pick('tenantId'), enrolmentRef: pick('enrolmentRef'),
-        });
-      }, () => { if (current()) remote?.setSiteConnection({}); });
+      // Only the last read counts. Its answer takes a longer way than the list of the workstations: without one then, there is none.
+      const answered = () => { if (!disposed && !signedOut && read === siteRead) remote?.siteAnswered(); };
+      void fetchFn('/api/v1/enrollment/site-connection', { credentials: 'same-origin' }).then(answered, answered);
     },
     onRestrictiveTransition(hint) {
       // A new lock clears any pending recovery on this connection, unless it is its own success: the answer follows, and

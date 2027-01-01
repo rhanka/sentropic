@@ -96,32 +96,20 @@ async function cameBack(returned: 'same' | 'moved' | 'renamed' = 'same') {
 }
 
 it.each(['same', 'moved', 'renamed'] as const)(
-  'a session back by itself is read only until a new agreement and a live control (%s terminal)', async returned => {
-    const { broker, answer, taken, validate, events, receipts, card, control, send, agree } = await cameBack(returned);
-    // Reading came back with the share. The card says that no answer can be given, and a tap changes nothing.
-    const first = await card(2);
-    await control(2);
+  'a session back by itself takes an answer under a live control, as before the restart (%s terminal)', async returned => {
+    const { answer, taken, validate, receipts, card, control, send } = await cameBack(returned);
+    expect((await card(2)).requestId).toBe(tap.requestId);
+    // The share came back. The control of the terminal did not: it is taken again.
     await send(2, 7);
     expect(existsSync(answer)).toBe(false);
-    expect(receipts(2)).toEqual([{ requestId: tap.requestId, disposition: 'refused', reason: 'control-lost' }]);
+    expect(receipts(2)).toMatchObject([{ disposition: 'refused', reason: 'control-lost' }]);
     expect(validate).not.toHaveBeenCalled();
-    expect(first).toMatchObject({ toolName: 'Bash' });
-    expect(first).not.toHaveProperty('requestId');
-    expect(events(2)[0].metadata).toMatchObject({ completePermissionContext: 'unavailable', permissionResponse: 'unavailable' });
-
-    await agree();
-    expect((await card(3)).requestId).toBe(tap.requestId);
-    // The control taken under the earlier share cannot answer here and ends with it.
-    await send(3, 7);
-    expect(existsSync(answer)).toBe(false);
-    expect(receipts(3)).toMatchObject([{ disposition: 'refused', reason: 'control-lost' }]);
-    await until(() => broker.of('term.ctl.state').some(record => record.epoch === 7 && record.state !== 'granted'));
-    await control(3);
-    await send(3, 8);
+    await control(2);
+    await send(2, 7);
     expect(JSON.parse(readFileSync(answer, 'utf8'))).toMatchObject({ id: tap.requestId, decision: 'allow' });
     renameSync(answer, taken);
-    await until(() => receipts(3).length === 2);
-    expect(receipts(3)[1]).toEqual({ requestId: tap.requestId, disposition: 'applied', reason: 'taken' });
+    await until(() => receipts(2).length === 2);
+    expect(receipts(2)[1]).toEqual({ requestId: tap.requestId, disposition: 'applied', reason: 'taken' });
     expect(validate).toHaveBeenCalled();
   });
 
@@ -152,8 +140,8 @@ it.each(['answers.off', 'down', 'kill', 'disable'])('%s takes back a pending ans
   expect(release).toHaveBeenCalledTimes(kept ? 0 : 1);
   if (!kept) return;
   refresh();
-  // The request comes again without its choices. The answer can go back before that.
-  await until(() => offers(3).length > shown);
+  // The request comes again without its choices. A general card can show first, until the workstation reads it again.
+  await until(() => offers(3).slice(shown).some(({ toolName }) => toolName === 'Bash'));
   expect(offers(3).at(-1)).toMatchObject({ toolName: 'Bash' });
   expect(offers(3).at(-1)).not.toHaveProperty('requestId');
   expect(broker.of('term.ctl.state').at(-1)).toMatchObject({ epoch: 7, state: 'granted' });

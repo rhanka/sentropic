@@ -16,6 +16,7 @@
 
 import { renewalAdvice, renewalReason } from "../../../../enrolment-client/renewal-http.js";
 import { readRunnerLockOwner, type RunnerLockOwner } from "./runner-lock.js";
+import { readRemoteRunnerRecord } from "./runner-control.js";
 import { readRunnerAuthority } from "./runner-authority-store.js";
 import { readRemoteControlServingState } from "./serving-state.js";
 import { readShareAllowlist } from "./share-allowlist.js";
@@ -23,6 +24,7 @@ import { readLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from 
 import { readRemoteControlKillFlag, type RemoteShareEnforcement } from "./service.js";
 import { isRemoteControlKilledByEnv } from "./flag.js";
 import { automaticStartEnabled } from "../../../remote-setting.js";
+import { savedPhoneFingerprint } from "./phone-code.js";
 import { productionEnvironmentVariableNames } from "./up-runner.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 
@@ -62,6 +64,9 @@ export interface RemoteStatusRunner {
   readonly owned: boolean;
   /** The holder, as the lock record names it. Never includes a secret. */
   readonly owner: RunnerLockOwner | null;
+  /** The version and the site of the agent, when it published them. Its start time is in `owner`. */
+  readonly clientVersion: string | null;
+  readonly site: string | null;
   /** The runner incarnation of the live authority, when one is published. */
   readonly incarnation: string | null;
   /** Absolute authority deadline (epoch ms), when one is published. */
@@ -73,6 +78,8 @@ export interface RemoteStatusShare {
   readonly hostGeneration: string;
   readonly incarnation: string;
   readonly optedInAt: string;
+  /** Approved before the running agent started: this share came back by itself. */
+  readonly returned: boolean;
   /**
    * Whether this entry carries a 128-bit revision (§5.3). The VALUE stays off
    * the report: it is the capability a channel presents, so printing it would
@@ -84,6 +91,8 @@ export interface RemoteStatusShare {
 export interface RemoteControlStatus {
   readonly automaticStart?: boolean;
   readonly allowlistUnavailable?: boolean;
+  /** The public fingerprint of the phone key of this pairing. */
+  readonly phone?: string;
   readonly runner: RemoteStatusRunner;
   readonly link: TrunkLinkStatus | null;
   /** What the owner must do for the link to open; `null` when nothing is asked. */
@@ -132,6 +141,8 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     env
   });
+  const record = readRemoteRunnerRecord({ ...scope, env });
+  const agent = record?.pid === lockOwner?.pid ? record : null;
   const authority = readRunnerAuthority(scope);
   const link = readLinkStatusFile(options.root) ?? null;
   const flag = readRemoteControlKillFlag(options.root);
@@ -146,16 +157,21 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
         hostGeneration: entry.hostGeneration,
         incarnation: entry.incarnation,
         optedInAt: entry.optedInAt,
+        returned: lockOwner !== null && Date.parse(entry.optedInAt) < Date.parse(lockOwner.startedAt),
         hasShareRevision: entry.shareRevision.length > 0
       }))
     : [];
 
+  const automaticStart = automaticStartEnabled(env, options.root);
   return {
-    automaticStart: automaticStartEnabled(env, options.root),
+    automaticStart,
+    ...(automaticStart && { phone: savedPhoneFingerprint(env) }),
     ...(!allowlist.ok && { allowlistUnavailable: true }),
     runner: {
       owned: lockOwner !== null,
       owner: lockOwner,
+      clientVersion: agent?.clientVersion ?? null,
+      site: agent?.site ?? null,
       incarnation: authority.state === "valid" ? authority.record.runnerIncarnation : null,
       authorityExpiresAtMs: authority.state === "valid" ? authority.record.authorityExpiresAtMs : null
     },
@@ -188,6 +204,9 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
  */
 export function remoteControlStatusLine(status: RemoteControlStatus): string {
   const runner = status.runner.owned ? `runner=owned${status.runner.incarnation !== null ? "" : "-unpublished"}` : "runner=free";
+  const { owner, clientVersion, site } = status.runner;
+  const agent = owner === null ? "" : ` agent=${clientVersion ?? "unknown"} since=${owner.startedAt} site=${site ?? "unknown"}` +
+    ` returned=${status.shares.filter((share) => share.returned).length}`;
   // The reason is what tells a refused handshake from a dead network.
   const reason = status.link?.state === "disconnected" ||
     (status.link?.state === "stopped" && status.link.reason !== "down") ? status.link.reason : undefined;
@@ -226,5 +245,5 @@ export function remoteControlStatusLine(status: RemoteControlStatus): string {
     ? "serving=serving"
     : `serving=latched:${SERVING_LATCH_RETURN_PATH}`;
   const advice = status.linkAdvice ? ` -- ${status.linkAdvice}` : "";
-  return `${runner} ${link} ${clock} ${shares} ${kill} ${enforcement} ${serving}${advice}`;
+  return `${runner}${agent} ${link} ${clock} ${shares} ${kill} ${enforcement} ${serving}${status.phone ? ` phone=${status.phone}` : ""}${advice}`;
 }

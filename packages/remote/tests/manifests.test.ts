@@ -108,8 +108,8 @@ function assertWorkload(docs: Manifest[], tier: keyof typeof tiers, namespace: s
   assert.equal(merged.REMOTE_OIDC_CLIENT_ID, 'remote');
   assert.equal(merged.REMOTE_EDGE_CLIENT_IP_MODE, 'unavailable');
   assert.equal(merged.REMOTE_AUDIT_BACKEND, 'postgres');
-  // Option A compensation: the deadline is issued with each activation, at most
-  // 14 days ahead (`tests/activation-render.test.ts`). None is staged here.
+  // The site has no end unless an activation gives it one, at most 14 days
+  // ahead (`tests/activation-render.test.ts`). None is staged here.
   assert.ok(!('REMOTE_V1_EXPIRES_AT' in merged), 'no deadline is staged in the repository');
   assert.match(merged.REMOTE_PINNED_NODE_ID, /^[A-Za-z0-9._-]{1,36}$/u);
   assert.ok(merged.REMOTE_OWNER_USER_ID.length > 0);
@@ -297,7 +297,7 @@ test('the platform request stages the complete required edge rule list for the k
   assert.equal(requests.length, 1, 'exactly one platform request is staged');
   const request = readFileSync(new URL(requests[0], requestDir), 'utf8');
   for (const path of ['/trunk/v1', '/ws/v1', '/auth/', '/api/v1/kill',
-    '/api/v1/reactivate', '/api/v1/quarantine/recover', '/enrolment/v1/', '/enrolment/approve', '/api/v1/enrollment/']) {
+    '/api/v1/reactivate', '/api/v1/phone', '/api/v1/quarantine/recover', '/enrolment/v1/', '/enrolment/approve', '/api/v1/enrollment/']) {
     assert.ok(request.includes('`' + path + '`'), 'the request must stage an exact-host rule for ' + path);
   }
   assert.ok(request.includes('Path(`/`)'), 'the request must stage the browser shell entry');

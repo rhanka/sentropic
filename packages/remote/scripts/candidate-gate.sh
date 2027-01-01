@@ -102,7 +102,7 @@ wait_for 'the candidate database' docker exec -e PGPASSWORD=postgres "$pg" psql 
 wait_for 'the test closure' docker exec "$tools" test -f /tmp/tools-ready
 
 # The interop gate enrolls the identity the h2a client creates for itself.
-node_id=gate-node
+node_id=0123456789abcdef0123456789abcdef
 node_key_file=
 # Keep each workstation's disposable home on the tools tmpfs. Synchronous
 # state writes on a busy host can otherwise consume the six-second authority.

@@ -12,7 +12,9 @@ import { readRemoteControlKillFlag } from "../../../../consent/stop-state.js";
 import type { RemoteEnvironment } from "../../../remote-setting.js";
 import { listPresenceWithDiagnostics } from "../local-files/presence.js";
 import { pickFreshSessions, type H2ASession } from "../../session.js";
-import { isInternalCompanionNativeId, sanitizeDisplayScalar } from "./catalogue.js";
+import { isPhoneName } from "../../../../../trunk/index.js";
+import { sanitizePresenceForMirror } from "../mirror/sanitize.js";
+import { boundCatalogueLabel, collectLocalLeakValues, isInternalCompanionNativeId, sanitizeCatalogueLabel, sanitizeDisplayScalar } from "./catalogue.js";
 import {
   defaultListNativeInventoryForRemote, type RemoteNativeInventory, type RemoteNativeInventoryReader, type RemoteNativeSessionSnapshot
 } from "./catalogue-watch.js";
@@ -148,6 +150,12 @@ export interface ListedSession {
   readonly reservation: ReturnType<typeof reserveShareRevision>;
   /** Other identifiers an exclusion can name this session by. */
   readonly aliases: readonly string[];
+  /** The tool the session itself named when it was listed, before any evidence. */
+  readonly seenTool: Cli | null;
+  /** Withdrawn one by one: a group never takes it back. */
+  readonly withdrawn: boolean;
+  /** The only name a phone may read. */
+  readonly phoneName?: string;
   readonly proof?: ConversationProof;
   readonly kind: "conversation" | "terminal";
   /** Why a requested conversation is not shared. */
@@ -169,6 +177,28 @@ export function sessionTool(owner: RemoteNativeSessionSnapshot, presences: reado
   if (owner.cliHost !== undefined) return cliHost(owner.cliHost);
   const fresh = pickFreshSessions(presencesOf(owner.id, presences));
   return fresh.length === 1 ? cliHost(fresh[0]!.host) : null;
+}
+
+/** Whether the site revoked this terminal. Given only when a phone reads the list. */
+export type Revoked = (owner: RemoteNativeSessionSnapshot, presences: readonly H2ASession[]) => boolean;
+/** Any earlier agreement counts, whenever the agent started. */
+export const ANY_START = "any";
+
+/** Why a phone cannot choose a running session. An exclusion comes first, then a kept folder. */
+function hiddenFromPhone(sid: string, rows: readonly RemoteNativeSessionSnapshot[], aliases: readonly string[], input: {
+  readonly exclusions: StoredExclusionsFile; readonly keptFolders: readonly string[];
+  readonly presences: readonly H2ASession[]; readonly revoked: Revoked;
+}): "excluded" | "kept" | "other" | undefined {
+  const valid = (part?: string) => /^[A-Za-z0-9._:-]{1,64}$/.test(part ?? "");
+  return isSidExcluded(input.exclusions, sid, aliases) ? "excluded" : rows.some(row => keptHere(row.pid, input.keptFolders)) ? "kept"
+    : rows.length > 1 || !valid(rows[0]!.generation) || !valid(rows[0]!.incarnation) || input.revoked(rows[0]!, input.presences) ? "other" : undefined;
+}
+
+/** Screened like the catalogue, short, and never a path or the native identifier. */
+function phoneName(owner: RemoteNativeSessionSnapshot, presence: H2ASession | undefined): string | undefined {
+  const name = boundCatalogueLabel(printableName(presence && sanitizeCatalogueLabel(sanitizePresenceForMirror(presence).name,
+    collectLocalLeakValues(presence, owner.socketPath))) ?? "");
+  return isPhoneName(name) && !/\S[\\/]\S|~[\\/]/.test(name) && ![name, presence?.name].includes(owner.id) ? name : undefined;
 }
 
 interface SearchOptions {
@@ -207,6 +237,7 @@ function proofNow(tool: Cli, sid: string, owner: RemoteNativeSessionSnapshot, re
 /** Same terminal, same scope, agreed since the agent started. A shared conversation is never reduced. */
 function isAlreadyShared(entry: StoredShareOptInEntry | undefined, item: ListedSession, agentStartedAt: string | null): boolean {
   if (!entry || agentStartedAt === null || entry.hostGeneration !== item.owner.generation || entry.incarnation !== item.owner.incarnation) return false;
+  if (agentStartedAt === ANY_START) return item.kind === "terminal" || (entry.captureConsent?.proof ?? entry.claudeProof) === item.proof?.value;
   if (item.kind === "terminal" && entry.historyRevision) return true;
   if (entry.priorSids || !(Date.parse(entry.optedInAt) >= Date.parse(agentStartedAt))) return false;
   return item.kind === "terminal" ||
@@ -238,6 +269,8 @@ export async function listSessions(input: SearchOptions & {
   readonly keptFolders: readonly string[];
   /** Null when no agent serves this list: nothing is shared then. */
   readonly agentStartedAt: string | null;
+  /** For a phone: `leftOut` then holds only the reasons of `hiddenFromPhone`. */
+  readonly revoked?: Revoked;
 }): Promise<SessionList> {
   const bySid = new Map<string, RemoteNativeSessionSnapshot[]>();
   for (const row of input.inventory.sessions) {
@@ -257,14 +290,18 @@ export async function listSessions(input: SearchOptions & {
     const aliases = [...presences.map(item => presenceCatalogueSid(item.sessionId)),
       ...entry?.priorSids ?? []];
     const kept = keptHere(owner.pid, input.keptFolders);
-    const reason = isSidExcluded(input.exclusions, sid, aliases) ? "excluded"
-      : input.shares.withdrawnSids?.includes(sid) ? "stopped one by one"
+    const { revoked } = input;
+    const withdrawn = input.shares.withdrawnSids?.includes(sid) === true;
+    const reason = revoked ? hiddenFromPhone(sid, [owner, ...rows.filter(row => row !== owner)], aliases, { ...input, revoked })
+      : isSidExcluded(input.exclusions, sid, aliases) ? "excluded"
+      : withdrawn ? "stopped one by one"
         : rows.length > 1 ? "same identifier on several terminals"
           : !owner.generation || !owner.incarnation ? "no verified terminal"
             : kept && entry?.hostGeneration === owner.generation && entry.incarnation === owner.incarnation
               ? `${kept}, but already shared` : kept;
-    if (reason) leftOut.push(`${name} (${reason})`);
-    else candidates.push({ owner, sid, tool: sessionTool(owner, input.presences), name, label: folder ? `${name} (${folder})` : name,
+    const tool = sessionTool(owner, input.presences);
+    if (reason) leftOut.push(revoked ? reason : `${name} (${reason})`);
+    else candidates.push({ owner, sid, tool, seenTool: tool, withdrawn, phoneName: revoked && phoneName(owner, presences[0]), name, label: folder ? `${name} (${folder})` : name,
       aliases, reservation: reserveShareRevision() });
   }
   const toShare: ListedSession[] = [];
@@ -298,7 +335,7 @@ const readInventory = (options: ShareAllOptions, sleep?: Sleep) =>
   readCompleteInventory(options.readNativeInventory ?? defaultListNativeInventoryForRemote, options.env, sleep);
 const readPresences = (root: string) => listPresenceWithDiagnostics(root, { includeExpired: true, sweep: false }).sessions;
 
-async function readList(options: ShareAllOptions, agentStartedAt: string | null, sleep?: Sleep): Promise<SessionList | Refusal> {
+export async function readList(options: ShareAllOptions, agentStartedAt: string | null, sleep?: Sleep, revoked?: Revoked): Promise<SessionList | Refusal> {
   const shares = readShareAllowlist(options);
   const exclusions = readExclusions(options);
   if (!shares.ok) return refused(shares.reason, `Nothing was shared. ${shares.message}`);
@@ -308,7 +345,7 @@ async function readList(options: ShareAllOptions, agentStartedAt: string | null,
   const inventory = await readInventory(options, sleep);
   if (!inventory) return refused("native-inventory-unavailable", INCOMPLETE);
   return listSessions({ inventory, presences: readPresences(options.root), shares: shares.file, exclusions: exclusions.file,
-    keptFolders: kept.folders, agentStartedAt, liveChat: options.liveChat === true, env: options.env, find: options.findConversation });
+    keptFolders: kept.folders, agentStartedAt, revoked, liveChat: options.liveChat === true, env: options.env, find: options.findConversation });
 }
 
 /** What the question would list. It takes no lock, writes nothing and works under any agent, or none. */
@@ -334,7 +371,7 @@ export async function previewEverySession(options: ShareAllOptions, sleep?: Slee
   }
 }
 
-function grant({ owner, sid, aliases, reservation, proof, kind }: ListedSession): Parameters<typeof setShareOptIns>[0]["requests"][number] {
+export function grant({ owner, sid, aliases, reservation, proof, kind }: ListedSession): Parameters<typeof setShareOptIns>[0]["requests"][number] {
   const conversation = kind === "conversation";
   return {
     sid, aliases, reservation, hostGeneration: owner.generation, incarnation: owner.incarnation,
@@ -359,6 +396,26 @@ async function stillSame(listed: readonly ListedSession[], inventory: RemoteNati
     kept.push(...listed.slice(offset, offset + 8).filter((_, index) => checked[index]));
   }
   return kept;
+}
+
+/** For a phone, before any lock: every chosen session is still the one listed, with the same tool and the same evidence. */
+export async function allSame(chosen: readonly ListedSession[], options: ShareAllOptions): Promise<"changed" | "unavailable" | undefined> {
+  const inventory = await readInventory(options), kept = readKeptFolders(options), presences = readPresences(options.root);
+  if (!inventory || !kept.ok) return "unavailable";
+  const tool = ({ owner }: ListedSession) => inventory.sessions.filter(row => row.id === owner.id).map(row => sessionTool(row, presences))[0];
+  return chosen.every(item => tool(item) === item.seenTool) &&
+    (await stillSame(chosen, inventory, presences, kept.folders, options)).length === chosen.length ? undefined : "changed";
+}
+
+/** For a phone, under `.exclusions.lock`: nothing written since the list hides one of these sessions. */
+export function stillOffered(chosen: readonly ListedSession[], rawStamp: string, options: ShareAllOptions, revoked: Revoked):
+  "changed" | "unavailable" | undefined {
+  const exclusions = readExclusions(options), kept = readKeptFolders(options), presences = readPresences(options.root);
+  if (!exclusions.ok || !kept.ok) return "unavailable";
+  const input = { exclusions: exclusions.file, keptFolders: kept.folders, presences, revoked };
+  return shareStoreStamp(options) === rawStamp && chosen.every(({ owner, sid, aliases, seenTool }) => sessionTool(owner, presences) === seenTool &&
+    !hiddenFromPhone(sid, [owner], [...aliases, ...presencesOf(owner.id, presences).map(item => presenceCatalogueSid(item.sessionId))], input))
+    ? undefined : "changed";
 }
 
 export async function shareEverySession(options: ShareAllOptions, sleep?: Sleep): Promise<ShareAllResult> {

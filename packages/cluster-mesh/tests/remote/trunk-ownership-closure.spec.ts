@@ -55,6 +55,8 @@ const CLASSIFIED: Readonly<Record<string, Kind>> = {
   'trunk/labels.ts#sanitizeTrunkLabel': 'detached',
   'trunk/labels.ts#trunkLabelJcsBytes': 'detached',
   'trunk/labels.ts#trunkLabelUtf8Bytes': 'detached',
+  // Only inspects its argument, through the byte measure above.
+  'trunk/phone.ts#isPhoneName': 'detached',
   // The byte bound canonicalizes the input by sorting a fresh key array. No owner edge.
   'trunk/claude-change.ts#isClaudeFrame': 'detached',
   // link.ts — the owner's own commands.
@@ -606,13 +608,21 @@ describe('RM-C §8 operational ownership closure', () => {
       'workstation/local/h2a/runtime/remote-agent/file-directory.ts -> trunk/index.ts#sessionFileId,sessionFileName [static-import]',
       'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SESSION_FILE_MAX_BYTES,SESSION_FILE_MAX_COUNT,SESSION_FILE_PIECE_BYTES,SESSION_IMAGE_MAX_BYTES,SessionFilePiece,SessionFileRefusal,SessionFileReply,SessionFileStart,SessionFileType [static-import]',
       'workstation/local/h2a/runtime/remote-agent/file-types.ts -> trunk/index.ts#SessionFileType [static-import]',
+      // A phone: the desk checks each call with the shared bodies, and the list keeps to the shared names.
+      'workstation/local/h2a/runtime/remote-agent/phone-auth.ts -> trunk/index.ts#PhoneArgs [static-import]',
+      // Phone key checks use isPhoneBytes, which only inspects its argument.
+      'workstation/local/h2a/runtime/remote-agent/phone-code.ts -> trunk/index.ts#isPhoneBytes [static-import]',
+      'workstation/local/h2a/runtime/remote-agent/phone.ts -> trunk/index.ts#isPhoneReply,isPhoneRequest,PHONE_MAX_BYTES,PhoneArgs,PhoneCode,PhoneOp,PhoneReply,PhoneRow [static-import]',
+      'workstation/local/h2a/runtime/remote-agent/share-all.ts -> trunk/index.ts#isPhoneName [static-import]',
       'workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts -> trunk/index.ts#SESSION_FILE_MAX_BYTES,SESSION_FILE_MAX_COUNT,SessionFileReply,SessionFilesOption [static-import]',
       // Type only: the terminal input adapter uses the shared order, outcome and refusal types.
       'workstation/local/h2a/runtime/remote-agent/terminal-input.ts -> trunk/claude-change.ts#ClaudeFinal,ClaudeOrder,ClaudeRefusal [static-import]',
       // The trunk client recognizes validated Claude frames for relay.
       'workstation/local/h2a/runtime/remote-agent/trunk-client.ts -> trunk/claude-change.ts#isClaudeFrame [static-import]',
-      // The relay contract uses the shared frame validator and byte bound.
+      'workstation/local/h2a/runtime/remote-agent/trunk-client.ts -> trunk/index.ts#PHONE_CALL_ID [static-import]',
+      // The relay contract uses the shared frame validator and byte bounds; each only inspects its argument.
       'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/claude-change.ts#CLAUDE_FRAME_BYTES,isClaudeFrame [static-import]',
+      'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/index.ts#PHONE_MAX_BYTES [static-import]',
       'workstation/local/h2a/runtime/remote-agent/types.ts -> trunk/index.ts#sessionFileId [static-import]',
       // The portfolio record keeps its names within the bounds of the row labels.
       'workstation/portfolio/record.ts -> trunk/index.ts#trunkLabelJcsBytes,trunkLabelUtf8Bytes,TRUNK_LABEL_MAX_JCS_BYTES,TRUNK_LABEL_MAX_UTF8_BYTES [static-import]',

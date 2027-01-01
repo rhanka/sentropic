@@ -81,7 +81,6 @@ interface ResumeOptions {
   readonly aliases: (id: string) => readonly string[];
   readonly revoked: (owner: RemoteNativeSessionSnapshot) => boolean;
   readonly captureOnly?: boolean;
-  readonly returned?: Set<string>;
 }
 
 /** Count all running owners, including excluded or revoked duplicates. Only
