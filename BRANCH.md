@@ -17,6 +17,8 @@
   - `package-lock.json`
   - `api/package-lock.json`
   - `ui/package-lock.json`
+  - `packages/pages/tests/fixtures/any-page/gestures.ts`
+  - `packages/pages/tests/public-rules-load.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`

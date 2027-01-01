@@ -1,0 +1,115 @@
+import { appendFileSync, chmodSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { collect } from '../../src/workstation/seat-usage/collect.js';
+import { collectCodex } from '../../src/workstation/seat-usage/codex.js';
+
+const uid = process.getuid?.() ?? -1;
+const observed = Date.parse('2026-12-31T17:00:00Z');
+let home: string;
+beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'seat-collector-')); });
+afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+it('allows only the required environment and gives every Claude invocation a fresh empty directory', async () => {
+  const bin = join(home, 'bin');
+  const state = join(home, 'mesh');
+  const parent = join(state, 'seat-usage-claude');
+  mkdirSync(bin);
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const stale = join(parent, 'attempt-a1b2c3');
+  mkdirSync(stale);
+  writeFileSync(join(stale, 'artifact'), '');
+  const outside = join(home, 'outside');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'keep'), '');
+  symlinkSync(outside, join(parent, 'attempt-d4e5f6'));
+  symlinkSync(process.execPath, join(bin, 'node'));
+  const common = `#!/usr/bin/env node
+if (process.env.HOME !== ${JSON.stringify(home)} ||
+    process.env.PATH !== ${JSON.stringify(`${bin}:/usr/bin:/bin`)} ||
+    process.env.XDG_RUNTIME_DIR !== ${JSON.stringify(home)} ||
+    process.env.DBUS_SESSION_BUS_ADDRESS !== 'unix:path=/tmp/fake-bus' ||
+    process.env.LANG !== 'fr_CA.UTF-8' || process.env.LC_MESSAGES !== 'en_CA.UTF-8' ||
+    Object.keys(process.env).sort().join(' ') !==
+      'DBUS_SESSION_BUS_ADDRESS DISABLE_AUTOUPDATER HOME LANG LC_MESSAGES MUSE_NO_AUTO_UPDATE NO_COLOR PATH XDG_RUNTIME_DIR' ||
+    require('node:fs').readFileSync(0).length) process.exit(1);
+`;
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, XDG_RUNTIME_DIR: home,
+    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/fake-bus', LANG: 'fr_CA.UTF-8', LC_MESSAGES: 'en_CA.UTF-8',
+    API_KEY: 'fake', AUTH_TOKEN: 'fake', LC_SECRET: 'fake', DB_PASSWORD: 'fake', GITHUB_TOKEN: 'fake', EXTRA_SETTING: 'fake' };
+  const install = (name: string, script: string) => {
+    const file = join(bin, name);
+    writeFileSync(file, common + script);
+    chmodSync(file, 0o775);
+  };
+  install('claude', `
+    const fs = require('node:fs');
+    if (require('node:path').dirname(process.cwd()) !== ${JSON.stringify(parent)} || fs.readdirSync('.').length) process.exit(1);
+    fs.writeFileSync('artifact', '');
+    const args = process.argv.slice(2).join(' ');
+    if (args === '--help') console.log('Options:\\n  --no-session-persistence');
+    else if (args === '-p /usage --strict-mcp-config --no-session-persistence')
+      console.log('Current week (all models): 65% used · resets Jan 4 at 1:30pm');
+    else process.exit(1);
+  `);
+  install('muse', `
+    if (process.argv.slice(2).join(' ') !== 'usage') process.exit(1);
+    console.log('Window: 0% used, resets in 0m\\nWeekly: 9% used, resets in 1d');
+  `);
+  const binding = { alias: 1, revision: 1, since: observed - 1 };
+  for (const tool of ['claude', 'muse', 'claude'] as const) {
+    const result = await collect(tool, binding, 0, home, uid, () => observed, env, state);
+    expect(result).toMatchObject({ cells: expect.arrayContaining([
+      expect.objectContaining({ period: '7d', reading: expect.objectContaining({ usedPct: tool === 'claude' ? 65 : 9 }) }),
+    ]) });
+    expect(readdirSync(parent)).toEqual(['attempt-d4e5f6']);
+    expect(readdirSync(outside)).toEqual(['keep']);
+  }
+  install('muse', 'process.exit(1);');
+  expect(await collect('muse', binding, 0, home, uid, () => observed, env, state)).toEqual({ issue: 'unavailable' });
+});
+
+it('reads the newest Codex journal in a 200-file tree and detects a newer unknown form', () => {
+  const codex = join(home, '.codex');
+  const folder = join(codex, 'sessions', '2026', '12', '31');
+  mkdirSync(folder, { recursive: true });
+  chmodSync(codex, 0o775);
+  chmodSync(folder, 0o775);
+  const old = new Date(observed - 60_000);
+  for (let index = 0; index < 197; index++) {
+    const path = join(folder, `rollout-old-${index}.jsonl`);
+    writeFileSync(path, 'old journal\n');
+    utimesSync(path, old, old);
+  }
+  const unsafeOld = join(folder, 'rollout-old-unsafe.jsonl');
+  writeFileSync(unsafeOld, 'old journal\n');
+  chmodSync(unsafeOld, 0o666);
+  utimesSync(unsafeOld, old, old);
+  const link = join(folder, 'rollout-link.jsonl');
+  symlinkSync(join(home, 'missing'), link);
+  lutimesSync(link, new Date(observed + 1000), new Date(observed + 1000));
+  const write = (name: string, type: string, modified: number) => {
+    const path = join(folder, name);
+    writeFileSync(path, JSON.stringify({ type: 'event_msg', timestamp: new Date(modified).toISOString(),
+      payload: { type, rate_limits: { limit_id: 'codex', primary: {
+        used_percent: 42, window_minutes: 10080, resets_at: (observed + 86_400_000) / 1000,
+      }, secondary: null } } }) + '\n');
+    utimesSync(path, new Date(modified), new Date(modified));
+  };
+  const read = (cursor = 0) => collectCodex(home, uid, observed + 2000, observed - 1000, cursor);
+  write('rollout-current.jsonl', 'token_count', observed);
+  expect(read()).toMatchObject({ cells: [{ reading: { usedPct: 42, measured: observed } }] });
+  expect(read(observed)).toEqual({ idle: true });
+  write('rollout-new.jsonl', 'changed_form', observed + 1000);
+  expect(read(observed)).toEqual({ issue: 'unavailable' });
+  rmSync(join(folder, 'rollout-new.jsonl'));
+  const current = join(folder, 'rollout-current.jsonl');
+  const changed = new Date(observed + 1000);
+  appendFileSync(current, JSON.stringify({ type: 'event_msg', timestamp: changed.toISOString(),
+    payload: { type: 'token_count', usage_limits: {} } }) + '\n');
+  utimesSync(current, changed, changed);
+  expect(read(observed)).toEqual({ issue: 'unavailable' });
+  chmodSync(folder, 0o777);
+  expect(read()).toEqual({ issue: 'unavailable' });
+});
