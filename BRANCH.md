@@ -47,7 +47,7 @@
   - [x] Phone list, strict batch grant, withdrawal of exact grants.
 - [ ] **Lot 4 — Link (W4)**
   - [x] Numbers and permission of a phone.
-  - [ ] Order of a phone: list, share, withdraw.
+  - [x] Order of a phone: list, share, withdraw.
   - [ ] Dispatch on channel 0, worker guards.
 - [ ] **Lot 5 — Final validation**
   - [ ] Draft pull request; cluster-mesh jobs green on GitHub.

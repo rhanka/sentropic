@@ -176,6 +176,15 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SessionFileType',
   'workstation/local/h2a/runtime/remote-agent/file-types.ts -> trunk/index.ts#SessionFileType',
   'workstation/local/h2a/runtime/remote-agent/phone-auth.ts -> trunk/index.ts#PhoneArgs',
+  'workstation/local/h2a/runtime/remote-agent/phone.ts -> trunk/index.ts#PHONE_MAX_BYTES',
+  'workstation/local/h2a/runtime/remote-agent/phone.ts -> trunk/index.ts#PhoneArgs',
+  'workstation/local/h2a/runtime/remote-agent/phone.ts -> trunk/index.ts#PhoneCode',
+  'workstation/local/h2a/runtime/remote-agent/phone.ts -> trunk/index.ts#PhoneOp',
+  'workstation/local/h2a/runtime/remote-agent/phone.ts -> trunk/index.ts#PhoneReply',
+  'workstation/local/h2a/runtime/remote-agent/phone.ts -> trunk/index.ts#PhoneRow',
+  'workstation/local/h2a/runtime/remote-agent/phone.ts -> trunk/index.ts#isPhoneReply',
+  'workstation/local/h2a/runtime/remote-agent/phone.ts -> trunk/index.ts#isPhoneRequest',
+  'workstation/local/h2a/runtime/remote-agent/share-all.ts -> trunk/index.ts#isPhoneName',
   'workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts -> trunk/index.ts#SESSION_FILE_MAX_BYTES',
   'workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts -> trunk/index.ts#SESSION_FILE_MAX_COUNT',
   'workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts -> trunk/index.ts#SessionFileReply',
@@ -186,6 +195,7 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/local/h2a/runtime/remote-agent/terminal-input.ts -> trunk/claude-change.ts#ClaudeRefusal',
   // The trunk client recognizes validated Claude frames for relay.
   'workstation/local/h2a/runtime/remote-agent/trunk-client.ts -> trunk/claude-change.ts#isClaudeFrame',
+  'workstation/local/h2a/runtime/remote-agent/trunk-client.ts -> trunk/index.ts#PHONE_CALL_ID',
   // The relay contract uses the shared frame validator and byte bound.
   'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/claude-change.ts#CLAUDE_FRAME_BYTES',
   'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/claude-change.ts#isClaudeFrame',
