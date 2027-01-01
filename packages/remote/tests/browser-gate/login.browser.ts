@@ -65,9 +65,9 @@ test('the existing stop control works after reloading during a session store out
   assert.deepEqual(statuses, [503, 503, 503]);
 
   await page.getByRole('button', { name: 'Account', exact: true }).click();
-  await page.getByRole('button', { name: 'Stop all remote control', exact: true }).click();
+  await page.getByRole('button', { name: 'Disconnect Remote', exact: true }).click();
   const posted = page.waitForResponse(origin + '/api/v1/kill');
-  await page.getByRole('button', { name: 'Confirm stop all', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
   const stop = await posted;
   assert.equal(stop.request().method(), 'POST');
   assert.equal(stop.status(), 200);
