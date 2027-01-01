@@ -14,13 +14,17 @@
     <Button variant="secondary" size="sm" aria-disabled={!on} onclick={() => { if (on) onclick(); }}>{label}</Button>
   </div>
 {:else}
-  <IconButton size="sm" aria-label={label} aria-pressed={on} variant={on && kind === 'hands-free' ? 'secondary' : 'ghost'} {onclick}>
-    {#if kind === 'hands-free'}<Headphones size={16}/>{:else if on}<Square size={16} fill="currentColor"/>{:else}<Volume size={16}/>{/if}
-  </IconButton>
+  <div class="speech-icon">
+    <IconButton size="sm" aria-label={label} aria-pressed={on} variant={on && kind === 'hands-free' ? 'secondary' : 'ghost'} {onclick}>
+      {#if kind === 'hands-free'}<Headphones size={16}/>{:else if on}<Square size={16} fill="currentColor"/>{:else}<Volume size={16}/>{/if}
+    </IconButton>
+  </div>
 {/if}
 
 <style>
   .reading { display: flex; justify-content: center; padding: .25rem; }
   .reading:not(.active):not(:focus-within) { display: none; }
-  @media (any-pointer: coarse) { .reading :global(.st-button) { min-height: 44px; } }
+  @media (any-pointer: coarse) {
+    .reading :global(button), .speech-icon :global(button) { min-width: 44px; min-height: 44px; }
+  }
 </style>

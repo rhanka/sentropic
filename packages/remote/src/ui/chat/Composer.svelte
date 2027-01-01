@@ -190,9 +190,6 @@
     gap: .375rem; min-width: 0; }
   .settings:empty { display: none; }
   .left-controls { display: flex; align-items: center; min-width: 0; gap: .375rem; }
-  @media (any-pointer: coarse) {
-    .left-controls > :global(button[aria-pressed]) { min-width: 44px; min-height: 44px; margin-block: -4px -8px; }
-  }
   .left-controls:has(> .settings:only-child:empty) { display: none; }
   .file-error, .file-status { margin: .25rem 0; font: var(--remote-chat-detail) var(--st-font-sans); }
   .file-error { color: var(--st-semantic-text-danger, var(--st-semantic-text-primary)); }

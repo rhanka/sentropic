@@ -9,7 +9,7 @@ export type SpeechVoiceEvent = 'started' | 'done' | 'missing' | 'refused';
 /** Text in, sound out, one sentence at a time. The caller never learns which engine speaks. */
 export interface SpeechVoice {
   /** In a tap, call it before anything asynchronous: a phone refuses the first sound otherwise. */
-  readonly say: (line: SpeechLine, tell: (event: SpeechVoiceEvent) => void, tap: boolean) => void;
+  readonly say: (line: SpeechLine, tell: (event: SpeechVoiceEvent) => void, tap: boolean, first?: boolean) => void;
   /** Silence at once. Nothing more is told about the sentence. */
   readonly stop: () => void;
   readonly close: () => void;
@@ -34,12 +34,13 @@ export const deviceVoice: SpeechVoiceEngine = {
     const synth = win.speechSynthesis;
     if (!synth || !win.SpeechSynthesisUtterance) return undefined;
     let voices = synth.getVoices();
+    const android = /Android/u.test(win.navigator.userAgent);
     const ios = /iPhone|iPad|iPod/u.test(win.navigator.userAgent) ||
       (win.navigator.platform === 'MacIntel' && win.navigator.maxTouchPoints > 1);
     // Chrome forgets the end of a sentence that nothing holds.
     let utterance: SpeechSynthesisUtterance | undefined;
     let useDefault = false;
-    let waited = false;
+    let hasSentence = false;
     let ready: (() => void) | undefined;
     let turn = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -62,14 +63,14 @@ export const deviceVoice: SpeechVoiceEngine = {
     }
     synth.addEventListener('voiceschanged', voicesChanged);
     return {
-      say({ text, lang }, tell, tap) {
+      say({ text, lang }, tell, tap, first = tap || !hasSentence) {
         free();
+        hasSentence = true;
         const own = turn;
         const end = (event: SpeechVoiceEvent) => { if (own === turn) { free(); tell(event); } };
         if (tap) {
           voices = synth.getVoices();
           useDefault = ios && !voices.length;
-          waited = false;
         }
         const speak = () => {
           clearTimeout(timer);
@@ -84,10 +85,10 @@ export const deviceVoice: SpeechVoiceEngine = {
           tell('started');
           if (own === turn && utterance) synth.speak(utterance);
         };
-        if (voices.length || ios || waited) return speak();
+        if (ios || !first || (android ? voiceFor(lang) : voices.length)) return speak();
         // Android hands its voices over late.
-        ready = speak;
-        timer = setTimeout(() => { waited = true; speak(); }, 2000);
+        ready = () => { if (voiceFor(lang)) speak(); };
+        timer = setTimeout(speak, 2000);
       },
       stop() { free(); synth.cancel(); },
       close() { const busy = !!utterance; free(); if (busy) synth.cancel(); synth.removeEventListener('voiceschanged', voicesChanged); },

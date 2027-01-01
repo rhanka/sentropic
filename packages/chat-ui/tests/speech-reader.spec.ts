@@ -49,8 +49,9 @@ test('stops at once, and a late end or a refused sound starts nothing', () => {
 test('hands-free reads neither the history nor a failed answer', () => {
   const f = reader();
   const past = [answer('past', 'Passé.')];
-  f.read.follow(past, false);
+  f.read.follow([], false);
   f.read.toggleHandsFree();
+  f.read.follow(past, false);
   f.end();
   for (const next of [[answer('older', 'Vieux.'), ...past], [...past, answer('a', 'Raté.', 'failed')], [...past, answer('b', 'Fini.', 'writing')]]) f.read.follow(next, false);
   assert.equal(f.said.length, 1);
@@ -83,9 +84,11 @@ test('only the newest waiting answer reads after a manual reading or after the p
 
 test('an answer without a sound yet gives way to a newer one', () => {
   const f = reader(false);
+  const history = [answer('old', 'Passé.')];
+  f.read.follow(history, false);
   f.read.toggleHandsFree();
   f.end();
-  const thread = [answer('a', 'Première.')];
+  const thread = [...history, answer('a', 'Première.')];
   f.read.follow(thread, false);
   f.read.follow([...thread, answer('b', 'Deuxième.')], false);
   assert.deepEqual(f.calls.slice(-3), ['Première.', 'cancel', 'Deuxième.']);
@@ -93,9 +96,11 @@ test('an answer without a sound yet gives way to a newer one', () => {
 
 test('reads on a tap when a draft delays hands-free answers', () => {
   const f = reader();
+  const history = [answer('old', 'Passé.')];
+  f.read.follow(history, false);
   f.read.toggleHandsFree();
   f.end();
-  f.read.follow([answer('a', 'En attente.')], true);
+  f.read.follow([...history, answer('a', 'En attente.')], true);
   f.read.toggle('a', 'Lecture manuelle.');
   assert.equal(f.calls.at(-1), 'Lecture manuelle.');
   f.end();
@@ -104,9 +109,11 @@ test('reads on a tap when a draft delays hands-free answers', () => {
 
 test('turning hands-free off stops automatic speech and preserves manual reading', () => {
   const f = reader();
+  const history = [answer('old', 'Passé.')];
+  f.read.follow(history, false);
   f.read.toggleHandsFree();
   f.end();
-  f.read.follow([answer('a', 'Lecture automatique.')], false);
+  f.read.follow([...history, answer('a', 'Lecture automatique.')], false);
   f.read.toggleHandsFree();
   assert.deepEqual([f.calls.at(-1), f.now.reading], ['cancel', undefined]);
   f.read.toggle('a', 'Lecture manuelle.');
@@ -123,6 +130,39 @@ test('confirms hands-free when enabled with a draft, and announces a request onc
   f.end();
   for (const id of ['first', 'first', 'second']) { f.ask(id); f.read.follow([], false); f.end(); }
   assert.deepEqual(f.said.slice(1).map(({ text }) => text), ['waiting', 'waiting']);
+});
+
+test('Stop drops the waiting answer and ignores a late completion', () => {
+  const f = reader();
+  const history = [answer('old', 'Passé.')];
+  f.read.follow(history, false);
+  f.read.toggle('old', 'Lecture manuelle.');
+  f.read.toggleHandsFree();
+  const thread = [...history, answer('a', 'En attente.')];
+  f.read.follow(thread, false);
+  f.read.stop();
+  f.end();
+  f.read.follow(thread, false);
+  f.win.document.dispatchEvent(new Event('visibilitychange'));
+  assert.deepEqual(f.calls, ['cancel', 'Lecture manuelle.', 'cancel']);
+  f.read.follow([...thread, answer('b', 'Nouvelle réponse.')], false);
+  assert.equal(f.calls.at(-1), 'Nouvelle réponse.');
+});
+
+test('announces a request that arrives while hidden once on return', () => {
+  const f = reader();
+  f.read.toggleHandsFree();
+  f.end();
+  f.win.document.visibilityState = 'hidden';
+  f.win.document.dispatchEvent(new Event('visibilitychange'));
+  f.ask('hidden-request');
+  f.read.follow([], false);
+  assert.equal(f.said.length, 1);
+  f.win.document.visibilityState = 'visible';
+  f.win.document.dispatchEvent(new Event('visibilitychange'));
+  f.end();
+  f.win.document.dispatchEvent(new Event('visibilitychange'));
+  assert.deepEqual(f.said.map(({ text }) => text), ['hands-free', 'waiting']);
 });
 
 test('reports missing voices for queued answers and clears the notice', () => {

@@ -19,7 +19,7 @@ export function answerReader({ window: win, voice, phrase, waiting, changed }: R
   let announced: string | undefined;
   const over = new Set<string>();
   const tell = () => changed({ reading: current?.id, missing, handsFree });
-  function next(tap = false) {
+  function next(tap = false, first = false) {
     clearTimeout(timer);
     const own = ++turn;
     current = queue.shift();
@@ -32,7 +32,7 @@ export function answerReader({ window: win, voice, phrase, waiting, changed }: R
       if (event === 'refused') { stop(); return; }
       missing ||= event === 'missing';
       next();
-    }, tap);
+    }, tap, first);
   }
   function stop() {
     if (!current && !missing) return;
@@ -42,12 +42,16 @@ export function answerReader({ window: win, voice, phrase, waiting, changed }: R
     voice!.stop();
     tell();
   }
+  function stopReading() {
+    pending = undefined;
+    stop();
+  }
   function say(id: string, lines: readonly Line[], tap = false) {
     if (tap) voice!.stop();
     automatic = !tap || !id;
     started = missing = false;
     queue = lines.map(line => ({ ...line, id }));
-    next(tap);
+    next(tap, true);
   }
   function drain() {
     if (current || !handsFree || writing || win.document.visibilityState !== 'visible') return;
@@ -82,14 +86,13 @@ export function answerReader({ window: win, voice, phrase, waiting, changed }: R
   }
   function visibility() {
     if (win.document.visibilityState !== 'visible') { stop(); return; }
-    announced = waiting() ?? announced;
     void keepAwake();
     drain();
   }
   win.addEventListener('pagehide', close);
   win.document.addEventListener('visibilitychange', visibility);
   return {
-    stop, close,
+    stop: stopReading, close,
     toggleHandsFree() {
       if (handsFree) {
         disableHandsFree();
@@ -107,7 +110,7 @@ export function answerReader({ window: win, voice, phrase, waiting, changed }: R
       const first = shown[0]?.id;
       shown = next;
       writing = editing;
-      const start = first === undefined ? 0 : next.findIndex(({ id }) => id === first);
+      const start = first === undefined ? next.length : next.findIndex(({ id }) => id === first);
       for (const [index, message] of next.entries()) {
         if (!message.answer || message.answer === 'writing' || over.has(message.id)) continue;
         over.add(message.id);
@@ -116,7 +119,7 @@ export function answerReader({ window: win, voice, phrase, waiting, changed }: R
       if (pending && automatic && !started && current?.id) stop();
       drain();
     },
-    toggle(id: string, lines: readonly Line[]) { if (current?.id === id) stop(); else say(id, lines, true); },
+    toggle(id: string, lines: readonly Line[]) { if (current?.id === id) stopReading(); else say(id, lines, true); },
     dispose() {
       close();
       voice!.close();

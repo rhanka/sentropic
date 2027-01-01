@@ -842,16 +842,16 @@ async function relay(page: Page, rows: Record<string, object>) {
 }
 
 // Test the actual hit area, including the transparent part outside the artwork.
-async function target(part: Locator, width: number, height: number) {
-  const hit = await part.evaluate(node => {
+async function target(part: Locator, width: number, height: number, minimumWidth = false) {
+  const hit = await part.evaluate((node, minimumWidth) => {
     const r = node.getBoundingClientRect();
     const x = r.x + r.width / 2 - 22;
     const y = r.y + r.height / 2 - 22;
     for (const dx of [1, 22, 43]) for (const dy of [1, 22, 43]) {
       if (!node.contains(document.elementFromPoint(x + dx, y + dy))) return [dx, dy, node.className];
     }
-    return [r.width, r.height];
-  });
+    return [minimumWidth && r.width >= 44 ? 44 : r.width, r.height];
+  }, minimumWidth);
   assert.deepEqual(hit, [width, height]);
 }
 
@@ -912,12 +912,13 @@ test('should read the last answer aloud and keep Stop in reach at 320 px', async
     });
     await ready.reload();
   });
-  const touch = async (part: Locator) => { const { width, height } = (await part.boundingBox())!; await target(part, width, height); await part.tap(); };
   const read = conversation.getByRole('button', { name: new RegExp(`^${words('fr').read} · `) }).last();
-  await touch(read);
+  await target(read, 44, 44);
+  await read.tap();
   const stop = conversation.locator('.reading button');
   await stop.waitFor({ timeout: 2_000 });
-  await touch(stop);
+  await target(stop, 44, 44, true);
+  await stop.tap();
   assert.ok(await stop.evaluate(node => node === document.activeElement && node.getAttribute('aria-disabled') === 'true'));
   await read.tap();
   await conversation.getByRole('button', { name: words('fr').edit, exact: true }).first().tap();

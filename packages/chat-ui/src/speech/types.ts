@@ -4,7 +4,7 @@ export interface Line { readonly text: string; readonly lang: string }
 /** What makes the sound. The host provides it; this package never names an engine. */
 export interface Voice {
   /** In a tap, call it before anything asynchronous: a phone refuses the first sound otherwise. */
-  readonly say: (line: Line, tell: (event: 'started' | 'done' | 'missing' | 'refused') => void, tap: boolean) => void;
+  readonly say: (line: Line, tell: (event: 'started' | 'done' | 'missing' | 'refused') => void, tap: boolean, first?: boolean) => void;
   readonly stop: () => void;
   readonly close: () => void;
 }

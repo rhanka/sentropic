@@ -31,6 +31,7 @@
 ## Feedback Loop
 - [x] Merge the existing Remote install branch with its corrected French wording.
 - [x] Integrate the Remote 0.57.1 install update, installed-app wording and test corrections from `1601f87e42`.
+- [x] Address review C with reader, touch target and Android voice regression coverage.
 
 ## AI Flaky tests
 - [x] Device speech does not use an AI provider.

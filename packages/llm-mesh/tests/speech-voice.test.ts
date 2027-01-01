@@ -53,23 +53,28 @@ it('ends a sentence whose end is lost, tells nothing after a stop, and tells a r
 it('never uses a voice of a server', () => {
   const f = speech([server]);
   f.say('Le menu est là.', true);
+  vi.advanceTimersByTime(2000);
   expect([f.said.length, ...f.told]).toEqual([0, 'missing']);
   expect(deviceVoice.open({} as never)).toBeUndefined();
 });
 
 it('waits for the late voices of Android, two seconds at most and once', () => {
-  const f = speech([]);
+  const f = speech([local('en-US')]);
   f.say('Le menu est prêt.', true);
-  f.setVoices([local('fr-FR')]);
+  f.setVoices([local('en-US'), server]);
+  expect(f.told).toEqual([]);
+  f.setVoices([local('en-US'), local('fr-FR')]);
   expect(f.said[0]?.voice?.name).toBe('local fr-FR');
   f.end();
   f.setVoices([]);
+  f.say('La page est prête.');
+  expect(f.told).toEqual(['started', 'done', 'missing']);
   f.say('Le menu est prêt.', true);
   vi.advanceTimersByTime(1999);
-  expect(f.told).toEqual(['started', 'done']);
+  expect(f.told).toEqual(['started', 'done', 'missing']);
   vi.advanceTimersByTime(1);
   f.say('La page est prête.');
-  expect(f.told).toEqual(['started', 'done', 'missing', 'missing']);
+  expect(f.told).toEqual(['started', 'done', 'missing', 'missing', 'missing']);
 });
 
 it('uses the iPhone device default after a tap until voices are known', () => {
