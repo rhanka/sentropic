@@ -1,14 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { hasOfflineCoverage } from '@sentropic/auth-hono';
 import { createMcpAuth } from '@sentropic/mcp-auth';
 import { fromJwksPort } from '@sentropic/oauth-verify';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { afterEach, expect, it } from 'vitest';
 
 import { createIdpApp } from '../../../../apps/auth-idp/idp-app';
 import { env } from '../../../src/config/env';
 import { db } from '../../../src/db/client';
-import { oauthClients, oauthConsents } from '../../../src/db/schema';
+import { authorizationCodes, oauthClients, oauthConsents, oauthRefreshTokens } from '../../../src/db/schema';
+import { createConsentStoreAdapter, createOAuthConnectionsStore } from '../../../src/services/auth/consent-store-adapter';
 import { createJwksAdapter } from '../../../src/services/auth/jwks-adapter';
+import { runCmIdentityWrite } from '../../../src/services/identity/cm-transaction';
 import { PLATFORM_TENANT_ID } from '../../../src/services/workspace-service';
 import { cleanupAuthData, createTestUser } from '../../utils/auth-helper';
 import { cmQuery, cmTable } from '../../utils/cm-identity-test-store';
@@ -52,7 +55,7 @@ it('stores tenantless consent, issues one resource audience, and renews only whe
     OAUTH_ASSISTANTS: undefined,
     OAUTH_ASSISTANT_PRODUCTS_JSON: JSON.stringify([{ name: 'Pages', resource: PAGES, scopes: [READ, WRITE] }]),
     OAUTH_ISSUER_URL: BASE,
-    OAUTH_REFRESH_TOKEN_TTL_SEC: 12 * 86400,
+    OAUTH_REFRESH_TOKEN_TTL_SEC: 12 * 86400 + 3600,
   });
   const user = await createTestUser({ role: 'editor', withSession: true, withWorkspace: false });
   await cmQuery(
@@ -241,4 +244,86 @@ it('cuts a typed assistant for one product and clears only that product’s pend
   expect(renewal.status).toBe(200);
   expect(new URL((await authorize(PAGES)).headers.get('location')!).pathname).toBe('/auth/oauth/consent');
   expect(new URL((await authorize(OTHER)).headers.get('location')!).href).toContain(CALLBACK);
+});
+
+async function createAdapterClient() {
+  await cmQuery(
+    'INSERT INTO ' + cmTable('cm_tenants') + ' (tenant_id, slug, status, created_at) ' +
+    "VALUES ($1, $1, 'active', $2) ON CONFLICT (tenant_id) DO NOTHING",
+    [PLATFORM_TENANT_ID, new Date().toISOString()],
+  );
+  const id = clientId = 'typed-adapter-' + randomUUID();
+  await db.insert(oauthClients).values({
+    id, clientId: id, tenantId: PLATFORM_TENANT_ID, name: 'Typed assistant', redirectUris: [CALLBACK],
+    allowedScopes: [READ, WRITE, 'offline_access'], grantTypes: ['authorization_code', 'refresh_token'],
+    resourceIndicators: [PAGES, OTHER], requireTenant: false, tokenEndpointAuthMethod: 'none',
+  });
+  return id;
+}
+
+it('lists legacy resources and withdraws the agreement for the selected owner', async () => {
+  const id = await createAdapterClient();
+  const owner = await createTestUser({ role: 'editor', withWorkspace: false });
+  const other = await createTestUser({ role: 'editor', withWorkspace: false });
+  const renewalResource = 'https://legacy.example.test/mcp';
+  const expiresAt = new Date(Date.now() + 600_000);
+  await runCmIdentityWrite(async transaction => {
+    const consent = createConsentStoreAdapter({ transaction });
+    await consent.saveGrant(owner.id, id, [READ, 'offline_access'], undefined, { issuer: BASE, resource: OTHER });
+    await consent.saveGrant(other.id, id, [READ, 'offline_access'], undefined, { issuer: BASE, resource: OTHER });
+  });
+  await db.insert(authorizationCodes).values([owner.id, other.id].map(userId => ({
+    code: randomUUID(), userId, clientId: id, payload: { resource: PAGES }, redirectUri: CALLBACK,
+    scope: READ, codeChallenge: 'A'.repeat(43), codeChallengeMethod: 'S256', expiresAt,
+  })));
+  const grants = await db.select().from(oauthConsents).where(eq(oauthConsents.clientId, id));
+  await db.insert(oauthRefreshTokens).values(grants.map(grant => {
+    const familyId = randomUUID();
+    return { id: familyId, familyId, tokenHash: randomUUID(), userId: grant.userId, clientId: id,
+      scope: READ + ' offline_access', issuer: BASE, audience: renewalResource, resource: renewalResource, acr: 'urn:mfa',
+      amr: ['pwd'], authTime: new Date(), offlineGrantId: grant.offlineGrantId!, expiresAt, familyExpiresAt: expiresAt };
+  }));
+  await runCmIdentityWrite(async transaction => {
+    const connections = createOAuthConnectionsStore(transaction);
+    expect((await connections.list(owner.id)).map(item => item.resource).sort()).toEqual([OTHER, PAGES, renewalResource].sort());
+    await connections.cut(owner.id, { client: id, resource: OTHER });
+    expect(await connections.list(owner.id)).toEqual([]);
+  });
+  expect(await db.select().from(authorizationCodes).where(eq(authorizationCodes.clientId, id)))
+    .toMatchObject([{ userId: other.id }]);
+  const renewals = await db.select().from(oauthRefreshTokens).where(eq(oauthRefreshTokens.clientId, id));
+  expect(renewals).toEqual(expect.arrayContaining([
+    expect.objectContaining({ userId: owner.id, revokedReason: 'consent_revoked' }),
+    expect.objectContaining({ userId: other.id, revokedAt: null }),
+  ]));
+});
+
+it('reads product and plain approvals together and skips malformed agreement entries', async () => {
+  const id = await createAdapterClient();
+  const user = await createTestUser({ role: 'editor', withWorkspace: false });
+  const offline = { issuer: BASE, resource: OTHER };
+  await runCmIdentityWrite(async transaction => {
+    const consent = createConsentStoreAdapter({ transaction });
+    await consent.saveGrant(user.id, id, [READ], undefined, undefined, { resource: PAGES, redirectUri: CALLBACK });
+    await consent.saveGrant(user.id, id, [WRITE, 'offline_access'], undefined, offline);
+  });
+  const verify = () => runCmIdentityWrite(async transaction => {
+    const consent = createConsentStoreAdapter({ transaction });
+    const scope = WRITE + ' offline_access';
+    expect(await consent.getGrant(user.id, id, undefined, PAGES)).toMatchObject({ scopes: [READ] });
+    expect(hasOfflineCoverage(await consent.getGrant(user.id, id, undefined, OTHER), { ...offline, scope })).toBe(true);
+    expect(hasOfflineCoverage(await consent.getGrant(user.id, id), { ...offline, scope })).toBe(true);
+  });
+  await verify();
+  const filter = and(eq(oauthConsents.clientId, id), eq(oauthConsents.userId, user.id));
+  const [row] = await db.select().from(oauthConsents).where(filter);
+  await db.update(oauthConsents).set({ scopes: [...row.scopes, 'agreement {', 'agreement null',
+    'agreement ' + JSON.stringify({ resource: PAGES, agreedAt: new Date().toISOString() })] }).where(filter);
+  await verify();
+  await runCmIdentityWrite(async transaction => {
+    const connections = createOAuthConnectionsStore(transaction);
+    expect(await connections.list(user.id)).toMatchObject([{ resource: PAGES, scopes: [READ] }]);
+    await connections.cut(user.id, { client: id, resource: PAGES });
+    expect(await connections.list(user.id)).toEqual([]);
+  });
 });

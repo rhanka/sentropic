@@ -51,6 +51,7 @@
   - [x] Record any exception ID, rationale, impact and rollback in Feedback Loop before touching the path.
 
 ## Feedback Loop
+- [x] Exercise renewal coverage, malformed agreement entries and owner isolation in the IdP integration suite.
 - [x] Cover legacy agreement withdrawal and mixed product approvals on the database adapter.
 - [x] Review follow-up covers stored grants, legacy connection withdrawal, callback handling and operating guidance.
 - [x] Applied the review decisions for mode, registration limits, callback IDs and one product per stored client.
