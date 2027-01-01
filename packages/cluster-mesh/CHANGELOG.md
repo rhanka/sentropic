@@ -6,6 +6,10 @@
 - `accounts refresh` prints each tool as soon as it is read, with the tools still being read.
 - The Codex reading accepts a count sent before any limit, a journal whose last count is far from the end, and tool calls whose arguments look like limits.
 - A lane no longer slows down at 6 GB of memory; its limit stays 8 GB.
+- `stp` reads the answers of the Mistral 5 models, which hold thinking and text apart, with llm-mesh 0.38.27.
+- `stp -c` resumes the last conversation that holds a message of yours and shows it. A turn without an answer stays in the conversation.
+- Sign-in to Mistral says what stopped it. The offline bash tool names the files that it did not keep, and the trust message gives the gesture, in English and French.
+- The Remote agent no longer loads the commands of the memory module.
 
 ## 0.61.0
 
