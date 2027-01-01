@@ -72,6 +72,7 @@ export function optionsFor(host, mode = 'http', overrides = {}) {
       content: [{ type: 'text', text: JSON.stringify({
         error: reason.kind === 'scope' ? `scope_denied:${reason.missingScopes[0]}` : reason.kind,
         tool, correlationId: context.correlationId,
+        ...(reason.kind === 'invalid-arguments' ? { diagnostics: reason.diagnostics } : {}),
       }, null, 2) }], isError: true,
     }),
     ...overrides,

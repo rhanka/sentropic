@@ -87,6 +87,7 @@ describe('original Immo MCP schemas', () => {
     expect(() => compileMcpToolSchemas(tools, { ...limits, maxRequestBytes: 0 })).toThrow();
     expect(() => compileMcpToolSchemas(tools, { ...limits, maxSchemaBytes: 4 })).toThrow();
     const bounded = compileMcpToolSchemas(tools, { ...limits, maxArgumentBytes: 12 });
-    expect(bounded.validate('search_lots', { city: 'longueuil' }).valid).toBe(false);
+    expect(bounded.validate('search_lots', { city: 'longueuil' })).toEqual({ valid: false,
+      diagnostics: [{ path: 'arguments', message: 'Arguments exceed the size or depth limit.' }] });
   });
 });

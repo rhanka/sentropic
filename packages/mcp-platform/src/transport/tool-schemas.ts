@@ -1,7 +1,7 @@
-import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv-provider.js';
-import type { JsonSchemaType } from '@modelcontextprotocol/sdk/validation/types.js';
+import { Ajv, type ErrorObject, type ValidateFunction } from 'ajv';
+import addFormats from 'ajv-formats';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { applyMcpDefaults, assertMcpJson, freezeMcpJson, validateMcpLimits } from './tool-json.js';
+import { applyMcpDefaults, assertMcpJson, freezeMcpJson, McpJsonBudgetError, validateMcpLimits } from './tool-json.js';
 import type { McpToolValidationLimits } from './tool-json.js';
 
 export type { McpToolValidationLimits } from './tool-json.js';
@@ -52,16 +52,65 @@ function checkSchema(schema: unknown, path: string): void {
   }
 }
 
+const ruleMessages: Readonly<Record<string, string>> = {
+  format: 'has the wrong format', pattern: 'has the wrong format',
+  maxLength: 'is too long', minLength: 'is too short',
+  maxItems: 'has too many items', minItems: 'has too few items', uniqueItems: 'must have distinct items',
+  enum: 'must be a value in the allowed list', const: 'must be the required value',
+  minimum: 'is below the minimum', maximum: 'is above the maximum',
+  exclusiveMinimum: 'must be above the minimum', exclusiveMaximum: 'must be below the maximum',
+  maxProperties: 'has too many arguments', minProperties: 'has too few arguments',
+  multipleOf: 'must be a multiple of the specified step', additionalItems: 'has too many items',
+  oneOf: 'must match exactly one allowed form', anyOf: 'must match an allowed form',
+  not: 'matches a form that is disallowed', if: 'does not meet the conditional rule',
+};
+/** Build the path from the schema pointer. Only array positions come from the instance pointer. */
+function diagnose(error: ErrorObject): McpToolDiagnostic {
+  const schemaParts = error.schemaPath.split('/').slice(1, -1);
+  const instanceParts = error.instancePath.split('/').slice(1);
+  let path = '';
+  let depth = 0;
+  const field = (name: string) => {
+    path += /^[a-zA-Z_$][\w$]*$/.test(name) ? (path ? '.' : '') + name : `[${JSON.stringify(name)}]`;
+    depth += 1;
+  };
+  for (let i = 0; i < schemaParts.length; i++) {
+    const part = schemaParts[i];
+    if (part === 'properties') {
+      field(decodeURIComponent(schemaParts[++i]).replaceAll('~1', '/').replaceAll('~0', '~'));
+    } else if (part === 'items' || part === 'additionalItems') {
+      const index = instanceParts[depth++];
+      if (index === undefined || !/^\d+$/.test(index)) break;
+      path += `[${index}]`;
+    } else if (part === 'additionalProperties') {
+      break;
+    }
+  }
+  let message = ruleMessages[error.keyword] ?? 'does not meet the tool schema';
+  if (error.keyword === 'required') {
+    if (depth === instanceParts.length) field(error.params.missingProperty);
+    message = 'is required';
+  } else if (error.keyword === 'additionalProperties') {
+    const accepted = Object.keys(error.parentSchema?.properties ?? {});
+    message = `contains an argument that this tool does not accept. Accepted arguments: ${accepted.join(', ') || 'none'}.`;
+  } else if (error.keyword === 'type') {
+    const type = String(error.params.type);
+    message = type.includes(',') ? `must be ${type.replaceAll(',', ' or ')}` : `must be ${/^[aeiou]/.test(type) ? 'an' : 'a'} ${type}`;
+  }
+  return { path: path || 'arguments', message };
+}
+
 /** Compile original draft-07 schemas once; never mutate discovery or caller values. */
 export function compileMcpToolSchemas(
   tools: readonly Tool[], limits: McpToolValidationLimits,
 ): CompiledMcpToolSchemas {
   validateMcpLimits(limits);
   const budget = Object.freeze({ ...limits });
-  const sdk = new AjvJsonSchemaValidator();
+  const ajv = new Ajv({ strict: false, validateFormats: true, validateSchema: false, allErrors: true, verbose: true });
+  addFormats.default(ajv);
   const entries = new Map<string, {
     schema: Tool['inputSchema'];
-    validate: ReturnType<typeof sdk.getValidator<Record<string, unknown>>>;
+    validate: ValidateFunction<Record<string, unknown>>;
   }>();
   for (const tool of tools) {
     if (entries.has(tool.name)) throw new TypeError(`${tool.name}: duplicate tool`);
@@ -69,7 +118,8 @@ export function compileMcpToolSchemas(
     checkSchema(tool.inputSchema, tool.name);
     const schema = freezeMcpJson(structuredClone(tool.inputSchema));
     try {
-      const validate = sdk.getValidator<Record<string, unknown>>(schema as JsonSchemaType);
+      const validate = (typeof schema.$id === 'string' ? ajv.getSchema<Record<string, unknown>>(schema.$id) : undefined)
+        ?? ajv.compile<Record<string, unknown>>(schema);
       entries.set(tool.name, { schema, validate });
     } catch {
       throw new TypeError(`${tool.name}/inputSchema: invalid draft-07 schema`);
@@ -81,13 +131,19 @@ export function compileMcpToolSchemas(
       if (!entry) return { valid: false, diagnostics: [{ path: name, message: 'Unknown tool' }] };
       try {
         assertMcpJson(args, budget.maxArgumentBytes, budget.maxArgumentDepth);
-        if (typeof args !== 'object' || args === null || Array.isArray(args)) throw new TypeError();
+        if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+          return { valid: false, diagnostics: [{ path: 'arguments', message: 'must be an object' }] };
+        }
         const data = applyMcpDefaults(entry.schema, structuredClone(args));
         assertMcpJson(data, budget.maxArgumentBytes, budget.maxArgumentDepth);
-        const checked = entry.validate(data);
-        if (checked.valid) return { valid: true, data: checked.data };
-      } catch { /* Public diagnostics never include caller values or executable schema text. */ }
-      return { valid: false, diagnostics: [{ path: name, message: 'Invalid tool arguments or JSON budget' }] };
+        if (entry.validate(data)) return { valid: true, data };
+        if (entry.validate.errors?.length) return { valid: false, diagnostics: [diagnose(entry.validate.errors[0])] };
+      } catch (error) {
+        if (error instanceof McpJsonBudgetError) {
+          return { valid: false, diagnostics: [{ path: 'arguments', message: 'Arguments exceed the size or depth limit.' }] };
+        }
+      }
+      return { valid: false, diagnostics: [{ path: 'arguments', message: 'Invalid tool arguments.' }] };
     },
   });
 }

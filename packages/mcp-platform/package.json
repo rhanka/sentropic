@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/mcp-platform",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "Generic Sentropic/STP MCP provider platform contract: manifest/adapter/context schemas, session/consent/enrollment/secret records, elicitation, per-request authz, discovery/visibility and durable-call refs (SPEC_EVOL_APP_MCP_PROVIDER_PLATFORM). Broker-aware public surface — DRAFT, not frozen. In-memory mocks are a test harness only.",
   "type": "module",
   "license": "Apache-2.0",
@@ -114,7 +114,9 @@
     "test": "vitest run tests"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.31.0"
+    "@modelcontextprotocol/sdk": "^1.31.0",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1"
   },
   "peerDependencies": {
     "hono": "^4.10.7"

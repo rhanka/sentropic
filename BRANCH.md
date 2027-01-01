@@ -40,6 +40,10 @@
   - [x] `api/tests/api/mcp-workspaces-list-dispatch.test.ts`
   - [x] `package-lock.json`
   - [x] `api/package-lock.json`
+  - [x] `ui/package-lock.json`
+  - [x] `packages/mcp-platform/**`
+  - [x] `packages/cluster-mesh/**`
+  - [x] `packages/remote/package.json`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -55,6 +59,7 @@
 
 ## Feedback Loop
 - [x] `BR01-EX1` (`packages/cluster-mesh/tests/packaging/fixtures/selected/**`): reason — the packed consumer must pin the released versions; impact — fixture `package.json` and `package-lock.json` align with `@sentropic/artifacts@0.2.41` and published `@sentropic/llm-mesh@0.38.27`; rollback — revert the fixture manifest and lockfile changes together with the release bump.
+- [x] `BR01-EX2` (`packages/mcp-platform/**`, `packages/cluster-mesh/**`, `packages/remote/package.json`, `ui/package-lock.json`): reason — the native wire compiler refuses before Artifacts dispatch and the stateful host must receive its diagnostic; impact — safe argument diagnostics and the corresponding patch versions and workspace locks; rollback — revert the diagnostic, forwarding and version changes together.
 
 ## AI Flaky tests
 - [x] No model calls in scope.

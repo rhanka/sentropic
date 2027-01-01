@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.6
+
+- Explain native MCP argument refusals with safe field paths and separate JSON budget errors.
+
 ## 0.4.5
 
 - Relicense the package under Apache-2.0 and include the release notice.

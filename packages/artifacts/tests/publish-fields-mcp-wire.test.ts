@@ -27,7 +27,7 @@ const LIMITS: McpToolValidationLimits = {
 
 describe('artifacts_publish on the real MCP wire layer (InMemoryTransport + registerMcpWireTools + compileMcpToolSchemas)', () => {
   it('publishes without mimeType and refuses files+edits naming edits over InMemoryTransport + registerMcpWireTools + compileMcpToolSchemas', async () => {
-    const world = createTransportWorld(['alice'], 'scope-mcp-wire');
+    const world = createTransportWorld(['alice'], 'scope-mcp-wire', { parity: true });
     const adapter = createArtifactsAdapter({
       profile: world.profile,
       app: world.app,
@@ -142,31 +142,55 @@ describe('artifacts_publish on the real MCP wire layer (InMemoryTransport + regi
       expect(unknownExtDecoded.error.message).toContain('files[0].mimeType');
       expect(JSON.stringify(unknownExtWire)).not.toContain(secret);
 
-      // Wire-schema violations caught by compileMcpToolSchemas before the adapter produce the bridge's generic diagnostic:
+      // The client sees safe diagnostics for calls refused before adapter dispatch.
       const callsBeforeWireRefusals = adapterCalls;
-      const bridgeRefusedCases: Array<{ label: string; args: Record<string, unknown> }> = [
+      const unknownName = 'UNDECLARED_ARGUMENT_SENTINEL';
+      const tooDeep = Array.from({ length: LIMITS.maxArgumentDepth }).reduce<unknown>(value => [value], secret);
+      const bridgeRefusedCases = [
         {
-          label: 'missing artifactId',
+          field: 'files[0]', rule: 'Accepted arguments: path, mimeType, text, bytes',
+          args: { ...publishWithoutMime, files: [{ path: 'index.html', text: 'x', [unknownName]: secret }] },
+        },
+        {
+          field: 'profile', rule: 'must be',
+          args: { ...publishWithoutMime, profile: { [unknownName]: [secret] } },
+        },
+        {
+          tool: 'artifacts_set_access', field: 'action', rule: 'must be a value in the allowed list',
+          args: { artifactId, action: secret, principalId: 'alice', idempotencyKey: 'wire-access' },
+        },
+        {
+          field: 'artifactId', rule: 'is required',
           args: { expectedCurrentReleaseId: null, idempotencyKey: 'wire-k1', files: [{ path: 'index.html', text: secret }] },
         },
         {
-          label: 'wrong UUID pattern',
+          field: 'artifactId', rule: 'has the wrong format',
           args: { artifactId: `not-a-uuid-${secret}`, expectedCurrentReleaseId: null, idempotencyKey: 'wire-k2', files: [{ path: 'index.html', text: 'x' }] },
         },
         {
-          label: 'unknown top-level argument',
-          args: { artifactId, expectedCurrentReleaseId: null, idempotencyKey: 'wire-k3', files: [{ path: 'index.html', text: 'x' }], extraArg: secret },
+          field: 'arguments', rule: 'an argument that this tool does not accept. Accepted arguments: artifactId, idempotencyKey, files',
+          args: { ...publishWithoutMime, [unknownName]: secret },
+        },
+        {
+          field: 'files[0].mimeType', rule: 'must be a string',
+          args: { ...publishWithoutMime, files: [{ path: 'index.html', mimeType: [secret], text: 'x' }] },
+        },
+        {
+          field: 'title', rule: 'is too long',
+          args: { ...publishWithoutMime, title: secret.repeat(8) },
+        },
+        {
+          field: 'arguments', rule: 'exceed the size or depth limit',
+          args: { ...publishWithoutMime, profile: { deep: tooDeep } },
         },
       ];
       for (const testCase of bridgeRefusedCases) {
-        expect(schemas.validate('artifacts_publish', testCase.args), testCase.label).toEqual({
-          valid: false,
-          diagnostics: [{ path: 'artifacts_publish', message: 'Invalid tool arguments or JSON budget' }],
-        });
-        const wireRes = await client.callTool({ name: 'artifacts_publish', arguments: testCase.args });
-        expect(wireRes.isError, testCase.label).toBe(true);
-        expect(JSON.stringify(wireRes), testCase.label).toContain('Invalid tool arguments or JSON budget');
-        expect(JSON.stringify(wireRes), testCase.label).not.toContain(secret);
+        const wireRes = await client.callTool({ name: testCase.tool ?? 'artifacts_publish', arguments: testCase.args });
+        expect(wireRes.isError, testCase.field).toBe(true);
+        const [content] = wireRes.content as Array<{ text: string }>;
+        expect.soft(JSON.parse(content.text).diagnostics, testCase.field)
+          .toContainEqual({ path: testCase.field, message: expect.stringContaining(testCase.rule) });
+        expect(JSON.stringify(wireRes), testCase.field).not.toMatch(new RegExp(`${secret}|${unknownName}`));
       }
       expect(adapterCalls).toBe(callsBeforeWireRefusals);
     } finally {
