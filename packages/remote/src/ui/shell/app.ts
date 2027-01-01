@@ -2,7 +2,7 @@ import {
   clearPendingSignOut, isStandaloneApp, openKeptStore, readPendingSignOut,
   recordPendingSignOut, shouldFinishSignOut, type KeptStore,
 } from '../../../../site-header/src/kept.ts';
-import { createKeptDrafts, REMOTE_PENDING_SIGNOUT_KEY, remotePersonMark, type KeptDrafts } from '../chat/drafts.ts';
+import { createKeptDrafts, REMOTE_PENDING_SIGNOUT_KEY, remotePersonMark, withinKeptTime, type KeptDrafts } from '../chat/drafts.ts';
 import { enrollmentPage } from './enrollment.ts';
 import { mountRemote, type RemoteOptions } from '../catalogue/index.ts';
 import type { ConnState } from '../catalogue/index.ts';
@@ -123,7 +123,6 @@ function recoveryRefusal(code: unknown): MessageKey {
 }
 
 function safeStorage(win: Window | null): Storage | null { try { return win?.localStorage ?? null; } catch { return null; } }
-async function eraseKept(kept: KeptStore): Promise<void> { if (!await kept.erase()) await kept.erase(); }
 async function postLogout(fetchFn: typeof fetch): Promise<{ readonly ok: boolean; readonly status?: number }> {
   return fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin', redirect: 'manual' })
     .then((res) => ({ ok: res.ok || res.type === 'opaqueredirect' || res.status === 401, status: res.status }), () => ({ ok: false }));
@@ -135,6 +134,36 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
   const ownedKept = !options.kept;
   const kept = options.kept ?? openKeptStore({ installed: () => isStandaloneApp(win), storage, now: options.now });
   let disposed = false, mounted: { dispose(): void } | undefined, offlineListener: (() => void) | undefined;
+  const eraseNotice = Object.assign(doc.createElement('section'), { className: 'st-alert st-alert--error' });
+  let eraseFailed = false;
+  let eraseHost: HTMLElement | undefined;
+  let offlineCard: HTMLElement | undefined;
+  const showEraseFailure = (failed: boolean) => {
+    eraseFailed = failed;
+    if (failed) eraseHost?.prepend(eraseNotice); else eraseNotice.remove();
+    if (offlineCard) offlineCard.hidden = failed;
+  };
+  const eraseMessage = doc.createElement('p');
+  eraseMessage.setAttribute('role', 'alert');
+  setText(eraseMessage, 'account.eraseFailed');
+  eraseNotice.append(eraseMessage);
+  const erase = async (signal?: AbortSignal) => {
+    const erased = await kept.erase() || (!signal?.aborted && await kept.erase());
+    if (!signal?.aborted) showEraseFailure(!erased);
+    return erased;
+  };
+  const tryErase = async () => {
+    const erased = await withinKeptTime(erase, 1_000, options.schedule);
+    showEraseFailure(erased !== true);
+    return erased === true;
+  };
+  const eraseRetry = action(eraseNotice, 'session.retry', async () => {
+    eraseRetry.disabled = true;
+    await tryErase();
+    eraseRetry.disabled = false;
+    const pending = readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY);
+    if (!mounted && pending) await settle(await probeSession(fetchFn));
+  });
   const clearOffline = () => { if (offlineListener) { win?.removeEventListener('online', offlineListener); offlineListener = undefined; } };
   const renderCard = (key: MessageKey, focusRetry = false, watchOnline = false) => {
     clearOffline();
@@ -146,8 +175,11 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
     card.append(message);
     const retry = action(card, 'session.retry', () => { retry.disabled = true; void probeSession(fetchFn).then((next) => settle(next, true)); });
     container.append(card);
+    eraseHost = container;
+    offlineCard = key === 'account.signOutOffline' ? card : undefined;
+    showEraseFailure(eraseFailed);
     root.replaceChildren(container);
-    if (focusRetry) retry.focus();
+    if (focusRetry) (eraseFailed ? eraseRetry : retry).focus();
     if (watchOnline && win) {
       offlineListener = () => { void probeSession(fetchFn).then((next) => settle(next, false)); };
       win.addEventListener('online', offlineListener);
@@ -155,7 +187,11 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
   };
   const showOfflineSignedOut = () => { mounted = undefined; renderCard('account.signOutOffline', false, true); };
   const mount = (session: RemoteShellSessionInfo, person?: string, keptDrafts?: KeptDrafts) => {
-    mounted = mountRemoteShell(root, session, fetchFn, options, kept, storage, person, keptDrafts, showOfflineSignedOut);
+    offlineCard = undefined;
+    mounted = mountRemoteShell(root, session, fetchFn, options, kept, storage, person, keptDrafts, showOfflineSignedOut, tryErase, (chrome) => {
+      eraseHost = chrome;
+      showEraseFailure(eraseFailed);
+    });
   };
   const settle = async (probe: SessionProbe, focusRetry = false): Promise<void> => {
     if (disposed) return;
@@ -163,31 +199,45 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
     const pending = readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY);
     if (probe.kind === 'unauthenticated') {
       if (pending) clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY);
-      void kept.clearCopies();
+      if (kept.needsErase()) await tryErase();
+      await kept.clearCopies();
+      if (disposed) return;
       return redirectToLogin(root);
     }
-    if (probe.kind === 'unavailable') return renderCard(pending ? 'account.signOutOffline' : 'session.unavailable', focusRetry, Boolean(pending));
-    if (!pending && !kept.isInstalled()) return mount(probe.session);
-    const person = await remotePersonMark(probe.session.tenantId, probe.session.userId);
+    if (probe.kind === 'unavailable') {
+      if (kept.needsErase()) await tryErase();
+      if (!disposed) renderCard(pending ? 'account.signOutOffline' : 'session.unavailable', focusRetry, Boolean(pending));
+      return;
+    }
+    const installed = kept.isInstalled();
+    const person = (pending || installed) && globalThis.crypto?.subtle
+      ? await remotePersonMark(probe.session.tenantId, probe.session.userId)
+      : undefined;
     if (disposed) return;
     if (pending) {
       if (shouldFinishSignOut(pending, { person, sessionEndsAt: probe.session.expiresAt })) {
-        await eraseKept(kept);
+        if (kept.needsErase()) await tryErase();
+        if (disposed) return;
         const reply = await postLogout(fetchFn);
         if (disposed) return;
         if (reply.ok) { clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY); redirectToLogin(root); }
         else renderCard('account.signOutOffline', focusRetry, true);
         return;
       }
-      clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY);
+      if (person) clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY);
     }
-    if (!kept.isInstalled()) return mount(probe.session, person);
-    const keptDrafts = createKeptDrafts({ kept, now: options.now, schedule: options.schedule });
-    await keptDrafts.sync(person, probe.session.expiresAt);
-    if (disposed) { keptDrafts.dispose(); return; }
-    mount(probe.session, person, keptDrafts);
+    const keptDrafts = installed && person ? createKeptDrafts({ kept, now: options.now, schedule: options.schedule }) : undefined;
+    const needsErase = kept.needsErase();
+    if (!needsErase && !keptDrafts) return mount(probe.session, person);
+    const synced = await withinKeptTime(async (signal) => {
+      if (needsErase && !await erase(signal)) return null;
+      if (signal.aborted || !person) return null;
+      return keptDrafts?.sync(person, probe.session.expiresAt, signal);
+    }, 1_000, options.schedule);
+    if (needsErase && kept.needsErase()) showEraseFailure(true);
+    if (!synced || disposed) keptDrafts?.dispose();
+    if (!disposed) mount(probe.session, person, synced ? keptDrafts : undefined);
   };
-  if (kept.needsErase()) await eraseKept(kept);
   await settle(await probeSession(fetchFn));
   return {
     dispose() {
@@ -209,6 +259,8 @@ function mountRemoteShell(
   person: string | undefined,
   keptDrafts: KeptDrafts | undefined,
   onOfflineSignOut: () => void,
+  tryErase: () => Promise<boolean>,
+  putEraseNotice: (chrome: HTMLElement) => void,
 ): { dispose(): void } {
   const doc = root.ownerDocument;
   const header = siteHeader(root, {
@@ -310,10 +362,12 @@ function mountRemoteShell(
   }
   function reprobeSession(authClose: boolean, attempt: number) {
     const seq = ++probeSeq;
-    void probeSession(fetchFn).then((probe) => {
+    void probeSession(fetchFn).then(async (probe) => {
       if (disposed || signedOut) return;
       if (probe.kind === 'unauthenticated') {
-        void keptDrafts?.markUnauthorized();
+        const clearing = keptDrafts ? keptDrafts.markUnauthorized() : kept.clearCopies();
+        remote?.clearDrafts();
+        await clearing;
         endSession();
         return;
       }
@@ -339,11 +393,19 @@ function mountRemoteShell(
     });
   }
 
+  const hideKeptTexts = () => { keptDrafts?.clearLocal(); remote?.clearDrafts(); };
+  const onStorage = () => { if (kept.needsErase()) hideKeptTexts(); };
+  const stopKeptChanges = kept.onChange((event) => {
+    if (event.type === 'erased' || (event.type === 'person-changed' && event.person !== person)) hideKeptTexts();
+  });
+  doc.defaultView?.addEventListener('storage', onStorage);
   const onVisibility = () => { if (doc.visibilityState === 'hidden') void keptDrafts?.flushAll(); else void keptDrafts?.checkState(); };
   const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) void keptDrafts?.checkState(); };
   if (keptDrafts) { doc.addEventListener('visibilitychange', onVisibility); doc.defaultView?.addEventListener('pageshow', onPageShow); }
   function teardown(disposeShell: boolean) {
     releaseViewport();
+    stopKeptChanges();
+    doc.defaultView?.removeEventListener('storage', onStorage);
     if (keptDrafts) { doc.removeEventListener('visibilitychange', onVisibility); doc.defaultView?.removeEventListener('pageshow', onPageShow); keptDrafts.dispose(); }
     header.dispose(); stops.dispose(); cancelAuthReprobe();
     killConfirm.hide(); signOutConfirm.hide(); cancelRecovery();
@@ -356,14 +418,13 @@ function mountRemoteShell(
     if (signOutBusy || disposed || signedOut) return false;
     signOutBusy = true;
     try {
-      const markPerson = person ?? (kept.isInstalled() ? await remotePersonMark(session.tenantId, session.userId) : undefined);
-      keptDrafts?.clearLocal(); remote?.clearDrafts();
-      await eraseKept(kept);
+      hideKeptTexts();
+      await tryErase();
       // The answer leads to the sign-in: the page goes there itself, and this request does not.
       const reply = await postLogout(fetchFn);
       if (reply.ok) { clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY); endSession(); return false; }
       if (kept.isInstalled() && (reply.status === undefined || reply.status >= 500)) {
-        if (markPerson) recordPendingSignOut({ person: markPerson, sessionEndsAt: session.expiresAt }, storage, REMOTE_PENDING_SIGNOUT_KEY);
+        if (person) recordPendingSignOut({ person, sessionEndsAt: session.expiresAt }, storage, REMOTE_PENDING_SIGNOUT_KEY);
         if (!disposed && !signedOut) { signedOut = true; teardown(true); onOfflineSignOut(); }
         return false;
       }
@@ -888,6 +949,7 @@ function mountRemoteShell(
   }
 
   chrome.append(status, notice, latchBanner);
+  putEraseNotice(chrome);
 
   const stepUp = options.stepUp ?? createBrowserStepUpClient({
     schedule: options.schedule,
