@@ -19,7 +19,8 @@ export async function login({ keyboard, screen, models, env }: ChoosingParts): P
     const session = await provider.start({ mode: 'cli', configRef: '', redirectUri: '', ownerScope: 'stp-local' });
     discard = () => provider.cancel(session.enrollmentId);
     if (session.kind !== 'authorization-url') throw new Error();
-    const remaining = Math.min(Date.parse(session.expiresAt), deadline) - Date.now();
+    const parsed = Date.parse(session.expiresAt);
+    const remaining = (Number.isFinite(parsed) ? Math.min(parsed, deadline) : deadline) - Date.now();
     clearTimeout(timer);
     if (remaining > 0) timer = setTimeout(expire, remaining);
     else expire();
@@ -35,6 +36,10 @@ export async function login({ keyboard, screen, models, env }: ChoosingParts): P
     signal.throwIfAborted();
     if (!credential?.accessToken) throw new Error();
     await models.importKey(credential.accessToken, signal, credential.expiresAt);
+    if (Date.parse(credential.expiresAt ?? '') <= Date.now()) {
+      screen.line('warning', words.savedExpired);
+      return false;
+    }
     screen.line('notice', words.saved);
     return true;
   } catch (error) {
@@ -51,10 +56,20 @@ export async function login({ keyboard, screen, models, env }: ChoosingParts): P
 export async function logout({ keyboard, screen, models, env }: ChoosingParts): Promise<boolean> {
   const words = connectionText(env);
   if (!keyboard) { screen.line('warning', words.terminal); return false; }
+  try {
+    if ((await models.accounts?.())?.length === 0) { screen.line('notice', words.saveNone); return true; }
+  } catch (error) {
+    screen.line('warning', connectionFailure(error, { ...words, failed: words.removeFailed }));
+    return false;
+  }
   const answer = await keyboard.read(words.confirm);
   if (answer.kind !== 'line' || !words.yes.test(answer.text.trim())) return false;
   try { await models.removeKey(); }
-  catch (error) { screen.line('warning', connectionFailure(error, { ...words, failed: words.removeFailed })); return false; }
+  catch (error) {
+    screen.line('warning', error instanceof ModelProblem && error.cause !== undefined
+      ? error.message : connectionFailure(error, { ...words, failed: words.removeFailed }));
+    return false;
+  }
   screen.line('notice', words.removed);
   return true;
 }

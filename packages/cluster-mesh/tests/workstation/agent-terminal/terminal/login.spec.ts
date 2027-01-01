@@ -155,3 +155,122 @@ it.each([
   expect(terminal.did.filter(action => action === 'remove Mistral key')).toHaveLength(Number(confirmed));
   expect(terminal.out.includes('Mistral disconnected.')).toBe(confirmed);
 });
+
+it.each([
+  ['English', {}, 'The Mistral connection is saved, but already expired. Use /login to reconnect.', 'Mistral subscription connected.'],
+  ['French', { LANG: 'fr_CA' }, 'La connexion à Mistral est enregistrée, mais déjà expirée. Relancez /login.', 'Abonnement Mistral connecté.'],
+] as const)('warns in %s when a saved subscription key is already expired', async (_language, env, expected, connected) => {
+  const terminal = desk = createDesk();
+  const expiredAt = '2000-01-01T00:00:00.000Z';
+  const importKey = vi.fn(async () => {});
+  server = createServer((request, response) => {
+    const path = request.url ?? '';
+    const json = (body: object) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    if (path === SIGN_IN) {
+      return json({ process_id: 'fake', sign_in_url: BROWSER, poll_url: `https://console.mistral.ai${SIGN_IN}/fake/poll`,
+        expires_at: new Date(Date.now() + 60_000).toISOString() });
+    }
+    if (path.endsWith('/poll')) return json({ status: 'completed', exchange_token: TOKEN });
+    if (path.endsWith('/exchange')) return json({ api_key: KEY, expires_at: expiredAt });
+    if (path === '/v1/models') return json({ data: [] });
+    return response.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Fake Mistral server did not listen');
+  vi.stubGlobal('fetch', ((url, init) => {
+    const target = new URL(String(url));
+    return nativeFetch(`http://127.0.0.1:${address.port}${target.pathname}`, init);
+  }) satisfies typeof fetch);
+  const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
+    importKey, accounts: async () => [], removeKey: async () => {}, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+  } });
+  terminal.parts = { env, models };
+  expect(await terminal.run('login')).toBe(1);
+  expect(importKey).toHaveBeenCalledWith(KEY, expect.any(AbortSignal), expiredAt);
+  expect(terminal.out).toContain(expected);
+  expect(terminal.out).not.toContain(connected);
+});
+
+it.each([
+  ['removed despite error', false, 'none', 'Mistral sign-out failed. No Mistral connection is saved.'],
+  ['still saved', false, 'active', 'Mistral sign-out failed. A Mistral connection is saved.'],
+  ['busy while saved', true, 'active', 'Another request is running. Try again when the answer is finished. A Mistral connection is saved.'],
+  ['unverifiable state', false, 'error', 'Mistral sign-out failed. Could not verify the saved connection.'],
+] as const)('re-checks saved accounts after a failed sign-out (%s)', async (_case, busy, state, expected) => {
+  const terminal = desk = createDesk();
+  const active = { providerId: 'mistral-key', accountId: 'synthetic-id', status: 'active' as const,
+    createdAt: '2035-01-02T03:04:05.000Z', updatedAt: '2035-01-02T03:04:05.000Z' };
+  let calls = 0;
+  const accounts = vi.fn(async () => {
+    if (calls++ === 0) return [active];
+    if (state === 'error') throw new Error('unreachable');
+    return state === 'none' ? [] : [active];
+  });
+  const removeKey = vi.fn(async () => {
+    throw busy ? Object.assign(new Error(), { code: 'CONTROL-BUSY' }) : new Error();
+  });
+  const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
+    importKey: async () => {}, accounts, removeKey, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+  } });
+  terminal.typed = ['yes'];
+  terminal.parts = { models };
+  expect(await terminal.run('logout')).toBe(1);
+  expect(removeKey).toHaveBeenCalledTimes(1);
+  expect(accounts).toHaveBeenCalledTimes(2);
+  expect(terminal.out).toContain(expected);
+  expect(terminal.out).not.toContain('Mistral disconnected.');
+});
+
+it.each([['logout'], ['/logout']] as const)('reports no saved connection and exits cleanly for %s', async (command) => {
+  const terminal = desk = createDesk();
+  const removeKey = vi.fn(async () => {});
+  const accounts = vi.fn(async () => []);
+  const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
+    importKey: async () => {}, accounts, removeKey, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+  } });
+  terminal.typed = command === '/logout' ? ['', command, '/exit'] : [];
+  terminal.parts = { models: { ...models, models: async () => [row('mistral-a', 'mistral')], find: async () => row('mistral-a', 'mistral') } };
+  expect(command === '/logout' ? await terminal.run() : await terminal.run(command)).toBe(0);
+  expect(accounts).toHaveBeenCalledTimes(1);
+  expect(removeKey).not.toHaveBeenCalled();
+  expect(terminal.prompts.filter(prompt => prompt.includes('Disconnect Mistral'))).toEqual([]);
+  expect(terminal.out).toContain('No Mistral connection is saved.');
+  expect(terminal.out).not.toContain('Mistral disconnected.');
+});
+
+it('ignores an unreadable sign-in expiry date and keeps the five-minute deadline', async () => {
+  const terminal = desk = createDesk();
+  const importKey = vi.fn(async () => {});
+  server = createServer((request, response) => {
+    const path = request.url ?? '';
+    const json = (body: object) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    if (path === SIGN_IN) {
+      return json({ process_id: 'fake', sign_in_url: BROWSER, poll_url: `https://console.mistral.ai${SIGN_IN}/fake/poll`,
+        expires_at: 'not-a-date' });
+    }
+    if (path.endsWith('/poll')) return json({ status: 'completed', exchange_token: TOKEN });
+    if (path.endsWith('/exchange')) return json({ api_key: KEY, expires_at: '2035-01-02T03:04:05.000Z' });
+    if (path === '/v1/models') return json({ data: [] });
+    return response.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Fake Mistral server did not listen');
+  vi.stubGlobal('fetch', ((url, init) => {
+    const target = new URL(String(url));
+    return nativeFetch(`http://127.0.0.1:${address.port}${target.pathname}`, init);
+  }) satisfies typeof fetch);
+  const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
+    importKey, accounts: async () => [], removeKey: async () => {}, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+  } });
+  terminal.parts = { models };
+  expect(await terminal.run('login')).toBe(0);
+  expect(terminal.out).toContain(BROWSER);
+  const seconds = Number(/within (\d+)s\. Ctrl-C/.exec(terminal.out)?.[1]);
+  expect(seconds).toBeGreaterThan(290);
+  expect(seconds).toBeLessThanOrEqual(300);
+  expect(terminal.out).toContain('Mistral subscription connected.');
+});

@@ -48,3 +48,35 @@ it('uses the private published socket client and binds its authenticated owner',
     await rename(`${path}.backup`, `${path}.auth`);
   } finally { await stop(); await rm(dir, { recursive: true, force: true }); }
 });
+
+it('rejects an aborted socket request with the abort reason', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'gw-abort-'));
+  const state: StoredState = { schemaVersion: 1, revision: 0, sessions: {}, receipts: {} };
+  const service = new GatewaySessionService({ load: async () => state, compareAndSet: async (_, next) => ({ revision: next.revision }) });
+  let entered!: () => void;
+  let release!: () => void;
+  const arrived = new Promise<void>((resolve) => { entered = resolve; });
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const path = join(dir, 'control.sock');
+  const stop = await startControlSocket(path, new ControlServer({ service, ownerScopeRef: 'owner-a', controlToken: 'trusted-control-token', accounts: {
+    async importMistralKey() {
+      entered();
+      await pending;
+      return { accountId: 'direct-account', label: 'Mistral' };
+    },
+    async listAccounts() { return []; },
+  } }), 'trusted-control-token');
+  try {
+    const client = createGatewayControlClient({ controlSocket: path });
+    const controller = new AbortController();
+    const reason = 'Mistral sign-in cancelled.';
+    const saving = client.importMistralKey('synthetic-key', undefined, controller.signal);
+    await arrived;
+    controller.abort(reason);
+    await expect(saving).rejects.toBe(reason);
+  } finally {
+    release();
+    await stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
