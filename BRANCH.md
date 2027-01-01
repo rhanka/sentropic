@@ -51,5 +51,5 @@
   - [x] Cover command confirmation, save reconciliation and localized messages in `packages/cluster-mesh/tests/workstation/agent-terminal/terminal/login.spec.ts`.
   - [x] Cover account expiry, busy and removal over the socket in `packages/cluster-mesh/tests/workstation/agent-terminal/models/service.spec.ts`.
 - [ ] **Lot 3 — Final validation**
-  - [ ] Check syntax, scope and package pins.
+  - [x] Check syntax, scope and package pins.
   - [ ] Create a draft PR and verify CI.
