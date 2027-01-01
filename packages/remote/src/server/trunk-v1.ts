@@ -428,7 +428,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   // Check before x-* extension handling, casts and recursive canonicalization.
   function acceptInbound(frame: Record<string, unknown>, bytes: Buffer): boolean {
     if (frame.t === 'x-phone-result') {
-      if (frame.ch === 0 && Object.keys(frame).length === 6 && typeof frame.q === 'string' && PHONE_CALL_ID.test(frame.q) && bytes.length <= PHONE_MAX_BYTES && isPhoneReply(frame.body) && bytes.equals(canonicalBytes(frame))) summaries.set(frame, bytes.length);
+      if (frame.ch === 0 && frame.v === 1 && Number.isSafeInteger(frame.s) && Object.keys(frame).length === 6 && typeof frame.q === 'string' && PHONE_CALL_ID.test(frame.q) && bytes.length <= PHONE_MAX_BYTES && isPhoneReply(frame.body) && bytes.equals(canonicalBytes(frame))) summaries.set(frame, bytes.length);
       return true;
     }
     if (frame.t === 'x-sx-summary') {

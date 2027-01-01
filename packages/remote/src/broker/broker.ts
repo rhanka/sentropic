@@ -211,7 +211,7 @@ interface Cursor {
 
 type PhoneSiteCode = PhoneCode | 'signed-out' | 'login' | 'away' | 'update-workstation';
 type PhoneAnswer = { code: PhoneSiteCode } | { value: PhoneValue<PhoneRequest['op']> };
-type PhoneSlot = { expires: number; nonce: string; list?: Pick<PhoneValue<'list'>, 'id'> & { rows: readonly (readonly [string, boolean])[] } };
+type PhoneSlot = { session: string; expires: number; nonce: string; list?: Pick<PhoneValue<'list'>, 'id'> & { rows: readonly (readonly [string, boolean])[] } };
 
 interface Browser {
   phoneId?: string;
@@ -268,7 +268,6 @@ type Mark = 'channel' | 'list';
 
 interface Link {
   phoneChecked?: boolean;
-  phoneSlots?: Map<Browser, PhoneSlot>;
   phoneCall?: { browser: Browser; reply?: (record: Extract<TrunkRecord, { t: 'x-phone-result' }>) => void; cancel?: () => void };
   node: Node;
   socket: BrokerSocket<TrunkFrame>;
@@ -510,6 +509,7 @@ function mintConnectionId(): string {
 }
 
 export class RemoteBroker {
+  readonly #phoneSlots = new Map<string, PhoneSlot>();
   readonly #readModel = new CatalogueReadModel();
   readonly #catalogue: CatalogueTrunkServer;
   readonly #nodes = new Map<string, Node>();
@@ -779,7 +779,7 @@ export class RemoteBroker {
     }
     if (link.quiet) return;
     link.quiet = true;
-    link.phoneSlots?.clear(); link.phoneCall?.cancel?.();
+    link.phoneCall?.cancel?.();
     this.#audit.record('link-quiet', 1, { nodeId: link.node.attachment.nodeId });
     if (link.node.revision) {
       link.node.revision = ++this.#catalogueRevision;
@@ -814,7 +814,8 @@ export class RemoteBroker {
    */
   invalidateAuthorizations(reason: string): void {
     this.#authorizationFence += 1;
-    for (const { link } of this.#nodes.values()) { link?.phoneSlots?.clear(); link?.phoneCall?.cancel?.(); }
+    this.#phoneSlots.clear();
+    for (const { link } of this.#nodes.values()) link?.phoneCall?.cancel?.();
     for (const browser of this.#browsers.values()) {
       browser.controlGrant = undefined;
       this.#tickets.revokeConnection(browser.id);
@@ -988,6 +989,7 @@ export class RemoteBroker {
   }
 
   logout(siteSessionId: string, expiresAt: number): void {
+    for (const [key, slot] of this.#phoneSlots) if (slot.session === siteSessionId) this.#phoneSlots.delete(key);
     // An HTTP upgrade may already hold verified claims before auth revokes them.
     if (Number.isFinite(expiresAt) && expiresAt > this.#clock.now()) {
       const previous = this.#loggedOutSessions.get(siteSessionId) ?? 0;
@@ -1590,11 +1592,11 @@ export class RemoteBroker {
     if (refusal || !link) return { code: refusal ?? 'away' };
     if (link.phoneCall) return { code: 'busy' };
     if (body.op !== 'check' && !link.phoneChecked) return { code: 'away' };
-    const slots = link.phoneSlots ??= new Map();
-    const slot = slots.get(browser);
+    const slotKey = JSON.stringify([session.siteSessionId, link.node.key]);
+    const slot = this.#phoneSlots.get(slotKey);
     if (body.op === 'allow' || body.op === 'share') {
-      slots.delete(browser);
       if (!slot || slot.expires <= performance.now() || slot.nonce !== body.args.nonce || !!slot.list !== (body.op === 'share')) return { code: 'expired' };
+      this.#phoneSlots.delete(slotKey);
     }
     const selected = body.op === 'share' ? slot?.list?.rows.filter(row => body.args.pick === 'all' ? row[1] : row[0] === body.args.pick) : undefined;
     if (body.op === 'share' && (!selected?.length || body.args.id !== slot?.list?.id)) return { code: 'bad' };
@@ -1609,9 +1611,10 @@ export class RemoteBroker {
       if (write && (!audit || !(intent = await audit.commitIntent('phone-intent', { opId: q })))) return { code: 'unavailable' };
       const beforeSend = status();
       if (beforeSend) return { code: beforeSend };
-      const deadline = performance.now() + 10_000;
+      const timeout = body.op === 'check' || body.op === 'begin' ? 10_000 : 30_000;
+      const deadline = performance.now() + timeout;
       const reply = await new Promise<PhoneReply | undefined>(resolve => {
-        const timer = setTimeout(() => finish(), 10_000);
+        const timer = setTimeout(() => finish(), timeout);
         const finish = (answer?: PhoneReply) => { clearTimeout(timer); signal.removeEventListener('abort', cancel); resolve(answer); };
         const cancel = call.cancel = () => finish();
         signal.addEventListener('abort', cancel, { once: true });
@@ -1620,7 +1623,7 @@ export class RemoteBroker {
           if (record.q !== q || answer.op !== body.op || performance.now() >= deadline || status()) return;
           if ('value' in answer && ((answer.op === 'share' && !selected?.every((row, i) => row[0] === answer.value.grants[i]?.[0]) ||
               answer.op === 'share' && answer.value.grants.length !== selected?.length) ||
-              (answer.op === 'undo' && body.op === 'undo' && answer.value.removed !== body.args.grants.length))) return;
+              (answer.op === 'undo' && body.op === 'undo' && answer.value.removed > body.args.grants.length))) return;
           finish(answer);
         };
         dispatched = true;
@@ -1634,9 +1637,9 @@ export class RemoteBroker {
       if ('code' in reply) { if (reply.code === 'uncertain') outcome = 'uncertain'; return { code: reply.code }; }
       if (reply.op === 'check') link.phoneChecked = true;
       if (reply.op === 'begin' || reply.op === 'list') {
-        const saved = { nonce: reply.value.nonce, expires: performance.now() + 120_000, ...(reply.op === 'list' && { list: { id: reply.value.id, rows: reply.value.rows.map(row => [row[0], row[5]] as const) } }) };
-        slots.set(browser, saved);
-        setTimeout(() => { if (slots.get(browser) === saved) slots.delete(browser); }, 120_000).unref();
+        const saved = { session: session.siteSessionId, nonce: reply.value.nonce, expires: performance.now() + 120_000, ...(reply.op === 'list' && { list: { id: reply.value.id, rows: reply.value.rows.map(row => [row[0], row[5]] as const) } }) };
+        this.#phoneSlots.set(slotKey, saved);
+        setTimeout(() => { if (this.#phoneSlots.get(slotKey) === saved) this.#phoneSlots.delete(slotKey); }, 120_000).unref();
       }
       outcome = 'applied';
       return { value: reply.value };
@@ -3835,7 +3838,7 @@ export class RemoteBroker {
   #dropBrowser(browser: Browser, reason: 'disconnected' | 'protocol-error'): void {
     const socket = browser.socket;
     browser.socket = undefined;
-    for (const { link } of this.#nodes.values()) { link?.phoneSlots?.delete(browser); if (link?.phoneCall?.browser === browser) link.phoneCall.cancel?.(); }
+    for (const { link } of this.#nodes.values()) if (link?.phoneCall?.browser === browser) link.phoneCall.cancel?.();
     browser.controlGrant = undefined;
     this.#tickets.revokeConnection(browser.id);
     browser.catalogue = new BrowserCatalogue();
@@ -3859,7 +3862,7 @@ export class RemoteBroker {
     }
     const socket = browser.socket;
     browser.socket = undefined;
-    for (const { link } of this.#nodes.values()) { link?.phoneSlots?.delete(browser); if (link?.phoneCall?.browser === browser) link.phoneCall.cancel?.(); }
+    for (const { link } of this.#nodes.values()) if (link?.phoneCall?.browser === browser) link.phoneCall.cancel?.();
     browser.controlGrant = undefined;
     this.#tickets.revokeConnection(browser.id);
     for (const channel of [...browser.channels.values()]) this.#remove(channel);
@@ -3870,7 +3873,7 @@ export class RemoteBroker {
 
   #dropLink(link: Link, reason: 'disconnected' | 'protocol-error'): void {
     link.node.link = undefined;
-    link.phoneSlots?.clear(); link.phoneCall?.cancel?.();
+    link.phoneCall?.cancel?.();
     link.catalogue.disconnect();
     for (const channel of link.channels.values()) {
       if (channel.lease) this.#suspend(channel.lease);
