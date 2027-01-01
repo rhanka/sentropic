@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.60.0
+
+- Remote runs as a user service of its own, `sentropic-remote`. `sentropic-mesh` no longer runs or lists it. Run `h2a remote autostart --confirm autostart` once after installing the unit: a former choice is not carried over.
+- `autostart` saves the pairing of a running agent when none is saved, replaces an agent started by hand while keeping its shares, and opens Remote again after `down`. It accepts the Remote sites of Sentropic only.
+- `autostart` shows a permission code: ten characters, one use, 14 days. No page asks for it yet.
+- A returned share keeps every right it had, answers to question cards included. The end date of a site only pauses an automatic agent.
+- `h2a remote status` shows the version, the start time and the site of the agent, and how many shares came back.
+- The `comments` and `feedbacks` modules accept cluster-mesh 0.60.
+
 ## 0.58.0
 
 - The workstation `accounts` command records declared subscription usage by account and window. Local MCP clients can read the roster after the owner grants access.

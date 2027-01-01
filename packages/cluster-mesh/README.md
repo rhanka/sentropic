@@ -221,22 +221,53 @@ Hosts can call `runPortfolioCommand(argv, { env, out, err })` from
 
 ## Starting Remote at login
 
-The optional Remote module uses the existing `sentropic-mesh` user service.
-It runs separately from central and is off by default. It requires the host
-commands below, a paired workstation, and the same user and XDG paths for
-the service and the terminal. The host must be on the service's PATH.
+Remote runs as a user service of its own, `sentropic-remote`. It shares no
+folder, socket or setting with `sentropic-mesh`, which no longer lists it. It
+is off by default. It needs the host commands below, a paired workstation, and
+the same user and XDG paths for the service and the terminal.
+
+Install the unit once, then restart it after each update of h2a:
+
+```sh
+unit=assets/local/sentropic-remote.service   # in the installed cluster-mesh package
+install -D -m 644 "$unit" ~/.config/systemd/user/sentropic-remote.service
+systemctl --user daemon-reload
+systemctl --user enable --now sentropic-remote
+loginctl enable-linger   # start at boot, before any login
+```
+
+Without `loginctl enable-linger`, the service starts at the first login and
+ends with the last session.
 
 * Enable once in a local terminal with `h2a remote autostart --confirm autostart`.
-  An offline service picks up the choice on its next start.
-* Use `cluster-mesh status` for the process and `h2a remote status` for the
-  link, clock and withheld grants. A running worker may be waiting for the
-  network, a qualified clock or the owner to reopen the site.
+  An offline service picks up the choice on its next start. The command accepts
+  the Remote sites of Sentropic only.
+* A workstation whose agent runs without a saved pairing needs no new one: the
+  command saves it from the running agent and its last renewal. With no running
+  agent, it answers `remote-agent-required`: start one or pair again.
+* An agent started by hand is replaced by the service and its shares stay. If
+  the service does not answer, that agent keeps running.
+* After `h2a remote down`, the same command opens Remote again with no share.
+  After `kill`, or a stop that was not confirmed, only `up` does.
+* The command shows a permission code: ten characters, one use, 14 days. A new
+  code replaces the former one. No page asks for it yet.
+* `cluster-mesh status remote` shows the process. `h2a remote status` shows the
+  link, the clock, the version, start time and site of the agent, and how many
+  shares came back. A running worker may be waiting for the network, a qualified
+  clock or the owner to reopen the site.
+* `h2a remote service stop` stops the service and keeps the shares.
+  `h2a remote service uninstall` ends every share, then removes the unit.
 * Use `cluster-mesh disable remote` to stop Remote and cancel automatic
-  starts. `h2a remote down` and a local kill also withdraw consent. Only
-  interactive `up` can reopen a latched runner. Enabling again is explicit.
+  starts. `h2a remote down` and a local kill also withdraw consent.
   Disable stops whichever worker is at the saved address, including one
   starting by hand. If you see `remote-stop-unconfirmed`, retry the command.
   Without a saved address, use `h2a remote down` for a manual worker.
+
+A returned share keeps every right it had, answers to question cards included.
+A share ends with `off`, `down`, `kill`, `disable remote`, an exclusion, the
+end of the pairing, or a gap longer than the renewal window (14 days at most).
+The end date of a site only pauses an automatic agent: it connects again when
+the site does. An agent started by hand still ends there.
 
 Each `remote on` can record a private fingerprint of the Claude session,
 working directory and transcript file, even before activation. After a
