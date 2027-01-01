@@ -30,7 +30,7 @@ export function compareMessage(a: LocatedMessage, b: LocatedMessage): number {
   const right = b.message;
   if ('deleted' in left) return 'deleted' in right ? compareRecord(a, b) : 1;
   if ('deleted' in right) return -1;
-  if (differentAuthors(left, right)) return 0;
+  if (a.thread !== b.thread || differentAuthors(left, right)) return 0;
   return left.rev - right.rev || compareText(left.edited ?? left.created, right.edited ?? right.created)
     || compareRecord(a, b);
 }

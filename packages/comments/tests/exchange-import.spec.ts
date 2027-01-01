@@ -113,6 +113,38 @@ it.each([
   }
 });
 
+it('keeps a message in its thread across imports and merges, including replay', () => {
+  const first = draft();
+  const second = draft();
+  const message = first.threads![0].messages![0];
+  second.threads![0].messages = [message];
+  for (const [local, incoming] of [[first, second], [second, first]]) {
+    const keptThread = local.threads![0].id;
+    const otherThread = incoming.threads![0].id;
+    const plan = planImport(local, incoming, reader, null);
+    expect(plan.different).toEqual([{ id: message.id, kind: 'thread', kept: keptThread, other: otherThread }]);
+    expect(plan.changed).toEqual([]);
+    const kept = applyImport(local, plan, reader, acceptAll);
+    expect(kept).toEqual(local);
+    expect(applyImport(kept, planImport(kept, incoming, reader, null), reader, acceptAll)).toEqual(kept);
+
+    const merged = mergeExchange(local, incoming);
+    expect(merged.threads?.flatMap(thread => thread.messages?.map(item => [thread.id, item]) ?? []))
+      .toEqual([[keptThread, message]]);
+    expect(mergeExchange(merged, incoming)).toEqual(merged);
+
+    const tombstone = { id: message.id, deleted: true } as const;
+    const deletion = { ...incoming, threads: [{ ...incoming.threads![0], messages: [tombstone] }] };
+    const remove = planImport(kept, deletion, reader, null);
+    expect(remove.different).toEqual([]);
+    expect(remove.deleted).toEqual([message.id]);
+    const removed = applyImport(kept, remove, reader, acceptAll);
+    expect(removed.threads?.flatMap(thread => thread.messages ?? [])).toEqual([tombstone]);
+    expect(applyImport(removed, planImport(removed, deletion, reader, null), reader, acceptAll)).toEqual(removed);
+    expect(mergeExchange(local, deletion)).toEqual(removed);
+  }
+});
+
 it.each(['place', 'version'] as const)('shows and requires agreement for a change to thread %s', field => {
   const first = draft();
   const second = structuredClone(first);

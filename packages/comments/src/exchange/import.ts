@@ -11,7 +11,7 @@ function differences(a: LocatedMessage, b: LocatedMessage): boolean {
   if ('deleted' in a.message || 'deleted' in b.message || a.message.rev !== b.message.rev) return false;
   const { name: _leftName, key: _leftKey, ...left } = a.message;
   const { name: _rightName, key: _rightKey, ...right } = b.message;
-  return a.thread !== b.thread || canonicalJson(left) !== canonicalJson(right);
+  return canonicalJson(left) !== canonicalJson(right);
 }
 
 function author({ name, key, agent }: ExchangeMessage): string {
@@ -34,6 +34,10 @@ export function planImport(local: ExchangeFile, file: ExchangeFile, ownKey: stri
     const existing = before.messages.get(id);
     const next = incoming.message;
     const previous = existing?.message;
+    if (existing && !('deleted' in existing.message) && !('deleted' in next) && existing.thread !== incoming.thread) {
+      plan.different.push({ id, kind: 'thread', kept: existing.thread, other: incoming.thread });
+      continue;
+    }
     if (previous && !('deleted' in previous) && !('deleted' in next) && differentAuthors(next, previous)) {
       plan.different.push({ id, kind: 'author', kept: author(previous), other: author(next) });
       continue;

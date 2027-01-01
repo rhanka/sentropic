@@ -58,6 +58,7 @@
   - [x] Check the installed root exports and archive integrity in `comments-tuple.spec.ts` and `lock-integrity.spec.ts`.
   - [x] Validate API image pruning in Actions (run 53051060211).
   - [x] Cover the comments import and damaged-storage review findings.
+  - [x] Keep imported messages in their original threads and accept cross-thread deletions.
   - [x] Open the conductor in a new conversation from its repository line.
   - [x] Separate Git placement from seat election and cover author, metadata and persistence conflicts.
   - [x] Resolve the packed Comments candidate in the working lock before checking its integrity.
