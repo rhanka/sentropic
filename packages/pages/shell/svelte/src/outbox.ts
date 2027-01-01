@@ -26,8 +26,9 @@ export type OutboxSnapshot = {
   sessionEnded: boolean;
 };
 
+type Receipt = Record<string, unknown> & { hash: string };
 export type SendStepOutcome =
-  | { kind: 'ok'; json?: Record<string, unknown> }
+  | { kind: 'ok'; json?: Receipt }
   | { kind: 'waiting' }
   | { kind: 'unauthorized' }
   | { kind: 'person_mismatch' }
@@ -84,7 +85,7 @@ export async function checkConflictLanded(
       if (response.status === 403 && code === 'person_mismatch') return { kind: 'person_mismatch' };
       if (response.status === 401) return { kind: 'unauthorized' };
       if (response.status === 408 || response.status === 429 || response.status >= 500) return { kind: 'waiting' };
-      return { kind: 'refused', stripAccess: false, code: code ?? 'conflict' };
+      return { kind: 'refused', stripAccess: response.status === 403 || response.status === 404, code: code ?? 'conflict' };
     }
     const page = await response.json().catch(() => null) as { records?: Array<{ kind?: string; commentId?: string }>; nextCursor?: unknown } | null;
     if (!page || !Array.isArray(page.records)) return { kind: 'waiting' };
@@ -104,7 +105,7 @@ export async function sendOutboxRecord(
   verify: () => Promise<boolean>,
   fetchFn: typeof globalThis.fetch,
   timeoutMs: number,
-  saveCommentBody: (body: string) => Promise<void>,
+  saveCommentBody: (body: string) => Promise<boolean>,
 ): Promise<SendStepOutcome> {
   const mount = `/api/comments/${encodeURIComponent(record.pageId)}`;
   const postRaw = async (tail: string, body: string): Promise<SendStepOutcome> => {
@@ -119,7 +120,11 @@ export async function sendOutboxRecord(
         body,
       });
     } catch { return { kind: 'waiting' }; }
-    if (response.ok) return { kind: 'ok', json: (await response.json().catch(() => ({}))) as Record<string, unknown> };
+    if (response.ok) {
+      const json = await response.json().catch(() => null) as Record<string, unknown> | null;
+      const hash = json?.hash;
+      return typeof hash === 'string' && hash ? { kind: 'ok', json: { ...json, hash } } : { kind: 'waiting' };
+    }
     const code = await readErrorCode(response);
     if (response.status === 403 && code === 'person_mismatch') return { kind: 'person_mismatch' };
     if (response.status === 401) return { kind: 'unauthorized' };
@@ -129,13 +134,13 @@ export async function sendOutboxRecord(
   };
   if (record.kind === 'reply') return postRaw('/', record.commentBody);
   const annotation = await postRaw('/annotations', record.annotationBody);
-  if (annotation.kind !== 'ok') return annotation;
+  if (annotation.kind !== 'ok' || !annotation.json) return annotation;
   const thread = await postRaw('/threads', record.threadBody);
-  if (thread.kind !== 'ok') return thread;
+  if (thread.kind !== 'ok' || !thread.json) return thread;
   const body = record.commentBody ?? buildCreateCommentBody(
-    record.commentTemplate, record.annotationId, String(annotation.json?.hash ?? ''), String(thread.json?.hash ?? ''),
+    record.commentTemplate, record.annotationId, annotation.json.hash, thread.json.hash,
   );
-  if (!record.commentBody) await saveCommentBody(body);
+  if (!record.commentBody && !await saveCommentBody(body)) return { kind: 'waiting' };
   return postRaw('/', body);
 }
 
@@ -150,7 +155,7 @@ export interface CommentOutboxOptions {
   retryDelayMs?: number;
   isVisible?: () => boolean;
   onChange?: (state: OutboxSnapshot) => void;
-  onSent?: (event: { pageId: string; commentId: string; threadId: string }) => void;
+  onSent?: (record: OutboxRecord, receipt?: Record<string, unknown>) => void;
   onUnauthorized?: () => void;
   onPersonMismatch?: () => void;
 }
@@ -197,6 +202,7 @@ export function createCommentOutbox(options: CommentOutboxOptions) {
   const isVisible = options.isVisible ?? (() => typeof document === 'undefined' || document.visibilityState === 'visible');
   let activePerson: string | null = null, generation: number | null = null, sessionEndsAt: number | null = null;
   let hidden = false, sessionEnded = false, draining = false, drainAgain = false, disposed = false;
+  let suspended = false, syncTurn = 0;
   let items: OutboxRecord[] = [];
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   const inFlight = new Set<string>();
@@ -212,11 +218,18 @@ export function createCommentOutbox(options: CommentOutboxOptions) {
   async function verifyBeforeRequest(record: OutboxRecord, guard: KeptGuard): Promise<boolean> {
     if (disposed || hidden || activePerson !== record.person || generation !== guard.generation) return false;
     const verdict = await ownerValidForRequest(kept, record, guard, now(), sessionEndsAt);
+    if (disposed || hidden || activePerson !== record.person || generation !== guard.generation) return false;
     if (verdict === 'ok') return true;
     hide(verdict === 'expired');
     return false;
   }
-  async function refresh(guard: KeptGuard) { items = await sweepOutboxEntries(kept, guard, now()); emit(); return items; }
+  async function refresh(guard: KeptGuard) {
+    const next = await sweepOutboxEntries(kept, guard, now());
+    if (activePerson !== guard.person || generation !== guard.generation) return [];
+    items = next;
+    emit();
+    return next;
+  }
   async function sendOne(record: OutboxRecord, guard: KeptGuard) {
     if (inFlight.has(record.id)) return 'waiting' as const;
     const age = now() - record.createdAt;
@@ -234,14 +247,15 @@ export function createCommentOutbox(options: CommentOutboxOptions) {
     inFlight.add(record.id);
     try {
       const saveBody = async (commentBody: string) => {
+        if (await kept.putText(OUTBOX_PREFIX + record.id, { ...record, commentBody }, guard) !== 'written') return false;
         record.commentBody = commentBody;
-        await kept.putText(OUTBOX_PREFIX + record.id, { ...record, commentBody }, guard);
+        return true;
       };
       const outcome = await sendOutboxRecord(record, () => verifyBeforeRequest(record, guard), fetchFn, timeoutMs, saveBody);
       if (outcome.kind === 'ok') {
         await kept.deleteText(OUTBOX_PREFIX + record.id, guard); kept.notifyTextsChanged(guard.generation);
         items = items.filter((item) => item.id !== record.id); emit();
-        options.onSent?.({ pageId: record.pageId, commentId: record.commentId, threadId: record.threadId });
+        if (currentGuard()?.generation === guard.generation && activePerson === guard.person) options.onSent?.(record, outcome.json);
         return 'sent' as const;
       }
       if (outcome.kind === 'refused') {
@@ -251,7 +265,10 @@ export function createCommentOutbox(options: CommentOutboxOptions) {
         return 'refused' as const;
       }
       if (outcome.kind === 'unauthorized') { await kept.clearCopies(); hide(true); options.onUnauthorized?.(); return 'unauthorized' as const; }
-      if (outcome.kind === 'person_mismatch') { hide(false); options.onPersonMismatch?.(); return 'person_mismatch' as const; }
+      if (outcome.kind === 'person_mismatch') {
+        if (activePerson === guard.person && generation === guard.generation && !sessionEnded) { hide(false); options.onPersonMismatch?.(); }
+        return 'person_mismatch' as const;
+      }
       return 'waiting' as const;
     } finally { inFlight.delete(record.id); }
   }
@@ -276,9 +293,19 @@ export function createCommentOutbox(options: CommentOutboxOptions) {
     }
   }
   async function checkState() {
-    if (disposed || !kept.isInstalled() || !activePerson) return;
+    const person = activePerson;
+    const knownGeneration = generation;
+    if (disposed || !kept.isInstalled() || !person) return;
     const state = await kept.checkState();
-    if (!state?.owner || state.owner.person !== activePerson || (generation !== null && state.owner.generation !== generation)) { items = []; hide(false); return; }
+    if (activePerson !== person || generation !== knownGeneration) return;
+    if (!state?.owner || state.owner.person !== activePerson) { items = []; hide(false); return; }
+    if (state.owner.generation !== generation) {
+      generation = state.owner.generation;
+      sessionEndsAt = state.owner.sessionEndsAt;
+      sessionEnded = false;
+      hidden = state.expired;
+      await refresh({ person: activePerson, generation });
+    }
     if (state.expired) hide(true);
   }
   const stopListening = kept.onChange((event) => {
@@ -292,9 +319,12 @@ export function createCommentOutbox(options: CommentOutboxOptions) {
     hasPending: () => !hidden && items.length > 0,
     snapshot: (): OutboxSnapshot => ({ items: [...items], hidden, sessionEnded }),
     async sync(account: { person?: string; displayName?: string; sessionEndsAt?: number } | null) {
+      const turn = ++syncTurn;
+      suspended = false;
       clearRetry();
       if (!kept.isInstalled() || !account?.person) return resetEmpty();
       const synced = await kept.syncOwner({ person: account.person, displayName: account.displayName, sessionEndsAt: account.sessionEndsAt });
+      if (turn !== syncTurn || disposed) return;
       activePerson = account.person; sessionEndsAt = account.sessionEndsAt ?? null;
       if (!synced) { generation = null; items = []; hidden = false; sessionEnded = false; emit(); return; }
       generation = synced.generation; sessionEnded = synced.expired; hidden = synced.expired;
@@ -303,13 +333,16 @@ export function createCommentOutbox(options: CommentOutboxOptions) {
     },
     async enqueueAndSend(prepared: PreparedComment, pageTitle: string): Promise<'sent' | 'waiting' | 'refused' | 'fallback' | 'stale'> {
       const guard = currentGuard();
+      if (suspended || kept.needsErase()) return 'stale';
       if (!kept.isInstalled() || !guard) return 'fallback';
+      if (prepared.person !== guard.person) return 'stale';
       if (new TextEncoder().encode(prepared.text).length > OUTBOX_MAX_BODY_BYTES) throw new Error('body_too_large');
       if (sessionEndsAt !== null && now() >= sessionEndsAt) { await kept.clearCopies(); hide(true); return 'stale'; }
       await refresh(guard);
+      if (suspended || activePerson !== guard.person || generation !== guard.generation) return 'stale';
       const record: OutboxRecord = { ...prepared, id: prepared.commentId, person: guard.person, pageTitle, createdAt: now(), status: 'waiting' };
       const written = await kept.putText(OUTBOX_PREFIX + record.id, record, guard, OUTBOX_MAX_COMMENTS);
-      if (written === 'refused') return 'fallback';
+      if (written === 'refused') return kept.needsErase() ? 'stale' : 'fallback';
       if (written === 'stale') { items = []; hide(false); return 'stale'; }
       items = [...items, record]; kept.notifyTextsChanged(guard.generation); emit();
       const result = await sendOne(record, guard);
@@ -319,8 +352,8 @@ export function createCommentOutbox(options: CommentOutboxOptions) {
     },
     drain,
     onOnline() { if (!hidden) void drain(); },
-    async onVisibilityChange(visible: boolean) { if (!visible) return clearRetry(); await checkState(); if (!hidden) void drain(); },
-    async onPageShow() { await checkState(); if (!hidden) void drain(); },
+    async onVisibilityChange(visible: boolean) { if (!visible) return clearRetry(); await checkState(); if (!hidden) await drain(); },
+    async onPageShow() { await checkState(); if (!hidden) await drain(); },
     async markUnauthorized() { if (!kept.isInstalled()) return; await kept.clearCopies(); hide(true); },
     async remove(id: string) {
       const guard = currentGuard();
@@ -328,7 +361,7 @@ export function createCommentOutbox(options: CommentOutboxOptions) {
       await kept.deleteText(OUTBOX_PREFIX + id, guard); kept.notifyTextsChanged(guard.generation);
       items = items.filter((item) => item.id !== id); emit();
     },
-    clearLocal() { items = []; hidden = false; sessionEnded = false; clearRetry(); emit(); },
+    clearLocal() { ++syncTurn; suspended = true; clearRetry(); resetEmpty(); },
     dispose() { disposed = true; clearRetry(); stopListening(); },
   };
 }
