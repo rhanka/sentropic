@@ -235,3 +235,106 @@ test('a workstation that does not know the phone is said to need an update, and 
   assert.deepEqual(await call({ op: 'list', args: {} }), { code: 'away' });
   assert.deepEqual(sent.map(({ body }) => body.op), ['check']);
 });
+
+const waitSent = async (sent: unknown[], before: number) => {
+  for (let turn = 0; turn < 50 && sent.length === before; turn++) await new Promise(setImmediate);
+  assert.equal(sent.length, before + 1);
+};
+
+test('share and undo validate returned grants and removal counts, and relay workstation refusals', async () => {
+  const { trunk, sent, receipts, call, exchange } = linked();
+  await exchange({ op: 'check', args: {} }, { value: { allowed: true, fingerprint: 'a'.repeat(16) } });
+  await exchange({ op: 'list', args: {} }, { value: listValue(number) });
+  const beforeShare = sent.length, sharing = call(shareOrder(number, 'all'));
+  await waitSent(sent, beforeShare);
+  const qShare = sent.at(-1)!.q;
+  trunk.receive({ t: 'x-phone-result', ch: 0, q: qShare, body: { op: 'share', value: { grants: [[sid2, rev]] } } } as TrunkRecord, 200);
+  trunk.receive({ t: 'x-phone-result', ch: 0, q: qShare, body: { op: 'share', value: { grants: [[sid1, rev], [sid2, rev]] } } } as TrunkRecord, 200);
+  trunk.receive({ t: 'x-phone-result', ch: 0, q: qShare, body: { op: 'share', value: { grants: [[sid1, rev]] } } } as TrunkRecord, 200);
+  assert.deepEqual(await sharing, { value: { grants: [[sid1, rev]] } });
+
+  await exchange({ op: 'list', args: {} }, { value: listValue(number2) });
+  assert.deepEqual(await exchange(shareOrder(number2, sid2), { value: { grants: [[sid2, rev]] } }), { value: { grants: [[sid2, rev]] } });
+
+  const beforeUndo = sent.length, undoing = call({ op: 'undo', args: { grants: [[sid1, rev], [sid2, rev]] } });
+  await waitSent(sent, beforeUndo);
+  const qUndo = sent.at(-1)!.q;
+  trunk.receive({ t: 'x-phone-result', ch: 0, q: qUndo, body: { op: 'undo', value: { removed: 3 } } } as TrunkRecord, 200);
+  trunk.receive({ t: 'x-phone-result', ch: 0, q: qUndo, body: { op: 'undo', value: { removed: 1 } } } as TrunkRecord, 200);
+  assert.deepEqual(await undoing, { value: { removed: 1 } });
+  assert.deepEqual(await exchange({ op: 'undo', args: { grants: [[sid1, rev]] } }, { value: { removed: 0 } }), { value: { removed: 0 } });
+  assert.deepEqual(await exchange({ op: 'undo', args: { grants: [[sid1, rev]] } }, { value: { removed: 1 } }), { value: { removed: 1 } });
+
+  assert.deepEqual(await exchange({ op: 'list', args: {} }, { code: 'no-key' }), { code: 'no-key' });
+  assert.deepEqual(await exchange({ op: 'begin', args: { code: 'ABCDEFGH23' } }, { code: 'code' }), { code: 'code' });
+  assert.deepEqual(await exchange({ op: 'undo', args: { grants: [[sid1, rev]] } }, { code: 'uncertain' }), { code: 'uncertain' });
+  assert.equal(receipts.filter(r => r.event === 'phone-outcome').at(-1)?.outcome, 'uncertain');
+});
+
+test('write timeouts answer uncertain after 30 s while read timeouts answer unavailable', async t => {
+  const { sent, receipts, call, exchange } = linked();
+  await exchange({ op: 'check', args: {} }, { value: { allowed: false } });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const beforeUndo = sent.length, undo = call({ op: 'undo', args: { grants: [[sid1, rev]] } });
+  await waitSent(sent, beforeUndo);
+  t.mock.timers.tick(29_999);
+  assert.deepEqual(await call({ op: 'check', args: {} }), { code: 'busy' });
+  t.mock.timers.tick(1);
+  assert.deepEqual(await undo, { code: 'uncertain' });
+  assert.equal(receipts.filter(r => r.event === 'phone-outcome').at(-1)?.outcome, 'uncertain');
+
+  const beforeList = sent.length, listing = call({ op: 'list', args: {} });
+  await waitSent(sent, beforeList);
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(await listing, { code: 'unavailable' });
+
+  const beforeBegin = sent.length, beginning = call({ op: 'begin', args: { code: 'ABCDEFGH23' } });
+  await waitSent(sent, beforeBegin);
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(await beginning, { code: 'unavailable' });
+});
+
+test('canMutate blocks only allow, share and undo before audit intent or dispatch', async () => {
+  const { sent, receipts, call, exchange } = linked({ canMutate: async () => false });
+  assert.deepEqual(await exchange({ op: 'check', args: {} }, { value: { allowed: false } }), { value: { allowed: false } });
+  assert.deepEqual(await exchange({ op: 'begin', args: { code: 'ABCDEFGH23' } }, { value: begun }), { value: begun });
+  assert.deepEqual(await call(made), { code: 'unavailable' });
+  assert.deepEqual(await exchange({ op: 'list', args: {} }, { value: listValue(number) }), { value: listValue(number) });
+  assert.deepEqual(await call(shareOrder(number, 'all')), { code: 'unavailable' });
+  assert.deepEqual(await call({ op: 'undo', args: { grants: [[sid1, rev]] } }), { code: 'unavailable' });
+  assert.deepEqual(sent.map(({ body }) => body.op), ['check', 'begin', 'list']);
+  assert.deepEqual(receipts.filter(r => r.event === 'phone-intent'), []);
+});
+
+test('quiet link, link drop, browser disconnect and HTTP abort end in-flight calls safely', async () => {
+  const undo: PhoneRequest = { op: 'undo', args: { grants: [[sid1, rev]] } };
+  const list: PhoneRequest = { op: 'list', args: {} };
+  for (const kind of ['quiet', 'drop', 'browser', 'abort'] as const) {
+    for (const [op, expected] of [[list, kind === 'quiet' || kind === 'drop' ? 'away' : 'signed-out'], [undo, 'uncertain']] as const) {
+      const { trunk, browser, sent, call, exchange } = linked();
+      await exchange({ op: 'check', args: {} }, { value: { allowed: false } });
+      const ac = new AbortController(), before = sent.length;
+      const pending = call(op, ac.signal);
+      await waitSent(sent, before);
+      if (kind === 'quiet') trunk.quiet(true);
+      else if (kind === 'drop') trunk.disconnect();
+      else if (kind === 'browser') browser.disconnect();
+      else ac.abort();
+      assert.deepEqual(await pending, { code: expected }, `${kind} ${op.op}`);
+    }
+  }
+});
+
+test('replacing the link requires a fresh check while preserving the saved slot', async () => {
+  const { sent, call, exchange, connectTrunk } = linked();
+  await exchange({ op: 'check', args: {} }, { value: { allowed: true, fingerprint: 'a'.repeat(16) } });
+  await exchange({ op: 'list', args: {} }, { value: listValue(number) });
+  const next = connectTrunk();
+  const before = sent.length;
+  assert.deepEqual(await call({ op: 'list', args: {} }), { code: 'away' });
+  assert.equal(sent.length, before, 'unverified link forwards nothing');
+  assert.deepEqual(await exchange({ op: 'check', args: {} }, { value: { allowed: true, fingerprint: 'a'.repeat(16) } }, next),
+    { value: { allowed: true, fingerprint: 'a'.repeat(16) } });
+  assert.deepEqual(await exchange(shareOrder(number, 'all'), { value: { grants: [[sid1, rev]] } }, next),
+    { value: { grants: [[sid1, rev]] } });
+});
