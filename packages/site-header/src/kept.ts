@@ -170,3 +170,145 @@ export interface KeptStoreOptions {
   now?: () => number;
   persist?: () => Promise<boolean>;
 }
+
+export function openKeptStore(options: KeptStoreOptions = {}) {
+  const installed = typeof options.installed === 'function' ? options.installed
+    : options.installed === undefined ? isStandaloneApp : () => options.installed as boolean;
+  const backend = options.backend ?? createIndexedDbBackend();
+  const now = options.now ?? Date.now;
+  let persisted = false;
+  let channel: KeptChannel | null = options.channel === undefined ? null : options.channel;
+  if (options.channel === undefined && typeof BroadcastChannel !== 'undefined') {
+    try { channel = new BroadcastChannel(BROADCAST_NAME); } catch { channel = null; }
+  }
+  const broadcast = (event: KeptBroadcast) => { try { channel?.postMessage(event); } catch { /* ignore */ } };
+  const askPersist = () => {
+    if (persisted) return;
+    persisted = true;
+    const ask = options.persist ?? (typeof navigator !== 'undefined' && navigator.storage?.persist ? () => navigator.storage.persist() : undefined);
+    void ask?.().catch(() => false);
+  };
+  const ownerMatches = (cur: KeptOwner | undefined, guard: { person: string; generation?: number }) =>
+    !!cur && cur.person === guard.person && (guard.generation === undefined || cur.generation === guard.generation);
+  const putEntry = async <T>(store: 'texts' | 'copies', key: string, value: T, guard: KeptGuard, maxCount?: number): Promise<KeptWriteResult> => {
+    if (!installed() || !backend.available) return 'refused';
+    try {
+      return await backend.transaction(['owner', store], 'readwrite', async (tx) => {
+        if (!ownerMatches(await tx.get<KeptOwner>('owner', OWNER_KEY), guard)) return 'stale';
+        if (maxCount !== undefined && (await tx.get(store, key)) === undefined && (await tx.entries(store)).length >= maxCount) return 'refused';
+        await tx.put(store, key, value);
+        return 'written';
+      });
+    } catch { return 'refused'; }
+  };
+  const listEntries = async <T>(store: 'texts' | 'copies', guard: { person: string; generation?: number }) => {
+    if (!installed() || !backend.available) return [] as Array<{ key: string; value: T }>;
+    try {
+      return await backend.transaction(['owner', store], 'readonly', async (tx) =>
+        ownerMatches(await tx.get<KeptOwner>('owner', OWNER_KEY), guard) ? tx.entries<T>(store) : []);
+    } catch { return []; }
+  };
+
+  return {
+    isInstalled: () => installed(),
+    async owner(): Promise<KeptOwner | null> {
+      if (!installed() || !backend.available) return null;
+      try { return (await backend.transaction(['owner'], 'readonly', (tx) => tx.get<KeptOwner>('owner', OWNER_KEY))) ?? null; }
+      catch { return null; }
+    },
+    async syncOwner(info: { person: string; displayName?: string; sessionEndsAt?: number }) {
+      if (!installed() || !backend.available) return null;
+      askPersist();
+      try {
+        const result = await backend.transaction(ALL_STORES, 'readwrite', async (tx) => {
+          const prev = await tx.get<KeptOwner>('owner', OWNER_KEY);
+          const t = now();
+          const changed = prev?.person != null && prev.person !== info.person;
+          const generation = changed ? prev!.generation + 1 : prev?.generation ?? 1;
+          const rollback = prev?.lastSeenAt != null && t < prev.lastSeenAt - CLOCK_SKEW_MS;
+          const expired = info.sessionEndsAt != null && t >= info.sessionEndsAt;
+          let copiesCleared = false;
+          if (changed) { await tx.clear('texts'); await tx.clear('copies'); copiesCleared = true; }
+          else if (rollback || expired) { await tx.clear('copies'); copiesCleared = true; }
+          await tx.put('owner', OWNER_KEY, {
+            person: info.person, displayName: info.displayName ?? null,
+            sessionEndsAt: info.sessionEndsAt ?? null, lastSeenAt: Math.max(prev?.lastSeenAt ?? 0, t), generation,
+          } satisfies KeptOwner);
+          return { generation, changed, copiesCleared, expired };
+        });
+        if (result.changed) broadcast({ type: 'person-changed', generation: result.generation, person: info.person });
+        return result;
+      } catch { return null; }
+    },
+    async checkState() {
+      if (!installed() || !backend.available) return null;
+      try {
+        return await backend.transaction(['owner', 'copies'], 'readwrite', async (tx) => {
+          const prev = await tx.get<KeptOwner>('owner', OWNER_KEY);
+          if (!prev) return { owner: null, expired: false, copiesCleared: false };
+          const t = now();
+          const rollback = prev.lastSeenAt != null && t < prev.lastSeenAt - CLOCK_SKEW_MS;
+          const expired = prev.sessionEndsAt != null && t >= prev.sessionEndsAt;
+          const copiesCleared = rollback || expired;
+          if (copiesCleared) await tx.clear('copies');
+          const lastSeenAt = Math.max(prev.lastSeenAt ?? 0, t);
+          const owner = lastSeenAt !== prev.lastSeenAt ? { ...prev, lastSeenAt } : prev;
+          if (owner !== prev) await tx.put('owner', OWNER_KEY, owner);
+          return { owner, expired, copiesCleared };
+        });
+      } catch { return null; }
+    },
+    async clearCopies() {
+      if (!installed() || !backend.available) return;
+      try { await backend.transaction(['copies'], 'readwrite', (tx) => tx.clear('copies')); } catch { /* ignore */ }
+    },
+    async erase(): Promise<number> {
+      if (!backend.available || (!installed() && backend.exists && !(await backend.exists()))) {
+        broadcast({ type: 'erased', generation: 1 });
+        return 1;
+      }
+      try {
+        const generation = await backend.transaction(ALL_STORES, 'readwrite', async (tx) => {
+          const prev = await tx.get<KeptOwner>('owner', OWNER_KEY);
+          const next = (prev?.generation ?? 0) + 1;
+          await tx.clear('texts');
+          await tx.clear('copies');
+          await tx.put('owner', OWNER_KEY, {
+            person: null, displayName: null, sessionEndsAt: null, lastSeenAt: Math.max(prev?.lastSeenAt ?? 0, now()), generation: next,
+          } satisfies KeptOwner);
+          return next;
+        });
+        broadcast({ type: 'erased', generation });
+        return generation;
+      } catch { broadcast({ type: 'erased', generation: 1 }); return 1; }
+    },
+    putText: <T>(key: string, value: T, guard: KeptGuard, maxCount?: number) => putEntry('texts', key, value, guard, maxCount),
+    putCopy: <T>(key: string, value: T, guard: KeptGuard) => putEntry('copies', key, value, guard),
+    listTexts: <T>(guard: { person: string; generation?: number }) => listEntries<T>('texts', guard),
+    listCopies: <T>(guard: { person: string; generation?: number }) => listEntries<T>('copies', guard),
+    async deleteText(key: string, guard: KeptGuard): Promise<boolean> {
+      if (!installed() || !backend.available) return false;
+      try {
+        return await backend.transaction(['owner', 'texts'], 'readwrite', async (tx) => {
+          if (!ownerMatches(await tx.get<KeptOwner>('owner', OWNER_KEY), guard)) return false;
+          await tx.delete('texts', key);
+          return true;
+        });
+      } catch { return false; }
+    },
+    notifyTextsChanged(generation: number) { broadcast({ type: 'texts-changed', generation }); },
+    onChange(listener: (event: KeptBroadcast) => void) {
+      if (!channel) return () => {};
+      const handler = (event: { data: unknown }) => {
+        const data = event.data as Partial<KeptBroadcast> | null;
+        if (data && (data.type === 'erased' || data.type === 'person-changed' || data.type === 'texts-changed') && typeof data.generation === 'number') {
+          listener(data as KeptBroadcast);
+        }
+      };
+      channel.addEventListener('message', handler);
+      return () => channel?.removeEventListener('message', handler);
+    },
+    close() { channel?.close(); backend.close(); },
+  };
+}
+export type KeptStore = ReturnType<typeof openKeptStore>;
