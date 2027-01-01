@@ -14,6 +14,7 @@ agy, Claude Code and Codex readings that the tools do answer must parse; unreada
   - `BRANCH.md`
   - `packages/cluster-mesh/README.md`
   - `packages/cluster-mesh/src/workstation/seat-usage/**`
+  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/host-tools.ts`
   - `packages/cluster-mesh/tests/workstation/seat-*.spec.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -55,6 +56,9 @@ agy, Claude Code and Codex readings that the tools do answer must parse; unreada
   - [x] Reason from closed list (not installed, timeout, failed, not understood) with the command run, in text, `--json` and MCP; never raw output, never an address.
   - [x] MCP closed-access answer names `cluster-mesh accounts mcp-access on`, no account name.
   - [x] Lot gate: `node --check --experimental-strip-types` on changed files; `make scope-check`.
+
+- [x] **Lot 2b — Tool name**
+  - [x] Document the exact `cluster_mesh_accounts` name for h2a hosts, with its test in `packages/cluster-mesh/tests/workstation/seat-mcp.spec.ts`.
 
 - [x] **Lot 3 — README**
   - [x] Short `cluster-mesh accounts` part in `packages/cluster-mesh/README.md`, true to the code.

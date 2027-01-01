@@ -75,6 +75,9 @@ it('serves the same projected snapshot through h2a with the local grant and no s
     const cli = (...args: string[]) => runAccounts(args, { env: process.env, uid, out: () => {}, err: () => {} });
     expect(server.listTools().find((tool) => tool.name === name)?.inputSchema.additionalProperties).toBe(false);
     expect(isCentralLockFreeRead(name)).toBe(true);
+    const { isDocumentedUnprefixedToolName } = await import('../../src/workstation/local/h2a/runtime/mcp/host-tools.js');
+    expect(isDocumentedUnprefixedToolName(name)).toBe(true);
+    expect(isDocumentedUnprefixedToolName(`${name}_x`)).toBe(false);
     expect(await server.callTool(name, {})).toMatchObject({ isError: true });
     expect(await cli('add', 'muse', 'private seat')).toBe(0);
     expect(await cli('mcp-access', 'on')).toBe(0);
