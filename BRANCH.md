@@ -1,7 +1,7 @@
 # Feature: Read Remote answers through the shared voice chain
 
 ## Objective
-- [ ] Route Remote read-aloud from chat-ui through cluster-mesh to the device voice in llm-mesh.
+- [x] Route Remote read-aloud from chat-ui through cluster-mesh to the device voice in llm-mesh.
 
 ## Scope / Guardrails
 - [x] Build change 1 in `tmp/stp-engines`; preserve the Remote install integration and the reviewed reading behavior.
@@ -51,5 +51,5 @@
   - [ ] Verify `chat-speech.test.ts`, `chat-ui.test.ts`, `image-contract.test.ts`, `asset-fingerprints.test.ts` and the browser gate in CI.
   - [ ] On iPhone and Android, confirm initial sound, Stop and focus, hands-free draft deferral and backgrounding, and the 320 px layout.
 - [ ] **Lot N — Final validation**
-  - [ ] Verify package versions and chat-ui archive digest.
+  - [x] Verify package versions and chat-ui archive digest.
   - [ ] Read PR 1475 CI and fix branch failures.
