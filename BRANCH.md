@@ -19,10 +19,12 @@
   - [x] `packages/remote/src/ui/shell/icon-512-maskable.png`
   - [x] `packages/remote/src/ui/shell/apple-touch-icon.png`
   - [x] `packages/remote/src/ui/shell/index.html`
+  - [x] `packages/remote/src/ui/shell/app.ts`
   - [x] `packages/remote/src/ui/i18n/messages.ts`
   - [x] `packages/remote/build.mjs`
   - [x] `packages/remote/src/main.ts`
   - [x] `packages/remote/tests/installability.test.ts`
+  - [x] `packages/remote/tests/step-up-recovery-ui.test.ts`
   - [x] `packages/remote/tests/ui-language.test.ts`
   - [x] `packages/remote/tests/fleet-ui.test.ts`
   - [x] `packages/remote/tests/live-shell-ui.test.ts`
