@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { createClusterMeshPlugin, type ClusterMeshHonoNamespaceModule } from '../hono/plugin.js';
 import type { ClusterMeshRuntime } from '../runtime/generation.js';
 import { createNamespaceRegistry } from '../runtime/namespace-registry.js';
+import { TIER_SPECS, type RemoteMeshId, type RemoteTier } from './tiers.js';
 
 export const REMOTE_MOUNT_MAP_V1 = Object.freeze({
   root: '/',
@@ -14,8 +15,7 @@ export const REMOTE_MOUNT_MAP_V1 = Object.freeze({
   browserUpgradePath: '/ws/v1',
 });
 
-export type RemoteTier = 'preprod' | 'prod';
-export type RemoteMeshId = 'remote-preprod' | 'remote-prod';
+export type { RemoteMeshId, RemoteTier };
 
 export interface RemoteStorageProfile {
   readonly engine: 'postgres' | 'sqlite';
@@ -79,23 +79,6 @@ export class RemoteAssemblyError extends Error {
 const RESERVED_NON_TENANT_NAMES = new Set([
   'remote', 'pages', 'remote-prod', 'remote-preprod', 'pages-prod', 'pages-preprod',
 ]);
-
-const TIER_SPECS: Readonly<Record<RemoteTier, {
-  readonly meshId: RemoteMeshId;
-  readonly publicOrigin: string;
-  readonly trunkEndpoint: string;
-}>> = {
-  preprod: {
-    meshId: 'remote-preprod',
-    publicOrigin: 'https://preprod.remote.sent-tech.ca',
-    trunkEndpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
-  },
-  prod: {
-    meshId: 'remote-prod',
-    publicOrigin: 'https://remote.sent-tech.ca',
-    trunkEndpoint: 'wss://remote.sent-tech.ca/trunk/v1',
-  },
-};
 
 function validateTenantIdForTier(
   tier: RemoteTier,
