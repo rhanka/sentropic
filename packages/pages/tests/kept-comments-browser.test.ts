@@ -83,39 +83,46 @@ async function submitBlockComment(page: Page, text: string) {
   await composer.getByRole('textbox').fill(text);
   await composer.getByRole('button', { name: 'Post', exact: true }).click();
 }
-async function keptTextsCount(page: Page): Promise<number> {
-  return page.evaluate(() => new Promise<number>((resolve, reject) => {
+function readKeptTexts(expected?: number): Promise<number | boolean> {
+  return new Promise((resolve, reject) => {
+    const measured = (count: number) => expected === undefined ? count : expected === count;
     const req = indexedDB.open('kept', 1);
     req.onerror = () => reject(req.error);
     req.onsuccess = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains('texts')) { db.close(); return resolve(0); }
+      if (!db.objectStoreNames.contains('texts')) { db.close(); return resolve(measured(0)); }
       const count = db.transaction('texts', 'readonly').objectStore('texts').count();
-      count.onsuccess = () => { db.close(); resolve(count.result); };
+      count.onsuccess = () => { db.close(); resolve(measured(count.result)); };
       count.onerror = () => { db.close(); reject(count.error); };
     };
-  }));
+  });
 }
+const keptTextsCount = (page: Page) => page.evaluate(readKeptTexts);
 
 test('recorded comment whose answer is cut survives close and reopen as one comment; two windows send once',
   { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
     const { port, commenter, artifactId, countText } = await startStack(t, 'pages_kept_comments_1');
     const page = await openPagesBrowser(t, port, commenter);
     await enableStandalone(page);
-    let cutOnce = true;
+    let recorded = false;
     await page.route(`**/api/comments/${artifactId}/`, async (route) => {
-      if (route.request().method() === 'POST' && cutOnce) {
-        cutOnce = false;
+      if (route.request().method() === 'POST' && !recorded) {
         const upstream = await route.fetch();
-        assert.equal(upstream.status(), 200);
+        assert.ok(upstream.ok(), await upstream.text());
+        assert.equal(await countText('Recorded before cut'), 1);
+        recorded = true;
         await route.abort('failed');
         return;
       }
       await route.continue();
     });
     await page.goto(`${site}/p/${artifactId}`);
+    const cutAnswer = page.waitForEvent('requestfailed', (request) =>
+      request.method() === 'POST' && new URL(request.url()).pathname === `/api/comments/${artifactId}/`);
     await submitBlockComment(page, 'Recorded before cut');
+    await cutAnswer;
     await page.getByText('Waiting. It will be sent when the app is open and online.').waitFor({ timeout: 15_000 });
+    assert.equal(recorded, true);
     assert.equal(await keptTextsCount(page), 1);
 
     const context = page.context();
@@ -123,19 +130,47 @@ test('recorded comment whose answer is cut survives close and reopen as one comm
     const reopened = await context.newPage();
     await reopened.goto(`${site}/p/${artifactId}`);
     await reopened.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
+    await reopened.waitForFunction(readKeptTexts, 0);
     await reopened.waitForFunction(() => !document.body.textContent?.includes('Waiting. It will be sent'));
     assert.equal(await keptTextsCount(reopened), 0);
     assert.equal(await countText('Recorded before cut'), 1);
-    const w2 = await context.newPage();
-    await w2.goto(`${site}/`);
-    let blockPosts = true;
-    await context.route(`**/api/comments/${artifactId}/**`, (route) => route.request().method() === 'POST' && blockPosts ? route.abort('failed') : route.continue());
+    let relists = 0;
+    reopened.on('request', (request) => { if (new URL(request.url()).pathname.endsWith('/threads/by-resource')) relists++; });
     await reopened.locator('button.st-review-pin').first().click();
-    await reopened.getByLabel('Reply to thread').fill('Two windows once');
+    await reopened.getByLabel('Reply to thread').fill('Added from the receipt');
     await reopened.getByRole('button', { name: 'Reply', exact: true }).click();
+    await reopened.getByText('Added from the receipt', { exact: true }).waitFor();
+    assert.equal(relists, 0, 'a current listing receives the committed row directly');
+    const w2 = await context.newPage();
+    await w2.goto(`${site}/p/${artifactId}`);
+    await w2.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
+    let blockPosts = true;
+    const sending = new Map<Page, string | null>();
+    let releaseSends!: () => void;
+    const bothSending = new Promise<void>((resolve) => { releaseSends = resolve; });
+    await context.route(`**/api/comments/${artifactId}/`, async (route) => {
+      const request = route.request();
+      if (request.method() !== 'POST') return route.continue();
+      if (blockPosts) return route.abort('failed');
+      sending.set(request.frame().page(), request.postData());
+      if (sending.size === 2) releaseSends();
+      await bothSending;
+      await route.continue();
+    });
+    await reopened.getByLabel('Reply to thread').fill('Two windows once');
+    const blockedReply = reopened.waitForEvent('requestfailed', (request) => request.method() === 'POST');
+    await reopened.getByRole('button', { name: 'Reply', exact: true }).click();
+    await blockedReply;
     await reopened.getByText('Waiting. It will be sent when the app is open and online.').waitFor({ timeout: 15_000 });
+    await w2.getByText('Waiting. It will be sent when the app is open and online.').waitFor({ timeout: 15_000 });
     blockPosts = false;
+    const replies = [reopened, w2].map((target) => target.waitForResponse((response) =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === `/api/comments/${artifactId}/`));
     await Promise.all([reopened.evaluate(() => window.dispatchEvent(new Event('online'))), w2.evaluate(() => window.dispatchEvent(new Event('online')))]);
+    await Promise.all(replies);
+    assert.equal(sending.size, 2);
+    assert.equal(sending.get(reopened), sending.get(w2));
+    await reopened.waitForFunction(readKeptTexts, 0);
     await reopened.waitForFunction(() => !document.body.textContent?.includes('Waiting. It will be sent'));
     assert.equal(await keptTextsCount(reopened), 0);
     assert.equal(await countText('Two windows once'), 1);
@@ -154,7 +189,12 @@ test('sign-out while cut empties the store and closes the session at next start;
     await page.getByText('Waiting. It will be sent when the app is open and online.').waitFor({ timeout: 15_000 });
     assert.equal(await keptTextsCount(page), 1);
 
-    await page.getByRole('button', { name: /Account for/ }).click();
+    const account = page.getByRole('button', { name: /Account for/ });
+    await account.click();
+    await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(await account.evaluate((button) => button === document.activeElement), true);
+    await account.click();
     await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
     await page.getByText('Your unsent text will be erased.').waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: 'Confirm', exact: true }).click();
