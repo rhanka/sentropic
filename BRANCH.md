@@ -43,7 +43,7 @@
   - [x] Share bounded HTTP reader and origin gate with chat.
   - [ ] Mount the phone endpoint and cover it in `packages/remote/tests/phone.test.ts`.
 - [ ] **Lot 2 — Browser**
-  - [ ] Prepare WebAuthn options and localized copy.
+  - [x] Prepare WebAuthn options and localized copy.
   - [ ] Wire catalogue authorization, sharing and withdrawals.
   - [ ] Check browser gestures in `packages/remote/tests/browser-gate/phone.browser.ts`.
 - [ ] **Lot 3 — Final validation**
