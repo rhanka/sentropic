@@ -48,7 +48,7 @@
   - [x] Prepare WebAuthn options and localized copy.
   - [x] Parse the phone connection hint carried by full connection state.
   - [x] Route the phone endpoint at the edge and cover number expiry, audit failure and a silent workstation.
-  - [ ] Add the requests and refusals of the phone panel.
+  - [x] Add the requests and refusals of the phone panel.
   - [ ] Add the authorization, sharing and withdrawal screens of the phone panel.
   - [ ] Wire catalogue authorization, sharing and withdrawals.
   - [ ] Remove the restart recipe from the empty page.
