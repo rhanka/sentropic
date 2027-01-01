@@ -78,9 +78,9 @@ Keep prepared Remote conversation messages on the installed device across restar
   - [x] Remove restored left texts already shown in the live thread after their send moment in `packages/remote/src/ui/chat/session.ts`.
   - [x] Surface restored draft and may-have-arrived notices in `packages/remote/src/ui/chat/controls.ts` and `packages/remote/src/ui/chat/Conversation.svelte`.
 
-- [ ] **Lot 4 — Catalogue and shell sign-out integration**
+- [x] **Lot 4 — Catalogue and shell sign-out integration**
   - [x] Reconcile live catalogue rows by session digest and return unmatched kept texts to copy in `packages/remote/src/ui/catalogue/index.ts`.
-  - [ ] Wire kept store lifecycle, sign-out confirmation for waiting texts, erase-first sign-out, 401 sign-out redirect, and offline pending sign-out completion in `packages/remote/src/ui/shell/header.ts` and `packages/remote/src/ui/shell/app.ts`.
+  - [x] Wire kept store lifecycle, sign-out confirmation for waiting texts, erase-first sign-out, 401 sign-out redirect, and offline pending sign-out completion in `packages/remote/src/ui/shell/header.ts` and `packages/remote/src/ui/shell/app.ts`.
 
 - [ ] **Lot 5 — Unit tests, browser gate, and equivalence manifest**
   - [ ] Add unit tests covering increment 2 and every requirement in `packages/remote/tests/kept-messages.test.ts`, `chat-drafts.test.ts`, `live-shell-ui.test.ts`, `header-ui.test.ts`, and `ui-language.test.ts`.
