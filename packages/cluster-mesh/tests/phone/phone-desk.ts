@@ -2,14 +2,14 @@ import { createHash } from 'node:crypto';
 import { statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, vi } from 'vitest';
-import type { PhoneArgs, PhoneCode, PhoneOp, PhoneReply, PhoneValue } from '../../../src/trunk/index.js';
-import * as presence from '../../../src/workstation/local/h2a/runtime/local-files/presence.js';
-import { createPhoneDesk, type PhoneLink } from '../../../src/workstation/local/h2a/runtime/remote-agent/phone.js';
-import { readShareAllowlist } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
-import { pairingScope } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
-import { nativeCatalogueSid as sid } from '../../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
-import { webauthnFixture, type Ceremony } from '../../identity/webauthn-fixture.js';
-import { pairedBox, SITE } from './auto-start.js';
+import type { PhoneArgs, PhoneCode, PhoneOp, PhoneReply, PhoneValue } from '../../src/trunk/index.js';
+import * as presence from '../../src/workstation/local/h2a/runtime/local-files/presence.js';
+import { createPhoneDesk, type PhoneLink } from '../../src/workstation/local/h2a/runtime/remote-agent/phone.js';
+import { readShareAllowlist } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { pairingScope } from '../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
+import { nativeCatalogueSid as sid } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
+import { webauthnFixture, type Ceremony } from '../identity/webauthn-fixture.js';
+import { pairedBox, SITE } from '../workstation/fixtures/auto-start.js';
 
 export const terminal = (id: string, more = {}) => ({ id, generation: `g-${id}`, incarnation: `i-${id}`, status: 'running' as const,
   socketPath: '/nowhere', pid: process.pid, startedAt: 10, cliHost: id.startsWith('claude') ? 'claude' as const : 'codex' as const, ...more });

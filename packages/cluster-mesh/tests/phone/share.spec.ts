@@ -10,7 +10,7 @@ import { clearShareOptIn, setShareOptIn, shareStoreStamp } from '../../src/works
 import { presenceCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
 import { readRemoteSetting } from '../../src/workstation/local/remote-setting.js';
 import { webauthnFixture } from '../identity/webauthn-fixture.js';
-import { named, phoneDesk, sid, terminal } from './fixtures/phone-desk.js';
+import { named, phoneDesk, sid, terminal } from './phone-desk.js';
 
 type Desk = Awaited<ReturnType<typeof phoneDesk>>;
 const exclude = ({ box }: Desk, id: string) => { expect(setSessionExcluded(id, box).ok).toBe(true); };

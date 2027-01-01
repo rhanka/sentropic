@@ -8,7 +8,7 @@ import { resolveExclusionsDir, setSessionExcluded } from '../../src/workstation/
 import { KEPT_FOLDERS_FILENAME } from '../../src/workstation/local/h2a/runtime/remote-agent/share-all.js';
 import { clearShareOptIn, shareStoreStamp } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { presenceCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
-import { named, phoneDesk, sid, terminal } from './fixtures/phone-desk.js';
+import { named, phoneDesk, sid, terminal } from './phone-desk.js';
 
 type Desk = Awaited<ReturnType<typeof phoneDesk>>;
 const exclude = ({ box }: Desk, id: string) => { expect(setSessionExcluded(id, box).ok).toBe(true); };

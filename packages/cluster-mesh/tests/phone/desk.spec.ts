@@ -9,7 +9,7 @@ import { issuePhoneCode, readPhoneKey } from '../../src/workstation/local/h2a/ru
 import { runRemoteControlVerb } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { readRemoteSetting } from '../../src/workstation/local/remote-setting.js';
 import { webauthnFixture } from '../identity/webauthn-fixture.js';
-import { phoneDesk } from './fixtures/phone-desk.js';
+import { phoneDesk } from './phone-desk.js';
 
 const saved = (box: Awaited<ReturnType<typeof phoneDesk>>['box']) => readPhoneKey(box.env, readRemoteSetting(box.env)?.pairing ?? '');
 
