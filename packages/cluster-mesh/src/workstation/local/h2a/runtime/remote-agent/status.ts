@@ -24,6 +24,7 @@ import { readLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from 
 import { readRemoteControlKillFlag, type RemoteShareEnforcement } from "./service.js";
 import { isRemoteControlKilledByEnv } from "./flag.js";
 import { automaticStartEnabled } from "../../../remote-setting.js";
+import { savedPhoneFingerprint } from "./phone-code.js";
 import { productionEnvironmentVariableNames } from "./up-runner.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 
@@ -90,6 +91,8 @@ export interface RemoteStatusShare {
 export interface RemoteControlStatus {
   readonly automaticStart?: boolean;
   readonly allowlistUnavailable?: boolean;
+  /** The public fingerprint of the phone key of this pairing. */
+  readonly phone?: string;
   readonly runner: RemoteStatusRunner;
   readonly link: TrunkLinkStatus | null;
   /** What the owner must do for the link to open; `null` when nothing is asked. */
@@ -159,8 +162,11 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
       }))
     : [];
 
+  const automaticStart = automaticStartEnabled(env, options.root);
+  const phone = automaticStart ? savedPhoneFingerprint(env) : undefined;
   return {
-    automaticStart: automaticStartEnabled(env, options.root),
+    automaticStart,
+    ...(phone && { phone }),
     ...(!allowlist.ok && { allowlistUnavailable: true }),
     runner: {
       owned: lockOwner !== null,
@@ -240,5 +246,5 @@ export function remoteControlStatusLine(status: RemoteControlStatus): string {
     ? "serving=serving"
     : `serving=latched:${SERVING_LATCH_RETURN_PATH}`;
   const advice = status.linkAdvice ? ` -- ${status.linkAdvice}` : "";
-  return `${runner}${agent} ${link} ${clock} ${shares} ${kill} ${enforcement} ${serving}${advice}`;
+  return `${runner}${agent} ${link} ${clock} ${shares} ${kill} ${enforcement} ${serving}${status.phone ? ` phone=${status.phone}` : ""}${advice}`;
 }

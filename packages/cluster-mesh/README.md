@@ -256,7 +256,9 @@ changes this setting.
   nothing is opened and the former state stays.
   After `kill`, or a stop that was not confirmed, only `up` does.
 * The command shows a permission code: ten characters, one use, 14 days. A new
-  code replaces the former one. No page asks for it yet.
+  code replaces the former one. Entered on the Remote page, it authorizes one
+  phone: the key that phone creates replaces the former one, and
+  `h2a remote status` shows its fingerprint.
 * `cluster-mesh status remote` shows the process. `h2a remote status` shows the
   link, the clock, the version, start time and site of the agent, and how many
   shares came back. A running worker may be waiting for the network, a qualified

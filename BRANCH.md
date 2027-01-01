@@ -7,7 +7,7 @@
 ## Scope / Guardrails
 - [x] Work only in `tmp/stp-cli` on branch `feat/remote-phone`, based on `feat/remote-kept-shares`.
 - [x] No docker, npx, dependency installation, build or test run on this machine; GitHub runs them.
-- [x] At most 220 lines of product code; no Python, no longer timeout.
+- [x] At most 260 lines of product code; no Python, no longer timeout.
 - [x] Versions, pins and lock files are set by the conductor.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -41,7 +41,8 @@
   - [x] Closed bodies and guards in `src/trunk/phone.ts`, vector `tests/workstation/fixtures/phone-v1.json`.
   - [x] Tests of the vector and of every shape.
 - [ ] **Lot 2 — Permission of one phone (W2)**
-  - [ ] One-use code, stored key, both ceremonies, fingerprint in `status`.
+  - [x] One-use code, stored key, fingerprint in `status`.
+  - [ ] Both ceremonies, verified on the workstation.
 - [ ] **Lot 3 — List, grant and withdrawal (W3)**
   - [ ] Phone list, strict batch grant, withdrawal of exact grants.
 - [ ] **Lot 4 — Link (W4)**

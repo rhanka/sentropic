@@ -4,7 +4,7 @@
 
 - Remote runs as a user service of its own, `sentropic-remote`. `sentropic-mesh` no longer runs or lists it. Run `h2a remote autostart --confirm autostart` once after installing the unit: a former choice is not carried over.
 - `autostart` saves the pairing of a running agent when none is saved, replaces an agent started by hand while keeping its shares, and opens Remote again after `down`, even an interrupted one, with no share. If a step fails, the former state stays. It accepts the Remote sites of Sentropic only.
-- `autostart` shows a permission code: ten characters, one use, 14 days. No page asks for it yet. It also shows the name of a pairing it saved, and says when Remote returns at login only.
+- `autostart` shows a permission code: ten characters, one use, 14 days. It authorizes one phone, whose key then lists and shares the sessions of the workstation; `h2a remote status` shows the fingerprint of that key. It also shows the name of a pairing it saved, and says when Remote returns at login only.
 - A returned share keeps every right it had, answers to question cards included. The end date of a site only pauses an automatic agent.
 - `h2a remote status` shows the version, the start time and the site of the agent, and how many shares came back.
 - The `comments` and `feedbacks` modules accept cluster-mesh 0.60.

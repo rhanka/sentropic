@@ -81,7 +81,7 @@ export async function enableRemoteAutoStart(options: EnableOptions): Promise<str
   const login = startsAtBoot(options.env) ? "" :
     "\nRemote returns at your login, not at boot: to change that, run loginctl enable-linger.";
   return `${message}${login}\nPhone permission code: ${phone.code}. One use, until ${phone.expiresAt}. ` +
-    "It replaces any former code. Keep it: no page asks for it yet.";
+    "It replaces any former code. Enter it on the Remote page to authorize one phone.";
 }
 
 async function enable({ root, configDir, clusterId: named, confirm, env }: EnableOptions) {
