@@ -234,7 +234,7 @@ const hasCoveringGrant = async (
   resource: string | null
 ): Promise<boolean> => {
   if (!ports.consentStore) return false;
-  const grant = await ports.consentStore.getGrant(userId, clientId, tenantId ?? undefined);
+  const grant = await ports.consentStore.getGrant(userId, clientId, tenantId ?? undefined, resource);
   if (!grant) return false;
   const granted = new Set(grant.scopes);
   const requested = requestedScope.split(/\s+/).filter(Boolean);

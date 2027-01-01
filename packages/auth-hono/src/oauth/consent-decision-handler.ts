@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import type { OAuthConnectionsStore } from './connections-handler.js';
 
 import type { AuthHonoPorts } from '../ports.js';
 import { appendParams, oauthJsonError, redirectOrJson } from './http-utils.js';
@@ -15,6 +16,7 @@ import { isRefreshEligibleClient } from './offline-policy.js';
 
 export interface OAuthConsentHandlerOptions {
   authorizationCodeTtlSeconds?: number;
+  connections?: OAuthConnectionsStore;
   assistants?: OAuthAssistants;
   assistantUiBaseUrl?: string;
   consentUrl?: string;
@@ -129,7 +131,8 @@ export const createOAuthConsentDecisionHandler =
         payload.scope.split(/\s+/).filter(Boolean),
         payload.tenantId ?? undefined,
         payload.scope.split(/\s+/).includes('offline_access')
-          ? { issuer: options.issuer, resource: payload.resource ?? null } : undefined
+          ? { issuer: options.issuer, resource: payload.resource ?? null } : undefined,
+        ...(options.connections ? [{ resource: payload.resource ?? null, redirectUri: payload.redirectUri }] : [])
       );
     }
 
