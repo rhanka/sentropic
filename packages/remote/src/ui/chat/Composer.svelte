@@ -110,6 +110,7 @@
   <ChatComposer mode="ai" value={controls.draft} disabled={controls.disabled} ariaLabel={writing}
     surfaceRole="group" tabIndex={-1} autoGrow containerHeight={height} onKeyDown={key} renderFloatingLayer={empty}>
     {#snippet renderComposerSurface()}
+      {#if controls.restoredNotice}<p class="file-status" role="status">{controls.restoredNotice}</p>{/if}
       {#if controls.fileError}<p class="file-error" role="alert">{messages[`chat.why.${controls.fileError}`][locale]}</p>{/if}
       {#if controls.preparingFiles}<p class="file-status" role="status">{messages['chat.files.preparing'][locale]}</p>{/if}
       <AttachmentBand {items} onRemove={controls.readOnly || controls.disabled ? undefined : item => commands.removeFile(item.composerAttachmentId)}

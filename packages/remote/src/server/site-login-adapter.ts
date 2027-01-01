@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { SiteLoginHandle } from '@sentropic/auth-hono/site-login';
 import type { Hono } from 'hono';
 import type { BrokerAudit } from '../audit/broker.ts';
 import type { BrowserSession } from '../broker/protocol.ts';
@@ -13,6 +14,7 @@ export interface SiteLoginBackend {
   mount(root: Hono, routes: typeof remoteMounts.siteLogin): void;
   authorizeWebSocket(request: Request): Promise<BrowserSession | null>;
   authorizeRequest?(request: Request): Promise<BrowserSession | null>;
+  readSessionForRestriction?: SiteLoginHandle['readSessionForRestriction'];
   /** Returns `false` for fail-closed placeholder backends so `/readyz` fails 503. */
   isAvailable?(): boolean | Promise<boolean>;
 }
@@ -49,6 +51,7 @@ export interface KillWireResult {
 
 export interface SiteLoginAdapter extends SiteLoginPort<Hono, BrowserSession> {
   verifyOwnerSession(request: Request): Promise<BrowserSession | null>;
+  readOwnerSessionForRestriction: SiteLoginHandle['readSessionForRestriction'];
   isAvailable(): boolean | Promise<boolean>;
 }
 
@@ -87,17 +90,23 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
   const backend = options.backend ?? createUnavailableSiteLoginBackend();
   const mountKillRoute = options.mountKillRoute ?? true;
 
+  function isOwner(session: Pick<BrowserSession, 'meshId' | 'tenantId' | 'userId'>): boolean {
+    return session.meshId === options.meshId && session.tenantId === options.tenantId &&
+      session.userId === options.ownerUserId;
+  }
+
+  async function readOwnerSessionForRestriction(request: Request) {
+    if (!singleCookie(request, options.cookieName)) return null;
+    const result = await backend.readSessionForRestriction?.(request);
+    return result && isOwner(result.session) ? result : null;
+  }
+
   async function verifyOwnerSession(request: Request): Promise<BrowserSession | null> {
     if (!singleCookie(request, options.cookieName)) return null;
     try {
       const resolver = backend.authorizeRequest ?? backend.authorizeWebSocket;
       const session = await resolver(request);
-      if (!session) return null;
-      if (session.meshId !== options.meshId || session.tenantId !== options.tenantId ||
-          session.userId !== options.ownerUserId) {
-        return null;
-      }
-      return session;
+      return session && isOwner(session) ? session : null;
     } catch {
       return null;
     }
@@ -105,6 +114,7 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
 
   return {
     verifyOwnerSession,
+    readOwnerSessionForRestriction,
     isAvailable: () => backend.isAvailable?.() ?? true,
 
     mount(root, routes) {
@@ -117,9 +127,11 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
             options.audit.record('upgrade-refused');
             return new Response(null, { status: 403, headers: { 'Cache-Control': 'no-store' } });
           }
-          const session = await verifyOwnerSession(request);
-          if (session) {
-            try { options.onLogout?.(session.siteSessionId, session.expiresAt); } catch { /* Best-effort teardown. */ }
+          if (options.onLogout) {
+            const session = await verifyOwnerSession(request);
+            if (session) {
+              try { options.onLogout(session.siteSessionId, session.expiresAt); } catch { /* Best-effort teardown. */ }
+            }
           }
         }
         await next();
@@ -135,7 +147,9 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
             options.audit.record('upgrade-refused');
             return new Response(null, { status: 403, headers: { 'Cache-Control': 'no-store' } });
           }
-          const session = await verifyOwnerSession(request);
+          const session = backend.readSessionForRestriction
+            ? (await readOwnerSessionForRestriction(request))?.session
+            : await verifyOwnerSession(request);
           if (!session) {
             options.audit.record('upgrade-refused');
             return new Response(null, { status: 401, headers: { 'Cache-Control': 'no-store' } });
@@ -191,12 +205,7 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
       if (!singleCookie(request, options.cookieName)) return null;
       try {
         const session = await backend.authorizeWebSocket(request);
-        if (!session) return null;
-        if (session.meshId !== options.meshId || session.tenantId !== options.tenantId ||
-            session.userId !== options.ownerUserId) {
-          return null;
-        }
-        return session;
+        return session && isOwner(session) ? session : null;
       } catch {
         return null;
       }

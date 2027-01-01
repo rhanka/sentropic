@@ -2,12 +2,16 @@ import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { createMemoryBackend, openKeptStore } from '../../site-header/src/kept.ts';
+import { QUIET_MS } from '../src/ui/chat/feed.ts';
+import { createKeptDrafts, remotePersonMark, sessionDigest } from '../src/ui/chat/drafts.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { attachment, scenario, terminal } from './fixtures/broker/scenario.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
 import { menuReview } from './fixtures/ui/tape.ts';
-import { conversationSite, flow } from './fixtures/ui/site.ts';
+import { conversationSite, flow, mockDigest } from './fixtures/ui/site.ts';
 
 const other = { ...work, sid: 'session-2', name: 'Weekly report' };
 
@@ -357,4 +361,115 @@ test('a session that ends leaves its text to copy, and another account finds not
   list();
   await flow();
   assert.deepEqual([open(), open(other)], [[''], ['']]);
+});
+
+test('installed kept draft survives reload without sending and is given back when share changes', async (t) => {
+  mockDigest(t);
+  const backend = createMemoryBackend();
+  const person = await remotePersonMark('sentropic', 'owner-1');
+  const row = { ...work, generation: '3', incarnation: 'inc-1', shareRevision: 'rev-1' };
+  const store1 = openKeptStore({ installed: true, backend, channel: null, now: () => 5_000 });
+  const kept1 = createKeptDrafts({ kept: store1, now: () => 5_000, schedule: () => () => {} });
+  await kept1.sync(person, 90_000);
+  const f1 = browserFixture();
+  const site1 = conversationSite();
+  const app1 = mountRemote(f1.root, { ...f1, fetchImpl: site1.fetch, keptDrafts: kept1 });
+  f1.sockets[0].ready();
+  f1.sockets[0].emit(snapshotPart(1, 'desk', 'a', [row]));
+  f1.sockets[0].emit(snapshotEnd(2, 'desk', 'a'));
+  openConversation(f1.root, row.name!).click();
+  const field1 = f1.root.querySelector<HTMLTextAreaElement>('#conversation textarea')!;
+  field1.value = 'Survives restart';
+  field1.dispatchEvent(new f1.window.Event('input', { bubbles: true }) as unknown as Event);
+  await flow();
+  await kept1.flushAll();
+  app1.dispose(); kept1.dispose(); store1.close(); await f1.window.happyDOM.close();
+
+  // Reopen with same share: text comes back in the field and zero frames leave automatically.
+  const store2 = openKeptStore({ installed: true, backend, channel: null, now: () => 6_000 });
+  const kept2 = createKeptDrafts({ kept: store2, now: () => 6_000, schedule: () => () => {} });
+  await kept2.sync(person, 90_000);
+  const f2 = browserFixture();
+  const app2 = mountRemote(f2.root, { ...f2, fetchImpl: conversationSite().fetch, keptDrafts: kept2 });
+  f2.sockets[0].ready();
+  f2.sockets[0].emit(snapshotPart(1, 'desk', 'a', [row]));
+  f2.sockets[0].emit(snapshotEnd(2, 'desk', 'a'));
+  await flow();
+  openConversation(f2.root, row.name!).click();
+  await flow();
+  assert.equal(f2.root.querySelector<HTMLTextAreaElement>('#conversation textarea')!.value, 'Survives restart');
+  assert.equal(f2.sockets[0].sent.some((r) => r.t === 'term.in' || r.t === 'term.ctl'), false);
+  app2.dispose(); kept2.dispose(); store2.close(); await f2.window.happyDOM.close();
+
+  // Reopen with a new shareRevision: text is given back to copy and never enters the new share.
+  const store3 = openKeptStore({ installed: true, backend, channel: null, now: () => 7_000 });
+  const kept3 = createKeptDrafts({ kept: store3, now: () => 7_000, schedule: () => () => {} });
+  await kept3.sync(person, 90_000);
+  const f3 = browserFixture();
+  const copied = clipboard(f3);
+  const app3 = mountRemote(f3.root, { ...f3, fetchImpl: conversationSite().fetch, keptDrafts: kept3 });
+  t.after(async () => { app3.dispose(); kept3.dispose(); store3.close(); await f3.window.happyDOM.close(); });
+  const renewed = { ...row, shareRevision: 'rev-2' };
+  f3.sockets[0].ready();
+  f3.sockets[0].emit(snapshotPart(1, 'desk', 'a', [renewed]));
+  f3.sockets[0].emit(snapshotEnd(2, 'desk', 'a'));
+  await flow();
+  assert.deepEqual(said(f3.root), ['Text written for “Build review”']);
+  openConversation(f3.root, renewed.name!).click();
+  assert.equal(f3.root.querySelector<HTMLTextAreaElement>('#conversation textarea')!.value, '');
+  returned(f3.root)[0].take.click();
+  await flow();
+  assert.deepEqual(copied, ['Survives restart']);
+  assert.equal(backend.data.texts.size, 0);
+});
+
+test('restored left draft shows may-have-arrived notice and disappears silently if already in the thread', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  mockDigest(t);
+  const row = { ...work, generation: '3', incarnation: 'inc-1', shareRevision: 'rev-1' };
+  const digest = await sessionDigest('desk', row);
+  const person = await remotePersonMark('sentropic', 'owner-1');
+  for (const [sentAfter, expectedText, expectedNotice] of [
+    [false, 'Check deploy', messages['chat.mayHaveArrived'].en],
+    [true, '', ''],
+  ] as const) {
+    const backend = createMemoryBackend();
+    const store = openKeptStore({ installed: true, backend, channel: null, now: () => 20_000 });
+    const synced = await store.syncOwner({ person, sessionEndsAt: 90_000 });
+    await store.putText('remote-draft:' + digest, {
+      digest, text: 'Check deploy', title: 'Build review', updatedAt: 10_000,
+      state: 'left', leftAt: 10_000, wasEmpty: sentAfter, windowId: 'prev',
+    }, { person, generation: synced!.generation });
+    const keptDrafts = createKeptDrafts({ kept: store, now: () => 20_000, schedule: () => () => {} });
+    await keptDrafts.sync(person, 90_000);
+    const f = browserFixture();
+    const site = conversationSite();
+    const app = mountRemote(f.root, { ...f, fetchImpl: site.fetch, keptDrafts });
+    f.sockets[0].ready();
+    f.sockets[0].emit(snapshotPart(1, 'desk', 'a', [row]));
+    f.sockets[0].emit(snapshotEnd(2, 'desk', 'a'));
+    await flow();
+    openConversation(f.root, row.name!).click();
+    f.sockets[0].emit({ ...opened, generation: row.generation, incarnation: row.incarnation, shareRevision: row.shareRevision, chatViewRef: 'v'.repeat(32) });
+    await flow();
+    await site.say({ state: 'capabilities', revision: 1, readyForInput: true, structuredDeltas: 'installed-qualified', literalInput: 'unavailable' });
+    await site.tell([{
+      type: 'status', streamId: 'turn-1', sequence: 1,
+      data: { state: 'user_message', message: { id: 'm1', role: 'user', content: 'Check deploy', createdAt: new Date(11_000).toISOString() } },
+    } as never]);
+    t.mock.timers.tick(QUIET_MS);
+    await flow();
+    await new Promise<void>((resolve) => { f.window.requestAnimationFrame(() => resolve()); });
+    await flow();
+    await new Promise<void>((resolve) => { f.window.requestAnimationFrame(() => resolve()); });
+    const field = f.root.querySelector<HTMLTextAreaElement>('#conversation textarea')!;
+    assert.equal(field.value, expectedText);
+    assert.equal(field.readOnly, false);
+    const warning = [...f.root.querySelectorAll('#conversation [role="status"]')]
+      .filter((notice) => notice.textContent?.trim() === messages['chat.mayHaveArrived'].en);
+    assert.equal(warning.length, expectedNotice ? 1 : 0);
+    if (expectedNotice) assert.ok(warning[0].closest('.compose'));
+    assert.equal(backend.data.texts.size, sentAfter ? 0 : 1);
+    app.dispose(); keptDrafts.dispose(); store.close(); await f.window.happyDOM.close();
+  }
 });

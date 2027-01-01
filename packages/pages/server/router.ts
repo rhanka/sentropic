@@ -26,7 +26,7 @@ import { MAX_PREFIX, parseHeadPrefix } from './head-prefix.ts';
 import { type Body, DownloadError, type Insertion, insertedBody, primedBody, StreamedResponse, webBody } from './stream.ts';
 import { ZIP_LIMITS } from './adapters/zip.ts';
 import { createBodyAdmission, type BodyAdmission, jsonExcess, largeBodyBytes, maxInlineBytes, maxJsonValues, maxTextBytes } from './body-admission.ts';
-import type { PagesComments } from './comments/comments.ts';
+import { personMark, type PagesComments } from './comments/comments.ts';
 import type { McpAuth } from '@sentropic/mcp-auth';
 import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost, type ReadJson } from './v1/artifact-routes.ts';
 import { readerLinkScript } from './reader-links.ts';
@@ -1084,7 +1084,7 @@ export function createSiteRouter(options: SiteOptions) {
         status: 302, headers: { Location: `/auth/login?${new URLSearchParams({ return_to: returnTo })}` },
       });
     }
-    const person = createHash('sha256').update('pages-header/v1:' + principalOf(actor)).digest('hex').slice(0, 16);
+    const person = personMark(principalOf(actor));
     if (v1) {
       const requested = query(route);
       const release = requested.get('releaseId');
@@ -1238,6 +1238,10 @@ export function createSiteRouter(options: SiteOptions) {
     if (isComments) {
       if (readOnly && mutation(method)) return readOnlyResponse();
       const actor = await auth.session(webRequest(route, 'GET'));
+      const claimed = route.req.headers['x-pages-person'];
+      if (actor && claimed !== undefined && (typeof claimed !== 'string' || claimed !== personMark(principalOf(actor)))) {
+        return errorResponse(403, 'person_mismatch');
+      }
       return whileConnected(route, (client) =>
         comments.route({ ...route, signal: route.signal ? AbortSignal.any([client, route.signal]) : client }, actor));
     }
@@ -1266,6 +1270,7 @@ export function createSiteRouter(options: SiteOptions) {
       switch (endpoint) {
         case 'GET /auth/me': return actor ? Response.json({
           displayName: actor.name, email: actor.email, approved: actor.emailVerified, admin: actor.admin,
+          person: personMark(principalOf(actor)), sessionEndsAt: actor.exp * 1000,
           ...(v1 ? { artifacts: true, browserUpload: v1.browserUpload, readOnly } : readOnly && { readOnly }),
         }) : unauthorized();
         case 'GET /api/workspaces_list':

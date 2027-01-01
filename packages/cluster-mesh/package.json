@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.61.0",
+  "version": "0.61.1",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "Apache-2.0",
@@ -1461,7 +1461,12 @@
     "toml-eslint-parser": "0.10.1",
     "zod": "^4.6.7"
   },
-  "//peerDependencies": "@sentropic/chat-core is wider than what stp accepts, so that a consumer that keeps 0.3.4 or 0.3.5 and does not use stp has no conflict. stp itself refuses a version under 0.3.7 when it starts (src/workstation/agent-terminal/index.ts).",
+  "//peerDependencies": "@sentropic/chat-core is wider than what stp accepts, so that a consumer that keeps 0.3.4 or 0.3.5 and does not use stp has no conflict. stp itself refuses an older version than stpPeers when it starts (src/workstation/agent-terminal/peers.ts).",
+  "stpPeers": {
+    "@sentropic/chat-core": "0.3.7",
+    "@sentropic/llm-mesh": "0.38.27",
+    "@sentropic/llm-gateway": "0.26.7"
+  },
   "peerDependencies": {
     "@sentropic/design-system-svelte": "^0.34.0",
     "@sentropic/auth-ui": "^0.9.0 || ^0.10.0",

@@ -100,38 +100,29 @@ deletion, verification after sync and controlled reapplication.
 
 ## Session invalidation
 
-The session mechanism is the one of the pinned `@sentropic/auth-hono` ~0.19.2 (image candidate 0.19.3)
-site-login router (exact version in `package.json`, integrity in
-`package-lock.json`):
+Remote uses the `@sentropic/auth-hono` ~0.19.8 site-login router. The Remote
+`package.json` declares the range and `package-lock.json` pins npm release
+0.19.8 and its integrity.
 
 - The session is a stateless cookie sealed with AES-256-GCM under the 32-byte
   `REMOTE_SESSION_KEY`. It carries an absolute expiry of 8 hours. The pre-login
   and step-up ceremony cookies use the same key and live for 10 minutes.
-- No server-side session store exists. Logout tombstones, pending ceremonies and
-  step-up proofs are held in process memory only: a restart forgets them, and an
-  unexpired cookie opens again under the same key. Consumed step-up proof ids are
-  durable in `remote.step_up_jti`.
+- Live Remote checks PostgreSQL for logout revocations. A successful sign-out
+  revokes the session until its cookie expires, across restarts and across
+  instances using the same database. If sign-out returns 503 because persistence
+  could not be confirmed, retry it. A process-local revocation alone can be lost
+  on restart.
+- Pending ceremonies are carried in the sealed cookies. Live step-up proofs and
+  authorizations are held in process memory and are lost on restart. Consumed
+  step-up proof IDs are durable in `remote.step_up_jti`.
 - `REMOTE_PREVIOUS_SESSION_KEY_REF` names an optional second key that also opens
   cookies. It serves a planned rotation and keeps old sessions valid.
 
-Source evidence at candidate `50f277162` (paths relative to `packages/`):
-
-- `remote/package.json:28`, `remote/package-lock.json:778-781` and
-  `remote/src/ports/remote.ts:27-31` establish the pin and connection binding.
-  `remote/src/main.ts:237-249,469-473,493-521` reads both key slots and wires
-  the PostgreSQL replay store. `remote/src/auth/site-login-live.ts:237-255`
-  passes them to site-login.
-- `auth-hono/src/site-login/crypto.ts:39-50,85` seals and opens typed cookies.
-  `auth-hono/src/site-login/router.ts:147-152,170-193,342,384` sets both
-  TTLs, stores proofs and logout revocations in memory, accepts either key
-  and seals the pending OIDC state and session under the current key.
-- `remote/tests/session-rollback.test.ts:68-98` covers key retirement,
-  reapplication, logout followed by restart, and the previous-key hazard.
-
-Replacing the session key is therefore the only action that invalidates every
-existing session. A logout, a restart or a redeployment is not a substitute.
-
-Procedure, per tier, in step 1 of the sequence:
+The table holds the sign-outs recorded by an image with the revocation store.
+When moving to or from an image without the store, replace the tier's session
+key and leave the previous-key slot unset. This invalidates all existing session
+cookies and pending ceremony cookies. Use the same procedure to invalidate every
+session in step 1 of the full rollback sequence.
 
 1. Scale the `remote` Deployment to zero, so no process holds the retired key.
 2. Have the platform write a new random 32-byte `REMOTE_SESSION_KEY` in the tier's
@@ -139,23 +130,31 @@ Procedure, per tier, in step 1 of the sequence:
    immutable version. Destroy the retired value.
 3. Verify that the rendered Deployment does not set
    `REMOTE_PREVIOUS_SESSION_KEY_REF`. The retired key never goes there.
-4. Start the workload only for the rehearsal's controlled reapplication. The key is
-   read at startup, so a running pod keeps the key it started with.
-5. Gate, old-cookie-must-fail: replay a cookie issued before the rollback.
-   `GET /auth/session` answers 401 and the `/ws/v1` upgrade is refused, after the
-   restart and again after the reapplication. Attach the result to the rehearsal
-   transcript, without the cookie value.
+4. Start the rollback image with the new key for an image rollback. In the
+   full withdrawal sequence, start the workload only for the rehearsal's
+   controlled reapplication. Each pod reads the key at startup.
+5. For `old-cookie-must-fail`, replay a cookie issued before the rollback
+   after the workload starts with the new key and again after any controlled
+   reapplication. Require 401 from `GET /auth/session` and refusal of the
+   `/ws/v1` upgrade. Attach the result to the rehearsal transcript without
+   the cookie value.
 
-`tests/session-rollback.test.ts` runs the same proof against the pinned library,
-including the two actions that do not invalidate a session. An `auth-hono` upgrade
-must come back through this section: `tests/manifests.test.ts` compares the version
-stated here with the pinned one.
+[`tests/session-rollback.test.ts`](../tests/session-rollback.test.ts) checks key
+retirement, reapplication, and the previous-key hazard with store-free live auth.
+[`tests/session-revocation-pg.test.ts`](../tests/session-revocation-pg.test.ts)
+checks durable sign-out across a restart and across two instances. Review this
+section for every auth-hono upgrade. The manifest test checks the stated range.
 
 The key is Remote-only and tier-specific. Shared Pages session and signing material
 is never rotated. Reapplication uses the new key and cannot revive old sessions.
 
-Additive Remote database objects may remain after rollback; they must not
-retain any authority to activate Remote.
+Keep `remote.site_session_revocations` and its rows in place during rollback.
+The [migration](sql/session-revocations.sql) rebuilds the grants so `remote_app`
+has only `SELECT` and `INSERT` on the table and `EXECUTE` on the function that
+purges expired rows as `remote_owner`. The audit writer and `PUBLIC` have no
+revocation privileges. Older images without the store never use the table, so
+leave these reduced grants in place for those images. An image whose store uses
+`ON CONFLICT DO UPDATE` requires a compatible ACL before it starts.
 
 The full sequence is rehearsed once in `sentropic-apps-remote-preprod` in Wave 3,
 with the platform withdrawing and restoring the edge, followed by controlled

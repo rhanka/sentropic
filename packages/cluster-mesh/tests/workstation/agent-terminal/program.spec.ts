@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as closedSpace from '../../../src/workstation/agent-terminal/hands/closed-space.js';
 import * as bashPort from '../../../src/workstation/agent-terminal/hands/bash-port.js';
 import { branchOf, repositoryRoot, runStp, type ProgramOptions } from '../../../src/workstation/agent-terminal/index.js';
+import * as peers from '../../../src/workstation/agent-terminal/peers.js';
 import type { Messages } from '../../../src/workstation/agent-terminal/messages/index.js';
 import type { Models } from '../../../src/workstation/agent-terminal/models/index.js';
 import { createSessionStore, sessionDirectory } from '../../../src/workstation/agent-terminal/session/store.js';
@@ -89,6 +90,21 @@ function conduct(inbox: { id: string; text: string }[], posted: string[] = [], t
 const tools = (body?: Sent) => (body?.tools ?? []).map(({ name }) => name).sort();
 
 describe('the program stp', () => {
+  it('names every missing package in one message before it does anything else', async () => {
+    const lack = (name: string, optional: boolean) => ({ name, version: '1.2.3', found: null, optional });
+    const check = vi.spyOn(peers, 'lackingPeers').mockReturnValue([lack('one', false), lack('two', true)]);
+    for (const argv of [['models'], ['-p', 'hello'], []]) {
+      out = '';
+      expect(await run(argv, [], { models: undefined })).toBe(1);
+      expect(out).toContain('npm install one@1.2.3 two@1.2.3');
+      expect(out.match(/stp needs/g)).toHaveLength(1);
+    }
+    expect(bashPort.loadBash).not.toHaveBeenCalled();
+    check.mockClear();
+    expect(await run(['--help'], [], { models: undefined })).toBe(0);
+    expect(check).not.toHaveBeenCalled();
+  });
+
   it('probes an unloadable Bash once and offers no Bash tool in subsequent rounds', async () => {
     vi.mocked(bashPort.loadBash).mockRejectedValue(new Error('optional peer unavailable'));
     replies = [use('list', { path: 'src' }), text('ok'), text('again')];
@@ -278,6 +294,25 @@ describe('the program stp', () => {
     expect(sent.map(({ model, messages }) => [model, messages.length])).toEqual([['one', 1], ['two', 3]]);
     await run(['-c'], ['', 'Q3', '/clear', 'Q4']);
     expect(sent.slice(2).map(({ model, messages }) => [model, messages.length])).toEqual([['two', 5], ['two', 1]]);
+  });
+
+  it('resumes with -c the last conversation with an owner message, showing and sending failed turns too', async () => {
+    replies = [Response.json({ content: [], stop_reason: 'refusal' }), text('continued')];
+    await run([], ['', 'first question']);
+    // Open and leave an empty conversation after it (model switch only, no owner prompt).
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await run([], ['', '']);
+    out = '';
+    sent = [];
+    expect(await run(['-c'], ['', 'follow up'])).toBe(0);
+    expect(out).toContain('first question');
+    expect(out).toContain('This turn stopped before its answer');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.messages).toEqual([
+      { role: 'user', content: 'first question' },
+      { role: 'assistant', content: expect.stringContaining('This turn stopped before its answer') },
+      { role: 'user', content: 'follow up' },
+    ]);
   });
 
   it('should refuse a folder that holds the home, and still list the models there', async () => {

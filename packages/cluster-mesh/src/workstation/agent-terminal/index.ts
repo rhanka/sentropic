@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { findPackageJSON } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
-import { satisfiesRange } from '../../modules/semver.js';
 import { findProgram } from '../local/module-process.js';
 import { createApprover, ownerAbsent, presenceFacts } from './approval/index.js';
 import { createConductor, type Conductor } from './conductor/index.js';
@@ -18,6 +16,7 @@ import { createMessages } from './messages/index.js';
 import { createMessageHands } from './messages/hands.js';
 import { gatewayIdleMs } from './models/config.js';
 import { createModels, type Models } from './models/index.js';
+import { lackingPeers, peersMessage, reinstallCommand } from './peers.js';
 import type { CreateAgent } from './session/agent.js';
 import { createLoop } from './session/loop.js';
 import { masked } from './session/mask.js';
@@ -59,16 +58,14 @@ export function branchOf(root: string): string | null {
   } catch { return null; }
 }
 
-/** Before 0.3.7, `createAgentSession` ignores `maxRounds` and `maxTokens` without a word: the limits of stp would not hold. */
-const AGENT_RANGE = '^0.3.7';
-/** chat-core is an optional peer, so the other users of cluster-mesh do not install it, or keep an older one. */
+/**
+ * chat-core is an optional peer, so the other users of cluster-mesh do not install it, or keep an older one.
+ * Before the version that `stpPeers` requires, `createAgentSession` ignores `maxRounds` and `maxTokens` without a word: the limits of stp would not hold.
+ */
 export async function loadAgent(): Promise<CreateAgent> {
   // The number first: 0.3.4 has no `agent` entry at all.
-  let manifest: string | undefined;
-  try { manifest = findPackageJSON('@sentropic/chat-core', import.meta.url); } catch (error) { throw new Error(TEXTS.agentMissing, { cause: error }); }
-  if (!manifest) throw new Error(TEXTS.agentMissing);
-  const { version: found } = JSON.parse(readFileSync(manifest, 'utf8')) as { version: string };
-  if (!satisfiesRange(found, AGENT_RANGE)) throw new Error(TEXTS.agentTooOld(AGENT_RANGE, found));
+  const lacking = lackingPeers(['@sentropic/chat-core']);
+  if (lacking.length > 0) throw new Error(peersMessage(lacking));
   return (await import('@sentropic/chat-core/agent')).createAgentSession;
 }
 
@@ -90,6 +87,9 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
   let loop: Loop | null = null, leaving = false;
   const release: (() => void)[] = [];
   try {
+    // Everything at once, before anything else: one message, not one for each start. A program that brings its models has its packages.
+    const lacking = options.models || ['help', 'version', 'wrong'].includes(request.do) ? [] : lackingPeers();
+    if (lacking.some(({ optional }) => !optional)) throw new Error(peersMessage(lacking));
     const folder = repositoryRoot(options.start ?? process.cwd());
     const home = env.HOME || homedir();
     if (conducts) refuseConductor(folder, home);
@@ -98,7 +98,11 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
     // The lists of models and accounts work in any folder; a conversation needs one that stp accepts.
     const works = script || request.do === 'talk';
     const bash = works ? await loadBash().catch(() => undefined) : undefined;
-    if (works && !bash) screen.line('notice', TEXTS.bashMissing);
+    // A Bash that passes the version check but does not load is reinstalled with the command of its own line.
+    if (works && !bash) {
+      const reinstall = lackingPeers(['@sentropic/bash']).length === 0 ? [reinstallCommand('@sentropic/bash')] : [];
+      screen.line('notice', [TEXTS.bashMissing, ...reinstall, ...(lacking.length > 0 ? [peersMessage(lacking)] : [])].join('\n'));
+    }
     const hands = works ? createHands({ folder, canAct, single: conducts, closedSpace: { home, env }, ...(bash && { bash }) }) : null;
     const store = works ? createSessionStore({ folder, env }) : null;
     const createAgent = works ? options.createAgent ?? await loadAgent() : null;

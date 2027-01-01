@@ -121,10 +121,10 @@ test('Remote package lock agrees with the manifest and pins package integrity', 
   for (const section of ['dependencies', 'devDependencies']) {
     assert.deepEqual(lock.packages[''][section], manifest[section]);
     for (const [name, version] of Object.entries(manifest[section])) {
-      // Registry bootstrap pin. The image installs and verifies the sibling archive.
       if (name === '@sentropic/auth-hono') {
-        assert.equal(version, '~0.19.2');
-        assert.equal(lock.packages['node_modules/' + name].version, '0.19.2');
+        // Pin both the declared range and the exact npm release in the lockfile.
+        assert.equal(version, '~0.19.8');
+        assert.equal(lock.packages['node_modules/' + name].version, '0.19.8');
       } else if (name === '@sentropic/pane-design-system-svelte') {
         // The optional Cluster Mesh peer keeps its own 0.34 range. The page has a direct, exact alias.
         assert.equal(version, 'npm:@sentropic/design-system-svelte@0.75.2');

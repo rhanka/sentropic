@@ -169,7 +169,19 @@ main.reader .reader-error a {
 .reader.navigation-pending > .reader-review { grid-row: 2; }
 .reader.agent-missing.navigation-pending > .reader-review { grid-row: 3; }
 .reader-surface .header-feedback { bottom: var(--st-spacing-4); }
-.header-feedback { z-index: 31; }
+.header-feedback {
+  z-index: 31;
+  display: grid;
+  gap: var(--st-spacing-2);
+  max-width: min(42rem, calc(100vw - 2 * var(--st-spacing-4)));
+  max-height: 50dvh;
+  overflow: auto;
+}
+.outbox-title { font-weight: 600; overflow-wrap: anywhere; }
+.outbox-list { max-height: 26dvh; overflow: auto; list-style: none; padding: 0; }
+.outbox-list li + li { margin-top: var(--st-spacing-2); }
+.outbox-text { max-height: 5rem; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.outbox-actions { display: flex; flex-wrap: wrap; gap: var(--st-spacing-2); }
 
 .share-body { display: grid; gap: var(--st-spacing-4); }
 .share-form {

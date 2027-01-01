@@ -158,8 +158,6 @@ export interface Session {
   /** Last selection or reply, null when there is none. */
   lastModel(): string | null;
   turnCount?(): number;
-  /** Number of the last failed turn omitted from replay, or zero. */
-  lastSkippedTurn?(): number;
   /** On disk when it settles. A rejection means that no further effect may start. */
   append(record: SessionRecord): Promise<void>;
   /** Releases the writer lock. */
@@ -175,6 +173,8 @@ export type SessionRow = {
   updatedAt: string;
   model: string | null;
   turns: number;
+  /** The owner wrote in it, or set a schedule. `stp -c` resumes only such a conversation. */
+  hasOwnerMessage?: boolean;
   /** Another stp writes in it now. */
   busy: boolean;
   conductor: boolean;

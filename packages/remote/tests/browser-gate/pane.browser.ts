@@ -830,7 +830,8 @@ for (const theme of ['light', 'dark'] as const) for (const width of [390, 1440])
     await reply.getByText('Checks complete.', { exact: true }).waitFor();
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
     await user.getByRole('button', { name: words('en').copy, exact: true }).click();
-    await page.waitForFunction(async expected => await navigator.clipboard.readText() === expected, prompt);
+    await user.getByText(words('en').copied, { exact: true }).waitFor({ state: 'attached' });
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), prompt);
     if (width === 390 && theme === 'light') {
       const context = page.context();
       await context.route('**/guide', route => route.fulfill({ body: 'Guide' }));

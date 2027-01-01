@@ -100,7 +100,7 @@ describe('local service sources', () => {
     .map((name) => [name, readFileSync(new URL(name, sources), 'utf8')] as const);
 
   it('import only Node built-ins, their own folder and the shared lock and folder sync', () => {
-    expect(files).toHaveLength(11);
+    expect(files).toHaveLength(12);
     const importsOf = (text: string): string[] => [...text.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((match) => match[1]!);
     expect(importsOf('import "one"; export { x } from "two"; import("three")')).toEqual(['one', 'two', 'three']);
     const textOf = (file: string): string => files.find(([name]) => name === file)![1];

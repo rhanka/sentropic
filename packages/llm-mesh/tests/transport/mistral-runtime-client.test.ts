@@ -573,4 +573,78 @@ describe('Mistral runtime client (mesh-side upstream transport)', () => {
       data: { usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } },
     });
   });
+
+  it('extracts text from array content with thinking, multiple text blocks, and unknown blocks', async () => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ id: 'resp-think', choices: [{
+      message: { role: 'assistant', content: [
+        { type: 'thinking', thinking: [{ type: 'text', text: 'internal plan' }, { type: 'unknown' }] },
+        { type: 'future_block', value: 42 }, { type: 'text', text: 'Hello ' }, { type: 'text', text: 'world' },
+      ] }, finish_reason: 'stop',
+    }], usage: { prompt_tokens: 10, completion_tokens: 97, total_tokens: 107 } }), { status: 200 }));
+    const res = await new MistralRuntimeClient({ fetch: fetchFn }).generate({ ...request }, auth);
+    expect(res).toMatchObject({ text: 'Hello world', message: { role: 'assistant', content: 'Hello world' }, finishReason: 'stop' });
+  });
+
+  it('streams thinking deltas as reasoning_delta separately from text deltas', async () => {
+    const chunks = [
+      { choices: [{ delta: { content: [{ type: 'thinking', thinking: [{ type: 'text', text: 'step 1' }], closed: false }] } }] },
+      { choices: [{ delta: { content: [{ type: 'thinking', thinking: [{ type: 'text', text: ' done' }], closed: true }, { type: 'text', text: 'Ans' }, { type: 'unknown_part' }] } }] },
+      { choices: [{ delta: { content: 'wer' }, finish_reason: 'stop' }] },
+    ];
+    const sse = new Response(new ReadableStream<Uint8Array>({ start(c) {
+      for (const ch of chunks) c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(ch)}\n\n`));
+      c.close();
+    } }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    const events = [];
+    for await (const e of await new MistralRuntimeClient({ fetch: async () => sse }).stream({ ...request }, auth)) events.push(e);
+    expect(events.filter((e) => e.type === 'reasoning_delta')).toEqual([
+      { type: 'reasoning_delta', data: { delta: 'step 1', kind: 'summary' } },
+      { type: 'reasoning_delta', data: { delta: ' done', kind: 'summary' } },
+    ]);
+    expect(events.filter((e) => e.type === 'content_delta').map((e) => (e as { data: { delta: string } }).data.delta).join('')).toBe('Answer');
+    expect(events.at(-1)).toMatchObject({ type: 'done', data: { finishReason: 'stop', providerRawFinishReason: 'stop' } });
+  });
+
+  it('preserves tool_calls beside thinking array content', async () => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ id: 'resp-think-tc', choices: [{ message: {
+      content: [{ type: 'thinking', thinking: [{ type: 'text', text: 'need time' }] }],
+      tool_calls: [{ id: 'call_t1', type: 'function', function: { name: 'get_time', arguments: '{}' } }],
+    }, finish_reason: 'tool_calls' }] }), { status: 200 }));
+    const res = await new MistralRuntimeClient({ fetch: fetchFn }).generate({ ...request }, auth);
+    expect(res).toMatchObject({ text: '', finishReason: 'tool_calls', toolCalls: [
+      { toolCallId: 'call_t1', providerCallId: 'call_t1', name: 'get_time', argumentsText: '{}' },
+    ] });
+  });
+
+  it('keeps provider stop with empty text and unknown only when no known reason is given', async () => {
+    const stopRes = await new MistralRuntimeClient({ fetch: async () => new Response(JSON.stringify({
+      choices: [{ message: { content: [{ type: 'thinking', thinking: [{ type: 'text', text: 'only thought' }] }] }, finish_reason: 'stop' }],
+    }), { status: 200 }) }).generate({ ...request }, auth);
+    expect(stopRes).toMatchObject({ text: '', finishReason: 'stop', providerRawFinishReason: 'stop' });
+    const unknownRes = await new MistralRuntimeClient({ fetch: async () => new Response(JSON.stringify({
+      choices: [{ message: { content: [] }, finish_reason: 'vendor_other' }],
+    }), { status: 200 }) }).generate({ ...request }, auth);
+    expect(unknownRes).toMatchObject({ finishReason: 'unknown', providerRawFinishReason: 'vendor_other' });
+    const sse = new Response(new ReadableStream<Uint8Array>({ start(c) {
+      c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"h"}]}]},"finish_reason":"stop"}]}\n\n'));
+      c.close();
+    } }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    const events = [];
+    for await (const e of await new MistralRuntimeClient({ fetch: async () => sse }).stream({ ...request }, auth)) events.push(e);
+    expect(events.filter((e) => e.type === 'content_delta')).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: 'done', data: { finishReason: 'stop', providerRawFinishReason: 'stop' } });
+  });
+
+  it('serializes assistant history with reasoning parts without sending reasoning or empty arrays', async () => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }), { status: 200 }));
+    await new MistralRuntimeClient({ fetch: fetchFn }).generate({ ...request, messages: [
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: [{ type: 'reasoning', text: 'plan' }, { type: 'text', text: 'first' }] },
+      { role: 'assistant', content: [{ type: 'reasoning', text: 'tool thought' }], toolCalls: [{ toolCallId: 'c1', name: 'get_time', argumentsText: '{}' }] },
+      { role: 'tool', content: '12:00', toolResult: { toolCallId: 'c1', output: '12:00' } },
+    ] }, auth);
+    const body = JSON.parse(String(fetchFn.mock.calls[0]![1].body));
+    expect(body.messages[1]).toEqual({ role: 'assistant', content: [{ type: 'text', text: 'first' }] });
+    expect(body.messages[2]).toEqual({ role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'get_time', arguments: '{}' } }] });
+  });
 });

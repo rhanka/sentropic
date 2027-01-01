@@ -19,6 +19,19 @@ const VERBATIM_PORT_NPM_STRING_FILES = new Set([
   'packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/tools.ts',
   'packages/cluster-mesh/src/workstation/local/h2a/runtime/upgrade/index.ts',
 ]);
+// stp prints, and never runs, the command that adds its missing packages. Only the exact lines that build or
+// assert this text are let through, in exact files: any other line with the same words stays refused, whatever
+// runs it. Reviewed exemption: .security/ci-lockfile-policy.json `stp-displayed-install-command`.
+const ASSERTED_TEXT = /(\.(?:toBe|toContain)\([`'](?:Install: )?)npm install\b/;
+const DISPLAYED_COMMAND_LINES = new Map([
+  ['packages/cluster-mesh/src/workstation/agent-terminal/peers.ts',
+    [/^(\s*const manager = path\.split\(.*\)\.includes\('\.pnpm'\) \? 'pnpm add' : ')npm install(?=';$)/]],
+  ['packages/cluster-mesh/tests/packaging/stp-chat-core.spec.ts',
+    [ASSERTED_TEXT, /(\.toEqual\(\{ refused: `stp needs a package beside cluster-mesh:[^`]*\\nInstall: )npm install\b/]],
+  ['packages/cluster-mesh/tests/workstation/agent-terminal/peers.spec.ts',
+    [ASSERTED_TEXT, /^(\s*`Install: )npm install(?= \$\{mesh\} \$\{gateway\} \$\{bash\}`,$)/]],
+  ['packages/cluster-mesh/tests/workstation/agent-terminal/program.spec.ts', [ASSERTED_TEXT]],
+]);
 
 function authorizedMakeLines(source, targets) {
   const allowed = new Set();
@@ -74,7 +87,7 @@ export function violations(file, source) {
     const verb = '(?:install|i|add|exec|x)';
     const call = new RegExp(`['"]npm['"]\\s*,\\s*\\[\\s*(?:(?:['"]--[^'"]+['"]|['"]-[^-'"][^'"]*['"])\\s*,\\s*(?:['"][^'"]+['"]\\s*,\\s*)?)*['"]${verb}['"]`).exec(span);
     const npxCall = /['"]npx['"]\s*,\s*\[\s*(?=['"])(?!['"]--no-install['"])/.exec(span);
-    if (new RegExp(`(?:\\bnpm|\\$\\(NPM\\))\\s+(?:(?:--[^\\s]+|-[^-\\s][^\\s]*)\\s+(?:[^\\s-]+\\s+)?)*${verb}\\b`).test(line)
+    if (new RegExp(`(?:\\bnpm|\\$\\(NPM\\))\\s+(?:(?:--[^\\s]+|-[^-\\s][^\\s]*)\\s+(?:[^\\s-]+\\s+)?)*${verb}\\b`).test((DISPLAYED_COMMAND_LINES.get(file) ?? []).reduce((left, shown) => left.replace(shown, '$1'), line))
       || (call && call.index < line.length)
       || (npxCall && npxCall.index < line.length)
       || /(?:^|[;&|"'\s])npx\s+(?!--no-install\b)/.test(line.replace(/command\s+-v\s+npx\b/g, ''))

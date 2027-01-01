@@ -142,6 +142,7 @@ describe('stp loop: ordinary turns', () => {
     expect(await loop.turn('check')).toEqual({ status: 'done', text: 'It is fine.' });
     expect(sent.map(body => [body.model, body.max_tokens, body.tools?.length])).toEqual(Array(3).fill(['m1', 16_000, 1]));
     expect(sent[0].system).toContain('AGENTS.md');
+    expect(sent[0].system).toContain('offline bash keeps no files on disk');
     expect(sent[2].messages.slice(-2)).toEqual([{ role: 'assistant', content: [use('b', 'read', { path: 'b.ts' })] },
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b', is_error: false, content: 'code' }] }]);
     expect(lines.filter(([kind]) => kind !== 'progress')).toEqual([['assistant', 'I look.'], ['tool', 'read     a.ts'],
@@ -406,7 +407,12 @@ describe('stp loop: stop, failures, resume', () => {
     expect(await loop.turn('read')).toMatchObject({ status: 'failed', cause: expect.stringContaining('use the tool directly') });
     expect(lines.some(([kind]) => kind === 'assistant')).toBe(false);
     expect(await loop.turn('read')).toEqual({ status: 'done', text: 'I can explain ' + echo });
-    expect(sent[1].messages).toEqual([{ role: 'user', content: 'read' }]);
+    expect(sent[1].messages).toEqual([
+      { role: 'user', content: 'read' },
+      { role: 'assistant', content: expect.stringContaining('use the tool directly') },
+      { role: 'user', content: 'read' },
+    ]);
+    expect(JSON.stringify(sent[1].messages)).not.toContain(echo);
   });
 
   it('replays only completed pairs from a mixed batch after switching models', async () => {

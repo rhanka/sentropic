@@ -14,7 +14,7 @@
     "chatUiCandidate": "1.7.0",
     "chatUiSha256": "25481392ce45aa9ee3206618560d141429c8e57913a9cf119da93fbade28c19c",
     "chatServerCandidate": "0.5.1",
-    "clusterMeshCandidate": "0.61.0"
+    "clusterMeshCandidate": "0.61.1"
   },
   "imports": {
     "#remote-composition": {
@@ -56,7 +56,7 @@
   },
   "dependencies": {
     "@hono/node-server": "2.1.11",
-    "@sentropic/auth-hono": "~0.19.2",
+    "@sentropic/auth-hono": "~0.19.8",
     "eventsource-parser": "3.1.1",
     "@sentropic/cluster-mesh": "0.30.18",
     "@sentropic/events": "0.2.1",

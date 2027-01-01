@@ -356,7 +356,9 @@ test('the page survey counts the current release first, unusable entries and new
   const surveys = () => reports.filter(event => event.kind === 'survey').length;
   const turn = () => new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
   const until = async (done: () => boolean) => {
-    for (let i = 0; i < 1000 && !done(); i += 1) await turn();
+    // The database answers in real time: a number of turns says nothing on a busy runner.
+    const end = performance.now() + 10_000;
+    while (!done() && performance.now() < end) await turn();
   };
   await db.query(`UPDATE pages_app.v0_import_completions SET page_count = page_count + 1
     WHERE storage_scope_id = 'pages-preprod'`);

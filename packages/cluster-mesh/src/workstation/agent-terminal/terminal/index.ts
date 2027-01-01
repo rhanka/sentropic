@@ -6,14 +6,14 @@ import type { Memory } from '../memory/index.js';
 import { configuredModel } from '../models/config.js';
 import { repeat } from '../repeat/index.js';
 import { loopText } from '../repeat/text.js';
-import type { Loop, ModelRow, Session, TurnEnd } from '../types.js';
+import type { Loop, ModelRow, Session, SessionMessage, TurnEnd } from '../types.js';
 import { saysNothing } from '../session/loop.js';
 import { readArguments } from './arguments.js';
 import { chosenSession, enterKey, modelInventory, startModel, type ChoosingParts } from './choosing.js';
 import { createCommands, IN_CONDUCTOR, NEED_MESSAGES } from './commands.js';
 import { login, logout } from './login.js';
 import type { TerminalParts } from './parts.js';
-import { TEXTS } from './texts.js';
+import { TEXTS, trustText } from './texts.js';
 import { projectInstructions, trustedFolder } from './trust.js';
 
 const MESSAGES_WAIT_MS = 1_500, INTERRUPT_MS = 2_000;
@@ -47,8 +47,23 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       commands: parts.sandboxedShell ? 'sandboxed shell' : parts.offlineBash === false ? 'off' : 'offline bash', ...(conductor && { conductor: conductor.status() }) });
   }
 
+  function showHistory(history: readonly SessionMessage[]): void {
+    for (const message of history) {
+      if (message.role === 'peer') { screen.line('message', message.content); continue; }
+      if (typeof message.content === 'string') {
+        screen.line(message.role === 'user' ? 'notice' : 'assistant', message.role === 'user' ? `> ${message.content}` : message.content);
+        continue;
+      }
+      for (const block of message.content) {
+        if (block.type === 'text' && block.text.trim()) screen.line('assistant', block.text);
+        else if (block.type === 'tool_use') screen.line('tool', block.name);
+      }
+    }
+  }
+
   async function open(id: string | undefined): Promise<void> {
     session = await store.open(id, conductor !== null);
+    if (id !== undefined && !script) showHistory(session.history());
     for (const { to } of session.mail().uncertain) screen.line('warning', uncertain(to));
     for (const { name } of session.unknownEffects) screen.line('warning', TEXTS.unknownEffect(name));
   }
@@ -87,14 +102,11 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
   }
 
   /** One turn. A failure is told in one line, with the reason that the provider gave. Nothing is sent again by itself. */
-  async function turn(work: (loop: Loop) => Promise<TurnEnd>, alone = false): Promise<{ ok: boolean; text: string }> {
-    const skipped = session!.lastSkippedTurn?.();
+  async function turn(work: (loop: Loop) => Promise<TurnEnd>): Promise<{ ok: boolean; text: string }> {
     const end = await perform(work);
     if (end.status === 'done') return { ok: true, text: end.text };
     if (end.status === 'stopped') { screen.line('notice', TEXTS.stopped); return { ok: false, text: '' }; }
-    const problem = end.cause ?? TEXTS.failed;
-    screen.line('error', !alone && session!.lastSkippedTurn?.() !== skipped
-      ? problem + ' This question was not kept in the conversation. Ask it again.' : problem);
+    screen.line('error', end.cause ?? TEXTS.failed);
     return { ok: false, text: '' };
   }
 
@@ -146,7 +158,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     for (;;) {
       const asked = conductor?.take();
       if (asked) {
-        const { ok, text } = await turn((running) => running.turn(asked.text, asked.origin), true);
+        const { ok, text } = await turn((running) => running.turn(asked.text, asked.origin));
         same = ok && asked.origin.from === 'loop' && saysNothing(text);
         continue;
       }
@@ -196,7 +208,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     if (trusted && !conductor) {
       instructions = projectInstructions(folder);
       if (instructions.length > 0) screen.line('notice', TEXTS.instructionsAvailable(instructions));
-    } else if (!trusted && !script) screen.line('notice', conductor ? TEXTS.notTrustedConductor : TEXTS.notTrusted);
+    } else if (!trusted && !script) screen.line('notice', conductor ? trustText(env).notTrustedConductor : trustText(env).notTrusted);
 
     const id = request.do === 'answer' ? undefined : await chosenSession(request.session, { store, keyboard: choosing.keyboard, screen, conductor: conductor !== null });
     if (id === null) return 0;

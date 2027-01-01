@@ -3,5 +3,10 @@
     "owner": "CI maintainers", "review_by": "2027-06-30T00:00:00Z",
     "scope": "Textual unlocked-npm-resolution check only, in 4 exact verbatim-copied h2a product files under packages/cluster-mesh/src/workstation/local/h2a/ (runtime/deploy/k8s-sidecar.ts, runtime/deploy/k8s-tenant.ts, runtime/mcp/tools.ts, runtime/upgrade/index.ts) copied at rhanka/h2a v0.98.13-rc.17 (0f224e6c4); 10 lines are runtime payloads (k8s pod bootstrap, self-upgrade spawn, tool description, JSDoc, error strings), never CI installs; authoring-ref and workflow checks still apply",
     "removal_trigger": "Remove when the verbatim subtree is deleted or rewritten after the h2a cutover, or when the guard becomes AST-aware and can tell product payload strings from CI install commands"
+  },
+  "stp-displayed-install-command": {
+    "owner": "CI maintainers", "review_by": "2027-06-30T00:00:00Z",
+    "scope": "Textual unlocked-resolution check only, in 4 exact files of stp (agent-terminal/peers.ts and the 3 specs that read its message): the terminal prints the command that adds its missing packages and never runs it. Program calls of npm or npx, authoring references and workflow checks still apply in these files",
+    "removal_trigger": "Remove when stp installs with its packages and no longer prints a command, or when the guard can tell displayed text from executed commands"
   }
 }
