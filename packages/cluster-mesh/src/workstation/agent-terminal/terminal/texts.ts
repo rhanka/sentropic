@@ -12,7 +12,7 @@ const day = (iso: string): string => {
 };
 const CONNECTION_HELP = [
   '  stp login            Connect with your Mistral subscription',
-  '  stp logout           Disconnect Mistral', '  stp key              Enter a Mistral API key',
+  '  stp key              Enter a Mistral API key', '  stp logout           Disconnect Mistral',
 ].join('\n');
 
 export function connectionText(env = process.env) {
