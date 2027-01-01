@@ -93,8 +93,14 @@ test('should serve the profile of the moment, and none without the option', asyn
 });
 
 test('should refuse a malformed workstation client, the browser client and the former file option by name', () => {
-  for (const value of ['', ' ', 'a b', 'é', 'a'.repeat(257), 'a\n', preprodConfig.REMOTE_OIDC_CLIENT_ID]) {
-    assert.throws(() => readRemoteConfig({ ...preprodConfig, REMOTE_WORKSTATION_CLIENT_ID: value }),
+  const own = { ...preprodConfig, REMOTE_OIDC_ISSUER: 'https://preprod.auth.sent-tech.ca' };
+  const foreign = { ...preprodConfig, REMOTE_OIDC_ISSUER: 'https://sent-tech.ca.acme.example' };
+  assert.equal(readRemoteConfig({ ...foreign, REMOTE_WORKSTATION_CLIENT_ID: 'native:acme/1' }).workstationClientId, 'native:acme/1');
+  assert.throws(() => readRemoteConfig({ ...foreign, REMOTE_WORKSTATION_CLIENT_ID: 'a b' }), /REMOTE_WORKSTATION_CLIENT_ID /);
+  assert.equal(readRemoteConfig({ ...own, REMOTE_WORKSTATION_CLIENT_ID: 'remote-workstation-b2' }).workstationClientId,
+    'remote-workstation-b2');
+  for (const value of ['', 'a b', 'native:acme/1', 'windows-ws-1', 'remote-workstation-', 'remote-workstation\n', preprodConfig.REMOTE_OIDC_CLIENT_ID]) {
+    assert.throws(() => readRemoteConfig({ ...own, REMOTE_WORKSTATION_CLIENT_ID: value }),
       /^Error: Invalid Remote configuration: REMOTE_WORKSTATION_CLIENT_ID /);
   }
   assert.throws(() => readRemoteConfig({ ...preprodConfig, REMOTE_CLIENT_PROFILE_PATH: '/profile.json' }),

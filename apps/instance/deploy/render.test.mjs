@@ -398,7 +398,7 @@ test('passes the workstation client of the values to Remote and omits it otherwi
   };
   assert.equal(options({ REMOTE_WORKSTATION_CLIENT_ID: 'remote-workstation' }).REMOTE_WORKSTATION_CLIENT_ID, 'remote-workstation');
   assert.equal(Object.hasOwn(options({}), 'REMOTE_WORKSTATION_CLIENT_ID'), false);
-  for (const bad of ['', 'remote', 'two words', 'x'.repeat(257)]) {
+  for (const bad of ['', 'remote', 'two words', 'windows-ws-1']) {
     const result = render({ ...values, REMOTE_WORKSTATION_CLIENT_ID: bad });
     assert.equal(result.status, 1);
     assert.equal(result.stderr, 'REMOTE_WORKSTATION_CLIENT_ID\n');

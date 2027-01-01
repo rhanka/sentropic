@@ -1,4 +1,4 @@
-import { workstationClientId } from '../../../packages/remote/src/config/startup.ts';
+import { isWorkstationClientId } from '../../../packages/remote/src/config/startup.ts';
 import { OptionError, readBindings, strings } from '../bindings.ts';
 import type { Slot } from '../config.ts';
 import type { Entry } from '../registry.ts';
@@ -24,7 +24,7 @@ export const remote: Entry = {
   namespace: '/apps', contract: 1, bindings: Object.keys(files), migration: true,
   parse(input, hosts, mount) {
     const workstation = input.REMOTE_WORKSTATION_CLIENT_ID;
-    if (workstation !== undefined && (typeof workstation !== 'string' || !workstationClientId.test(workstation) ||
+    if (workstation !== undefined && (!isWorkstationClientId(workstation, input.REMOTE_OIDC_ISSUER) ||
       workstation === input.REMOTE_OIDC_CLIENT_ID)) throw new OptionError('REMOTE_WORKSTATION_CLIENT_ID');
     const env = strings(input, ['REMOTE_CLUSTER_PROFILE', 'REMOTE_MESH_ID', 'REMOTE_TENANT_ID',
       'REMOTE_OWNER_USER_ID', 'REMOTE_AUTH_ALLOWED_USER_IDS', 'REMOTE_PINNED_NODE_ID',

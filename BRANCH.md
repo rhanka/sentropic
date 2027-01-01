@@ -97,6 +97,6 @@
 - [ ] **Corrections after the review of the sign-in by configuration**
   - [x] Stop the start when the client table cannot be read, a fresh database excepted.
   - [x] Revoke refresh tokens with the grants, own rows by exact id, compare every column.
-  - [ ] Share one rule of client ids between the site, its renderer and the single server.
+  - [x] Share one rule of client ids between the site, its renderer and the single server.
   - [ ] Report 407, 408 and 429 as unreachable, and prove the time limit.
   - [ ] State the steps before the installation and the way back.

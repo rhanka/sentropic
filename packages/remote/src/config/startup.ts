@@ -236,8 +236,15 @@ function readEnrolmentUsagesEnabled(env: Environment): readonly RemoteEnrolmentU
   return Object.freeze([...items] as RemoteEnrolmentUsage[]);
 }
 
-/** An OAuth client identifier: printable ASCII without spaces. */
-export const workstationClientId = /^[\x21-\x7e]{1,256}$/u;
+/**
+ * The workstation client of a site. A Sentropic sign-in service takes its clients from a configuration that
+ * names them remote-workstation, with an optional suffix. Another issuer chooses any printable ASCII identifier.
+ */
+export function isWorkstationClientId(value: unknown, issuer: unknown): value is string {
+  const host = typeof issuer === 'string' ? URL.parse(issuer)?.hostname ?? '' : '';
+  return typeof value === 'string' && (/(?:^|\.)sent-tech\.ca$/u.test(host)
+    ? /^remote-workstation(-[a-z0-9]{1,32})?$/u : /^[\x21-\x7e]{1,256}$/u).test(value);
+}
 
 const clusterIdentifier = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
@@ -401,8 +408,8 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
 
   const oidcClientId = required(env, 'REMOTE_OIDC_CLIENT_ID');
   const workstation = env.REMOTE_WORKSTATION_CLIENT_ID;
-  if (workstation !== undefined && (!workstationClientId.test(workstation) || workstation === oidcClientId)) {
-    invalid('REMOTE_WORKSTATION_CLIENT_ID', 'must be 1 to 256 printable ASCII characters, other than REMOTE_OIDC_CLIENT_ID');
+  if (workstation !== undefined && (!isWorkstationClientId(workstation, oidcIssuer) || workstation === oidcClientId)) {
+    invalid('REMOTE_WORKSTATION_CLIENT_ID', 'must be remote-workstation with an optional -suffix, or for another issuer 1 to 256 printable ASCII characters, and differ from REMOTE_OIDC_CLIENT_ID');
   }
 
   const age = env.REMOTE_MAX_ENROLMENT_AGE_DAYS ?? '90';

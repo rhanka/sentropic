@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { remoteMounts } from '../ports/remote.ts';
-import { workstationClientId, type RemoteConfig } from './startup.ts';
+import { isWorkstationClientId, type RemoteConfig } from './startup.ts';
 
 export const clientProfilePath = '/enrolment/v1/profile';
 export const siteConnectionPath = '/api/v1/enrollment/site-connection';
@@ -39,7 +39,7 @@ export function exportClientProfile(site: RemoteConfig, client: unknown, now: nu
   if (typeof clusterId !== 'string' || !id.test(clusterId) ||
       typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0 ||
       typeof expiresAt !== 'string' || !(Date.parse(expiresAt) > now) || new Date(expiresAt).toISOString() !== expiresAt ||
-      typeof oauthClientId !== 'string' || !workstationClientId.test(oauthClientId) || oauthClientId === site.oidcClientId ||
+      !isWorkstationClientId(oauthClientId, site.oidcIssuer) || oauthClientId === site.oidcClientId ||
       !url || typeof audience !== 'string' || /[\\?#\s]/u.test(audience) || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
       (url.href !== audience && url.href !== audience + '/') ||
       !Array.isArray(scopes) || !scopes.length ||
