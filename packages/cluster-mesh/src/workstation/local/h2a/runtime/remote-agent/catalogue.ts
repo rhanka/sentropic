@@ -158,6 +158,11 @@ export function jcsEscapedLength(value: string): number {
   return bytes;
 }
 
+/** The name of a presence as the catalogue may show it, before its length is bounded for another use. */
+export function screenedPresenceName(presence: H2ASession, socketPath?: string): string | undefined {
+  return sanitizeCatalogueLabel(sanitizePresenceForMirror(presence).name, collectLocalLeakValues(presence, socketPath));
+}
+
 /**
  * Bound a catalogue label to at most 64 UTF-8 bytes and 64 JCS-escaped bytes,
  * truncating on whole Unicode scalars within 61 bytes on both measures plus `…`.

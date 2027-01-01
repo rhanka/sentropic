@@ -199,6 +199,8 @@ export interface CatalogueProjector {
   getProjection(): CatalogueProjection | null;
   /** Sids whose share is currently admitted on disk; null when a store is unreadable. */
   currentShareSids?(): readonly string[] | null;
+  /** Whether the site revoked this running terminal, by its own identity or by one of its presences. */
+  revoked?(owner: RemoteNativeSessionSnapshot, presences: readonly H2ASession[]): boolean;
 }
 
 const DEFAULT_CLOCK: CatalogueClock = {
@@ -1135,12 +1137,10 @@ export function createCatalogueProjector(
       const previous = confirmed;
       if (options.automatic) {
         const current = () => watching && cycleId === watchCycleId && !signal?.aborted && options.automatic!.selected();
-        const related = (id: string) => presences.filter(p => !p.mirroredAt && p.launchContext?.nativePty?.session === id);
         const verified = await verifyAutomaticShares(inventory, {
           configDir, env: env ?? process.env, current, signal, find: options.findConversation, read: readNativeInventory,
-          aliases: id => related(id).map(p => presenceCatalogueSid(p.sessionId)),
-          revoked: owner => isRevoked(nativeCatalogueSid(owner.id), owner) ||
-            related(owner.id).some(p => p.instance && revokedInstances.has(wireInstanceId(p.instance)))
+          aliases: id => related(id, presences).map(p => presenceCatalogueSid(p.sessionId)),
+          revoked: owner => revoked(owner, presences)
         });
         if (!watching || cycleId !== watchCycleId || signal?.aborted) return;
         conclusive = verified !== UNCHECKED_SHARES;
@@ -1368,6 +1368,13 @@ export function createCatalogueProjector(
     return revoked?.generation === target.generation && revoked.incarnation === target.incarnation;
   }
 
+  const related = (id: string, presences: readonly H2ASession[]) =>
+    presences.filter(p => !p.mirroredAt && p.launchContext?.nativePty?.session === id);
+  function revoked(owner: RemoteNativeSessionSnapshot, presences: readonly H2ASession[]): boolean {
+    return isRevoked(nativeCatalogueSid(owner.id), owner) ||
+      related(owner.id, presences).some(p => !!p.instance && revokedInstances.has(wireInstanceId(p.instance)));
+  }
+
   function rememberRevokedSessions(): void {
     for (const [sid, target] of privateIndex) {
       if (target.instanceId && revokedInstances.has(target.instanceId)) revokedSessions.set(sid, target);
@@ -1460,6 +1467,7 @@ export function createCatalogueProjector(
     stopWatch,
     catalogueStale: () => continuity.stale(),
     applyRevokedInstances,
+    revoked,
     setInstanceStatus,
     resolveOpen,
     withShareAllowed,

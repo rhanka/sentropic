@@ -43,9 +43,11 @@
 - [x] **Lot 2 — Permission of one phone (W2)**
   - [x] One-use code, stored key, fingerprint in `status`, with tests.
   - [x] Both ceremonies, verified on the workstation, with tests.
-- [ ] **Lot 3 — List, grant and withdrawal (W3)**
-  - [ ] Phone list, strict batch grant, withdrawal of exact grants.
+- [x] **Lot 3 — List, grant and withdrawal (W3)**
+  - [x] Phone list, strict batch grant, withdrawal of exact grants.
 - [ ] **Lot 4 — Link (W4)**
-  - [ ] Dispatch on channel 0, numbers, worker guards.
+  - [ ] Numbers and permission of a phone.
+  - [ ] Order of a phone: list, share, withdraw.
+  - [ ] Dispatch on channel 0, worker guards.
 - [ ] **Lot 5 — Final validation**
   - [ ] Draft pull request; cluster-mesh jobs green on GitHub.
