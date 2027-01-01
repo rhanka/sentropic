@@ -57,7 +57,10 @@ export function phonePanel(doc: Document, send: typeof fetch, changed: () => voi
     if (runningRevision !== targetRevision) throw Error('away');
     if (!to?.connection) throw Error(to ? 'update-site' : 'away');
     // The site relays nothing else before the workstation has answered this on its link.
-    if (op !== 'check' && checked !== key) await call('check', {});
+    if (op !== 'check' && checked !== key) {
+      await call('check', {});
+      return call(op, args);
+    }
     // The site itself waits 30 s at most.
     const answer = await send('/api/v1/phone', {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(35_000), body: JSON.stringify({ op, args }),
@@ -66,13 +69,17 @@ export function phonePanel(doc: Document, send: typeof fetch, changed: () => voi
     const body: { code?: unknown; value?: unknown } | null = await answer.json().catch(() => null);
     signal.throwIfAborted();
     const code = typeof body?.code === 'string' ? body.code : undefined;
-    if (answer.status === 404 || answer.status === 405 || (!code && answer.ok && answer.headers.get('Sentropic-Phone') !== '1')) throw Error('update-site');
-    if (code) throw Error(code === 'changed' && op !== 'share' ? 'notApplied' : screenOf(code) ? code : 'unavailable');
-    if (!answer.ok) throw Error(write ? 'uncertain' : 'unavailable');
-    if (!body || !validValue(op, body.value)) throw Error('unavailable');
-    if (op === 'undo' && (body.value as PhoneValue<'undo'>).removed > (args as PhoneArgs<'undo'>).grants.length) throw Error('unavailable');
+    const unreadable = write ? 'uncertain' : 'unavailable';
+    if (answer.status === 404 || answer.status === 405) throw Error('update-site');
+    if (answer.ok && answer.headers.get('Sentropic-Phone') !== '1') throw Error(write ? unreadable : 'update-site');
+    if (!answer.ok && code) throw Error(code === 'changed' && op !== 'share' ? 'notApplied' : screenOf(code) ? code : 'unavailable');
+    if (!answer.ok || !body || Object.keys(body).length !== 1 || !validValue(op, body.value)) throw Error(unreadable);
+    if (op === 'undo' && (body.value as PhoneValue<'undo'>).removed > (args as PhoneArgs<'undo'>).grants.length) throw Error(unreadable);
     if (runningRevision !== targetRevision) throw Error('away');
-    if (op === 'check') [checked, allowed] = [key, (body.value as PhoneValue<'check'>).allowed];
+    if (op === 'check') {
+      if (key !== at() && target) return call(op, args);
+      if (key === at()) [checked, allowed] = [key, (body.value as PhoneValue<'check'>).allowed];
+    }
     return body.value as PhoneValue<O>;
   }
   function freeze(on: boolean) {
@@ -82,14 +89,14 @@ export function phonePanel(doc: Document, send: typeof fetch, changed: () => voi
   /** One request at a time. A verification opens inside the tap that asks for it. */
   async function run(step: () => Promise<void>, retry: () => void = home, focus = true) {
     if (working) return false;
-    const mine = life, from = runningRevision = targetRevision;
+    const mine = life, startedAt = at(), from = runningRevision = targetRevision;
     held = focus || panel.contains(doc.activeElement);
     freeze(true);
     changed();
     try { await step(); } catch (error) {
       const code = error instanceof Error ? error.message : '';
       // A link replaced meanwhile says nothing of the sign-in: the person stays where they were.
-      if (mine === life && from === targetRevision && (code !== 'signed-out' || at())) refuse(screenOf(code) ?? 'phone.unavailable', retry);
+      if (mine === life && from === targetRevision && (code !== 'signed-out' || startedAt === at())) refuse(screenOf(code) ?? 'phone.unavailable', retry);
     }
     if (mine !== life) return false;
     if (from !== targetRevision) view = undefined;
@@ -225,14 +232,14 @@ export function phonePanel(doc: Document, send: typeof fetch, changed: () => voi
       const before = at(), was = empty;
       [target, empty] = [next, none];
       if (next && lastTarget && next.node !== lastTarget.node) { typed = ''; keeps = false; }
-      if (next && (next.node !== lastTarget?.node || next.connection !== lastTarget?.connection)) targetRevision++;
+      if (next && next.node !== lastTarget?.node) targetRevision++;
       if (next) lastTarget = next;
       station.textContent = next?.station ?? '';
       station.hidden = !station.textContent;
       if (at() !== before) {
         checked = receipt = undefined;
         panel.querySelector('.remote-receipt')?.remove();
-        if (!keeps || (working && runningRevision !== targetRevision)) view = undefined;
+        if (working ? runningRevision !== targetRevision : !keeps) view = undefined;
       }
       if (!target || working) return;
       if (!view) home(); else if (was !== none && view.startsWith('phone.noKey')) noKey();

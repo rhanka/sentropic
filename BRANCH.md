@@ -63,3 +63,4 @@
   - [x] Bind the panel and withdrawal controls to the displayed workstation.
   - [x] Cover panel outcomes and reconnection in the unit suite.
   - [x] Cover the 390 px phone flow in the browser gate.
+  - [x] Preserve same-workstation steps during reconnect and report unreadable write confirmations as uncertain.
