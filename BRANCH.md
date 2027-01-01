@@ -86,10 +86,10 @@
   - [x] Read the active enrollment in the interactive and automatic Remote start paths.
   - [x] Verify isolated enrollment, renewal, and replacement against the in-memory site.
 
-- [ ] **Workstation sign-in by configuration**
+- [x] **Workstation sign-in by configuration**
   - [x] Share the revocation of the grants of a withdrawn client.
   - [x] Write the workstation clients of the configuration when the sign-in service starts.
   - [x] Cover the variable, the rows and a full sign-in (PostgreSQL suites run on GitHub).
   - [x] Build the workstation profile of a site from its own settings, on both servers.
   - [x] Check that the site and its sign-in service agree before showing an address.
-  - [ ] State the values, the order of installation and the way back.
+  - [x] State the values, the order of installation and the way back.

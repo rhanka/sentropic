@@ -84,50 +84,71 @@ activate a pair or grant control. A hold requires fresh human verification.
 Open a new trunk after renewal to use the updated link deadline. Previously
 issued authority remains bounded by the original connection deadline.
 
-## Workstation profile distribution
+## Workstation sign-in and profile
 
-For h2a #1182, export a version 1 profile from the approved configuration.
-Pass a JSON object on standard input with two members.
+`cluster-mesh cluster enroll` signs the workstation in with an OAuth client of its own. Two
+settings describe it, one on each side. They must name the same client.
 
-- `site` contains the non-secret environment map for `readRemoteConfig`, including
-  Secret reference names. Omit server process options and all credential values.
-- `client` contains `clusterId`, integer `revision`, UTC `expiresAt` with milliseconds,
-  `oauthClientId`, HTTPS `audience` and an array of OAuth `scopes`. Use the cluster's
-  registered workstation PKCE client. It must share the browser client's issuer
-  and subject mapping (`sub`) and have its own client ID. Keep Pages separate.
+| | Preproduction | Production |
+| --- | --- | --- |
+| Site | `https://preprod.remote.sent-tech.ca` | `https://remote.sent-tech.ca` |
+| Sign-in service | `https://preprod.auth.sent-tech.ca` | `https://auth.sent-tech.ca` |
+| Site option `REMOTE_WORKSTATION_CLIENT_ID` | `remote-workstation` | `remote-workstation` |
 
-```sh
-make -f packages/remote/Makefile export-remote-profile DOCKER_CONTEXT=kiri API_PORT=9611 UI_PORT=5911 MAILDEV_UI_PORT=1611 ENV=test-remote-enroll < registration.json > remote-profile.json
+`OAUTH_WORKSTATION_CLIENTS_JSON` on the preproduction sign-in service:
+
+```json
+[{"clientId":"remote-workstation","resource":"https://preprod.remote.sent-tech.ca/enrolment/v1"}]
 ```
 
-On success, mount the file at `REMOTE_CLIENT_PROFILE_PATH`. The site verifies its
-binding fields at startup and serves the exact bytes unchanged (including the
-trailing newline) at `GET /enrolment/v1/profile`.
+`OAUTH_WORKSTATION_CLIENTS_JSON` on the production sign-in service:
 
-The workstation command reads this public profile over HTTPS. Run
-`cluster-mesh cluster enroll` for production or
-`cluster-mesh cluster enroll --site <https-origin>` for any other site. For a
-pinned profile, supply `--profile <https-url> --sha256 <64-hex>` with the digest
-obtained out of band.
+```json
+[{"clientId":"remote-workstation","resource":"https://remote.sent-tech.ca/enrolment/v1"}]
+```
 
-The workstation OAuth client must support PKCE S256 with the native loopback
-redirect `http://127.0.0.1/callback` and a port chosen at sign-in time. The issuer
-must issue Bearer access tokens for a profile audience on the Remote origin
-and publish its JWKS.
-The owner approves the enrollment with a passkey on the Remote site.
+For the standalone service, set the site option in the `config.env` of the tier overlay. For the
+single server, set it in the file given to `render.mjs --values`. It holds 1 to 256 printable
+ASCII characters and differs from `REMOTE_OIDC_CLIENT_ID`; otherwise the server refuses to start
+and names the option. Without it, the site publishes no profile.
 
-Register the workstation client at the identity service exactly as follows:
+With the option, `GET /enrolment/v1/profile` serves a version 1 profile built from the site
+settings: the mesh identifier as `clusterId`, subject `sub`, scope `openid` and the audience
+`<public origin>/enrolment/v1`. It expires at the end of the calendar quarter (UTC) after the
+current one, and its revision names that quarter (`20272` is the second quarter of 2027). All
+replicas serve the same bytes within a quarter. The same values verify the workstation sign-in.
+
+Install in this order, in preproduction first:
+
+1. Release the sign-in service with its variable. It writes the client before it listens.
+2. Release the site with its option. Check that `GET /enrolment/v1/profile` answers 200 with the
+   expected `oauthClientId`, `audience` and `issuer`.
+3. Publish cluster-mesh 0.62.0 or later, then run `cluster-mesh cluster enroll --site <https-origin>`
+   (no option for production). Before it shows an address, the command asks the sign-in service
+   whether it accepts this client and resource, and names both if it does not.
+
+From step 2, the site refuses an enrollment that carries no workstation sign-in. Existing links
+keep working. For a pinned profile, supply `--profile <https-url> --sha256 <64-hex>` with the digest
+obtained out of band; the digest changes each quarter.
+
+To go back, use the reverse order:
+
+1. Remove `REMOTE_WORKSTATION_CLIENT_ID` and release the site. The profile answers 404 again.
+2. Set `OAUTH_WORKSTATION_CLIENTS_JSON` to `[]` and release the sign-in service. It disables the
+   client and revokes its grants.
+3. Only then return to earlier images if needed. An earlier sign-in image does not read the variable.
+
+Another issuer must register the client as follows:
 
 - a public client with no secret (`tokenEndpointAuthMethod` `none`);
 - authorization code flow with PKCE (S256) required;
 - the redirect `http://127.0.0.1/callback` without a port (any ephemeral port is accepted);
-- a resource indicator equal to the profile `audience`, copied verbatim (trailing slash included);
+- a resource indicator equal to the profile `audience`, copied verbatim;
+- the same subject mapping (`sub`) as the browser client, and the scope `openid`;
 - no DPoP binding (`dpopBoundAccessTokens` false);
-- an Ed25519 (EdDSA) signing key active at the issuer;
-- the server updated before the client: a site that requires the workstation
-  sign-in at ceremony open refuses an older client that sends no bearer token.
+- Bearer access tokens signed with an active Ed25519 (EdDSA) key published in its JWKS.
 
-Increase the revision for each update. A changed cluster, origin, mesh, tenant,
+The owner approves the enrollment with a passkey on the Remote site. A changed cluster, origin, mesh, tenant,
 issuer, subject mapping, client ID, audience, profile kind or trunk requires a new binding. Never repoint an existing
 binding or trust a pin obtained from the profile download itself.
 
