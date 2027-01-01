@@ -1,17 +1,17 @@
 <script lang="ts">
   import { onDestroy, type Snippet } from 'svelte';
   import { messages } from '../i18n/messages.ts';
-  import { ChatMessage, Collapsible, IconButton } from '@sentropic/design-system-svelte';
+  import { ChatMessage, Collapsible } from '@sentropic/design-system-svelte';
   import MessageActions from '@sentropic/chat-ui/components/MessageActions.svelte';
   import MessageAttachments from '@sentropic/chat-ui/documents/MessageAttachments.svelte';
   import ImageLightbox from '@sentropic/chat-ui/documents/ImageLightbox.svelte';
   import FileIcon from '@lucide/svelte/icons/file';
-  import Square from '@lucide/svelte/icons/square';
-  import Volume from '@lucide/svelte/icons/volume-2';
+  import SpeechControl from '@sentropic/chat-ui/speech/SpeechControl.svelte';
+  import type { Line } from '@sentropic/chat-ui/speech';
   import type { ChatMessage as Turn } from '../ds/contract.ts';
   import type { Locale } from '../i18n/text.ts';
   import type { scrollSurface } from './scroll.ts';
-  import { spoken } from './speech.ts';
+  import { linesOf } from './speech.ts';
   import { words } from './words.ts';
   import Arguments from './Arguments.svelte';
   import AssistantMarkdown from './AssistantMarkdown.svelte';
@@ -25,15 +25,15 @@
     reading?: boolean;
     number?: number;
     /** Reads this answer, or stops. Absent in a browser without speech. */
-    read?: (id: string, text: string) => void;
+    read?: (id: string, lines: readonly Line[]) => void;
   } = $props();
   const content = $derived(turn.blocks.map(block => block.type === 'text' ? block.text : '').join(''));
   const original = $derived(deliveryText ?? content);
   const labels = $derived(words(locale));
   const editLabel = $derived(turn.delivery?.refused ? messages['chat.takeBack'][locale] : labels.edit);
   const answer = $derived(turn.blocks.flatMap(block => block.type === 'text' ? block.text : []).join('\n\n'));
-  const lastText = $derived(read && turn.role === 'assistant' && turn.status === 'completed' && !turn.outcome &&
-    spoken(answer, locale).length ? turn.blocks.findLast(block => block.type === 'text')?.id : undefined);
+  const lines = $derived(read && turn.role === 'assistant' && turn.status === 'completed' && !turn.outcome ? linesOf(answer, locale) : []);
+  const lastText = $derived(lines.length ? turn.blocks.findLast(block => block.type === 'text')?.id : undefined);
   let copied = $state(false);
   let preview = $state<{ src: string; alt: string } | null>(null);
   let feedback = $state('');
@@ -54,10 +54,8 @@
 </script>
 
 {#snippet aloud()}
-  <IconButton size="sm" aria-label={`${reading ? labels.stopReading : labels.read} · ${turn.authorLabel} ${number}`} aria-pressed={reading}
-    onclick={() => read?.(turn.id, answer)}>
-    {#if reading}<Square size={16} fill="currentColor"/>{:else}<Volume size={16}/>{/if}
-  </IconButton>
+  <SpeechControl kind="read" on={reading} label={`${reading ? labels.stopReading : labels.read} · ${turn.authorLabel} ${number}`}
+    onclick={() => read?.(turn.id, lines)}/>
 {/snippet}
 {#if turn.notice}<p>{turn.notice}</p>{/if}
 {#if turn.role === 'user'}

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { flushSync, onMount, tick, untrack } from 'svelte';
-  import { Button, ChatThread } from '@sentropic/design-system-svelte';
+  import { ChatThread } from '@sentropic/design-system-svelte';
   import ChatTimeline from '@sentropic/chat-ui/components/ChatTimeline.svelte';
   import type { ChatTimelineItem } from '@sentropic/chat-ui/components/ChatTimeline.svelte';
   import type { ChatMessage, ThreadProperties } from '../ds/contract.ts';
@@ -11,8 +11,10 @@
   import { controlState, type ControlState } from './controls.ts';
   import { scrollSurface } from './scroll.ts';
   import { sessionChat } from './session.ts';
-  import { speaker, type Speaking } from './speech.ts';
+  import { conversationReader } from './speech.ts';
   import { readAloudVoice } from '@sentropic/cluster-mesh/ui/speech';
+  import SpeechControl from '@sentropic/chat-ui/speech/SpeechControl.svelte';
+  import type { Reading } from '@sentropic/chat-ui/speech';
   import { attach } from './surface.ts';
   import Composer from './Composer.svelte';
   import { words } from './words.ts';
@@ -41,8 +43,8 @@
     .map(({ id }, index) => [id, index + 1])));
   let jumpButton = $state.raw<HTMLButtonElement>();
 
-  let reader = $state.raw<ReturnType<typeof speaker>>();
-  let speech = $state.raw<Speaking>({ missing: false });
+  let reader = $state.raw<ReturnType<typeof conversationReader>>();
+  let speech = $state.raw<Reading>({ missing: false });
   let writing = $state(false);
   let sessionClosed = $state(false);
   let copied = $state('');
@@ -95,7 +97,7 @@
       news = changed;
     });
     const win = log.ownerDocument.defaultView!;
-    reader = speaker(win, readAloudVoice(win), () => props.locale, now => speech = now);
+    reader = conversationReader(win, readAloudVoice(win), () => props.locale, now => speech = now);
     const mount = attach(status, props.terminal, {
       thread: surface.thread,
       composer(parent, commands) {
@@ -196,10 +198,7 @@
         onclick={() => surface?.thread.scrollToLatest({ focus: true })}>{news ? thread.labels.newActivity : thread.labels.latest}</button>
     {/if}
   </div>
-  <div>{#if reader}<div class="reading" class:active={speech.reading !== undefined}>
-      <Button variant="secondary" size="sm" aria-disabled={speech.reading === undefined}
-        onclick={() => { if (speech.reading !== undefined) reader?.stop(); }}>{words(props.locale).stopReading}</Button>
-    </div>{/if}{#if recoveryId === undefined && (doubt || unsure || controls?.back)}{@render recoveryButtons()}{/if}</div>
+  <div>{#if reader}<SpeechControl kind="stop" on={speech.reading !== undefined} label={words(props.locale).stopReading} onclick={reader.stop}/>{/if}{#if recoveryId === undefined && (doubt || unsure || controls?.back)}{@render recoveryButtons()}{/if}</div>
   <p class="note" role="status">{#if controls?.stopNotice}{controls.stopNotice}{#if controls.controlNotice} <span>{messages[controls.controlNotice][props.locale]}</span>{/if}
     {:else if controls?.back === 'copy' && copied}{copied}{:else if partial}{messages['chat.partial'][props.locale]}
     {:else if speech.missing}{words(props.locale).noVoice}{/if}</p>
@@ -261,9 +260,6 @@
     background: var(--st-semantic-surface-default); cursor: pointer; }
   .latest { position: absolute; right: 1rem; bottom: .5rem; }
   .older { align-self: center; }
-  .reading { display: flex; justify-content: center; padding: .25rem; }
-  .reading:not(.active):not(:focus-within) { display: none; }
-  @media (any-pointer: coarse) { .reading :global(.st-button) { min-height: 44px; } }
   .doubt { display: flex; flex-wrap: wrap; }
   .doubt h2 { flex-basis: 100%; font: 600 var(--remote-chat-button) var(--st-font-sans); }
   .doubt button { flex: 1 0 auto; }

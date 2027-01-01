@@ -4,8 +4,7 @@
   import Square from '@lucide/svelte/icons/square';
   import Plus from '@lucide/svelte/icons/plus';
   import Paperclip from '@lucide/svelte/icons/paperclip';
-  import Headphones from '@lucide/svelte/icons/headphones';
-  import { IconButton } from '@sentropic/design-system-svelte';
+  import SpeechControl from '@sentropic/chat-ui/speech/SpeechControl.svelte';
   import ChatComposer from '@sentropic/chat-ui/components/ChatComposer.svelte';
   import ChatComposerActions from '@sentropic/chat-ui/components/ChatComposerActions.svelte';
   import AttachmentBand from '@sentropic/chat-ui/documents/AttachmentBand.svelte';
@@ -149,8 +148,7 @@
           {/if}
         </div>
         {#if handsFree}
-          <IconButton size="sm" aria-label={labels.handsFree} aria-pressed={handsFree.on} variant={handsFree.on ? 'secondary' : 'ghost'}
-            onclick={handsFree.toggle}><Headphones size={16}/></IconButton>
+          <SpeechControl kind="hands-free" label={labels.handsFree} on={handsFree.on} onclick={handsFree.toggle}/>
         {/if}
       </div>
     {/snippet}

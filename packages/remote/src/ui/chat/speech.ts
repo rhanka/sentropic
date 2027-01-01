@@ -1,10 +1,30 @@
+import { answerReader, spoken, type Line, type ReaderHost, type Voice } from '@sentropic/chat-ui/speech';
 import type { ChatMessage } from '../ds/contract.ts';
 import type { Locale } from '../i18n/text.ts';
-import { spoken as spokenParts } from '@sentropic/chat-ui/speech';
 import { markdownParts } from './markdown.ts';
 import { words } from './words.ts';
 
-import type { Line, Voice } from '@sentropic/chat-ui/speech';
+export const linesOf = (text: string, locale: Locale): Line[] => spoken(markdownParts(text), locale);
+
+/** What the shared reader needs to know of a message of Remote. */
+function heard({ id, role, status, outcome, blocks }: ChatMessage, locale: () => Locale) {
+  const text = blocks.findLast(block => block.type === 'text')?.text;
+  return { id, lines: text ? () => linesOf(text, locale()) : undefined, answer: role !== 'assistant' ? undefined
+    : status === 'processing' ? 'writing' as const : status === 'completed' && !outcome ? 'done' as const : 'failed' as const };
+}
+
+export function conversationReader(window: Window, voice: Voice | undefined, locale: () => Locale, changed: ReaderHost['changed']) {
+  let shown: readonly ChatMessage[] = [];
+  const reader = answerReader({ window, voice, changed,
+    phrase: what => ({ text: words(locale())[what === 'waiting' ? 'asks' : 'handsFreeOn'], lang: locale() }),
+    waiting: () => shown.at(-1)?.blocks.findLast(block => block.type === 'permission' &&
+      block.labels.title && !block.chosen && !block.outcome && (block.expiresAt ?? 0) > Date.now())?.id });
+  return reader && { ...reader, follow(next: readonly ChatMessage[], editing: boolean) {
+    shown = next;
+    reader.follow(next.map(message => heard(message, locale)), editing);
+  } };
+}
+
 export interface Speaking {
   /** The answer that is read. Empty for a sentence of the page itself. */
   readonly reading?: string;
@@ -13,7 +33,7 @@ export interface Speaking {
   readonly handsFree?: boolean;
 }
 
-export const spoken = (text: string, page: Locale) => spokenParts(markdownParts(text), page);
+export const spoken = linesOf;
 
 /** Reads with the voices of the device alone. Undefined in a browser that has no speech. */
 export function speaker(win: Window & typeof globalThis, voice: Voice | undefined, page: () => Locale, changed: (now: Speaking) => void) {
@@ -65,7 +85,7 @@ export function speaker(win: Window & typeof globalThis, voice: Voice | undefine
     if (gesture) voice!.stop();
     missing = false;
     automatic = !gesture || !id;
-    queue = spoken(text, page()).map(line => ({ ...line, id }));
+    queue = linesOf(text, page()).map(line => ({ ...line, id }));
     next(gesture);
   }
   function drain() {
