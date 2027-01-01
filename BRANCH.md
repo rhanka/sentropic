@@ -46,7 +46,7 @@
 - [x] **Lot 3 — List, grant and withdrawal (W3)**
   - [x] Phone list, strict batch grant, withdrawal of exact grants.
 - [ ] **Lot 4 — Link (W4)**
-  - [ ] Numbers and permission of a phone.
+  - [x] Numbers and permission of a phone.
   - [ ] Order of a phone: list, share, withdraw.
   - [ ] Dispatch on channel 0, worker guards.
 - [ ] **Lot 5 — Final validation**
