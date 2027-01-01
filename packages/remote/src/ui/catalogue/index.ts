@@ -20,7 +20,7 @@ import { absences } from './absence.ts';
 import { openable, statusLabels, statusSigns, statusTones } from './rows.ts';
 import { markTool } from './pane.ts';
 import { catalogueView } from './view.ts';
-import { draftBook } from '../chat/drafts.ts';
+import { draftBook, sessionDigest, type KeptDrafts } from '../chat/drafts.ts';
 import type { ConversationHandle } from '../chat/contract.ts';
 import { mountShell } from '#remote-shell';
 import type { Shortcut } from '../shell/Shell.svelte.js';
@@ -67,6 +67,8 @@ export interface RemoteOptions {
   onUnlinked?: () => void;
   /** The person stopped everything, and the site does not say yet what became of it: nothing opens before. */
   stopping?: () => boolean;
+  /** Persistent kept drafts for installed apps. */
+  keptDrafts?: KeptDrafts;
 }
 
 const defaultSchedule = (delayMs: number, callback: () => void) => {
@@ -187,7 +189,40 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
   const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
-  const drafts = draftBook((text, from) => giveBack(text, catalogue.source(from)));
+  const drafts = draftBook((text, from) => giveBack(text, catalogue.source(from)), {
+    kept: options.keptDrafts,
+    titleOf: (from) => catalogue.source(from),
+    onHydrate: () => { chat?.changed(); },
+  });
+  const liveRows = new Map<string, Map<string, CatalogueRow>>();
+  const stagedRows = new Map<string, Map<string, CatalogueRow>>();
+  let reconcileSeq = 0;
+  function reconcileKept() {
+    const store = options.keptDrafts;
+    if (!store?.isActive() || !store.list().length) return;
+    const seq = ++reconcileSeq;
+    const entries = [...liveRows.entries()].flatMap(([nodeId, rows]) => [...rows.values()].map((row) => ({ nodeId, row })));
+    const allWhole = liveRows.size > 0 && [...liveRows.keys()].every((nodeId) => catalogue.whole(nodeId));
+    void Promise.all(entries.map(async ({ nodeId, row }) => ({ nodeId, row, digest: await sessionDigest(nodeId, row) })))
+      .then((resolved) => {
+        if (disposed || seq !== reconcileSeq || !store.isActive()) return;
+        const byDigest = new Map(resolved.map((entry) => [entry.digest, entry]));
+        let hydrated = false;
+        let returned = false;
+        for (const record of store.list()) {
+          const match = byDigest.get(record.digest);
+          if (match) {
+            if (drafts.hydrate(match.nodeId, match.row, record)) hydrated = true;
+          } else if (allWhole) {
+            store.remove(record.digest);
+            giveBack(record.text, record.title || t(doc, 'sessions.unnamed'));
+            returned = true;
+          }
+        }
+        if (hydrated) chat?.changed();
+        if (returned) syncPane();
+      });
+  }
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   /** What scrolls around the panel of the phone: the empty page, or the panel itself above the list. */
@@ -483,6 +518,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       stopAt = undefined;
       left = undefined;
       drafts.clear();
+      liveRows.clear();
+      stagedRows.clear();
       closeTerminal();
       phone.clear();
       for (const item of notice.querySelectorAll('.remote-text')) item.remove();
@@ -602,7 +639,21 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             else active?.receive(frame);
           } else if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
             if (!catalogue.receive(frame)) return disconnect();
-            if (frame.t !== 'cat.snapshot.part') {
+            if (frame.t === 'cat.snapshot.part') {
+              const rows = frame.part === 0 ? new Map<string, CatalogueRow>() : (stagedRows.get(frame.nodeId) ?? new Map<string, CatalogueRow>());
+              for (const row of frame.rows) rows.set(row.sid, row);
+              stagedRows.set(frame.nodeId, rows);
+            } else {
+              if (frame.t === 'cat.snapshot.end') {
+                const next = stagedRows.get(frame.nodeId) ?? new Map<string, CatalogueRow>();
+                stagedRows.delete(frame.nodeId);
+                if (!frame.offline || !liveRows.has(frame.nodeId)) liveRows.set(frame.nodeId, next);
+              } else {
+                const rows = new Map(liveRows.get(frame.nodeId) ?? []);
+                for (const id of frame.removes) rows.delete(id);
+                for (const row of frame.upserts) rows.set(row.sid, row);
+                liveRows.set(frame.nodeId, rows);
+              }
               if (activeRow?.nodeId === frame.nodeId && catalogue.away(frame.nodeId)) {
                 // An empty list without a workstation says nothing about the session.
                 active?.hold();
@@ -619,6 +670,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
               }
               // The other sessions that this list has no more, or has under another share.
               drafts.prune(frame.nodeId, (sid) => catalogue.row(frame.nodeId, sid), catalogue.whole(frame.nodeId));
+              reconcileKept();
               syncPane();
               if (!activeRow && !options.stopping?.() && (!lastConnState || serves(lastConnState))) {
                 const repository = catalogue.repository();
@@ -663,6 +715,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       syncPane();
     },
     visibilityChanged() { active?.visibilityChanged(); },
+    hasWaitingText() { return drafts.hasWaiting(); },
+    clearDrafts() {
+      drafts.clear();
+      for (const item of notice.querySelectorAll('.remote-text')) item.remove();
+      syncPane();
+    },
     resumeReconnect() {
       if (!disposed && !ready && !connection) scheduleReconnect();
     },

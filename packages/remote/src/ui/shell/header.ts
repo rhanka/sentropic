@@ -56,6 +56,11 @@ export function siteHeader(root: HTMLElement, options: HeaderOptions) {
       pending = value;
       render();
     },
+    signOutFailed(value: boolean) {
+      if (failed === value) return;
+      failed = value;
+      render();
+    },
     dispose() { disposed = true; closeMenus(); },
   };
 }
