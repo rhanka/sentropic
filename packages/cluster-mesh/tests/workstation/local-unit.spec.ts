@@ -114,7 +114,7 @@ describe('local service sources', () => {
     const portfolio = /\nasync function runPortfolio\([\s\S]*?\n}\n/.exec(textOf('cli.ts'))![0];
     expect(importsOf(portfolio)).toEqual(['../portfolio/index.js']);
     const stop = /\nexport async function disableRemoteModule\([\s\S]*?\n}\n/.exec(textOf('remote-module.ts'))![0];
-    expect(importsOf(stop)).toEqual(['runner-control', 'runner-detached']
+    expect(importsOf(stop)).toEqual(['serving-state', 'runner-control', 'runner-detached']
       .map((name) => `./h2a/runtime/remote-agent/${name}.js`));
     // The switch of `remote` reads the stops that its worker obeys. These three files need nothing but Node built-ins.
     const reads = ['../consent/env.js', '../consent/stop-state.js', './h2a/runtime/identity/durable.js'];
