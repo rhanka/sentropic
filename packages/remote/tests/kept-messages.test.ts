@@ -434,3 +434,30 @@ test('file text waits for the kept write before submit and an attachment receipt
   assert.deepEqual(settled, ['applied']);
   remounted.dispose();
 });
+
+test('a kept write that committed before abort is recorded and broadcast by this window', async (t) => {
+  const backend = createMemoryBackend();
+  const channel = fakeChannel();
+  const store = openKeptStore({ installed: true, backend, channel: channel.create(), now: () => 5_000 });
+  const abort = new AbortController();
+  const drafts = createKeptDrafts({
+    kept: {
+      ...store,
+      async putText(key, value, guard, count, accept, signal) {
+        const result = await store.putText(key, value, guard, count, accept, signal);
+        abort.abort();
+        return result;
+      },
+    },
+    now: () => 5_000,
+    schedule: () => () => {},
+  });
+  t.after(() => { drafts.dispose(); store.close(); });
+  await drafts.sync('person', 90_000);
+  const digest = await sessionDigest('node-1', baseRow);
+  const saved = await drafts.markLeft(digest, 'Already committed', 'Build review', undefined, true, abort.signal);
+  assert.equal(saved, true);
+  assert.equal(drafts.get(digest)?.text, 'Already committed');
+  assert.equal(drafts.hasWaiting(), true);
+  assert.equal(channel.events.some((event) => event.type === 'texts-changed'), true);
+});

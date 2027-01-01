@@ -1150,3 +1150,66 @@ test('the online shell mounts when Web Crypto is unavailable', async (t) => {
   assert.equal(fixture.sockets.length, 1);
   assert.equal(sync.mock.callCount(), 0);
 });
+
+test('an aborted erase or owner sync does not commit late and a hung erase shares one deadline', async (t) => {
+  const fixture = desktopFixture();
+  const backend = createMemoryBackend();
+  const now = () => 5_000;
+  const storage = fixture.window.localStorage as unknown as Storage;
+  const kept = openKeptStore({ installed: true, backend, channel: null, now, storage });
+  const person = await remotePersonMark(sessionOk.tenantId, sessionOk.userId);
+  const synced = await kept.syncOwner({ person, sessionEndsAt: sessionOk.expiresAt });
+  const digest = await sessionDigest('desk', work);
+  await kept.putText('remote-draft:' + digest, {
+    digest, text: 'Stalled erase text', title: work.name, updatedAt: now(), state: 'draft', windowId: 'w1',
+  }, { person, generation: synced!.generation });
+  let eraseCalls = 0;
+  const rawErase = kept.erase;
+  kept.erase = (signal) => { eraseCalls++; return rawErase(signal); };
+  const timers: { delay: number; run: () => void }[] = [];
+  const schedule = (delay: number, run: () => void) => {
+    const entry = { delay, run };
+    timers.push(entry);
+    return () => { const idx = timers.indexOf(entry); if (idx >= 0) timers.splice(idx, 1); };
+  };
+  const fetchImpl: typeof fetch = async (url) => url === '/auth/logout' ? new Response(null, { status: 503 }) : Response.json(sessionOk);
+  const shell = await bootstrapRemoteShell(fixture.root, { ...fixture, fetchImpl, kept, storage, now, schedule });
+  t.after(async () => { shell.dispose(); kept.close(); await fixture.window.happyDOM.close(); });
+
+  const holdErase = Promise.withResolvers<void>();
+  const eraseBlocker = backend.transaction(['owner'], 'readonly', () => holdErase.promise);
+  button(fixture.root, 'Account').click();
+  button(fixture.root, 'Sign out').click();
+  button(signOutGroup(fixture.root), 'Confirm').click();
+  await flow();
+  assert.equal(eraseCalls, 1);
+  assert.deepEqual(timers.map((item) => item.delay), [1_000]);
+  timers.shift()!.run();
+  await flow();
+  assert.equal(timers.length, 0);
+  assert.equal(eraseCalls, 1);
+  holdErase.resolve();
+  await eraseBlocker;
+  await flow();
+  assert.equal(backend.data.texts.size, 1);
+  assert.equal(kept.needsErase(), true);
+
+  const backend2 = createMemoryBackend();
+  const kept2 = openKeptStore({ installed: true, backend: backend2, channel: null, now });
+  const synced2 = await kept2.syncOwner({ person: 'person-a', sessionEndsAt: sessionOk.expiresAt });
+  await kept2.putText('remote-draft:' + digest, {
+    digest, text: 'Keep person A', title: work.name, updatedAt: now(), state: 'draft', windowId: 'w1',
+  }, { person: 'person-a', generation: synced2!.generation });
+  const drafts2 = createKeptDrafts({ kept: kept2, now, schedule: () => () => {} });
+  t.after(() => { drafts2.dispose(); kept2.close(); });
+  const holdSync = Promise.withResolvers<void>();
+  const syncBlocker = backend2.transaction(['owner'], 'readonly', () => holdSync.promise);
+  const abortSync = new AbortController();
+  const syncing = drafts2.sync('person-b', sessionOk.expiresAt, abortSync.signal);
+  abortSync.abort();
+  holdSync.resolve();
+  await syncBlocker;
+  assert.equal(await syncing, null);
+  assert.equal((backend2.data.owner.get('current') as { person: string }).person, 'person-a');
+  assert.equal(backend2.data.texts.size, 1);
+});
