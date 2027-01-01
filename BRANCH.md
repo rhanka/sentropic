@@ -48,7 +48,7 @@
   - [ ] A returned share keeps every right it had.
   - [ ] `autostart` writes the pairing file, for a listed site only.
   - [ ] `autostart` replaces an agent started by hand and reopens Remote after `down`, never after `kill`.
-  - [ ] Service `sentropic-remote`, with commands to stop and remove it.
+  - [x] Service `sentropic-remote`, with commands to stop and remove it.
   - [ ] Permission code: one use, 14 days, stored only.
   - [ ] `status` shows the agent version, its start time, the site and the returned shares.
 - [ ] **Lot 3 — Release 0.60.0 and final validation**

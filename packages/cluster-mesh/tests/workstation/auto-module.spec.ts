@@ -1,12 +1,13 @@
 import { withHandoff } from '../../src/workstation/conversation/handoff.js';
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { runLocalCli } from '../../src/workstation/local/cli.js';
 import { LOCAL_MODULE_READY, ModuleProcess, type ModuleLaunch } from '../../src/workstation/local/module-process.js';
+import { localServicePaths } from '../../src/workstation/local/paths.js';
 import { disableRemoteModule, remoteModule, REMOTE_PAUSED, REMOTE_STANDBY } from '../../src/workstation/local/remote-module.js';
 import { clearRemoteRunnerRecord, readRemoteRunnerRecord, remoteRunnerSocketPath, startRemoteRunnerControlServer, writeRemoteRunnerRecord }
   from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
@@ -68,7 +69,7 @@ function setup() {
     const controller = new AbortController();
     let ready!: (service: LocalService) => void;
     const started = new Promise<LocalService>(resolve => { ready = resolve; });
-    const done = serveLocal({ env, uid, stop: controller.signal, onReady: ready, modules: [remoteModule(env)], spawnModule: spawn });
+    const done = serveLocal({ env, uid, stop: controller.signal, onReady: ready, service: 'remote', spawnModule: spawn });
     try {
       const service = await Promise.race([started, done]);
       if (!service) throw new Error('service did not start');
@@ -85,7 +86,7 @@ it('reports a non-executable host at activation and in service status before spa
   await login(async () => {
     const message = await box.enable();
     const lines: string[] = [];
-    expect(await runLocalCli(['status'], { env, uid, out: line => lines.push(line) })).toBe(0);
+    expect(await runLocalCli(['status', 'remote'], { env, uid, out: line => lines.push(line) })).toBe(0);
     expect(lines).toContainEqual(expect.stringMatching(/^remote: enabled, restarting, .*reason remote-host-missing$/));
     expect(children).toHaveLength(0);
     expect(message).toContain('restarting, reason remote-host-missing');
@@ -113,6 +114,54 @@ it('only a confirmed terminal arms the service, login restarts it independently 
     expect(automaticStartEnabled(env)).toBe(false);
   });
   await login(async () => { expect(children).toHaveLength(2); });
+});
+
+it('runs beside the memory service, which neither starts, lists nor stops Remote', async () => {
+  const { box, children, login, env, uid } = setup();
+  const controller = new AbortController();
+  let listed: string[] = [];
+  const mesh = serveLocal({ env, uid, stop: controller.signal, spawnModule: () => { throw new Error('no module'); },
+    onReady: service => { listed = Object.keys(service.status().modules); } });
+  await vi.waitFor(() => expect(listed).toEqual(['memory', 'messaging']));
+  await login(async service => {
+    await box.enable();
+    expect(Object.keys(service.status().modules)).toEqual(['remote']);
+    expect(children).toHaveLength(1);
+    controller.abort();
+    await mesh;
+    expect(service.status().modules.remote.state).toBe('serving');
+  });
+  const { stateDir } = localServicePaths(env, uid);
+  expect(readdirSync(stateDir).filter(name => name.includes('remote'))).toEqual([]);
+});
+
+it('stopping the unit keeps the switch and the shares; removing it ends both', async () => {
+  const { box, env, uid } = setup();
+  await box.enable();
+  expect(setShareOptIn({ ...box, sid: nativeCatalogueSid('kept'), hostGeneration: 'g', incarnation: 'i' }).ok).toBe(true);
+  const unit = join(env.XDG_CONFIG_HOME, 'systemd/user/sentropic-remote.service');
+  mkdirSync(dirname(unit), { recursive: true });
+  writeFileSync(unit, '');
+  const systemctl = vi.fn(async (_args: readonly string[]) => 0);
+  const run = (word: string) => runLocalCli(['remote', word], { env, uid, out() {}, err() {}, systemctl });
+  expect(await run('stop')).toBe(0);
+  expect(systemctl.mock.calls).toEqual([[['stop', 'sentropic-remote.service']]]);
+  expect(automaticStartEnabled(env)).toBe(true);
+  expect(readShareAllowlist(box)).toMatchObject({ file: { entries: [{}] } });
+
+  // A stop that is not confirmed removes nothing.
+  expect(writeRemoteRunnerRecord(box, { runnerId: 'live', socketPath: '/unused', pid: process.pid })).toBe(true);
+  expect(await run('uninstall')).toBe(1);
+  expect(systemctl).toHaveBeenCalledOnce();
+  expect(existsSync(unit)).toBe(true);
+  clearRemoteRunnerRecord(box);
+
+  expect(await run('uninstall')).toBe(0);
+  expect(systemctl.mock.calls.slice(1)).toEqual([[['disable', '--now', 'sentropic-remote.service']], [['daemon-reload']]]);
+  expect(existsSync(unit)).toBe(false);
+  expect(automaticStartEnabled(env)).toBe(false);
+  expect(readShareAllowlist(box)).toMatchObject({ file: { entries: [] } });
+  expect(await run('other')).toBe(2);
 });
 
 it.each(['crash', 'standby', 'disabled', 'permanent'])('decides the fate of a %s without another supervisor', async cause => {

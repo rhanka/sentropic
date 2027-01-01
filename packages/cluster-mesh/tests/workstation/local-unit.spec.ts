@@ -71,6 +71,30 @@ describe.skipIf(!existsSync(assets))('sentropic-mesh.service', () => {
   });
 });
 
+describe.skipIf(!existsSync(assets))('sentropic-remote.service', () => {
+  const lines = existsSync(assets) ? readFileSync(new URL('local/sentropic-remote.service', assets), 'utf8').split('\n') : [];
+
+  it('runs Remote alone through h2a and never gives up', () => {
+    expect(lines).toEqual(expect.arrayContaining(['ExecStart=/usr/bin/env h2a remote service run', 'Restart=on-failure',
+      'StartLimitIntervalSec=0', 'RestartPreventExitStatus=2 3', 'KillMode=process', 'OOMPolicy=continue', 'WantedBy=default.target']));
+    expect(lines.indexOf('StartLimitIntervalSec=0')).toBeLessThan(lines.indexOf('[Service]'));
+    expect(lines.filter((line) => !line.startsWith('#')).join('\n')).not.toContain('mesh');
+  });
+
+  // It only reads the file: nothing is installed or loaded.
+  it.skipIf(spawnSync('systemd-analyze', ['--version']).status !== 0)('is a unit that systemd accepts', () => {
+    const home = mkdtempSync(join(tmpdir(), 'remote-unit-'));
+    try {
+      const { status, stderr } = spawnSync('systemd-analyze', ['--user', '--recursive-errors=no', 'verify',
+        fileURLToPath(new URL('local/sentropic-remote.service', assets))],
+      { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: home, XDG_CONFIG_HOME: home } });
+      expect([status, stderr]).toEqual([0, '']);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('local service sources', () => {
   const files = readdirSync(sources).filter((name) => name.endsWith('.ts'))
     .map((name) => [name, readFileSync(new URL(name, sources), 'utf8')] as const);
