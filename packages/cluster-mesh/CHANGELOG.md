@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.57.1
+
+- Shared conductor terminals carry the role from the workstation seat in the Remote catalogue, including across conversation changes.
+- After the agent restarts, a conductor whose session already reconnected may appear without its role until the seat is given again.
+- The Comments module supports `@sentropic/comments` 0.6 alongside the previous supported versions.
+- When downgrading to cluster-mesh 0.57.0, downgrade `@sentropic/comments` to 0.5.1 as well.
+
 ## 0.57.0
 
 - The new `./security` entry offers per-account rate limits and suspensions. `admit` returns a permit or a refusal. Hosts can save the permit and report a bad result with `strike`. Database unavailability is retryable after five seconds.

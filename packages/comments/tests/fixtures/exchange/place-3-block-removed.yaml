@@ -1,0 +1,28 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the block was removed in 1.1.
+# Expected: unresolved. The thread stands where the document says that this passage was removed;
+# if the page does not say it, the thread goes to the list of lost places, with label and quote.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.0"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 1e3d3f75-92f5-4e7c-9eaa-9bd9b82cbfc7
+    created: 2027-02-10T09:20:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-c0y0rr"
+      quote: "Dogs may wait near the bench."
+      label: "1. Gate and shed, paragraph 2"
+    messages:
+      - id: a8d4e092-70c6-495d-b81a-f189ef63d357
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-10T09:20:00.000Z
+        rev: 1
+        text: "Please keep this rule."

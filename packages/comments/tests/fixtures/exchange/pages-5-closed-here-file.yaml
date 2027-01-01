@@ -1,0 +1,33 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: an answer written offline, before the thread was closed in Pages.
+# Expected: already there 1, closed here 1, added 0. After a reopening in Pages, the same import adds the answer.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: a44d1bd7-e92a-4051-baa9-ccee6b890e3d
+    created: 2027-03-21T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-y36104"
+      quote: "locks the gate"
+      label: "1. Gate and shed, paragraph 2"
+    messages:
+      - id: 0a6cadee-e0bd-48c2-b687-e99f60c9dc69
+        name: "Tomas K."
+        key: 37271acc-a373-41b8-8b9c-3b1a0afbc5a2
+        created: 2027-03-21T08:00:00.000Z
+        rev: 1
+        text: "With which key?"
+      - id: 11326514-7acc-4846-bf9c-bb53fb6392a4
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-21T09:00:00.000Z
+        rev: 1
+        text: "The one on the hook."

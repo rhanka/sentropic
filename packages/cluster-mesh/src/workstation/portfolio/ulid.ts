@@ -2,6 +2,11 @@ import { randomBytes } from 'node:crypto';
 
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
+/** A stable ULID-shaped identifier from a keyed digest. */
+export function digestUlid(digest: Buffer): string {
+  return Array.from(digest.subarray(0, 26), (byte, index) => ALPHABET[byte % (index === 0 ? 8 : 32)]).join('');
+}
+
 /** 10 characters of time, then 16 random ones. */
 export function createUlid(now = Date.now()): string {
   let time = '';

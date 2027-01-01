@@ -23,6 +23,7 @@ export interface PagesComment {
   principal: string;
   isOwner: boolean;
   attribution?: unknown;
+  choice?: { question: string; options: string[] };
   via?: string;
   createdAt: string;
   editedAt: string | null;

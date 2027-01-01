@@ -1,0 +1,49 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: two answers given on 1.0. In 1.1, the option chosen in the first one says something else, and so does the question answered in the second one.
+# Expected, first thread: exact; "chosen when it said: Yes, in summer", beside the options of 1.1.
+# Expected, second thread: source-changed, words; the question as it was in 1.0, then "Team one". Neither answer counts for an option of 1.1.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.0"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 06b8abc7-f716-48c6-84be-e6bfb1b7a1e0
+    created: 2027-02-19T08:00:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: a093dc96-08ba-4234-954b-176903d82d9d
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-19T08:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-m5c9zr"
+            words: "Yes, in summer"
+  - id: 5cbaea7e-bb9c-466e-846c-b207a73fcb8a
+    created: 2027-02-19T08:10:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-7mfq3e"
+      quote: "Who keeps the spare key?"
+      label: "1. Gate and shed, question 2"
+    messages:
+      - id: 510b1a3a-ac5b-462d-a36a-238975d2dec7
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-02-19T08:10:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-u3j8sl"
+            words: "Team one"

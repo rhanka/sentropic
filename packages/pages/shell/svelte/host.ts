@@ -12,13 +12,19 @@ export const shellFiles = new Map([
   ['/inter-latin-wght-normal.woff2', 'font/woff2'],
   ['/Inter-LICENSE.txt', 'text/plain; charset=utf-8'],
   ['/SENT-logo-squared.svg', 'image/svg+xml'],
+  ['/manifest.webmanifest', 'application/manifest+json'],
+  ['/icon-192.png', 'image/png'],
+  ['/icon-512.png', 'image/png'],
+  ['/icon-512-maskable.png', 'image/png'],
+  ['/apple-touch-icon.png', 'image/png'],
 ]);
+const installFiles = new Set(['/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/icon-512-maskable.png', '/apple-touch-icon.png']);
 
 export function createShell(siteOrigin: string, rawBase: string, mode: 'pg0' | 'v0' = 'pg0', assets?: string) {
   const site = new URL(siteOrigin);
   const rawHost = mode === 'v0' ? site.host : `${rawBase}${site.port ? ':' + site.port : ''}`;
   const rawOrigin = (id: string) => `https://${id}.${rawHost}`;
-  const csp = (id?: string) => `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; frame-src ${id ? rawOrigin(id) : "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
+  const csp = (id?: string) => `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; frame-src ${id ? rawOrigin(id) : "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; manifest-src 'self'`;
 
   function artifactId(host = '', base = site.host): string | undefined {
     const suffix = '.' + base;
@@ -43,6 +49,11 @@ export function createShell(siteOrigin: string, rawBase: string, mode: 'pg0' | '
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sentropic Pages</title>
 <link rel="icon" href="/favicon.ico">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080c10">
+${page ? '' : `<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Pages">`}
 <link rel="stylesheet" href="/shell.css">
 <body data-mode="${page ? 'artifact' : 'site'}"${mode === 'v0' && page ? ` data-artifact-id="${page}"` : ''}${storageKey}>
 <script type="module" src="/shell.js"></script>
@@ -50,7 +61,7 @@ export function createShell(siteOrigin: string, rawBase: string, mode: 'pg0' | '
 </html>`, { headers });
     }
     const type = shellFiles.get(path);
-    if (!type) return;
+    if (!type || (page && installFiles.has(path))) return;
     const bytes = await readFile(join(assets ?? fileURLToPath(build), path));
     return new Response(bytes, { headers: { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff' } });
   }

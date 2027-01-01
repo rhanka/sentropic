@@ -1,0 +1,103 @@
+{
+  "case": "bindDecisions on answers of a page in Pages. The option is found by its id, never by its letter: \"No\" was D in rel-1 and is C in rel-2.",
+  "ledger": {
+    "federation": "garden",
+    "workspaceRef": "elm-street",
+    "currentReleaseId": "rel-2",
+    "requester": { "instance": "shed:helper", "h2aSessionId": "sess-garden-1" },
+    "releases": [
+      { "releaseId": "rel-1", "questions": [
+        { "code": "D1", "questionId": "gdn-xaz5p5", "trackDecisionId": "01JGARDEN0000000000000001", "proof": "claim-ok", "options": [
+          { "code": "A", "optionId": "gdn-t8w2ka" }, { "code": "B", "optionId": "gdn-m5c9zr" },
+          { "code": "C", "optionId": "gdn-p0e7dn" }, { "code": "D", "optionId": "gdn-b4v6qx" } ] } ] },
+      { "releaseId": "rel-2", "questions": [
+        { "code": "D1", "questionId": "gdn-xaz5p5", "trackDecisionId": "01JGARDEN0000000000000001", "proof": "claim-ok", "options": [
+          { "code": "A", "optionId": "gdn-t8w2ka" }, { "code": "B", "optionId": "gdn-m5c9zr" },
+          { "code": "C", "optionId": "gdn-b4v6qx" } ] } ] }
+    ]
+  },
+  "answers": [
+    {
+      "why": "one option, on the current release",
+      "comment": {
+        "commentId": "c-1", "threadId": "t-1", "anchor": "gdn-xaz5p5", "threadReleaseId": "rel-2", "principal": "ada@example.test", "isOwner": true,
+        "attribution": { "variant": "human", "assertionClass": "self-declared", "evidence": "user-account" }, "via": "pages-browser-session",
+        "createdAt": "2027-03-28T08:00:00.000Z", "editedAt": null, "archived": false,
+        "body": "No\n\nSaturday is enough.", "choice": { "question": "gdn-xaz5p5", "options": ["gdn-b4v6qx"] }
+      },
+      "decisions": [
+        { "code": "D1", "optionCode": "C", "questionId": "gdn-xaz5p5", "optionId": "gdn-b4v6qx", "trackDecisionId": "01JGARDEN0000000000000001",
+          "note": "Saturday is enough.", "binding": "bound", "proof": "claim-ok" }
+      ]
+    },
+    {
+      "why": "the current release no longer has the option",
+      "comment": {
+        "commentId": "c-2", "threadId": "t-1", "anchor": "gdn-xaz5p5", "threadReleaseId": "rel-2", "principal": "ada@example.test", "isOwner": true,
+        "attribution": { "variant": "human", "assertionClass": "self-declared", "evidence": "user-account" }, "via": "pages-browser-session",
+        "createdAt": "2027-03-28T08:10:00.000Z", "editedAt": null, "archived": false,
+        "body": "Only the first Friday of the month", "choice": { "question": "gdn-xaz5p5", "options": ["gdn-p0e7dn"] }
+      },
+      "decisions": [
+        { "code": "D1", "optionCode": null, "questionId": null, "optionId": null, "trackDecisionId": null,
+          "note": null, "binding": "unknown-code", "proof": "native-required" }
+      ]
+    },
+    {
+      "why": "the same option as c-1, in a thread opened on the release before",
+      "comment": {
+        "commentId": "c-3", "threadId": "t-0", "anchor": "gdn-xaz5p5", "threadReleaseId": "rel-1", "principal": "ada@example.test", "isOwner": true,
+        "attribution": { "variant": "human", "assertionClass": "self-declared", "evidence": "user-account" }, "via": "pages-browser-session",
+        "createdAt": "2027-02-22T08:00:00.000Z", "editedAt": null, "archived": false,
+        "body": "No", "choice": { "question": "gdn-xaz5p5", "options": ["gdn-b4v6qx"] }
+      },
+      "decisions": [
+        { "code": "D1", "optionCode": null, "questionId": null, "optionId": null, "trackDecisionId": null,
+          "note": null, "binding": "stale-release", "proof": "native-required" }
+      ]
+    },
+    {
+      "why": "two options: the envelope holds one per decision, so none is taken",
+      "comment": {
+        "commentId": "c-4", "threadId": "t-1", "anchor": "gdn-xaz5p5", "threadReleaseId": "rel-2", "principal": "ada@example.test", "isOwner": true,
+        "attribution": { "variant": "human", "assertionClass": "self-declared", "evidence": "user-account" }, "via": "pages-browser-session",
+        "createdAt": "2027-03-28T08:20:00.000Z", "editedAt": null, "archived": false,
+        "body": "Yes, every Friday\nNo", "choice": { "question": "gdn-xaz5p5", "options": ["gdn-t8w2ka", "gdn-b4v6qx"] }
+      },
+      "decisions": [
+        { "code": "D1", "optionCode": null, "questionId": "gdn-xaz5p5", "optionId": null, "trackDecisionId": "01JGARDEN0000000000000001",
+          "note": null, "binding": "unanswered", "proof": "claim-ok" }
+      ]
+    },
+    {
+      "why": "a question that the ledger does not know: an answer, not a decision",
+      "comment": {
+        "commentId": "c-5", "threadId": "t-2", "anchor": "gdn-7mfq3e", "threadReleaseId": "rel-2", "principal": "ada@example.test", "isOwner": true,
+        "attribution": { "variant": "human", "assertionClass": "self-declared", "evidence": "user-account" }, "via": "pages-browser-session",
+        "createdAt": "2027-03-28T08:30:00.000Z", "editedAt": null, "archived": false,
+        "body": "Team one", "choice": { "question": "gdn-7mfq3e", "options": ["gdn-u3j8sl"] }
+      },
+      "decisions": []
+    },
+    {
+      "why": "an imported option, whoever imported it",
+      "comment": {
+        "commentId": "c-6", "threadId": "t-3", "anchor": "gdn-xaz5p5", "threadReleaseId": "rel-2", "principal": "ada@example.test", "isOwner": false,
+        "attribution": { "variant": "unknown", "classification": "comments-exchange-v1" }, "via": "pages-import",
+        "createdAt": "2027-03-27T09:00:00.000Z", "editedAt": null, "archived": false,
+        "body": "No", "choice": { "question": "gdn-xaz5p5", "options": ["gdn-b4v6qx"] }
+      },
+      "decisions": []
+    },
+    {
+      "why": "an imported line that names an option by its letter",
+      "comment": {
+        "commentId": "c-7", "threadId": "t-3", "anchor": "gdn-xaz5p5", "threadReleaseId": "rel-2", "principal": "ada@example.test", "isOwner": false,
+        "attribution": { "variant": "unknown", "classification": "comments-exchange-v1" }, "via": "pages-import",
+        "createdAt": "2027-03-27T09:01:00.000Z", "editedAt": null, "archived": false,
+        "body": "D1 C"
+      },
+      "decisions": []
+    }
+  ]
+}

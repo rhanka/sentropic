@@ -1,0 +1,50 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: Mina answered on 1.0, then on 1.1, in another thread. The answer on 1.0 was edited last, in an old copy.
+# Expected: the panel shows one question. The answer of Mina is "No": it was given on the version that is open. The one of 1.0 stands below it, with its version.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 8e70054c-6ca1-4528-a2d7-7906e5fd9d79
+    created: 2027-02-20T08:00:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: ee1a5b39-87a4-4ab1-be27-6b10966c9307
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-20T08:00:00.000Z
+        rev: 2
+        edited: 2027-03-25T07:00:00.000Z
+        choice:
+          - id: "gdn-t8w2ka"
+            words: "Yes, every Friday"
+        text: "I can open."
+  - id: eae59bd3-a28e-4ca1-9181-5c2aebcc69af
+    created: 2027-03-24T07:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: abe2e0e0-aba2-4b11-b04e-a33f15ecc7d7
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-24T07:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-b4v6qx"
+            words: "No"

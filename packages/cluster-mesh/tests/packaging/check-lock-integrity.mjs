@@ -3,10 +3,10 @@
 //   refresh <working-lock> <committed-lock> <package.json> <siblings-dir>
 //       write the committed lock from a provisional install: sibling-sourced entries get the registry
 //       `resolved` URL and the sha512 of the sibling bytes (a sibling absent or at another version in the working
-//       lock is an error and nothing is written); the candidate keeps no integrity
+//       lock is an error and nothing is written); local candidate pins keep no build-specific integrity
 //   siblings <committed-lock> <siblings-dir> [working-lock]
-//       train siblings match the committed registry entry; the provisional artifacts candidate
-//       matches the working file entry's version and integrity, preserving its published baseline
+//       train siblings match the committed registry entry; provisional Artifacts and Comments candidates
+//       match the working file entry's version and integrity
 //   registry <committed-lock> [required...]
 //       after publication: registry dist.tarball and dist.integrity of each published train package must equal the
 //       lock `resolved` and `integrity`; a required package (its publish job succeeded in this run) must be on the
@@ -17,6 +17,7 @@ import { readIndex } from './siblings.mjs';
 const REGISTRY = 'https://registry.npmjs.org';
 const TRAIN = ['@sentropic/llm-mesh', '@sentropic/llm-gateway'];
 const CANDIDATE = '@sentropic/cluster-mesh';
+const COMMENTS = '@sentropic/comments';
 // Lookup base and retry budget; overridable for the unit tests only (lock `resolved` always names REGISTRY).
 const LOOKUP_REGISTRY = process.env.CLUSTER_MESH_REGISTRY_LOOKUP_URL ?? REGISTRY;
 const RETRIES = Number(process.env.CLUSTER_MESH_REGISTRY_RETRIES ?? 18);
@@ -34,6 +35,17 @@ function refresh(workingLock, committedLock, packageJson, siblingsDir) {
   const lock = readJson(workingLock);
   const manifest = readJson(packageJson);
   delete lock.packages[`node_modules/${CANDIDATE}`].integrity;
+  const commentsSpec = manifest.dependencies[COMMENTS];
+  const packedComments = commentsSpec?.startsWith('file:');
+  if (packedComments) {
+    const entry = lock.packages[`node_modules/${COMMENTS}`];
+    if (commentsSpec !== `file:../sentropic-comments-${entry?.version}.tgz`) {
+      error(`${COMMENTS}: working lock version does not match ${commentsSpec}`);
+    } else {
+      entry.resolved = commentsSpec;
+      delete entry.integrity;
+    }
+  }
   lock.packages[''].dependencies = { ...manifest.dependencies };
   for (const sibling of readIndex(siblingsDir)) {
     if (sibling.name === CANDIDATE) continue;
@@ -42,8 +54,10 @@ function refresh(workingLock, committedLock, packageJson, siblingsDir) {
       error(`${sibling.name}@${sibling.version} is a sibling but the working lock pins ${entry?.version ?? 'nothing'}`);
       continue;
     }
-    entry.resolved = tarballUrl(sibling.name, sibling.version);
-    entry.integrity = sibling.integrity;
+    if (sibling.name !== COMMENTS || !packedComments) {
+      entry.resolved = tarballUrl(sibling.name, sibling.version);
+      entry.integrity = sibling.integrity;
+    }
   }
   const text = `${JSON.stringify(lock, null, 2)}\n`;
   if (text.includes('"file:/')) error('refreshed lock still references an absolute file: path');
@@ -55,7 +69,8 @@ function siblings(committedLock, siblingsDir, workingLock) {
   const working = workingLock === undefined ? undefined : readJson(workingLock);
   for (const sibling of readIndex(siblingsDir)) {
     if (sibling.name === CANDIDATE) continue;
-    const provisional = sibling.name === '@sentropic/artifacts';
+    const provisional = sibling.name === '@sentropic/artifacts' || (sibling.name === COMMENTS
+      && lock.packages[`node_modules/${COMMENTS}`]?.resolved?.startsWith('file:'));
     if (provisional && !working) {
       error(`${sibling.name}: provisional candidate requires the installed working lock`);
       continue;

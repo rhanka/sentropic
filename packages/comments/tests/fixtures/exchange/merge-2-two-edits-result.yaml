@@ -1,0 +1,27 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Result: same counter, so the later date is kept. The check screen shows both texts: different 1.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 2325523e-8a20-47b8-95d4-72555b1142d1
+    created: 2027-03-10T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-xc08to"
+      quote: "every Saturday morning"
+      label: "2. Compost, paragraph 1"
+    messages:
+      - id: 2e77f3de-9a3f-41bd-9db7-0af3d2a6c81d
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-10T08:00:00.000Z
+        rev: 2
+        edited: 2027-03-10T09:05:00.000Z
+        text: "I can come at ten."

@@ -1,0 +1,29 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: an answer given on 1.0. The question has not changed; version 1.1 no longer has the chosen option.
+# Expected: the thread stands on its question (exact). The option is gone: "option removed", with its words and version 1.0. It counts for no option of 1.1: Tomas has not answered there.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.0"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 5a1c2e50-6e52-4188-8455-493654b30972
+    created: 2027-02-18T08:00:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: 009087da-8c18-421c-b042-237bc67a9926
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-02-18T08:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-p0e7dn"
+            words: "Only the first Friday of the month"

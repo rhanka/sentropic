@@ -1,0 +1,28 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: a comment on a question, imported into a page made for visitors, which does not have this question.
+# Expected: without a place here 1, left out unless the person ticks it; added 0.
+# Its quote could show every reader of the page words that this edition leaves out.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 8f75950d-efe8-4016-9d9a-4b6250a877ac
+    created: 2027-03-22T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-k4fgka"
+      quote: "May we throw away the seeds of the old committee?"
+      label: "3. Seeds, question 1"
+    messages:
+      - id: cc5848f0-9315-427d-95a1-6efd1848bbf0
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-03-22T08:00:00.000Z
+        rev: 1
+        text: "Not without asking."

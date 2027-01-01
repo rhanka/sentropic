@@ -18,7 +18,8 @@ const code = (shown: string) => /exactly: (\S+)/.exec(shown)![1]!;
 it('shows the names, and records the yes for the typed code', async () => {
   const tty = terminal(code);
   expect(await allowNames(record, () => tty, now)).toEqual({ ...record, namesAllowedAt: now.toISOString() });
-  expect(tty.shown()).toContain('Maps: atlas (conductor)');
+  expect(tty.shown()).toContain('Maps: atlas\n');
+  expect(tty.shown()).toContain('The workstation checks which shared session conducts each repository.');
   expect(tty.shown()).not.toMatch(/private|talk-1/);
   expect(tty.flushTypeAhead).toHaveBeenCalled();
   expect(tty.close).toHaveBeenCalled();
