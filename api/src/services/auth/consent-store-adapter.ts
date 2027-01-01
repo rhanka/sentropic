@@ -176,7 +176,8 @@ const readEvidence = (scopes: string[]): AgreementEvidence[] => {
       const item = JSON.parse(scope.slice(evidencePrefix.length)) as AgreementEvidence | null;
       if (item && (item.resource === null || typeof item.resource === 'string') &&
           typeof item.agreedAt === 'string' && Array.isArray(item.returnUris) && Array.isArray(item.scopes) &&
-          [...item.returnUris, ...item.scopes].every(value => typeof value === 'string')) {
+          [...item.returnUris, ...item.scopes].every(value => typeof value === 'string') &&
+          (item.agreedAt === '' ? !item.returnUris.length && !item.scopes.length : Number.isFinite(Date.parse(item.agreedAt)))) {
         latest.set(item.resource, item);
       }
     } catch {

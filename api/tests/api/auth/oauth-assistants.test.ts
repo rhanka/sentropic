@@ -318,7 +318,9 @@ it('reads product and plain approvals together and skips malformed agreement ent
   const filter = and(eq(oauthConsents.clientId, id), eq(oauthConsents.userId, user.id));
   const [row] = await db.select().from(oauthConsents).where(filter);
   await db.update(oauthConsents).set({ scopes: [...row.scopes, 'agreement {', 'agreement null',
-    'agreement ' + JSON.stringify({ resource: PAGES, agreedAt: new Date().toISOString() })] }).where(filter);
+    'agreement ' + JSON.stringify({ resource: PAGES, agreedAt: new Date().toISOString() }),
+    'agreement ' + JSON.stringify({ resource: PAGES, agreedAt: 'invalid date', returnUris: [], scopes: [] }),
+  ] }).where(filter);
   await verify();
   await runCmIdentityWrite(async transaction => {
     const connections = createOAuthConnectionsStore(transaction);
