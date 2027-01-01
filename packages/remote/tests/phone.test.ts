@@ -93,7 +93,7 @@ test('the broker binds a phone check to the verified browser and the one admitte
   const trunk = broker.connectTrunk(attachment, { ...socket, write: frame => { trunkFrames.push(frame); return true; } }, () => true);
   assert.ok(trunk);
   browser.receive({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 32, sendLimitBytes: 256 * 1024 });
-  trunk.receive({ t: 'cat.snapshot.end', ch: 1, catSeq: 1, snapId: 'initial', partCount: 0, totalRows: 0, truncatedRows: 0, nodeId });
+  trunk.receive({ v: 1, s: 1, t: 'cat.snapshot.end', ch: 1, catSeq: 1, snapId: 'initial', partCount: 0, totalRows: 0, truncatedRows: 0, nodeId }, 170);
   const call = (who = session, op: 'check' | 'list' = 'check') => broker.phone(who, conn.phone!, nodeId, { op, args: {} }, new AbortController().signal);
   assert.deepEqual(await call({ ...session, siteSessionId: 'different' }), { code: 'signed-out' });
   assert.deepEqual(await call({ ...session, passkeyVerified: false }), { code: 'login' });
@@ -103,8 +103,8 @@ test('the broker binds a phone check to the verified browser and the one admitte
   assert.ok(frame);
   assert.deepEqual(await call(), { code: 'busy' });
   const reply = { t: 'x-phone-result', ch: 0, q: frame.q, body: { op: 'check', value: { allowed: false } } } as const;
-  trunk.receive({ ...reply, q: 'c53ae880-1185-462b-80be-fd4a865ebe88' }, 100);
-  trunk.receive(reply, 8193);
+  trunk.receive({ ...reply, q: 'c53ae880-1185-462b-80be-fd4a865ebe88', body: { op: 'check', code: 'blocked' } }, 100);
+  trunk.receive({ ...reply, body: { op: 'check', code: 'blocked' } }, 8193);
   trunk.receive(reply, 100);
   trunk.receive({ ...reply, body: { op: 'check', code: 'blocked' } }, 100);
   assert.deepEqual(await pending, { value: { allowed: false } });
