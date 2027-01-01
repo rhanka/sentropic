@@ -1407,6 +1407,8 @@ Connect with your Mistral subscription using `stp login` or `/login` in stp.
 For an API key, use the hidden prompt in `stp key` or `/key`.
 Use `stp models` or `/model` to see which Mistral models are ready.
 
+stp needs four optional peers of cluster-mesh: `@sentropic/chat-core`, `@sentropic/llm-mesh`, `@sentropic/llm-gateway` and `@sentropic/bash`. They stay optional because a server host of cluster-mesh installs only the ones it uses, and must share one llm-mesh copy with its gateway. When some are missing or too old, stp names all of them at start and prints the `npm install` command with exact versions. Without bash alone, it goes on without its shell. The oldest versions it accepts are in `stpPeers`, in the manifest.
+
 Launch stp with `h2a run stp`. The detached llm-gateway service uses an encrypted keyring under the stp state directory and stays up while any stp client or request is active. The service shuts down after the configured idle period once both are gone.
 
 The pane's bash tool reads the workspace and runs without network access. In auto mode a script that exits with zero saves up to 32 changes: text files, moves, deletions and new folders; a script that fails saves nothing. Elsewhere, and for turns that the owner did not type, its writes are dropped at the end of each call. Use the Git tool for repository history. The pane records tool results in the session journal.

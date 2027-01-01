@@ -42,8 +42,8 @@
   - [x] Reproduce a second read that fails after a good one, then correct it.
 - [x] **Lot 3 — Progress of `accounts refresh`**
   - [x] Print each tool as soon as it is read, with the tools still being read.
-- [ ] **Lot 4 — Packages of stp**
-  - [ ] Keep them optional peers; check them all once at start.
+- [x] **Lot 4 — Packages of stp**
+  - [x] Keep them optional peers; check them all once at start.
 - [ ] **Lot 5 — Final validation**
   - [ ] Type checks, unit suites and packaging suites green on GitHub.
   - [ ] Version, pins and locks set by the conductor.
