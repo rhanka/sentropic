@@ -5,8 +5,10 @@ import { dirname, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { saveEnrolmentRecord } from '../../src/workstation/enrolment-client/enrolment-record.js';
 import { REMOTE_PAUSED } from '../../src/workstation/local/remote-module.js';
-import { readRemoteSetting } from '../../src/workstation/local/remote-setting.js';
+import { armRemote, readRemoteSetting } from '../../src/workstation/local/remote-setting.js';
 import { enableRemoteAutoStart, prepareAutomaticStart } from '../../src/workstation/local/h2a/runtime/remote-agent/auto-start.js';
+import { automaticPairing } from '../../src/workstation/local/h2a/runtime/remote-agent/auto-pairing.js';
+import { resolveRemoteUpPaths } from '../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
 import { disableRemoteControlServing, enableRemoteControlServing, readRemoteControlServingState }
   from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { clearRemoteRunnerRecord, writeRemoteRunnerRecord } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
@@ -17,6 +19,20 @@ import { resolveShareAllowlistFilePath, setShareOptIn } from '../../src/workstat
 import { nativeCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
 import { readRemoteControlStatus, remoteControlStatusLine } from '../../src/workstation/local/h2a/runtime/remote-agent/status.js';
 import { day, epoch, pairedBox, sample, SITE } from './fixtures/auto-start.js';
+
+it('starts the worker from an active enrollment for a site outside the built-in list', async () => {
+  const { env, root, configDir, record } = pairedBox();
+  const publicOrigin = 'https://remote.enterprise.example.test';
+  saveEnrolmentRecord(configDir, { ...record, meshId: 'enterprise', publicOrigin }, null);
+  const choice = { root, configDir, clusterId: record.clusterId };
+  const { pairing } = automaticPairing(choice, env);
+  const armed = armRemote(env, () => ({ ...choice, pairing }));
+  const started = await prepareAutomaticStart({ ...env, SENTROPIC_REMOTE_START: armed.id }, sample());
+  expect(started).toMatchObject({ env: { H2A_REMOTE_ENDPOINT: 'wss://remote.enterprise.example.test/trunk/v1' } });
+  if ('exit' in started) throw new Error(started.reason);
+  expect(resolveRemoteUpPaths({ ...started, env: { ...started.env, H2A_REMOTE_ENDPOINT: 'wss://wrong.example.test/trunk/v1' } }))
+    .toMatchObject({ ok: false, reason: 'endpoint-not-trusted' });
+});
 
 it('starts off and requires both a local terminal and the typed confirmation', async () => {
   const { env, tty, choice, setting } = pairedBox();

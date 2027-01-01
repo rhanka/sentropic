@@ -75,9 +75,9 @@ export function nodePublicKeyObject(identity: Pick<NodeKeyIdentity, 'publicKeyPe
 export function saveEnrolmentRecord(
   stateRootDir: string,
   record: StoredEnrolmentRecord,
-  clusterId = record.clusterId,
+  clusterId: string | null = record.clusterId,
 ): string {
-  const path = resolveEnrolmentRecordPath(stateRootDir, clusterId);
+  const path = resolveEnrolmentRecordPath(stateRootDir, clusterId ?? undefined);
   writeAtomicSecretFile(path, `${JSON.stringify(record, null, 2)}\n`);
   return path;
 }

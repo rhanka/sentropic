@@ -56,6 +56,8 @@ function renewalVersion(paired?: string, current?: string): string {
   const running = current && version.exec(current);
   // All pairings without a recorded version used the bare package version sent by cluster-mesh 0.48.4.
   if (paired === undefined && current && running?.[1] === 'h2a') return current.slice('h2a/'.length);
+  // The Remote worker may be hosted by h2a, but it renews the cluster-mesh client's enrolment.
+  if (paired && previous?.[1] === 'cluster-mesh' && running?.[1] !== 'cluster-mesh') return paired;
   // Only h2a also reports bare versions. The site includes the prefix in its family.
   if (paired && previous && running && (previous[1] ?? 'h2a') === (running[1] ?? 'h2a')) {
     if (previous[1] !== running[1] || previous[2] !== running[2]) return paired;
