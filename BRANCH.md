@@ -87,3 +87,12 @@ Keep submitted Pages comments on the installed device until the server confirms 
   - [x] Verify scope via `harness check scope`.
   - [ ] Push `feat/pages-kept-comments` and open draft PR targeting `feat/remote-phone`.
   - [ ] Record CI run number and report in `BUILD-1-OUT.md`.
+
+- [ ] **Lot 6 — Increment 1 review**
+  - [x] Share the server person mark and exercise both admission checks.
+  - [ ] Report and retry kept erasure and open existing storage without creating it in a tab.
+  - [ ] Keep the reader current after an account read and reuse the online retry path for an outstanding draft.
+  - [ ] Adopt current generations, persist all request bodies before sending, and handle receipts and refusals.
+  - [ ] Group waiting comments and restore focus after dismissing sign-out confirmation.
+  - [ ] Cover the reviewed cases through the Pages unit and browser suites.
+  - [ ] Push the corrections and dispatch CI for the corrected head.

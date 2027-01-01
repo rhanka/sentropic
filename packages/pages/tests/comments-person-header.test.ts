@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage } from 'node:http';
 import { test } from 'node:test';
+import { createKeyMutex } from '@sentropic/artifacts/server/ports';
 import type { SiteActor } from '../server/ports.ts';
-import { createSiteRouter, personMark } from '../server/router.ts';
+import { createSiteRouter } from '../server/router.ts';
+import { openPagesComments, personMark } from '../server/comments/comments.ts';
 import { principalOf } from '../server/v1/sharing.ts';
 
 const origin = 'https://preprod.pages.sent-tech.ca';
@@ -56,8 +58,9 @@ function harness(initialActor: SiteActor | null) {
       readOnly: false,
       uploadAttemptsPerHour: 10,
       lookupAttemptsPerHour: 10,
-      objectPrefix: 'test',
-      rawBase: 'preprod.pages.sent-tech.ca',
+      grantConsent: async () => {},
+      hasRelease: async () => true,
+      pageWrites: createKeyMutex(),
       pages: {} as never,
       reader: {} as never,
       tickets: {} as never,
@@ -117,4 +120,24 @@ test('a comment request with the mark of another person is refused before any wr
   const signedOut = await call('POST', `/api/comments/${pageId}/`, { ...sameOrigin, 'x-pages-person': markBob });
   assert.equal(signedOut.status, 401);
   assert.equal(calls(), 2);
+});
+
+test('the comments mount checks the person before entering the page write context', async (t) => {
+  const actor = actorOf('bob');
+  let entered = false;
+  const comments = openPagesComments({
+    PAGES_COMMENTS: 'on', DATABASE_URL: 'postgres://127.0.0.1:1/pages', COMMENTS_CURSOR_KEY: '03'.repeat(32),
+  }, {} as never, { readOnly: true, authority: {
+    open: async () => ({
+      principal: principalOf(actor), consented: true,
+      withContext: () => { entered = true; throw new Error('unexpected write context'); },
+    }),
+  } as never });
+  t.after(() => comments.close());
+  const path = `/api/comments/${pageId}/`;
+  const req = fakeRequest('POST', { 'x-pages-person': personMark(principalOf(actorOf('alice'))) });
+  const response = await comments.route({ req, path, target: path, origin }, actor);
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { code: 'person_mismatch' });
+  assert.equal(entered, false);
 });

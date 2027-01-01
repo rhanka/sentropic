@@ -21,6 +21,9 @@ import { monotonicClock, type PageWrites } from './page-writes.ts';
 import type { FollowDisplay } from '../v1/follow-service.ts';
 import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION, originOf, sameCommentText } from '../../core/src/review/origin.ts';
 
+export const personMark = (principal: string) =>
+  createHash('sha256').update('pages-header/v1:' + principal).digest('hex').slice(0, 16);
+
 // CP0 D5: ten frozen bounds, at or above the internal work profile.
 export const COMMENTS_CAPACITY: CapacityDescriptor = Object.freeze({
   body: { limit: 8192, unit: 'utf8-bytes' }, segment: { limit: 8192, unit: 'utf8-bytes' },
@@ -350,7 +353,7 @@ export function openPagesComments<Actor>(
     if (!page || !authority) return commentsMissing();
     const claimed = request.req.headers['x-pages-person'];
     if (claimed !== undefined) {
-      const expected = createHash('sha256').update('pages-header/v1:' + page.principal).digest('hex').slice(0, 16);
+      const expected = personMark(page.principal);
       if (typeof claimed !== 'string' || claimed !== expected) return Response.json({ code: 'person_mismatch' }, { status: 403 });
     }
     if (!page.consented) return Response.json({ code: 'forbidden' }, { status: 403 });

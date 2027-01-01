@@ -26,7 +26,7 @@ import { MAX_PREFIX, parseHeadPrefix } from './head-prefix.ts';
 import { type Body, DownloadError, type Insertion, insertedBody, primedBody, StreamedResponse, webBody } from './stream.ts';
 import { ZIP_LIMITS } from './adapters/zip.ts';
 import { createBodyAdmission, type BodyAdmission, jsonExcess, largeBodyBytes, maxInlineBytes, maxJsonValues, maxTextBytes } from './body-admission.ts';
-import type { PagesComments } from './comments/comments.ts';
+import { personMark, type PagesComments } from './comments/comments.ts';
 import type { McpAuth } from '@sentropic/mcp-auth';
 import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost, type ReadJson } from './v1/artifact-routes.ts';
 import { readerLinkScript } from './reader-links.ts';
@@ -104,8 +104,6 @@ const errorResponse = (status: number, code: string) => Response.json({ code }, 
 const notFound = () => errorResponse(404, 'not_found');
 
 /** 16-character mark of a signed-in person, shared by the page header and comment requests. */
-export const personMark = (principal: string) =>
-  createHash('sha256').update('pages-header/v1:' + principal).digest('hex').slice(0, 16);
 
 /** Machine-readable v1 consent-grant outcome mapped to its HTTP status+code. */
 export function readerGrantResponse(result: ReaderGrantResult): Response {
