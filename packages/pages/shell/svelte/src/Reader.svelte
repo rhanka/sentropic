@@ -11,7 +11,8 @@
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
   import { locale, translate } from './locale.ts';
   import { controlReaderBridge, type ReaderBridge } from './reader-bridge.ts';
-  import { CommentsRequestError, fetchCommentsContext, openReaderComments, retryCommentRead, type ReaderComments, type ReaderRow } from './reader-comments.ts';
+  import { CommentsRequestError, fetchCommentsContext, openReaderComments, retryCommentRead, type PreparedComment, type ReaderComments, type ReaderRow } from './reader-comments.ts';
+  import type { CommentOutbox } from './outbox.ts';
   import { createCommentsWait } from './reader-comments-wait.ts';
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
   import { createReaderFollow, normalizeFollow, normalizeWrites, type ReaderFollow, type ReaderFollowState } from './reader-follow.ts';
@@ -30,7 +31,8 @@
 
   let { gate = $bindable(), accountReady, onLegacyAccount, panelOpen = $bindable(false),
     openThreadCount = $bindable<number | null | 'unavailable'>(null),
-    headerPinned = true, headerHidden = false, standalone = false, onHeaderRequest, headerRequired = $bindable(false) }: {
+    headerPinned = true, headerHidden = false, standalone = false, onHeaderRequest, headerRequired = $bindable(false),
+    outbox, onUnauthorized, onPersonChanged }: {
     gate?: ReaderGate;
     headerPinned?: boolean;
     headerHidden?: boolean;
@@ -39,6 +41,9 @@
     headerRequired?: boolean;
     onLegacyAccount: (account: Account) => void;
     accountReady: ReturnType<typeof siteLogin.siteAccount>;
+    outbox?: CommentOutbox;
+    onUnauthorized?: () => void;
+    onPersonChanged?: () => void;
     // Shell-held panel request (the header « Commentaires » button opens the
     // panel through this binding; picking a thread or closing the panel
     // writes back through it).
@@ -485,6 +490,7 @@
           renewalFailed(pageError(cause, renewError));
           return;
         }
+        if (requestStatus(cause) === 401) onUnauthorized?.();
         resetReview();
         reading = false;
         gate = undefined;
@@ -512,6 +518,7 @@
           focusKey = undefined;
           retryDrafts.clear();
           resetReview();
+          onPersonChanged?.();
         }
         openRelease(artifactId, access);
       }
@@ -642,6 +649,7 @@
       if (awaited()) {
         commentError = commentsLoadError(cause);
         commentErrorSignIn = cause instanceof CommentsRequestError && cause.status === 401;
+        if (commentErrorSignIn) onUnauthorized?.();
         commentsFailed = true;
         retryComments = reloadComments;
       }
@@ -760,9 +768,29 @@
     try { await writeComment(run); } finally { writing -= 1; }
   }
 
+  export function refreshComments(sentPageId?: string) {
+    const currentPageId = gate?.artifactId ?? artifactId;
+    if (sentPageId && currentPageId && sentPageId !== currentPageId) return;
+    if (commentsClient && !disposed) void reloadComments();
+  }
+
+  async function sendThroughOutbox(prepare: () => Promise<PreparedComment> | PreparedComment, fallback: () => Promise<void | ReaderRow>) {
+    if (!outbox?.isInstalled() || !account?.person) return sendNew(fallback);
+    writing += 1;
+    try {
+      let prepared: PreparedComment;
+      try { prepared = await prepare(); } catch (cause) { throw new Error(commentsWriteError(cause, 'post')); }
+      const outcome = await outbox.enqueueAndSend(prepared, gate?.page?.title ?? '');
+      if (outcome === 'fallback') { await writeComment(fallback); return; }
+      if (outcome === 'stale') throw new Error(commentsWriteError(new CommentsRequestError(401), 'post'));
+      if (outcome === 'sent' && !disposed) await reloadComments();
+    } finally { writing -= 1; }
+  }
+
   function createComment(payload: CommentLayerCreatePayload) {
     const client = commentsClient;
-    return sendNew(() => client ? client.create(payload) : missingClient());
+    if (!client) return sendNew(missingClient);
+    return sendThroughOutbox(() => client.prepareCreate(payload), () => client.create(payload));
   }
 
   function replyComment(threadId: string, body: string) {
@@ -770,10 +798,17 @@
     // Just after a new version the field is usable before its listing
     // arrives: the client does not know the thread yet, so list first
     // instead of failing the reply with a spurious error.
-    return sendNew(async () => {
-      if (!commentsListed) await reloadComments();
-      return client ? client.reply(threadId, body) : missingClient();
-    });
+    return sendThroughOutbox(
+      async () => {
+        if (!commentsListed) await reloadComments();
+        if (!client) throw new CommentsRequestError(503);
+        return client.prepareReply(threadId, body);
+      },
+      async () => {
+        if (!commentsListed) await reloadComments();
+        return client ? client.reply(threadId, body) : missingClient();
+      },
+    );
   }
 
   function editComment(commentId: string, body: string) {
@@ -929,11 +964,13 @@
       const awaited = () => !disposed && generation === reviewGeneration && turn === lastOpening;
       expectComments(openComments);
       try {
-        const context = await retryCommentRead(() => fetchCommentsContext(id, access.releaseId), awaited);
+        const context = await retryCommentRead(() => fetchCommentsContext(id, access.releaseId, account?.person), awaited);
         if (!awaited()) return;
         if (context.releaseId === access.releaseId) {
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
-          commentsClient = openReaderComments(id, access.releaseId, { ...context, principalLabel: ownName }, retryDrafts);
+          commentsClient = openReaderComments(id, access.releaseId, {
+            ...context, principalLabel: ownName, ...(account?.person ? { person: account.person } : {}),
+          }, retryDrafts);
           followState = normalizeFollow(context.follow);
           if (followState || normalizeWrites(context.writes) !== null) {
             followPoll?.stop();
@@ -983,6 +1020,7 @@
         // say so instead of silently hiding threads and the composer (PR #53 B3).
         commentError = commentsLoadError(cause);
         commentErrorSignIn = cause instanceof CommentsRequestError && cause.status === 401;
+        if (commentErrorSignIn) onUnauthorized?.();
         if (cause instanceof CommentsRequestError && [401, 403, 404].includes(cause.status)) {
           comments = [];
           activeId = null;
