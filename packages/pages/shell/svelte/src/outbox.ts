@@ -141,3 +141,49 @@ export async function sendOutboxRecord(
 
 export type OutboxGuard = KeptGuard;
 export type OutboxKeptStore = KeptStore;
+
+export interface CommentOutboxOptions {
+  kept: KeptStore;
+  fetch?: typeof globalThis.fetch;
+  now?: () => number;
+  timeoutMs?: number;
+  retryDelayMs?: number;
+  isVisible?: () => boolean;
+  onChange?: (state: OutboxSnapshot) => void;
+  onSent?: (event: { pageId: string; commentId: string; threadId: string }) => void;
+  onUnauthorized?: () => void;
+  onPersonMismatch?: () => void;
+}
+
+function refusedRecord(record: OutboxRecord, stripAccess: boolean, code?: string): OutboxRecord {
+  if (!stripAccess) return { ...record, status: 'refused', refusalCode: code };
+  return record.kind === 'create'
+    ? { ...record, status: 'refused', refusalCode: code, pageTitle: '', quote: undefined }
+    : { ...record, status: 'refused', refusalCode: code, pageTitle: '' };
+}
+
+async function sweepOutboxEntries(kept: KeptStore, guard: KeptGuard, nowMs: number): Promise<OutboxRecord[]> {
+  const entries = await kept.listTexts<OutboxRecord>(guard);
+  const loaded: OutboxRecord[] = [];
+  for (const { key, value } of entries) {
+    if (!key.startsWith(OUTBOX_PREFIX)) continue;
+    if (nowMs - value.createdAt >= OUTBOX_EXPIRE_MS) { await kept.deleteText(key, guard); continue; }
+    if (value.status === 'waiting' && nowMs - value.createdAt > OUTBOX_AUTO_SEND_MS) {
+      const stale: OutboxRecord = { ...value, status: 'stale' };
+      await kept.putText(key, stale, guard);
+      loaded.push(stale);
+    } else loaded.push(value);
+  }
+  loaded.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return loaded;
+}
+
+async function ownerValidForRequest(
+  kept: KeptStore, record: OutboxRecord, guard: KeptGuard, nowMs: number, sessionEndsAt: number | null,
+): Promise<'ok' | 'expired' | 'mismatch'> {
+  if (sessionEndsAt !== null && nowMs >= sessionEndsAt) { await kept.clearCopies(); return 'expired'; }
+  const owner = await kept.owner();
+  if (!owner || owner.person !== record.person || owner.generation !== guard.generation) return 'mismatch';
+  if (owner.sessionEndsAt !== null && nowMs >= owner.sessionEndsAt) { await kept.clearCopies(); return 'expired'; }
+  return 'ok';
+}
