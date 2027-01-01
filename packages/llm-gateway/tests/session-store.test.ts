@@ -79,7 +79,7 @@ describe('FileGatewayStateStore', () => {
           const claim = await open(path as string, 'wx', 0o600);
           try {
             releaseWinner = await winner.claimWriter();
-            await claim.writeFile(data);
+            await claim.writeFile(data as string);
           } finally {
             await claim.close();
           }
