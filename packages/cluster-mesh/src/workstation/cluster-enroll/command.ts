@@ -5,26 +5,18 @@ import { createInterface } from 'node:readline/promises';
 import { TIER_SPECS } from '../../remote/tiers.js';
 import { createKeyboard } from '../agent-terminal/terminal/keyboard.js';
 import { CLUSTER_ENROLL_MESSAGES, CLUSTER_ENROLL_USAGE, parseClusterEnrollArgs } from '../consent/enroll-cli.js';
-import { runEnrolmentCeremony, type RunCeremonyOptions } from '../enrolment-client/ceremony.js';
+import { runEnrolmentCeremony } from '../enrolment-client/ceremony.js';
 import { resolveNodeKeyDir } from '../enrolment-client/node-key.js';
 import { fetchAndVerifyRemoteProfile } from '../profile/fetcher.js';
 import { RemoteProfileError } from '../profile/schema.js';
 import { withLock } from '../shared/locks.js';
-import type { LocalCliDeps } from './cli.js';
-import { signIn } from './cluster-enroll-login.js';
-import { enrollmentFailure } from './cluster-enroll-messages.js';
-import { runnerMayBeRunning } from './h2a/runtime/remote-agent/runner-control.js';
-import { assertPrivateDirectory } from './paths.js';
-import { readActiveRemoteEnrolment } from './remote-enrolment.js';
-import { privateJson, readRemoteSetting, userId } from './remote-setting.js';
-
-export interface EnrollmentInteraction {
-  readonly interactive: boolean;
-  readonly ask: (message: string) => Promise<string>;
-  readonly readPhoneCallback?: (prompt: string, signal: AbortSignal) => Promise<string>;
-  readonly fetchImpl?: typeof fetch;
-  readonly sleepImpl?: RunCeremonyOptions['sleepImpl'];
-}
+import type { EnrollmentInteraction, LocalCliDeps } from '../local/service-commands.js';
+import { signIn } from './sign-in.js';
+import { enrollmentFailure } from './messages.js';
+import { runnerMayBeRunning } from '../local/h2a/runtime/remote-agent/runner-control.js';
+import { assertPrivateDirectory } from '../local/paths.js';
+import { readActiveRemoteEnrolment } from '../local/h2a/runtime/remote-agent/active-enrolment.js';
+import { privateJson, readRemoteSetting, userId } from '../local/remote-setting.js';
 
 const terminal: EnrollmentInteraction = {
   get interactive() { return process.stdin.isTTY === true && process.stdout.isTTY === true; },

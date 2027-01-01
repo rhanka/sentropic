@@ -7,7 +7,7 @@ import { localServicePaths } from "../../../paths.js";
 import { REMOTE_PAUSED, REMOTE_STANDBY } from "../../../remote-module.js";
 import { armRemote, cancelAutomaticStart, disarmRemote, readRemoteSetting, userId, type RemoteEnvironment } from "../../../remote-setting.js";
 import type { LocalServiceStatus } from "../../../service.js";
-import { readActiveRemoteEnrolment } from "../../../remote-enrolment.js";
+import { readActiveRemoteEnrolment } from "./active-enrolment.js";
 import { LocalRefusal } from "../../../server.js";
 import { automaticPairing, stillSelected } from "./auto-pairing.js";
 import { defaultListNativeInventoryForRemote } from "./catalogue-watch.js";

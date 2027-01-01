@@ -1,8 +1,8 @@
 import { lstatSync } from 'node:fs';
-import { parseRefreshChallengeRequest } from '../../node-enrolment/wire.js';
-import { resolveEnrolmentRecordPath } from '../enrolment-client/enrolment-record.js';
-import { privateJson } from './remote-setting.js';
-import { LocalRefusal } from './server.js';
+import { parseRefreshChallengeRequest } from '../../../../../node-enrolment/wire.js';
+import { resolveEnrolmentRecordPath } from '../../../../enrolment-client/enrolment-record.js';
+import { privateJson } from '../../../remote-setting.js';
+import { LocalRefusal } from '../../../server.js';
 
 /** The current interactive enrolment is independent of the automatic start switch. */
 export function readActiveRemoteEnrolment(configDir: string) {

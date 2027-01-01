@@ -3,11 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { enrollmentFailure } from '../../src/workstation/local/cluster-enroll-messages.js';
+import { enrollmentFailure } from '../../src/workstation/cluster-enroll/messages.js';
 import { SentropicPublishError } from '../../src/workstation/enrolment-client/publish-errors.js';
 import { LockTimeoutError } from '../../src/workstation/shared/locks.js';
 import { LocalRefusal } from '../../src/workstation/local/server.js';
-import { signIn } from '../../src/workstation/local/cluster-enroll-login.js';
+import { signIn } from '../../src/workstation/cluster-enroll/sign-in.js';
 import type { RemoteClientProfile } from '../../src/workstation/profile/schema.js';
 
 const roots: string[] = [];

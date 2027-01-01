@@ -7,7 +7,7 @@ import { resolveEnrolmentRecordPath } from "../../../../enrolment-client/enrolme
 import { resolveShareServingStatePath } from "../../../../consent/stop-state.js";
 import { assertPrivateDirectory } from "../../../paths.js";
 import { automaticStopReason, privateJson, readRemoteSetting, userId, type RemoteEnvironment, type RemoteSetting } from "../../../remote-setting.js";
-import { readActiveRemoteEnrolment } from "../../../remote-enrolment.js";
+import { readActiveRemoteEnrolment } from "./active-enrolment.js";
 import { LocalRefusal } from "../../../server.js";
 import { readExclusions, resolveExclusionsFilePath } from "./exclusions.js";
 import { isKeyId, KEYRING_DIR, KEYRING_NODE_FILE, NODE_KEY_DIR } from "./keyring.js";
