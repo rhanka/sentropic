@@ -67,8 +67,8 @@
   - [x] Typographic apostrophes and no-break spaces before `:` and `?` across French texts.
   - [x] Update tests quoting the changed texts.
   - [x] Lot gate: `node --check --experimental-strip-types` on touched TypeScript; GitHub CI runs the rest.
-- [ ] **Final validation**
-  - [ ] `make scope-check` before every commit.
-  - [ ] Two commits, each under 150 lines, named files only, no AI attribution.
-  - [ ] Push `feat/remote-install` once; no pull request, no GitHub run.
-  - [ ] Report in `.tmp/remote-install/OUT.md` (at most 25 lines, last line `DONE`).
+- [x] **Final validation**
+  - [x] `make scope-check` before every commit.
+  - [x] Two commits, each under 150 lines, named files only, no AI attribution.
+  - [x] Push `feat/remote-install` once; no pull request, no GitHub run.
+  - [x] Report in `.tmp/remote-install/OUT.md` (at most 25 lines, last line `DONE`).
