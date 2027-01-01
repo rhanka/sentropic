@@ -98,5 +98,91 @@ export function phonePanel(doc: Document, send: typeof fetch, changed: () => voi
     show(screen, next[screen] ?? home, { before: browser ? [snippet(address)] : [], others, keep: browser || doubt });
   }
 
-  return { panel };
+  /** `doubt`: the answer to an authorization was lost, and this key can also be the one from before it. */
+  const look = (doubt: boolean): void => void run(async () => {
+    const state = await call('check', {});
+    if (!state.allowed) noKey();
+    else if (doubt) show('phone.registered', home, { values: { f: state.fingerprint }, keep: true });
+    else show('phone.returning', list, { others: [['phone.replace.action', ask]] });
+  });
+  function home() { look(false); }
+  function noKey() { allowed = false; show(empty ? 'phone.noKeyEmpty' : 'phone.noKey', ask); }
+  function ask() {
+    if (!phoneOrigin(win)) return refuse('phone.browser', home);
+    const form = make('form', 'st-field');
+    const code = Object.assign(make('input', 'st-control st-control--md'), { id: 'phone-code', value: typed, autocomplete: 'off', autocapitalize: 'characters', spellcheck: false });
+    form.append(says('enrol.code', undefined, Object.assign(make('label', 'st-field__label'), { htmlFor: code.id })), code);
+    const next = () => { typed = code.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); begin(); };
+    form.onsubmit = event => { event.preventDefault(); next(); };
+    show('phone.codeForm', next, { before: [snippet(command), form], keep: true });
+  }
+  const begin = (): void => void run(async () => {
+    if (!/^[A-HJ-NP-Z2-9]{10}$/.test(typed)) throw Error('code');
+    const { signal } = life, number = await call('begin', { code: typed });
+    show(allowed ? 'phone.replace' : 'phone.create', () => run(async () => {
+      const made = await createPhoneKey(win, win.location.hostname, number, signal);
+      const { fingerprint } = await call('allow', made).catch((error: Error) => { throw error.message === 'uncertain' ? Error('uncertainKey') : error; });
+      [typed, allowed] = ['', true];
+      show('phone.allowed', list, { values: { f: fingerprint }, keep: true });
+    }, begin), { keep: true });
+  }, begin);
+  const list = (): void => void run(async () => {
+    const origin = phoneOrigin(win), { signal } = life;
+    if (!origin) throw Error('browser');
+    const { kept: k, excluded: e, other: o, ...order } = await call('list', {}), { rows } = order;
+    // What a tap signs is ready before its button is: nothing comes between the tap and the verification.
+    const orders = new Map(await Promise.all(['all', ...rows.map(row => row[0])].map(async pick => [pick, await phoneChallenge(origin, order, pick)] as const)));
+    signal.throwIfAborted();
+    const share = (pick: string) => run(async () => {
+      receipt = (await call('share', await usePhoneKey(win, win.location.hostname, order.nonce, pick, order.id, orders.get(pick)!, signal))).grants;
+      show(receipt.length === 1 ? 'phone.oneShared' : 'phone.success', undo, { values: { n: receipt.length }, others: [['phone.changed.action', list]] });
+    }, list);
+    const lines = rows.map(([sid, , , tool, kind, bulk, name]) => {
+      const line = make('div', 'st-filterBar');
+      line.append(says(kind === 'conversation' ? 'phone.conversation' : 'phone.terminal', { name, tool: tool ?? 'Terminal' }));
+      if (!bulk) line.append(says('phone.separate'));
+      setLabel(action(line, 'phone.share', () => share(sid)), 'phone.shareName', 'aria-label', { name });
+      return line;
+    });
+    const n = rows.length, m = rows.filter(row => row[5]).length;
+    const more = { values: { n, m }, before: n ? [says('phone.disclosure')] : [], after: [...lines, says('phone.counts', { k, e, o })], keep: true };
+    if (m) show('phone.list', () => share('all'), more);
+    else show(n ? 'phone.individual' : 'phone.empty', list, more);
+  });
+  /** These exact shares and no other, without a key nor a new verification. */
+  const withdraw = (grants: PhoneGrants) => run(async () => {
+    const { removed: n } = await call('undo', { grants });
+    receipt = undefined;
+    show('phone.withdrawn', home, { values: { n } });
+  });
+  function undo() { if (receipt) void withdraw(receipt); }
+
+  return {
+    panel, withdraw,
+    get visible() { return target !== undefined && view !== undefined; },
+    /** The workstation has answered on this link. */
+    get ready() { return checked !== undefined && checked === at() && !working; },
+    /** The person is in the middle of something here: no session opens by itself over it. */
+    get engaged() { return working || keeps || receipt !== undefined; },
+    /** The workstation whose list is on screen, and whether that list is empty. */
+    see(next: Target | undefined, none: boolean) {
+      const before = at(), was = empty;
+      [target, empty] = [next, none];
+      if (at() !== before) {
+        checked = receipt = undefined;
+        panel.querySelector('.remote-receipt')?.remove();
+        if (!keeps) view = undefined;
+      }
+      if (!target || working) return;
+      if (!view) home(); else if (was !== none && view.startsWith('phone.noKey')) noKey();
+    },
+    /** The sign-in ends, or everything is stopped: nothing stays, and a late answer shows nothing. */
+    clear() {
+      life.abort();
+      life = new AbortController();
+      target = view = checked = receipt = undefined;
+      [typed, allowed, keeps, working] = ['', false, false, false];
+      panel.replaceChildren();
+    },
+  };
 }
