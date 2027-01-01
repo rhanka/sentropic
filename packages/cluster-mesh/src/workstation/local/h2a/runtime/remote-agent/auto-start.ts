@@ -7,6 +7,7 @@ import { localServicePaths } from "../../../paths.js";
 import { REMOTE_PAUSED, REMOTE_STANDBY } from "../../../remote-module.js";
 import { armRemote, cancelAutomaticStart, disarmRemote, readRemoteSetting, userId, type RemoteEnvironment } from "../../../remote-setting.js";
 import type { LocalServiceStatus } from "../../../service.js";
+import { readActiveRemoteEnrolment } from "./active-enrolment.js";
 import { LocalRefusal } from "../../../server.js";
 import { automaticPairing, stillSelected } from "./auto-pairing.js";
 import { defaultListNativeInventoryForRemote } from "./catalogue-watch.js";
@@ -92,9 +93,14 @@ async function enable({ root, configDir, clusterId: named, confirm, env }: Enabl
   const { controlSocket } = localServicePaths(env, uid, "remote");
   const agent = readManualAgent({ root, configDir, env });
   let clusterId: string;
-  try { clusterId = named ?? recordRunningPairing(configDir, agent); } catch (error) { throw refusal(error); }
+  let migrated = false;
+  try {
+    const active = readActiveRemoteEnrolment(configDir);
+    migrated = !named && !active;
+    clusterId = named ?? active?.clusterId ?? recordRunningPairing(configDir, agent);
+  } catch (error) { throw refusal(error); }
   const choice = { root, configDir, clusterId };
-  const enabled = "Automatic start enabled." + (named ? "" : ` The pairing is saved as ${clusterId}.`);
+  const enabled = "Automatic start enabled." + (migrated ? ` The pairing is saved as ${clusterId}.` : "");
   let armed;
   let phone!: ReturnType<typeof issuePhoneCode>;
   try {
@@ -112,7 +118,7 @@ async function enable({ root, configDir, clusterId: named, confirm, env }: Enabl
       open() { if (stamp !== undefined) reopen(root, scope, stamp); },
     });
   } catch (error) {
-    if (!named) rmSync(resolveEnrolmentRecordPath(configDir, clusterId), { force: true });
+    if (migrated) rmSync(resolveEnrolmentRecordPath(configDir, clusterId), { force: true });
     throw refusal(error);
   }
   // Existing grants may predate the switch. Learn only from their exact current incarnation.

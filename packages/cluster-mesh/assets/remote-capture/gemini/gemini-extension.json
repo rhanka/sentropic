@@ -1,5 +1,5 @@
 {
   "name": "sentropic-remote-capture",
-  "version": "0.61.2",
+  "version": "0.62.0",
   "description": "Observe the current Gemini conversation for local Remote capture."
 }

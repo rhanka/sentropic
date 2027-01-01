@@ -1,4 +1,5 @@
-import { readBindings, strings } from '../bindings.ts';
+import { isWorkstationClientId } from '../../../packages/remote/src/config/startup.ts';
+import { OptionError, readBindings, strings } from '../bindings.ts';
 import type { Slot } from '../config.ts';
 import type { Entry } from '../registry.ts';
 
@@ -22,11 +23,15 @@ export function remoteSettings(slot: Slot) {
 export const remote: Entry = {
   namespace: '/apps', contract: 1, bindings: Object.keys(files), migration: true,
   parse(input, hosts, mount) {
+    const workstation = input.REMOTE_WORKSTATION_CLIENT_ID;
+    if (workstation !== undefined && (!isWorkstationClientId(workstation, input.REMOTE_OIDC_ISSUER) ||
+      workstation === input.REMOTE_OIDC_CLIENT_ID)) throw new OptionError('REMOTE_WORKSTATION_CLIENT_ID');
     const env = strings(input, ['REMOTE_CLUSTER_PROFILE', 'REMOTE_MESH_ID', 'REMOTE_TENANT_ID',
       'REMOTE_OWNER_USER_ID', 'REMOTE_AUTH_ALLOWED_USER_IDS', 'REMOTE_PINNED_NODE_ID',
       'REMOTE_UTC_ERROR_BOUND_MS', 'REMOTE_OIDC_ISSUER', 'REMOTE_OIDC_CLIENT_ID'],
       ['REMOTE_MAX_ENROLMENT_AGE_DAYS', 'REMOTE_ENROLMENT_USAGES_ENABLED', 'REMOTE_MAX_STEP_UP_PROOF_AGE',
-        'REMOTE_TRUNK_LINK_QUERY', 'REMOTE_AUTH_ALLOWED_STEP_UP_RETURN_PATHS', 'REMOTE_V1_EXPIRES_AT']);
+        'REMOTE_TRUNK_LINK_QUERY', 'REMOTE_AUTH_ALLOWED_STEP_UP_RETURN_PATHS', 'REMOTE_V1_EXPIRES_AT',
+        'REMOTE_WORKSTATION_CLIENT_ID']);
     if (mount !== '/' || hosts.length !== 1 || hosts[0].includes('{') ||
       env.REMOTE_AUTH_ALLOWED_USER_IDS !== env.REMOTE_OWNER_USER_ID) throw Error();
     const origin = 'https://' + hosts[0];

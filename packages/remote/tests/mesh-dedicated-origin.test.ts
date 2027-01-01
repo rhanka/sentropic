@@ -342,7 +342,7 @@ test('only qualification standalone accepts test dependencies', t => {
   assert.throws(() => createRemoteModule(config, { runtime: undefined! }), /requires/);
 });
 
-test('late credential and profile checks precede pools, failed mounting rolls back all resources', async t => {
+test('late credential checks precede pools, failed mounting rolls back all resources', async t => {
   const { config } = fixture(t);
   const pools = t.mock.method(pg.Pool.prototype, 'on');
   const ended = t.mock.method(pg.Pool.prototype, 'end');
@@ -350,10 +350,6 @@ test('late credential and profile checks precede pools, failed mounting rolls ba
   assert.throws(() => createRemoteService(config, {
     runtime: meshRuntime(), readCredential: path => path.endsWith('NONCE_KEY') ? 'invalid' : liveCredential(path),
   }), /REMOTE_REFRESH_NONCE_KEY_REF/);
-  const clientProfilePath = join(config.uiDistDir, 'bad.json');
-  writeFileSync(clientProfilePath, 'sensitive invalid profile');
-  assert.throws(() => createRemoteService({ ...config, clientProfilePath }, { runtime: meshRuntime(), readCredential: liveCredential }),
-    /^Error: Invalid Remote profile input$/);
   assert.equal(pools.mock.callCount(), 0);
   const failure = { ...config, get uiDistDir(): string { throw Error('mount failed'); } };
   assert.throws(() => createRemoteService(failure, { runtime: meshRuntime(), readCredential: liveCredential }), /mount failed/);

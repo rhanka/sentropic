@@ -55,7 +55,7 @@ Only qualification seeds the provisioned node using `REMOTE_PINNED_NODE_ID`,
 overwrite a revoked record. A replacement requires a fresh enrollment.
 The activation deadline still applies to all links.
 
-Use `h2a cluster enroll` for the selected cluster. For a fleet the swarm
+Use `cluster-mesh cluster enroll` for the selected cluster. For a fleet the swarm
 starts one signed ceremony per workstation. Each has its own code, key and
 ten-minute deadline. Check the site, code and fingerprint, then use a passkey
 for that workstation. A denial affects only its request.
@@ -84,45 +84,109 @@ activate a pair or grant control. A hold requires fresh human verification.
 Open a new trunk after renewal to use the updated link deadline. Previously
 issued authority remains bounded by the original connection deadline.
 
-## Workstation profile distribution
+## Workstation sign-in and profile
 
-For h2a #1182, export a version 1 profile from the approved configuration.
-Pass a JSON object on standard input with two members.
+`cluster-mesh cluster enroll` signs the workstation in with an OAuth client of its own. Two
+settings describe it, one on each side. They must name the same client.
 
-- `site` contains the non-secret environment map for `readRemoteConfig`, including
-  Secret reference names. Omit server process options and all credential values.
-- `client` contains `clusterId`, integer `revision`, UTC `expiresAt` with milliseconds,
-  `oauthClientId`, HTTPS `audience` and an array of OAuth `scopes`. Use the cluster's
-  registered workstation PKCE client. It must share the browser client's issuer
-  and subject mapping (`sub`) and have its own client ID. Keep Pages separate.
+| | Preproduction | Production |
+| --- | --- | --- |
+| Site | `https://preprod.remote.sent-tech.ca` | `https://remote.sent-tech.ca` |
+| Sign-in service | `https://preprod.auth.sent-tech.ca` | `https://auth.sent-tech.ca` |
+| Site option `REMOTE_WORKSTATION_CLIENT_ID` | `remote-workstation` | `remote-workstation` |
 
-```sh
-make -f packages/remote/Makefile export-remote-profile DOCKER_CONTEXT=kiri API_PORT=9611 UI_PORT=5911 MAILDEV_UI_PORT=1611 ENV=test-remote-enroll < registration.json > remote-profile.json
+`OAUTH_WORKSTATION_CLIENTS_JSON` on the preproduction sign-in service:
+
+```json
+[{"clientId":"remote-workstation","resource":"https://preprod.remote.sent-tech.ca/enrolment/v1"}]
 ```
 
-On success, mount the file at `REMOTE_CLIENT_PROFILE_PATH`. The site verifies its
-binding fields at startup and serves the exact bytes unchanged (including the
-trailing newline) at `GET /enrolment/v1/profile`.
+`OAUTH_WORKSTATION_CLIENTS_JSON` on the production sign-in service:
 
-The Remote empty page does not fetch or display the profile SHA-256 pin: no
-running code shows that value in the page, so the pin currently has no channel
-there and must be obtained out of band. The page instead fetches the
-authenticated `GET /api/v1/enrollment/site-connection` for the non-secret site
-values (`endpoint`, `meshId`, `tenantId`, and on the qualification profile
-only, `enrolmentRef`). The enrolment commands keep their form:
+```json
+[{"clientId":"remote-workstation","resource":"https://remote.sent-tech.ca/enrolment/v1"}]
+```
 
-- Qualification (`--preprod`): `h2a cluster enroll --preprod <clusterId> --profile <publicOrigin>/enrolment/v1/profile --sha256 <64 hex>`
-- Production or enterprise: `h2a cluster enroll --profile <publicOrigin>/enrolment/v1/profile --sha256 <64 hex>`
+For the standalone service, set the site option in the `config.env` of the tier overlay. For the
+single server, set it in the file given to `render.mjs --values`. It is `remote-workstation`, with
+an optional `-suffix` of 1 to 32 lowercase letters and digits. With an issuer outside `sent-tech.ca`
+it may be any identifier of 1 to 256 printable ASCII characters. It differs from
+`REMOTE_OIDC_CLIENT_ID`. Otherwise the server refuses to start and names the option. Without it, the
+site publishes no profile.
 
-Increase the revision for each update. A changed cluster, origin, mesh, tenant,
+With the option, `GET /enrolment/v1/profile` serves a version 1 profile built from the site
+settings: the mesh identifier as `clusterId`, subject `sub`, scope `openid` and the audience
+`<public origin>/enrolment/v1`. It expires at the end of the calendar quarter (UTC) after the
+current one, and its revision names that quarter (`20272` is the second quarter of 2027). All
+replicas serve the same bytes within a quarter. The same values verify the workstation sign-in.
+
+Before the installation, on each tier:
+
+- On the sign-in service, remove any client named `remote-workstation` that was registered by other
+  means. The service writes only the rows of its own configuration; if the name is taken, it refuses
+  to start and names the client.
+- On the site, remove `REMOTE_CLIENT_PROFILE_PATH` from the `config.env` of the overlay. The site
+  builds its profile itself; if the line is present, it refuses to start and names it.
+
+Install in this order, in preproduction first:
+
+1. Release the sign-in service with its variable. It writes the client before it listens.
+2. If the running image has no sign-out store, replace `REMOTE_SESSION_KEY` and leave the previous-key
+   slot unset, as [Session invalidation](ROLLBACK-r4.md#session-invalidation) requires. Everybody signs
+   in again. The key is 32 random bytes in canonical base64: in another form the site does not start. Then
+   release the site with its option.
+   Check that `GET /enrolment/v1/profile` answers 200 with the
+   expected `oauthClientId`, `audience` and `issuer`.
+3. Once cluster-mesh 0.62.0 or later is on npm (CI publishes it when its version reaches `main`), run `cluster-mesh cluster enroll --site <https-origin>`
+   (no option for production). Before it shows an address, the command asks the sign-in service
+   whether it accepts this client and resource, and names both if it does not.
+
+In production, add to that order:
+
+- Before step 2, when the release brings a migration, wait for its Job as described above and confirm
+  `session-revocation grants verified` in its log. Production also needs the owner's direct GO, as in
+  [Activation gates](#activation-gates).
+- Before step 3, detach the workstation from preproduction as
+  [the mandatory detachment](ROLLBACK-r4.md#mandatory-workstation-detachment-r4-44--before-production-activation)
+  requires: stop the link, revoke every shared session, then check that the preproduction site shows
+  no active connection of this workstation.
+- In step 3, a workstation enrolled elsewhere needs `--replace`: the command stops without it, and
+  asks for a typed confirmation with it. Once enrolled, restart the link and share each session again.
+  Nothing shared in preproduction moves to production.
+
+From step 2, the site refuses an enrollment that carries no workstation sign-in. Existing links
+keep working. For a pinned profile, supply `--profile <https-url> --sha256 <64-hex>` with the digest
+obtained out of band; the digest changes each quarter.
+
+To go back, use the reverse order:
+
+1. Remove `REMOTE_WORKSTATION_CLIENT_ID` and release the site. The profile answers 404 again.
+2. Set `OAUTH_WORKSTATION_CLIENTS_JSON` to `[]` and release the sign-in service. It disables the
+   client and revokes its grants. An access already given lasts until its own end.
+3. Only then return to earlier images if needed. If the earlier image has no sign-out store, replace
+   `REMOTE_SESSION_KEY` again in the same step and leave the previous-key slot unset. An earlier
+   sign-in image does not read the variable, so the row stays as step 2 left it.
+
+Another issuer must register the client as follows:
+
+- a public client with no secret (`tokenEndpointAuthMethod` `none`);
+- authorization code flow with PKCE (S256) required;
+- the redirect `http://127.0.0.1/callback` without a port (any ephemeral port is accepted);
+- a resource indicator equal to the profile `audience`, copied verbatim;
+- the same subject mapping (`sub`) as the browser client, and the scope `openid`;
+- no DPoP binding (`dpopBoundAccessTokens` false);
+- Bearer access tokens signed with an active Ed25519 (EdDSA) key published in its JWKS.
+
+The owner approves the enrollment with a passkey on the Remote site. A changed cluster, origin, mesh, tenant,
 issuer, subject mapping, client ID, audience, profile kind or trunk requires a new binding. Never repoint an existing
 binding or trust a pin obtained from the profile download itself.
 
 ## Image
 
-CI no longer builds or publishes the Remote or Joint image. Production keeps
-running previously published digests. No new fix for Pages or Remote can be
-published until the generic cluster-mesh image exists.
+The Remote site, Pages and the sign-in service run one server image, `ghcr.io/rhanka/sentropic-api`.
+CI builds, tests and publishes it on `main`; deployments name its digest. CI no longer builds a
+separate Remote or Joint image. The lines below describe the former separate image, which a site
+may still run until its next release.
 
 - Repository: `ghcr.io/rhanka/sentropic-apps-remote`, deployed by digest only.
 - Build base: `ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd`.

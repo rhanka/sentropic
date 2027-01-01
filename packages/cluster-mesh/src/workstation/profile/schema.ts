@@ -84,25 +84,38 @@ function isTrustedBytes(data: Uint8Array, trust: RemoteProfileTrust): boolean {
   throw new RemoteProfileError('unsupported-trust', 'unsupported trust kind');
 }
 
-/**
- * Verifies trust (pinned SHA-256 or Ed25519 signature) BEFORE parsing JSON,
- * enforces closed schema, bare HTTPS origin, WSS trunk pin, preprod marker,
- * expiry, and revision immutability against any previously accepted profile.
- */
-export function verifyRemoteProfile(
-  bytes: Uint8Array,
-  trust: RemoteProfileTrust,
-  opts: { readonly now: number; readonly previous?: RemoteClientProfile; readonly expectedOrigin?: string },
-): RemoteClientProfile {
+interface ProfileValidation {
+  readonly now: number;
+  readonly previous?: RemoteClientProfile;
+  readonly expectedOrigin?: string;
+}
+
+function boundedProfileBytes(bytes: Uint8Array, now: number): Uint8Array {
   if (!(bytes instanceof Uint8Array)) throw new RemoteProfileError('bad-input', 'original bytes are required');
   if (bytes.byteLength > REMOTE_PROFILE_MAX_BYTES) {
     throw new RemoteProfileError('too-large', `profile exceeds ${REMOTE_PROFILE_MAX_BYTES} bytes`);
   }
-  if (!Number.isFinite(opts.now)) throw new RemoteProfileError('bad-clock', 'invalid clock');
-  const own = new Uint8Array(bytes);
+  if (!Number.isFinite(now)) throw new RemoteProfileError('bad-clock', 'invalid clock');
+  return new Uint8Array(bytes);
+}
+
+/** Verifies the exact bytes before parsing or comparing the profile. */
+export function verifyRemoteProfile(bytes: Uint8Array, trust: RemoteProfileTrust, opts: ProfileValidation): RemoteClientProfile {
+  const own = boundedProfileBytes(bytes, opts.now);
   if (!isTrustedBytes(own, trust)) {
     throw new RemoteProfileError('untrusted', 'bytes do not match pinned digest or trusted signature');
   }
+  return parseProfile(own, opts);
+}
+
+/** For discovery bytes fetched directly from the selected HTTPS origin. */
+export function parseDiscoveredRemoteProfile(
+  bytes: Uint8Array, opts: ProfileValidation & { readonly expectedOrigin: string },
+): RemoteClientProfile {
+  return parseProfile(boundedProfileBytes(bytes, opts.now), opts);
+}
+
+function parseProfile(own: Uint8Array, opts: ProfileValidation): RemoteClientProfile {
   let data: Record<string, unknown>;
   try {
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(own);

@@ -176,6 +176,9 @@ const envSchema = z.object({
   OAUTH_ASSISTANTS: z.string().optional(),
   OAUTH_ASSISTANT_PRODUCTS_JSON: z.string().optional(),
   OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_JSON: z.string().optional(),
+  // Workstation clients of Remote sites: [{clientId, resource}]. Read by the standalone sign-in service only
+  // (apps/auth-idp/index.ts); the product API shares this schema and ignores the value.
+  OAUTH_WORKSTATION_CLIENTS_JSON: z.string().optional(),
   // MCP resource server (BR-39l Lot 3) — activation-by-consumption of @sentropic/mcp-auth.
   // Default OFF: only the RFC 9728 PRM well-known + a sample guarded /api/v1/mcp/* surface
   // are mounted when explicitly enabled. MCP_RESOURCE_URI overrides the resource/audience

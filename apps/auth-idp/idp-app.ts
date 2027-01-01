@@ -16,7 +16,8 @@
 // store with the product app.
 //
 // Reversibility: deleting `apps/auth-idp/` removes the standalone shell with no
-// schema/data side effects. The product API (`api/src/app.ts`) is untouched and
+// schema side effects. The configured workstation clients stay in the database: set
+// OAUTH_WORKSTATION_CLIENTS_JSON to [] and restart once before. The product API (`api/src/app.ts`) is untouched and
 // keeps serving the same auth surface in-app.
 
 import { readFileSync } from 'node:fs';

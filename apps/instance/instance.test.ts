@@ -5,11 +5,14 @@ import { Agent, createServer, request } from 'node:http';
 import { once } from 'node:events';
 import { channel } from 'node:diagnostics_channel';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import type { Duplex } from 'node:stream';
 import { networkInterfaces } from 'node:os';
 import { Hono } from 'hono';
 import type { HttpBindings } from '@hono/node-server';
 import { ChatViews } from '../../packages/remote/src/chat/views.ts';
+import { workstationRegistration } from '../../packages/remote/src/config/client-profile.ts';
+import { readRemoteConfig } from '../../packages/remote/src/config/startup.ts';
 import { mountChatCommands } from '../../packages/remote/src/server/chat-command-routes.ts';
 import { createRemoteMeshRouterFromHandler, createRemoteNodeHandler } from '../../packages/remote/src/server/mesh.ts';
 import { nodeToWebStream } from '../../packages/remote/src/server/stream-bridge.ts';
@@ -19,7 +22,7 @@ import { probePath } from './relay.ts';
 import { onSigterm } from './shutdown.ts';
 import type { Entry } from './registry.ts';
 import { pages } from './uses/pages.ts';
-import { remote } from './uses/remote.ts';
+import { remote, remoteSettings } from './uses/remote.ts';
 
 const port = randomInt(20000, 25998);
 const host = { health: port + 1, cpuMilli: 100, memoryMi: 128 };
@@ -107,6 +110,24 @@ test('Remote accepts an absent end date, keeps a given one and refuses empty val
     { ...base, REMOTE_V1_EXPIRES_AT: expiresAt, ...derived });
   for (const bad of ['', '   ', null]) {
     assert.throws(() => remote.parse({ ...base, REMOTE_V1_EXPIRES_AT: bad }, hosts, '/'), /invalid options/);
+  }
+});
+
+test('Remote takes the workstation client and refuses a bad one by name', async () => {
+  const data = JSON.parse(await readFile(new URL('./examples/preproduction.json', import.meta.url), 'utf8'));
+  const options = data.modules[0].options;
+  delete options.REMOTE_V1_EXPIRES_AT;
+  const read = () => readRemoteConfig(remoteSettings(parseConfig(JSON.stringify(data)).modules[0]));
+  assert.equal(read().workstationClientId, undefined);
+  options.REMOTE_WORKSTATION_CLIENT_ID = 'remote-workstation';
+  const site = read();
+  const registration = workstationRegistration(site, Date.now)!;
+  assert.equal(registration.clientId, 'remote-workstation');
+  assert.equal(registration.audience, site.publicOrigin + '/enrolment/v1');
+  assert.equal(JSON.parse(registration.profile()).clusterId, site.meshId);
+  for (const bad of ['', 'two words', null, 7, options.REMOTE_OIDC_CLIENT_ID]) {
+    options.REMOTE_WORKSTATION_CLIENT_ID = bad;
+    assert.throws(read, { message: 'invalid options.REMOTE_WORKSTATION_CLIENT_ID' });
   }
 });
 

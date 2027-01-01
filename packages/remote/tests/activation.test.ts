@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import {
-  exportClientProfile, siteConnection, siteConnectionPath, verifyClientProfileBytes,
-  type SiteConnection,
+  clientProfilePath, exportClientProfile, siteConnection, siteConnectionPath, workstationRegistration,
+  type SiteConnection, type WorkstationRegistration,
 } from '../src/config/client-profile.ts';
 import { mountEnrollment } from '../src/server/enrollment-routes.ts';
 import type { Enrollment } from '../src/server/enrollment-store.ts';
@@ -22,11 +22,12 @@ test('should export only the pinned h2a #1182 profile and preserve the enterpris
     REMOTE_OIDC_ISSUER: 'https://id.acme.example/realms/main', REMOTE_OIDC_CLIENT_ID: 'browser-client',
   };
   const now = Date.now();
+  const config = readRemoteConfig(site);
   const client = {
     clusterId: 'acme-cluster-1', revision: 3, expiresAt: new Date(now + 60000).toISOString(),
     oauthClientId: 'h2a-remote', audience: site.REMOTE_PUBLIC_ORIGIN, scopes: ['openid', 'offline_access', 'remote:enrol'],
   };
-  const { bytes, sha256 } = exportClientProfile({ site, client }, now);
+  const { bytes, sha256 } = exportClientProfile(config, client, now);
   assert.equal(sha256, createHash('sha256').update(bytes).digest('hex'));
   assert.deepEqual(JSON.parse(bytes), {
     version: 1, profile: 'enterprise', meshId: 'mesh-acme', tenantId: 'tenant-acme',
@@ -38,26 +39,72 @@ test('should export only the pinned h2a #1182 profile and preserve the enterpris
     { revision: -1 }, { revision: 1.5 }, { clusterId: '' }, { scopes: [] }, { scopes: ['openid bad'] },
     { expiresAt: new Date(now).toISOString() }, { expiresAt: 'invalid' }, { oauthClientId: 'browser-client' },
     { audience: 'http://other.example' }, { subjectClaim: 'name' }, { trunkUrl: 'wss://other.example/trunk/v1' },
-  ]) assert.throws(() => exportClientProfile({ site, client: { ...client, ...change } }, now));
-  assert.throws(() => exportClientProfile({ site: { ...site, REMOTE_MESH_ID: 'acme-preprod' }, client }, now));
-  assert.throws(() => exportClientProfile({ site, client }, NaN));
-  assert.doesNotThrow(() => exportClientProfile({ site, client: { ...client, oauthClientId: 'native:remote/1' } }, now));
-  assert.equal(JSON.parse(exportClientProfile({ site: preprodConfig, client }, now).bytes).profile, 'qualification');
-  const verifiedEnterprise = verifyClientProfileBytes(bytes, readRemoteConfig(site));
-  assert.equal(verifiedEnterprise.sha256, sha256);
-  assert.equal(verifiedEnterprise.bytes, bytes);
-  assert.equal(
-    verifiedEnterprise.command,
-    `h2a cluster enroll --profile ${site.REMOTE_PUBLIC_ORIGIN}/enrolment/v1/profile --sha256 ${sha256}`,
-  );
-  const preprodExport = exportClientProfile({ site: preprodConfig, client }, now);
-  const verifiedPreprod = verifyClientProfileBytes(preprodExport.bytes, readRemoteConfig(preprodConfig));
-  assert.equal(
-    verifiedPreprod.command,
-    `h2a cluster enroll --preprod acme-cluster-1 --profile ${preprodConfig.REMOTE_PUBLIC_ORIGIN}/enrolment/v1/profile --sha256 ${preprodExport.sha256}`,
-  );
-  assert.throws(() => verifyClientProfileBytes(bytes, readRemoteConfig(preprodConfig)));
-  assert.throws(() => verifyClientProfileBytes('x'.repeat(17000), readRemoteConfig(site)));
+  ]) assert.throws(() => exportClientProfile(config, { ...client, ...change }, now));
+  assert.throws(() => exportClientProfile(config, client, NaN));
+  assert.doesNotThrow(() => exportClientProfile(config, { ...client, oauthClientId: 'native:remote/1' }, now));
+  assert.equal(JSON.parse(exportClientProfile(readRemoteConfig(preprodConfig), client, now).bytes).profile, 'qualification');
+});
+
+const workstationSite = { ...preprodConfig, REMOTE_WORKSTATION_CLIENT_ID: 'remote-workstation' };
+
+test('should derive the same profile bytes on every instance within a quarter', async () => {
+  const at = (time: string) => workstationRegistration(readRemoteConfig(workstationSite), () => Date.parse(time))!;
+  const first = at('2027-01-01T00:00:00.000Z');
+  assert.equal(first.profile(), JSON.stringify({
+    version: 1, profile: 'qualification', clusterId: 'remote-preprod', meshId: 'remote-preprod', tenantId: 'sentropic',
+    publicOrigin: 'https://preprod.remote.sent-tech.ca', issuer: preprodConfig.REMOTE_OIDC_ISSUER,
+    trunkUrl: 'wss://preprod.remote.sent-tech.ca/trunk/v1', revision: 20272, expiresAt: '2027-07-01T00:00:00.000Z',
+    subjectClaim: 'sub', oauthClientId: 'remote-workstation',
+    audience: 'https://preprod.remote.sent-tech.ca/enrolment/v1', scopes: ['openid'],
+  }) + '\n');
+  assert.equal(at('2027-03-31T23:59:59.999Z').profile(), first.profile());
+  for (const [time, revision, expiresAt] of [
+    ['2027-04-01T00:00:00.000Z', 20273, '2027-10-01T00:00:00.000Z'],
+    ['2027-07-01T00:00:00.000Z', 20274, '2028-01-01T00:00:00.000Z'],
+    ['2027-10-01T00:00:00.000Z', 20281, '2028-04-01T00:00:00.000Z'],
+    ['2027-12-31T23:59:59.999Z', 20281, '2028-04-01T00:00:00.000Z'],
+  ] as const) {
+    const profile = JSON.parse(at(time).profile());
+    assert.deepEqual([profile.revision, profile.expiresAt], [revision, expiresAt], time);
+  }
+});
+
+test('should serve the profile of the moment, and none without the option', async () => {
+  let now = Date.parse('2027-03-31T23:59:59.999Z');
+  const registration = () => workstationRegistration(readRemoteConfig(workstationSite), () => now);
+  const sites = [registration(), registration()].map(item => appWithOwner(true, true, 'qualification', item));
+  const read = () => Promise.all(sites.map(async app => {
+    const response = await app.request(clientProfilePath);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return response.text();
+  }));
+  const [one, two] = await read();
+  assert.equal(one, two);
+  now += 1;
+  const [later, same] = await read();
+  assert.equal(later, same);
+  assert.equal(JSON.parse(one!).revision, 20272);
+  assert.equal(JSON.parse(later!).revision, 20273);
+  assert.equal(workstationRegistration(readRemoteConfig(preprodConfig), () => now), undefined);
+  const missing = await appWithOwner(true).request(clientProfilePath);
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { code: 'profile-unavailable' });
+});
+
+test('should refuse a malformed workstation client, the browser client and the former file option by name', () => {
+  const own = { ...preprodConfig, REMOTE_OIDC_ISSUER: 'https://preprod.auth.sent-tech.ca' };
+  const foreign = { ...preprodConfig, REMOTE_OIDC_ISSUER: 'https://sent-tech.ca.acme.example' };
+  assert.equal(readRemoteConfig({ ...foreign, REMOTE_WORKSTATION_CLIENT_ID: 'native:acme/1' }).workstationClientId, 'native:acme/1');
+  assert.throws(() => readRemoteConfig({ ...foreign, REMOTE_WORKSTATION_CLIENT_ID: 'a b' }), /REMOTE_WORKSTATION_CLIENT_ID /);
+  assert.equal(readRemoteConfig({ ...own, REMOTE_WORKSTATION_CLIENT_ID: 'remote-workstation-b2' }).workstationClientId,
+    'remote-workstation-b2');
+  for (const value of ['', 'a b', 'native:acme/1', 'windows-ws-1', 'remote-workstation-', 'remote-workstation\n', preprodConfig.REMOTE_OIDC_CLIENT_ID]) {
+    assert.throws(() => readRemoteConfig({ ...own, REMOTE_WORKSTATION_CLIENT_ID: value }),
+      /^Error: Invalid Remote configuration: REMOTE_WORKSTATION_CLIENT_ID /);
+  }
+  assert.throws(() => readRemoteConfig({ ...preprodConfig, REMOTE_CLIENT_PROFILE_PATH: '/profile.json' }),
+    /REMOTE_CLIENT_PROFILE_PATH is unsupported/);
 });
 
 test('should derive the tier binding and default to 90 days with IP signals unavailable', () => {
@@ -427,7 +474,8 @@ test('should build the typed site connection without any secret or owner id', ()
   assert.deepEqual(Object.keys(built).sort(), ['endpoint', 'enrolmentRef', 'meshId', 'tenantId']);
 });
 
-function appWithOwner(owner: boolean, live = true, profile: 'production' | 'enterprise' | 'qualification' = 'qualification') {
+function appWithOwner(owner: boolean, live = true, profile: 'production' | 'enterprise' | 'qualification' = 'qualification',
+  workstation?: WorkstationRegistration) {
   const app = new Hono();
   const enrollment = {
     authority: {
@@ -453,7 +501,7 @@ function appWithOwner(owner: boolean, live = true, profile: 'production' | 'ente
     handle: { policy: { tenantId: siteConnectionValues.tenantId } },
   };
   mountEnrollment(app, enrollment, 'https://remote.example',
-    siteLogin as never, auth as never, {} as never, undefined, profile);
+    siteLogin as never, auth as never, {} as never, workstation, profile);
   return app;
 }
 
