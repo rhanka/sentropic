@@ -239,3 +239,38 @@ it.each([['logout'], ['/logout']] as const)('reports no saved connection and exi
   expect(terminal.out).toContain('No Mistral connection is saved.');
   expect(terminal.out).not.toContain('Mistral disconnected.');
 });
+
+it('ignores an unreadable sign-in expiry date and keeps the five-minute deadline', async () => {
+  const terminal = desk = createDesk();
+  const importKey = vi.fn(async () => {});
+  server = createServer((request, response) => {
+    const path = request.url ?? '';
+    const json = (body: object) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    if (path === SIGN_IN) {
+      return json({ process_id: 'fake', sign_in_url: BROWSER, poll_url: `https://console.mistral.ai${SIGN_IN}/fake/poll`,
+        expires_at: 'not-a-date' });
+    }
+    if (path.endsWith('/poll')) return json({ status: 'completed', exchange_token: TOKEN });
+    if (path.endsWith('/exchange')) return json({ api_key: KEY, expires_at: '2035-01-02T03:04:05.000Z' });
+    if (path === '/v1/models') return json({ data: [] });
+    return response.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Fake Mistral server did not listen');
+  vi.stubGlobal('fetch', ((url, init) => {
+    const target = new URL(String(url));
+    return nativeFetch(`http://127.0.0.1:${address.port}${target.pathname}`, init);
+  }) satisfies typeof fetch);
+  const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
+    importKey, accounts: async () => [], removeKey: async () => {}, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+  } });
+  terminal.parts = { models };
+  expect(await terminal.run('login')).toBe(0);
+  expect(terminal.out).toContain(BROWSER);
+  const seconds = Number(/within (\d+)s\. Ctrl-C/.exec(terminal.out)?.[1]);
+  expect(seconds).toBeGreaterThan(290);
+  expect(seconds).toBeLessThanOrEqual(300);
+  expect(terminal.out).toContain('Mistral subscription connected.');
+});

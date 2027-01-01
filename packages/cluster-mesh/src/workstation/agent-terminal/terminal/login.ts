@@ -19,7 +19,8 @@ export async function login({ keyboard, screen, models, env }: ChoosingParts): P
     const session = await provider.start({ mode: 'cli', configRef: '', redirectUri: '', ownerScope: 'stp-local' });
     discard = () => provider.cancel(session.enrollmentId);
     if (session.kind !== 'authorization-url') throw new Error();
-    const remaining = Math.min(Date.parse(session.expiresAt), deadline) - Date.now();
+    const parsed = Date.parse(session.expiresAt);
+    const remaining = (Number.isFinite(parsed) ? Math.min(parsed, deadline) : deadline) - Date.now();
     clearTimeout(timer);
     if (remaining > 0) timer = setTimeout(expire, remaining);
     else expire();
