@@ -101,4 +101,5 @@ Keep submitted Pages comments on the installed device until the server confirms 
   - [x] Cover failed erasure and non-installed storage in the browser.
   - [x] Configure the Pages browser fixture with its issuing session registry and verify the sign-out callback.
   - [x] Open the app with its retry message while erasure fails, follow the resynced person on the legacy reader, and forget retry ids only for a different definite person.
+  - [x] Answer held browser requests from the test server and poll the kept store until it is empty.
   - [ ] Push the corrections and dispatch CI for the corrected head.

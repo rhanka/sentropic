@@ -5,7 +5,8 @@ import { mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import type { Page } from 'playwright-core';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Page, Route } from 'playwright-core';
 import type pg from 'pg';
 import { createPagesServer } from '../server/app.ts';
 import { createCommentsPgDriver } from '../server/comments/driver.ts';
@@ -14,7 +15,7 @@ import { buildInstallScript } from '../server/v1/migrations/runner.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
 import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
-import { client, publishAndRead, readPublishedPage, signIn, site } from './fixtures/v0/server-http.ts';
+import { client, publishAndRead, readPublishedPage, sameOrigin, signIn, site, type Client } from './fixtures/v0/server-http.ts';
 import { startStorage } from './fixtures/v0/storage-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -66,6 +67,14 @@ async function startStack(t: TestContext, dbName: string) {
     ['%"kind":"comment-revision"%', `%${text}%`])).rows[0].n);
   return { port: address.port, call, sign, commenter, artifactId, countText };
 }
+/** The server's own answer to a held request. route.fetch() resolves the site name outside the browser, so it would
+ * leave the machine instead of reaching this server, and without the headers that the browser adds after interception. */
+function answerFromServer(route: Route, call: Client, session: string) {
+  const request = route.request();
+  const { pathname, search } = new URL(request.url());
+  return call(pathname + search, { method: request.method(), body: request.postData() ?? undefined,
+    headers: { ...request.headers(), ...sameOrigin(site), Cookie: session } });
+}
 async function enableStandalone(page: Page) {
   await page.context().addInitScript(() => {
     const orig = window.matchMedia.bind(window);
@@ -84,32 +93,35 @@ async function submitBlockComment(page: Page, text: string) {
   await composer.getByRole('textbox').fill(text);
   await composer.getByRole('button', { name: 'Post', exact: true }).click();
 }
-function readKeptTexts(expected: number | void): Promise<number | boolean> {
+function readKeptTexts(): Promise<number> {
   return new Promise((resolve, reject) => {
-    const measured = (count: number) => expected === undefined ? count : expected === count;
     const req = indexedDB.open('kept', 1);
     req.onerror = () => reject(req.error);
     req.onsuccess = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains('texts')) { db.close(); return resolve(measured(0)); }
+      if (!db.objectStoreNames.contains('texts')) { db.close(); return resolve(0); }
       const count = db.transaction('texts', 'readonly').objectStore('texts').count();
-      count.onsuccess = () => { db.close(); resolve(measured(count.result)); };
+      count.onsuccess = () => { db.close(); resolve(count.result); };
       count.onerror = () => { db.close(); reject(count.error); };
     };
   });
 }
 const keptTextsCount = (page: Page) => page.evaluate(readKeptTexts);
+/** Ask again until the answer is yes: waitForFunction takes the promise of an async predicate for a yes. */
+async function until(check: () => Promise<boolean>) {
+  for (const end = Date.now() + 30_000; !await check(); await delay(50)) assert.ok(Date.now() < end, 'the expected state never came');
+}
 
 test('recorded comment whose answer is cut survives close and reopen as one comment; two windows send once',
   { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
-    const { port, commenter, artifactId, countText } = await startStack(t, 'pages_kept_comments_1');
+    const { port, call, commenter, artifactId, countText } = await startStack(t, 'pages_kept_comments_1');
     const page = await openPagesBrowser(t, port, commenter);
     await enableStandalone(page);
     let recorded = false;
     await page.route(`**/api/comments/${artifactId}/`, async (route) => {
       if (route.request().method() === 'POST' && !recorded) {
-        const upstream = await route.fetch();
-        assert.ok(upstream.ok(), await upstream.text());
+        const upstream = await answerFromServer(route, call, commenter);
+        assert.ok(upstream.status >= 200 && upstream.status < 300, `${upstream.status} ${upstream.body}`);
         assert.equal(await countText('Recorded before cut'), 1);
         recorded = true;
         await route.abort('failed');
@@ -129,9 +141,14 @@ test('recorded comment whose answer is cut survives close and reopen as one comm
     const context = page.context();
     await page.close();
     const reopened = await context.newPage();
+    // The replay ends before the comments are listed, so no listing it causes is counted below.
+    await reopened.route(`**/api/comments/${artifactId}/context`, async (route) => {
+      await until(async () => await keptTextsCount(reopened) === 0);
+      await route.continue();
+    });
     await reopened.goto(`${site}/p/${artifactId}`);
     await reopened.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
-    await reopened.waitForFunction(readKeptTexts, 0);
+    await until(async () => await keptTextsCount(reopened) === 0);
     await reopened.waitForFunction(() => !document.body.textContent?.includes('Waiting. It will be sent'));
     assert.equal(await keptTextsCount(reopened), 0);
     assert.equal(await countText('Recorded before cut'), 1);
@@ -140,7 +157,7 @@ test('recorded comment whose answer is cut survives close and reopen as one comm
     await reopened.locator('button.st-review-pin').first().click();
     await reopened.getByLabel('Reply to thread').fill('Added from the receipt');
     await reopened.getByRole('button', { name: 'Reply', exact: true }).click();
-    await reopened.getByText('Added from the receipt', { exact: true }).waitFor();
+    await reopened.locator('[data-comment-id]').filter({ hasText: 'Added from the receipt' }).waitFor();
     assert.equal(relists, 0, 'a current listing receives the committed row directly');
     const w2 = await context.newPage();
     await w2.goto(`${site}/p/${artifactId}`);
@@ -171,7 +188,7 @@ test('recorded comment whose answer is cut survives close and reopen as one comm
     await Promise.all(replies);
     assert.equal(sending.size, 2);
     assert.equal(sending.get(reopened), sending.get(w2));
-    await reopened.waitForFunction(readKeptTexts, 0);
+    await until(async () => await keptTextsCount(reopened) === 0);
     await reopened.waitForFunction(() => !document.body.textContent?.includes('Waiting. It will be sent'));
     assert.equal(await keptTextsCount(reopened), 0);
     assert.equal(await countText('Two windows once'), 1);
@@ -179,15 +196,16 @@ test('recorded comment whose answer is cut survives close and reopen as one comm
 
 test('a stale reader mark triggers one account read and the reader uses the new mark',
   { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
-    const { port, commenter, artifactId } = await startStack(t, 'pages_kept_comments_person');
+    const { port, call, commenter, artifactId } = await startStack(t, 'pages_kept_comments_person');
     const page = await openPagesBrowser(t, port, commenter);
     let reads = 0;
     let staleEveryTime = false;
     await page.route('**/auth/me', async (route) => {
-      const response = await route.fetch();
-      const account = await response.json();
+      const response = await answerFromServer(route, call, commenter);
+      assert.equal(response.status, 200, response.body);
+      const account = JSON.parse(response.body);
       reads++;
-      await route.fulfill({ response, json: reads === 1 || staleEveryTime ? { ...account, person: '0000000000000000' } : account });
+      await route.fulfill({ json: reads === 1 || staleEveryTime ? { ...account, person: '0000000000000000' } : account });
     });
     await page.goto(`${site}/p/${artifactId}`);
     await page.getByRole('button', { name: 'Comments, 0 open threads', exact: true }).waitFor();
@@ -201,7 +219,7 @@ test('a stale reader mark triggers one account read and the reader uses the new 
 
 test('a lost fallback receipt is replayed with the original ids after storage recovers',
   { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
-    const { port, commenter, artifactId, countText } = await startStack(t, 'pages_kept_comments_fallback');
+    const { port, call, commenter, artifactId, countText } = await startStack(t, 'pages_kept_comments_fallback');
     const page = await openPagesBrowser(t, port, commenter);
     await enableStandalone(page);
     await page.addInitScript(() => {
@@ -216,8 +234,8 @@ test('a lost fallback receipt is replayed with the original ids after storage re
       if (route.request().method() !== 'POST') return route.continue();
       bodies.push(route.request().postData());
       if (bodies.length !== 1) return route.continue();
-      const response = await route.fetch();
-      assert.ok(response.ok());
+      const response = await answerFromServer(route, call, commenter);
+      assert.ok(response.status >= 200 && response.status < 300, `${response.status} ${response.body}`);
       await route.abort('failed');
     });
     await page.goto(`${site}/p/${artifactId}`);
@@ -243,7 +261,7 @@ test('50 waiting comments stay reachable at 390 × 844 in French',
     await page.route(`**/api/comments/${artifactId}/**`, (route) =>
       route.request().method() === 'POST' ? route.abort('failed') : route.continue());
     await page.goto(`${site}/p/${artifactId}`);
-    await page.waitForFunction(async () => (await indexedDB.databases()).some((db) => db.name === 'kept'));
+    await until(() => page.evaluate(async () => (await indexedDB.databases()).some((db) => db.name === 'kept')));
     await page.evaluate((pageId) => new Promise<void>((resolve, reject) => {
       const request = indexedDB.open('kept');
       request.onerror = () => reject(request.error);
@@ -384,9 +402,9 @@ test('sign-out closes the session after two failed erases and the next start ret
     const canLogout = new Promise<void>((resolve) => { releaseLogout = resolve; });
     await page.route('**/auth/logout', async (route) => {
       await canLogout;
-      const response = await route.fetch();
-      assert.ok(response.ok());
-      await route.fulfill({ response, json: { url: '/' } });
+      const response = await answerFromServer(route, call, commenter);
+      assert.ok(response.status >= 200 && response.status < 300, `${response.status} ${response.body}`);
+      await route.fulfill({ headers: { 'Set-Cookie': response.headers['set-cookie']!.join('\n') }, json: { url: '/' } });
     });
     await page.getByRole('button', { name: /Account for/ }).click();
     await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
