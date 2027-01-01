@@ -78,9 +78,11 @@ test('should refuse the Monday v1 startup outside its tenant, owner, pinned node
   for (const tenantId of ['org/other', 'tenant id', 'x'.repeat(129), ' ', '']) {
     assert.throws(() => readMonday({ REMOTE_TENANT_ID: tenantId }), /REMOTE_TENANT_ID/u, tenantId);
   }
-  for (const key of ['REMOTE_OWNER_USER_ID', 'REMOTE_PINNED_NODE_ID', 'REMOTE_PINNED_NODE_PUBLIC_KEY_REF', 'REMOTE_V1_EXPIRES_AT']) {
+  for (const key of ['REMOTE_OWNER_USER_ID', 'REMOTE_PINNED_NODE_ID', 'REMOTE_PINNED_NODE_PUBLIC_KEY_REF']) {
     assert.throws(() => readMonday({ [key]: undefined }), new RegExp(key, 'u'), key);
   }
+  assert.equal(readMonday({ REMOTE_V1_EXPIRES_AT: undefined }).v1ExpiresAtMs, Infinity);
+  assert.throws(() => readMonday({ REMOTE_V1_EXPIRES_AT: '' }), /REMOTE_V1_EXPIRES_AT/u);
   for (const nodeId of ['x'.repeat(37), 'node id', 'node/1', 'nöde', '']) {
     assert.throws(() => readMonday({ REMOTE_PINNED_NODE_ID: nodeId }), /REMOTE_PINNED_NODE_ID/u, nodeId);
   }

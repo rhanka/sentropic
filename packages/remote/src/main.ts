@@ -312,18 +312,22 @@ export function parseRemoteOptions(
     invalid('REMOTE_PINNED_NODE_PUBLIC_KEY_REF', 'must be an Ed25519 public key');
   }
 
-  const expiresRaw = requiredValue(env, 'REMOTE_V1_EXPIRES_AT');
-  if (!isoUtcPattern.test(expiresRaw)) {
-    invalid('REMOTE_V1_EXPIRES_AT', 'must be a canonical UTC ISO-8601 timestamp');
-  }
-  const v1ExpiresAtMs = Date.parse(expiresRaw);
-  const normalizedRaw = expiresRaw.includes('.') ? expiresRaw : expiresRaw.replace(/Z$/u, '.000Z');
-  if (!Number.isFinite(v1ExpiresAtMs) || new Date(v1ExpiresAtMs).toISOString() !== normalizedRaw) {
-    invalid('REMOTE_V1_EXPIRES_AT', 'must be a valid calendar UTC ISO-8601 timestamp');
-  }
-  const deltaMs = v1ExpiresAtMs - now();
-  if (deltaMs <= 0 || deltaMs > maxTimeboxMs) {
-    invalid('REMOTE_V1_EXPIRES_AT', 'must be within the mandatory 14-day timebox');
+  // Without the variable the site has no end.
+  let v1ExpiresAtMs = Infinity;
+  if (env.REMOTE_V1_EXPIRES_AT !== undefined) {
+    const expiresRaw = requiredValue(env, 'REMOTE_V1_EXPIRES_AT');
+    if (!isoUtcPattern.test(expiresRaw)) {
+      invalid('REMOTE_V1_EXPIRES_AT', 'must be a canonical UTC ISO-8601 timestamp');
+    }
+    v1ExpiresAtMs = Date.parse(expiresRaw);
+    const normalizedRaw = expiresRaw.includes('.') ? expiresRaw : expiresRaw.replace(/Z$/u, '.000Z');
+    if (!Number.isFinite(v1ExpiresAtMs) || new Date(v1ExpiresAtMs).toISOString() !== normalizedRaw) {
+      invalid('REMOTE_V1_EXPIRES_AT', 'must be a valid calendar UTC ISO-8601 timestamp');
+    }
+    const deltaMs = v1ExpiresAtMs - now();
+    if (deltaMs <= 0 || deltaMs > maxTimeboxMs) {
+      invalid('REMOTE_V1_EXPIRES_AT', 'must be within the 14-day timebox');
+    }
   }
 
   // The base parser runs after this scope's own validations so their specific

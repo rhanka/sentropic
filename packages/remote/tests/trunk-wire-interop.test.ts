@@ -385,6 +385,26 @@ test('should close active trunk within 1 s when REMOTE_V1_EXPIRES_AT is reached 
   assert.equal(peer.closeCodes.length, 1);
 });
 
+test('a site without an end names the end of the pairing and closes the link then, not at the limit of one timer', () => {
+  const pairingEnd = startTimeMs + 8_000;
+  class LimitedClock extends Clock {
+    override schedule(delay: number, run: () => void) {
+      return super.schedule(delay === pairingEnd - this.now() ? Math.ceil(delay / 2) : delay, run);
+    }
+  }
+  const clock = new LimitedClock();
+  clock.advance(startTimeMs);
+  const { adapter } = harness({ v1ExpiresAtMs: Infinity, clock,
+    lookup: () => ({ publicKey: keys.publicKey, expiresAt: pairingEnd, hardExpiresAt: pairingEnd, operate: true }) });
+  const { peer } = completeH2aHandshake(adapter);
+  assert.equal(peer.last('ready').hardExpiresAt, new Date(pairingEnd).toISOString());
+  clock.advance(7_999);
+  assert.equal(adapter.activeLinkCount(), 1);
+  clock.advance(1);
+  assert.equal(adapter.activeLinkCount(), 0);
+  assert.equal(peer.records().some((record) => record.t === 'enrol.lifecycle'), false);
+});
+
 test('should quarantine duplicate workstation key and burn keyId when the prior link answers the probe (Review #7 / S6)', async () => {
   const { adapter, clock, controlState, events } = harness();
   const l1 = completeH2aHandshake(adapter).peer;
