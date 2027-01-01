@@ -1,5 +1,6 @@
 import type { Context } from 'hono';
 import type { AuthCodePayload } from './state-store-types.js';
+import { allowsAssistantToken } from './assistant-authorization.js';
 import { isClientPolicyCurrent } from './client-policy.js';
 import { isCurrentOfflineGrantAuthorized } from './offline-policy.js';
 import { sha256Base64url } from './crypto-utils.js';
@@ -20,7 +21,7 @@ export const handleInitialRefresh = async (c: Context, form: URLSearchParams,
         code.codeChallenge !== await sha256Base64url(form.get('code_verifier') ?? '')) {
       return oauthJsonError(c, 400, 'invalid_grant', 'Authorization code is invalid.');
     }
-    if (!isClientPolicyCurrent(auth.client, {
+    if (!allowsAssistantToken(options, auth.client, code) || !isClientPolicyCurrent(auth.client, {
       now: ports.clock.now(),
       redirectUri: code.redirectUri,
       resource: code.resource,

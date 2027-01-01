@@ -53,7 +53,7 @@ export const createOAuthAssistants = (options: OAuthAssistantOptions) => {
   const enabled = policy[0] === 'open' && products.length > 0;
   const allowsCallbacks = (uris: readonly string[]): boolean => enabled && uris.length > 0 &&
     uris.every(uri => {
-      const host = parseAssistantCallback(uri)?.hostname;
+      const host = parseAssistantCallback(uri)?.hostname.replace(/\.$/u, '');
       return host !== undefined && !excluded.some(site => host === site || host.endsWith('.' + site));
     });
   const now = options.now ?? Date.now;

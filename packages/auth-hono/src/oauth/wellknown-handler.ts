@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 
 import type { AuthHonoPorts } from '../ports.js';
 import { createJwksService } from './jwks-service.js';
+import type { OAuthAssistants } from './assistant-policy.js';
 import { isRefreshEligibleClient } from './offline-policy.js';
 
 /** The OIDC core scopes every deployment of this authorization server can grant. */
@@ -9,6 +10,7 @@ export const DEFAULT_SCOPES_SUPPORTED: readonly string[] = Object.freeze(['openi
 
 export interface CreateWellKnownRouterOptions {
   additionalGrantTypesSupported?: readonly string[];
+  assistants?: OAuthAssistants;
   /**
    * Opt-in: advertise `client_id_metadata_document_supported`. The host sets this only for a
    * tier whose allowlist names at least one approved client document; absent or false keeps the
@@ -35,8 +37,7 @@ export interface CreateWellKnownRouterOptions {
  * Single source of truth for the authorization-server / OpenID Provider metadata document.
  * Served verbatim at BOTH `/.well-known/openid-configuration` (OIDC Discovery) and
  * `/.well-known/oauth-authorization-server` (RFC 8414 alias — some clients, e.g. claude.ai,
- * only probe the 8414 path). NO `registration_endpoint` is advertised: Dynamic Client
- * Registration (RFC 7591) is deferred; go-live uses pre-registered static clients.
+ * only probe the 8414 path). Registration and client metadata discovery are opt-in.
  * `client_id_metadata_document_supported` appears only when the host opts in.
  */
 export const buildAuthorizationServerMetadata = (
@@ -45,6 +46,7 @@ export const buildAuthorizationServerMetadata = (
   additionalScopesSupported: readonly string[] = [],
   additionalGrantTypesSupported: readonly string[] = [],
   clientIdMetadataDocumentSupported = false,
+  registrationEnabled = false,
 ): Record<string, unknown> => ({
   authorization_endpoint: `${issuer}${oauthPrefix}/authorize`,
   // RFC 9207 (authorization-response `iss`): advertised so a mix-up-defending client (claude.ai)
@@ -61,6 +63,7 @@ export const buildAuthorizationServerMetadata = (
   issuer,
   jwks_uri: `${issuer}/.well-known/jwks.json`,
   prompt_values_supported: ['none', 'login', 'consent', 'select_account'],
+  ...(registrationEnabled ? { registration_endpoint: issuer + oauthPrefix + '/register' } : {}),
   response_types_supported: ['code'],
   revocation_endpoint: `${issuer}${oauthPrefix}/revoke`,
   scopes_supported: [...new Set([...DEFAULT_SCOPES_SUPPORTED, ...additionalScopesSupported])],
@@ -77,9 +80,10 @@ export const createWellKnownRouter = (options: CreateWellKnownRouterOptions): Ho
   const metadata = buildAuthorizationServerMetadata(
     issuer,
     oauthPrefix,
-    options.additionalScopesSupported ?? [],
+    [...options.additionalScopesSupported ?? [], ...options.assistants?.discoveryScopes ?? []],
     options.additionalGrantTypesSupported ?? [],
     options.clientIdMetadataDocumentSupported ?? false,
+    options.assistants?.enabled ?? false,
   );
 
   // OIDC Discovery + the RFC 8414 alias resolve to the identical metadata document.

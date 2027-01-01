@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { createOAuthAssistants, type OAuthAssistantOptions } from './assistant-policy.js';
 
 import { createOAuthAuthorizeHandler, type OAuthAuthorizeHandlerOptions } from './authorize-handler.js';
 import {
@@ -15,6 +16,7 @@ import { createOAuthAuditMiddleware, type OAuthAuditEndpoint, type OAuthAuditLog
 
 export interface CreateOAuthRouterOptions extends OAuthAuthorizeHandlerOptions {
   refreshTokenTtlSeconds?: number;
+  assistantOptions?: OAuthAssistantOptions;
   authorizationCodeTtlSeconds?: number;
   /**
    * Scope values this router may grant, mirrored from the
@@ -37,7 +39,9 @@ export interface CreateOAuthRouterOptions extends OAuthAuthorizeHandlerOptions {
   oauthAudit?: OAuthAuditLogger;
 }
 
-export const createOAuthRouter = (options: CreateOAuthRouterOptions): Hono => {
+export const createOAuthRouter = (configuration: CreateOAuthRouterOptions): Hono => {
+  const options = { ...configuration, assistants: configuration.assistants ??
+    (configuration.assistantOptions ? createOAuthAssistants(configuration.assistantOptions) : undefined) };
   const router = new Hono();
   const prefix = normalizeRoutePrefix(options.routePrefix ?? '/oauth');
 
@@ -69,6 +73,7 @@ export const createOAuthRouter = (options: CreateOAuthRouterOptions): Hono => {
     }
   }
 
+  options.assistants?.mountRegistration(router, joinRoutePath(prefix, '/register'));
   router.get(joinRoutePath(prefix, '/authorize'), createOAuthAuthorizeHandler(options));
   router.get(joinRoutePath(prefix, '/login-policy'), createOAuthLoginPolicyHandler(options));
   router.get(joinRoutePath(prefix, '/consent'), createOAuthConsentDetailsHandler(options));

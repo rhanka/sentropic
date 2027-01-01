@@ -60,3 +60,7 @@ export const validateAssistantAuthorization = async (
     dpopJkt: c.req.query('dpop_jkt') ?? null, state: c.req.query('state') ?? null,
   };
 };
+
+export const allowsAssistantToken = (options: { assistants?: OAuthAssistants }, client: OauthClientRecord,
+  grant: { scope: string; resource?: string | null }): boolean => !isDynamicAssistant(client.clientId) ||
+    options.assistants?.allowsGrant(client, grant.resource, grant.scope) === true;

@@ -11,12 +11,15 @@ import { TOKEN_EXCHANGE_GRANT_TYPE } from './state-store-types.js';
 import { handleTokenExchange } from './token-exchange-handler.js';
 import { handleRefreshToken } from './refresh-handler.js';
 import { handleInitialRefresh } from './initial-refresh-handler.js';
+import { allowsAssistantToken } from './assistant-authorization.js';
+import type { OAuthAssistants } from './assistant-policy.js';
 import { isClientPolicyCurrent } from './client-policy.js';
 
 const DEFAULT_SERVICE_ACCESS_TOKEN_TTL_SECONDS = 900;
 
 export interface OAuthTokenHandlerOptions {
   accessTokenDeadline?: Date;
+  assistants?: OAuthAssistants;
   refreshTokenTtlSeconds?: number;
   accessTokenTtlSeconds?: number;
   dpopIatSkewSeconds?: number;
@@ -80,7 +83,7 @@ export const createOAuthTokenHandler =
     if (codePayload.scope.split(/\s+/).includes('offline_access')) {
       return oauthJsonError(c, 400, 'invalid_grant', 'Transactional offline issuance is required.');
     }
-    if (!isClientPolicyCurrent(auth.client, {
+    if (!allowsAssistantToken(options, auth.client, codePayload) || !isClientPolicyCurrent(auth.client, {
       now: options.ports.clock.now(),
       redirectUri: codePayload.redirectUri,
       resource: codePayload.resource,
