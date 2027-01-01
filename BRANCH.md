@@ -29,7 +29,8 @@
 - [ ] **Conditional Paths**: None.
 
 ## Feedback Loop
-- [ ] Ingress note for the deploy team: the new paths (`/manifest.webmanifest`, `/icon-192.png`, `/icon-512.png`, `/icon-512-maskable.png`, `/apple-touch-icon.png`) fall under the existing site catch-all to `pages-shell`, so no ingress change is expected; confirm no edge cache rule strips them. Reported, not changed here.
+- [ ] Ingress note for the deploy team: the new paths (`/manifest.webmanifest`, `/icon-192.png`, `/icon-512.png`, `/icon-512-maskable.png`, `/apple-touch-icon.png`) fall under the existing site catch-all to `pages-shell` in `packages/pages/deploy/v1/k8s/base/ingress.yaml`, so no ingress change is expected; confirm no edge cache rule strips them. Reported, not changed here.
+- [ ] CSP note: `manifest-src 'self'` appended to the shell CSP in `host.ts` (the manifest fetch otherwise falls back to `default-src 'none'` and Chrome refuses it); manifest colours are the Entropic light surface (`#ffffff`, `--st-semantic-surface-default`), dark `theme-color` `#080c10` is the dark surface token converted from `oklch(15% 0.012 250)`.
 
 ## AI Flaky tests
 - [ ] None: deterministic shell-render tests only, no AI provider involved.
