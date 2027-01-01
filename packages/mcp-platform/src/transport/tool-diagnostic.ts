@@ -1,4 +1,5 @@
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv-provider.js';
+import type { JsonSchemaType } from '@modelcontextprotocol/sdk/validation/types.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { McpToolDiagnostic } from './tool-schemas.js';
 
@@ -38,7 +39,11 @@ export function createToolDiagnostic() {
     if (!checks) rules.set(schema, checks = new Map());
     let check = checks.get(rule);
     if (!check) {
-      const validate = (sdk ??= new AjvJsonSchemaValidator()).getValidator({ [rule]: schema[rule as keyof typeof schema] });
+      const items = rule === 'uniqueItems' && !Array.isArray(schema.items) && typeof schema.items === 'object'
+        ? schema.items.type : undefined;
+      const validate = (sdk ??= new AjvJsonSchemaValidator()).getValidator({
+        [rule]: schema[rule as keyof typeof schema], ...(items === undefined ? {} : { items: { type: items } }),
+      } as JsonSchemaType);
       checks.set(rule, check = input => !validate(input).valid);
     }
     return check(value);
@@ -48,7 +53,10 @@ export function createToolDiagnostic() {
     let deepest = { path: 'arguments', depth: 0 };
     function walk(node: Schema, value: unknown, path = '', depth = 0, visible = true): McpToolDiagnostic | undefined {
       if (visible && depth > deepest.depth) deepest = { path, depth };
-      const at = (message: string) => ({ path: path || 'arguments', message });
+      // An undeclared name stays hidden: the message speaks of a value inside the declared path.
+      const at = (message: string) => ({
+        path: path || 'arguments', message: visible ? message : 'contains a value that ' + message,
+      });
       if (typeof node === 'boolean') return node ? undefined : at(generic);
       if (fails(node, 'type', value)) {
         const type = String(node.type);
@@ -92,7 +100,7 @@ export function createToolDiagnostic() {
         const args = value as Record<string, unknown>;
         const props = node.properties ?? {};
         for (const name of node.required ?? []) {
-          if (args[name] === undefined) return { path: (visible ? field(path, name) : path) || 'arguments', message: 'is required' };
+          if (args[name] === undefined) return visible ? { path: field(path, name), message: 'is required' } : at('has a missing argument');
         }
         if (node.additionalProperties !== undefined && node.additionalProperties !== true) {
           for (const name in args) {

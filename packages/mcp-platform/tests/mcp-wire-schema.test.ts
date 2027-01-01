@@ -92,6 +92,21 @@ describe('original Immo MCP schemas', () => {
     expect(one.validate('choose', { list: new Array(300_000).fill(1) })).toEqual({ valid: false,
       diagnostics: [{ path: 'list[0]', message: 'must be a string' }] });
   });
+  it('speaks of a hidden entry as a value inside the declared path', () => {
+    const one = compileMcpToolSchemas([{ name: 'put', inputSchema: { type: 'object', properties: {
+      profile: { type: 'object', additionalProperties: { type: 'object', required: ['a'] } },
+      list: { type: 'array', uniqueItems: true, items: { type: 'number' } },
+    } } }], limits);
+    const message = (args: unknown) => one.validate('put', args);
+    expect(message({ profile: { hidden: [] } })).toEqual({ valid: false,
+      diagnostics: [{ path: 'profile', message: 'contains a value that must be an object' }] });
+    expect(message({ profile: { hidden: {} } })).toEqual({ valid: false,
+      diagnostics: [{ path: 'profile', message: 'contains a value that has a missing argument' }] });
+    expect(message({ profile: [] })).toEqual({ valid: false,
+      diagnostics: [{ path: 'profile', message: 'must be an object' }] });
+    expect(message({ list: [1, 2, 1] })).toEqual({ valid: false,
+      diagnostics: [{ path: 'list', message: 'must have distinct items' }] });
+  });
   it('rejects unsupported schemas and independent resource budgets before calls', () => {
     for (const schema of [{ $ref: 'https://secret.test/schema' }, { $async: true },
       { $schema: 'unknown' }, { executable: 'x' }, { format: 'unknown-executable-format' }]) {
