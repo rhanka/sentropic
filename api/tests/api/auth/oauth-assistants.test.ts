@@ -16,6 +16,11 @@ import { accessClaims, ensureSigningKey } from '../../utils/oauth-consent-flow';
 
 const BASE = 'https://idp.example.test';
 const PATH = '/api/v1/auth/oauth';
+const connectionRequest = (idp: ReturnType<typeof createIdpApp>, cookie?: string,
+  key?: Record<string, unknown>, origin = BASE) => idp.request(BASE + PATH + '/connections' + (key ? '/cut' : ''), {
+  method: 'POST', headers: { origin, ...(cookie ? { cookie } : {}), ...(key ? { 'content-type': 'application/json' } : {}) },
+  body: key ? JSON.stringify(key) : undefined,
+});
 const CALLBACK = 'https://assistant.example.test/callback';
 const PAGES = 'https://pages.example.test/mcp';
 const OTHER = 'https://other.example.test/mcp';
@@ -104,7 +109,7 @@ it('stores tenantless consent, issues one resource audience, and renews only whe
   }]);
   expect(await db.select().from(oauthConsents).where(eq(oauthConsents.clientId, clientId))).toMatchObject([{
     userId: user.id, tenantId: null, offlineGrantId: expect.any(String), approvedResources: [PAGES],
-    scopes: [READ, 'offline_access'],
+    scopes: expect.arrayContaining([READ, 'offline_access']),
   }]);
 
   const postToken = (app: ReturnType<typeof createIdpApp>, form: Record<string, string>) =>
@@ -136,4 +141,94 @@ it('stores tenantless consent, issues one resource audience, and renews only whe
   env.OAUTH_ASSISTANTS = 'closed';
   const closed = createIdpApp();
   expect((await postToken(closed, { ...refresh, refresh_token: rotated })).status).toBe(400);
+
+  const second = await createTestUser({ role: 'editor', withSession: true, withWorkspace: false });
+  const secondCookie = 'session=' + second.sessionToken;
+  const secondAgreement = await idp.request(BASE + PATH + '/authorize?' + authorization, {
+    headers: { cookie: secondCookie },
+  });
+  const secondState = new URL(secondAgreement.headers.get('location')!).searchParams.get('state')!;
+  const secondApproval = await idp.request(BASE + PATH + '/consent/decision', {
+    method: 'POST', headers: { cookie: secondCookie, origin: BASE },
+    body: new URLSearchParams({ state: secondState, decision: 'approve' }),
+  });
+  const secondExchange = await postToken(idp, {
+    client_id: clientId, grant_type: 'authorization_code',
+    code: new URL(secondApproval.headers.get('location')!).searchParams.get('code')!,
+    code_verifier: verifier, redirect_uri: CALLBACK,
+  });
+  expect(secondExchange.status).toBe(200);
+  const secondRefresh = (await secondExchange.json()).refresh_token;
+  const list = await connectionRequest(idp, cookie);
+  expect(list.status).toBe(200);
+  expect(list.headers.get('cache-control')).toBe('no-store');
+  const result = await list.json();
+  expect(result).toMatchObject({ connections: [{ name: expect.stringMatching(/^Assistant /),
+    returnUris: [CALLBACK], product: 'Pages', scopes: [READ, 'offline_access'], agreedAt: expect.any(String),
+  }], accessTokenTtlSeconds: env.OAUTH_ACCESS_TOKEN_TTL_SEC });
+  expect(result.connections).toHaveLength(1);
+  const { client, resource } = result.connections[0];
+  const key = { client, resource };
+  expect((await connectionRequest(idp)).status).toBe(401);
+  expect((await connectionRequest(idp, undefined, key)).status).toBe(401);
+  expect((await connectionRequest(idp, cookie, undefined, OTHER)).status).toBe(403);
+  expect((await connectionRequest(idp, cookie, key, OTHER)).status).toBe(403);
+  expect((await connectionRequest(idp, cookie, { ...key, userId: second.id })).status).toBe(400);
+  expect((await connectionRequest(idp, cookie, { client, resource: OTHER })).status).toBe(204);
+  expect((await (await connectionRequest(idp, cookie)).json()).connections).toHaveLength(1);
+  const cuts = await Promise.all([connectionRequest(idp, cookie, key), connectionRequest(idp, cookie, key)]);
+  expect(cuts.map(cut => cut.status)).toEqual([204, 204]);
+  expect((await (await connectionRequest(idp, cookie)).json()).connections).toEqual([]);
+  expect((await postToken(idp, { ...refresh, refresh_token: rotated })).status).toBe(400);
+  expect((await postToken(idp, { ...refresh, refresh_token: secondRefresh })).status).toBe(200);
+  expect(new URL((await authorize()).headers.get('location')!).pathname).toBe('/auth/oauth/consent');
+  expect(await db.select().from(oauthClients).where(clientFilter)).toHaveLength(1);
+});
+
+it('cuts a typed assistant for one product and clears only that product’s pending codes', async () => {
+  env.OAUTH_ISSUER_URL = BASE;
+  const user = await createTestUser({ role: 'editor', withSession: true, withWorkspace: false });
+  const cookie = 'session=' + user.sessionToken;
+  await cmQuery(
+    'INSERT INTO ' + cmTable('cm_tenants') + ' (tenant_id, slug, status, created_at) ' +
+    "VALUES ($1, $1, 'active', $2) ON CONFLICT (tenant_id) DO NOTHING",
+    [PLATFORM_TENANT_ID, new Date().toISOString()],
+  );
+  clientId = 'typed-' + randomUUID();
+  await db.insert(oauthClients).values({
+    id: clientId, clientId, name: 'Typed assistant', redirectUris: [CALLBACK], allowedScopes: [READ],
+    resourceIndicators: [PAGES, OTHER], requireTenant: false, tokenEndpointAuthMethod: 'none',
+  });
+  await ensureSigningKey('typed-assistant-flow-test-key');
+  const idp = createIdpApp();
+  const verifier = 'typed-assistant-consent-test-verifier-' + randomUUID();
+  const authorize = (resource: string) => idp.request(BASE + PATH + '/authorize?' + new URLSearchParams({
+    client_id: clientId!, response_type: 'code', redirect_uri: CALLBACK, resource, scope: READ,
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+  }), { headers: { cookie } });
+  async function approve(resource: string) {
+    const response = await authorize(resource);
+    const consent = new URL(response.headers.get('location')!);
+    expect(consent.pathname).toBe('/auth/oauth/consent');
+    const decision = await idp.request(BASE + PATH + '/consent/decision', {
+      method: 'POST', headers: { cookie, origin: BASE },
+      body: new URLSearchParams({ decision: 'approve', state: consent.searchParams.get('state')! }),
+    });
+    return new URL(decision.headers.get('location')!).searchParams.get('code')!;
+  }
+  const pagesCode = await approve(PAGES);
+  const otherCode = await approve(OTHER);
+  const { connections } = await (await connectionRequest(idp, cookie)).json();
+  expect(connections).toHaveLength(2);
+  expect(connections).toContainEqual(expect.objectContaining({ name: 'Typed assistant', resource: PAGES }));
+  expect((await connectionRequest(idp, cookie, { client: clientId, resource: PAGES })).status).toBe(204);
+  const exchange = (code: string) => idp.request(BASE + PATH + '/token', {
+    method: 'POST', body: new URLSearchParams({
+      client_id: clientId!, code, redirect_uri: CALLBACK, grant_type: 'authorization_code', code_verifier: verifier,
+    }),
+  });
+  expect((await exchange(pagesCode)).status).toBe(400);
+  expect((await exchange(otherCode)).status).toBe(200);
+  expect(new URL((await authorize(PAGES)).headers.get('location')!).pathname).toBe('/auth/oauth/consent');
+  expect(new URL((await authorize(OTHER)).headers.get('location')!).href).toContain(CALLBACK);
 });

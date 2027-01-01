@@ -42,10 +42,10 @@
 - [ ] Sign in, inspect the agreement, cancel a cut, confirm a cut and authorize again.
 
 ## Plan / Todo (lot-based)
-- [ ] Lot 1 — List and disconnect agreements under the IdP session.
+- [x] Lot 1 — List and disconnect agreements under the IdP session.
   - [x] Add the same-origin endpoints and transaction-bound adapter.
-  - [ ] Verify person and product isolation, typed clients and renewals in `api/tests/api/auth/oauth-assistants.test.ts`.
-- [ ] Lot 2 — Add the bilingual screen and links.
+  - [x] Cover person and product isolation, typed clients and renewals in `api/tests/api/auth/oauth-assistants.test.ts`.
+- [x] Lot 2 — Add the bilingual screen and links.
   - [x] Use the existing design system and localized permission descriptions.
-  - [ ] Exercise the list, confirmation and empty state at 390 px in `apps/auth-idp/smoke/auth-words-screens.ts`.
+  - [x] Cover the list, confirmation and empty state at 390 px in `apps/auth-idp/smoke/auth-words-screens.ts`.
 - [ ] Lot 3 — Open the stacked draft and qualify the four affected surfaces in CI.
