@@ -85,6 +85,7 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 .remote-phone { display: grid; flex: 1 0 100%; gap: var(--st-spacing-3); grid-template-columns: minmax(0, 1fr); line-height: 1.5; text-align: start; }
 .remote-phone :is(p, pre) { margin: 0; min-inline-size: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .remote-phone .st-field { max-inline-size: none; }
+.remote-phone :is(.remote-phone-copy, #phone-code-format):empty { display: none; }
 aside .remote-phone { max-block-size: 55dvh; overflow-y: auto; }
 .remote-withdrawal { display: contents; }
 .remote-withdrawal > .st-button { margin-inline-start: auto; }
@@ -103,6 +104,7 @@ aside .remote-phone { max-block-size: 55dvh; overflow-y: auto; }
   #remote-root [slot=empty] .remote-repository-choices > .st-button { white-space: normal; overflow-wrap: anywhere; }
 }
 @media (max-width: 767px) {
+  #remote-root .remote-phone :is(.st-button, input) { min-block-size: 44px; }
   #remote-root :is(.st-appShell__topChrome, aside > .st-filterBar, [slot=empty], [slot=header-actions], main.st-appShell) .st-button {
     min-block-size: 44px;
   }
@@ -256,7 +258,7 @@ aside .remote-phone { max-block-size: 55dvh; overflow-y: auto; }
   border-color: var(--st-semantic-border-subtle);
   box-shadow: none;
 }
-#remote-root :is(button, a.st-button, [role=button], input, textarea:not(.compose textarea)):focus-visible {
+#remote-root :is(button, a.st-button, [role=button], input, textarea:not(.compose textarea), .remote-phone > [aria-live]):focus-visible {
   border-radius: 0;
   outline: 2px solid var(--st-semantic-border-interactive);
   outline-offset: -2px;

@@ -4,7 +4,7 @@ import { placementOf } from '../src/catalogue/placement.ts';
 import { CatalogueReadModel, type CatalogueRow } from '../src/catalogue/read-model.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { nodeA, row, snapshot, trunkFixture } from './fixtures/catalogue/trunk.ts';
-import { browserFixture, button, snapshotEnd, snapshotPart } from './fixtures/ui/browser.ts';
+import { browserFixture, button, openConversation, snapshotEnd, snapshotPart } from './fixtures/ui/browser.ts';
 
 const sid = 'n-' + 'a'.repeat(32);
 const portfolio = { portfolioId: '01JGAAAAAAAAAAAAAAAAAAAAAA', portfolioName: 'Garden tools', portfolioOrder: 0 };
@@ -78,4 +78,34 @@ test('a snapshot and a change carry the fields to the page, and a false value co
   assert.ok(button(fixture.root, 'Orchard'));
   assert.match(button(fixture.root, 'Water the plants').getAttribute('aria-label')!, /^Water the plants · /);
   assert.ok(button(fixture.root, 'Sharpen'));
+});
+
+test('the phone panel names and addresses the workstation of the open session', async t => {
+  const fixture = browserFixture(), targets: (string | null)[] = [];
+  const app = mountRemote(fixture.root, {
+    ...fixture,
+    async fetchImpl(url, init) {
+      if (url !== '/api/v1/phone') return new Response(null, { status: 404 });
+      targets.push(new Headers(init?.headers).get('X-Remote-Node'));
+      return Response.json({ value: { allowed: true, fingerprint: 'a'.repeat(16) } }, { headers: { 'Sentropic-Phone': '1' } });
+    },
+  });
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  const [socket] = fixture.sockets, first = '1'.repeat(32), second = '2'.repeat(32);
+  socket.ready();
+  socket.emit({ t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlGrant: true, latches: [],
+    brokerFencePending: false, persisted: true, stateGeneration: '1', recoveryAvailable: false, phone: 'conn_' + 'A'.repeat(22) });
+  socket.emit(snapshotPart(1, first, 'a', [row(1, { name: 'First session', workStatus: 'idle' })]));
+  const east = { ...snapshotEnd(2, first, 'a'), workstationName: 'East office' };
+  socket.emit(east);
+  await new Promise(setImmediate);
+  socket.emit(snapshotPart(3, second, 'b', [row(2, { name: 'Second session', workStatus: 'idle' })]));
+  const west = { ...snapshotEnd(4, second, 'b'), workstationName: 'West office' };
+  socket.emit(west);
+  const station = () => fixture.root.querySelector('.remote-phone-station')?.textContent;
+  assert.equal(station(), 'East office');
+  openConversation(fixture.root, 'Second session').click();
+  await new Promise(setImmediate);
+  assert.equal(station(), 'West office');
+  assert.deepEqual(targets, [first, second]);
 });

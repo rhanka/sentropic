@@ -243,7 +243,11 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     get waiting() { return entries.filter((entry) => needsYou(entry) && !isActive(entry.nodeId, entry.row.sid)).length; },
     get linked() { return linked(); },
     /** The workstation whose sessions are on screen, while it is connected. */
-    get node() { return [...published].find(([, slice]) => !slice.offline)?.[0]; },
+    phoneTarget(preferred?: string) {
+      const connected = [...published].filter(([, slice]) => !slice.offline);
+      const chosen = preferred ? connected.find(([node]) => node === preferred) : connected[0];
+      if (chosen) return { node: chosen[0], station: connected.length > 1 ? chosen[1].station : undefined };
+    },
     /** Whether the site has said what it knows: until then, an empty list means nothing. */
     get announced() { return phase === 'announced'; },
     /** An empty list says nothing while the page says why. */

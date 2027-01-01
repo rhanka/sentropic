@@ -172,12 +172,18 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const phone = phonePanel(doc, options.fetchImpl ?? globalThis.fetch.bind(globalThis), () => syncPane());
   /** In the bar only while the share of the open session can be withdrawn from here. */
   const withdrawal = Object.assign(doc.createElement('div'), { className: 'remote-withdrawal' });
-  action(withdrawal, 'phone.shared.action', () => confirmStop.show('phone.confirmStop'));
+  const stopSharing = action(withdrawal, 'phone.shared.action', () => {
+    if (phone.ready) confirmStop.show('phone.confirmStop');
+  });
   /** Its open session closes with its share. The answer is read above the list. */
   const confirmStop = confirmation(withdrawal, 'phone.shared', () => {
-    const { sid, row: { shareRevision } } = activeRow!;
-    void phone.withdraw([[sid, shareRevision!]]).then(() => { if (list.hidden) showPane('portfolios'); });
-  });
+    if (!phone.ready || !activeRow?.row.shareRevision) return;
+    void phone.withdraw([[activeRow.sid, activeRow.row.shareRevision]]).then(didRun => {
+      if (!didRun) return;
+      if (list.hidden) showPane('portfolios', phone.focus);
+      else phone.focus();
+    });
+  }, () => stopSharing.focus());
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
   const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
@@ -207,12 +213,18 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     workspace.dataset.hasSessions = String(catalogue.available);
     const vacant = ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced);
     empty.update(vacant, missing, catalogue.available, resuming, repositoryPanel);
-    const { node } = catalogue;
-    phone.see(ready && hint && serves(hint) && node && NODE_ID.test(node) ? { connection: hint.phone, node } : undefined, !catalogue.size);
+    const target = catalogue.phoneTarget(activeRow?.nodeId);
+    phone.see(ready && hint && serves(hint) && target && NODE_ID.test(target.node) ? { connection: hint.phone, ...target } : undefined, !catalogue.size);
     const place = vacant && !missing && !catalogue.available && !repository && !drawer ? empty.panel : notice;
     if (!phone.visible) phone.panel.remove();
-    else if (phone.panel.parentElement !== place) place.append(phone.panel);
-    if (!phone.ready || activeRow?.nodeId !== node || !activeRow?.row.shareRevision) { confirmStop.hide(); withdrawal.remove(); }
+    else if (phone.panel.parentElement !== place) {
+      const focused = doc.activeElement as HTMLElement | null, scroll = phone.panel.scrollTop, asideScroll = list.scrollTop;
+      place.append(phone.panel);
+      if (phone.panel.contains(focused)) focused?.focus({ preventScroll: true });
+      phone.panel.scrollTop = scroll;
+      list.scrollTop = asideScroll;
+    }
+    if (!phone.ready || activeRow?.nodeId !== target?.node || !activeRow?.row.shareRevision) { confirmStop.hide(); withdrawal.remove(); }
     else if (!withdrawal.parentElement) bar.append(withdrawal);
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
@@ -263,7 +275,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       pendingCount: pending, locale: localeOf(doc), title: named });
     active?.visibilityChanged();
   };
-  function showPane(target: Shortcut) {
+  function showPane(target: Shortcut, afterFocus?: () => void) {
     lastTarget = target;
     if (!drawer) opener = doc.activeElement as HTMLElement;
     if (!isWide() && !drawer) catalogue.resetSearch();
@@ -271,6 +283,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (isWide()) collapsed = false;
     else drawer = true;
     syncPane();
+    if (afterFocus) { void Promise.resolve(shell.focusSection(target)).then(afterFocus); return; }
     const row = activeRow;
     if (target !== 'portfolios' || !row) { void shell.focusSection(target); return; }
     // The drawer and section can each schedule initial focus. Restore the active row last.
