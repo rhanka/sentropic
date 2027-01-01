@@ -6,11 +6,11 @@ export class GatewayControlError extends Error {
 }
 
 export const createSocketControlTransport = (controlSocket: string, timeoutMs = 5_000): ControlTransport => ({
-  invoke(op, args, token) {
+  invoke(op, args, token, signal) {
     const body = JSON.stringify({ op, args, token });
     if (Buffer.byteLength(body) > 65_536) return Promise.reject(new GatewayControlError('CONTROL-BAD-BODY'));
     return new Promise((resolve, reject) => {
-      const req = request({ socketPath: controlSocket, path: '/control', method: 'POST',
+      const req = request({ socketPath: controlSocket, path: '/control', method: 'POST', signal,
         headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, (res) => {
         const chunks: Buffer[] = [];
         let size = 0;

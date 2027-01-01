@@ -21,7 +21,7 @@ export class ControlAuthError extends Error {
 }
 
 export interface ControlTransport {
-  invoke(op: string, args: unknown, token: string): Promise<unknown>;
+  invoke(op: string, args: unknown, token: string, signal?: AbortSignal): Promise<unknown>;
 }
 
 export class ControlOpError extends Error {
@@ -63,9 +63,12 @@ export class ControlServer {
     const input = { ...supplied, ownerScopeRef: this.ownerScopeRef };
     switch (op) {
       case 'importMistralKey':
-        if (!this.options.accounts || typeof supplied.apiKey !== 'string') throw new ControlOpError(op);
-        try { return await this.options.accounts.importMistralKey(supplied.apiKey); }
-        catch { throw new Error('Mistral API key could not be saved'); }
+        if (!this.options.accounts || typeof supplied.apiKey !== 'string' ||
+            (supplied.expiresAt !== undefined && typeof supplied.expiresAt !== 'string')) throw new ControlOpError(op);
+        return this.options.accounts.importMistralKey(supplied.apiKey, supplied.expiresAt as string | undefined);
+      case 'removeMistralKey':
+        if (!this.options.accounts) throw new ControlOpError(op);
+        return this.options.accounts.removeMistralKey();
       case 'listAccounts':
         if (!this.options.accounts) throw new ControlOpError(op);
         return this.options.accounts.listAccounts();

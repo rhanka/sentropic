@@ -31,11 +31,11 @@ export const startGatewayHost = async (options: StartGatewayHostOptions): Promis
   const store = new FileGatewayStateStore({ stateDir, keyring: mesh.keyring });
   const releaseWriter = await store.claimWriter();
   const service = new GatewaySessionService(store);
-  let changingAccounts = false;
+  let changingAccounts: Promise<unknown> | undefined;
   let controlRequests = 0, lastActivity = Date.now();
   let draining = false; let stopped = false; let recovered = false; let controlReady = false;
   let server: Server | undefined; let active = 0; let drained: (() => void) | undefined; let drainPromise: Promise<void> | undefined;
-  const readiness = async (): Promise<HostReadiness> => {
+  const readiness = async (forAccountChange = false): Promise<HostReadiness> => {
     let keyring = false; let state = false;
     if (!stopped) {
       try { await mesh.unlockKeyring(); keyring = true; } catch { /* locked */ }
@@ -45,11 +45,11 @@ export const startGatewayHost = async (options: StartGatewayHostOptions): Promis
         state = true;
       } catch { /* Static not-ready; corrupt state is never replaced. */ }
     }
-    const checks = { keyring, state, control: controlReady && !stopped, dataPlane: Boolean(server?.listening) && !draining && !changingAccounts };
+    const checks = { keyring, state, control: controlReady && !stopped, dataPlane: Boolean(server?.listening) && !draining && (forAccountChange || !changingAccounts) };
     return { ready: Object.values(checks).every(Boolean), checks };
   };
-  const requireReady = async () => {
-    if (!(await readiness()).ready) throw new GatewayStateError('gateway host not ready', 'STORE-FAILED');
+  const requireReady = async (forAccountChange = false) => {
+    if (!(await readiness(forAccountChange)).ready) throw new GatewayStateError('gateway host not ready', 'STORE-FAILED');
   };
   const controlToken = randomBytes(32).toString('base64url');
   const beforeAcquire = async (input: Record<string, unknown>) => {
@@ -64,20 +64,27 @@ export const startGatewayHost = async (options: StartGatewayHostOptions): Promis
   });
   const stageId = options.stageId ?? 'wkst:local';
   const accountControl = mesh.accounts;
+  async function changeAccount<T>(work: () => Promise<T>): Promise<T> {
+    const busy = () => Object.assign(new Error('Gateway has an active request'), { code: 'CONTROL-BUSY' });
+    if (active || changingAccounts) throw busy();
+    const pending = requireReady(true).then(() => {
+      if (active) throw busy();
+      return work();
+    });
+    changingAccounts = pending;
+    try { return await pending; }
+    finally { changingAccounts = undefined; }
+  }
   const accounts = accountControl && {
     async listAccounts() {
       if (draining) throw new GatewayStateError('gateway host not ready', 'STORE-FAILED');
+      await changingAccounts?.catch(() => undefined);
       const listed = await accountControl.listAccounts();
       if (draining) throw new GatewayStateError('gateway host not ready', 'STORE-FAILED');
       return listed;
     },
-    async importMistralKey(key: string) {
-      await requireReady();
-      if (active || changingAccounts) throw new Error('Gateway has an active request');
-      changingAccounts = true;
-      try { return await accountControl.importMistralKey(key); }
-      finally { changingAccounts = false; }
-    },
+    importMistralKey: (key: string, expiresAt?: string) => changeAccount(() => accountControl.importMistralKey(key, expiresAt)),
+    removeMistralKey: () => changeAccount(() => accountControl.removeMistralKey()),
   };
   const control = new ControlServer({ service, ownerScopeRef, controlToken, beforeAcquire, captureVault, accounts });
   const loopbackSessionMint = options.enableLoopbackHttpSessionMint

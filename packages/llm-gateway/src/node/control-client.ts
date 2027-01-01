@@ -66,12 +66,14 @@ export const createGatewayControlClient = (options: {
 }): GatewayControlClient => {
   if (!options.transport && !options.controlSocket) throw new Error('private controlSocket or trusted transport required');
   const transport = options.transport ?? createSocketControlTransport(options.controlSocket!, options.timeoutMs);
-  const call = async <T>(op: string, args: unknown): Promise<T> => {
+  const call = async <T>(op: string, args: unknown, signal?: AbortSignal): Promise<T> => {
     const token = options.controlSocket && !options.transport ? await socketToken(options.controlSocket) : options.token;
-    return (await transport.invoke(op, args, options.token ?? token ?? '')) as T;
+    signal?.throwIfAborted();
+    return (await transport.invoke(op, args, options.token ?? token ?? '', signal)) as T;
   };
   return {
-    importMistralKey: (apiKey) => call('importMistralKey', { apiKey }),
+    importMistralKey: (apiKey, expiresAt, signal) => call('importMistralKey', { apiKey, expiresAt }, signal),
+    removeMistralKey: () => call('removeMistralKey', {}),
     listAccounts: () => call('listAccounts', {}),
     acquireSession: (input) => call('acquireSession', input),
     migrateSessionPolicy: (input) => call('migrateSessionPolicy', input),

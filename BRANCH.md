@@ -49,7 +49,7 @@
   - [x] Cover request time limits and redirect refusal in `packages/llm-mesh/tests/enrollment/mistral-vibe.test.ts`.
 - [ ] **Lot 2 — Sign-in and sign-out**
   - [ ] Cover command confirmation, save reconciliation and localized messages in `packages/cluster-mesh/tests/workstation/agent-terminal/terminal/login.spec.ts`.
-  - [ ] Cover account expiry, busy and removal over the socket in `packages/cluster-mesh/tests/workstation/agent-terminal/models/service.spec.ts`.
+  - [x] Cover account expiry, busy and removal over the socket in `packages/cluster-mesh/tests/workstation/agent-terminal/models/service.spec.ts`.
 - [ ] **Lot 3 — Final validation**
   - [ ] Check syntax, scope and package pins.
   - [ ] Create a draft PR and verify CI.
