@@ -5,9 +5,10 @@
 // api migration ownership: in Phase A0 the IdP runs from the existing api image
 // alongside the product API, so schema migrations are already applied by
 // `api/src/index.ts`. This entry therefore does NOT run migrations (no new DB,
-// no schema change) — it only boots the HTTP listener for the IdP surface.
+// no schema change). It writes the configured workstation clients, then boots
+// the HTTP listener for the IdP surface.
 //
-// Reversibility: this file has no schema/data side effects; deleting it removes
+// Reversibility: this file has no schema side effects; deleting it removes
 // the standalone listener with the product API untouched.
 
 import { serve } from '@hono/node-server';
@@ -15,6 +16,9 @@ import { serve } from '@hono/node-server';
 import { env } from '../../api/src/config/env';
 import { assertDeploymentSecrets } from '../../api/src/config/deployment-secrets';
 import { logger } from '../../api/src/logger';
+import {
+  OAUTH_WORKSTATION_CLIENTS_ENV, startWorkstationClients,
+} from '../../api/src/services/auth/oauth-workstation-clients';
 import { installGracefulShutdown } from '../../api/src/services/graceful-shutdown';
 import { createIdpApp } from './idp-app';
 
@@ -27,6 +31,17 @@ try {
   assertDeploymentSecrets();
 } catch (error) {
   logger.error({ err: error }, 'Deployment secret check failed at startup');
+  process.exit(1);
+}
+
+// This is the one place that applies OAUTH_WORKSTATION_CLIENTS_JSON: the standalone sign-in service issues the
+// workstation tokens. The product API (api/src/index.ts) never does, or its unset variable would withdraw them.
+try {
+  await startWorkstationClients(env.OAUTH_WORKSTATION_CLIENTS_JSON, (error) => {
+    logger.warn({ err: error }, `${OAUTH_WORKSTATION_CLIENTS_ENV} is not set and the client table could not be read`);
+  });
+} catch (error) {
+  logger.error({ err: error }, `${OAUTH_WORKSTATION_CLIENTS_ENV} could not be applied at startup`);
   process.exit(1);
 }
 

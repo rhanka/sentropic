@@ -83,9 +83,28 @@ The make target + compose service that wire this are gated behind exception
 
 ## Reversibility
 
-Deleting `apps/auth-idp/` removes the standalone shell with **no schema or data
-side effects**. The product API independently composes the same `/auth`,
+Deleting `apps/auth-idp/` removes the standalone shell with **no schema
+side effects**. Empty `OAUTH_WORKSTATION_CLIENTS_JSON` first if it was set. The product API independently composes the same `/auth`,
 `/oauth`, and `/session` modules.
+
+### Workstation clients of Remote sites
+
+Set `OAUTH_WORKSTATION_CLIENTS_JSON` on the standalone sign-in service to let workstations sign in for a
+Remote site. Only `apps/auth-idp/index.ts` applies it; the product API ignores it. For example:
+
+```json
+[{"clientId":"remote-workstation","resource":"https://remote.example.test/enrolment/v1"}]
+```
+
+The array holds at most eight entries. `clientId` is `remote-workstation`, with an optional
+`-suffix` of lowercase letters and digits. `resource` is the public origin of the site followed by
+`/enrolment/v1`. Before it listens, the service writes one ordinary `oauth_clients` row per entry,
+with the row id `config:<clientId>`. An invalid value, or a client of that name registered by other
+means, stops the start and is named in the log.
+
+A removed entry, an empty array or an absent variable disables the rows that the configuration owns and
+revokes their grants at the next start. Without the variable and without such a row nothing is written.
+An empty text is invalid: leave the variable out instead.
 
 ### Assistant registration
 
