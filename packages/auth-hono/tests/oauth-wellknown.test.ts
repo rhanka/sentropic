@@ -32,6 +32,25 @@ describe('OAuth well-known handlers', () => {
     expect(payload.authorization_response_iss_parameter_supported).toBe(true);
     // DCR (RFC 7591) is deferred: never advertise a registration_endpoint (static clients only).
     expect(payload.registration_endpoint).toBeUndefined();
+    // Client metadata documents stay unadvertised unless the host opts in.
+    expect(payload.client_id_metadata_document_supported).toBeUndefined();
+  });
+
+  it('advertises client metadata documents only when the host opts in, on both discovery paths', async () => {
+    const { ports } = await createOauthPorts();
+    const off = createWellKnownRouter({ issuer: 'http://localhost:9197', ports, clientIdMetadataDocumentSupported: false });
+    const on = createWellKnownRouter({ issuer: 'http://localhost:9197', ports, clientIdMetadataDocumentSupported: true });
+
+    expect((await (await off.request('/openid-configuration')).json()).client_id_metadata_document_supported)
+      .toBeUndefined();
+    for (const path of ['/openid-configuration', '/oauth-authorization-server']) {
+      const payload = (await (await on.request(path)).json()) as Record<string, unknown>;
+      expect(payload.client_id_metadata_document_supported).toBe(true);
+      expect(payload.registration_endpoint).toBeUndefined();
+    }
+    const oidc = await (await on.request('/openid-configuration')).json();
+    const alias = await (await on.request('/oauth-authorization-server')).json();
+    expect(alias).toEqual(oidc);
   });
 
   it('serves the RFC 8414 alias at /oauth-authorization-server with the identical metadata', async () => {
