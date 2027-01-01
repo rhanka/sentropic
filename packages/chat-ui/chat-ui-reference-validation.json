@@ -133,6 +133,15 @@
     "documents": {
       "class": "headless"
     },
+    "speech": {
+      "class": "headless"
+    },
+    "SpeechControl.svelte": {
+      "class": "primitive",
+      "dogfoodedBy": [
+        "packages/remote/src/ui/chat/Conversation.svelte"
+      ]
+    },
     "comments": {
       "class": "headless"
     },
