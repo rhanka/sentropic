@@ -262,6 +262,9 @@ export async function recover(ctx, state, reason) {
       ctx.timeoutRef.deadlineMs = deadlineMs;
     }
     state.recoveryReason = reason;
+    // Budget start point in the driver's own clock: the recovery lease begins
+    // here, so observers (watchdog, tests) measure the recover phase from it.
+    state.recoveryStartedMonoMs = now();
     try {
       const cur = loadState(ctx.stateDir);
       if (cur) { cur.childPid = process.pid; saveState(ctx.stateDir, cur); }
