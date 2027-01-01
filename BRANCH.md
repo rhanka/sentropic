@@ -49,6 +49,6 @@
   - [x] Numbers and permission of a phone.
   - [x] Order of a phone: list, share, withdraw.
   - [x] Dispatch on channel 0, worker guards.
-  - [x] Tests of the permission.
+  - [x] Tests of the permission and of the order.
 - [ ] **Lot 5 — Final validation**
   - [ ] Draft pull request; cluster-mesh jobs green on GitHub.
