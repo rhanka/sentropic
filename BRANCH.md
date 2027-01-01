@@ -1,82 +1,66 @@
-# Feature: Installable Remote and corrected French texts
+# Feature: Fix unreadable account readings
 
 ## Objective
-- [x] Remote installs like Pages (manifest, icons, head tags) with no service worker.
-- [x] Apply the French text corrections to Remote messages and quoting tests.
+agy, Claude Code and Codex readings that the tools do answer must parse; unreadable tools must say one short closed-list reason with the command run, in text, `--json` and MCP.
 
 ## Scope / Guardrails
-- [x] Work only in `tmp/pages-split` on branch `feat/remote-install`.
-- [x] No docker, npx, dependency installation, build or test run on this machine; GitHub runs them.
-- [x] No deployment file change; unrouted new paths are listed in the report.
-- [x] No PR and no GitHub run in this branch; push once at the end.
+- Scope limited to `packages/cluster-mesh/` seat-usage, its tests and README, plus this file.
+- No version change, no changelog version, no new dependency, no Python.
+- No docker, npx, install, build or test locally; GitHub CI runs them. `node --check --experimental-strip-types` on changed files only.
+- All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
-- [x] **Allowed Paths (implementation scope)**:
-  - [x] `BRANCH.md`
-  - [x] `packages/remote/src/ui/shell/manifest.webmanifest`
-  - [x] `packages/remote/src/ui/shell/icon-192.png`
-  - [x] `packages/remote/src/ui/shell/icon-512.png`
-  - [x] `packages/remote/src/ui/shell/icon-512-maskable.png`
-  - [x] `packages/remote/src/ui/shell/apple-touch-icon.png`
-  - [x] `packages/remote/src/ui/shell/index.html`
-  - [x] `packages/remote/src/ui/shell/app.ts`
-  - [x] `packages/remote/src/ui/i18n/messages.ts`
-  - [x] `packages/remote/build.mjs`
-  - [x] `packages/remote/src/main.ts`
-  - [x] `packages/remote/tests/installability.test.ts`
-  - [x] `packages/remote/tests/step-up-recovery-ui.test.ts`
-  - [x] `packages/remote/tests/ui-language.test.ts`
-  - [x] `packages/remote/tests/fleet-ui.test.ts`
-  - [x] `packages/remote/tests/live-shell-ui.test.ts`
-  - [x] `packages/remote/tests/chat-answers-ui.test.ts`
-  - [x] `packages/remote/tests/chat-ui.test.ts`
-  - [x] `packages/remote/tests/browser-gate/pane.browser.ts`
-  - [x] `packages/remote/tests/fixtures/ui/browser.ts`
-  - [x] `packages/remote/tests/asset-fingerprints.test.ts`
-  - [x] `packages/remote/equivalence.json`
-  - [x] `packages/remote/tests/browser-gate/login.browser.ts`
-  - [x] `packages/remote/tests/candidate/image-smoke.ts`
-  - [x] `packages/pages/tests/public-rules-load.test.ts` and `packages/pages/tests/fixtures/any-page/gestures.ts` (joined from pull request 1479 to save a CI round)
-- [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`
-  - [x] `docker-compose*.yml`
-  - [x] `.cursor/rules/**`
-  - [x] `plan/NN-BRANCH_*.md`
-  - [x] `packages/remote/deploy/**`
-  - [x] `apps/joint/**`
-- [x] **Conditional Paths**:
-  - [x] None; any need stops for an explicit exception first.
-- [x] **Exception process**:
-  - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `packages/cluster-mesh/README.md`
+  - `packages/cluster-mesh/src/workstation/seat-usage/**`
+  - `packages/cluster-mesh/tests/workstation/seat-*.spec.ts`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md` (except this branch file)
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `.github/workflows/**`
+  - `package.json`
+  - `package-lock.json`
 
 ## Feedback Loop
-- [x] No exception required; deployment routing gaps are reported, not edited.
+- None required for this fix.
 
 ## AI Flaky tests
-- [x] No AI test touched.
+- Acceptance rule: template rule applies; CI failures on this branch are branch failures.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** (single branch on top of pull request 1457, one test cycle on GitHub).
-
-## UAT Management (in orchestration context)
-- [x] UAT after GitHub CI, on the integrated branch only.
+- [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
+- [ ] **Multi-branch** (only if sub-workstreams require independent CI or long-running validation)
+- Rationale: one scoped fix, one draft PR.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Installable Remote**
-  - [x] Add `manifest.webmanifest` (Sentropic Remote / Remote, `/`, standalone, Pages colours, 192/512/maskable icons).
-  - [x] Copy Pages icons byte for byte beside the manifest (same logo; name tells the apps apart).
-  - [x] Add manifest, apple-touch-icon, theme-color light/dark and Apple title to `index.html`; keep the present viewport line; no `viewport-fit=cover`.
-  - [x] Serve `.webmanifest` as `application/manifest+json` through the existing static mount; add only `manifest-src 'self'` to the CSP.
-  - [x] Copy manifest and icons to `dist/ui/assets` in `build.mjs`, a folder the ingress already routes.
-  - [x] Add `packages/remote/tests/installability.test.ts` (served signed-out with its type, icon sizes, head tags, CSP).
-  - [x] Lot gate: `node --check --experimental-strip-types` on touched TypeScript; GitHub CI runs the rest.
-- [x] **Lot 2 — French texts**
-  - [x] Apply every correction in `.tmp/remote-install/FRENCH-TEXTS.md` to French texts only; no key or English text changes.
-  - [x] Typographic apostrophes and no-break spaces before `:` and `?` across French texts.
-  - [x] Update tests quoting the changed texts.
-  - [x] Lot gate: `node --check --experimental-strip-types` on touched TypeScript; GitHub CI runs the rest.
-- [x] **Final validation**
-  - [x] `make scope-check` before every commit.
-  - [x] Two commits, each under 150 lines, named files only, no AI attribution.
-  - [x] Push `feat/remote-install` once; no pull request, no GitHub run.
-  - [x] Report in `.tmp/remote-install/OUT.md` (at most 25 lines, last line `DONE`).
+- [ ] **Lot 0 — Baseline & constraints**
+  - [x] Read `rules/MASTER.md`, the order file, seat-usage sources and tests.
+  - [x] Confirm worktree `tmp/claude-questions` clean; branch `fix/accounts-readings` from `origin/main`.
+  - [x] Create this `BRANCH.md` from `plan/BRANCH_TEMPLATE.md`.
+
+- [ ] **Lot 1 — Parser fixes for the three real outputs**
+  - [ ] agy: 100% remaining with empty reset reads as 0% used, reset unknown; any other missing reset refused; four cells or nothing.
+  - [ ] Claude Code: optional `day N of M` piece before `resets`; nothing wider.
+  - [ ] Codex: journal with no `token_count` skipped; last `token_count` not understood still unavailable when newest.
+  - [ ] One test per real output, failing without the change.
+  - [ ] Lot gate: `node --check --experimental-strip-types` on changed files; `make scope-check`.
+
+- [ ] **Lot 2 — Closed-list unreadable reason and MCP hint**
+  - [ ] Reason from closed list (not installed, timeout, failed, not understood) with the command run, in text, `--json` and MCP; never raw output, never an address.
+  - [ ] MCP closed-access answer names `cluster-mesh accounts mcp-access on`, no account name.
+  - [ ] Lot gate: `node --check --experimental-strip-types` on changed files; `make scope-check`.
+
+- [ ] **Lot 3 — README**
+  - [ ] Short `cluster-mesh accounts` part in `packages/cluster-mesh/README.md`, true to the code.
+  - [ ] Lot gate: `make scope-check`.
+
+- [ ] **Lot N — Final validation**
+  - [ ] No version bump (explicit order).
+  - [ ] Create one draft PR from this branch (`fix/accounts-readings`).
+  - [ ] Verify branch CI on the PR; record red checks and why in the order report.
