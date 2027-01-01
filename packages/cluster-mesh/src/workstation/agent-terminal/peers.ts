@@ -30,7 +30,7 @@ function needed(): Record<string, string> {
 }
 
 export function installedVersion(name: string, base: string | URL = import.meta.url): string | null {
-  let path: string | null;
+  let path: string | undefined;
   try { path = findPackageJSON(name, base); } catch { return null; }
   if (!path) return null;
   try {
