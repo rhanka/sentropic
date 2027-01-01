@@ -3,6 +3,7 @@ import { ArtifactProfileInputError, type ArtifactSchema, type CompiledArtifactsP
 import { contentSize, copyJson, isRecord } from './json.js';
 import { matchesSchema } from './validation.js';
 import { createArtifactCommand, type ArtifactCommandInput } from '../server/command-identity.js';
+import { mimeTypeForPath } from '../server/mime.js';
 
 /** Validators close over the same immutable schemas, limits and command compiler. */
 export function compileValidators(profile: CompiledArtifactsProfile): CompiledValidators {
@@ -28,7 +29,12 @@ export function compileValidators(profile: CompiledArtifactsProfile): CompiledVa
     validateFileEntry: (entry) => accepts(() => {
       const schema = field(profile.schemas.artifacts_publish, 'files')?.items as ArtifactSchema | undefined;
       const file = copyJson(entry, 'file');
-      if (!schema || !isRecord(file) || !matchesSchema(file, schema)) return false;
+      if (!schema || !isRecord(file)) return false;
+      if (!Object.hasOwn(file, 'mimeType') && typeof file.path === 'string') {
+        const derived = mimeTypeForPath(file.path);
+        if (derived !== undefined && profile.rules.mimeTypes.includes(derived)) file.mimeType = derived;
+      }
+      if (!matchesSchema(file, schema)) return false;
       const limits = profile.operations.find((op) => op.operation === 'publish')!.limits;
       return Buffer.byteLength(file.path as string, 'utf8') <= profile.rules.pathMaxBytes &&
         contentSize(file) <= limits.maxDecodedFileBytes;

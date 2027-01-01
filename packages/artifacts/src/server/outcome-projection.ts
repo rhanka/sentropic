@@ -30,9 +30,12 @@ export function projectArtifactMcpOutcome(outcome: ArtifactOutcome<HttpResponse>
   const details = conflict !== undefined ? { variant: 'pointer_conflict', ...conflict }
     : edit !== undefined ? { ...edit } : release !== undefined ? { ...release }
       : outcome.failure.details ?? (variant !== undefined ? { variant } : undefined);
+  const named = details !== undefined && typeof details.field === 'string' && typeof details.reason === 'string'
+    ? `${publicCode}: ${details.field} ${details.reason}`.slice(0, 200) : undefined;
   return {
     ok: false, auditId, redactionClass: 'low', ...(resultEnvelopeVersion === 2 ? { invocationId, commitState } : {}),
-    error: { code: publicCode, message: publicCode === 'precondition_required' ? PRECONDITION_REQUIRED_MESSAGE : publicCode,
+    error: { code: publicCode, message: publicCode === 'precondition_required' ? PRECONDITION_REQUIRED_MESSAGE
+      : named ?? publicCode,
       retriable, ...(details === undefined ? {} : { details }) },
   };
 }

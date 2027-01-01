@@ -175,7 +175,9 @@ for (const invalid of [
     tool: "artifacts_publish", invocation: invocation(),
     args: { artifactId, files: [invalid], idempotencyKey: `invalid-${invalidAttempt++}` },
   });
-  assert.deepEqual(result, { status: 400, body: { error: "invalid_request" } });
+  assert.equal(result.status, 400);
+  assert.equal(result.body.error, "invalid_request");
+  assert.match(result.body.details.field, /^files\[0\]/);
 }
 const viaHttp = await request("POST", "/publish", { artifactId, files: [file], idempotencyKey: "http-publish" });
 assert.equal(viaHttp.status, 201);

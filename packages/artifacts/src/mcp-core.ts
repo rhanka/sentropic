@@ -16,7 +16,7 @@ export type { ArtifactKeyDerivationBinding } from './server/command-identity.js'
 
 export const ARTIFACTS_PROVIDER_ID = 'sentropic.artifacts';
 export const ARTIFACTS_APP_ID = 'sentropic-artifacts';
-export const ARTIFACTS_PROVIDER_VERSION = '0.2.40';
+export const ARTIFACTS_PROVIDER_VERSION = '0.2.41';
 export const ARTIFACTS_TOOL_NAMES = ARTIFACT_CAPABILITY_NAMES;
 export type ArtifactsToolName = (typeof ARTIFACTS_TOOL_NAMES)[number];
 
@@ -55,8 +55,10 @@ const metadata = {
 } as const;
 const path = { type: 'string', minLength: 1, description:
   'Manifest path; the active profile bounds its byte length and forbids reserved or dot segments, enforced server-side with typed errors.' } as const;
-const file = { ...obj({ path, mimeType: str, text: { type: 'string' },
-  bytes: { type: 'array', items: integer(0, 255) } }, ['path', 'mimeType']),
+const file = { ...obj({ path,
+  mimeType: { ...str, description: 'Optional MIME type; derived from the extension of path when omitted. Provide it when path has no recognized extension or to override the default.' },
+  text: { type: 'string' },
+  bytes: { type: 'array', items: integer(0, 255) } }, ['path']),
   oneOf: [{ required: ['text'], not: { required: ['bytes'] } },
     { required: ['bytes'], not: { required: ['text'] } }] };
 const edit = obj({ path, oldStr: str, newStr: { type: 'string' } }, ['path', 'oldStr', 'newStr']);
@@ -106,14 +108,12 @@ export const ARTIFACTS_TOOL_DEFINITIONS: Readonly<Record<ArtifactsToolName, Arti
   artifacts_get_api_guide: staticTool('artifacts_get_api_guide', obj({ version: str })),
   artifacts_ensure: staticTool('artifacts_ensure', obj({ bindingName: str, parameters: obj({}),
     idempotencyKey, ...metadata }, ['bindingName', 'idempotencyKey'])),
-  artifacts_publish: staticTool('artifacts_publish', { ...obj({ artifactId: id, idempotencyKey,
+  artifacts_publish: staticTool('artifacts_publish', obj({ artifactId: id, idempotencyKey,
     files: { type: 'array', items: file, minItems: 1,
-      description: 'Full file set; required unless edits is supplied.' },
+      description: 'Full file set; send exactly one of files or edits, never both and never neither.' },
     edits: { type: 'array', items: edit, minItems: 1, maxItems: 100,
-      description: 'Small old/new edits applied to the current release text files; required unless files is supplied.' },
-    expectedCurrentReleaseId, profile: primitiveRecord, ...metadata }, ['artifactId', 'idempotencyKey']),
-    oneOf: [{ required: ['files'], not: { required: ['edits'] } },
-      { required: ['edits'], not: { required: ['files'] } }] }),
+      description: 'Small old/new edits applied to the current release text files; send exactly one of files or edits, never both and never neither.' },
+    expectedCurrentReleaseId, profile: primitiveRecord, ...metadata }, ['artifactId', 'idempotencyKey'])),
   artifacts_create_upload: staticTool('artifacts_create_upload', obj({ artifactId: id, mimeType: str,
     maxSize: integer(1) }, ['artifactId', 'mimeType'])),
   artifacts_commit_upload: staticTool('artifacts_commit_upload', obj({ artifactId: id, uploadId: str,
@@ -129,13 +129,12 @@ export const ARTIFACTS_TOOL_DEFINITIONS: Readonly<Record<ArtifactsToolName, Arti
     'Artifacts get source: verified files of the current or a selected release as `text` (encoding "utf8") '
       + 'or `base64` (encoding "base64"), never an integer array, plus a guideRef instead of the guide body.'),
   artifacts_fork: staticTool('artifacts_fork', idOnly),
-  artifacts_set_access: staticTool('artifacts_set_access', { ...obj({ artifactId: id,
+  artifacts_set_access: staticTool('artifacts_set_access', obj({ artifactId: id,
     action: { type: 'string', enum: ['grant', 'revoke'] }, principalId: { ...str, maxLength: 256 },
-    grant: { type: 'string', enum: ['read'] }, idempotencyKey },
-    ['artifactId', 'action', 'principalId', 'idempotencyKey']), oneOf: [
-      { properties: { action: { enum: ['grant'] } }, required: ['grant'] },
-      { properties: { action: { enum: ['revoke'] } }, not: { required: ['grant'] } },
-    ] }),
+    grant: { type: 'string', enum: ['read'],
+      description: 'Required when action is grant; omit when action is revoke.' },
+    idempotencyKey },
+    ['artifactId', 'action', 'principalId', 'idempotencyKey'])),
   artifacts_promote: staticTool('artifacts_promote', obj({ artifactId: id, releaseId: id, expectedCurrent: id },
     ['artifactId', 'releaseId', 'expectedCurrent'])),
   artifacts_renew: staticTool('artifacts_renew', idOnly),
@@ -154,20 +153,19 @@ export const ARTIFACTS_TOOL_DEFINITIONS: Readonly<Record<ArtifactsToolName, Arti
     'Artifacts list access: sharing mode, owner and grant list of one artifact, projected to userRefs. '
       + 'The owner and platform admins see every entry; a simple reader sees the mode and its own entry only.'),
   // Files parity LOT 1 — appended last; frozen at birth like every definition above.
-  artifacts_publish_bundle: staticTool('artifacts_publish_bundle', { ...obj({
+  artifacts_publish_bundle: staticTool('artifacts_publish_bundle', obj({
     artifactId: id, idempotencyKey,
     files: { type: 'array', items: file, minItems: 1,
-      description: 'Inline files (bytes travel through the model, inline budget); at least one of files/assets is required.' },
+      description: 'Inline files (bytes travel through the model, inline budget); send at least one of files or assets (both may be sent together), never neither.' },
     assets: { type: 'array', minItems: 1,
       items: { oneOf: [
         obj({ path, uploadId: id }, ['path', 'uploadId']),
         obj({ path, digest: { type: 'string', pattern: '^sha256:[0-9a-f]{64}$' }, size: integer(1), mimeType: str },
           ['path', 'digest', 'size', 'mimeType']),
       ] },
-      description: 'Assets whose bytes already left the model: an uploadId staged via artifacts_create_upload/artifacts_commit_upload, or a sha256 digest of an already-pinned blob in the same scope. The release budget applies to the union of files and assets; duplicate paths are refused.' },
+      description: 'Assets whose bytes already left the model: an uploadId staged via artifacts_create_upload/artifacts_commit_upload, or a sha256 digest of an already-pinned blob in the same scope. The release budget applies to the union of files and assets; duplicate paths are refused. Send at least one of files or assets (both may be sent together), never neither.' },
     expectedCurrentReleaseId, profile: primitiveRecord, ...metadata },
     ['artifactId', 'idempotencyKey', 'expectedCurrentReleaseId']),
-    anyOf: [{ required: ['files'] }, { required: ['assets'] }] },
     'Artifacts publish bundle: one atomic release combining inline files with assets whose bytes already left the model '
       + '(an uploadId staged via artifacts_create_upload + signed PUT + artifacts_commit_upload, or a sha256:<hex> digest '
       + 'of an already-pinned blob). expectedCurrentReleaseId is always required (CAS); null requires an unpublished artifact.'),
@@ -187,10 +185,10 @@ export const ARTIFACTS_TOOL_DEFINITIONS: Readonly<Record<ArtifactsToolName, Arti
     'Artifacts list assets: released assets from a manifest, staged assets from committed uploads, '
       + 'optionally filtered by browser upload page. Released listing needs the source read right; '
       + 'staged listing is owner-only.'),
-  artifacts_publish_bundle_v2: staticTool('artifacts_publish_bundle_v2', { ...obj({
+  artifacts_publish_bundle_v2: staticTool('artifacts_publish_bundle_v2', obj({
     artifactId: id, idempotencyKey,
     files: { type: 'array', items: file, minItems: 1,
-      description: 'Inline files (bytes travel through the model, inline budget); at least one of files/assets is required.' },
+      description: 'Inline files (bytes travel through the model, inline budget); send at least one of files or assets (both may be sent together), never neither.' },
     assets: { type: 'array', minItems: 1,
       items: { oneOf: [
         obj({ path, uploadId: id }, ['path', 'uploadId']),
@@ -199,11 +197,10 @@ export const ARTIFACTS_TOOL_DEFINITIONS: Readonly<Record<ArtifactsToolName, Arti
         obj({ path, sourceArtifactId: id, sourcePath: path, sourceReleaseId: id }, ['path', 'sourceArtifactId']),
         obj({ path, carryFromReleaseId: id, sourcePath: path }, ['path', 'carryFromReleaseId']),
       ] },
-      description: 'Assets whose bytes already left the model: a staged uploadId, a CAS digest, a copy from the same scope, or a carry from a release of this artifact. Set keepUnmodifiedPaths to carry every other path of the expected release.' },
+      description: 'Assets whose bytes already left the model: a staged uploadId, a CAS digest, a copy from the same scope, or a carry from a release of this artifact. Set keepUnmodifiedPaths to carry every other path of the expected release. Send at least one of files or assets (both may be sent together), never neither.' },
     keepUnmodifiedPaths: { type: 'boolean' },
     expectedCurrentReleaseId, profile: primitiveRecord, ...metadata },
     ['artifactId', 'idempotencyKey', 'expectedCurrentReleaseId']),
-    anyOf: [{ required: ['files'] }, { required: ['assets'] }] },
     'Artifacts publish bundle v2: like artifacts_publish_bundle, plus copies from other artifacts of the same scope '
       + 'and carries from releases of this artifact, with optional keep-unmodified carry. expectedCurrentReleaseId '
       + 'is always required (CAS); null requires an unpublished artifact.'),

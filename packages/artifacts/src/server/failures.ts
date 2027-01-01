@@ -174,6 +174,15 @@ const unavailable = (category: 'provider_unavailable' | 'admission_unavailable' 
 const conflict = (variant = 'key_contention'): Projection => ({ kind: 'operational', category: 'conflict', variant, httpStatus: 409, publicCode: 'conflict', retriable: false });
 const internal = (): Projection => ({ kind: 'operational', category: 'provider_error', variant: 'unclassified', httpStatus: 500, publicCode: 'internal_error', retriable: false });
 
+/** Only a safe argument path and expectation may leave the host on an input refusal; every other key is dropped. */
+function inputDetails(details: Readonly<Record<string, unknown>> | undefined): { field: string; reason: string } | undefined {
+  const field = details?.field;
+  const reason = details?.reason;
+  return typeof field === 'string' && /^[A-Za-z][A-Za-z0-9_.[\]]{0,95}$/.test(field) &&
+    typeof reason === 'string' && reason.length >= 1 && reason.length <= 160 && !/[\u0000-\u001f\u007f]/.test(reason)
+    ? { field, reason } : undefined;
+}
+
 function operationProjection(error: ArtifactOperationError): Projection {
   const { kind } = error;
   if (Object.hasOwn(LIVE_FAILURE_STATUS, kind)) {
@@ -220,6 +229,10 @@ function operationProjection(error: ArtifactOperationError): Projection {
     default: {
       const base = { kind: 'ordinary', category: kind, httpStatus: DOMAIN_STATUS[kind as keyof typeof DOMAIN_STATUS], publicCode: kind, retriable: false } as const;
       if (kind === 'precondition_required') return { ...base, details: error.details.publicDetails };
+      if (kind === 'invalid_request') {
+        const input = inputDetails(error.details.publicDetails);
+        return input === undefined ? base : { ...base, details: input };
+      }
       if (kind === 'verification_failed' && error.details.publicDetails?.variant === 'path_already_staged') return { ...base,
         details: { variant: 'path_already_staged' } };
       if (kind === 'limit_exceeded' && error.details.publicDetails?.quota === 'git_write' &&
