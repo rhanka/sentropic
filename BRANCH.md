@@ -89,11 +89,11 @@
   - [x] Render `session-revocations.sql` in the migration of the instance and check its file list.
   - [x] Cover a database without the table: start, closed data and recovery without restart.
 
-- [ ] **Lot 8 — Join of both branches**
+- [x] **Lot 8 — Join of both branches**
   - [x] Merge `feat/remote-signout` into `feat/remote-trial-next`.
   - [x] Keep the page for a retry when the connection of a failed sign-out is refused, with its test.
-  - [ ] Send a pending sign-out once more on a refused session and settle its mark on that answer, with its test.
-  - [ ] Review the other 401 answers, the expected test counts and `equivalence.json`.
+  - [x] Send a pending sign-out once more on a refused session and settle its mark on that answer, with its test.
+  - [x] Review the other 401 answers, the expected test counts and `equivalence.json`.
 
 - [ ] **Lot 9 — Final validation**
   - [ ] CI green: `validate-remote`, database shards (105 and 47), manifests, `test-instance`, instance image.

@@ -200,11 +200,16 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
     clearOffline();
     const pending = readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY);
     if (probe.kind === 'unauthenticated') {
-      if (pending) clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY);
       if (kept.needsErase()) await tryErase();
       await kept.clearCopies();
       if (disposed) return;
+      // A refused session can still wait for the record of its end: the sign-out leaves once more, and its answer settles the mark.
+      const reply = pending && await postLogout(fetchFn);
+      if (disposed) return;
       unmount();
+      // Once the site has answered, only the button asks again. Without an answer, the return of the network does too.
+      if (reply && !reply.ok) return renderCard('account.signOutOffline', focusRetry, reply.status === undefined);
+      if (reply) clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY);
       return redirectToLogin(root);
     }
     if (probe.kind === 'unavailable') {

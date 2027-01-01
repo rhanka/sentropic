@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createMemoryBackend, openKeptStore, readPendingSignOut } from '../../site-header/src/kept.ts';
+import { createMemoryBackend, openKeptStore, readPendingSignOut, recordPendingSignOut } from '../../site-header/src/kept.ts';
 import { REMOTE_PENDING_SIGNOUT_KEY, createKeptDrafts, remotePersonMark, sessionDigest } from '../src/ui/chat/drafts.ts';
 import { ANNOUNCE_MS, mountRemote } from '../src/ui/catalogue/index.ts';
 import type { ConnectionState } from '../src/ui/catalogue/index.ts';
@@ -1060,6 +1060,43 @@ test('sign-out confirms when a text waits, erases before logout, and finishes of
   assert.deepEqual(f4.redirects, []);
   assert.equal(callsNew.some((c) => c.url === '/auth/logout'), false);
   assert.equal(f4.window.localStorage.getItem(REMOTE_PENDING_SIGNOUT_KEY), null);
+});
+
+test('a pending sign-out on a refused session is sent once more and its mark goes only when it is recorded', async (t) => {
+  const mark = { person: 'person', sessionEndsAt: sessionOk.expiresAt };
+  // A site that answers waits for the button. A request without an answer leaves again with the network.
+  for (const first of [503, 'network'] as const) {
+    const fixture = desktopFixture();
+    const storage = fixture.window.localStorage as unknown as Storage;
+    const kept = openKeptStore({ installed: true, backend: createMemoryBackend(), channel: null, storage });
+    recordPendingSignOut(mark, storage, REMOTE_PENDING_SIGNOUT_KEY);
+    let logoutStatus: number | 'network' = first;
+    let logouts = 0;
+    const fetchImpl: typeof fetch = async (url) => {
+      if (url === '/auth/session') return new Response(null, { status: 401 });
+      assert.equal(url, '/auth/logout');
+      logouts += 1;
+      if (logoutStatus === 'network') throw new TypeError('offline');
+      return new Response(null, { status: logoutStatus });
+    };
+    const shell = await bootstrapRemoteShell(fixture.root, { ...fixture, fetchImpl, kept, storage });
+    t.after(async () => { shell.dispose(); kept.close(); await fixture.window.happyDOM.close(); });
+    await flow();
+    assert.equal(logouts, 1);
+    assert.deepEqual(readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY), mark);
+    assert.equal(fixture.root.querySelector('[role=alert]')?.textContent, messages['account.signOutOffline'].en);
+    assert.deepEqual(fixture.redirects, []);
+
+    logoutStatus = 204;
+    fixture.window.dispatchEvent(new fixture.window.Event('online'));
+    await flow();
+    assert.equal(logouts, first === 'network' ? 2 : 1);
+    if (first === 503) button(fixture.root, 'Try again').click();
+    await flow();
+    assert.equal(logouts, 2);
+    assert.equal(readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY), null);
+    assert.deepEqual(fixture.redirects, ['/auth/login']);
+  }
 });
 
 test('browser tab sign-out erases shared kept storage', async (t) => {
