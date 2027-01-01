@@ -153,6 +153,54 @@ test('only the newest waiting answer reads after a manual reading or after the p
   assert.equal(f.calls.at(-1), 'Retour.');
 });
 
+test('uses the iPhone device default after a tap until voices are known', t => {
+  const f = reader(t, [], 'iPhone');
+  t.after(() => f.read.dispose());
+  const text = 'Le menu est là. La page est prête.';
+  f.read.toggle('a', text);
+  f.read.toggleHandsFree();
+  f.read.follow([answer('a', text), answer('b', text)], false);
+  for (let sentence = 0; sentence < 4; sentence++) f.end();
+  assert.deepEqual(f.said.map(({ text, voice }) => [text, voice]), [
+    ['Le menu est là.', null], ['La page est prête.', null],
+    ['Le menu est là.', null], ['La page est prête.', null],
+  ]);
+  f.setVoices([{ name: 'server', lang: 'fr-FR', localService: false, default: true }]);
+  f.read.follow([answer('a', text), answer('b', text), answer('c', text)], false);
+  assert.deepEqual([f.said.length, f.now.missing], [4, true]);
+});
+
+test('reads on a tap when a draft delays hands-free answers', t => {
+  const f = reader(t);
+  f.read.toggleHandsFree();
+  f.end();
+  f.read.follow([answer('a', 'En attente.')], true);
+  f.read.toggle('a', 'Lecture manuelle.');
+  assert.equal(f.calls.at(-1), 'Lecture manuelle.');
+  f.end();
+  assert.equal(f.calls.at(-1), 'Lecture manuelle.');
+});
+
+test('turning hands-free off stops automatic speech and preserves manual reading', t => {
+  const f = reader(t);
+  f.read.toggleHandsFree();
+  f.end();
+  f.read.follow([answer('a', 'Lecture automatique.')], false);
+  f.read.toggleHandsFree();
+  assert.deepEqual([f.calls.at(-1), f.now.reading], ['cancel', undefined]);
+  f.read.toggle('a', 'Lecture manuelle.');
+  f.read.toggleHandsFree();
+  f.read.toggleHandsFree();
+  assert.deepEqual([f.calls.at(-1), f.now.reading, f.now.handsFree], ['Lecture manuelle.', 'a', false]);
+});
+
+test('confirms hands-free when enabled with a draft', t => {
+  const f = reader(t);
+  f.read.follow([], true);
+  f.read.toggleHandsFree();
+  assert.equal(f.calls.at(-1), 'Je te lirai les nouvelles réponses.');
+});
+
 test('each active permission on the latest message is announced once', t => {
   const f = reader(t);
   const ask = (id: string, more = {}) => answer(id, '', { status: 'processing',

@@ -73,6 +73,7 @@ export function speaker(win: Window & typeof globalThis, page: () => Locale, cha
   let utterance: SpeechSynthesisUtterance | undefined;
   let missing = false;
   let waitingForVoice = false;
+  let useDefault = false;
   let automatic = false;
   let turn = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -94,15 +95,14 @@ export function speaker(win: Window & typeof globalThis, page: () => Locale, cha
     return voices.filter(voice => voice.localService && tag(voice.lang).split('-')[0] === lang)
       .sort((a, b) => rank(b) - rank(a))[0];
   }
-  function next(gesture = false, wait = true) {
+  function next(wait = true) {
     clearTimeout(timer);
     waitingForVoice = false;
     const own = ++turn;
-    const useDefault = gesture && ios && !voices.length;
     if (queue.length && !voices.length && !ios && wait) {
       current = queue[0];
       waitingForVoice = true;
-      timer = setTimeout(() => next(false, false), 2000);
+      timer = setTimeout(() => next(false), 2000);
       tell();
       return;
     }
@@ -128,6 +128,7 @@ export function speaker(win: Window & typeof globalThis, page: () => Locale, cha
   }
   function voicesChanged() {
     voices = synth.getVoices();
+    if (voices.length) useDefault = false;
     if (waitingForVoice && voices.length) next();
   }
   function stop() {
@@ -143,10 +144,11 @@ export function speaker(win: Window & typeof globalThis, page: () => Locale, cha
       turn++;
       synth.cancel();
       voices = synth.getVoices();
+      useDefault = ios && !voices.length;
     }
-    automatic = !gesture;
+    automatic = !gesture || !id;
     queue = spoken(text, page()).map(line => ({ ...line, id }));
-    next(gesture);
+    next();
   }
   function drain() {
     if (current || !handsFree || writing || win.document.visibilityState !== 'visible') return;
@@ -168,11 +170,14 @@ export function speaker(win: Window & typeof globalThis, page: () => Locale, cha
       if (handsFree && win.document.visibilityState === 'visible') screen = held; else void held.release();
     } catch { /* The screen may turn off. */ }
   }
-  function close() {
+  function disableHandsFree() {
     handsFree = false;
     pending = undefined;
     void screen?.release();
     screen = undefined;
+  }
+  function close() {
+    disableHandsFree();
     stop();
     tell();
   }
@@ -188,10 +193,15 @@ export function speaker(win: Window & typeof globalThis, page: () => Locale, cha
   return {
     stop, close,
     toggleHandsFree() {
-      if (handsFree) return close();
+      if (handsFree) {
+        disableHandsFree();
+        if (automatic) stop();
+        tell();
+        return;
+      }
       handsFree = true;
       announced = request();
-      if (!current && !writing) say('', words(page()).handsFreeOn, true);
+      if (!current) say('', words(page()).handsFreeOn, true);
       void keepAwake();
       tell();
     },
@@ -210,7 +220,7 @@ export function speaker(win: Window & typeof globalThis, page: () => Locale, cha
       if (pending && automatic && waitingForVoice && current?.id) stop();
       drain();
     },
-    toggle(id: string, text: string) { if (current?.id === id) stop(); else if (!writing) say(id, text, true); },
+    toggle(id: string, text: string) { if (current?.id === id) stop(); else say(id, text, true); },
     dispose() {
       close();
       win.removeEventListener('pagehide', close);

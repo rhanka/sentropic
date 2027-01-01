@@ -17,6 +17,7 @@
 
 ## Feedback Loop
 - [x] `attention`: PR 1457 also changes `packages/remote`; changes stay local to the chat files.
+- [x] FIX-B: keep the iPhone default until voices are listed, allow Read with a draft, and fix hands-free toggling. Four regressions covered in `chat-speech.test.ts`.
 
 ## AI Flaky tests
 - [x] No AI provider involved.
