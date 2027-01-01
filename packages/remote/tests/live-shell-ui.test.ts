@@ -1171,6 +1171,41 @@ test('a refusal clearing local copies leaves the result to the sign-out in progr
   assert.deepEqual(fixture.redirects, []);
 });
 
+test('the focused retry on an open page waits for the pending sign-out request', async (t) => {
+  const fixture = desktopFixture();
+  const storage = fixture.window.localStorage as unknown as Storage;
+  const kept = openKeptStore({ installed: false, backend: createMemoryBackend(), channel: null, storage });
+  const logoutReply = Promise.withResolvers<Response>();
+  let probes = 0;
+  let logouts = 0;
+  const fetchImpl: typeof fetch = async (url) => {
+    if (url === '/auth/session') return ++probes === 1 ? Response.json(sessionOk) : new Response(null, { status: 401 });
+    assert.equal(url, '/auth/logout');
+    return ++logouts === 1 ? logoutReply.promise : new Response(null, { status: 204 });
+  };
+  const shell = await bootstrapRemoteShell(fixture.root, { ...fixture, fetchImpl, kept, storage });
+  t.after(async () => { shell.dispose(); kept.close(); await fixture.window.happyDOM.close(); });
+  fixture.sockets[0].ready();
+  recordPendingSignOut({ person: 'person', sessionEndsAt: sessionOk.expiresAt }, storage, REMOTE_PENDING_SIGNOUT_KEY);
+  fixture.sockets[0].handlers.close({ code: 4401 });
+  await flow();
+  const retry = button(fixture.root, 'Try again');
+  const focusedWhileSettling = fixture.window.document.activeElement;
+  retry.click();
+  fixture.window.dispatchEvent(new fixture.window.Event('online'));
+  await flow();
+  assert.equal(probes, 2);
+  assert.equal(logouts, 1);
+  assert.equal(focusedWhileSettling, retry);
+  logoutReply.resolve(new Response(null, { status: 503 }));
+  await flow();
+  assert.equal(fixture.window.document.activeElement, button(fixture.root, 'Try again'));
+  button(fixture.root, 'Try again').click();
+  await flow();
+  assert.equal(logouts, 2);
+  assert.deepEqual(fixture.redirects, ['/auth/login']);
+});
+
 test('an open page that the site refuses finishes a pending sign-out before the sign-in', async (t) => {
   const fixture = desktopFixture();
   const storage = fixture.window.localStorage as unknown as Storage;

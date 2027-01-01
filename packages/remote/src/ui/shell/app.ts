@@ -162,14 +162,27 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
     showEraseFailure(erased !== true);
     return erased === true;
   };
-  const eraseRetry = action(eraseNotice, 'session.retry', async () => {
-    eraseRetry.disabled = true;
-    try {
+  let settling = false;
+  let retryButton: HTMLButtonElement | undefined;
+  const eraseRetry = action(eraseNotice, 'session.retry', () => {
+    void runSettlement(async () => {
       const erased = await tryErase();
       const pending = readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY);
-      if (!disposed && pending && (!mounted || erased)) await settle(await probeSession(fetchFn));
-    } finally { eraseRetry.disabled = false; }
+      if (!disposed && pending && (!mounted || erased)) await settle(await probeSession(fetchFn), true);
+    });
   });
+  function updateRetryButtons() {
+    // Keep the new card's retry in the focus order while a request is pending.
+    eraseRetry.setAttribute('aria-disabled', String(settling));
+    retryButton?.setAttribute('aria-disabled', String(settling));
+  }
+  async function runSettlement(run: () => Promise<void>) {
+    if (disposed || settling) return;
+    settling = true;
+    updateRetryButtons();
+    try { await run(); } finally { settling = false; updateRetryButtons(); }
+  }
+  const retrySettlement = (focus: boolean) => runSettlement(async () => settle(await probeSession(fetchFn), focus));
   const clearOffline = () => { if (offlineListener) { win?.removeEventListener('online', offlineListener); offlineListener = undefined; } };
   const renderCard = (key: MessageKey, focusRetry = false, watchOnline = false) => {
     clearOffline();
@@ -179,7 +192,8 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
     setText(message, key);
     message.setAttribute('role', 'alert');
     card.append(message);
-    const retry = action(card, 'session.retry', () => { retry.disabled = true; void probeSession(fetchFn).then((next) => settle(next, true)); });
+    const retry = retryButton = action(card, 'session.retry', () => { void retrySettlement(true); });
+    updateRetryButtons();
     container.append(card);
     eraseHost = container;
     offlineCard = key === 'account.signOutOffline' ? card : undefined;
@@ -187,15 +201,19 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
     root.replaceChildren(container);
     if (focusRetry) (eraseFailed ? eraseRetry : retry).focus();
     if (watchOnline && win) {
-      offlineListener = () => { void probeSession(fetchFn).then((next) => settle(next, false)); };
+      offlineListener = () => { void retrySettlement(false); };
       win.addEventListener('online', offlineListener);
     }
   };
-  const showOfflineSignedOut = () => { mounted = undefined; renderCard('account.signOutOffline', false, true); };
+  const showOfflineSignedOut = () => { mounted = undefined; renderCard('account.signOutOffline', true, true); };
   // The site refuses an open page that still has a sign-out to finish: the same path as at the start, under the same card.
-  const finishRefused = () => { showOfflineSignedOut(); void settle({ kind: 'unauthenticated' }); };
+  const finishRefused = () => {
+    showOfflineSignedOut();
+    void runSettlement(() => settle({ kind: 'unauthenticated' }, true));
+  };
   const mount = (session: RemoteShellSessionInfo, person?: string, keptDrafts?: KeptDrafts) => {
     offlineCard = undefined;
+    retryButton = undefined;
     mounted = mountRemoteShell(root, session, fetchFn, options, kept, storage, person, keptDrafts, showOfflineSignedOut, finishRefused, tryErase, (chrome) => {
       eraseHost = chrome;
       showEraseFailure(eraseFailed);
@@ -255,7 +273,7 @@ export async function bootstrapRemoteShell(root: HTMLElement, options: Bootstrap
     if (!synced || disposed) keptDrafts?.dispose();
     if (!disposed) mount(probe.session, person, synced ? keptDrafts : undefined);
   };
-  await settle(await probeSession(fetchFn));
+  await retrySettlement(false);
   return {
     dispose() {
       disposed = true;
