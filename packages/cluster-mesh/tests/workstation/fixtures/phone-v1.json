@@ -1,0 +1,7 @@
+{
+  "binding": ["remote-preprod","owner-test","wss://preprod.remote.sent-tech.ca/trunk/v1","enrol-1","0123456789abcdef0123456789abcdef"],
+  "rawStamp": "absent",
+  "order": ["remote.share.v1","https://preprod.remote.sent-tech.ca","preprod.remote.sent-tech.ca","9787fd50f75b31321d636c53800337ee280ae7e10c2ac4bd5bbd0650728c98ed","5ad38304b535c2987dbd24657c1a11b884984ff600d9f389deb0d4e634fee792","AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8","cmVhbC12ZXJpZmllci1jcmVkZW50aWFs","masked-history-v3","all",[["n-11111111111111111111111111111111","g1","i1","claude","conversation",true,"Atlas"],["n-22222222222222222222222222222222","g2","i2",null,"terminal",true,"Beta"]]],
+  "sha256": "6837dcdebcc611b0a50b10d51dc541fe206122038f4aec4625da5dc9cb6782eb",
+  "challenge": "aDfc3rzGEbClCxDVHcVB_iBhIgOPSuxGJdpdyctngus"
+}

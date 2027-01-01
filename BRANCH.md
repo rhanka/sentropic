@@ -24,7 +24,7 @@
   - [x] Record exceptions in the feedback loop.
 
 ## Feedback Loop
-- [x] BR01-EX1: merge W1 for the shared contract and fixture; omit the merge in case of rollback.
+- [x] BR01-EX1: merge W1 at c3b02f069e for the shared contract and fixture; omit the merge in case of rollback.
 
 ## AI Flaky tests
 - [x] No AI test changes.
