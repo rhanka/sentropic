@@ -346,4 +346,59 @@ test('sign-out while cut empties the store and closes the session at next start;
     await tab.getByText('The comment could not be posted.').waitFor({ timeout: 15_000 });
     assert.equal(await tab.getByText('Waiting. It will be sent').count(), 0);
     assert.equal(await tab.evaluate(async () => (await indexedDB.databases()).some((info) => info.name === 'kept')), false);
+    await tab.evaluate(() => Object.defineProperty(indexedDB, 'databases', { configurable: true, value: undefined }));
+    await tab.route('**/auth/logout', (route) => route.abort('failed'));
+    await tab.getByRole('button', { name: /Account for/ }).click();
+    await tab.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+    await tab.getByText('Could not sign out.').waitFor();
+    assert.equal(await tab.evaluate(async () => {
+      Reflect.deleteProperty(indexedDB, 'databases');
+      return (await indexedDB.databases()).some(({ name }) => name === 'kept');
+    }), false);
+  });
+
+test('sign-out closes the session after two failed erases and the next start retries before reading the account',
+  { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+    const { port, call, commenter, artifactId } = await startStack(t, 'pages_kept_comments_erase');
+    const page = await openPagesBrowser(t, port, commenter);
+    await enableStandalone(page);
+    await page.route(`**/api/comments/${artifactId}/**`, (route) =>
+      route.request().method() === 'POST' ? route.abort('failed') : route.continue());
+    await page.goto(`${site}/p/${artifactId}`);
+    await submitBlockComment(page, 'Retained until erase succeeds');
+    await page.getByText('Waiting. It will be sent when the app is open and online.').waitFor();
+    await page.evaluate(() => {
+      const clear = IDBObjectStore.prototype.clear;
+      IDBObjectStore.prototype.clear = function () {
+        if (this.name === 'texts') {
+          sessionStorage.setItem('erase-attempts', String(Number(sessionStorage.getItem('erase-attempts')) + 1));
+          this.transaction.abort();
+          throw new DOMException('Erase refused', 'AbortError');
+        }
+        return clear.call(this);
+      };
+    });
+    let releaseLogout!: () => void;
+    const canLogout = new Promise<void>((resolve) => { releaseLogout = resolve; });
+    await page.route('**/auth/logout', async (route) => {
+      await canLogout;
+      const response = await route.fetch();
+      assert.ok(response.ok());
+      await route.fulfill({ response, json: { url: '/' } });
+    });
+    await page.getByRole('button', { name: /Account for/ }).click();
+    await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+    await page.getByText('Copies not erased. Try again.').waitFor();
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('erase-attempts')), '2');
+    assert.equal(await keptTextsCount(page), 1);
+    assert.equal(await page.getByText('Copies erased.', { exact: false }).count(), 0);
+    await page.route('**/auth/me', async (route) => {
+      assert.equal(await keptTextsCount(page), 0, 'startup erases the old text before asking who is signed in');
+      await route.continue();
+    });
+    releaseLogout();
+    await page.waitForURL(`${site}/`);
+    await page.getByRole('link', { name: 'Sign in' }).waitFor();
+    assert.equal((await call('/auth/me', { headers: { Cookie: commenter } })).status, 401);
   });

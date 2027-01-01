@@ -98,5 +98,5 @@ Keep submitted Pages comments on the installed device until the server confirms 
   - [x] Cover guard changes, failed writes, unreadable responses, and revoked access in the outbox unit suite.
   - [x] Cover interrupted receipts, concurrent sends, and sign-out focus in the browser.
   - [x] Cover account recovery, fallback replay, and the narrow French waiting list in the browser.
-  - [ ] Cover failed erasure and non-installed storage in the browser.
+  - [x] Cover failed erasure and non-installed storage in the browser.
   - [ ] Push the corrections and dispatch CI for the corrected head.
