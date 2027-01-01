@@ -30,7 +30,7 @@ export async function enableRemoteAutoStart({ root, configDir, clusterId, confir
   const outdated = outdatedAgent({ configDir, env });
   if (outdated) throw new Error(outdatedAgentMessage("autostart", outdated));
   const uid = userId();
-  const { controlSocket } = localServicePaths(env, uid);
+  const { controlSocket } = localServicePaths(env, uid, "remote");
   const choice = { root, configDir, clusterId };
   let armed;
   try {
@@ -67,16 +67,16 @@ export async function enableRemoteAutoStart({ root, configDir, clusterId, confir
     if ((state === "restarting" || state === "paused") && isLocalCode(reason)) {
       const advice = reason === "remote-host-missing"
         ? "Check that h2a is executable on the user service's PATH."
-        : "Check cluster-mesh status.";
+        : "Check cluster-mesh status remote.";
       return `Automatic start enabled. Remote worker: ${state}, reason ${reason}. ${advice}`;
     }
     return `Automatic start enabled. Remote worker: ${state}. Check the link with remote status.`;
   } catch (error) {
     if (error instanceof LocalCallError && !error.refused &&
         ["local-socket-missing", "local-socket-refused"].includes(error.code)) {
-      return "Automatic start enabled. Waiting for the sentropic-mesh user service.";
+      return "Automatic start enabled. Waiting for the sentropic-remote user service.";
     }
-    return "Automatic start saved. Could not confirm service activation. Check cluster-mesh status.";
+    return "Automatic start saved. Could not confirm service activation. Check cluster-mesh status remote.";
   }
 }
 

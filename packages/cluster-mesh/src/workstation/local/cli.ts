@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { callLocalSocket, LocalCallError } from './client.js';
 import type { LocalModuleName, LocalModuleStatus } from './module-process.js';
 import type { LocalServiceStatus, PossibleLoss } from './service.js';
-import { assertPrivateDirectory, assertSocketPathLength, localServicePaths } from './paths.js';
+import { assertPrivateDirectory, assertSocketPathLength, localServicePaths, type LocalServiceName } from './paths.js';
 
 // Only light imports above: hooks go through this file at every turn of a CLI.
 
@@ -15,10 +16,13 @@ const STATUS_CALL_MS = 3_000;
 const CHANGE_CALL_MS = 80_000;
 const USAGE_TEXT = `Usage: cluster-mesh <command>
   serve                              run the local service, sentropic-mesh
-  status [--json]                    show the service and its modules
+  status [remote] [--json]           show the service and its modules, or sentropic-remote
   doctor                             check the folders, the service and its modules
   enable|disable|restart <module>    module: memory or messaging
   disable|restart remote             enable from a paired terminal with h2a remote autostart --confirm autostart
+  remote run                         run the Remote service, sentropic-remote
+  remote stop                        stop it and keep the shares for its next start
+  remote uninstall                   end every share, then remove the unit file
   memory <command>                   commands of the memory module
   portfolio <command>                portfolios, repositories and roles shown on your Remote pages
   accounts [--json]                  show subscription account usage
@@ -36,6 +40,8 @@ export interface LocalCliDeps {
   readonly accounts?: (argv: readonly string[], deps: LocalCliDeps) => Promise<number>;
   /** Ends `serve`. */
   readonly stop: () => AbortSignal;
+  /** Runs `systemctl --user ...`. */
+  readonly systemctl?: (args: readonly string[]) => Promise<number>;
 }
 
 /** The memory commands belong to the memory module, so they are loaded only when asked for. */
@@ -84,7 +90,8 @@ function codeOf(error: unknown): string {
 const REPAIRS: Readonly<Record<string, string>> = {
   'local-machine-id-missing': '/etc/machine-id is absent, empty or not valid',
   'service-lock-not-recovered': 'nothing proves whether the holder of service.lock still runs: check that no other '
-    + '`cluster-mesh serve` runs, then delete service.lock in the state folder, by default ~/.local/state/sentropic/mesh',
+    + '`cluster-mesh serve` runs, then delete service.lock in the state folder, by default ~/.local/state/sentropic/mesh '
+    + '(sentropic/remote for the Remote service)',
   'remote-stop-unconfirmed': 'Remote may still run. Try `h2a remote down`. For a legacy address without a lock, run `h2a remote kill`',
 };
 function explain(error: unknown): string {
@@ -92,8 +99,9 @@ function explain(error: unknown): string {
   return REPAIRS[code] ? `${code} (${REPAIRS[code]})` : code;
 }
 
-const control = (deps: LocalCliDeps, operation: string, module?: string): Promise<LocalServiceStatus> =>
-  callLocalSocket(localServicePaths(deps.env, deps.uid).controlSocket, deps.uid,
+const control = (deps: LocalCliDeps, operation: string, module?: string,
+  service: LocalServiceName = module === 'remote' ? 'remote' : 'mesh'): Promise<LocalServiceStatus> =>
+  callLocalSocket(localServicePaths(deps.env, deps.uid, service).controlSocket, deps.uid,
     { operation, ...(module === undefined ? {} : { message: { module } }) },
     { timeoutMs: operation === 'status' ? STATUS_CALL_MS : CHANGE_CALL_MS }) as Promise<LocalServiceStatus>;
 
@@ -119,14 +127,14 @@ const NOT_RETRIED: ReadonlySet<string> = new Set(
   ['local-path-unsafe', 'local-path-too-long', 'local-state-filesystem-unsupported', 'local-machine-id-missing',
     'module-settings-invalid', 'service-lock-not-recovered']);
 
-async function serve(deps: LocalCliDeps): Promise<number> {
+async function serve(deps: LocalCliDeps, service: LocalServiceName = 'mesh'): Promise<number> {
   const { serveLocal } = await import('./service.js');
   try {
-    await serveLocal({ env: deps.env, uid: deps.uid, stop: deps.stop(), onReady: () => deps.out('sentropic-mesh: ready') });
+    await serveLocal({ env: deps.env, uid: deps.uid, service, stop: deps.stop(), onReady: () => deps.out(`sentropic-${service}: ready`) });
     return DONE;
   } catch (error) {
     const code = codeOf(error);
-    deps.err(`sentropic-mesh: ${explain(error)}`);
+    deps.err(`sentropic-${service}: ${explain(error)}`);
     if (code === 'service-already-running' || code === 'local-socket-in-use') return ALREADY_RUNNING;
     // The unit file does not retry these: only the owner can repair them.
     return NOT_RETRIED.has(code) ? USAGE : FAILED;
@@ -149,6 +157,26 @@ async function changeModule(deps: LocalCliDeps, operation: string, module: strin
   for (const line of describe(status)) deps.out(line);
   if (operation === 'disable') return DONE;
   return isUp(status.modules[module as LocalModuleName]) ? DONE : FAILED;
+}
+
+async function runSystemctl(args: readonly string[]): Promise<number> {
+  const { spawnSync } = await import('node:child_process');
+  return spawnSync('systemctl', ['--user', ...args], { stdio: 'inherit' }).status === 0 ? DONE : FAILED;
+}
+
+/** `sentropic-remote`. Stopping it is a pause; removing it withdraws the switch and the shares first. */
+async function runRemoteService(word: string, deps: LocalCliDeps): Promise<number> {
+  if (word === 'run') return serve(deps, 'remote');
+  const unit = 'sentropic-remote.service';
+  const systemctl = deps.systemctl ?? runSystemctl;
+  if (word === 'stop') return systemctl(['stop', unit]);
+  await changeModule(deps, 'disable', 'remote');
+  const file = join(deps.env.XDG_CONFIG_HOME || join(deps.env.HOME ?? homedir(), '.config'), 'systemd', 'user', unit);
+  if (!existsSync(file)) return DONE;
+  const ended = await systemctl(['disable', '--now', unit]);
+  if (ended !== DONE) return ended;
+  rmSync(file);
+  return systemctl(['daemon-reload']);
 }
 
 async function doctor(deps: LocalCliDeps): Promise<number> {
@@ -202,10 +230,13 @@ export async function runLocalCli(argv: readonly string[], overrides: Partial<Lo
     if (command === 'portfolio') return await runPortfolio(args, deps);
     if (command === 'accounts' && deps.accounts) return await deps.accounts(args, deps);
     if (command === 'serve' && args.length === 0) return await serve(deps);
+    if (command === 'remote' && args.length === 1 && ['run', 'stop', 'uninstall'].includes(args[0]!)) {
+      return await runRemoteService(args[0]!, deps);
+    }
     if (command === 'doctor' && args.length === 0) return await doctor(deps);
-    if (command === 'status' && (args.length === 0 || (args.length === 1 && args[0] === '--json'))) {
-      const status = await control(deps, 'status');
-      for (const line of args.length ? [JSON.stringify(status)] : describe(status)) deps.out(line);
+    if (command === 'status' && ['', '--json', 'remote', 'remote --json'].includes(args.join(' '))) {
+      const status = await control(deps, 'status', undefined, args[0] === 'remote' ? 'remote' : 'mesh');
+      for (const line of args.includes('--json') ? [JSON.stringify(status)] : describe(status)) deps.out(line);
       return DONE;
     }
     if ((command === 'enable' || command === 'disable' || command === 'restart') && args.length === 1

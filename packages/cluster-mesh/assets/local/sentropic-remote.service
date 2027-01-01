@@ -1,0 +1,25 @@
+[Unit]
+Description=Sentropic Remote service (approved session shares)
+Documentation=https://github.com/rhanka/sentropic
+# 0: systemd never gives up. A start that fails is tried again until it works.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+# The systemd user manager lacks the folders where h2a and its node are.
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# h2a starts only the Remote module of cluster-mesh. Restart this unit after each update of h2a.
+ExecStart=/usr/bin/env h2a remote service run
+Restart=on-failure
+RestartSec=2
+# 2: unsafe folder or settings. 3: the service already runs. Trying again would not help.
+RestartPreventExitStatus=2 3
+# Only the service gets the stop signal. It stops its worker and keeps the shares.
+KillMode=process
+TimeoutStopSec=60
+# A worker killed for lack of memory is started again by the service.
+OOMPolicy=continue
+
+[Install]
+# The user manager starts at boot, before any login, only after `loginctl enable-linger`.
+WantedBy=default.target

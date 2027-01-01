@@ -68,13 +68,14 @@ export function automaticStopReason(root: string, env: RemoteEnvironment): strin
   }
 }
 
-function location(env: RemoteEnvironment): string {
+/** A private file of `sentropic-remote`, in its own state folder. */
+export function remoteStateFile(env: RemoteEnvironment, name = 'remote.json'): string {
   if (!isAbsolute(env.HOME ?? '') && !isAbsolute(env.XDG_STATE_HOME ?? '')) throw new LocalRefusal('remote-home-required');
-  return join(localServicePaths(env, userId()).stateDir, 'remote.json');
+  return join(localServicePaths(env, userId(), 'remote').stateDir, name);
 }
 
 export function readRemoteSetting(env: RemoteEnvironment): RemoteSetting | null {
-  const path = location(env);
+  const path = remoteStateFile(env);
   if (!lstatSync(path, { throwIfNoEntry: false })) return null;
   const { version, root, configDir, clusterId, pairing, legacyServing, id } = privateJson(path);
   if (version !== 1 || typeof root !== 'string' || !isAbsolute(root) || typeof configDir !== 'string' ||
@@ -95,7 +96,7 @@ export function automaticStartEnabled(env: RemoteEnvironment, root?: string): bo
 /** The caller has checked terminal consent. Check stops again while serialized with down. */
 export function armRemote(env: RemoteEnvironment,
   select: (previous: RemoteSetting | null) => Omit<RemoteSetting, 'version' | 'id'>): RemoteSetting {
-  const path = location(env);
+  const path = remoteStateFile(env);
   ensurePrivateDirectory(dirname(path), userId());
   return withLockSync(path + '.lock', () => {
     const previous = readRemoteSetting(env);
@@ -129,7 +130,7 @@ function stamp(file: string) {
 export function disarmRemote(env: RemoteEnvironment, root?: string, id?: string) {
   // An isolated caller with no service address cannot have armed a module there.
   if (root && !isAbsolute(env.HOME ?? '') && !isAbsolute(env.XDG_STATE_HOME ?? '')) return;
-  const path = location(env);
+  const path = remoteStateFile(env);
   const dir = dirname(path);
   if (!lstatSync(dir, { throwIfNoEntry: false })) return;
   assertPrivateDirectory(dir, userId());

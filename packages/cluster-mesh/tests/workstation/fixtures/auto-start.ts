@@ -31,7 +31,7 @@ export function pairedBox() {
   const path = saveEnrolmentRecord(configDir, record);
   const choice = { root, env, configDir, clusterId, confirm: 'autostart' };
   const tty = vi.spyOn(service, 'defaultIsInteractive').mockReturnValue(true);
-  const setting = join(localServicePaths(env, process.getuid!()).stateDir, 'remote.json');
+  const setting = join(localServicePaths(env, process.getuid!(), 'remote').stateDir, 'remote.json');
   async function enable() {
     const message = await enableRemoteAutoStart(choice);
     env.SENTROPIC_REMOTE_START = readRemoteSetting(env)!.id;
