@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/llm-mesh",
-  "version": "0.38.23",
+  "version": "0.38.24",
   "description": "Provider-agnostic LLM access runtime SDK for Sentropic.",
   "type": "module",
   "license": "Apache-2.0",
@@ -18,6 +18,10 @@
     "./speech": {
       "types": "./dist/speech/index.d.ts",
       "import": "./dist/speech/index.js"
+    },
+    "./speech/voice": {
+      "types": "./dist/speech/voice.d.ts",
+      "import": "./dist/speech/voice.js"
     },
     ".": {
       "types": "./dist/index.d.ts",

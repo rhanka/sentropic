@@ -54,7 +54,7 @@ import {
 tuples from an independent `SpeechEngineCatalogue`, through root and speech
 exports. Open `SpeechEngineIdentity` strings accept STT/TTS engines without LLM
 profiles; each model can expose multiple adapters, revisions and placements.
-The default catalogue is empty until engines are qualified. No provider speech
+The default catalogue holds the voice of the device alone (`./speech/voice`). No provider speech
 claim is inherited by chat models. An empty result is unqualified. Audio input does
 not advertise streaming STT, synthesis or duplex output. A required capability
 passes only with `supported`; `partial`, `unknown` and `unsupported` refuse.
