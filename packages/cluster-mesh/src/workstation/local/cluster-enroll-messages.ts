@@ -61,9 +61,12 @@ export function enrollmentFailure(error: unknown, fr: boolean): string {
     // Only the loopback receiver running out of time means the person did not finish in time;
     // a slow or unreachable authorization server is a network failure, never an expired sign-in.
     if (error.code === 'timeout') return pick(...messages['sign-in-expired']!);
-    if (error.code === 'discovery' || error.code === 'token' || message.includes('network error')) {
+    if (message.includes('network error')) {
       return pick('The sign-in service could not be reached; check the network and try again.',
         'Le service de connexion est injoignable ; vérifiez le réseau et réessayez.');
+    }
+    if (error.code === 'discovery' || error.code === 'token') {
+      return pick('The sign-in service sent an answer that cannot be used.', 'Le service de connexion a envoyé une réponse inutilisable.');
     }
     return pick('The authorization server refused sign-in.', 'Le serveur d’autorisation a refusé la connexion.');
   }

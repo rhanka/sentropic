@@ -147,12 +147,11 @@ describe('ceremony open requires the workstation sign-in when a profile is confi
   });
 });
 
-describe('ceremony open refuses a token with another subject, client, audience, tenant or expiry', () => {
+describe('ceremony open refuses a token with another subject, client, audience or expiry', () => {
   const cases: [string, TokenClaims][] = [
     ['another subject', { sub: 'user-2' }],
     ['another client', { client_id: 'someone-else' }],
     ['another audience', { aud: 'https://other.example.test' }],
-    ['another tenant', { tid: 'other-tenant' }],
     ['an expired token', { exp: Math.floor(Date.now() / 1000) - 60 }],
     ['a DPoP-bound token', { cnf: { jkt: 'thumbprint' } }],
   ];
@@ -165,9 +164,9 @@ describe('ceremony open refuses a token with another subject, client, audience, 
     });
   }
 
-  it('accepts a token whose tenant matches', async () => {
+  it('accepts a token that carries the organisation of the person', async () => {
     const { fixture, open } = await mount();
-    const response = await open(signedOpenBody(fixture, makeKey()), `Bearer ${tokenFor({ tid: TENANT })}`);
+    const response = await open(signedOpenBody(fixture, makeKey()), `Bearer ${tokenFor({ tid: 'organisation-of-the-person' })}`);
     expect(response.status).toBe(200);
   });
 });

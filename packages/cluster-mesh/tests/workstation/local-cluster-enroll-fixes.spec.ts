@@ -51,10 +51,15 @@ describe('enrollment failure sentences', () => {
       'La vérification ou l’enregistrement des données du poste a échoué.');
   });
 
+  it('says that an answer of the sign-in service cannot be used', () => {
+    const error = new SentropicPublishError('discovery', 'the authorization server does not advertise PKCE S256');
+    expect(enrollmentFailure(error, false)).toBe('The sign-in service sent an answer that cannot be used.');
+    expect(enrollmentFailure(error, true)).toBe('Le service de connexion a envoyé une réponse inutilisable.');
+  });
+
   it('says the sign-in service is unreachable instead of expired for discovery and token timeouts', () => {
     for (const code of ['discovery', 'token'] as const) {
-      // sendRequest wraps a fetch failure of the step in a plain network-error message.
-      const error = new SentropicPublishError(code, `${code}: the request failed`);
+      const error = new SentropicPublishError(code, `${code}: the request failed (network error or timeout)`);
       const sentence = enrollmentFailure(error, false);
       expect(sentence).not.toBe('The sign-in expired.');
       expect(sentence).not.toBe('The authorization server refused sign-in.');

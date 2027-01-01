@@ -30,7 +30,7 @@ function workstationSignIn(profile?: VerifiedClientProfile) {
   if (!profile) return async (): Promise<WorkstationSignIn> => 'refused';
   const { issuer, audience, oauthClientId } = JSON.parse(profile.bytes);
   const jwksUrl = issuer.replace(/\/+$/u, '') + '/.well-known/jwks.json';
-  return async (authorization: string, subject: string, tenantId: string): Promise<WorkstationSignIn> => {
+  return async (authorization: string, subject: string): Promise<WorkstationSignIn> => {
     const token = /^Bearer ([^\s]+)$/i.exec(authorization)?.[1];
     if (!token || typeof audience !== 'string' || !audience) return 'refused';
     let keys: Parameters<typeof verifyWithJwks>[1]['keys'];
@@ -45,7 +45,7 @@ function workstationSignIn(profile?: VerifiedClientProfile) {
     try {
       const claims = await verifyWithJwks(token, { keys, verification: { iss: issuer, aud: audience }, allowedAlgorithms: ['EdDSA'] });
       const verified = typeof claims.exp === 'number' && claims.sub === subject && claims.client_id === oauthClientId &&
-        claims.cnf === undefined && (claims.tid === undefined || claims.tid === tenantId);
+        claims.cnf === undefined;
       return verified ? 'verified' : 'refused';
     } catch {
       return 'refused';
@@ -140,7 +140,7 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
         }
         if (clientProfile && bearer === null) return json(401, 'workstation-sign-in-refused');
         if (bearer !== null) {
-          const signIn = await verifyWorkstationSignIn(bearer, input.userId, input.tenantId);
+          const signIn = await verifyWorkstationSignIn(bearer, input.userId);
           if (signIn === 'issuer-unavailable') return json(503, signIn);
           if (signIn !== 'verified') return json(401, 'workstation-sign-in-refused');
         }
