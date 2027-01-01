@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { Page } from 'playwright-core';
 import type pg from 'pg';
@@ -66,7 +68,6 @@ async function startStack(t: TestContext, dbName: string) {
 }
 async function enableStandalone(page: Page) {
   await page.context().addInitScript(() => {
-    localStorage.setItem('locale', 'en');
     const orig = window.matchMedia.bind(window);
     window.matchMedia = (q: string) => q === '(display-mode: standalone)'
       ? ({ matches: true, media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false } as MediaQueryList) : orig(q);
@@ -174,6 +175,129 @@ test('recorded comment whose answer is cut survives close and reopen as one comm
     await reopened.waitForFunction(() => !document.body.textContent?.includes('Waiting. It will be sent'));
     assert.equal(await keptTextsCount(reopened), 0);
     assert.equal(await countText('Two windows once'), 1);
+  });
+
+test('a stale reader mark triggers one account read and the reader uses the new mark',
+  { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+    const { port, commenter, artifactId } = await startStack(t, 'pages_kept_comments_person');
+    const page = await openPagesBrowser(t, port, commenter);
+    let reads = 0;
+    let staleEveryTime = false;
+    await page.route('**/auth/me', async (route) => {
+      const response = await route.fetch();
+      const account = await response.json();
+      reads++;
+      await route.fulfill({ response, json: reads === 1 || staleEveryTime ? { ...account, person: '0000000000000000' } : account });
+    });
+    await page.goto(`${site}/p/${artifactId}`);
+    await page.getByRole('button', { name: 'Comments, 0 open threads', exact: true }).waitFor();
+    assert.equal(reads, 2);
+    staleEveryTime = true;
+    reads = 0;
+    await page.reload();
+    await page.getByText('The comments could not be loaded.', { exact: true }).waitFor();
+    assert.equal(reads, 2);
+  });
+
+test('a lost fallback receipt is replayed with the original ids after storage recovers',
+  { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+    const { port, commenter, artifactId, countText } = await startStack(t, 'pages_kept_comments_fallback');
+    const page = await openPagesBrowser(t, port, commenter);
+    await enableStandalone(page);
+    await page.addInitScript(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (value, key) {
+        if (this.name === 'texts' && sessionStorage.getItem('refuse-texts') === '1') throw new DOMException('Quota', 'QuotaExceededError');
+        return put.call(this, value, key);
+      };
+    });
+    const bodies: (string | null)[] = [];
+    await page.route(`**/api/comments/${artifactId}/`, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      bodies.push(route.request().postData());
+      if (bodies.length !== 1) return route.continue();
+      const response = await route.fetch();
+      assert.ok(response.ok());
+      await route.abort('failed');
+    });
+    await page.goto(`${site}/p/${artifactId}`);
+    await page.evaluate(() => sessionStorage.setItem('refuse-texts', '1'));
+    await submitBlockComment(page, 'Fallback recorded before cut');
+    await page.getByText('The comment could not be posted.').waitFor();
+    assert.equal(await countText('Fallback recorded before cut'), 1);
+    await page.evaluate(() => sessionStorage.removeItem('refuse-texts'));
+    const composer = page.getByRole('dialog', { name: 'New comment' });
+    await composer.getByRole('button', { name: 'Post', exact: true }).click();
+    await composer.waitFor({ state: 'hidden' });
+    assert.equal(bodies.length, 2);
+    assert.equal(bodies[0], bodies[1]);
+    assert.equal(await countText('Fallback recorded before cut'), 1);
+    assert.equal(await keptTextsCount(page), 0);
+  });
+
+test('50 waiting comments stay reachable at 390 × 844 in French',
+  { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+    const { port, commenter, artifactId } = await startStack(t, 'pages_kept_comments_phone');
+    const page = await openPagesBrowser(t, port, commenter, { width: 390, height: 844 }, 'fr');
+    await enableStandalone(page);
+    await page.route(`**/api/comments/${artifactId}/**`, (route) =>
+      route.request().method() === 'POST' ? route.abort('failed') : route.continue());
+    await page.goto(`${site}/p/${artifactId}`);
+    await page.waitForFunction(async () => (await indexedDB.databases()).some((db) => db.name === 'kept'));
+    await page.evaluate((pageId) => new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open('kept');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction(['owner', 'texts'], 'readwrite');
+        const owner = tx.objectStore('owner').get('current');
+        owner.onsuccess = () => {
+          for (let n = 0; n < 50; n++) {
+            const id = `waiting-${n}`;
+            const text = 'Un commentaire sans fin. '.repeat(400).slice(0, 8192);
+            tx.objectStore('texts').put({
+              id, kind: 'reply', status: 'waiting', pageId, pageTitle: `Page ${n + 1}`,
+              createdAt: Date.now() + n, person: owner.result.person, releaseId: 'test',
+              commentId: id, threadId: id, text, commentBody: JSON.stringify({ text }),
+            }, `pages-comment:${id}`);
+          }
+        };
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+    }), artifactId);
+    await page.reload();
+    const notice = page.locator('.header-feedback .st-alert').filter({ hasText: '50 commentaires en attente.' });
+    await notice.waitFor();
+    assert.equal(await notice.count(), 1);
+    const summary = notice.locator('summary');
+    assert.equal(await summary.evaluate((node) => node.closest('details')?.open), false);
+    await summary.click();
+    const list = notice.locator('.outbox-list');
+    assert.equal(await list.locator('li').count(), 50);
+    for (const scroll of [list, list.locator('.outbox-text').first()]) {
+      assert.equal(await scroll.evaluate((node) => node.scrollHeight > node.clientHeight && node.clientHeight < innerHeight / 3), true);
+    }
+    const folder = process.env.PAGES_PUBLIC_ACCESS_SCREENSHOTS && join(process.env.PAGES_PUBLIC_ACCESS_SCREENSHOTS, 'commentaires-en-attente');
+    if (folder) {
+      await mkdir(folder, { recursive: true });
+      await page.screenshot({ path: join(folder, '390.png'), animations: 'disabled' });
+    }
+    for (const button of await list.getByRole('button').all()) {
+      await button.scrollIntoViewIfNeeded();
+      assert.equal(await button.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const list = node.closest('.outbox-list')!.getBoundingClientRect();
+        const x = box.left + box.width / 2, y = box.top + box.height / 2;
+        return x > 0 && x < innerWidth && y > list.top && y < list.bottom &&
+          y > 0 && y < innerHeight && node.contains(document.elementFromPoint(x, y));
+      }), true);
+    }
+    const menu = page.getByRole('button', { name: 'Menu', exact: true });
+    assert.ok((await menu.boundingBox())!.y < (await notice.boundingBox())!.y);
+    await menu.click();
+    await page.getByRole('button', { name: 'Se déconnecter', exact: true }).click();
+    await page.getByRole('alertdialog').getByText('Ton texte non envoyé sera effacé.').waitFor();
   });
 
 test('sign-out while cut empties the store and closes the session at next start; a browser tab keeps nothing',
