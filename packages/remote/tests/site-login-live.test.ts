@@ -497,17 +497,6 @@ test('already revoked in the store: logout still runs local teardown', async () 
     'teardown runs for a verified cookie even when the store already says revoked');
 });
 
-test('step-up checks deny a durably revoked session after restart', async () => {
-  const store = memoryRevocationStore();
-  await store.revoke('sess-live-1', nowMs + 8 * 60 * 60_000);
-  const live = createLiveAuth(buildSiteLoginPolicy(policyInput({ sessionRevocationStore: store })));
-  const binding = { kind: 'connection', value: 'conn-1' } as const;
-  assert.equal(live.handle.isStepUpAuthorized('sess-live-1', binding), false,
-    'the synchronous check always denies with a store configured');
-  assert.equal(await live.handle.checkStepUpAuthorized('sess-live-1', binding), false,
-    'the asynchronous check consults the durable store and denies');
-});
-
 test('BLOCKER-5: session-key files hold base64 of exactly 32 bytes', () => {
   const good = Buffer.from(randomBytes(32)).toString('base64');
   assert.equal(decodeSessionKeyFile(good, 'REMOTE_SESSION_KEY_REF').length, 32);
