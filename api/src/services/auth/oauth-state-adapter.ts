@@ -77,7 +77,9 @@ export const createOauthStateStoreAdapter = (
         grantTypes: client.grantTypes,
         responseTypes: client.responseTypes,
         tokenEndpointAuthMethod: 'none',
+        requirePkce: true,
         requireTenant: false,
+        requiredAcr: null,
         tenantId: PLATFORM_TENANT_ID,
       }).onConflictDoNothing({ target: oauthClients.clientId }).returning();
       const existing = created ? toOauthClientRecord(created) : await this.findClient(client.clientId);

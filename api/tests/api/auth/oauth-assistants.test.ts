@@ -98,7 +98,7 @@ it('stores tenantless consent, issues one resource audience, and renews only whe
   const code = new URL(approved.headers.get('location')!).searchParams.get('code')!;
   expect(code).toBeTruthy();
   expect(await db.select().from(oauthClients).where(clientFilter)).toMatchObject([{
-    tenantId: PLATFORM_TENANT_ID, requireTenant: false, requirePkce: true, clientSecretHash: null,
+    tenantId: PLATFORM_TENANT_ID, requireTenant: false, requirePkce: true, requiredAcr: null, clientSecretHash: null,
     allowedScopes: [READ, WRITE, 'offline_access'], resourceIndicators: [PAGES],
     grantTypes: ['authorization_code', 'refresh_token'], tokenEndpointAuthMethod: 'none',
   }]);

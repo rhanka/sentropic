@@ -69,6 +69,7 @@
   - [x] Add bounded registration and validate identifiers, product selection and callbacks.
   - [x] Require a signed-in person to approve each assistant authorization.
   - [x] Wire IdP discovery, settings and transaction-bound persistence.
+  - [x] Set PKCE and ACR explicitly in the stored assistant client template.
   - [x] Render the assistant agreement and local refusal in English and French.
   - [x] Cover registration and authorization in `packages/auth-hono/tests/oauth-assistants*.test.ts`.
   - [x] Cover consent presentation in `packages/auth-ui/tests/oauth-consent-rendering.test.ts`.
