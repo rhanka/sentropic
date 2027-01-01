@@ -335,7 +335,6 @@
     "tests/fixtures/workflows/unpinned-action.yml",
     "tests/fixtures/workflows/valid-deploy.yml",
     "tests/fleet-ui.test.ts",
-    "tests/installability.test.ts",
     "tests/header-ui.test.ts",
     "tests/identity-schema.test.ts",
     "tests/image-contract.test.ts",
