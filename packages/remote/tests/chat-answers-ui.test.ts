@@ -66,7 +66,7 @@ async function readingIn(locale: 'fr' | 'en', t: TestContext, ...story: any[]) {
       .map(node => node.disabled ? '(' + node.textContent!.trim() + ')' : node.textContent!.trim()),
     said: () => text('.st-chatPermission:not(.resolved) .st-chatPermission__status, .st-chatQuestion:not(.resolved) [role=status], .st-chatQuestion [role=alert], [data-part] > p[role=status]').map(s => s!.trim()).join(' + '),
     posts: () => f.site.asked('answers'),
-    take() { button(f.surfaces[0].panel, locale === 'fr' ? 'Activer la saisie' : 'Take control').click(); f.grant(); },
+    take() { button(f.surfaces[0].panel, locale === 'fr' ? 'Prendre le contrôle' : 'Take control').click(); f.grant(); },
     pass(ms: number) { now += ms; },
     advance(ms: number) { date += ms; return f.wait(ms); },
     /** A finger comes down and up on one button, once the card is no longer new. */

@@ -1,89 +1,82 @@
-# Feature: Monitor subscription accounts in cluster-mesh
+# Feature: Installable Remote and corrected French texts
 
 ## Objective
-- [x] Keep per-account usage and reset times for Codex, agy, Muse, Claude and Vibe, available to the workstation CLI and local MCP.
+- [x] Remote installs like Pages (manifest, icons, head tags) with no service worker.
+- [x] Apply the French text corrections to Remote messages and quoting tests.
 
 ## Scope / Guardrails
-- [x] Work in `tmp/remote-attach` on `feat/account-monitor`.
-- [x] Use synthetic data in CI and perform local syntax checks only. Provider qualification takes place on the workstation.
-- [x] Monitor declared subscription accounts. Exclude Remote, background collection, credential handling and switching.
-- [x] Keep `ENV` last in make commands and write code and Markdown in English.
+- [x] Work only in `tmp/pages-split` on branch `feat/remote-install`.
+- [x] No docker, npx, dependency installation, build or test run on this machine; GitHub runs them.
+- [x] No deployment file change; unrouted new paths are listed in the report.
+- [x] No PR and no GitHub run in this branch; push once at the end.
 
 ## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths (implementation scope)**:
-  - `BRANCH.md`
-  - `packages/cluster-mesh/src/workstation/seat-usage/**`
-  - `packages/cluster-mesh/src/workstation/cli.ts`
-  - `packages/cluster-mesh/src/workstation/local/cli.ts`
-  - `packages/cluster-mesh/src/workstation/local/h2a/mcp.ts`
-  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/server.ts`
-  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/tools.ts`
-  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp-central-descriptor.js`
-  - `packages/cluster-mesh/tests/workstation/seat-*.spec.ts`
-  - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
-  - `packages/cluster-mesh/package.json`
-  - `packages/cluster-mesh/CHANGELOG.md`
-  - `packages/cluster-mesh/src/modules/catalog.ts`
-  - `packages/cluster-mesh/src/memory/host-entry.ts`
-  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
-  - `packages/cluster-mesh/assets/remote-capture/gemini/gemini-extension.json`
-  - `packages/remote/package.json`
-  - `package-lock.json`
-  - `api/package-lock.json`
-- **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
-  - `docker-compose*.yml`
-  - `.cursor/rules/**`
-  - `plan/NN-BRANCH_*.md`
-- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `api/drizzle/*.sql`
-  - `.github/workflows/**`
-- **Exception process**:
-  - [x] Declare an exception with reason, impact and rollback in Feedback Loop before editing a conditional path.
+- [x] **Allowed Paths (implementation scope)**:
+  - [x] `BRANCH.md`
+  - [x] `packages/remote/src/ui/shell/manifest.webmanifest`
+  - [x] `packages/remote/src/ui/shell/icon-192.png`
+  - [x] `packages/remote/src/ui/shell/icon-512.png`
+  - [x] `packages/remote/src/ui/shell/icon-512-maskable.png`
+  - [x] `packages/remote/src/ui/shell/apple-touch-icon.png`
+  - [x] `packages/remote/src/ui/shell/index.html`
+  - [x] `packages/remote/src/ui/shell/app.ts`
+  - [x] `packages/remote/src/ui/i18n/messages.ts`
+  - [x] `packages/remote/build.mjs`
+  - [x] `packages/remote/src/main.ts`
+  - [x] `packages/remote/tests/installability.test.ts`
+  - [x] `packages/remote/tests/step-up-recovery-ui.test.ts`
+  - [x] `packages/remote/tests/ui-language.test.ts`
+  - [x] `packages/remote/tests/fleet-ui.test.ts`
+  - [x] `packages/remote/tests/live-shell-ui.test.ts`
+  - [x] `packages/remote/tests/chat-answers-ui.test.ts`
+  - [x] `packages/remote/tests/chat-ui.test.ts`
+  - [x] `packages/remote/tests/browser-gate/pane.browser.ts`
+  - [x] `packages/remote/tests/fixtures/ui/browser.ts`
+  - [x] `packages/remote/tests/asset-fingerprints.test.ts`
+  - [x] `packages/remote/equivalence.json`
+  - [x] `packages/remote/tests/browser-gate/login.browser.ts`
+  - [x] `packages/remote/tests/candidate/image-smoke.ts`
+  - [x] `packages/pages/tests/public-rules-load.test.ts` and `packages/pages/tests/fixtures/any-page/gestures.ts` (joined from pull request 1479 to save a CI round)
+- [x] **Forbidden Paths (must not change in this branch)**:
+  - [x] `Makefile`
+  - [x] `docker-compose*.yml`
+  - [x] `.cursor/rules/**`
+  - [x] `plan/NN-BRANCH_*.md`
+  - [x] `packages/remote/deploy/**`
+  - [x] `apps/joint/**`
+- [x] **Conditional Paths**:
+  - [x] None; any need stops for an explicit exception first.
+- [x] **Exception process**:
+  - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
-- [x] Defect cause: `isMp4` / `isAvif` look for `ftyp` at byte 0 and read the brand at byte 8, so a real file (size at 0-3, `ftyp` at 4-7, brand at 8-11) never matches; the brand regex is also case-sensitive, refusing `M4A ` / `M4V `.
-- [x] The `video/mp4` / `image/avif` entries in `MAGIC_BYTES` repeat the byte-0 assumption; `validateFileBytes` already branches to `isMp4` / `isAvif` before that table, so the wrong entries are dropped rather than kept as a second, divergent rule.
-- [x] Publication pattern (commit `f99245c0d5`, 0.2.39): bump `package.json`, `ARTIFACTS_PROVIDER_VERSION`, `CHANGELOG`, workspace lock entries, `APP_P1_MANIFEST_DIGEST` and its pins, selected fixture version + resolved URL with the integrity line dropped until the archive is published; commit `8ad2d90ffb` then re-pinned the verified integrity. Same pattern here, minus `packages/pages`.
-- [x] 0.2.40 APP-P1 digest computed, not guessed: from the published 0.2.39 tarball (sha512 verified against the registry and the selected fixture), reproducing both historical digests (0.2.39 `ab0be04f…`, 0.2.38 `076a1e91…`) with an independent canonical-JSON replica and with the `mcp-platform` library function; 0.2.40 digest `c569a8ea…`. Tool definitions are unchanged, so only the version moves.
-- [x] No integrity value is invented: 0.2.40 is not on the registry yet (latest is 0.2.39), so the selected fixture drops its integrity line pre-publication, exactly as `f99245c0d5` did; re-pinning the published archive is a follow-up after publication.
+- [x] No exception required; deployment routing gaps are reported, not edited.
 
 ## AI Flaky tests
-- [x] Tests use deterministic reports and clocks.
+- [x] No AI test touched.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** — one capability and one CI cycle.
-- [ ] **Multi-branch**
+- [x] **Mono-branch + cherry-pick** (single branch on top of pull request 1457, one test cycle on GitHub).
 
 ## UAT Management (in orchestration context)
-- [ ] Qualify the exact candidate with declared accounts on the workstation.
+- [x] UAT after GitHub CI, on the integrated branch only.
 
 ## Plan / Todo (lot-based)
-- [ ] **Independent review corrections**
-  - [x] Resolve guarded readings and support manual observations across tools.
-  - [x] Harden native collectors against unrecognized, partial and unreadable reports.
-  - [x] Show readability failures and preserve last readings.
-  - [x] Expose the read grant in h2a MCP.
-  - [x] Cover attribution, manual recovery, clocks and per-tool locking with synthetic reports.
-  - [x] Add fake-program coverage and a 200-file Codex tree.
-  - [x] Keep new Codex events fenced by each declaration while accepting the held event explicitly.
-  - [x] Ignore symlinked Codex journals and avoid opening older unrelated files.
-  - [x] Address the second review's five corrections and strengthen its four regression cases.
-  - [x] Route accounts from the workstation entry point, assert the active Claude row on the fixed clock, and gate the stdio test on its MCP dependencies.
-  - [ ] Verify draft PR CI.
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Verify the branch mechanically and confirm 0.58.0 is available.
-- [x] **Lots 1 and 2 — Inventory, collectors and attribution**
-  - [x] Register, declare, rename and forget accounts. Persist private readings and derive freshness.
-  - [x] Cover Codex replay, agy pools, Muse countdowns, concurrent changes and reset transitions.
-  - [ ] Verify CLI text and JSON against the workstation reports.
-- [x] **Lot 3 — Claude and Vibe**
-  - [x] Collect the bounded Claude report and record typed Vibe observations.
-  - [x] Cover retry, partial resets and manual observations.
-- [x] **Lot 5 — Local MCP**
-  - [x] Expose the projected snapshot with a revocable read grant over stdio.
-  - [x] Cover tool list, invocation, grant refusal, projection and invalid arguments.
-- [ ] **Final validation**
-  - [x] Verify changed files with Node syntax checks and scope-check.
-  - [ ] Open one draft PR and inspect GitHub CI.
+- [x] **Lot 1 — Installable Remote**
+  - [x] Add `manifest.webmanifest` (Sentropic Remote / Remote, `/`, standalone, Pages colours, 192/512/maskable icons).
+  - [x] Copy Pages icons byte for byte beside the manifest (same logo; name tells the apps apart).
+  - [x] Add manifest, apple-touch-icon, theme-color light/dark and Apple title to `index.html`; keep the present viewport line; no `viewport-fit=cover`.
+  - [x] Serve `.webmanifest` as `application/manifest+json` through the existing static mount; add only `manifest-src 'self'` to the CSP.
+  - [x] Copy manifest and icons to `dist/ui/assets` in `build.mjs`, a folder the ingress already routes.
+  - [x] Add `packages/remote/tests/installability.test.ts` (served signed-out with its type, icon sizes, head tags, CSP).
+  - [x] Lot gate: `node --check --experimental-strip-types` on touched TypeScript; GitHub CI runs the rest.
+- [x] **Lot 2 — French texts**
+  - [x] Apply every correction in `.tmp/remote-install/FRENCH-TEXTS.md` to French texts only; no key or English text changes.
+  - [x] Typographic apostrophes and no-break spaces before `:` and `?` across French texts.
+  - [x] Update tests quoting the changed texts.
+  - [x] Lot gate: `node --check --experimental-strip-types` on touched TypeScript; GitHub CI runs the rest.
+- [x] **Final validation**
+  - [x] `make scope-check` before every commit.
+  - [x] Two commits, each under 150 lines, named files only, no AI attribution.
+  - [x] Push `feat/remote-install` once; no pull request, no GitHub run.
+  - [x] Report in `.tmp/remote-install/OUT.md` (at most 25 lines, last line `DONE`).
