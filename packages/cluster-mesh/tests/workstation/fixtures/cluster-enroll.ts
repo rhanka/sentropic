@@ -60,6 +60,13 @@ export async function enrollmentSite() {
       });
       expect(await response.json()).toEqual({ status: 'approved' });
       expect(accepted).toHaveBeenCalled();
+    }, async deny(ceremonyRef: string, code: string) {
+      live = { ...makeProof(site, { purpose: 'enrol-deny', targetId: ceremonyRef }), tokenIssuedAt: site.clock.nowSec() };
+      const response = await app.request(at + '/api/v1/enrollment/deny', {
+        method: 'POST', headers: { origin: at },
+        body: new URLSearchParams({ ceremonyRef, code }),
+      });
+      expect(await response.json()).toEqual({ status: 'denied' });
     } };
   };
   const firstSite = mount(origin, fixture, profile);
@@ -109,5 +116,6 @@ export async function enrollmentSite() {
     rmSync(root, { recursive: true, force: true });
   });
   return { origin, secondOrigin, firstSite, secondSite, issuer, profile, accessToken, env, other, dir, otherDir, network,
-    exchanges: () => exchanges, setIssuerAvailable(value: boolean) { issuerAvailable = value; } };
+    exchanges: () => exchanges, setIssuerAvailable(value: boolean) { issuerAvailable = value; },
+    advanceClockMs(ms: number) { fixture.clock.advanceMs(ms); second.clock.advanceMs(ms); } };
 }
