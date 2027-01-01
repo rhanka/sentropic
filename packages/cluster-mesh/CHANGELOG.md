@@ -6,8 +6,9 @@
   service with a Mistral API key and exact model, account and route grants.
   The terminal still requires `@sentropic/chat-core` 0.3.7 or newer in the
   0.3 series. Earlier journals can continue on a supported model.
-- The bash tool runs offline in a memory overlay. The Git tool and caged
-  reviewer remain available.
+- The bash tool runs offline in a fresh memory overlay for each call. In a pane
+  that may act, exit zero saves up to 32 checked changes to the folder. The Git
+  tool and caged reviewer remain available.
 
 ## 0.57.0
 
