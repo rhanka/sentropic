@@ -350,10 +350,11 @@ export interface AuthHonoConsentGrant {
 
 export interface AuthHonoConsentStorePort {
   /** The user's currently granted scopes for this client (optionally scoped to `tenantId`), or `null`. */
-  getGrant(userId: string, clientId: string, tenantId?: string): Promise<AuthHonoConsentGrant | null>;
+  getGrant(userId: string, clientId: string, tenantId?: string, resource?: string | null): Promise<AuthHonoConsentGrant | null>;
   /** Upsert the grant for `(userId, clientId[, tenantId])`, unioning `scopes` with any prior grant. */
   saveGrant(userId: string, clientId: string, scopes: string[], tenantId?: string,
-    offline?: { issuer: string; resource: string | null }): Promise<void>;
+    offline?: { issuer: string; resource: string | null },
+    agreement?: { resource: string | null; redirectUri: string }): Promise<void>;
 }
 
 /**

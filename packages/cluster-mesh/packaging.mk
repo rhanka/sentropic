@@ -82,8 +82,10 @@ endif
 check-train-lock-integrity:
 	$(LAZY_SIBLING_CHECK)
 	@$(LAZY_PACKAGE_RUN) sh -ec 'lock=tests/packaging/fixtures/selected/package-lock.json; \
-		if [ -n "$$${CLUSTER_MESH_SIBLING_RECEIPTS:-}" ]; then \
-			siblings="$$(mktemp -d)"; \
+		if [ -n "$${CLUSTER_MESH_SIBLING_RECEIPTS:-}" ]; then \
+			tool_dir="$$(mktemp -d)"; siblings="$$(mktemp -d)"; \
+			node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund semver@7.7.2 >/dev/null; \
+			export MANIFEST_GUARD_TOOL_DIR="$$tool_dir"; \
 			node tests/packaging/siblings.mjs verify "$$CLUSTER_MESH_SIBLING_RECEIPTS" "$$siblings"; \
 			set -- --siblings "$$siblings" "$$@"; \
 		fi; \

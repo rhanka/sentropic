@@ -109,6 +109,7 @@ it.each(['r', ''])('handles startup inventory failures and a refused replacement
       if (++attempts === 1) throw new Error('Gateway returned HTTP 503');
       return kept.length ? desk.rows : [row('mistral-a', 'mistral', 'login')];
     },
+    removeKey: async () => {},
     async importKey(key) {
       if (key === 'wrong') throw new KeyRefused('Mistral refused the credentials (HTTP 401).');
       kept.push(key);

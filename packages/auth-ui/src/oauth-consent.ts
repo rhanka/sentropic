@@ -4,6 +4,7 @@ export interface OAuthConsentDetails {
   clientName: string;
   redirectUri: string;
   scopes: string[];
+  assistant?: { productName: string; returnSite: string; local: boolean };
   offline?: {
     issuer: string;
     resource: string | null;
@@ -21,7 +22,21 @@ export interface OAuthConsentTransport {
   }): Promise<{ redirectTo: string }>;
 }
 
+export interface OAuthAssistantConsentLabels {
+  title: string;
+  unverifiedName: string;
+  destination: string;
+  localDestination: string;
+  renewal: string;
+  warning: string;
+  accessBoundary: string;
+  accept: string;
+  refuse: string;
+  refused: string;
+}
+
 export interface OAuthConsentLabels {
+  assistant?: OAuthAssistantConsentLabels;
   issuerLabel: string;
   resourceLabel: string;
   defaultAudienceLabel: string;
@@ -52,3 +67,22 @@ export const findOAuthScopeDescription = (labels: OAuthConsentLabels, scope: str
 /** The one line shown for a scope: its description, or its name when it has none. */
 export const describeOAuthScope = (labels: OAuthConsentLabels, scope: string): string =>
   findOAuthScopeDescription(labels, scope) ?? labels.unknownScope.replace('{name}', () => scope);
+
+export interface OAuthConnection {
+  client: string;
+  resource: string | null;
+  product: string | null;
+  name: string;
+  returnUris: string[];
+  scopes: string[];
+  agreedAt: string;
+}
+
+export interface OAuthConnectionsProps {
+  locale: string;
+  load(): Promise<{ connections: OAuthConnection[]; accessTokenTtlSeconds: number }>;
+  cut(key: Pick<OAuthConnection, 'client' | 'resource'>): Promise<void>;
+}
+
+export const connectionsTitle = (locale: string): string =>
+  locale.startsWith('fr') ? 'Mes connexions' : 'My connections';

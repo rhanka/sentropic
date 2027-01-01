@@ -89,6 +89,7 @@ export interface AccountPublic {
   status: string;
   createdAt: string;
   updatedAt: string;
+  expiresAt?: string;
 }
 
 export interface CredentialEnvelope {

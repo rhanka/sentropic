@@ -8,6 +8,8 @@
 - A returned share keeps every right it had, answers to question cards included. The end date of a site only pauses an automatic agent.
 - `h2a remote status` shows the version, the start time and the site of the agent, and how many shares came back.
 - `accounts` reads the present answers of agy, Claude Code and Codex. A reading that fails says why in a few words. The MCP tool is named `cluster_mesh_accounts`.
+- `stp logout` and `/logout` remove the Mistral account of this workstation after a confirmation. Sign-in says what went wrong, and when a key expires.
+- Accept auth-hono 0.20 and auth-ui 0.10 as optional peers.
 - The `comments` and `feedbacks` modules accept cluster-mesh 0.60.
 
 ## 0.59.0

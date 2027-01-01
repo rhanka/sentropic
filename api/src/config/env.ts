@@ -173,6 +173,8 @@ const envSchema = z.object({
   // api's own resolved OAuth issuer (the co-located dev/test shape).
   OAUTH_SERVICE_ISSUER_URL: z.string().optional(),
   // Allowlisted client metadata documents for Pages (JSON array; unset/empty = pilot off).
+  OAUTH_ASSISTANTS: z.string().optional(),
+  OAUTH_ASSISTANT_PRODUCTS_JSON: z.string().optional(),
   OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_JSON: z.string().optional(),
   // MCP resource server (BR-39l Lot 3) — activation-by-consumption of @sentropic/mcp-auth.
   // Default OFF: only the RFC 9728 PRM well-known + a sample guarded /api/v1/mcp/* surface

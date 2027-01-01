@@ -1,5 +1,24 @@
 import type { OauthClientRecord } from './state-store-types.js';
 
+export const DYNAMIC_CLIENT_PREFIX = 'dcr.';
+
+export const isDynamicAssistant = (clientId: string): boolean =>
+  clientId.startsWith(DYNAMIC_CLIENT_PREFIX);
+
+export const parseAssistantCallback = (value: unknown): URL | null => {
+  if (typeof value !== 'string' || /[\p{White_Space}\p{Cc}\p{Cf}\\#*{}]/u.test(value)) return null;
+  const authority = /^https?:\/\/([^/?#]+)/iu.exec(value)?.[1];
+  if (!authority || authority.includes('@')) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !/^[\d.]+$|^\[/u.test(url.hostname)) return url;
+    if (url.protocol === 'http:' && /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/iu.test(authority)) return url;
+  } catch {
+    return null;
+  }
+  return null;
+};
+
 /** RFC 8252 §7.3 loopback IP literals (`localhost` is §8.3 NOT RECOMMENDED and stays exact-match). */
 const LOOPBACK_IP_AUTHORITIES: ReadonlySet<string> = new Set(['127.0.0.1', '[::1]']);
 
@@ -66,7 +85,10 @@ export const matchesRegisteredRedirectUri = (
  * "REGISTERED redirect URIs" requirement additive-minimal (no schema migration).
  */
 export const validateRedirectUri = (client: OauthClientRecord, redirectUri: string): string | null => {
-  if (!matchesRegisteredRedirectUri(client.redirectUris, redirectUri, client.tokenEndpointAuthMethod === 'none')) {
+  const matches = isDynamicAssistant(client.clientId)
+    ? matchesAssistantCallback(client.redirectUris, redirectUri)
+    : matchesRegisteredRedirectUri(client.redirectUris, redirectUri, client.tokenEndpointAuthMethod === 'none');
+  if (!matches) {
     return 'redirect_uri is not registered for this client.';
   }
 
@@ -82,4 +104,22 @@ export const validateRedirectUri = (client: OauthClientRecord, redirectUri: stri
   if (parsed.protocol === 'https:') return null;
   if (parsed.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) return null;
   return 'redirect_uri must use https except for loopback callbacks.';
+};
+
+export const normalizeAssistantCallback = (uri: string): string => uri
+  .replace(/^https?(?=:\/\/)/iu, scheme => scheme.toLowerCase())
+  .replace(/^http:\/\/(localhost|127\.0\.0\.1)(?::\d+)?(?=[/?]|$)/iu,
+    (_, host: string) => 'http://' + host.toLowerCase());
+
+const matchesAssistantCallback = (registered: readonly string[], requested: string): boolean => {
+  const target = parseAssistantCallback(requested);
+  if (!target) return false;
+  const normalized = normalizeAssistantCallback(requested);
+  return registered.some(uri => {
+    const entry = normalizeAssistantCallback(uri);
+    if (normalized === entry) return true;
+    if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1') return false;
+    const prefix = isCallbackIdRedirectUri(entry) ? entry.slice(0, -CALLBACK_ID_MARKER.length) : null;
+    return Boolean(prefix && normalized.startsWith(prefix) && CALLBACK_ID.test(normalized.slice(prefix.length)));
+  });
 };

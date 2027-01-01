@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.0
+
+- Add opt-in OAuth registration for public assistants, product-bound approval, and registration discovery. Provisioned client policy continues to apply independently of its document check time.
+
 ## 0.19.10
 
 - Add the opt-in `clientIdMetadataDocumentSupported` well-known option: when a host enables it, the metadata document carries `client_id_metadata_document_supported: true`; by default the document is unchanged. `OauthClientRecord` gains optional metadata-document provenance fields (document URL, digest, last check), absent on static clients.

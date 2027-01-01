@@ -1,4 +1,4 @@
-import type { OAuthConsentLabels } from './oauth-consent.js';
+import type { OAuthAssistantConsentLabels, OAuthConsentLabels } from './oauth-consent.js';
 import type { AuthUiBranding, AuthUiLabels } from './types.js';
 
 export const createDefaultAuthUiLabels = (overrides: Partial<AuthUiLabels> = {}): AuthUiLabels => ({
@@ -248,9 +248,23 @@ export const createDefaultAuthUiBranding = (overrides: Partial<AuthUiBranding> =
   return branding;
 };
 
+export const defaultOAuthAssistantConsentLabels: OAuthAssistantConsentLabels = {
+  title: 'Connect this assistant to {product}?',
+  unverifiedName: 'It calls itself “{name}”. This name is not verified.',
+  destination: 'If you accept, access will be sent to',
+  localDestination: 'If you accept, access will be sent to a program on this computer. We cannot know which one.',
+  renewal: 'Stay connected for {days} days.',
+  warning: 'Accept only if you have just asked for this connection. If someone sent you this link, refuse.',
+  accessBoundary: 'It will have access to nothing else.',
+  accept: 'Accept',
+  refuse: 'Refuse',
+  refused: 'Access refused. Nothing was sent. You can close this page.',
+};
+
 export const createDefaultOAuthConsentLabels = (
   overrides: Partial<OAuthConsentLabels> = {},
 ): OAuthConsentLabels => ({
+  assistant: defaultOAuthAssistantConsentLabels,
   issuerLabel: 'Authorization server',
   resourceLabel: 'Approved resource',
   defaultAudienceLabel: 'Default audience',
@@ -283,6 +297,18 @@ export const createFrenchOAuthConsentLabels = (
   overrides: Partial<OAuthConsentLabels> = {},
 ): OAuthConsentLabels =>
   createDefaultOAuthConsentLabels({
+    assistant: {
+      title: 'Connecter cet assistant à {product} ?',
+      unverifiedName: 'Il dit s’appeler « {name} ». Ce nom n’est pas vérifié.',
+      destination: 'Si vous acceptez, l’accès sera envoyé à',
+      localDestination: 'Si vous acceptez, l’accès sera envoyé à un programme de cet ordinateur. Nous ne pouvons pas savoir lequel.',
+      renewal: 'Rester connecté {days} jours.',
+      warning: 'Acceptez seulement si vous venez de demander cette connexion. Si on vous a envoyé ce lien, refusez.',
+      accessBoundary: 'Il n’aura accès à rien d’autre.',
+      accept: 'Accepter',
+      refuse: 'Refuser',
+      refused: 'Accès refusé. Rien n’a été envoyé. Vous pouvez fermer cette page.',
+    },
     approve: 'Autoriser',
     approving: 'Autorisation...',
     deny: 'Refuser',

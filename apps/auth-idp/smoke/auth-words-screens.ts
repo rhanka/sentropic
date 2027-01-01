@@ -226,6 +226,34 @@ export async function runAuthWordsSmoke(baseURL: string): Promise<void> {
     await unsupported.waitFor(deadline);
     assert.equal(await unsupported.count(), 1);
 
+    await page.setViewportSize({ width: 390, height: 900 });
+    const resource = 'https://product.example.test/mcp';
+    const uri = 'https://assistant.example.test/' + 'callback'.repeat(32);
+    let cuts = 0;
+    await page.route('**/api/v1/auth/oauth/connections', route => route.fulfill({ json: {
+      accessTokenTtlSeconds: 1800,
+      connections: cuts ? [] : [{ client: 'assistant', resource, name: 'Example Assistant', product: 'Pages',
+        returnUris: [uri], scopes: ['pages:artifacts:read'], agreedAt: '2026-12-31T00:00:00.000Z' }],
+    } }));
+    await page.route('**/api/v1/auth/oauth/connections/cut', async route => {
+      assert.deepEqual(route.request().postDataJSON(), { client: 'assistant', resource });
+      cuts++;
+      await route.fulfill({ status: 204 });
+    });
+    await page.goto('/auth/oauth/consent?state=fixture');
+    await page.getByRole('link', { name: 'Mes connexions' }).click(deadline);
+    await page.getByText(uri, { exact: true }).waitFor(deadline);
+    await page.getByText('Lire vos pages et leurs commentaires.', { exact: true }).waitFor(deadline);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    await page.getByRole('button', { name: 'Couper', exact: true }).click(deadline);
+    await page.getByRole('button', { name: 'Annuler', exact: true }).click(deadline);
+    assert.equal(cuts, 0);
+    await page.getByRole('button', { name: 'Couper', exact: true }).click(deadline);
+    await page.getByText("L'accès s'arrête dans un délai de 30 minutes.", { exact: false }).waitFor(deadline);
+    await page.getByRole('button', { name: 'Confirmer', exact: true }).click(deadline);
+    await page.getByText('Aucun assistant connecté.', { exact: true }).waitFor(deadline);
+    assert.equal(cuts, 1);
+
     await page.evaluate(() => localStorage.setItem('locale', 'en'));
     fixture.reset();
     await page.setViewportSize({ width: 390, height: 900 });

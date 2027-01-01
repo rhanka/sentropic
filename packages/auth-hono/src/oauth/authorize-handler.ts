@@ -6,12 +6,16 @@ import type { OAuthContinuationCodec, OAuthContinuationState } from './state-cod
 import { appendParams, oauthJsonError, redirectWithOAuthError } from './http-utils.js';
 import { issueAuthorizedCode } from './issue-authorized-code.js';
 import { isClientPolicyCurrent } from './client-policy.js';
-import { validateRedirectUri } from './redirect-utils.js';
+import { isDynamicAssistant, validateRedirectUri } from './redirect-utils.js';
 import { resolveOAuthAcr, resolveOAuthAmr, resolveOAuthSession } from './session-resolver.js';
+import { findAuthorizationClient, validateAssistantAuthorization, withAssistantUi } from './assistant-authorization.js';
+import type { OAuthAssistants } from './assistant-policy.js';
 import { hasOfflineCoverage, isRefreshEligibleClient } from './offline-policy.js';
 
 export interface OAuthAuthorizeHandlerOptions {
   authorizationCodeTtlSeconds?: number;
+  assistants?: OAuthAssistants;
+  assistantUiBaseUrl?: string;
   consentUrl: string;
   issuer: string;
   loginUrl: string;
@@ -32,7 +36,7 @@ export interface OAuthAuthorizeHandlerOptions {
   stateTtlSeconds?: number;
 }
 
-interface ValidatedAuthorizeRequest {
+export interface ValidatedAuthorizeRequest {
   client: OauthClientRecord;
   codeChallenge: string;
   dpopJkt: string | null;
@@ -44,19 +48,27 @@ interface ValidatedAuthorizeRequest {
 }
 
 export const createOAuthAuthorizeHandler =
-  (options: OAuthAuthorizeHandlerOptions) =>
+  (routerOptions: OAuthAuthorizeHandlerOptions) =>
   async (c: Context): Promise<Response> => {
+    let options = routerOptions;
     const continuation = c.req.query('continue');
     if (continuation) {
       return resumeLoginContinuation(c, options, continuation);
     }
 
-    const validation = await validateAuthorizeRequest(c, options.ports, options.issuer);
+    const validation = await validateAuthorizeRequest(c, options);
     if (validation instanceof Response) return validation;
 
     // OIDC parses `prompt` as a space-delimited set of values (not an exact string). `none`
     // is exclusive and takes precedence. `login` OR `select_account` force re-authentication.
     const prompts = new Set((c.req.query('prompt') ?? '').split(/\s+/).filter(Boolean));
+    const assistant = isDynamicAssistant(validation.client.clientId);
+    if (assistant) {
+      options = withAssistantUi(options);
+      if (prompts.has('none')) {
+        return redirectWithOAuthError(validation.redirectUri, 'consent_required', validation.state, c.req.url, options.issuer);
+      }
+    }
     const session = await resolveOAuthSession(c.req.raw, options.ports);
 
     // BR-39r L4 (OIDC Evolution 2): `login_hint` (standard) + namespaced `sentropic_invite_token`.
@@ -95,6 +107,7 @@ export const createOAuthAuthorizeHandler =
     // so a different (allowlisted) account can authenticate. The resume path
     // refuses with `access_denied` if the post-login subject is still listed out.
     if (session && !forceReauth && !isSubjectAllowed(session.user.id, validation.client.allowedUserIds)) {
+      if (assistant) return oauthJsonError(c, 403, 'access_denied', 'The current session does not satisfy the client policy.');
       return redirectWithOAuthError(validation.redirectUri, 'access_denied', validation.state, c.req.url, options.issuer);
     }
 
@@ -147,7 +160,7 @@ export const createOAuthAuthorizeHandler =
       c.req.query('tenant') ?? null
     );
     const skipConsent =
-      !prompts.has('consent') &&
+      !assistant && !prompts.has('consent') &&
       (await hasCoveringGrant(
         options.ports,
         session.user.id,
@@ -161,6 +174,7 @@ export const createOAuthAuthorizeHandler =
         return redirectWithOAuthError(validation.redirectUri, 'consent_required', validation.state, c.req.url, options.issuer);
       }
     } else if (!skipConsent) {
+
       const sealedState = await sealContinuation(c, options, validation, consentState);
       return c.redirect(appendParams(options.consentUrl, { state: sealedState }, c.req.url), 302);
     }
@@ -220,7 +234,7 @@ const hasCoveringGrant = async (
   resource: string | null
 ): Promise<boolean> => {
   if (!ports.consentStore) return false;
-  const grant = await ports.consentStore.getGrant(userId, clientId, tenantId ?? undefined);
+  const grant = await ports.consentStore.getGrant(userId, clientId, tenantId ?? undefined, resource);
   if (!grant) return false;
   const granted = new Set(grant.scopes);
   const requested = requestedScope.split(/\s+/).filter(Boolean);
@@ -241,7 +255,7 @@ const resumeLoginContinuation = async (
     return oauthJsonError(c, 400, 'invalid_request', 'OAuth continuation is invalid or expired.');
   }
 
-  const client = await options.ports.oauthStateStore.findClient(payload.clientId);
+  const client = await findAuthorizationClient(options, payload.clientId);
   if (!client) return oauthJsonError(c, 400, 'invalid_request', 'Unknown OAuth client.');
   if (!isClientPolicyCurrent(client, { now })) {
     return oauthJsonError(c, 400, 'invalid_grant', 'The client is no longer authorized for this request.');
@@ -250,13 +264,22 @@ const resumeLoginContinuation = async (
   const redirectError = validateRedirectUri(client, payload.redirectUri);
   if (redirectError) return oauthJsonError(c, 400, 'invalid_request', redirectError);
 
-  const scopeResult = validateScope(payload.scope, client, payload.redirectUri, payload.state, c.req.url, options.issuer);
+  const assistant = isDynamicAssistant(client.clientId);
+  if (assistant) {
+    options = withAssistantUi(options);
+    if (!options.assistants?.allowsGrant(client, payload.resource, payload.scope)) {
+      return redirectWithOAuthError(payload.redirectUri, 'invalid_scope', payload.state, c.req.url, options.issuer);
+    }
+  }
+  const scopeResult = assistant ? payload.scope :
+    validateScope(payload.scope, client, payload.redirectUri, payload.state, c.req.url, options.issuer);
   if (scopeResult instanceof Response) return scopeResult;
 
-  // The resource, like the scopes, follows the allowlist of the client at the time of the return.
-  const resourceResult = validateResource(payload.resource ? [payload.resource] : [], client, payload.redirectUri,
-    payload.state, c.req.url, options.issuer);
-  if (resourceResult instanceof Response) return resourceResult;
+  if (!assistant) {
+    const resourceResult = validateResource(payload.resource ? [payload.resource] : [], client, payload.redirectUri,
+      payload.state, c.req.url, options.issuer);
+    if (resourceResult instanceof Response) return resourceResult;
+  }
 
   const session = await resolveOAuthSession(c.req.raw, options.ports);
   // C2: close the silent-resume gap. With no session, OR when force-reauth was sealed AND the
@@ -272,9 +295,11 @@ const resumeLoginContinuation = async (
   // re-auth) or a non-allowlisted subject is refused with `access_denied`
   // rather than looping back to login.
   if (!isSubjectAllowed(session.user.id, client.allowedUserIds)) {
+    if (assistant) return oauthJsonError(c, 403, 'access_denied', 'The current session does not satisfy the client policy.');
     return redirectWithOAuthError(payload.redirectUri, 'access_denied', payload.state, c.req.url, options.issuer);
   }
   if (!meetsRequiredAcr(resolveOAuthAcr(session.sessionRecord), client.requiredAcr)) {
+    if (assistant) return oauthJsonError(c, 403, 'access_denied', 'The current session does not satisfy the client policy.');
     return redirectWithOAuthError(payload.redirectUri, 'access_denied', payload.state, c.req.url, options.issuer);
   }
 
@@ -345,7 +370,7 @@ const resumeLoginContinuation = async (
   // `resumeTenantId` is the SAME value sealed above, so the grant this check READS and the grant
   // the consent handler later WRITES are keyed on one tenant. When they diverged, the write passed
   // `undefined` and Postgres applied the `oauth_consents` column default.
-  if (await hasCoveringGrant(options.ports, session.user.id, client.clientId, scopeResult, resumeTenantId,
+  if (!assistant && await hasCoveringGrant(options.ports, session.user.id, client.clientId, scopeResult, resumeTenantId,
     options.issuer, payload.resource ?? null)) {
     const codePayload = await options.stateCodec.unseal(sealedState);
     if (codePayload) return issueAuthorizedCode(c, options, codePayload);
@@ -356,11 +381,11 @@ const resumeLoginContinuation = async (
 
 const validateAuthorizeRequest = async (
   c: Context,
-  ports: AuthHonoPorts,
-  issuer: string
+  options: OAuthAuthorizeHandlerOptions
 ): Promise<ValidatedAuthorizeRequest | Response> => {
+  const { ports, issuer } = options;
   const clientId = c.req.query('client_id');
-  const client = clientId ? await ports.oauthStateStore.findClient(clientId) : null;
+  const client = clientId ? await findAuthorizationClient(options, clientId) : null;
   if (!client) {
     return oauthJsonError(c, 400, 'invalid_request', 'Unknown OAuth client.');
   }
@@ -370,6 +395,8 @@ const validateAuthorizeRequest = async (
   if (redirectError) {
     return oauthJsonError(c, 400, 'invalid_request', redirectError);
   }
+
+  if (isDynamicAssistant(client.clientId)) return validateAssistantAuthorization(c, options, client, redirectUri);
 
   const state = c.req.query('state') ?? null;
   if (!isClientPolicyCurrent(client, { now: ports.clock.now() })) {
@@ -474,7 +501,7 @@ const sealContinuation = async (
   c: Context,
   options: OAuthAuthorizeHandlerOptions,
   request: ValidatedAuthorizeRequest,
-  session?: Pick<OAuthContinuationState, 'acr' | 'amr' | 'authTime' | 'userId'>,
+  session?: Pick<OAuthContinuationState, 'acr' | 'amr' | 'authTime' | 'userId' | 'sessionId'>,
   forceReauth?: Pick<OAuthContinuationState, 'forceReauth' | 'forceReauthSessionId'>
 ): Promise<string> => {
   const now = options.ports.clock.now();
@@ -514,6 +541,7 @@ const sealContinuation = async (
     requestedTenant,
     resource: request.resource,
     scope: request.scope,
+    ...(isDynamicAssistant(request.client.clientId) ? { sessionId: session?.sessionId } : {}),
     state: request.state,
     tenantId,
     userId: session?.userId,

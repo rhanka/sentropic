@@ -272,20 +272,20 @@ describe('public client from a metadata document (integration)', () => {
     expect(exchanged.status).toBe(200);
   });
 
-  it('refuses a code exchange when the document check is stale', async () => {
+  it('keeps a provisioned client usable without a recent document check', async () => {
     const fixture = await createFixture();
     const code = await issueCode(fixture, 'pages:artifacts:read pages:artifacts:write');
     fixture.client.clientMetadataCheckedAt = new Date(oauthNow.getTime() - 8 * 24 * 60 * 60 * 1000);
     const staleAuthorize = await authorize(fixture.router);
     const staleLocation = new URL(staleAuthorize.headers.get('location') ?? '');
     expect(staleAuthorize.status).toBe(302);
-    expect(staleLocation.searchParams.get('error')).toBe('invalid_grant');
-    expect(staleLocation.searchParams.get('iss')).toBe(ISSUER);
+    expect(staleLocation.pathname).toBe('/auth/oauth/consent');
+    expect(staleLocation.searchParams.has('state')).toBe(true);
     const exchanged = await tokenForm(fixture.router, {
       client_id: CLIENT_ID, code, code_verifier: oauthVerifier,
       grant_type: 'authorization_code', redirect_uri: REDIRECT, resource: RESOURCE,
     });
-    expect(exchanged.status).toBe(400);
-    expect(await exchanged.json()).toMatchObject({ error: 'invalid_grant' });
+    expect(exchanged.status).toBe(200);
+    expect(await exchanged.json()).toMatchObject({ scope: 'pages:artifacts:read pages:artifacts:write' });
   });
 });

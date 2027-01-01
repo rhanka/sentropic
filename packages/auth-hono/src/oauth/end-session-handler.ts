@@ -3,7 +3,7 @@ import type { Context } from 'hono';
 import type { AuthHonoPorts } from '../ports.js';
 import { appendParams } from './http-utils.js';
 import { createJwksService } from './jwks-service.js';
-import { validateRedirectUri } from './redirect-utils.js';
+import { isDynamicAssistant, validateRedirectUri } from './redirect-utils.js';
 import type { OauthClientRecord } from './state-store-types.js';
 
 export interface OAuthEndSessionHandlerOptions {
@@ -109,12 +109,12 @@ const resolveLogoutClient = async (
   idTokenHint: string | null
 ): Promise<OauthClientRecord | null> => {
   if (clientId) {
-    return options.ports.oauthStateStore.findClient(clientId);
+    return isDynamicAssistant(clientId) ? null : options.ports.oauthStateStore.findClient(clientId);
   }
   if (!idTokenHint) return null;
 
   const audience = await verifyIdTokenHintAudience(options, idTokenHint);
-  if (!audience) return null;
+  if (!audience || isDynamicAssistant(audience)) return null;
   return options.ports.oauthStateStore.findClient(audience);
 };
 

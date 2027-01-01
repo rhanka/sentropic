@@ -42,6 +42,7 @@ export const MISTRAL_VIBE_KEY_VALIDITY_MS = 365 * 24 * 60 * 60 * 1000;
 
 export interface MistralVibeEnrollmentOptions {
   fetchFn?: typeof fetch;
+  signal?: AbortSignal;
   sleep?: (ms: number) => Promise<void>;
   pollIntervalMs?: number;
 }
@@ -88,6 +89,8 @@ const assertUrlUnderOrigin = (value: string, label: string): string => {
   throw new Error(`Mistral Vibe ${label} is outside the console origin`);
 };
 
+const signInError = (code: 'refused' | 'expired' | 'network', message: string) => Object.assign(new Error(message), { code });
+
 export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
   private readonly fetchFn: typeof fetch;
   private readonly sleepFn: (ms: number) => Promise<void>;
@@ -96,7 +99,11 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
   private sequence = 0;
 
   constructor(options: MistralVibeEnrollmentOptions = {}) {
-    this.fetchFn = options.fetchFn ?? fetch;
+    const send = options.fetchFn ?? fetch;
+    this.fetchFn = (url, init) => {
+      const signal = (AbortSignal as typeof AbortSignal & { any(signals: AbortSignal[]): AbortSignal }).any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(10_000)]);
+      return send(url, { ...init, redirect: 'error', signal }).catch(() => { throw signInError('network', 'Mistral Vibe sign-in network request failed'); });
+    };
     this.sleepFn = options.sleep ?? defaultSleep;
     this.pollIntervalMs = options.pollIntervalMs ?? MISTRAL_VIBE_POLL_INTERVAL_MS;
   }
@@ -174,7 +181,7 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
       });
 
       if (response.status === 410) {
-        throw new Error('Mistral Vibe sign-in process expired');
+        throw signInError('expired', 'Mistral Vibe sign-in process expired');
       }
       if (response.status === 429 || response.status >= 500) {
         await this.sleepFn(this.pollIntervalMs);
@@ -195,9 +202,10 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
         continue;
       }
       if (status === 'expired') {
-        throw new Error('Mistral Vibe sign-in process expired');
+        throw signInError('expired', 'Mistral Vibe sign-in process expired');
       }
-      if (status === 'denied' || status === 'error') {
+      if (status === 'denied') throw signInError('refused', 'Mistral Vibe sign-in denied');
+      if (status === 'error') {
         throw new Error(`Mistral Vibe sign-in ${status}`);
       }
       if (status !== 'completed' || typeof payload.exchange_token !== 'string') {
@@ -218,7 +226,7 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
       };
     }
 
-    throw new Error('Mistral Vibe sign-in polling timed out');
+    throw signInError('expired', 'Mistral Vibe sign-in polling timed out');
   }
 
   private async exchange(entry: StoredSession, exchangeToken: string): Promise<PreparedCredential> {
@@ -236,7 +244,7 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
       throw new Error(`Mistral Vibe sign-in exchange failed (${response.status})`);
     }
 
-    const payload = (await response.json().catch(() => null)) as { api_key?: unknown };
+    const payload = (await response.json().catch(() => null)) as { api_key?: unknown; expires_at?: unknown };
     if (!isRecord(payload) || typeof payload.api_key !== 'string' || !payload.api_key) {
       throw new Error('Mistral Vibe sign-in exchange returned no api_key');
     }
@@ -245,7 +253,8 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
     return {
       accountId,
       accessToken: payload.api_key,
-      expiresAt: new Date(Date.now() + MISTRAL_VIBE_KEY_VALIDITY_MS).toISOString(),
+      expiresAt: typeof payload.expires_at === 'string' && Number.isFinite(Date.parse(payload.expires_at))
+        ? payload.expires_at : new Date(Date.now() + MISTRAL_VIBE_KEY_VALIDITY_MS).toISOString(),
       authClientConfigVersion: entry.state.configVersion,
     };
   }

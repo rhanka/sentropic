@@ -47,6 +47,7 @@ it('runs two offline bash tool rounds through the real stp and the private servi
     const models = createModels({ folder, stateDir, idleMs: 0, gateway: {
       accounts: () => client.listAccounts(), stop: async () => {},
       ensure: async () => ({ endpoint: service!.endpoint, token: key! }),
+      removeKey: () => client.removeMistralKey(),
       importKey: async (value) => { await client.importMistralKey(value); },
     } });
     let answer = '', screen = '';

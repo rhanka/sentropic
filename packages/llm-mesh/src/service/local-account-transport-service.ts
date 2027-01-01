@@ -537,11 +537,14 @@ export class LocalAccountTransportService {
     transport: 'muse' | 'mistral-key',
     apiKey: string,
     ownerScopeRef: string,
+    expiresAt?: string,
   ): Promise<EnrollmentCompletion> {
     const provider = this.providers.get(transport);
     if (!provider?.importDirectApiKey) throw new Error('Direct API-key import is unavailable');
     const ownerScope = this.requireOwnerScope(ownerScopeRef);
     const credential = await provider.importDirectApiKey(apiKey, ownerScope);
+    if (expiresAt && !Number.isFinite(Date.parse(expiresAt))) throw new Error('Invalid Mistral API key expiry');
+    credential.expiresAt = expiresAt ?? credential.expiresAt;
     const targetProviderId = transport === 'muse' ? 'muse' : 'mistral';
     const label = transport === 'muse' ? 'Muse (direct API key)' : 'Mistral (direct API key)';
     const removalBarrierRef = await this.removalBarrierForEnrollment(
@@ -1066,11 +1069,13 @@ export class LocalAccountTransportService {
         || await this.isPublicRecordRemoved(record)
         || !(await this.isPublicRecordOwnerClaimValid(record))
       ) continue;
+      const expiresAt = record.providerId === 'mistral-key' ? (JSON.parse(await this.keyring.getSecret(`sentropic-llm-mesh:${accountId}:envelope`) ?? '{}') as Partial<CredentialEnvelope>).expiresAt : undefined;
       accounts.push({
         accountId: record.accountId,
         ...(record.accountLabel ? { accountLabel: record.accountLabel } : {}),
         providerId: record.providerId,
-        status: record.status,
+        status: this.isCredentialExpired({ expiresAt }) ? 'reauth_required' : record.status,
+        ...(expiresAt ? { expiresAt } : {}),
         createdAt: record.createdAt,
         updatedAt: record.updatedAt,
       });

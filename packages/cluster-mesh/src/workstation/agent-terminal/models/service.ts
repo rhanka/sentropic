@@ -44,7 +44,10 @@ export async function startStpModelService(stateDir: string, providerFetch?: typ
       })(),
       accounts: {
         listAccounts,
-        importMistralKey: (apiKey) => mesh.importDirectApiKey(MISTRAL_TRANSPORT, apiKey, OWNER),
+        importMistralKey: (apiKey, expiresAt) => mesh.importDirectApiKey(MISTRAL_TRANSPORT, apiKey, OWNER, expiresAt),
+        async removeMistralKey() {
+          for (const { accountId } of await listAccounts()) await mesh.removeAccount(accountId, { ownerScope: OWNER });
+        },
       },
       async authorizeRoutingContract(contract) {
         const expected = launchContract(await listAccounts());

@@ -31,6 +31,7 @@ export function createDesk() {
   const models: Models = {
     ensure: async () => ({ endpoint: '', token: '' }), models: async () => desk.rows, stop: async () => { desk.did.push('gateway stopped'); },
     find: async (id) => [...desk.rows, ...desk.hidden].find((entry) => entry.id === id) ?? null,
+    async removeKey() { desk.did.push('remove Mistral key'); },
     async importKey() {
       desk.did.push('import Mistral key');
       if (desk.rows.length === 0) desk.rows = [row('mistral-a', 'mistral')];

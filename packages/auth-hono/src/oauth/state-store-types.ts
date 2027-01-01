@@ -153,6 +153,8 @@ export const TOKEN_EXCHANGE_MAX_TTL_SECONDS = 300;
 export interface OauthStateStorePort {
   findAuthCode?(code: string): Promise<AuthCodePayload | null>;
   findClient(clientId: string): Promise<OauthClientRecord | null>;
+  /** Insert an approved dynamic client or return the concurrent insert. Runs in the consent transaction. */
+  saveAssistantClient?(client: OauthClientRecord): Promise<OauthClientRecord>;
   findServiceClient?(clientId: string): Promise<ServiceClientRecord | null>;
   saveAuthCode(code: string, payload: AuthCodePayload, ttlSec: number): Promise<void>;
   consumeAuthCode(code: string): Promise<AuthCodePayload | null>;

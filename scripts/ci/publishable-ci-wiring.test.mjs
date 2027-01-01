@@ -480,7 +480,7 @@ test('chat pair qualifies both archives emitted by their guarded pack steps', ()
 });
 
 // Release train (BRDP-EX10): every cluster-mesh leaf imports its optional peers (release-matrix tuple).
-const CLUSTER_MESH_PEERS = ' PEERS=@sentropic/llm-mesh@0.38.25,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.38.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7';
+const CLUSTER_MESH_PEERS = ' PEERS=@sentropic/llm-mesh@0.38.26,@sentropic/llm-gateway@0.26.7,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.38.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7';
 
 test('cluster-mesh qualification installs all optional Sentropic peers except the unpublished Bash peer', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'packages/cluster-mesh/package.json'), 'utf8'));
@@ -584,6 +584,10 @@ test('release train: validation barrier, strict chain, serialization, lock-sync 
   assert.match(check.run, /if \[ "\$LLM_MESH_PUBLISH_RESULT" = success \]; then required="@sentropic\/llm-mesh"; fi/);
   assert.match(check.run, /if \[ "\$LLM_GATEWAY_PUBLISH_RESULT" = success \]; then required="[^\n]*@sentropic\/llm-gateway"; fi/);
   assert.match(check.run, /make -f packages\/cluster-mesh\/packaging\.mk check-train-lock-integrity SIBLING_ARCHIVES_FILE=tmp\/ci-manifest-guard\/siblings\/cluster-mesh\/receipts\.json REQUIRE_PUBLISHED="\$required" ENV=test-ci-cluster-mesh$/m);
+  const lockCheck = fs.readFileSync(path.join(root, 'packages/cluster-mesh/packaging.mk'), 'utf8').split('\ncheck-train-lock-integrity:\n')[1];
+  const tool = lockCheck.indexOf('export MANIFEST_GUARD_TOOL_DIR=');
+  assert.ok(tool > lockCheck.indexOf('locked-tools.mjs --prefix') && tool < lockCheck.indexOf('siblings.mjs verify'), 'the sibling check has its pinned semver');
+  assert.ok(lockCheck.includes('[ -n "$${CLUSTER_MESH_SIBLING_RECEIPTS:-}" ]'), 'the shell reads the receipts path');
   assert.ok(needsOf('delete-transport-artifacts').includes('verify-train-lock-integrity'), 'cleanup must preserve artifacts after integrity failure');
   for (const name of Object.keys(jobs).filter(name => name !== 'delete-transport-artifacts')) {
     assert.ok(!needsOf(name).includes('verify-train-lock-integrity'), `${name}: integrity check never stops the chain`);
