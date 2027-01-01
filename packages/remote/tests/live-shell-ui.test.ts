@@ -776,7 +776,7 @@ test('AppChrome says that no workstation is there, then copies the command that 
   socket.emit({ ...snapshotEnd(1, 'studio', 'a'), partCount: 0, totalRows: 0 });
   const command = "h2a remote on 'SESSION_NAME' --confirm on";
   assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, command);
-  assert.match(main.querySelector('.st-empty-state__message')?.textContent!, /nom natif/);
+  assert.match(main.querySelector('.st-empty-state__message')?.textContent!, /nom d’origine/);
   assert.equal(main.querySelector('h2')?.textContent, 'Aucune session disponible');
   const copied: string[] = [];
   window.navigator.clipboard.writeText = async (value) => { copied.push(value); };
@@ -793,7 +793,7 @@ test('AppChrome says that no workstation is there, then copies the command that 
   assert.equal(main.querySelector('h2')?.textContent, 'Sélectionner une session');
   openConversation(root, work.name!).click();
   socket.emit(opened);
-  assert.throws(() => button(main, 'Activer la saisie'));
+  assert.throws(() => button(main, 'Prendre le contrôle'));
   assert.equal(main.querySelector('#terminal-panel'), null);
   speak(root, 'en');
   assert.equal(fixture.surfaces.length, 1);

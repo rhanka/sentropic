@@ -27,6 +27,7 @@
   - [x] `packages/remote/tests/fleet-ui.test.ts`
   - [x] `packages/remote/tests/live-shell-ui.test.ts`
   - [x] `packages/remote/tests/chat-answers-ui.test.ts`
+  - [x] `packages/remote/tests/chat-ui.test.ts`
   - [x] `packages/remote/tests/browser-gate/pane.browser.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
@@ -61,11 +62,11 @@
   - [x] Copy manifest and icons to the dist root in `build.mjs`.
   - [x] Add `packages/remote/tests/installability.test.ts` (served signed-out with its type, icon sizes, head tags, CSP).
   - [x] Lot gate: `node --check --experimental-strip-types` on touched TypeScript; GitHub CI runs the rest.
-- [ ] **Lot 2 — French texts**
-  - [ ] Apply every correction in `.tmp/remote-install/FRENCH-TEXTS.md` to French texts only; no key or English text changes.
-  - [ ] Typographic apostrophes and no-break spaces before `:` and `?` across French texts.
-  - [ ] Update tests quoting the changed texts.
-  - [ ] Lot gate: `node --check --experimental-strip-types` on touched TypeScript; GitHub CI runs the rest.
+- [x] **Lot 2 — French texts**
+  - [x] Apply every correction in `.tmp/remote-install/FRENCH-TEXTS.md` to French texts only; no key or English text changes.
+  - [x] Typographic apostrophes and no-break spaces before `:` and `?` across French texts.
+  - [x] Update tests quoting the changed texts.
+  - [x] Lot gate: `node --check --experimental-strip-types` on touched TypeScript; GitHub CI runs the rest.
 - [ ] **Final validation**
   - [ ] `make scope-check` before every commit.
   - [ ] Two commits, each under 150 lines, named files only, no AI attribution.
