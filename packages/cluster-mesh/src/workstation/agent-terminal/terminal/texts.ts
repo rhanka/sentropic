@@ -29,7 +29,7 @@ export const TEXTS = {
   unknownWord: (word: string) => `Not understood: ${word}`,
   printNeedsText: '-p needs a text.',
   needsTerminal: (why: string) => `stp needs your terminal${why ? ` (${why})` : ''}. For a script: stp -p "text".`,
-  bashMissing: 'Offline bash is unavailable. Install @sentropic/bash@0.1.0-rc.0 beside cluster-mesh with npm install @sentropic/bash@0.1.0-rc.0.',
+  bashMissing: 'Offline bash is unavailable. Add the package @sentropic/bash@0.1.0-rc.0 beside cluster-mesh.',
   readOnly: (why: string, bash = true) => `${bash ? 'Offline bash and read-only tools' : 'Read-only tools'}: ${why}. Memory and messages are off. If you are not inside an agent, for example in an old tmux session, remove that variable (unset NAME) and start stp again.`,
   continuationPrompt: '. ',
   interruptAgain: 'Ctrl-C again to leave.',
