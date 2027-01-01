@@ -60,7 +60,8 @@ under `packages/remote/deploy`; the deploy contract it belongs to is
 - First application of the reviewed migrations has one executable owner: the
   pre-install migration Job (`remote-migration`). Using the identity in
   `remote-db-migration`, the Job applies `step-up-schema.sql`, `audit-schema.sql`,
-  `enrollment.sql` and `identity-tenancy.sql` from `deploy/sql` in that order. It fails closed if any grant or barrier probe does not hold. No manual SQL application
+  `enrollment.sql`, `identity-tenancy.sql` and `session-revocations.sql` from
+  `deploy/sql` in that order. It fails closed if any grant or barrier probe does not hold. No manual SQL application
   with the owner credential is required or permitted.
 
 | Secret reference | Required keys |

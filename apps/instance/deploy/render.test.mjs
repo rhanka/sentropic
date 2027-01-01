@@ -180,7 +180,10 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   assert.equal(job.trim(), base('migration-job').replace('name: remote-sql', 'name: ' + sql.metadata.name).trim());
   assert.equal(sql.metadata.namespace, namespace);
   assert.match(sql.metadata.name, /^remote-sql-[a-z0-9]+$/);
-  assert.deepEqual(Object.keys(sql.data), ['step-up-schema.sql', 'audit-schema.sql', 'enrollment.sql', 'identity-tenancy.sql']);
+  // The Job script and the files it mounts come from two lists: they must name the same files.
+  const applied = [.../for script in ([^;]+); do/.exec(job)[1].matchAll(/\/sql\/(\S+)/g)].map(([, file]) => file);
+  assert.deepEqual(Object.keys(sql.data), applied);
+  assert.equal(applied.at(-1), 'session-revocations.sql');
   for (const [name, text] of Object.entries(sql.data)) assert.equal(text, source('sql/' + name));
   assert.equal(render(values, tier).stderr.trim(), 'out');
   assert.equal(readFileSync(join(out, 'rollout.yaml'), 'utf8'), rollout);

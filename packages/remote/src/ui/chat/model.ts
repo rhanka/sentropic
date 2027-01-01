@@ -26,6 +26,7 @@ export interface Message {
   key: string;
   readonly role: 'user' | 'assistant';
   inputId?: string;
+  createdAt?: number;
   readonly blocks: Block[];
   /** How the turn ended: `stop`, or a failure. */
   end?: string;
@@ -103,9 +104,12 @@ function reduce(turns: Turns, { type, streamId, sequence, data }: Piece): void {
   if (type === 'status') {
     if (data.state === 'user_message') {
       const user = side(turns, 'user', streamId);
+      const message = data.message as Fields;
       user.inputId = typeof data.inputId === 'string' ? data.inputId : undefined;
+      const parsed = typeof message.createdAt === 'string' ? Date.parse(message.createdAt) : Number.NaN;
+      user.createdAt = Number.isFinite(parsed) ? parsed : undefined;
       user.blocks.length = 0;
-      say(user.blocks, String((data.message as Fields).content), cut(data));
+      say(user.blocks, String(message.content), cut(data));
       // The answer of the agent starts here, before its first word.
       side(turns, 'assistant', streamId);
     } else if (data.state === 'started') side(turns, 'assistant', streamId);

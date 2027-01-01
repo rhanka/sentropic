@@ -6,9 +6,10 @@ import { Hono } from 'hono';
 import { buildSiteLoginPolicy, createLiveAuth } from '../src/auth/site-login-live.ts';
 import { passkeyFreshAcr } from '../src/ports/remote.ts';
 
-// The executable half of `deploy/ROLLBACK-r4.md`, "Session invalidation". Each
-// `restart` below builds the live auth stack from scratch, which is what a
-// redeployed pod does: only the session key survives from one to the next.
+// The key-retirement checks for `deploy/ROLLBACK-r4.md`, "Session invalidation".
+// Each `restart` builds live auth without a revocation store to model the
+// session behavior of an older rollback image. The PostgreSQL restart and
+// peer cases are covered by session-revocation-pg.test.ts.
 
 const nowMs = Date.parse('2026-12-07T12:00:00.000Z');
 const origin = 'https://preprod.remote.sent-tech.ca';
@@ -73,11 +74,11 @@ test('replacing the session key invalidates every cookie issued before the rollb
   assert.deepEqual(await opens(restart(replacement), oldCookie), { socket: false, http: 401 });
 });
 
-test('a restart or a staged previous key does not invalidate a session', async () => {
+test('without a revocation store, a restart or a staged previous key accepts the old cookie', async () => {
   const retired = randomBytes(32);
   const oldCookie = await cookieSealedWith(retired);
-  // A logout is remembered in process memory only: a restart under the same
-  // key opens the cookie again, so a logout is no substitute for the key.
+  // This store-free fixture loses its local logout marker on restart. The
+  // same key then opens the old cookie again.
   const running = restart(retired);
   const app = new Hono();
   running.backend.mount(app, { path: '/auth', stepUp: { method: 'POST', path: '/auth/step-up' } });

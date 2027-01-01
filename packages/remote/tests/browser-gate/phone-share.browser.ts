@@ -273,8 +273,8 @@ for (const lang of ['fr', 'en'] as const) {
     await site.panel.getByText(site.say('phone.copyFailed'), { exact: true }).waitFor();
     await page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, 'writeText'); });
     await tap('phone.browser.action');
-    await page.waitForFunction(async address => await navigator.clipboard.readText() === address, origin + '/', { timeout: 2_000 });
-    await site.panel.getByText(site.say('phone.copied'), { exact: true }).waitFor();
+    await site.panel.getByText(site.say('phone.copied'), { exact: true }).waitFor({ timeout: 2_000 });
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), origin + '/');
     await tap('phone.cancelled.action');
     await reads('phone.noKeyEmpty');
 

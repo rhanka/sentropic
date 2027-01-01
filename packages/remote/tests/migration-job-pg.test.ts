@@ -345,6 +345,7 @@ test('lost commit replies reconcile the stop and owner release by id without rep
   const { live, activate } = await timedSite(t);
   await activate();
   const pool = new pg.Pool({ connectionString: url(app) });
+  pool.on('error', () => undefined); // the database is dropped while this pool still holds idle connections
   t.after(() => pool.end());
   const query = pool.query.bind(pool);
   const store = new PgControlStateStore({ pool: { query: (async (sql: string, args: unknown[]) => {
@@ -591,8 +592,12 @@ for (const meshVersion of ['0.48.3', '0.48.5']) {
     assert.equal(reply.status, 200);
     assert.equal('workstationAcked' in await reply.json(), false);
     await eventually(async () => Date.now() > deadline && machine.status().state === 'handshake-busy', 'no retry across expiry');
-    const refusals = tap.events.slice(start).filter(e => e.from === 'broker');
-    assert.ok(refusals.length > 0);
+    const answers = tap.events.slice(start).filter(e => e.from === 'broker');
+    const first = answers.findIndex(e => e.record.t === 'err');
+    assert.ok(first >= 0);
+    // A renewal already on its way may arrive before the stop takes effect, never after the first refusal.
+    assert.ok(answers.slice(0, first).every(e => e.record.t === 'authority.renew'));
+    const refusals = answers.slice(first);
     for (const { record } of refusals) {
       assert.deepEqual([record.t, record.code, record.retryable, record.retryAfterMs], ['err', 'handshake_busy', true, 5000]);
     }
@@ -1359,4 +1364,50 @@ test('lab step 4: an order released before an older site\'s stop is answered 409
   t.after(() => reader.close());
   await asRole(app, c => c.query('update remote.cme_enrolments set link_auth_expires_at=$1', [new Date(at - 1_000).toISOString()]));
   assert.equal(await reader.lookup(live.config.nodeId, live.config.enrollmentRef), undefined);
+});
+
+test('stop orders received while PostgreSQL is unavailable at boot and after startup persist on recovery', { skip }, async t => {
+  for (const phase of ['boot', 'running']) {
+    await setup();
+    const keys = siteKeys();
+    const owner = await liveRuntime(t, {}, undefined, {}, keys);
+    const cookie = owner.headers().cookie;
+    await owner.stop();
+    const start = () => timedSite(t, undefined, keys, cookie);
+    let site = phase === 'running' ? await start() : undefined;
+    if (site) {
+      const { status } = site;
+      await eventually(async () => (await status()).brokerGeneration !== null, 'no claim before the outage');
+      await site.activate();
+    }
+    const id = 'outage-stop-order-' + phase;
+    await inspect(c => c.query(`alter role ${app} nologin; alter role ${writer} nologin`));
+    try {
+      await inspect(c => c.query(
+        'select pg_terminate_backend(pid, 5000) from pg_stat_activity where datname = current_database() and usename in ($1, $2)',
+        [app, writer],
+      ));
+      site ??= await start();
+      const reply = await stopOrder(site.live, id);
+      assert.equal(reply.status, 503, phase);
+      assert.deepEqual(await reply.json().then(({ orderId, fenced, persisted, code }) =>
+        ({ orderId, fenced, persisted, code })), {
+        orderId: id, fenced: true, persisted: false, code: 'stop-pending',
+      });
+    } finally {
+      await inspect(c => c.query(`alter role ${app} login; alter role ${writer} login`));
+    }
+    assert.ok(site);
+    const { live, status, beat } = site;
+    await eventually(async () => (await status()).brokerGeneration !== null &&
+      !!live.controlState.receipt!(id), phase + ' stop did not reach durable control state');
+    for (let i = 0; i < 4; i++) await beat();
+    const retry = await stopOrder(live, id);
+    assert.equal(retry.status, 200, phase);
+    const row = await inspect(async c => (await c.query(
+      'select killed, control_orders ? $1 as recorded from remote.v1_control_state', [id],
+    )).rows[0]);
+    assert.deepEqual(row, { killed: true, recorded: true }, phase);
+    await live.stop();
+  }
 });

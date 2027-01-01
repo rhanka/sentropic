@@ -2830,6 +2830,7 @@ test('the reader scripts execute before the first author window capture handlers
   const html = frame.locator('html');
   const target = frame.getByRole('heading', { name: 'Published page' });
   const draft = page.getByRole('dialog', { name: 'Nouveau commentaire' }).getByRole('textbox');
+  await target.waitFor();
   assert.equal(await html.getAttribute('data-reader-before-body'), 'true');
   await addFromBar(page);
   await target.click();

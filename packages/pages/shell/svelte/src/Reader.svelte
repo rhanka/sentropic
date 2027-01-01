@@ -11,7 +11,8 @@
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
   import { locale, translate } from './locale.ts';
   import { controlReaderBridge, type ReaderBridge } from './reader-bridge.ts';
-  import { CommentsRequestError, fetchCommentsContext, openReaderComments, retryCommentRead, type ReaderComments, type ReaderRow } from './reader-comments.ts';
+  import { CommentsRequestError, fetchCommentsContext, openReaderComments, personTransition, readerAccount, retryCommentRead, type PreparedComment, type ReaderComments, type ReaderRow } from './reader-comments.ts';
+  import type { CommentOutbox, OutboxRecord } from './outbox.ts';
   import { createCommentsWait } from './reader-comments-wait.ts';
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
   import { createReaderFollow, normalizeFollow, normalizeWrites, type ReaderFollow, type ReaderFollowState } from './reader-follow.ts';
@@ -28,9 +29,10 @@
   type LinkTarget = { request: NavigationRequest; url?: undefined } | { url: string; request?: undefined };
   type PendingNavigation = LinkTarget & { losesText: boolean; frame: Window; targetOrigin: string; releaseId: string };
 
-  let { gate = $bindable(), accountReady, onLegacyAccount, panelOpen = $bindable(false),
+  let { gate = $bindable(), accountReady, siteAccount, onLegacyAccount, panelOpen = $bindable(false),
     openThreadCount = $bindable<number | null | 'unavailable'>(null),
-    headerPinned = true, headerHidden = false, standalone = false, onHeaderRequest, headerRequired = $bindable(false) }: {
+    headerPinned = true, headerHidden = false, standalone = false, onHeaderRequest, headerRequired = $bindable(false),
+    outbox, onUnauthorized, onPersonChanged }: {
     gate?: ReaderGate;
     headerPinned?: boolean;
     headerHidden?: boolean;
@@ -39,6 +41,10 @@
     headerRequired?: boolean;
     onLegacyAccount: (account: Account) => void;
     accountReady: ReturnType<typeof siteLogin.siteAccount>;
+    siteAccount: Awaited<ReturnType<typeof siteLogin.siteAccount>>;
+    outbox?: CommentOutbox;
+    onUnauthorized?: () => void;
+    onPersonChanged?: () => Promise<void>;
     // Shell-held panel request (the header « Commentaires » button opens the
     // panel through this binding; picking a thread or closing the panel
     // writes back through it).
@@ -204,7 +210,8 @@
   // SHELL finished the activation a renewal asked for.
   let activations = $state(0);
   const readerState = $derived(reading ? `reading-${activations}` : 'idle');
-  let account = $state<Awaited<typeof accountReady>>(null);
+  let legacyAccount = $state<Awaited<typeof accountReady>>(null);
+  const account = $derived(readerAccount(siteAccount, legacyAccount));
   let handshake = $state(0);
   let saving = $state(false);
   // Opening a page records the reader's consent without a click. The automatic
@@ -485,6 +492,7 @@
           renewalFailed(pageError(cause, renewError));
           return;
         }
+        if (requestStatus(cause) === 401) onUnauthorized?.();
         resetReview();
         reading = false;
         gate = undefined;
@@ -512,6 +520,7 @@
           focusKey = undefined;
           retryDrafts.clear();
           resetReview();
+          onPersonChanged?.();
         }
         openRelease(artifactId, access);
       }
@@ -594,6 +603,41 @@
   // Only the last listing, and the last context, asked for may change the page: an older one can end after it.
   let lastListing = 0;
   let lastOpening = 0;
+  let personAtOpen: string | undefined;
+  let reopenComments: ((recover?: boolean) => Promise<void>) | undefined;
+  let recoveringPerson = false;
+
+  function resetCommentsForPerson() {
+    ++lastListing;
+    followPoll?.stop();
+    followPoll = undefined;
+    followState = null;
+    commentsClient = undefined;
+    reviewAccess = undefined;
+    comments = [];
+    commentsListed = false;
+    activeId = null;
+    if (personTransition(account?.person, personAtOpen).forgetRetry) retryDrafts.clear();
+  }
+
+  $effect(() => {
+    const person = account?.person;
+    untrack(() => {
+      if (!commentsStarted || recoveringPerson || !personTransition(person, personAtOpen).reset) return;
+      resetCommentsForPerson();
+      void reopenComments?.();
+    });
+  });
+
+  async function recoverCommentPerson(cause: unknown, recover = true) {
+    if (!recover || recoveringPerson || !(cause instanceof CommentsRequestError) || cause.code !== 'person_mismatch') return false;
+    recoveringPerson = true;
+    try { await onPersonChanged?.(); } finally { recoveringPerson = false; }
+    if (!personTransition(account?.person, personAtOpen).reset || disposed) return false;
+    resetCommentsForPerson();
+    await reopenComments?.(false);
+    return true;
+  }
   // A write whose answer was lost may still be saved: the next receipt row must not skip the listing.
   let writeUncertain = false;
 
@@ -611,7 +655,7 @@
     try { await retryComments(); } finally { if (turn === lastTry) commentsRetrying = false; }
   }
 
-  async function reloadComments(afterApproval = false) {
+  async function reloadComments(afterApproval = false, recover = true) {
     const client = commentsClient;
     if (!client || disposed) return;
     const generation = reviewGeneration;
@@ -640,8 +684,11 @@
       }
     } catch (cause) {
       if (awaited()) {
+        if (await recoverCommentPerson(cause, recover)) return;
+        if (!awaited()) return;
         commentError = commentsLoadError(cause);
         commentErrorSignIn = cause instanceof CommentsRequestError && cause.status === 401;
+        if (commentErrorSignIn) onUnauthorized?.();
         commentsFailed = true;
         retryComments = reloadComments;
       }
@@ -726,17 +773,17 @@
       if (disposed) return;
       if (generation !== reviewGeneration) return await reloadComments();
       if (row) {
-        // The receipt is enough only when the list on screen is complete and no listing is running.
-        const current = commentsListed && !commentsFailed && !commentsWait.running() && !writeUncertain;
-        lastListing++;
-        commentsWait.end();
-        comments = [...comments.filter(item=>item.id !== row.id),row];
+        const current = appendComment(row);
         if (kind !== 'edit') {
           if (!current) void reloadComments();
           return;
         }
       }
     } catch (cause) {
+      if (cause instanceof CommentsRequestError && cause.code === 'person_mismatch') {
+        await recoverCommentPerson(cause);
+        throw new Error(commentsWriteError(new CommentsRequestError(401), kind));
+      }
       if (!(cause instanceof CommentsRequestError && cause.status < 500)) writeUncertain = true;
       // An edit or a delete refused because the page is out of date: show the current state before the next try.
       if ((kind === 'edit' || kind === 'delete') && cause instanceof CommentsRequestError &&
@@ -744,6 +791,14 @@
       throw new Error(commentsWriteError(cause, kind));
     }
     await reloadComments();
+  }
+
+  function appendComment(row: ReaderRow) {
+    const current = commentsListed && !commentsFailed && !commentsWait.running() && !writeUncertain;
+    lastListing++;
+    commentsWait.end();
+    comments = [...comments.filter((item) => item.id !== row.id), row];
+    return current;
   }
 
   // Without a comments client the callbacks below are unreachable (they are
@@ -760,9 +815,30 @@
     try { await writeComment(run); } finally { writing -= 1; }
   }
 
+  export function showSentComment(record: OutboxRecord, receipt?: Record<string, unknown>) {
+    if (!commentsClient || disposed || record.pageId !== (gate?.artifactId ?? artifactId) || record.person !== account?.person) return;
+    const row = receipt && record.commentBody && commentsClient.acceptReceipt(record, record.commentBody, receipt);
+    if (!row || !appendComment(row)) void reloadComments();
+  }
+
+  async function sendThroughOutbox(prepare: () => Promise<PreparedComment | undefined> | PreparedComment | undefined, fallback: () => Promise<void | ReaderRow>) {
+    if (!outbox?.isInstalled() || !account?.person) return sendNew(fallback);
+    writing += 1;
+    try {
+      let prepared: PreparedComment | undefined;
+      try { prepared = await prepare(); } catch (cause) { throw new Error(commentsWriteError(cause, 'post')); }
+      if (!prepared) { await writeComment(fallback); return; }
+      if (prepared.person !== account?.person) throw new Error(commentsWriteError(new CommentsRequestError(401), 'post'));
+      const outcome = await outbox.enqueueAndSend(prepared, gate?.page?.title ?? '');
+      if (outcome === 'fallback') { await writeComment(fallback); return; }
+      if (outcome === 'stale') throw new Error(commentsWriteError(new CommentsRequestError(401), 'post'));
+    } finally { writing -= 1; }
+  }
+
   function createComment(payload: CommentLayerCreatePayload) {
     const client = commentsClient;
-    return sendNew(() => client ? client.create(payload) : missingClient());
+    if (!client) return sendNew(missingClient);
+    return sendThroughOutbox(() => client.prepareCreate(payload), () => client.create(payload));
   }
 
   function replyComment(threadId: string, body: string) {
@@ -770,10 +846,17 @@
     // Just after a new version the field is usable before its listing
     // arrives: the client does not know the thread yet, so list first
     // instead of failing the reply with a spurious error.
-    return sendNew(async () => {
-      if (!commentsListed) await reloadComments();
-      return client ? client.reply(threadId, body) : missingClient();
-    });
+    return sendThroughOutbox(
+      async () => {
+        if (!commentsListed) await reloadComments();
+        if (!client) throw new CommentsRequestError(503);
+        return client.prepareReply(threadId, body);
+      },
+      async () => {
+        if (!commentsListed) await reloadComments();
+        return client ? client.reply(threadId, body) : missingClient();
+      },
+    );
   }
 
   function editComment(commentId: string, body: string) {
@@ -923,17 +1006,20 @@
     if (disposed || commentsStarted || !reading || !id || !access?.commentsEnabled) return;
     commentsStarted = true;
     const generation = reviewGeneration;
-    const openComments = async () => {
+    const openComments = async (recover = true) => {
       const turn = ++lastOpening;
+      const person = personAtOpen = account?.person;
       let listed: Promise<void> | undefined;
       const awaited = () => !disposed && generation === reviewGeneration && turn === lastOpening;
       expectComments(openComments);
       try {
-        const context = await retryCommentRead(() => fetchCommentsContext(id, access.releaseId), awaited);
+        const context = await retryCommentRead(() => fetchCommentsContext(id, access.releaseId, person), awaited);
         if (!awaited()) return;
         if (context.releaseId === access.releaseId) {
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
-          commentsClient = openReaderComments(id, access.releaseId, { ...context, principalLabel: ownName }, retryDrafts);
+          commentsClient = openReaderComments(id, access.releaseId, {
+            ...context, principalLabel: ownName, person,
+          }, retryDrafts);
           followState = normalizeFollow(context.follow);
           if (followState || normalizeWrites(context.writes) !== null) {
             followPoll?.stop();
@@ -960,7 +1046,7 @@
           }
           commentsSettled = false;
           // The button waits for the end of the listing: a second click would start another one.
-          listed = reloadComments();
+          listed = reloadComments(false, recover);
         } else {
           // The context names another release, so no client will ever list;
           // the header settles on the plain name, not on loading forever.
@@ -974,6 +1060,8 @@
         await listed;
       } catch (cause) {
         if (!awaited()) return;
+        if (await recoverCommentPerson(cause, recover)) return;
+        if (!awaited()) return;
         contextDone = true;
         // No client will ever list for this release, so the header leaves the
         // loading name for the plain one; the error below stays the signal.
@@ -983,6 +1071,7 @@
         // say so instead of silently hiding threads and the composer (PR #53 B3).
         commentError = commentsLoadError(cause);
         commentErrorSignIn = cause instanceof CommentsRequestError && cause.status === 401;
+        if (commentErrorSignIn) onUnauthorized?.();
         if (cause instanceof CommentsRequestError && [401, 403, 404].includes(cause.status)) {
           comments = [];
           activeId = null;
@@ -991,6 +1080,7 @@
         commentsWait.end();
       }
     };
+    reopenComments = openComments;
     void openComments();
   }
 
@@ -998,8 +1088,7 @@
     try {
       let id = artifactId;
       if (id) {
-        account = await accountReady;
-        if (!account) {
+        if (!await accountReady) {
           location.replace(loginUrl());
           return;
         }
@@ -1014,7 +1103,7 @@
           return;
         }
         onLegacyAccount(current.account);
-        account = current.account;
+        legacyAccount = current.account;
         id = current.artifactId;
       }
       const access = await pages.readerGate();

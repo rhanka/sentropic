@@ -1,4 +1,4 @@
-import { encodePin, type ReviewAnchor } from '../../../core/src/review/anchor.ts';
+import { encodePin, readPin, type ReviewAnchor } from '../../../core/src/review/anchor.ts';
 import type { CommentRevisionRecord } from '@sentropic/comments';
 export type ReaderRow = ReviewComment & { reviewAnchor?: ReviewAnchor } & ReaderOriginMetadata;
 export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnchor; draftKey?: string };
@@ -6,6 +6,15 @@ export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnch
 /** Retry-map key of a dialog or whole-page draft, shared with the capture view that moves it. */
 export function createRetryKey(draftKey: string): string {
   return JSON.stringify(['create', draftKey]);
+}
+/** The account a reader follows: a resynced site account replaces the legacy one read at load. */
+export function readerAccount<T>(siteAccount: T | null | undefined, legacyAccount: T | null | undefined): T | null | undefined {
+  return siteAccount ?? legacyAccount;
+}
+/** An absent person keeps the listing and its retry ids; retry ids are forgotten only when a different definite person replaces the definite person at open. */
+export function personTransition(person: string | undefined, personAtOpen: string | undefined): { reset: boolean; forgetRetry: boolean } {
+  if (!person || person === personAtOpen) return { reset: false, forgetRetry: false };
+  return { reset: true, forgetRetry: !!personAtOpen };
 }
 // Reader-side comments client for a published page (CP3b/CP4).
 // `list()` is the production caller of the server assembler: it performs the
@@ -34,6 +43,8 @@ export interface CommentsContext {
   scope: CommentsScope;
   resource: CommentsResource;
   principal: string;
+  /** 16-character mark of the signed-in person, sent on comment requests when known. */
+  person?: string;
   /** The signed-in reader's own display name (session account), when known.
    *  Fills the own-author label when /labels omits the own principal, so the
    *  avatar shows the initials of the name instead of the « Moi »/« You »
@@ -75,12 +86,56 @@ type CommentMeta = {
   attribution: unknown; headRegisteredAt: number;
 };
 
+export interface PreparedCreate {
+  kind: 'create';
+  person?: string;
+  pageId: string;
+  releaseId: string;
+  scope: CommentsScope;
+  resource: CommentsResource;
+  annotationId: string;
+  threadId: string;
+  commentId: string;
+  text: string;
+  quote?: string;
+  annotationBody: string;
+  threadBody: string;
+  commentTemplate: {
+    scope: CommentsScope;
+    decisionRef: '';
+    expected: typeof CREATION;
+    idempotencyKey: string;
+    threadId: string;
+    commentId: string;
+    body: { text: string; codec: CommentsContext['bodyCodec'] };
+    provenance: { attribution: Record<string, unknown> };
+  };
+}
+
+export interface PreparedReply {
+  kind: 'reply';
+  person?: string;
+  pageId: string;
+  releaseId: string;
+  scope: CommentsScope;
+  resource: CommentsResource;
+  threadId: string;
+  commentId: string;
+  text: string;
+  commentBody: string;
+}
+
+export type PreparedComment = PreparedCreate | PreparedReply;
+
 export interface ReaderComments {
   readonly context: CommentsContext;
   /** `answered` is called for each successful answer of the attempt under way. */
   list(awaited?: () => boolean, answered?: () => void): Promise<ReaderRow[]>;
   create(payload: ReaderPost): Promise<ReaderRow | undefined>;
   reply(threadId: string, body: string): Promise<ReaderRow | undefined>;
+  prepareCreate(payload: ReaderPost): Promise<PreparedCreate | undefined>;
+  prepareReply(threadId: string, body: string): PreparedReply | undefined;
+  acceptReceipt(prepared: PreparedComment, body: string, receipt: Record<string, unknown>): ReaderRow | undefined;
   /** New text for one's own comment, with the accepted row. The server refuses anybody but the author. */
   edit(commentId: string, body: string): Promise<ReaderRow | undefined>;
   /** Final deletion of one comment; the replies of its thread stay. */
@@ -91,9 +146,9 @@ export interface ReaderComments {
   setFollowStopped(stopped: boolean): Promise<void>;
 }
 
-export async function fetchCommentsContext(pageId: string, releaseId: string): Promise<CommentsContext> {
+export async function fetchCommentsContext(pageId: string, releaseId: string, person?: string): Promise<CommentsContext> {
   const response = await fetch(`/api/comments/${encodeURIComponent(pageId)}/context`, {
-    credentials: 'same-origin', headers: { 'x-pages-release': releaseId },
+    credentials: 'same-origin', headers: { 'x-pages-release': releaseId, ...(person ? { 'x-pages-person': person } : {}) },
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
@@ -115,7 +170,7 @@ export async function retryCommentRead<T>(read: () => Promise<T>, awaited: () =>
 export function openReaderComments(pageId: string, releaseId: string, context: CommentsContext,
   keptDrafts: Map<string, object> = new Map(), timeoutMs = 20_000): ReaderComments {
   const mount = `/api/comments/${encodeURIComponent(pageId)}`;
-  const releaseHeaders = { 'x-pages-release': releaseId };
+  const releaseHeaders = { 'x-pages-release': releaseId, ...(context.person ? { 'x-pages-person': context.person } : {}) };
   const resource = context.resource;
   const source = { variant: 'observed', sourceVersion: context.releaseId, evidence: 'reader-consent' } as const;
   // Lifecycle knowledge per thread: the head hash and the closed flag are
@@ -396,7 +451,11 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   // Use only a committed, matching revision. Old servers without the full
   // receipt fall back to the ordinary list, never a second creation.
   async function commit(thread: AssembledThread, content: {commentId:string;body:{text:string}}) {
-    const saved = await post('/',envelope('comment',content.commentId,content)) as unknown as CommentRevisionRecord;
+    const saved = await post('/',envelope('comment',content.commentId,content));
+    return appendReceipt(thread, content, saved as unknown as CommentRevisionRecord);
+  }
+
+  function appendReceipt(thread: AssembledThread, content: {commentId:string;body:{text:string}}, saved: CommentRevisionRecord) {
     const registration = saved?.provenance?.registration;
     if (saved?.kind !== 'comment-revision' || saved.commentId !== content.commentId ||
         saved.threadId !== thread.threadId || saved.body?.text !== content.body.text || saved.parentCommentId !== null ||
@@ -421,6 +480,21 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     const previous = threads.get(thread.threadId)?.rows ?? [];
     threads.set(thread.threadId,{...thread,rows:[...previous.filter(r=>r.commentId!==row.commentId),row]});
     return result;
+  }
+
+  function acceptReceipt(prepared: PreparedComment, body: string, receipt: Record<string, unknown>) {
+    if (prepared.releaseId !== releaseId || prepared.person !== context.person) return;
+    const { content } = JSON.parse(body);
+    let thread = threads.get(prepared.threadId);
+    if (prepared.kind === 'create') {
+      const visual = JSON.parse(prepared.annotationBody).content.visualAnchors[0];
+      thread = {
+        threadId: prepared.threadId, annotationId: prepared.annotationId, sectionKey: visual.anchor.surfaceKey,
+        releaseId: context.releaseId, rows: [], reviewAnchor: readPin(visual.shapeId, context.releaseId),
+        annotationHash: content.annotationPin.revisionHash, structureHash: content.structureRevision.hash,
+      };
+    }
+    if (thread) return appendReceipt(thread, content, receipt as unknown as CommentRevisionRecord);
   }
 
   async function create(payload: ReaderPost, draft: string) {
@@ -600,15 +674,75 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     closedThreads.set(threadId, closed);
   }
 
+  const createDraft = (payload: ReaderPost) => payload.draftKey ? createRetryKey(payload.draftKey) : stableCreateDraft(payload);
+  const replyDraft = (threadId: string) => JSON.stringify(['reply', threadId]);
+
+  async function prepareCreate(payload: ReaderPost): Promise<PreparedCreate | undefined> {
+    if (drafts.has(createDraft(payload))) return;
+    checkBodySize(payload.body);
+    const annotationId = crypto.randomUUID();
+    const threadId = crypto.randomUUID();
+    const commentId = crypto.randomUUID();
+    const width = Math.max(1, payload.reviewAnchor?.context.width ?? (typeof window === 'undefined' ? 1 : Math.floor(window.innerWidth)));
+    const height = Math.max(1, payload.reviewAnchor?.context.height ?? (typeof window === 'undefined' ? 1 : Math.floor(window.innerHeight)));
+    const annotation = {
+      annotationId,
+      primary: { resource, source },
+      secondary: [],
+      visualAnchors: [{
+        anchor: { kind: 'ui', resource, source, surfaceKey: payload.sectionKey, renderVersion: context.releaseId },
+        frame: { width, height, digest: await frameDigest(width, height) },
+        shape: { kind: 'box', x: 0, y: 0, width, height },
+        shapeId: payload.reviewAnchor ? encodePin(payload.reviewAnchor) : 'pick',
+      }],
+      body: { text: 'pin', codec: context.bodyCodec },
+      provenance: { attribution: context.attribution },
+    };
+    const thread = {
+      threadId, trigger: 'initial-registration', primary: { resource, source }, annotationId,
+      provenance: { attribution: context.attribution },
+    };
+    return {
+      kind: 'create', person: context.person, pageId, releaseId, scope: context.scope, resource, annotationId, threadId, commentId,
+      text: payload.body, ...(payload.reviewAnchor?.quote ? { quote: payload.reviewAnchor.quote } : {}),
+      annotationBody: JSON.stringify(envelope('annotation', annotationId, annotation)),
+      threadBody: JSON.stringify(envelope('thread', threadId, thread)),
+      commentTemplate: {
+        scope: context.scope, decisionRef: '', expected: CREATION, idempotencyKey: `comment:${commentId}:1`,
+        threadId, commentId, body: { text: payload.body, codec: context.bodyCodec },
+        provenance: { attribution: context.attribution },
+      },
+    };
+  }
+
+  function prepareReply(threadId: string, body: string): PreparedReply | undefined {
+    if (drafts.has(replyDraft(threadId))) return;
+    const thread = threads.get(threadId);
+    if (!thread) throw new CommentsRequestError(404, 'not_found');
+    checkBodySize(body);
+    const commentId = crypto.randomUUID();
+    const comment = {
+      threadId, commentId, parentCommentId: null,
+      structureRevision: { id: threadId, hash: thread.structureHash },
+      annotationPin: { annotationId: thread.annotationId, revisionHash: thread.annotationHash },
+      body: { text: body, codec: context.bodyCodec },
+      provenance: { attribution: context.attribution },
+    };
+    return {
+      kind: 'reply', person: context.person, pageId, releaseId, scope: context.scope, resource, threadId, commentId, text: body,
+      commentBody: JSON.stringify(envelope('comment', commentId, comment)),
+    };
+  }
+
   return {
     approve,
-    context, list: listAgain, edit, remove, setClosed, setFollowStopped,
+    context, list: listAgain, edit, remove, setClosed, setFollowStopped, prepareCreate, prepareReply, acceptReceipt,
     create: (payload) => {
-      const draft = payload.draftKey ? createRetryKey(payload.draftKey) : stableCreateDraft(payload);
+      const draft = createDraft(payload);
       return once(draft, () => create(payload, draft));
     },
     reply: (threadId, body) => {
-      const draft = JSON.stringify(['reply', threadId]);
+      const draft = replyDraft(threadId);
       // Check the thread before once(): without a known thread no request
       // is made, so the kept ids must survive for the next press instead
       // of being dropped with a synthetic 404.

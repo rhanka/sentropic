@@ -40,9 +40,10 @@ Keep the existing owner, projected credentials and step-up return path
 decision API through the [edge rules](requests/sentropic-remote.md).
 Preserve the query string on login.
 
-Run the rendered migration Job before rolling the app. The Job applies
-`enrollment.sql` and `identity-tenancy.sql` after the control and audit schemas,
-under the owner role.
+Wait for the rendered migration Job to reach Complete and confirm
+`session-revocation grants verified` in its log before rolling the app.
+After the control and audit schemas, the Job applies `enrollment.sql` and
+`identity-tenancy.sql` under the owner role, then applies `session-revocations.sql`.
 Recreate a completed Job to pick up the new ConfigMap. Remote uses
 `REMOTE_DB_URL_REF=remote-db-app` and `REMOTE_AUDIT_BACKEND=postgres` with
 `REMOTE_AUDIT_DB_URL_REF=remote-audit`. Inspect `audit.events` for
@@ -173,8 +174,9 @@ make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=542
    prepared ([tenant guide](k8s/db/README.md), steps a–d),
    the platform applies only `migration.yaml` first. Wait for a new
    `remote-migration` Job to reach Complete and retain its log. Require
-   `grants verified`, `control-state grants verified` and
-   `r4 privilege matrix and reconciliation barrier verified`. Stop on failure.
+   `grants verified`, `control-state grants verified`,
+   `r4 privilege matrix and reconciliation barrier verified` and
+   `session-revocation grants verified`. Stop on failure.
 6. After platform approval apply `rollout.yaml` and verify the running digest,
    startup and readiness. Rehearse rollback and check the Pages canaries.
    Never apply the directory as a unit.
@@ -209,9 +211,27 @@ make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=542
   (`S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`,
   `S3_PREFIX`) for upload and restore. Neither Secret reaches the app or migration Job.
 - Migrations run in the `remote-migration` Job, never at startup. It applies
-  `sql/step-up-schema.sql`, `sql/audit-schema.sql`, `sql/enrollment.sql` and
-  `sql/identity-tenancy.sql` in that order as `remote_migration`, then
-  proves the grants, the refusals and the writer DSN, and fails closed.
+  `sql/step-up-schema.sql`, `sql/audit-schema.sql`, `sql/enrollment.sql`,
+  `sql/identity-tenancy.sql` and `sql/session-revocations.sql` in that order
+  as `remote_migration`. The Job verifies the grants, the refusals and the
+  writer DSN before the rollout.
+- `sql/session-revocations.sql` creates `remote.site_session_revocations`
+  (the `@sentropic/auth-hono` 0.19.8 packaged schema) for durable logout
+  revocations. All instances accepting the same cookies use the same writer
+  primary and schema. `remote_app` has SELECT and INSERT on the table
+  and can execute `remote.remote_purge_expired_session_revocations(bigint)`.
+  The SECURITY DEFINER function runs as the existing NOLOGIN `remote_owner`
+  and preserves a five-second clock-skew window. Apply the grants only with
+  an auth-hono artifact that uses `ON CONFLICT DO NOTHING` for revocations.
+  Run one Remote instance until already-open connections are rechecked
+  across instances.
+- The shared instance renders this same Job and the same five files
+  (`apps/instance/deploy/migration.mjs`). Its Remote module opens the store
+  from `REMOTE_DB_URL`, like Remote alone.
+- Without the table the server starts. An owner cookie opens only the page,
+  sign-out and the emergency stop. Data routes answer 503 until the migration
+  is applied, then serve without a restart. An image without the store ignores
+  the table.
 - `REMOTE_AUDIT_DB_URL` is the DSN of `remote_audit_writer`, the INSERT-only role on
   `audit.events`. The application DSN is not a substitute: `remote_app` cannot
   append, so startup stays refused and the Job fails.

@@ -85,7 +85,7 @@ async function seed() {
   const remote = new Client({ connectionString: remoteDb });
   await remote.connect();
   try {
-    for (const file of ['step-up-schema', 'audit-schema', 'enrollment', 'identity-tenancy']) {
+    for (const file of ['step-up-schema', 'audit-schema', 'enrollment', 'identity-tenancy', 'session-revocations']) {
       await remote.query(read(new URL('packages/remote/deploy/sql/' + file + '.sql', source)));
     }
   } finally { await remote.end(); }

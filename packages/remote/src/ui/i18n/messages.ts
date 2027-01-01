@@ -76,6 +76,16 @@ export const messages = {
   'account.menu': { en: 'Account', fr: 'Compte' },
   'account.signOut': { en: 'Sign out', fr: 'Se déconnecter' },
   'account.signOutFailed': { en: 'Sign-out failed. Try again.', fr: 'Échec de la déconnexion. Réessaie.' },
+  'account.signOutPendingText': { en: 'Your unsent text will be erased.', fr: 'Ton texte non envoyé sera effacé.' },
+  'account.eraseFailed': { en: 'Copies not erased. Try again.', fr: 'Copies non effacées. Réessaie.' },
+  'account.signOutOffline': {
+    en: 'Copies erased. Sign-out will finish when the app is online.',
+    fr: 'Copies effacées. La déconnexion finira quand l’app sera en ligne.',
+  },
+  'account.signOutUnfinished': {
+    en: 'Copies erased. Sign-out not finished. Try again.',
+    fr: 'Copies effacées. Déconnexion non terminée. Réessaie.',
+  },
   'session.unavailable': { en: 'Your session cannot be verified right now.', fr: 'Impossible de vérifier ta session pour le moment.' },
   'session.checking': { en: 'Checking your session…', fr: 'Vérification de la session…' },
   'session.retry': { en: 'Try again', fr: 'Réessayer' },
@@ -322,6 +332,7 @@ export const messages = {
   // Empty page
   'empty.resuming': { en: 'The site resumes by itself.', fr: 'Le site reprend seul.' },
   'empty.none': { en: 'No workstation connected.', fr: 'Aucun poste connecté.' },
+  'empty.dismissText': { en: 'Erase this text', fr: 'Effacer ce texte' },
   'empty.textOf': { en: 'Text written for “{name}”', fr: 'Texte écrit pour «\u00a0{name}\u00a0»' },
   'empty.textKept': { en: 'Could not copy the text written for “{name}”.', fr: 'Impossible de copier le texte écrit pour «\u00a0{name}\u00a0».' },
   'empty.select': { en: 'Select a session', fr: 'Sélectionner une session' },
@@ -618,6 +629,14 @@ export const messages = {
   'chat.delivery.unconfirmed': { en: 'Unconfirmed', fr: 'Non confirmé' },
   'chat.applied': { en: 'Confirmed by the workstation.', fr: 'Confirmation reçue du poste.' },
   'chat.invalid': { en: 'Use plain text up to 8 KiB.', fr: 'Utilise du texte simple, de 8 Kio au plus.' },
+  'chat.keptReady': {
+    en: 'Message ready for “{name}”. Read it, then tap Send.',
+    fr: 'Message prêt pour «\u00a0{name}\u00a0». Relis-le, puis touche Envoyer.',
+  },
+  'chat.mayHaveArrived': {
+    en: 'May have arrived. Check before sending again.',
+    fr: 'Peut-être arrivé. Vérifie avant de renvoyer.',
+  },
 
   // Enrolment of a workstation
   'enrol.title': { en: 'Enroll this workstation', fr: 'Inscrire ce poste' },
