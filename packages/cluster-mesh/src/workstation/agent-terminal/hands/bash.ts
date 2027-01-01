@@ -320,8 +320,8 @@ export function createBashHand(folder: Folder, options: ClosedSpaceOptions = {},
   };
   const hand = defineHand({
     name: 'bash', verb: 'bash', asks: 'nothing',
-    description: LIMITS + (writer ? 'Exit zero saves up to 32 changes: text files (256 KiB each), moves, deletions, new folders. Any other exit saves nothing. Read before replacing or deleting. Check the result.'
-      : 'Writes disappear when this call ends.'),
+    description: LIMITS + (writer ? 'Prefer create for new files and edit for existing files. Exit zero saves up to 32 changes: text files (256 KiB each), moves, deletions, new folders. Any other exit saves nothing. Read before replacing or deleting. Check the result.'
+      : 'Writes disappear when this call ends: no files are kept on disk. Use create or edit to write files when those tools are available.'),
     properties: { command: { type: 'string', description: 'Bash script to execute in the workspace' } },
     required: ['command'],
     preview: ({ command }) => {
@@ -353,8 +353,8 @@ export function createBashHand(folder: Folder, options: ClosedSpaceOptions = {},
       /** A call that saves nothing says so first, and names what the script had changed in memory. */
       const unsaved = async (status: 'error' | 'interrupted', text: string, exitCode?: number) => {
         changes.ended = true;
-        const names = writer ? await changes.names(volume.fs, volume.files, MOUNT).catch(() => []) : [];
-        const lead = writer ? [NOTHING, ...(names.length ? [`Discarded changes:\n${list(names)}`] : [])] : [];
+        const names = await changes.names(volume.fs, volume.files, MOUNT).catch(() => []);
+        const lead = writer || names.length ? [NOTHING, ...(names.length ? [`Discarded changes:\n${list(names)}`] : [])] : [];
         return { ...result(status, [...lead, text].join('\n')), ...(exitCode !== undefined && { exitCode }) };
       };
       const gate = () => {
@@ -386,7 +386,13 @@ export function createBashHand(folder: Folder, options: ClosedSpaceOptions = {},
           try { plan = await changes.plan(volume.fs, volume.files, MOUNT, policy()); }
           catch (error) { return await unsaved('error', `The changes were refused: ${explain(error)}\n${output}`); }
         }
-        if (!writer || !plan) return { ...result('ok', output), exitCode: 0 };
+        if (!writer) {
+          const names = await changes.names(volume.fs, volume.files, MOUNT).catch(() => []);
+          if (names.length === 0) return { ...result('ok', output), exitCode: 0 };
+          const note = `${NOTHING} Writes in offline bash are not kept on disk; use create or edit to write files when available.\nDiscarded changes:\n${list(names)}`;
+          return { ...result('ok', output ? `${note}\n${output}` : note), exitCode: 0 };
+        }
+        if (!plan) return { ...result('ok', output), exitCode: 0 };
         const { target, diff, detail } = plan;
         gate();
         pause();

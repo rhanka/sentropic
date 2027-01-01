@@ -235,12 +235,12 @@ export function createLoop(options: LoopOptions): Loop {
         const peer = origin?.from === 'messages', scheduled = origin?.from === 'schedule', peers = peerProjection();
         if (!origin && recalled === undefined) recalled = memory ? await remember(memory.start(session.id)) : null;
         const now = memory && !origin ? await remember(memory.said(session.id, 'owner', text)) : null;
-        const system = systemText(options.instructions, options.role);
-        const memoryContext = origin ? '' : masked([recalled, now].filter(Boolean).join('\n\n'));
-        const history = session.history();
         const hands = (peer || scheduled ? options.hands.filter(hand =>
           ['read', 'list', 'search', 'git', 'bash'].includes(hand.name) || (peer && hand.name === 'send_message')) : options.hands)
           .map(hand => origin && hand.scratch ? hand.scratch : hand);
+        const system = systemText(options.instructions, options.role, hands.some(hand => hand.name === 'create' || hand.name === 'edit'));
+        const memoryContext = origin ? '' : masked([recalled, now].filter(Boolean).join('\n\n'));
+        const history = session.history();
         const prompt = peer ? peers.reference(text, origin.messages.length ? TEXTS.messagesPrompt : TEXTS.reviewPrompt)
           : scheduled ? peers.instruction(text) : text;
         await session.append({ type: 'prompt', turn, text, ...(origin && { origin }) });
