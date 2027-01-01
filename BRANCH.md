@@ -72,6 +72,7 @@ agy, Claude Code and Codex readings that the tools do answer must parse; unreada
   - [x] Show reason-only Codex failures and distinguish missing programs from unusable ones.
 
 - [ ] **Lot N — Final validation**
-  - [ ] No version bump (explicit order).
-  - [ ] Create one draft PR from this branch (`fix/accounts-readings`).
+  - [x] Keep the package version unchanged per the review order.
+  - [x] Use draft PR #1482 for `fix/accounts-readings`.
+  - [x] Cover 0.58.0 compatibility, pending confirmation, older owner records and yearless Claude resets through the store.
   - [ ] Verify branch CI on the PR; record red checks and why in the order report.
