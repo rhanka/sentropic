@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createMemoryBackend, openKeptStore, readPendingSignOut } from '../../site-header/src/kept.ts';
-import { REMOTE_PENDING_SIGNOUT_KEY, remotePersonMark, sessionDigest } from '../src/ui/chat/drafts.ts';
+import { REMOTE_PENDING_SIGNOUT_KEY, createKeptDrafts, remotePersonMark, sessionDigest } from '../src/ui/chat/drafts.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import type { ConnectionState } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
@@ -19,7 +19,7 @@ import {
   address, assertCspCleanHtml, assertNoDomHtmlSinks, browserFixture, button, opened, snapshotEnd, snapshotPart, speak, work,
 } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
-import { flow } from './fixtures/ui/site.ts';
+import { flow, mockDigest } from './fixtures/ui/site.ts';
 
 const sessionOk: RemoteShellSessionInfo = {
   userId: 'owner-1', email: 'owner@sent-tech.ca', tenantId: 'sentropic', expiresAt: 1_900_000_000_000,
@@ -894,6 +894,8 @@ test('401 on sign-out redirects directly to the sign-in page', async (t) => {
   assert.equal(fixture.sockets[0].closed, true);
 });
 
+const signOutGroup = (root: HTMLElement) => root.querySelector<HTMLElement>('[role=group][aria-label="Sign out"]')!;
+
 test('sign-out confirms when a text waits, erases before logout, and finishes offline sign-out later', async (t) => {
   const backend = createMemoryBackend();
   const now = () => 5_000;
@@ -929,11 +931,11 @@ test('sign-out confirms when a text waits, erases before logout, and finishes of
   button(f1.root, 'Sign out').click();
   assert.match(f1.root.textContent!, new RegExp(messages['account.signOutPendingText'].en));
   assert.deepEqual(order, []);
-  button(f1.root, 'Cancel').click();
+  button(signOutGroup(f1.root), 'Cancel').click();
   assert.equal(backend.data.texts.size, 1, 'cancel keeps stored text');
   button(f1.root, 'Account').click();
   button(f1.root, 'Sign out').click();
-  button(f1.root, 'Confirm').click();
+  button(signOutGroup(f1.root), 'Confirm').click();
   await flow();
   assert.deepEqual(order, ['logout:texts=0']);
   assert.deepEqual(f1.redirects, ['/auth/login']);
@@ -947,7 +949,7 @@ test('sign-out confirms when a text waits, erases before logout, and finishes of
   const shell2 = await bootstrapRemoteShell(f2.root, { fetchImpl: fetch1, connect: f2.connect, terminal: f2.terminal, kept: kept2, now });
   button(f2.root, 'Account').click();
   button(f2.root, 'Sign out').click();
-  button(f2.root, 'Confirm').click();
+  button(signOutGroup(f2.root), 'Confirm').click();
   await flow();
   assert.equal(backend.data.texts.size, 0);
   assert.equal(f2.root.querySelector('[role="alert"]')!.textContent, messages['account.signOutOffline'].en);
@@ -996,4 +998,100 @@ test('browser tab sign-out erases shared kept storage', async (t) => {
   await flow();
   assert.equal(backend.data.texts.size, 0);
   assert.deepEqual(fixture.redirects, ['/auth/login']);
+});
+
+test('failed erase still posts logout and the next online session can retry erasing', async (t) => {
+  const fixture = desktopFixture();
+  const backend = createMemoryBackend();
+  const now = () => 5_000;
+  const storage = fixture.window.localStorage as unknown as Storage;
+  const kept = openKeptStore({ installed: true, backend, channel: null, now, storage });
+  const person = await remotePersonMark(sessionOk.tenantId, sessionOk.userId);
+  const synced = await kept.syncOwner({ person, sessionEndsAt: sessionOk.expiresAt });
+  const digest = await sessionDigest('desk', work);
+  await kept.putText('remote-draft:' + digest, {
+    digest, text: 'Private draft', title: work.name, updatedAt: now(), state: 'draft', windowId: 'w1',
+  }, { person, generation: synced!.generation });
+  const calls: string[] = [];
+  const erase = kept.erase;
+  kept.erase = () => { calls.push('erase'); return erase(); };
+  const fetchImpl: typeof fetch = async (url) => {
+    if (url === '/auth/logout') { calls.push('logout'); return new Response(null, { status: 503 }); }
+    return Response.json(sessionOk);
+  };
+  const shell = await bootstrapRemoteShell(fixture.root, { ...fixture, fetchImpl, kept, storage, now });
+  backend.setRefuseWrites(true);
+  button(fixture.root, 'Account').click();
+  button(fixture.root, 'Sign out').click();
+  button(signOutGroup(fixture.root), 'Confirm').click();
+  await flow();
+  assert.deepEqual(calls, ['erase', 'erase', 'logout']);
+  assert.equal(fixture.root.querySelector('[role=alert]')?.textContent, messages['account.eraseFailed'].en);
+  assert.equal(fixture.root.textContent?.includes('Private draft'), false);
+  assert.equal(fixture.root.querySelector<HTMLElement>('.st-empty-state')?.hidden, true);
+  assert.deepEqual(readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY), { person, sessionEndsAt: sessionOk.expiresAt });
+  shell.dispose();
+
+  const next = { ...sessionOk, expiresAt: sessionOk.expiresAt + 60_000 };
+  const restarted = await bootstrapRemoteShell(fixture.root, { ...fixture, kept, storage, now, fetchImpl: async () => Response.json(next) });
+  t.after(async () => { restarted.dispose(); kept.close(); await fixture.window.happyDOM.close(); });
+  assert.equal(fixture.root.querySelector('[role=alert]')?.textContent, messages['account.eraseFailed'].en);
+  assert.ok(fixture.sockets.length > 0);
+  const socket = fixture.sockets.at(-1)!;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'next', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'next'));
+  assert.ok(openConversation(fixture.root, work.name!));
+  backend.setRefuseWrites(false);
+  button(fixture.root, 'Try again').click();
+  await flow();
+  assert.equal(fixture.root.textContent?.includes(messages['account.eraseFailed'].en), false);
+  assert.equal(backend.data.texts.size, 0);
+});
+
+test('a silent kept owner read yields the online shell at one second', async (t) => {
+  const fixture = desktopFixture();
+  const { fetchImpl } = makeFetch({ 'GET /auth/session': { status: 200, body: sessionOk } });
+  const kept = openKeptStore({ installed: true, backend: createMemoryBackend(), channel: null });
+  const reading = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<Awaited<ReturnType<typeof kept.syncOwner>>>();
+  const deadline = Promise.withResolvers<() => void>();
+  kept.syncOwner = () => { reading.resolve(); return finish.promise; };
+  const started = bootstrapRemoteShell(fixture.root, {
+    ...fixture, fetchImpl, kept,
+    schedule(delay, run) { assert.equal(delay, 1_000); deadline.resolve(run); return () => {}; },
+  });
+  await reading.promise;
+  assert.equal(fixture.sockets.length, 0);
+  (await deadline.promise)();
+  const shell = await started;
+  t.after(async () => { shell.dispose(); kept.close(); await fixture.window.happyDOM.close(); });
+  assert.equal(fixture.sockets.length, 1);
+  finish.resolve(null);
+});
+
+test('both session 401 paths finish clearing copies before redirecting', async (t) => {
+  for (const duringSession of [false, true]) {
+    const fixture = desktopFixture();
+    const kept = openKeptStore({ installed: true, backend: createMemoryBackend(), channel: null });
+    const clearing = Promise.withResolvers<void>();
+    const cleared = Promise.withResolvers<void>();
+    kept.clearCopies = () => { clearing.resolve(); return cleared.promise; };
+    let status = duringSession ? 200 : 401;
+    const fetchImpl: typeof fetch = async () => status === 200 ? Response.json(sessionOk) : new Response(null, { status });
+    const started = bootstrapRemoteShell(fixture.root, { ...fixture, kept, fetchImpl });
+    if (duringSession) {
+      await started;
+      status = 401;
+      fixture.sockets[0].ready();
+      fixture.sockets[0].handlers.close({ code: 1008 });
+    }
+    await clearing.promise;
+    assert.deepEqual(fixture.redirects, []);
+    cleared.resolve();
+    const shell = await started;
+    await flow();
+    assert.deepEqual(fixture.redirects, ['/auth/login']);
+    t.after(async () => { shell.dispose(); kept.close(); await fixture.window.happyDOM.close(); });
+  }
 });
