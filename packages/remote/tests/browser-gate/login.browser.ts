@@ -14,6 +14,7 @@ import './phone-share.browser.ts';
 import './pane.browser.ts';
 import './terminal.browser.ts';
 import './unlock.browser.ts';
+import './kept.browser.ts';
 
 test('Remote redirects to the strict-CSP issuer login screen', async (t) => {
   const { publicPort, config } = await liveRuntime(t);
