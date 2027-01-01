@@ -665,6 +665,7 @@ test('should keep session mounted on failed Sign out and return to sign-in only 
     assert.equal(url, '/auth/logout');
     assert.equal(init?.method, 'POST');
     assert.equal(init?.credentials, 'same-origin');
+    assert.equal(init?.redirect, 'manual');
     if (logoutMode === 'reject') throw new Error('network down');
     return new Response(null, { status: logoutMode === '200' ? 204 : 500 });
   }) as typeof fetch;

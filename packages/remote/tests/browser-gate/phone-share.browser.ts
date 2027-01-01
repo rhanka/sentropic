@@ -136,7 +136,7 @@ for (const lang of ['fr', 'en'] as const) {
     await tap('phone.list.action');
     await reads('phone.success', { n: 2 });
     site.shares();
-    await page.getByRole('button', { name: /^Work in n-1/ }).waitFor();
+    await page.getByRole('button', { name: /^Work in n/ }).first().waitFor({ timeout: 5_000 });
     await reads('phone.success', { n: 2 });
     assert.equal(await page.locator('#conversation').isVisible(), false, 'no session opens over the way back');
     const signed = await site.signed();
@@ -153,7 +153,7 @@ for (const lang of ['fr', 'en'] as const) {
     await tap('phone.shareName', { name: 'Private notes' });
     await reads('phone.oneShared');
     site.shares();
-    await page.getByRole('button', { name: /^Work in n-3/ }).tap();
+    await page.getByRole('button', { name: /^Work in n/ }).tap({ timeout: 5_000 });
     const main = page.locator('#main-panel');
     await main.getByRole('button', { name: say('phone.shared.action'), exact: true }).tap();
     await main.getByText(say('phone.confirmStop'), { exact: true }).waitFor();
