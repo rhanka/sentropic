@@ -163,7 +163,7 @@ async function lockAlive(owner: LockIdentity, boot: string): Promise<boolean> {
   return owner.startTime === undefined || owner.startTime === start;
 }
 
-async function readPrivate(path: string, lock = false): Promise<string> {
+async function readPrivate(path: string, lock = false, fsReaddir: typeof readdir = readdir): Promise<string> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await file.stat();
@@ -179,11 +179,14 @@ async function readPrivate(path: string, lock = false): Promise<string> {
       const prefix = name.startsWith('.host-lock') ? '.host-lock' : '.lock';
       let matched = false;
       if (info.nlink === 2) {
-        for (const entry of await readdir(dir)) {
-          if (entry === name || !(entry === prefix || entry.startsWith(`${prefix}.retire-`)
-            || (entry.startsWith(`${prefix}.`) && entry.endsWith('.claim')))) continue;
-          const other = await lstat(join(dir, entry)).catch(() => undefined);
-          if (other?.dev === info.dev && other.ino === info.ino) { matched = true; break; }
+        for (let scan = 0; scan < 3 && !matched; scan += 1) {
+          for (const entry of await fsReaddir(dir)) {
+            if (entry === name || !(entry === prefix || entry.startsWith(`${prefix}.retire-`)
+              || (entry.startsWith(`${prefix}.`) && entry.endsWith('.claim')))) continue;
+            const other = await lstat(join(dir, entry)).catch(() => undefined);
+            if (other?.dev === info.dev && other.ino === info.ino) { matched = true; break; }
+          }
+          if (!matched && scan < 2 && (await file.stat()).nlink !== 2) break;
         }
       }
       const links = (await file.stat()).nlink;
@@ -309,7 +312,7 @@ export class FileGatewayStateStore implements GatewayStateStore {
   private async acquireLock(name = LOCK_FILE): Promise<string> {
     const fsReadFile = (path: string) => this.fsOps?.readFile
       ? this.fsOps.readFile(path, 'utf8')
-      : readPrivate(path, true);
+      : readPrivate(path, true, this.fsOps?.readdir ?? readdir);
     const boot = await bootId();
     const startTime = await processStart(process.pid);
     if (!startTime) throw new GatewayStateError('lock process identity unavailable', 'STORE-FAILED');

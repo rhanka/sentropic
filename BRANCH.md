@@ -86,6 +86,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - [ ] `STPA-FL21` — `attention`: `validate-remote` (job 158884175977) ran out of memory (4 GB) while npm installed the archives. Probable cause, not proven: Remote keeps chat-core 0.3.4 and the peer asked for 0.3.6, not published. The range now starts at 0.3.4 and stp refuses to start under 0.3.6. If this job stays red, it is reproduced before any other change; no limit is raised.
 - [ ] `STPA-FL22` — `attention`: `decision-metering.test.ts` failed once (job 158887830235); this branch changes neither this test nor the code of the api. Corrected with `STPA-FL20` in the separate PR; no repeated run here.
 - [ ] `STPA-FL8` — `attention`: the model gateway of h2a gives a token without a credential to any program of the workstation (`POST /v1/session`, and `GET /v1/sessions` lists the open ones). To decide with h2a before a conductor keeps a gateway open for hours.
+- [x] `STPA-FL23` — `closed`: a lock whose second name is renamed during the folder scan in `readPrivate` is rescanned (three scans at most, no wait); a foreign second link stays refused and more than two links are refused as before. Rollback: revert this commit.
 
 ## AI Flaky tests
 - N-A: no automatic test calls a model. The proof on Mistral is done by hand and written below.

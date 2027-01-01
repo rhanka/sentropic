@@ -386,6 +386,99 @@ it('takes over earlier boots and recycled PIDs while keeping a live process iden
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+it('accepts a lock whose second name is renamed between folder scans', async () => {
+  const { link, readdir, rename, rm, writeFile } = await import('node:fs/promises');
+  const dir = freshDir(), lock = join(dir, '.lock'), retire = `${lock}.retire-dead`;
+  try {
+    await writeFile(lock, JSON.stringify({ pid: 999_999_999, token: 'dead', startedAt: 1 }), { mode: 0o600 });
+    await link(lock, retire);
+    let scans = 0;
+    const store = new FileGatewayStateStore({
+      stateDir: dir, keyring: keyringFor(dekFor('rescan')),
+      fsOps: {
+        readdir: (async (path: Parameters<typeof readdir>[0]) => {
+          scans += 1;
+          const entries = await readdir(path);
+          if (scans === 1) await rename(retire, `${lock}.retire-renamed`);
+          return entries;
+        }) as typeof readdir,
+      },
+    });
+    await store.compareAndSet(0, { ...emptyState(), revision: 1 });
+    expect(scans).toBeGreaterThanOrEqual(2);
+    expect((await new FileGatewayStateStore({ stateDir: dir, keyring: keyringFor(dekFor('rescan')) }).load()).revision).toBe(1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it('refuses a foreign second link only after three folder scans', async () => {
+  const { link, readdir, rm, writeFile } = await import('node:fs/promises');
+  const dir = freshDir(), lock = join(dir, '.lock');
+  try {
+    await writeFile(lock, JSON.stringify({ pid: 999_999_999, token: 'dead', startedAt: 1 }), { mode: 0o600 });
+    await link(lock, join(dir, 'foreign'));
+    let scans = 0;
+    const store = new FileGatewayStateStore({
+      stateDir: dir, keyring: keyringFor(dekFor('rescan')),
+      fsOps: {
+        readdir: (async (path: Parameters<typeof readdir>[0]) => {
+          scans += 1;
+          return readdir(path);
+        }) as typeof readdir,
+      },
+    });
+    await expect(store.compareAndSet(0, { ...emptyState(), revision: 1 })).rejects.toMatchObject({ code: 'STORE-FAILED' });
+    expect(scans).toBe(3);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// Protective (passes before and after): more than two links are refused as today, with no scan.
+it('refuses a lock with more than two links without scanning', async () => {
+  const { link, readdir, rm, writeFile } = await import('node:fs/promises');
+  const dir = freshDir(), lock = join(dir, '.lock');
+  try {
+    await writeFile(lock, JSON.stringify({ pid: 999_999_999, token: 'dead', startedAt: 1 }), { mode: 0o600 });
+    await link(lock, `${lock}.retire-dead`);
+    await link(lock, join(dir, 'foreign'));
+    let scans = 0;
+    const store = new FileGatewayStateStore({
+      stateDir: dir, keyring: keyringFor(dekFor('rescan')),
+      fsOps: {
+        readdir: (async (path: Parameters<typeof readdir>[0]) => {
+          scans += 1;
+          return readdir(path);
+        }) as typeof readdir,
+      },
+    });
+    await expect(store.compareAndSet(0, { ...emptyState(), revision: 1 })).rejects.toMatchObject({ code: 'STORE-FAILED' });
+    expect(scans).toBe(0);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// Protective (passes before and after): a lock disappearing during the scan gives ENOENT
+// inside readPrivate, which the claim retries instead of refusing with STORE-FAILED.
+it('retries when the lock disappears during the folder scan', async () => {
+  const { link, readdir, rm, unlink, writeFile } = await import('node:fs/promises');
+  const dir = freshDir(), lock = join(dir, '.lock'), retire = `${lock}.retire-dead`;
+  try {
+    await writeFile(lock, JSON.stringify({ pid: 999_999_999, token: 'dead', startedAt: 1 }), { mode: 0o600 });
+    await link(lock, retire);
+    let scans = 0;
+    const store = new FileGatewayStateStore({
+      stateDir: dir, keyring: keyringFor(dekFor('rescan')),
+      fsOps: {
+        readdir: (async (path: Parameters<typeof readdir>[0]) => {
+          scans += 1;
+          const entries = await readdir(path);
+          if (scans === 1) { await unlink(lock); await unlink(retire); }
+          return entries;
+        }) as typeof readdir,
+      },
+    });
+    await store.compareAndSet(0, { ...emptyState(), revision: 1 });
+    expect((await new FileGatewayStateStore({ stateDir: dir, keyring: keyringFor(dekFor('rescan')) }).load()).revision).toBe(1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 it('refuses service directory and state-file links without changing their targets', async () => {
   const { chmod, link, rm, symlink, writeFile } = await import('node:fs/promises');
   const dir = freshDir(), target = join(dir, 'target'), alias = join(dir, 'alias');
