@@ -1,8 +1,6 @@
 import type { Hono } from 'hono';
-import {
-  createAssistantRegistrationCodec, DYNAMIC_CLIENT_PREFIX, mountAssistantRegistration,
-  parseAssistantCallback,
-} from './assistant-registration.js';
+import { createAssistantRegistrationCodec, mountAssistantRegistration } from './assistant-registration.js';
+import { isDynamicAssistant, parseAssistantCallback } from './redirect-utils.js';
 import type { OauthClientRecord, OauthStateStorePort } from './state-store-types.js';
 import { sha256Base64url } from './crypto-utils.js';
 
@@ -25,8 +23,7 @@ export interface OAuthAssistantOptions {
   }) => void;
 }
 
-export const isDynamicAssistant = (clientId: string): boolean =>
-  clientId.startsWith(DYNAMIC_CLIENT_PREFIX);
+export { isDynamicAssistant } from './redirect-utils.js';
 
 const offlineAccess = 'offline_access';
 

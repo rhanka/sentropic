@@ -2,8 +2,8 @@ import { bodyLimit } from 'hono/body-limit';
 import type { Context, Hono } from 'hono';
 import { CompactSign, compactVerify } from 'jose';
 import { oauthJsonError } from './http-utils.js';
+import { DYNAMIC_CLIENT_PREFIX, parseAssistantCallback } from './redirect-utils.js';
 
-export const DYNAMIC_CLIENT_PREFIX = 'dcr.';
 const MAX_CLIENT_ID = 1500;
 const encode = new TextEncoder();
 const decode = new TextDecoder();
@@ -17,20 +17,6 @@ export interface AssistantRegistration {
   redirect_uris: string[];
   grant_types: string[];
 }
-
-export const parseAssistantCallback = (value: unknown): URL | null => {
-  if (typeof value !== 'string' || /[\p{White_Space}\p{Cc}\p{Cf}\\#*{}]/u.test(value)) return null;
-  const authority = /^https?:\/\/([^/?#]+)/u.exec(value)?.[1];
-  if (!authority || authority.includes('@')) return null;
-  try {
-    const url = new URL(value);
-    if (url.protocol === 'https:' && !/^[\d.]+$|^\[/u.test(url.hostname)) return url;
-    if (url.protocol === 'http:' && /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/u.test(authority)) return url;
-  } catch {
-    return null;
-  }
-  return null;
-};
 
 const normalizeRegistration = (body: Record<string, unknown>): AssistantRegistration | null => {
   const callbacks = body.redirect_uris;
