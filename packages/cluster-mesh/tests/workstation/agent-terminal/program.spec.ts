@@ -93,7 +93,7 @@ describe('the program stp', () => {
     replies = [use('list', { path: 'src' }), text('ok'), text('again')];
     await run([], ['', 'first', 'second']);
     expect(bashPort.loadBash).toHaveBeenCalledTimes(1);
-    expect(out.match(/Install @sentropic\/bash/g)).toHaveLength(1);
+    expect(out.match(/Offline bash is unavailable/g)).toHaveLength(1);
     expect(sent).toHaveLength(3);
     expect(sent.every(request => !tools(request).includes('bash'))).toBe(true);
   });

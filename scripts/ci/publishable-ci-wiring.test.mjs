@@ -484,9 +484,9 @@ const CLUSTER_MESH_PEERS = ' PEERS=@sentropic/llm-mesh@0.38.24,@sentropic/llm-ga
 
 test('cluster-mesh qualification installs all optional Sentropic peers except the unpublished Bash peer', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'packages/cluster-mesh/package.json'), 'utf8'));
-  // Remove this exception and add Bash to all three tuples when 0.1.0 is published.
+  // Remove this exception and add Bash to all three tuples when 0.1.0-rc.0 is published.
   const unpublishedPeer = '@sentropic/bash';
-  assert.equal(manifest.peerDependencies[unpublishedPeer], '0.1.0');
+  assert.equal(manifest.peerDependencies[unpublishedPeer], '0.1.0-rc.0');
   assert.equal(manifest.peerDependenciesMeta?.[unpublishedPeer]?.optional, true);
   const required = Object.keys(manifest.peerDependencies).filter((name) =>
     name.startsWith('@sentropic/') && name !== unpublishedPeer && manifest.peerDependenciesMeta?.[name]?.optional);
