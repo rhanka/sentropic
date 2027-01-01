@@ -15,6 +15,8 @@ interface PairingOptions {
   verification?(pending: boolean): void;
   renewed(waitingForDial: boolean): void;
   refused(reason: RenewalReason): void;
+  /** The end of the site only pauses an automatic worker. */
+  pausesAtSiteEnd?: boolean;
 }
 
 // A schedule survives loss of a particular socket, never the end of the
@@ -60,8 +62,10 @@ export class PairingRenewal {
 
   get timeboxed(): boolean { return this.#deployment < this.#hard; }
 
+  get #siteEnd(): number { return this.#opts.pausesAtSiteEnd ? Infinity : this.#deployment; }
+
   get workerDeadline(): number | null {
-    const end = Math.min(this.#deployment, this.#linkEnd ? this.#hard : this.#window);
+    const end = Math.min(this.#siteEnd, this.#linkEnd ? this.#hard : this.#window);
     return Number.isFinite(end) ? end : null;
   }
 
@@ -96,7 +100,7 @@ export class PairingRenewal {
   // Sleep can span the challenge even when there is no socket to fence.
   canProve(): boolean {
     const boot = this.#opts.boot();
-    return boot !== null && boot < Math.min(this.#hard, this.#window, this.#deployment);
+    return boot !== null && boot < Math.min(this.#hard, this.#window, this.#siteEnd);
   }
 
   get stepUpRequired(): boolean { return this.#pending; }

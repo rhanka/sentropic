@@ -771,8 +771,6 @@ export const UNCHECKED_SHARES: ReadonlyMap<string, string> = new Map();
 /** Check both IDs, the grant and the two inventory snapshots in the writer's critical section.
  * The stamp includes even an off on a destination with no grant yet. One rename publishes all moves. */
 export function bindResumedShares(input: ShareAllowlistOptions & {
-  /** Receives the revision of each move. Nobody agreed to it. */
-  readonly returned?: Set<string>;
   readonly stamp: string;
   readonly current: () => boolean;
   readonly match: (grant: StoredShareOptInEntry) => {
@@ -806,7 +804,6 @@ export function bindResumedShares(input: ShareAllowlistOptions & {
         if (grant.captureConsent && (!same || proof)) return grant;
         if (grant.claudeProof ? grant.claudeProof !== proof : !same) return grant;
         const revision = same ? grant.shareRevision : mintShareRevision();
-        if (!same) input.returned?.add(revision);
         confirmed.set(sid, revision);
         if (same && grant.claudeProof === proof) return grant;
         changed = true;

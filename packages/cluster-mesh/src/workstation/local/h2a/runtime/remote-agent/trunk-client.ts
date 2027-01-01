@@ -174,6 +174,7 @@ const BACKOFF_BASE_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
 
+const SITE_ENDED = "v1-timebox-expired";
 const DEFINITIVE_AUTH_ERRORS = new Set([
   "unknown-enrolment",
   "enrolment-revoked",
@@ -676,7 +677,7 @@ interface ActiveConnectionState {
   lastPongAt: number;
   pingTimer: unknown;
   pongTimer: unknown;
-  wakeLoss?: "pong-timeout" | "sync-timeout" | "clock-discontinuity" | "broker-superseded";
+  wakeLoss?: "pong-timeout" | "sync-timeout" | "clock-discontinuity" | "broker-superseded" | typeof SITE_ENDED;
   livenessTimer: unknown;
   killWatchdogTimer: unknown;
   syncDeadlineTimer: unknown;
@@ -1309,6 +1310,7 @@ export class TrunkClient {
       env: this.#opts.nodeKeyOptions?.env ?? this.#resolveEnv() });
     return new PairingRenewal({
       clock: this.#opts.clock, boot: () => this.#bootNowMs(), random: this.#random,
+      pausesAtSiteEnd: !!this.#opts.automatic,
       renew: async (signal, force, checkStepUp) => {
         const pairedKey = () => {
           const key = this.#loadKey(this.#resolveEnv());
@@ -1405,7 +1407,7 @@ export class TrunkClient {
   }
 
   #expiryReason(): RenewalReason {
-    return this.#siteTimebox ? "v1-timebox-expired" : "enrolment-hard-expired";
+    return this.#siteTimebox && !this.#opts.automatic ? "v1-timebox-expired" : "enrolment-hard-expired";
   }
 
   #attemptConnect(early = false): { readonly ok: boolean; readonly reason?: string; readonly requiresEnrolment?: boolean } {
@@ -1710,7 +1712,12 @@ export class TrunkClient {
 
     // A hard-expired notice on a bound link ends authority immediately.
     // Read the rest of the same batch for a kill before ending the worker.
-    if (rec.t === "enrol.lifecycle" && rec.kind === "hard-expired") {
+    // The pairing has its own end, so an automatic worker drains and dials again.
+    if (rec.t === "enrol.lifecycle" && rec.kind === "hard-expired" && this.#opts.automatic) {
+      if (!conn.authority) return this.#handleConnectionLoss(conn, SITE_ENDED, true);
+      if (!this.#fenceIfExpired(conn)) this.#beginDrain(conn);
+      conn.wakeLoss ??= SITE_ENDED;
+    } else if (rec.t === "enrol.lifecycle" && rec.kind === "hard-expired") {
       this.#hardDeadlineBootMs = 0;
       if (!conn.authority) return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
     }
@@ -2024,7 +2031,7 @@ export class TrunkClient {
     }
     // An explicit expiry answers this attempt. Only a lost auth reply
     // leaves the broker's admission uncertain for the full hold-off.
-    const retryable = code === "challenge-expired" || err.retryable || SITE_STATE_REFUSALS.has(code);
+    const retryable = code === "challenge-expired" || (code === SITE_ENDED && !!this.#opts.automatic) || err.retryable || SITE_STATE_REFUSALS.has(code);
     if (!retryable || DEFINITIVE_AUTH_ERRORS.has(code)) {
       const at = this.#opts.clock.now();
       if (this.#pairing) this.#renewalFailure = renewalReason(code);
@@ -3169,7 +3176,7 @@ export class TrunkClient {
     const at = this.#opts.clock.now();
     this.#persistStatus({
       state,
-      reason: state === "hard-expired" && this.#siteTimebox ? "v1-timebox-expired" : reason,
+      reason: state === "hard-expired" && this.#siteTimebox && !this.#opts.automatic ? "v1-timebox-expired" : reason,
       ...(conn?.linkGeneration !== undefined ? { linkGeneration: conn.linkGeneration } : {}),
       updatedAt: at
     });

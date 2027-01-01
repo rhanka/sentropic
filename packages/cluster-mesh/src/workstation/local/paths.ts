@@ -2,8 +2,11 @@ import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 
-/** Folders and sockets of the single local service, `sentropic-mesh`. */
-export type LocalServicePaths = (env: Readonly<Record<string, string | undefined>>, uid: number) => {
+/** `sentropic-mesh` and `sentropic-remote` share no folder, socket, lock or setting. */
+export type LocalServiceName = 'mesh' | 'remote';
+
+/** Folders and sockets of one local service, `sentropic-mesh` unless it is named. */
+export type LocalServicePaths = (env: Readonly<Record<string, string | undefined>>, uid: number, service?: LocalServiceName) => {
   readonly runtimeDir: string; readonly stateDir: string; readonly memoryStateDir: string;
   readonly controlSocket: string; readonly memorySocket: string;
 };
@@ -13,10 +16,10 @@ function absolute(value: string | undefined, fallback: () => string): string {
   return value && isAbsolute(value) ? value : fallback();
 }
 
-export const localServicePaths: LocalServicePaths = (env, uid) => {
-  const runtimeDir = join(absolute(env.XDG_RUNTIME_DIR, () => `/run/user/${uid}`), 'sentropic', 'mesh');
+export const localServicePaths: LocalServicePaths = (env, uid, service = 'mesh') => {
+  const runtimeDir = join(absolute(env.XDG_RUNTIME_DIR, () => `/run/user/${uid}`), 'sentropic', service);
   const stateHome = absolute(env.XDG_STATE_HOME, () => join(absolute(env.HOME, homedir), '.local', 'state'));
-  const stateDir = join(stateHome, 'sentropic', 'mesh');
+  const stateDir = join(stateHome, 'sentropic', service);
   return {
     runtimeDir,
     stateDir,
@@ -62,7 +65,7 @@ export function assertPrivateSocket(path: string, uid: number): void {
 }
 
 /**
- * Creates the `sentropic/mesh` folder, or checks it. The shared `sentropic` parent may be open to
+ * Creates the folder of a service, or checks it. The shared `sentropic` parent may be open to
  * the owner's group, as other tools create it, but never to everyone. Nothing existing is repaired.
  */
 export function ensurePrivateDirectory(path: string, uid: number): void {

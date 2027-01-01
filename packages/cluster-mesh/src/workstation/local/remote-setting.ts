@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { resolveRemoteControlEnabled } from '../consent/env.js';
 import { remoteControlKillFlagFile, resolveShareServingStatePath } from '../consent/stop-state.js';
@@ -57,24 +57,31 @@ export function privateJson(path: string, maxBytes = 64 * 1024): Record<string, 
   } finally { closeSync(fd); }
 }
 
-/** A missing latch is normal before the first up. A broken or unsafe marker is never permission. */
-export function automaticStopReason(root: string, env: RemoteEnvironment): string | undefined {
+/**
+ * A missing latch is normal before the first up. A broken or unsafe marker is never permission.
+ * `afterDown`: the owner asks at a terminal to open again after an ordinary down, never after another stop.
+ */
+export function automaticStopReason(root: string, env: RemoteEnvironment, afterDown = false): string | undefined {
   if (!resolveRemoteControlEnabled(env)) return 'remote-disabled';
   if (lstatSync(remoteControlKillFlagFile(root), { throwIfNoEntry: false })) return 'remote-killed';
   const file = resolveShareServingStatePath(root);
   if (lstatSync(file, { throwIfNoEntry: false })) {
     const record = privateJson(file);
+    if (afterDown && record.version === 1 && record.serving === false && record.reason === 'down') return;
     if (record.version !== 1 || record.serving !== true || record.requiresFreshUp) return 'remote-latched';
   }
 }
 
-function location(env: RemoteEnvironment): string {
+export const PHONE_CODE_FILE = 'phone-code.json';
+
+/** A private file of `sentropic-remote`, in its own state folder. */
+export function remoteStateFile(env: RemoteEnvironment, name = 'remote.json'): string {
   if (!isAbsolute(env.HOME ?? '') && !isAbsolute(env.XDG_STATE_HOME ?? '')) throw new LocalRefusal('remote-home-required');
-  return join(localServicePaths(env, userId()).stateDir, 'remote.json');
+  return join(localServicePaths(env, userId(), 'remote').stateDir, name);
 }
 
 export function readRemoteSetting(env: RemoteEnvironment): RemoteSetting | null {
-  const path = location(env);
+  const path = remoteStateFile(env);
   if (!lstatSync(path, { throwIfNoEntry: false })) return null;
   const { version, root, configDir, clusterId, pairing, legacyServing, id } = privateJson(path);
   if (version !== 1 || typeof root !== 'string' || !isAbsolute(root) || typeof configDir !== 'string' ||
@@ -92,10 +99,27 @@ export function automaticStartEnabled(env: RemoteEnvironment, root?: string): bo
   } catch { return false; }
 }
 
-/** The caller has checked terminal consent. Check stops again while serialized with down. */
+/** Copies made while nothing has changed yet: putting a file back then needs no room on the disk. */
+function keepFiles(files: readonly string[]) {
+  const copy = (file: string) => file + '.previous';
+  const present = files.filter(file => lstatSync(file, { throwIfNoEntry: false }));
+  const forget = () => { for (const file of present) try { rmSync(copy(file), { force: true }); } catch { /* Nothing reads it. */ } };
+  try { for (const file of present) copyFileSync(file, copy(file)); }
+  catch (error) { forget(); throw error; }
+  return { forget, restore() {
+    for (const file of files) if (present.includes(file)) renameSync(copy(file), file); else rmSync(file, { force: true });
+    syncDirectory(dirname(files[0]));
+  } };
+}
+
+/**
+ * The caller has checked terminal consent. Check stops again while serialized with down.
+ * `prepare` runs before the switch is written and `open` after it. If a step fails, the files are as before.
+ */
 export function armRemote(env: RemoteEnvironment,
-  select: (previous: RemoteSetting | null) => Omit<RemoteSetting, 'version' | 'id'>): RemoteSetting {
-  const path = location(env);
+  select: (previous: RemoteSetting | null) => Omit<RemoteSetting, 'version' | 'id'>,
+  steps: { prepare?(): void; open?(): void } = {}): RemoteSetting {
+  const path = remoteStateFile(env);
   ensurePrivateDirectory(dirname(path), userId());
   return withLockSync(path + '.lock', () => {
     const previous = readRemoteSetting(env);
@@ -105,11 +129,18 @@ export function armRemote(env: RemoteEnvironment,
           previous.clusterId !== chosen.clusterId || previous.pairing !== chosen.pairing) {
         throw new LocalRefusal('remote-already-configured');
       }
-      return previous;
     }
-    const value = { ...chosen, version: 1 as const, id: randomUUID() };
-    saveRecovery(path, chosen);
-    replaceDurably(path + '.' + value.id, path, JSON.stringify(value) + '\n');
+    const value = previous ?? { ...chosen, version: 1 as const, id: randomUUID() };
+    const kept = keepFiles([...(previous ? [] : [path, path + '.stop', path + '.stop.bak']), join(dirname(path), PHONE_CODE_FILE)]);
+    try {
+      steps.prepare?.();
+      if (!previous) {
+        saveRecovery(path, chosen);
+        replaceDurably(path + '.' + value.id, path, JSON.stringify(value) + '\n');
+      }
+      steps.open?.();
+    } catch (error) { kept.restore(); throw error; }
+    kept.forget();
     return value;
   });
 }
@@ -129,7 +160,7 @@ function stamp(file: string) {
 export function disarmRemote(env: RemoteEnvironment, root?: string, id?: string) {
   // An isolated caller with no service address cannot have armed a module there.
   if (root && !isAbsolute(env.HOME ?? '') && !isAbsolute(env.XDG_STATE_HOME ?? '')) return;
-  const path = location(env);
+  const path = remoteStateFile(env);
   const dir = dirname(path);
   if (!lstatSync(dir, { throwIfNoEntry: false })) return;
   assertPrivateDirectory(dir, userId());
@@ -148,6 +179,7 @@ export function disarmRemote(env: RemoteEnvironment, root?: string, id?: string)
         // Keep the switch if it is the only copy and the disk is full.
         if (saved?.root !== address.root || saved.configDir !== address.configDir) saveRecovery(path, address);
         unlinkSync(path);
+        rmSync(join(dir, PHONE_CODE_FILE), { force: true });
         syncDirectory(dir);
         disarmed = true;
       } catch (error) {

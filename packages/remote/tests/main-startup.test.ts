@@ -76,7 +76,7 @@ const readyProofSource: StepUpProofSource = {
   readProof: async () => null,
 };
 
-test('should enforce mandatory REMOTE_V1_EXPIRES_AT within 14 days, reject calendar rollover and http audit, and require Ed25519', () => {
+test('should accept an absent REMOTE_V1_EXPIRES_AT, keep a given one within 14 days, reject calendar rollover and http audit, and require Ed25519', () => {
   const config = readMondayServerConfig(mondayEnv(), {
     readCredential: readFakeCredential,
     now: () => nowMs,
@@ -85,13 +85,21 @@ test('should enforce mandatory REMOTE_V1_EXPIRES_AT within 14 days, reject calen
   assert.equal(config.v1ExpiresAtMs, Date.parse(validExpiresAt));
   assert.equal(config.publicKey.asymmetricKeyType, 'ed25519');
 
-  assert.throws(
-    () => readMondayServerConfig(mondayEnv({ REMOTE_V1_EXPIRES_AT: undefined }), {
-      readCredential: readFakeCredential,
-      now: () => nowMs,
-    }),
-    /REMOTE_V1_EXPIRES_AT/,
-  );
+  const endless = readMondayServerConfig(mondayEnv({ REMOTE_V1_EXPIRES_AT: undefined }), {
+    readCredential: readFakeCredential,
+    now: () => nowMs,
+  });
+  assert.equal(endless.v1ExpiresAtMs, Infinity);
+  assert.equal(endless.base.v1ExpiresAt, undefined);
+  for (const malformed of ['', 'never', 'Infinity']) {
+    assert.throws(
+      () => readMondayServerConfig(mondayEnv({ REMOTE_V1_EXPIRES_AT: malformed }), {
+        readCredential: readFakeCredential,
+        now: () => nowMs,
+      }),
+      /REMOTE_V1_EXPIRES_AT/,
+    );
+  }
 
   assert.throws(
     () => readMondayServerConfig(mondayEnv({ REMOTE_V1_EXPIRES_AT: '2027-01-15T00:00:00.000Z' }), {

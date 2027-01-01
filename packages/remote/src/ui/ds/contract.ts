@@ -122,7 +122,7 @@ export type ChatBlock =
     /** Ask: with choices, the whole request, one argument after the other. All of it in one frame. */
     readonly args?: readonly ChatArgument[];
     /** Ask: the value that was chosen, and what became of it. */
-    readonly chosen?: string; readonly status?: string;
+    readonly chosen?: string; readonly status?: string; readonly expiresAt?: number; readonly outcome?: string;
     /** Ask: a line under both: the workstation cut them. */
     readonly notice?: string;
     /** Read-only guidance for a request that must be answered on the workstation. */

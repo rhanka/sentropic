@@ -295,8 +295,8 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
   // and has no fallback) instead of passing on synthetic HTTP wiring.
   assert.equal(merged.REMOTE_AUDIT_BACKEND, 'postgres',
     'REMOTE_AUDIT_BACKEND must stage the postgres audit backend');
-  // The staged overlay starts nothing: the expiry is issued with each activation.
-  assert.throws(() => readRemoteConfig(merged), /REMOTE_V1_EXPIRES_AT/u);
+  // The repository stages no end. An activation may issue one.
+  assert.equal(readRemoteConfig(merged).v1ExpiresAtMs, Infinity);
   const activated = { ...merged, ...issuedExpiry() };
   const startup = readRemoteConfig(activated);
   const serviceLink = service.metadata.name.toUpperCase() + '_SERVICE_HOST';

@@ -8,8 +8,12 @@ const french: Record<string, string> = {
   unavailable: 'illisible', 'last known': 'ancienne mesure', stale: 'ancienne mesure',
   reset: 'réinitialisé depuis, non mesuré', 'login-required': 'connexion requise', inactive: 'inactif',
   unmeasured: 'non mesuré', partial: 'partiel', '7d': 'semaine', month: 'mois', window: 'fenêtre',
+  'not-installed': 'non installé', timeout: 'sans réponse à temps', failed: 'en erreur',
+  'not-understood': 'réponse non comprise',
 };
 const english: Record<string, string> = { '7d': 'week', window: 'Window', 'to-confirm': 'to confirm',
+  'not-installed': 'not installed', timeout: 'did not answer in time', failed: 'ended with an error',
+  'not-understood': 'answer not understood',
   unavailable: 'not readable', 'last known': 'old reading', stale: 'old reading',
   'billing-denied': 'billing denied', 'login-required': 'login required', reset: 'reset since, not measured' };
 
@@ -41,7 +45,9 @@ export function formatAccounts(snapshot: ReturnType<typeof projectAccounts>, loc
     const active = row.active ? (fr ? ' (en place)' : ' (active)') : '';
     const since = row.unreadableSince ? ` ${fr ? 'depuis' : 'since'} ${local(row.unreadableSince)}` : '';
     const reason = row.reason ? ` · ${label(row.reason)}${since}` : '';
-    const heading = `${row.tool} ${row.name}${active} · ${label(row.state)}${reason}`;
+    const command = row.unavailable?.command;
+    const cause = row.unavailable ? ` · ${label(row.unavailable.reason)}${command ? ` · ${command}` : ''}` : '';
+    const heading = `${row.tool} ${row.name}${active} · ${label(row.state)}${reason}${cause}`;
     const confirm = row.reason === 'to-confirm' ? ` · cluster-mesh accounts use ${row.tool} "${row.name}"` : '';
     const lines = row.pools.flatMap((pool) => pool.windows.flatMap((window) => {
       const { last } = window;

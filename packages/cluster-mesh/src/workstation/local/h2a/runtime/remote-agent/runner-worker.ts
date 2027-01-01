@@ -26,7 +26,11 @@ import { LOCAL_MODULE_READY } from "../../../module-process.js";
 import { REMOTE_PAUSED, REMOTE_STANDBY } from "../../../remote-module.js";
 import type { RemoteEnvironment } from "../../../remote-setting.js";
 import { prepareAutomaticStart } from "./auto-start.js";
+import { runLocalCli } from "../../../cli.js";
 export { enableRemoteAutoStart } from "./auto-start.js";
+
+/** The host routes `h2a remote service run|stop|uninstall` here and ends with the returned code. */
+export const runRemoteServiceCli = (args: readonly string[]): Promise<number> => runLocalCli(["remote", ...args]);
 
 import { makeLockRec } from "../local-files/succession-lock.js";
 import { readRemoteControlServingState, stopStamp } from "./serving-state.js";
@@ -54,7 +58,7 @@ import {
   stopRemoteUpRunnerForCli,
   type CliUpRunnerOptions
 } from "./cli-up-runner.js";
-import { REMOTE_DRAIN_MAX_MS, REMOTE_KILL_DRAIN_MAX_MS } from "./up-runner.js";
+import { REMOTE_DRAIN_MAX_MS, REMOTE_KILL_DRAIN_MAX_MS, REMOTE_UP_ENROLMENT_ENV } from "./up-runner.js";
 
 export interface RemoteRunnerWorkerOptions extends RemoteRunnerRecordOptions {
   readonly automatic?: CliUpRunnerOptions["automatic"];
@@ -225,7 +229,11 @@ async function startWorker(
       ...wiring,
       worker: {
         slot: { ...claim.handle, release }, stopped,
-        publish: () => writeRemoteRunnerRecord(options, { pid: process.pid, runnerId, socketPath, provenance: makeLockRec(claim.handle.owner.token) })
+        publish: () => writeRemoteRunnerRecord(options, {
+          pid: process.pid, runnerId, socketPath, provenance: makeLockRec(claim.handle.owner.token),
+          clientVersion: options.clientVersion,
+          site: (options.env ?? process.env)[REMOTE_UP_ENROLMENT_ENV.endpoint]?.replace(/^wss:\/\//, "").split("/")[0]
+        })
       }
     });
     if (!runner.ok) {

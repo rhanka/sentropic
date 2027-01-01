@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runLocalCli } from '../../src/workstation/local/cli.js';
 import { controlHandler } from '../../src/workstation/local/control.js';
-import { listenLocal, type LocalServer } from '../../src/workstation/local/server.js';
+import { listenLocal, LocalRefusal, type LocalServer } from '../../src/workstation/local/server.js';
 import type { LocalService, LocalServiceStatus } from '../../src/workstation/local/service.js';
 import { makeLockRec } from '../../src/workstation/shared/succession-lock.js';
 
@@ -109,6 +109,16 @@ describe('cluster-mesh command', () => {
     }
     expect(lines.every((line) => line.startsWith('Usage: cluster-mesh'))).toBe(true);
   });
+
+  it.each([['mesh', 'remote', 'the sentropic-remote service does'], ['remote', 'memory', 'sentropic-mesh service runs memory']])(
+    'names the other service when %s does not know the module %s', async (_answering, module, sentence) => {
+      // An answer of the other service, on the socket where the command asks.
+      const socketPath = join(root, 'run/sentropic', module === 'remote' ? 'remote' : 'mesh', 'control.sock');
+      server = await listenLocal({ socketPath, uid, handle: () => { throw new LocalRefusal('module-unknown'); } });
+      expect(await run('restart', module)).toBe(1);
+      expect(lines).toEqual([expect.stringMatching(/^Failed: module-unknown \(.+\)$/)]);
+      expect(lines[0]).toContain(sentence);
+    });
 
   it('shows the status and reports whether a module really runs', async () => {
     const service = fakeService('paused');

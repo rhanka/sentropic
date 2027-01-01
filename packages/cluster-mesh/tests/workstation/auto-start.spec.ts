@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import * as durable from '../../src/workstation/local/h2a/runtime/identity/durable.js';
 import { dirname, join } from 'node:path';
@@ -8,13 +9,14 @@ import { readRemoteSetting } from '../../src/workstation/local/remote-setting.js
 import { enableRemoteAutoStart, prepareAutomaticStart } from '../../src/workstation/local/h2a/runtime/remote-agent/auto-start.js';
 import { disableRemoteControlServing, enableRemoteControlServing, readRemoteControlServingState }
   from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
+import { clearRemoteRunnerRecord, writeRemoteRunnerRecord } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
 import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { runRemoteControlVerb, setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { readLinkStatusFile, writeLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { resolveShareAllowlistFilePath, setShareOptIn } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { nativeCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
 import { readRemoteControlStatus, remoteControlStatusLine } from '../../src/workstation/local/h2a/runtime/remote-agent/status.js';
-import { day, epoch, pairedBox, sample } from './fixtures/auto-start.js';
+import { day, epoch, pairedBox, sample, SITE } from './fixtures/auto-start.js';
 
 it('starts off and requires both a local terminal and the typed confirmation', async () => {
   const { env, tty, choice, setting } = pairedBox();
@@ -33,7 +35,7 @@ it('pins one ceremony, ignores environment overrides and never copies credential
   expect(await box.enable()).toContain('Waiting');
   const { env: resolved } = await box.prepare();
   expect(resolved).toMatchObject({ H2A_REMOTE_MESH_ID: box.record.meshId, H2A_REMOTE_TENANT_ID: box.record.tenantId,
-    H2A_REMOTE_ENDPOINT: 'wss://remote.example.invalid/trunk/v1', H2A_REMOTE_ENROLMENT_REF: box.record.enrolmentRef });
+    H2A_REMOTE_ENDPOINT: SITE.endpoint, H2A_REMOTE_ENROLMENT_REF: box.record.enrolmentRef });
   expect(statSync(box.setting).mode & 0o777).toBe(0o600);
   expect(statSync(dirname(box.setting)).mode & 0o777).toBe(0o700);
   expect(readFileSync(box.setting, 'utf8')).not.toMatch(/secret|PRIVATE|example|enrolmentRef/);
@@ -128,7 +130,78 @@ it('a down in another XDG state directory is final even with a still-present swi
   expect(readRemoteSetting(box.env)).not.toBeNull();
   expect(readRemoteControlStatus(box)).toMatchObject({ enforcement: 'committed', serving: { serving: false, reason: 'down' } });
   expect(await prepareAutomaticStart(box.env, sample())).toMatchObject({ exit: REMOTE_PAUSED });
-  await expect(box.enable()).rejects.toThrow('remote-stopped');
+});
+
+it.each(['down', 'down then kill', 'down with the environment off', 'unconfirmed stop', 'kill'])(
+  'the typed command opens Remote again only after an ordinary down (%s)', async stop => {
+    const box = pairedBox();
+    await box.enable();
+    expect(setShareOptIn({ ...box, sid: nativeCatalogueSid('ended'), hostGeneration: 'g', incarnation: 'a' }).ok).toBe(true);
+    if (stop.startsWith('down')) expect(runRemoteControlVerb('down', box).ok).toBe(true);
+    if (stop.endsWith('kill')) setRemoteControlKillFlag(box.root);
+    if (stop === 'down with the environment off') box.env.H2A_REMOTE_OFF = '1';
+    if (stop === 'unconfirmed stop') disableRemoteControlServing(box.root);
+    const before = readRemoteControlServingState(box.root);
+    if (stop === 'down') {
+      await box.enable();
+      expect(readRemoteControlServingState(box.root).serving).toBe(true);
+      expect((await box.prepare()).automatic.selected()).toBe(true);
+      expect(readRemoteControlStatus(box).shares).toEqual([]);
+    } else {
+      await expect(box.enable()).rejects.toThrow('remote-stopped');
+      expect(readRemoteControlServingState(box.root)).toEqual(before);
+      expect(existsSync(join(box.root, 'remote-control/kill'))).toBe(stop.endsWith('kill'));
+    }
+  });
+
+it('never starts for a site outside the fixed list', async () => {
+  const box = pairedBox();
+  await box.enable();
+  for (const change of [{ publicOrigin: 'https://remote.example.invalid' }, { meshId: 'remote-prod' }]) {
+    saveEnrolmentRecord(box.configDir, { ...box.record, ...change });
+    expect(await prepareAutomaticStart(box.env, sample())).toEqual({ exit: REMOTE_PAUSED, reason: 'remote-site-unknown' });
+  }
+});
+
+it('shows a ten-character code once, keeps its digest for 14 days and ends it with the switch', async () => {
+  const box = pairedBox();
+  const file = join(dirname(box.setting), 'phone-code.json');
+  const issue = async () => /Phone permission code: ([A-Z2-9]{10})\. One use/.exec(await box.enable())![1]!;
+  const from = Date.now();
+  const first = await issue();
+  const second = await issue();
+  expect(second).not.toBe(first);
+  const text = readFileSync(file, 'utf8');
+  expect(text).not.toContain(second);
+  const saved = JSON.parse(text);
+  expect(saved.digest).toBe(createHash('sha256').update(second).digest('hex'));
+  expect(Date.parse(saved.expiresAt) - from).toBeGreaterThanOrEqual(14 * day);
+  expect(Date.parse(saved.expiresAt) - Date.now()).toBeLessThanOrEqual(14 * day);
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(runRemoteControlVerb('down', box).ok).toBe(true);
+  expect(existsSync(file)).toBe(false);
+});
+
+it('tells the version, the start, the site and the returned shares of the running agent', async () => {
+  const box = pairedBox();
+  const share = (id: string, now: number) => expect(setShareOptIn({ ...box, sid: nativeCatalogueSid(id), hostGeneration: 'g',
+    incarnation: 'a', now: () => now }).ok).toBe(true);
+  share('earlier', epoch);
+  const slot = acquireRunnerLock({ ...box, now: () => epoch + 1_000 });
+  if (!slot.ok) throw new Error(slot.reason);
+  try {
+    share('later', epoch + 2_000);
+    const record = { pid: process.pid, runnerId: 'r', socketPath: '/unused', clientVersion: 'h2a/0.99.0', site: 'preprod.remote.sent-tech.ca' };
+    expect(writeRemoteRunnerRecord(box, record)).toBe(true);
+    const status = readRemoteControlStatus(box);
+    expect(status.shares.filter(item => item.returned).map(item => item.sid)).toEqual([nativeCatalogueSid('earlier')]);
+    const line = remoteControlStatusLine(status);
+    expect(line).toContain(`agent=h2a/0.99.0 since=${new Date(epoch + 1_000).toISOString()} site=${record.site} returned=1`);
+    expect(line).not.toContain(nativeCatalogueSid('earlier'));
+    // A site or version that is not plain text never reaches the line.
+    expect(writeRemoteRunnerRecord(box, { ...record, site: 'a b\nc' })).toBe(true);
+    expect(remoteControlStatusLine(readRemoteControlStatus(box))).toContain('site=unknown');
+  } finally { slot.handle.release(); clearRemoteRunnerRecord(box); }
 });
 
 it('repeating the switch keeps its identity and reports a withheld grant without identifying it', async () => {

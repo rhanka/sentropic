@@ -10,7 +10,7 @@ import { disableRemoteModule, remoteModule } from './remote-module.js';
 import { automaticStartEnabled } from './remote-setting.js';
 import { ModuleProcess, OPENING_GRACE_MS, STOP_GRACE_MS, type LocalModuleName, type LocalModuleStatus, type ModuleSpec, type SpawnModule,
   type StopOutcome } from './module-process.js';
-import { ensurePrivateDirectory, localServicePaths } from './paths.js';
+import { ensurePrivateDirectory, localServicePaths, type LocalServiceName } from './paths.js';
 import { listenLocal, LocalRefusal } from './server.js';
 
 export const LOCAL_MODULES: readonly LocalModuleName[] = ['memory', 'messaging', 'remote'];
@@ -162,7 +162,7 @@ async function holdingService<T>(stateDir: string, uid: number, action: () => Pr
 
 /** Changes the setting while the service is stopped. Refuses when it runs. */
 export function setModuleOffline(env: Env, uid: number, name: LocalModuleName, on: boolean): Promise<void> {
-  const { stateDir } = localServicePaths(env, uid);
+  const { stateDir } = localServicePaths(env, uid, name === 'remote' ? 'remote' : 'mesh');
   return holdingService(stateDir, uid, async () => {
     if (name === 'remote') {
       if (on) throw new LocalRefusal('remote-terminal-required');
@@ -195,6 +195,8 @@ function memoryModule(env: Env): ModuleSpec {
 export interface ServeOptions {
   readonly env: Env;
   readonly uid: number;
+  /** `remote` runs the Remote module alone; `mesh`, the default, runs the other ones. */
+  readonly service?: LocalServiceName;
   /** Ends the service. */
   readonly stop: AbortSignal;
   readonly modules?: readonly ModuleSpec[];
@@ -204,15 +206,15 @@ export interface ServeOptions {
 
 /** Runs the service until `stop`. It opens one Unix socket and no network listener. */
 export async function serveLocal(options: ServeOptions): Promise<void> {
-  const { env, uid, stop } = options;
-  const { stateDir, controlSocket } = localServicePaths(env, uid);
+  const { env, uid, stop, service: unit = 'mesh' } = options;
+  const { stateDir, controlSocket } = localServicePaths(env, uid, unit);
   ensurePrivateDirectory(stateDir, uid);
   assertRecoverable(stateDir);
   return holdingService(stateDir, uid, async () => {
     const enabled = new Set(readEnabled(stateDir, uid));
     // Remote has one source of consent. The socket can only wake an already armed worker.
     const isEnabled = (name: LocalModuleName) => name === 'remote' ? automaticStartEnabled(env) : enabled.has(name);
-    const modules = new Map((options.modules ?? [memoryModule(env), messagingModule(env), remoteModule(env)])
+    const modules = new Map((options.modules ?? (unit === 'remote' ? [remoteModule(env)] : [memoryModule(env), messagingModule(env)]))
       .map((spec) => [spec.name, new ModuleProcess(spec, options.spawnModule)] as const));
     const startedAt = new Date().toISOString();
     let possibleLoss = readPossibleLoss(stateDir);

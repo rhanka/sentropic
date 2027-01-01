@@ -366,6 +366,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     cancelTimeboxTimer?.();
     cancelTimeboxTimer = undefined;
     const remaining = config.v1ExpiresAtMs - clock.now();
+    if (remaining === Infinity) return;
     if (remaining <= 0) {
       enforceHardExpiry();
       return;
@@ -381,7 +382,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   }
 
   function enforceHardExpiry(): void {
-    if (hardExpired || config.clockQualified?.() === false) return;
+    // A site without an end has no hard expiry to announce.
+    if (hardExpired || config.v1ExpiresAtMs === Infinity || config.clockQualified?.() === false) return;
     hardExpired = true;
     cancelTimeboxTimer?.();
     cancelTimeboxTimer = undefined;
@@ -1052,9 +1054,12 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     const cutoff = Math.min(config.v1ExpiresAtMs, approved.expiresAt);
     if (cutoff <= clock.now()) return refuse(link, 'auth-refused', 'identity-mismatch');
     if (cutoff < config.v1ExpiresAtMs) {
-      link.cancelApproval = clock.schedule(cutoff - clock.now(), () => {
-        shutdown(link, 'disconnected', WS_POLICY_VIOLATION);
-      });
+      // One timer covers 24.8 days at most. A pairing may last longer.
+      const awaitCutoff = (): void => {
+        link.cancelApproval = clock.schedule(cutoff - clock.now(), () =>
+          clock.now() < cutoff ? awaitCutoff() : shutdown(link, 'disconnected', WS_POLICY_VIOLATION));
+      };
+      awaitCutoff();
     }
     link.authorityExpiresAtMs = Math.min(authority.authorityExpiresAtMs, cutoff);
     link.stateGeneration = authority.stateGeneration.toString(10);

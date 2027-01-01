@@ -108,7 +108,8 @@ export interface RemoteConfig extends RemoteAuthorityBinding {
   readonly oidcRedirectUri: string;
   readonly ownerUserId: string;
   readonly pinnedNodeId: string;
-  readonly v1ExpiresAt: string;
+  readonly v1ExpiresAt?: string;
+  /** Infinity when the site has no end. */
   readonly v1ExpiresAtMs: number;
   readonly maxEnrolmentAgeDays: number;
   readonly enrolmentUsagesEnabled: readonly RemoteEnrolmentUsage[];
@@ -332,11 +333,12 @@ function readMondayScope(env: Environment): { ownerUserId: string; pinnedNodeId:
 }
 
 /**
- * The v1 deadline is read once, at startup, and fails closed: a missing,
- * malformed, already-passed or too-distant deadline refuses to boot rather than
- * extending the timebox at runtime.
+ * The end of the site is read once, at startup. Without the variable the site
+ * has no end. An empty, malformed, already-passed or too-distant value refuses
+ * to boot rather than extending the timebox at runtime.
  */
-function readV1Timebox(env: Environment, now: number): { v1ExpiresAt: string; v1ExpiresAtMs: number } {
+function readV1Timebox(env: Environment, now: number): { v1ExpiresAt?: string; v1ExpiresAtMs: number } {
+  if (env.REMOTE_V1_EXPIRES_AT === undefined) return { v1ExpiresAtMs: Infinity };
   const value = required(env, 'REMOTE_V1_EXPIRES_AT');
   const expiresAt = utcTimestamp.test(value) ? Date.parse(value) : Number.NaN;
   if (!Number.isFinite(expiresAt)) {
@@ -458,7 +460,7 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     oidcRedirectUri,
     ownerUserId,
     pinnedNodeId: pinnedNode,
-    v1ExpiresAt,
+    ...(v1ExpiresAt !== undefined && { v1ExpiresAt }),
     v1ExpiresAtMs,
     maxEnrolmentAgeDays,
     enrolmentUsagesEnabled,

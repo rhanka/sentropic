@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.38.25
+
+- The new `./speech/voice` entry holds the engines that a page can open. The first one is the
+  voice of the device, now in the speech catalogue: no text leaves it, and nothing is paid.
+
+## 0.38.24
+
+- Support owner-scoped direct Mistral API key enrollment and exact-model routing for stp.
+
 ## 0.38.23
 
 - Count the cached prompt of a Claude Code run in the input tokens, as on the

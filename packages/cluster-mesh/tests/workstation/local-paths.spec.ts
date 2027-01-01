@@ -20,6 +20,14 @@ describe('local service paths', () => {
     });
   });
 
+  it('gives the Remote service nothing in common with the other one', () => {
+    const env = { XDG_RUNTIME_DIR: '/r', XDG_STATE_HOME: '/s' };
+    const mesh = new Set<string>(Object.values(localServicePaths(env, 7)));
+    const remote = Object.values(localServicePaths(env, 7, 'remote'));
+    expect(remote).toEqual(expect.arrayContaining(['/r/sentropic/remote/control.sock', '/s/sentropic/remote']));
+    expect(remote.filter((path) => mesh.has(path))).toEqual([]);
+  });
+
   it('falls back to /run/user/<uid> and ~/.local/state when a value is missing, empty or relative', () => {
     for (const value of [undefined, '', 'relative']) {
       const paths = localServicePaths({ XDG_RUNTIME_DIR: value, XDG_STATE_HOME: value, HOME: '/h' }, 1234);

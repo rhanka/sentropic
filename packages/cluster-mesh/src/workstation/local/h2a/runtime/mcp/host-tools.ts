@@ -20,6 +20,7 @@
  */
 
 import { vibeToolRefusal, type VibeAdmissionTool } from "../../hosts/vibe-mcp-admission.js";
+import { accountsTool } from "../../../../seat-usage/mcp-tool.js";
 import { isBrowserTool } from "../browser/tools.js";
 import { UI_RENDER_TOOL_NAMES } from "./ui-render/tools.js";
 
@@ -38,9 +39,9 @@ export function isUiRenderToolName(name: string): boolean {
   return (UI_RENDER_TOOL_NAMES as readonly string[]).includes(name) || /^render_[A-Za-z][A-Za-z0-9]*$/.test(name);
 }
 
-/** True when a name belongs to the documented UI-render or browser surface. */
+/** True for the documented UI-render, browser and account usage names. */
 export function isDocumentedUnprefixedToolName(name: string): boolean {
-  return isUiRenderToolName(name) || isBrowserTool(name);
+  return isUiRenderToolName(name) || isBrowserTool(name) || name === accountsTool.name;
 }
 
 /** The `tools/list` a host gets from this server. Unknown/absent host: unchanged. */

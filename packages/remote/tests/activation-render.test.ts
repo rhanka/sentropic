@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parse, parseAllDocuments } from 'yaml';
 import { readRemoteConfig } from '../src/config/startup.ts';
 import { appConfig, readEnv } from './fixtures/manifests/overlay.ts';
@@ -53,12 +56,29 @@ for (const tier of renders ? ['preprod', 'prod', 'joint-preprod', 'joint-prod'] 
   });
 }
 
+test('an activation may leave out the end of the site and nothing else', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'activation-'));
+  try {
+    const given = readFileSync(new URL('./fixtures/manifests/activation-1.env', import.meta.url), 'utf8');
+    const render = (values: string) => {
+      writeFileSync(join(dir, 'values'), values);
+      return spawnSync('sh', [fileURLToPath(new URL('../scripts/render-activation.sh', import.meta.url)), 'preprod',
+        join(dir, 'values'), join(dir, 'out')], { encoding: 'utf8', env: { ...process.env, KUSTOMIZE: 'echo' } });
+    };
+    const endless = given.replace(/^REMOTE_V1_EXPIRES_AT=.*$/mu, '');
+    for (const values of [given, endless]) assert.equal(render(values).status, 0, render(values).stderr);
+    for (const values of [endless.replace(/^REMOTE_PINNED_NODE_ID=.*$/mu, ''), endless + 'REMOTE_V1_EXPIRES_AT=\n', endless + 'OTHER=1\n']) {
+      assert.equal(render(values).status, 2);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('the overlays generate an immutable configuration and leave the expiry to the activation', () => {
   for (const tier of ['preprod', 'prod']) {
     const overlay = new URL(`../deploy/k8s/overlays/${tier}/`, import.meta.url);
     const { configMapGenerator } = parse(readFileSync(new URL('kustomization.yaml', overlay), 'utf8'));
     assert.deepEqual(configMapGenerator, [{ name: 'remote-config', envs: ['config.env'], options: { immutable: true } }]);
-    // A date staged in the repository goes stale there; without one the server refuses to start.
+    // A date staged in the repository goes stale there; without one the site has no end.
     const config = readEnv(new URL('config.env', overlay));
     assert.equal(config.REMOTE_V1_EXPIRES_AT, undefined);
     assert.equal(config.REMOTE_UTC_ERROR_BOUND_MS, tier === 'preprod' ? '100' : undefined);

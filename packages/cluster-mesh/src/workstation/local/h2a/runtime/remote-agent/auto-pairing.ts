@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { parseRefreshChallengeRequest } from "../../../../../node-enrolment/wire.js";
+import { listedRemoteOrigin } from "../../../../../remote/tiers.js";
 import { resolveEnrolmentRecordPath } from "../../../../enrolment-client/enrolment-record.js";
 import { resolveShareServingStatePath } from "../../../../consent/stop-state.js";
 import { assertPrivateDirectory } from "../../../paths.js";
@@ -20,10 +21,10 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 type Selection = Pick<RemoteSetting, "root" | "configDir" | "clusterId" | "legacyServing"> & { readonly pairing?: string };
 
 /** Resolve only the chosen ceremony. A different default, key rotation or new pairing needs a new choice. */
-export function automaticPairing(selection: Selection, environment: RemoteEnvironment) {
+export function automaticPairing(selection: Selection, environment: RemoteEnvironment, afterDown = false) {
   const { root, clusterId, configDir } = selection;
   const uid = userId();
-  if (!clusterId.trim() || automaticStopReason(root, environment)) throw new LocalRefusal("remote-stopped");
+  if (!clusterId.trim() || automaticStopReason(root, environment, afterDown)) throw new LocalRefusal("remote-stopped");
   const store = lstatSync(root);
   if (!store.isDirectory() || store.uid !== uid || (store.mode & 0o022) || realpathSync(root) !== root) {
     throw new LocalRefusal("remote-root-unsafe");
@@ -43,6 +44,7 @@ export function automaticPairing(selection: Selection, environment: RemoteEnviro
   const endpoint = publicOrigin.replace(/^https:/, "wss:") + "/trunk/v1";
   const binding = parseRefreshChallengeRequest({ meshId, tenantId, endpoint, enrolmentRef, nodeId });
   if (!binding || !validateRemoteUpEndpoints(binding).ok) throw new LocalRefusal("remote-pairing-invalid");
+  if (!listedRemoteOrigin(binding)) throw new LocalRefusal("remote-site-unknown");
   const ring = join(configDir, NODE_KEY_DIR, KEYRING_DIR);
   const { defaultKeyId } = privateJson(join(ring, KEYRING_NODE_FILE));
   if (!isKeyId(defaultKeyId) || fingerprint !== defaultKeyId) throw new LocalRefusal("remote-key-changed");
@@ -80,7 +82,7 @@ export function automaticPairing(selection: Selection, environment: RemoteEnviro
   }
   const latest = lstatSync(serving, { bigint: true, throwIfNoEntry: false });
   if (marker?.ino !== latest?.ino || marker?.dev !== latest?.dev || marker?.ctimeNs !== latest?.ctimeNs ||
-      automaticStopReason(root, environment)) throw new LocalRefusal("remote-stopped");
+      automaticStopReason(root, environment, afterDown)) throw new LocalRefusal("remote-stopped");
   const env: Record<string, string | undefined> = { ...environment, H2A_ROOT: root };
   for (const [field, name] of Object.entries(REMOTE_UP_ENROLMENT_ENV)) {
     env[name] = binding[field as keyof RemoteUpEnrolment];

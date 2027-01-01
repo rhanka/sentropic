@@ -221,22 +221,59 @@ Hosts can call `runPortfolioCommand(argv, { env, out, err })` from
 
 ## Starting Remote at login
 
-The optional Remote module uses the existing `sentropic-mesh` user service.
-It runs separately from central and is off by default. It requires the host
-commands below, a paired workstation, and the same user and XDG paths for
-the service and the terminal. The host must be on the service's PATH.
+Remote runs as a user service of its own, `sentropic-remote`. It shares no
+folder, socket or setting with `sentropic-mesh`, which no longer lists it. It
+is off by default. It needs the host commands below, a paired workstation, and
+the same user and XDG paths for the service and the terminal.
+
+Update h2a first, to a version that knows `h2a remote service run`. Then
+install the unit, once: with an earlier h2a it ends at once and systemd does not
+try again. Restart it after each update of h2a:
+
+```sh
+unit=assets/local/sentropic-remote.service   # in the installed cluster-mesh package
+install -D -m 644 "$unit" ~/.config/systemd/user/sentropic-remote.service
+systemctl --user daemon-reload
+systemctl --user enable --now sentropic-remote
+loginctl enable-linger   # start at boot, before any login
+```
+
+Without `loginctl enable-linger`, the service starts at the first login and
+ends with the last session. `autostart` says so when it applies. It never
+changes this setting.
 
 * Enable once in a local terminal with `h2a remote autostart --confirm autostart`.
-  An offline service picks up the choice on its next start.
-* Use `cluster-mesh status` for the process and `h2a remote status` for the
-  link, clock and withheld grants. A running worker may be waiting for the
-  network, a qualified clock or the owner to reopen the site.
+  An offline service picks up the choice on its next start. The command accepts
+  the Remote sites of Sentropic only.
+* A workstation whose agent runs without a saved pairing needs no new one: the
+  command saves it from the running agent and its last renewal, and shows the
+  name it gave. With no running agent, it answers `remote-agent-required`: start
+  one or pair again.
+* An agent started by hand is replaced by the service and its shares stay. If
+  the service does not answer, that agent keeps running.
+* After `h2a remote down`, the same command opens Remote again with no share,
+  even if `down` was interrupted. If a step fails, for example on a full disk,
+  nothing is opened and the former state stays.
+  After `kill`, or a stop that was not confirmed, only `up` does.
+* The command shows a permission code: ten characters, one use, 14 days. A new
+  code replaces the former one. No page asks for it yet.
+* `cluster-mesh status remote` shows the process. `h2a remote status` shows the
+  link, the clock, the version, start time and site of the agent, and how many
+  shares came back. A running worker may be waiting for the network, a qualified
+  clock or the owner to reopen the site.
+* `h2a remote service stop` stops the service and keeps the shares.
+  `h2a remote service uninstall` ends every share, then removes the unit.
 * Use `cluster-mesh disable remote` to stop Remote and cancel automatic
-  starts. `h2a remote down` and a local kill also withdraw consent. Only
-  interactive `up` can reopen a latched runner. Enabling again is explicit.
+  starts. `h2a remote down` and a local kill also withdraw consent.
   Disable stops whichever worker is at the saved address, including one
   starting by hand. If you see `remote-stop-unconfirmed`, retry the command.
   Without a saved address, use `h2a remote down` for a manual worker.
+
+A returned share keeps every right it had, answers to question cards included.
+A share ends with `off`, `down`, `kill`, `disable remote`, an exclusion, the
+end of the pairing, or a gap longer than the renewal window (14 days at most).
+The end date of a site only pauses an automatic agent: it connects again when
+the site does. An agent started by hand still ends there.
 
 Each `remote on` can record a private fingerprint of the Claude session,
 working directory and transcript file, even before activation. After a
@@ -459,6 +496,8 @@ supported `@sentropic/engram` range; the record of the 0.28.0 qualification is i
 [published peer qualification](docs/memory-mcp-candidate.md).
 The memory of a workstation, shared by its CLIs, is described in
 [Workstation memory](docs/memory-workstation.md).
+
+Local users who can inspect the stp worker's command line can see masked path names such as `.env`, but the arguments contain neither file contents nor the brief.
 
 Static provider re-export leaves use `export *`: same values,
 types, overloads and class identity. Importing a leaf selects that provider; a
@@ -1301,6 +1340,35 @@ Package-level `engines.node` remains `>=24.15.0 <25.0.0 || >=25.9.0` solely for
 the `node:sqlite` subpaths; `./workstation/*`, `./trunk`, and
 `./node-enrolment/wire` use only Node 22+ built-ins.
 
+## cluster-mesh accounts
+
+`cluster-mesh accounts` tracks local subscription usage for the tools
+`agy`, `claude`, `codex`, `muse` and `vibe` in a private local store.
+`use <tool> "<name>"` makes a registered seat the active one whose usage
+`refresh` reads: `agy`, `claude` and `muse` through their usage command,
+`codex` through its rollout journals. `vibe` is recorded, not read.
+
+- `add|use|forget|rename <tool> "<name>"` registers and binds seats.
+- `refresh` measures every active tool and exits `3` when any active
+  tool could not be measured.
+- `record <tool> "<name>" <period> <used percent> <observed ISO time>
+  [reset ISO time]` stores a manual reading (for `agy`, prefix the
+  period with `<gemini|claude-gpt>/`); `denied` and `login-required`
+  record those outcomes instead of a reading.
+- `share <tool> "<name>" <on|off>` controls whether the MCP reader
+  shows the real name or only `account N`.
+- `mcp-access <on|off>` gates the read-only `cluster_mesh_accounts`
+  MCP tool (`cluster-mesh accounts mcp` serves it over stdio). When
+  access is off, its answer names the command to run:
+  `cluster-mesh accounts mcp-access on`.
+- `--json` prints the same snapshot as the text listing, machine
+  readable.
+
+When a tool cannot be read, the listing, `--json` and the MCP answer
+show one short reason from a closed list — not installed, did not
+answer in time, ended with an error, or answer not understood — with
+the command that was run. Raw tool output and paths are never shown.
+
 ## Terminal input during recovery
 
 When a slow reader misses output, the workstation can replace it with a
@@ -1327,3 +1395,37 @@ base64 `Aw==`) qualifies. If a program requires two presses, each needs its
 own `inSeq`. Both can pass during the same recovery through the usual lease
 queue, authorization checks and input log. Retrying a sequence never writes
 the byte twice. The page still controls when it can send a key.
+
+## Read-only reviews from the stp conductor
+
+Connect with your Mistral subscription using `stp login` or `/login` in stp.
+For an API key, use the hidden prompt in `stp key` or `/key`.
+Use `stp models` or `/model` to see which Mistral models are ready.
+
+Launch stp with `h2a run stp`. The detached llm-gateway service uses an encrypted keyring under the stp state directory and stays up while any stp client or request is active. The service shuts down after the configured idle period once both are gone.
+
+The pane's bash tool reads the workspace and runs without network access. In auto mode a script that exits with zero saves up to 32 changes: text files, moves, deletions and new folders; a script that fails saves nothing. Elsewhere, and for turns that the owner did not type, its writes are dropped at the end of each call. Use the Git tool for repository history. The pane records tool results in the session journal.
+
+Launch the conductor with `h2a run stp` and pass `--conductor` to the stp profile in the main clone on Linux. Give the current pane the conductor seat through Swarm. A previous address cannot start reviews.
+Use `${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/stp/config.json` and separate UTF-8 briefs of at most 65,536 bytes. Own each regular file, use mode 0600 and avoid symbolic and hard links.
+Replace both model IDs with exact ready catalogue IDs, set the paths and choose a UTC cutoff. Use a dedicated linked worktree on a named branch outside the main checkout and temporary directories.
+
+```json
+{
+  "defaultModel": "conductor-model-id",
+  "loop": { "allowPaid": true, "tokensPerHour": 600000, "tokensPerDay": 6000000 },
+  "conductor": {
+    "jobs": [
+      { "id": "review-001", "worktree": "/home/me/lanes/review", "brief": "/home/me/briefs/review.txt",
+        "model": "worker-model-id", "turns": 5, "tokens": 80000, "minutes": 4, "until": "2027-01-31T23:59:59Z" }
+    ]
+  }
+}
+```
+
+The pane displays the file date, list and total token allowance in English or French. It starts the first unclaimed, unexpired review when the seat covers its duration. Each ID runs at most once while pilot state is retained. Maximum limits are 30 turns, 600,000 tokens and 180 minutes.
+Enable `loop.allowPaid` explicitly for gateway calls, including the conductor's own calls. These calls and full job reservations share the clone's hourly and daily token ceilings. The worker also enforces its worktree budget. A receipt settles reported usage. A confirmed refusal before the first call releases the hold. Missing usage or a crash leaves it charged.
+Before claiming an ID, the pilot checks the gateway catalogue and account status. A job whose model is unavailable is refused before the worker launches.
+
+The pane shows progress, the receipt and the audited answer. The model reads the answer as quoted third-party text. Pane input, mail and repository files cannot authorize jobs. The list is unsigned and another process under your account can change it.
+Seat loss, `/loop off`, Ctrl-C or closing the pane requests a stop and prevents further launches in that pane. Restart after changing the list or to resume. Inspect an interrupted job with `cluster-mesh-lane status --name review-001` before assigning a new ID.

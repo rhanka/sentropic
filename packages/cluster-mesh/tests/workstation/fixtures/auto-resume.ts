@@ -6,12 +6,12 @@ import { readShareOptIn } from '../../../src/workstation/local/h2a/runtime/remot
 import { enableRemoteControlServing } from '../../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { pairingScope } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
 import { nativeCatalogueSid } from '../../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
-import { epoch, pairedBox } from './auto-start.js';
+import { epoch, pairedBox, SITE } from './auto-start.js';
 
 export async function session(scope = 'terminal', armed = true) {
   const box = pairedBox();
   if (armed) await box.enable();
-  else enableRemoteControlServing(box.root, epoch, pairingScope({ ...box.record, endpoint: 'wss://remote.example.invalid/trunk/v1' }));
+  else enableRemoteControlServing(box.root, epoch, pairingScope({ ...box.record, endpoint: SITE.endpoint }));
   const path = join(box.base, 'only-the-fixture.jsonl');
   writeFileSync(path, 'private fixture\n', { mode: 0o600 });
   const { dev, ino } = statSync(path);

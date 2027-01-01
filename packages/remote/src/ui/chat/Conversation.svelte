@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { flushSync, onMount, tick } from 'svelte';
+  import { flushSync, onMount, tick, untrack } from 'svelte';
   import { ChatThread } from '@sentropic/design-system-svelte';
   import ChatTimeline from '@sentropic/chat-ui/components/ChatTimeline.svelte';
   import type { ChatTimelineItem } from '@sentropic/chat-ui/components/ChatTimeline.svelte';
@@ -11,6 +11,10 @@
   import { controlState, type ControlState } from './controls.ts';
   import { scrollSurface } from './scroll.ts';
   import { sessionChat } from './session.ts';
+  import { conversationReader } from './speech.ts';
+  import { readAloudVoice } from '@sentropic/cluster-mesh/ui/speech';
+  import SpeechControl from '@sentropic/chat-ui/speech/SpeechControl.svelte';
+  import type { Reading } from '@sentropic/chat-ui/speech';
   import { attach } from './surface.ts';
   import Composer from './Composer.svelte';
   import { words } from './words.ts';
@@ -35,8 +39,14 @@
   let recoveryId = $state<number>();
   let unavailable = $state(false);
   let news = $state(false);
+  const answerNumbers = $derived(new Map(thread?.messages.filter(message => message.role === 'assistant')
+    .map(({ id }, index) => [id, index + 1])));
   let jumpButton = $state.raw<HTMLButtonElement>();
 
+  let reader = $state.raw<ReturnType<typeof conversationReader>>();
+  let speech = $state.raw<Reading>({ missing: false });
+  let writing = $state(false);
+  let sessionClosed = $state(false);
   let copied = $state('');
   let partial = $state(false);
   let clearReview = $state<{ id: number | undefined }>();
@@ -55,7 +65,13 @@
   }
 
   async function takeBack() {
-    if (controls?.back === 'field') { actions?.takeBack(); await tick(); composer?.focus(); return; }
+    if (controls?.back === 'field') {
+      reader?.stop();
+      actions?.takeBack();
+      await tick();
+      composer?.focus();
+      return;
+    }
     try {
       await column.ownerDocument.defaultView!.navigator.clipboard.writeText(controls!.draft);
       copied = words(props.locale).copied;
@@ -80,6 +96,8 @@
       jump = visible;
       news = changed;
     });
+    const win = log.ownerDocument.defaultView!;
+    reader = conversationReader(win, readAloudVoice(win), () => props.locale, now => speech = now);
     const mount = attach(status, props.terminal, {
       thread: surface.thread,
       composer(parent, commands) {
@@ -87,6 +105,8 @@
         return {
           focus: () => composer?.focus(),
           render(closed, hasStatus, live, incomplete, approval) {
+            sessionClosed = closed;
+            if (closed) reader?.close();
             const metadata = props.metadata?.();
             const state = props.terminal.snapshot();
             info = live && !state.refused ? metadata : { ...metadata, model: undefined };
@@ -106,6 +126,7 @@
     session = sessionChat(status, { ...props, terminal: mount.terminal, agent: () => '' });
     props.ready(session);
     return () => {
+      reader?.dispose();
       current.dispose();
       mount.detach();
       session?.dispose();
@@ -113,6 +134,11 @@
     };
   });
   $effect(() => { props.locale; session?.changed(); });
+  $effect(() => {
+    const to = reader, next = thread?.messages ?? [];
+    const editing = writing || !!controls?.draft.trim();
+    untrack(() => to?.follow(next, editing));
+  });
 </script>
 
 {#snippet reclaim()}
@@ -147,6 +173,7 @@
     {@const deliveryText = entry.message.delivery?.refused
       ? actions?.deliveries.find(({ id }) => id === entry.message.delivery?.id)?.content : undefined}
     <Turn turn={entry.message} locale={props.locale} {surface} {deliveryText}
+      reading={speech.reading === entry.message.id} read={sessionClosed ? undefined : reader?.toggle} number={answerNumbers.get(entry.message.id)}
       retryFile={controls && actions?.canRetryFile(entry.message.delivery?.id)
         ? () => actions?.retryFile(entry.message.delivery!.id) : undefined}
       reuse={controls?.readOnly ? undefined : (text, refused) => composer?.reuse(text, refused)} {recovery}/>
@@ -171,11 +198,14 @@
         onclick={() => surface?.thread.scrollToLatest({ focus: true })}>{news ? thread.labels.newActivity : thread.labels.latest}</button>
     {/if}
   </div>
-  <div>{#if recoveryId === undefined && (doubt || unsure || controls?.back)}{@render recoveryButtons()}{/if}</div>
+  <div>{#if reader}<SpeechControl kind="stop" on={speech.reading !== undefined} label={words(props.locale).stopReading} onclick={reader.stop}/>{/if}{#if recoveryId === undefined && (doubt || unsure || controls?.back)}{@render recoveryButtons()}{/if}</div>
   <p class="note" role="status">{#if controls?.stopNotice}{controls.stopNotice}{#if controls.controlNotice} <span>{messages[controls.controlNotice][props.locale]}</span>{/if}
-    {:else if controls?.back === 'copy'}{copied}{:else if partial}{messages['chat.partial'][props.locale]}{/if}</p>
+    {:else if controls?.back === 'copy' && copied}{copied}{:else if partial}{messages['chat.partial'][props.locale]}
+    {:else if speech.missing}{words(props.locale).noVoice}{/if}</p>
   {#if controls && actions && refresh && (!unavailable || controls.draft)}
-    <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} locale={props.locale}/>
+    <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} locale={props.locale}
+      handsFree={!sessionClosed && !controls.disabled && !controls.fieldWhy && reader ? { on: !!speech.handsFree, toggle: reader.toggleHandsFree } : undefined}
+      write={active => { writing = active; if (active) reader?.stop(); }}/>
   {/if}
 </div>
 

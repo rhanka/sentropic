@@ -6,8 +6,11 @@
  * the in-process SDK pass a bound transport directly. Receipt import/revoke
  * and qualification operations arrive in L4 on this same client.
  */
+import type { GatewayAccountControl } from './host-types.js';
 import type { ControlTransport } from './control-server.js';
-import { readFile } from 'node:fs/promises';
+import { lstat, open } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { dirname } from 'node:path';
 import { createSocketControlTransport } from './socket-control-transport.js';
 import type {
   AcquireSessionInput,
@@ -17,7 +20,7 @@ import type {
 } from '../session-service.js';
 import type { TurnCaptureRecord } from '../ports/capture-vault.js';
 
-export interface GatewayControlClient {
+export interface GatewayControlClient extends GatewayAccountControl {
   acquireSession(input: AcquireSessionInput): Promise<IssuedSession>;
   migrateSessionPolicy(
     input: MigrateSessionPolicyInput,
@@ -37,16 +40,39 @@ export interface GatewayControlClient {
   readTurnCapture(input: { ownerScopeRef: string; captureId: string }): Promise<TurnCaptureRecord>;
 }
 
+async function socketToken(path: string): Promise<string> {
+  const parent = await lstat(dirname(path));
+  const socket = await lstat(path);
+  const uid = process.getuid?.();
+  if (!parent.isDirectory() || parent.uid !== uid || (parent.mode & 0o7777) !== 0o700
+    || !socket.isSocket() || socket.uid !== uid || socket.nlink !== 1 || (socket.mode & 0o7777) !== 0o600) {
+    throw new Error('Private gateway control socket required');
+  }
+  const file = await open(`${path}.auth`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.uid !== uid || info.nlink !== 1 || (info.mode & 0o7777) !== 0o600 || info.size > 256) {
+      throw new Error('Private gateway authenticator required');
+    }
+    return await file.readFile('utf8');
+  } finally { await file.close(); }
+}
+
 export const createGatewayControlClient = (options: {
   transport?: ControlTransport;
   token?: string;
   controlSocket?: string;
+  timeoutMs?: number;
 }): GatewayControlClient => {
   if (!options.transport && !options.controlSocket) throw new Error('private controlSocket or trusted transport required');
-  const transport = options.transport ?? createSocketControlTransport(options.controlSocket!);
-  const call = async <T>(op: string, args: unknown): Promise<T> =>
-    (await transport.invoke(op, args, options.token ?? await readFile(`${options.controlSocket}.auth`, 'utf8'))) as T;
+  const transport = options.transport ?? createSocketControlTransport(options.controlSocket!, options.timeoutMs);
+  const call = async <T>(op: string, args: unknown): Promise<T> => {
+    const token = options.controlSocket && !options.transport ? await socketToken(options.controlSocket) : options.token;
+    return (await transport.invoke(op, args, options.token ?? token ?? '')) as T;
+  };
   return {
+    importMistralKey: (apiKey) => call('importMistralKey', { apiKey }),
+    listAccounts: () => call('listAccounts', {}),
     acquireSession: (input) => call('acquireSession', input),
     migrateSessionPolicy: (input) => call('migrateSessionPolicy', input),
     revokeSession: (input) => call('revokeSession', input),

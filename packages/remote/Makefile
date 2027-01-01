@@ -40,7 +40,9 @@ REMOTE_CONTAINER_USER = -u "$$(id -u):$$(id -g)"
 REMOTE_CONTAINER = docker run --rm --init -i --memory=$(REMOTE_MEMORY) --memory-swap=$(REMOTE_MEMORY) \
 	$(REMOTE_CONTAINER_USER) -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
 	-e SCOPE="$(patsubst packages/remote/%,%,$(SCOPE))" --tmpfs /work:mode=1777,exec -w /work
-REMOTE_HEADER_MOUNT = --mount "type=bind,source=$(REMOTE_REPO_DIR)/packages/site-header,target=/work/site-header,readonly"
+REMOTE_HEADER_MOUNT = --mount "type=bind,source=$(REMOTE_REPO_DIR)/packages/site-header,target=/work/site-header,readonly" \
+	--mount "type=bind,source=$(CLUSTER_MESH_DIR)/ui,target=/work/cluster-mesh/ui,readonly" \
+	--mount "type=bind,source=$(REMOTE_REPO_DIR)/packages/llm-mesh/src/speech,target=/work/llm-mesh/src/speech,readonly"
 REMOTE_RUN = $(REMOTE_CONTAINER) $(REMOTE_HEADER_MOUNT) $(REMOTE_PAGE_MOUNT) \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
 	--mount "type=bind,source=$(CHAT_SERVER_DIR),target=/chat-server,readonly" \
@@ -113,14 +115,15 @@ test-remote-workspace: private REMOTE_CONTAINER_USER = $(REMOTE_GIT_TEST_USER)
 test-remote-workspace: check-remote-env remote-page-candidate
 	@$(REMOTE_REPO_RUN) $(REMOTE_PAGE_MOUNT) $(REMOTE_WORKSPACE_NODE_IMAGE) sh -ec '$(REMOTE_GIT_TEST_DEBIAN)' sh 'set -eu; cd /repo; \
 		tar --exclude=node_modules --exclude=dist -cf - package.json package-lock.json api/package.json ui/package.json \
-			apps/llm-gateway/package.json packages/*/package.json packages/remote packages/site-header packages/contracts packages/events packages/oauth-verify packages/auth-hono \
+			apps/llm-gateway/package.json packages/*/package.json packages/remote packages/site-header packages/cluster-mesh/ui packages/llm-mesh/src/speech packages/contracts packages/events packages/oauth-verify packages/auth-hono \
 			| tar -C /work -xf -; \
 		cd /work; npm ci --workspace @sentropic/remote --include-workspace-root --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null; \
 		for sibling in contracts events oauth-verify auth-hono; do node_modules/.bin/tsc -p packages/$$sibling/tsconfig.json; done; \
 		mesh=/repo/packages/cluster-mesh; cd packages/remote; $(REMOTE_BRIDGE_SOURCES); $(REMOTE_PAGE); npm run typecheck; $(REMOTE_SUITE)'
 
 # The archives this commit would publish, shared by the packed topology and the
-# production image: both must run the same candidates.
+# production image: both must run the same candidates. Include the LLM peers
+# whose current versions are workspace links in the root lock.
 REMOTE_CANDIDATES_DIR := $(REMOTE_REPO_DIR)/tmp/remote-candidates
 .PHONY: pack-remote-candidates remote-page-candidate
 remote-page-candidate: check-remote-env
@@ -129,10 +132,10 @@ remote-page-candidate: check-remote-env
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile pack-chat-ui PACK_DESTINATION="$(REMOTE_CANDIDATES_DIR)/page" ENV=$(ENV)
 
 pack-remote-candidates: check-remote-env remote-page-candidate
-	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-contracts build-cluster-mesh build-auth-hono ENV=$(ENV)
+	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-contracts build-cluster-mesh build-auth-hono build-llm-gateway ENV=$(ENV)
 	@mkdir -p "$(REMOTE_CANDIDATES_DIR)"
 	@$(REMOTE_REPO_RUN) $(REMOTE_PAGE_INPUTS) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates" $(REMOTE_NODE_IMAGE) sh -ec 'rm -f /candidates/*.tgz; \
-		for sibling in contracts cluster-mesh auth-hono; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /candidates >/dev/null); done; \
+		for sibling in contracts cluster-mesh auth-hono llm-mesh llm-gateway; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /candidates >/dev/null); done; \
 		cp -R /repo/packages/chat-server /work/chat-server; ln -s /repo/node_modules /work/node_modules; \
 		(cd /work/chat-server && /work/node_modules/.bin/tsc -p tsconfig.json && npm pack --silent --pack-destination /candidates >/dev/null); \
 		cd /repo/packages/remote; $(REMOTE_PAGE_VERIFY); sha256sum /candidates/*.tgz /candidates/page/*.tgz'
@@ -176,7 +179,7 @@ REMOTE_JOB_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-job-run-$(ENV)
 REMOTE_RENDER_DIR := $(REMOTE_REPO_DIR)/tmp/remote-manifests
 REMOTE_MANIFEST_TESTS := tests/activation-render.test.ts tests/copy-manifests.test.ts tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
 # Exact pass total, as for the database legs. Update with any test change.
-REMOTE_MANIFEST_EXPECTED_PASS := 122
+REMOTE_MANIFEST_EXPECTED_PASS := 123
 REMOTE_PIPELINE_TESTS := tests/pipeline.test.ts tests/workflow-contract.test.ts
 # Both functions in one pod (deploy/k8s/joint).
 REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
@@ -433,7 +436,7 @@ render-remote-preprod: check-env
 	trap 'rm -f "$$dir/render.yaml"' EXIT; \
 	printf '%s\n' "REMOTE_OWNER_USER_ID=$$REMOTE_OWNER_USER_ID" "REMOTE_AUTH_ALLOWED_USER_IDS=$$REMOTE_OWNER_USER_ID" \
 		"REMOTE_PINNED_NODE_ID=$$REMOTE_PINNED_NODE_ID" 'REMOTE_UTC_ERROR_BOUND_MS=100' \
-		"REMOTE_V1_EXPIRES_AT=$${REMOTE_V1_EXPIRES_AT:-$$(date -u -d '+7 days' +%FT%TZ)}" > "$$dir/activation.env"; \
+		$${REMOTE_V1_EXPIRES_AT:+"REMOTE_V1_EXPIRES_AT=$$REMOTE_V1_EXPIRES_AT"} > "$$dir/activation.env"; \
 	KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" "$(or $(TIER),preprod)" "$$dir/activation.env" "$$dir/render.yaml"; \
 	$(REMOTE_GATE_RUN) -e REMOTE_DIGEST --mount "type=bind,source=$$dir,target=/release" $(REMOTE_NODE_IMAGE) \
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node --disable-warning=ExperimentalWarning scripts/preprod-release.ts'; \

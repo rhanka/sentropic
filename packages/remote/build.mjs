@@ -93,7 +93,10 @@ const client = {
 const options = {
   absWorkingDir: app, bundle: true, format: 'esm', platform: 'browser', target: 'es2022',
   preserveSymlinks: true, minifySyntax: true, conditions: ['svelte', 'browser', 'production'],
-  alias: { '@sentropic/design-system-svelte': system }, plugins: [client, xtermCsp],
+  alias: { '@sentropic/design-system-svelte': system,
+    // The choice and the engine of this commit, as for the shared header.
+    '@sentropic/cluster-mesh/ui/speech': '../cluster-mesh/ui/speech.ts',
+    '@sentropic/llm-mesh/speech/voice': '../llm-mesh/src/speech/voice.ts' }, plugins: [client, xtermCsp],
 };
 if (process.argv.includes('--test-shell')) {
   // Node strips TypeScript but cannot compile Svelte. Exercise the same component graph in DOM tests.

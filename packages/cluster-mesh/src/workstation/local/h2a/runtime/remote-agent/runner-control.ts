@@ -95,7 +95,14 @@ export interface RemoteRunnerRecord {
   readonly provenance?: LockRec;
   readonly runnerId: string;
   readonly socketPath: string;
+  /** What `status` tells about the agent: the version of its host program and its site. */
+  readonly clientVersion?: string;
+  readonly site?: string;
 }
+
+/** Plain text only: a status line is pasted elsewhere. */
+const shown = (value: unknown): string | undefined =>
+  typeof value === "string" && /^[A-Za-z0-9._:/+-]{1,128}$/.test(value) ? value : undefined;
 
 export interface RemoteRunnerRecordOptions extends NodeKeyOptions, ExclusionsLocationOptions {}
 
@@ -278,7 +285,10 @@ export function readRemoteRunnerRecord(
   }
   if (typeof rec["runnerId"] !== "string" || rec["runnerId"].length === 0) return null;
   if (typeof rec["socketPath"] !== "string" || rec["socketPath"].length === 0) return null;
-  const address = { pid: rec["pid"], runnerId: rec["runnerId"], socketPath: rec["socketPath"] };
+  const clientVersion = shown(rec["clientVersion"]);
+  const site = shown(rec["site"]);
+  const address = { pid: rec["pid"], runnerId: rec["runnerId"], socketPath: rec["socketPath"],
+    ...(clientVersion && { clientVersion }), ...(site && { site }) };
   if (rec["provenance"] === undefined) return address;
   try {
     const provenance = parseLockRec(rec["provenance"]);

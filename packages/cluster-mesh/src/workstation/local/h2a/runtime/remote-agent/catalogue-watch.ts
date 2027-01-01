@@ -195,8 +195,6 @@ export interface CatalogueProjector {
     source?: CaptureSource | null): Promise<boolean>;
   conversationHandoff(sid: string, shareRevision: string, generation: string, incarnation: string,
     authorized: () => Promise<boolean>, tool?: Cli | null): Handoff;
-  /** Reading comes back with an automatic start. Answering needs an agreement given since. */
-  answersAllowed(shareRevision: string): boolean;
   onUnavailable(callback: (event: CatalogueUnavailableEvent) => void): () => void;
   getProjection(): CatalogueProjection | null;
   /** Sids whose share is currently admitted on disk; null when a store is unreadable. */
@@ -321,17 +319,12 @@ export function createCatalogueProjector(
     return !options.automatic || (options.automatic.selected() && confirmed.has(sid) &&
       (revision === undefined || confirmed.get(sid) === revision));
   }
-  // Shares that came back by themselves: those an automatic worker finds at its
-  // start, then each one it moves. No phone answer rests on their agreement.
-  const kept = options.automatic && readShareAllowlist({ configDir, env });
-  const returned = new Set(kept?.ok ? kept.file.entries.map(entry => entry.shareRevision) : []);
   const finished = new FinishedRows();
   const bindings: SummaryBindings = new Map();
   const memories = new Map<string, RowMemory>();
   const sessionFacts = new SessionFactsReader(root, env ?? process.env);
   const seats = new SeatReader(root, env ?? process.env);
   const liveText = new LiveTextFiles(env ?? process.env);
-  const answersAllowed = (shareRevision: string) => (!kept || kept.ok) && !returned.has(shareRevision);
 
   function memoryOf({ sessionId: sid, generation, incarnation, shareRevision }: CatalogueSessionRow): RowMemory {
     const identity = JSON.stringify([sid, generation, incarnation, shareRevision]);
@@ -410,7 +403,7 @@ export function createCatalogueProjector(
         shared, tool, running: over ? false : row.operable || undefined,
         agreed: agreed !== undefined && agreed === tool,
         proven: tool === "claude" ? allowed : allowed && installed,
-        answers: shared && plugin === true && answersAllowed(revision) && liveText.answersEnabled()
+        answers: shared && plugin === true && liveText.answersEnabled()
       }) };
     });
   }
@@ -1144,7 +1137,7 @@ export function createCatalogueProjector(
         const current = () => watching && cycleId === watchCycleId && !signal?.aborted && options.automatic!.selected();
         const related = (id: string) => presences.filter(p => !p.mirroredAt && p.launchContext?.nativePty?.session === id);
         const verified = await verifyAutomaticShares(inventory, {
-          configDir, env: env ?? process.env, current, signal, returned, find: options.findConversation, read: readNativeInventory,
+          configDir, env: env ?? process.env, current, signal, find: options.findConversation, read: readNativeInventory,
           aliases: id => related(id).map(p => presenceCatalogueSid(p.sessionId)),
           revoked: owner => isRevoked(nativeCatalogueSid(owner.id), owner) ||
             related(owner.id).some(p => p.instance && revokedInstances.has(wireInstanceId(p.instance)))
@@ -1477,7 +1470,6 @@ export function createCatalogueProjector(
     captureBindingAllowed,
     captureInstalled,
     conversationHandoff,
-    answersAllowed,
     onUnavailable,
     getProjection,
     currentShareSids

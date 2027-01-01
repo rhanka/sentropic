@@ -96,32 +96,20 @@ async function cameBack(returned: 'same' | 'moved' | 'renamed' = 'same') {
 }
 
 it.each(['same', 'moved', 'renamed'] as const)(
-  'a session back by itself is read only until a new agreement and a live control (%s terminal)', async returned => {
-    const { broker, answer, taken, validate, events, receipts, card, control, send, agree } = await cameBack(returned);
-    // Reading came back with the share. The card says that no answer can be given, and a tap changes nothing.
-    const first = await card(2);
-    await control(2);
+  'a session back by itself takes an answer under a live control, as before the restart (%s terminal)', async returned => {
+    const { answer, taken, validate, receipts, card, control, send } = await cameBack(returned);
+    expect((await card(2)).requestId).toBe(tap.requestId);
+    // The share came back. The control of the terminal did not: it is taken again.
     await send(2, 7);
     expect(existsSync(answer)).toBe(false);
-    expect(receipts(2)).toEqual([{ requestId: tap.requestId, disposition: 'refused', reason: 'control-lost' }]);
+    expect(receipts(2)).toMatchObject([{ disposition: 'refused', reason: 'control-lost' }]);
     expect(validate).not.toHaveBeenCalled();
-    expect(first).toMatchObject({ toolName: 'Bash' });
-    expect(first).not.toHaveProperty('requestId');
-    expect(events(2)[0].metadata).toMatchObject({ completePermissionContext: 'unavailable', permissionResponse: 'unavailable' });
-
-    await agree();
-    expect((await card(3)).requestId).toBe(tap.requestId);
-    // The control taken under the earlier share cannot answer here and ends with it.
-    await send(3, 7);
-    expect(existsSync(answer)).toBe(false);
-    expect(receipts(3)).toMatchObject([{ disposition: 'refused', reason: 'control-lost' }]);
-    await until(() => broker.of('term.ctl.state').some(record => record.epoch === 7 && record.state !== 'granted'));
-    await control(3);
-    await send(3, 8);
+    await control(2);
+    await send(2, 7);
     expect(JSON.parse(readFileSync(answer, 'utf8'))).toMatchObject({ id: tap.requestId, decision: 'allow' });
     renameSync(answer, taken);
-    await until(() => receipts(3).length === 2);
-    expect(receipts(3)[1]).toEqual({ requestId: tap.requestId, disposition: 'applied', reason: 'taken' });
+    await until(() => receipts(2).length === 2);
+    expect(receipts(2)[1]).toEqual({ requestId: tap.requestId, disposition: 'applied', reason: 'taken' });
     expect(validate).toHaveBeenCalled();
   });
 

@@ -4,6 +4,7 @@
   import Square from '@lucide/svelte/icons/square';
   import Plus from '@lucide/svelte/icons/plus';
   import Paperclip from '@lucide/svelte/icons/paperclip';
+  import SpeechControl from '@sentropic/chat-ui/speech/SpeechControl.svelte';
   import ChatComposer from '@sentropic/chat-ui/components/ChatComposer.svelte';
   import ChatComposerActions from '@sentropic/chat-ui/components/ChatComposerActions.svelte';
   import AttachmentBand from '@sentropic/chat-ui/documents/AttachmentBand.svelte';
@@ -24,8 +25,12 @@
     commands: Commands;
     refresh(): void;
     info?: ReturnType<NonNullable<ConversationProps['metadata']>>;
+    /** The person writes: nothing speaks over it. */
+    write?(active: boolean): void;
+    /** Absent in a browser without speech. */
+    handsFree?: { on: boolean; toggle(): void };
   };
-  let { locale, state: controls, commands, height, refresh, info }: Props = $props();
+  let { locale, state: controls, commands, height, refresh, info, write, handsFree }: Props = $props();
   const fieldReasonId = $props.id();
   let input: HTMLTextAreaElement;
   let picker = $state<HTMLInputElement>();
@@ -66,6 +71,7 @@
   export function focus() { input.focus(); }
   export async function reuse(text: string, refused = false) {
     if (controls.readOnly || controls.disabled) return;
+    write?.(true);
     // Preserve an unsent draft when bringing a previous turn back into it.
     const value = controls.draft && !(refused && controls.draft === text) ? controls.draft + '\n' + text : text;
     commands.edit(value);
@@ -78,6 +84,7 @@
     if (composing || controls.running || controls.blocked || commands.blocked()) return;
     commands.send(input.value);
     if (!touch()) focus();
+    write?.(false);
   }
   function key(event: KeyboardEvent) {
     if (event.target !== input || event.key !== 'Enter' || event.shiftKey || event.isComposing || composing || touch()) return;
@@ -112,8 +119,9 @@
         placeholder={controls.fieldWhy || writing} aria-label={writing} aria-describedby={controls.fieldWhy ? fieldReasonId : undefined}
         title={controls.fieldWhy || undefined} readonly={controls.readOnly} disabled={controls.disabled}
         oncompositionstart={() => { composing = true; commands.protectDraft(); }} oncompositionend={() => composing = false}
-        onbeforeinput={(event) => edits.before(input, event)} onpaste={paste}
+        onbeforeinput={(event) => edits.before(input, event)} onpaste={paste} onpointerdown={() => write?.(true)} onfocus={() => write?.(true)} onblur={() => write?.(false)}
         oninput={(event) => {
+          write?.(!!input.value.trim());
           const appended = edits.after(input, event as InputEvent);
           if (controls.readOnly || controls.disabled) return;
           commands.edit(input.value, appended);
@@ -139,6 +147,9 @@
             <SettingsMenu label={labels.lastModel} model groups={[]} display={info.model}/>
           {/if}
         </div>
+        {#if handsFree}
+          <SpeechControl kind="hands-free" label={labels.handsFree} on={handsFree.on} onclick={handsFree.toggle}/>
+        {/if}
       </div>
     {/snippet}
     {#snippet renderRightActions()}
@@ -194,6 +205,8 @@
   .compose :global(.ml-auto .chat-composer-stop-button:hover:not(:disabled)) { --remote-action-background: var(--st-semantic-surface-subtle); }
   @media (any-pointer: coarse) {
     .compose :global(.ml-auto) { gap: 12px; }
+    /* Keep the 44 px hands-free touch area aligned to the 32 px row, matching Send and SettingsMenu. */
+    .left-controls :global(.speech-icon) { display: flex; position: relative; margin: -4px 0 -8px; }
     /* Keep the artwork on the 32 px row. Its native button includes the surrounding touch area. */
     .compose :global(.ml-auto button) {
       --remote-action-inset: 4px 6px 8px;

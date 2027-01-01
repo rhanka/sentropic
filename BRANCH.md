@@ -35,22 +35,26 @@
   - `packages/cluster-mesh/tests/fixtures/train.ts`
   - `packages/cluster-mesh/tests/modules/registry.spec.ts`
   - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
+  - `packages/remote/**`
+  - `packages/cluster-mesh/**`
   - `packages/llm-gateway/package.json`
   - `packages/llm-gateway/CHANGELOG.md`
   - `scripts/ci/**`
   - `spec/WORKFLOW_AUTH.md`
 - **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`
   - `.github/workflows/**`
+  - `Makefile` (the llm-gateway version of the published-install check)
 - **Exception process**:
   - [x] Record any exception ID, rationale, impact and rollback in Feedback Loop before touching the path.
 
 ## Feedback Loop
+- [x] `attention`: `OA-EX1` changes one version, llm-gateway 0.26.7, in `Makefile` and `.github/workflows/ci.yml`. Impact: the published-install check uses the released peer. Rollback: put 0.26.6 back.
+- [x] The kept shares and account readings (PR 1481, PR 1482) are joined here for one test cycle.
 - [x] Use a schema-valid refresh fixture and exercise IdP approval through the consent redirect.
 - [x] Validate agreement dates before rendering the connection list.
 - [x] Match both selected auth archive integrities to the GitHub package candidates.

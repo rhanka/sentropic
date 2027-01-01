@@ -14,7 +14,7 @@ function fixture(t: TestContext) {
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const dir = join(scratch, 'remote');
   mkdirSync(dir);
-  cpSync(join(root, '../site-header/src'), join(scratch, 'site-header/src'), { recursive: true });
+  for (const path of ['site-header/src', 'cluster-mesh/ui', 'llm-mesh/src/speech']) cpSync(join(root, '..', path), join(scratch, path), { recursive: true });
   for (const path of ['build.mjs', 'package.json', 'src']) cpSync(join(root, path), join(dir, path), { recursive: true });
   const build = () => execFileSync(process.execPath, ['build.mjs'], { cwd: dir, stdio: 'pipe' });
   return { dir, build };

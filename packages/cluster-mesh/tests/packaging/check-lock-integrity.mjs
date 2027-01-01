@@ -7,7 +7,7 @@
 //   siblings <committed-lock> <siblings-dir> [working-lock]
 //       train siblings match the committed registry entry; provisional Artifacts and Comments candidates
 //       match the working file entry's version and integrity
-//   registry <committed-lock> [required...]
+//   registry <committed-lock> [--siblings <verified-siblings-dir>] [required...]
 //       after publication: registry dist.tarball and dist.integrity of each published train package must equal the
 //       lock `resolved` and `integrity`; a required package (its publish job succeeded in this run) must be on the
 //       registry: cache-bypassing lookups retried 18 x 10 s, then an error; any other absent package is a notice
@@ -69,8 +69,12 @@ function siblings(committedLock, siblingsDir, workingLock) {
   const working = workingLock === undefined ? undefined : readJson(workingLock);
   for (const sibling of readIndex(siblingsDir)) {
     if (sibling.name === CANDIDATE) continue;
-    const provisional = sibling.name === '@sentropic/artifacts' || (sibling.name === COMMENTS
-      && lock.packages[`node_modules/${COMMENTS}`]?.resolved?.startsWith('file:'));
+    const committed = lock.packages[`node_modules/${sibling.name}`];
+    // New release pins acquire their integrity from a verified same-head receipt.
+    const newRelease = committed?.integrity === undefined && committed?.version === sibling.version
+      && committed.resolved === tarballUrl(sibling.name, sibling.version);
+    const provisional = sibling.name === '@sentropic/artifacts' || newRelease
+      || (sibling.name === COMMENTS && committed?.resolved?.startsWith('file:'));
     if (provisional && !working) {
       error(`${sibling.name}: provisional candidate requires the installed working lock`);
       continue;
@@ -103,8 +107,9 @@ async function lookup(name, attempt) {
 
 // A required package was published by a successful publish job of this run: its version must appear, so an
 // absent version is retried (RETRIES x DELAY_MS) then fails; any other package keeps one notice-only lookup.
-async function registry(committedLock, required) {
+async function registry(committedLock, required, siblingsDir) {
   const lock = readJson(committedLock);
+  const verified = siblingsDir ? readIndex(siblingsDir) : [];
   for (const name of TRAIN) {
     const entry = lock.packages[`node_modules/${name}`];
     if (!entry) {
@@ -135,17 +140,19 @@ async function registry(committedLock, required) {
     if (published.dist?.tarball !== entry.resolved) {
       error(`${name}@${entry.version}: registry dist.tarball ${published.dist?.tarball} != committed lock resolved ${entry.resolved}`);
     }
-    if (published.dist?.integrity !== entry.integrity) {
-      error(`${name}@${entry.version}: registry dist.integrity ${published.dist?.integrity} != committed lock ${entry.integrity}`);
+    const expected = entry.integrity ?? verified.find(row => row.name === name && row.version === entry.version)?.integrity;
+    if (!expected || published.dist?.integrity !== expected) {
+      error(`${name}@${entry.version}: registry dist.integrity ${published.dist?.integrity} != expected integrity ${expected ?? '(missing)'}`);
     } else console.log(`[lock] ${name}@${entry.version} registry integrity matches the committed lock`);
   }
 }
 
 const [command, ...args] = process.argv.slice(2);
+const registryArgs = args[1] === '--siblings' ? args.slice(3) : args.slice(1);
 if (command === 'refresh' && args.length === 4) refresh(...args);
 else if (command === 'siblings' && (args.length === 2 || args.length === 3)) siblings(...args);
-else if (command === 'registry' && args.length >= 1 && args.slice(1).every((name) => TRAIN.includes(name))) {
-  await registry(args[0], args.slice(1));
+else if (command === 'registry' && args.length >= 1 && (args[1] !== '--siblings' || args[2]) && registryArgs.every((name) => TRAIN.includes(name))) {
+  await registry(args[0], registryArgs, args[1] === '--siblings' ? args[2] : undefined);
 } else {
   console.error('usage: check-lock-integrity.mjs refresh <working-lock> <committed-lock> <package.json> <siblings-dir>'
     + ` | siblings <committed-lock> <siblings-dir> [working-lock] | registry <committed-lock> [required: ${TRAIN.join(' ')}]`);
