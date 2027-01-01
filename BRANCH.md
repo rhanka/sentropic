@@ -44,8 +44,10 @@
   - [x] Cover the mounted phone endpoint in `packages/remote/tests/phone.test.ts`.
 - [ ] **Lot 2 — Browser**
   - [x] Prepare WebAuthn options and localized copy.
+  - [x] Parse the phone connection hint carried by full connection state.
+    - [ ] blocked — The catalogue controller and gesture tests exceed the 260-line product budget with the server checks intact.
   - [ ] Wire catalogue authorization, sharing and withdrawals.
-  - [ ] Check browser gestures in `packages/remote/tests/browser-gate/phone.browser.ts`.
+  - [x] Add the browser credential ceremony probe in `packages/remote/tests/browser-gate/phone.browser.ts`.
 - [ ] **Lot 3 — Final validation**
   - [ ] Push the site branch and verify GitHub Remote jobs.
   - [ ] Conductor integrates, pins releases and opens the PR.
