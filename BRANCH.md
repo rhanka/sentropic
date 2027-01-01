@@ -51,7 +51,7 @@
   - [x] Add the requests and refusals of the phone panel.
   - [x] Add the authorization, sharing and withdrawal screens of the phone panel.
   - [x] Wire catalogue authorization, sharing and withdrawals.
-  - [ ] Remove the restart recipe from the empty page.
+  - [x] Remove the restart recipe from the empty page.
   - [ ] Align the workstation absence and language tests.
   - [ ] Align the shell and browser tests with the empty page.
   - [ ] Cover every refusal of the panel in both languages.
