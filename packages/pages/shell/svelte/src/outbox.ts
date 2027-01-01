@@ -187,3 +187,149 @@ async function ownerValidForRequest(
   if (owner.sessionEndsAt !== null && nowMs >= owner.sessionEndsAt) { await kept.clearCopies(); return 'expired'; }
   return 'ok';
 }
+
+export function createCommentOutbox(options: CommentOutboxOptions) {
+  const { kept } = options;
+  const fetchFn = options.fetch ?? ((...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args));
+  const now = options.now ?? Date.now;
+  const timeoutMs = options.timeoutMs ?? OUTBOX_REQUEST_TIMEOUT_MS;
+  const retryDelayMs = options.retryDelayMs ?? OUTBOX_RETRY_DELAY_MS;
+  const isVisible = options.isVisible ?? (() => typeof document === 'undefined' || document.visibilityState === 'visible');
+  let activePerson: string | null = null, generation: number | null = null, sessionEndsAt: number | null = null;
+  let hidden = false, sessionEnded = false, draining = false, drainAgain = false, disposed = false;
+  let items: OutboxRecord[] = [];
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  const inFlight = new Set<string>();
+  const clearRetry = () => { clearTimeout(retryTimer); retryTimer = undefined; };
+  const emit = () => { if (!disposed) options.onChange?.({ items: [...items], hidden, sessionEnded }); };
+  const scheduleRetry = () => {
+    if (disposed || hidden || !isVisible() || retryTimer !== undefined) return;
+    retryTimer = setTimeout(() => { retryTimer = undefined; void drain(); }, retryDelayMs);
+  };
+  const currentGuard = (): KeptGuard | null => (activePerson && generation !== null ? { person: activePerson, generation } : null);
+  const hide = (expired: boolean) => { hidden = true; if (expired) sessionEnded = true; clearRetry(); emit(); };
+  const resetEmpty = () => { activePerson = null; generation = null; sessionEndsAt = null; items = []; hidden = false; sessionEnded = false; emit(); };
+  async function verifyBeforeRequest(record: OutboxRecord, guard: KeptGuard): Promise<boolean> {
+    if (disposed || hidden || activePerson !== record.person || generation !== guard.generation) return false;
+    const verdict = await ownerValidForRequest(kept, record, guard, now(), sessionEndsAt);
+    if (verdict === 'ok') return true;
+    hide(verdict === 'expired');
+    return false;
+  }
+  async function refresh(guard: KeptGuard) { items = await sweepOutboxEntries(kept, guard, now()); emit(); return items; }
+  async function sendOne(record: OutboxRecord, guard: KeptGuard) {
+    if (inFlight.has(record.id)) return 'waiting' as const;
+    const age = now() - record.createdAt;
+    if (age >= OUTBOX_EXPIRE_MS) {
+      await kept.deleteText(OUTBOX_PREFIX + record.id, guard);
+      items = items.filter((item) => item.id !== record.id); emit();
+      return 'expired' as const;
+    }
+    if (age > OUTBOX_AUTO_SEND_MS) {
+      const stale: OutboxRecord = { ...record, status: 'stale' };
+      await kept.putText(OUTBOX_PREFIX + record.id, stale, guard);
+      items = items.map((item) => item.id === record.id ? stale : item); emit();
+      return 'stale' as const;
+    }
+    inFlight.add(record.id);
+    try {
+      const saveBody = async (commentBody: string) => {
+        record.commentBody = commentBody;
+        await kept.putText(OUTBOX_PREFIX + record.id, { ...record, commentBody }, guard);
+      };
+      const outcome = await sendOutboxRecord(record, () => verifyBeforeRequest(record, guard), fetchFn, timeoutMs, saveBody);
+      if (outcome.kind === 'ok') {
+        await kept.deleteText(OUTBOX_PREFIX + record.id, guard); kept.notifyTextsChanged(guard.generation);
+        items = items.filter((item) => item.id !== record.id); emit();
+        options.onSent?.({ pageId: record.pageId, commentId: record.commentId, threadId: record.threadId });
+        return 'sent' as const;
+      }
+      if (outcome.kind === 'refused') {
+        const next = refusedRecord(record, outcome.stripAccess, outcome.code);
+        await kept.putText(OUTBOX_PREFIX + record.id, next, guard); kept.notifyTextsChanged(guard.generation);
+        items = items.map((item) => item.id === record.id ? next : item); emit();
+        return 'refused' as const;
+      }
+      if (outcome.kind === 'unauthorized') { await kept.clearCopies(); hide(true); options.onUnauthorized?.(); return 'unauthorized' as const; }
+      if (outcome.kind === 'person_mismatch') { hide(false); options.onPersonMismatch?.(); return 'person_mismatch' as const; }
+      return 'waiting' as const;
+    } finally { inFlight.delete(record.id); }
+  }
+  async function drain(): Promise<void> {
+    const guard = currentGuard();
+    if (disposed || hidden || !guard || !kept.isInstalled()) return;
+    if (draining) { drainAgain = true; return; }
+    draining = true; clearRetry();
+    try {
+      const pending = await refresh(guard);
+      let anyWaiting = false;
+      for (const record of pending) {
+        if (disposed || hidden || record.status !== 'waiting') continue;
+        const result = await sendOne(record, guard);
+        if (result === 'unauthorized' || result === 'person_mismatch') break;
+        if (result === 'waiting') anyWaiting = true;
+      }
+      if (anyWaiting && !hidden && !disposed) scheduleRetry();
+    } finally {
+      draining = false;
+      if (drainAgain && !hidden && !disposed) { drainAgain = false; void drain(); }
+    }
+  }
+  async function checkState() {
+    if (disposed || !kept.isInstalled() || !activePerson) return;
+    const state = await kept.checkState();
+    if (!state?.owner || state.owner.person !== activePerson || (generation !== null && state.owner.generation !== generation)) { items = []; hide(false); return; }
+    if (state.expired) hide(true);
+  }
+  const stopListening = kept.onChange((event) => {
+    if (disposed) return;
+    if (event.type === 'erased' || (event.type === 'person-changed' && event.person !== activePerson)) { items = []; hide(false); return; }
+    const guard = currentGuard();
+    if (event.type === 'texts-changed' && guard && !hidden) void refresh(guard);
+  });
+  return {
+    isInstalled: () => kept.isInstalled(),
+    hasPending: () => !hidden && items.length > 0,
+    snapshot: (): OutboxSnapshot => ({ items: [...items], hidden, sessionEnded }),
+    async sync(account: { person?: string; displayName?: string; sessionEndsAt?: number } | null) {
+      clearRetry();
+      if (!kept.isInstalled() || !account?.person) return resetEmpty();
+      const synced = await kept.syncOwner({ person: account.person, displayName: account.displayName, sessionEndsAt: account.sessionEndsAt });
+      activePerson = account.person; sessionEndsAt = account.sessionEndsAt ?? null;
+      if (!synced) { generation = null; items = []; hidden = false; sessionEnded = false; emit(); return; }
+      generation = synced.generation; sessionEnded = synced.expired; hidden = synced.expired;
+      await refresh({ person: activePerson, generation });
+      if (!hidden) await drain();
+    },
+    async enqueueAndSend(prepared: PreparedComment, pageTitle: string): Promise<'sent' | 'waiting' | 'refused' | 'fallback' | 'stale'> {
+      const guard = currentGuard();
+      if (!kept.isInstalled() || !guard) return 'fallback';
+      if (new TextEncoder().encode(prepared.text).length > OUTBOX_MAX_BODY_BYTES) throw new Error('body_too_large');
+      if (sessionEndsAt !== null && now() >= sessionEndsAt) { await kept.clearCopies(); hide(true); return 'stale'; }
+      await refresh(guard);
+      const record: OutboxRecord = { ...prepared, id: prepared.commentId, person: guard.person, pageTitle, createdAt: now(), status: 'waiting' };
+      const written = await kept.putText(OUTBOX_PREFIX + record.id, record, guard, OUTBOX_MAX_COMMENTS);
+      if (written === 'refused') return 'fallback';
+      if (written === 'stale') { items = []; hide(false); return 'stale'; }
+      items = [...items, record]; kept.notifyTextsChanged(guard.generation); emit();
+      const result = await sendOne(record, guard);
+      if (result === 'waiting') { scheduleRetry(); return 'waiting'; }
+      if (result === 'unauthorized' || result === 'person_mismatch') return 'waiting';
+      return result === 'sent' ? 'sent' : 'refused';
+    },
+    drain,
+    onOnline() { if (!hidden) void drain(); },
+    async onVisibilityChange(visible: boolean) { if (!visible) return clearRetry(); await checkState(); if (!hidden) void drain(); },
+    async onPageShow() { await checkState(); if (!hidden) void drain(); },
+    async markUnauthorized() { await kept.clearCopies(); hide(true); },
+    async remove(id: string) {
+      const guard = currentGuard();
+      if (!guard) return;
+      await kept.deleteText(OUTBOX_PREFIX + id, guard); kept.notifyTextsChanged(guard.generation);
+      items = items.filter((item) => item.id !== id); emit();
+    },
+    clearLocal() { items = []; hidden = false; sessionEnded = false; clearRetry(); emit(); },
+    dispose() { disposed = true; clearRetry(); stopListening(); },
+  };
+}
+export type CommentOutbox = ReturnType<typeof createCommentOutbox>;
