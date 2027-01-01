@@ -59,7 +59,8 @@ export function migration(namespace, migrations, ownDomains = false) {
   if (!isDeepStrictEqual(migrations, order)) throw Error('migrations');
   const base = name => replaceOnce(source('k8s/base/' + name + '.yaml'), '\nmetadata:\n',
     '\nmetadata:\n  namespace: ' + namespace + '\n');
-  const scripts = ['step-up-schema.sql', 'audit-schema.sql', 'enrollment.sql', 'identity-tenancy.sql'];
+  const scripts = ['step-up-schema.sql', 'audit-schema.sql', 'enrollment.sql', 'identity-tenancy.sql',
+    'session-revocations.sql'];
   const remoteSql = sqlMap('remote-sql-', namespace, Object.fromEntries(scripts.map(file => [file, source('sql/' + file)])));
   const job = replaceOnce(base('migration-job'), 'name: remote-sql\n', 'name: ' + remoteSql.metadata.name + '\n');
   const [, image] = /^ *image: (postgres:\S+@sha256:[a-f0-9]{64})$/m.exec(job);
