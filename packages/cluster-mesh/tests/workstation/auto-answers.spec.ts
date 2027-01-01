@@ -140,8 +140,8 @@ it.each(['answers.off', 'down', 'kill', 'disable'])('%s takes back a pending ans
   expect(release).toHaveBeenCalledTimes(kept ? 0 : 1);
   if (!kept) return;
   refresh();
-  // The request comes again without its choices. The answer can go back before that.
-  await until(() => offers(3).length > shown);
+  // The request comes again without its choices. A general card can show first, until the workstation reads it again.
+  await until(() => offers(3).slice(shown).some(({ toolName }) => toolName === 'Bash'));
   expect(offers(3).at(-1)).toMatchObject({ toolName: 'Bash' });
   expect(offers(3).at(-1)).not.toHaveProperty('requestId');
   expect(broker.of('term.ctl.state').at(-1)).toMatchObject({ epoch: 7, state: 'granted' });
