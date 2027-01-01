@@ -103,7 +103,7 @@ const mount = async (options: { withProfile?: boolean; jwksStatus?: number } = {
     handle: { policy: { tenantId: TENANT }, peekStepUpProof: () => undefined },
   } as never, {} as never,
   options.withProfile === false ? undefined : {
-    bytes: JSON.stringify(profileDoc), clusterId: profileDoc.clusterId, sha256: '', command: '',
+    issuer: ISSUER, clientId: CLIENT_ID, audience: ORIGIN, profile: () => JSON.stringify(profileDoc),
   });
   const open = (body: unknown, authorization?: string) => app.request(ORIGIN + '/enrolment/v1/ceremony/open', {
     method: 'POST',

@@ -109,7 +109,7 @@ it('revokes the grants of a removed entry', async () => {
   const pending = await codeFor(41001);
   // This client never receives a refresh token; the row stands for a client that did.
   const expiresAt = new Date(Date.now() + 600_000);
-  await db.insert(oauthRefreshTokens).values({ id: 'flow-family', familyId: 'flow-family', tokenHash: 'flow-hash', userId,
+  await db.insert(oauthRefreshTokens).values({ id: 'flow-family', familyId: 'flow-family', tokenHash: 'f'.repeat(64), userId,
     clientId, scope: 'openid', issuer: base, audience: resource, resource, acr: 'urn:mfa', amr: ['pwd'],
     authTime: new Date(), offlineGrantId: 'flow-grant', expiresAt, familyExpiresAt: expiresAt });
   const stored = () => db.select().from(authorizationCodes).where(eq(authorizationCodes.clientId, clientId));
