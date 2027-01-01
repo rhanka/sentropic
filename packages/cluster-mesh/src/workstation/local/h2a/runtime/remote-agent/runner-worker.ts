@@ -58,7 +58,7 @@ import {
   stopRemoteUpRunnerForCli,
   type CliUpRunnerOptions
 } from "./cli-up-runner.js";
-import { REMOTE_DRAIN_MAX_MS, REMOTE_KILL_DRAIN_MAX_MS } from "./up-runner.js";
+import { REMOTE_DRAIN_MAX_MS, REMOTE_KILL_DRAIN_MAX_MS, REMOTE_UP_ENROLMENT_ENV } from "./up-runner.js";
 
 export interface RemoteRunnerWorkerOptions extends RemoteRunnerRecordOptions {
   readonly automatic?: CliUpRunnerOptions["automatic"];
@@ -229,7 +229,11 @@ async function startWorker(
       ...wiring,
       worker: {
         slot: { ...claim.handle, release }, stopped,
-        publish: () => writeRemoteRunnerRecord(options, { pid: process.pid, runnerId, socketPath, provenance: makeLockRec(claim.handle.owner.token) })
+        publish: () => writeRemoteRunnerRecord(options, {
+          pid: process.pid, runnerId, socketPath, provenance: makeLockRec(claim.handle.owner.token),
+          clientVersion: options.clientVersion,
+          site: (options.env ?? process.env)[REMOTE_UP_ENROLMENT_ENV.endpoint]?.replace(/^wss:\/\//, "").split("/")[0]
+        })
       }
     });
     if (!runner.ok) {

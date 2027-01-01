@@ -12,7 +12,7 @@ import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remot
 import { enableRemoteControlServing } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { readShareAllowlist, setShareOptIn } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { nativeCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
-import { epoch, pairedBox } from './fixtures/auto-start.js';
+import { epoch, pairedBox, SITE } from './fixtures/auto-start.js';
 import { identity } from './fixtures/rolling-link.js';
 
 // The fixture owns a real slot. Its simulated detached launch is the only
@@ -41,7 +41,7 @@ function legacy(version = 1, fault = '') {
   expect(publishRunnerAuthority({ ...box, ...identity, runnerIncarnation: fault === 'wrong runner' ? 'other' : slot.handle.owner.token,
     serverNowMs: epoch, authorityExpiresAtMs: epoch + 60_000 }).state).toBe('valid');
   launch.args = ['node', 'fixture', 'remote', '__runner-worker', '--root', root, '--config-dir', configDir, ''].join('\0');
-  launch.env = ['H2A_REMOTE_RUNNER_WORKER=1', 'H2A_REMOTE_ENDPOINT=wss://remote.example.invalid/trunk/v1',
+  launch.env = ['H2A_REMOTE_RUNNER_WORKER=1', 'H2A_REMOTE_ENDPOINT=' + SITE.endpoint,
     'H2A_REMOTE_MESH_ID=' + record.meshId, 'H2A_REMOTE_TENANT_ID=' + record.tenantId,
     'H2A_REMOTE_ENROLMENT_REF=' + record.enrolmentRef, ''].join('\0');
   const sessions = ['first', 'second'].map((id, i) => {
@@ -87,7 +87,7 @@ it.each(['old share', 'wrong runner', 'no worker', 'different site', 'other root
   'never infers the site from a remaining file or caller settings with %s', async fault => {
     const { box, release, before } = legacy(2, fault);
     if (fault === 'no worker') release();
-    if (fault === 'different site') launch.env = launch.env.replace('remote.example', 'elsewhere.example');
+    if (fault === 'different site') launch.env = launch.env.replace('preprod.remote', 'elsewhere');
     if (fault === 'other root') launch.args = launch.args.replace(box.root, '/elsewhere');
     if (fault === 'two records') saveEnrolmentRecord(box.configDir, { ...box.record, clusterId: 'another' });
     if (fault === 'duplicate value') launch.env += 'H2A_REMOTE_TENANT_ID=conflict\0';
