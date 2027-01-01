@@ -5,7 +5,7 @@
 
 ## Scope / Guardrails
 - [x] Build change 1 in `tmp/stp-engines`; preserve the Remote install integration and the reviewed reading behavior.
-- [x] GitHub runs builds and tests. Keep PR 1475 in draft with at most four pushes and no timeout increases.
+- [x] GitHub runs builds and tests. Keep PR 1475 in draft with at most three pushes for the review fixes and no timeout increases.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -30,6 +30,7 @@
 
 ## Feedback Loop
 - [x] Merge the existing Remote install branch with its corrected French wording.
+- [x] Integrate the Remote 0.57.1 install update, installed-app wording and test corrections from `1601f87e42`.
 
 ## AI Flaky tests
 - [x] Device speech does not use an AI provider.

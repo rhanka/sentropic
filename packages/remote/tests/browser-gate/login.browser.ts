@@ -21,7 +21,7 @@ test('Remote redirects to the strict-CSP issuer login screen', async (t) => {
   assert.equal(root.status, 302);
   assert.equal(root.headers.get('location'), '/auth/login');
   assert.equal(root.headers.get('content-security-policy'),
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss://preprod.remote.sent-tech.ca; frame-ancestors 'none'");
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss://preprod.remote.sent-tech.ca; frame-ancestors 'none'; manifest-src 'self'");
   const login = await fetch(remote + '/auth/login', { redirect: 'manual' });
   assert.equal(login.status, 302);
   const authorize = new URL(login.headers.get('location')!);

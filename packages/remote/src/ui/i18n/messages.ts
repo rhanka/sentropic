@@ -90,6 +90,7 @@ export const messages = {
   'stepUp.detached': { en: 'Checking your passkey… No window? Start again.', fr: 'Vérification de ta passkey… Pas de fenêtre\u00a0? Recommence.' },
   'stepUp.popupClosed': { en: 'The confirmation window was closed too early. Try again.', fr: 'Fenêtre de confirmation fermée trop tôt. Réessaie.' },
   'stepUp.popupBlocked': { en: 'Allow pop-ups, then Continue.', fr: 'Autorise les fenêtres contextuelles, puis Continuer.' },
+  'stepUp.useBrowser': { en: 'If nothing opens, open Remote in your browser and start again.', fr: 'Si rien ne s’ouvre, ouvre Remote dans ton navigateur et recommence.' },
   'stepUp.timeout': { en: 'Passkey confirmation timed out. Start again.', fr: 'La confirmation passkey a expiré. Recommence.' },
   'stepUp.handoffFailed': { en: 'The confirmation window did not answer. Close it, then select Continue.', fr: 'La fenêtre de confirmation n’a pas répondu. Ferme-la, puis choisis Continuer.' },
   'stepUp.ticketExpired': { en: 'The confirmation pass expired. Start again.', fr: 'La confirmation a expiré. Recommence.' },
