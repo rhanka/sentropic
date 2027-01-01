@@ -164,6 +164,27 @@ it('stopping the unit keeps the switch and the shares; removing it ends both', a
   expect(await run('other')).toBe(2);
 });
 
+it.each(['running', 'stopped'])('removing the unit ends the switch and every share (service %s)', async state => {
+  const { box, children, login, env, uid } = setup();
+  await box.enable();
+  expect(setShareOptIn({ ...box, sid: nativeCatalogueSid('ended'), hostGeneration: 'g', incarnation: 'i' }).ok).toBe(true);
+  const unit = join(env.XDG_CONFIG_HOME, 'systemd/user/sentropic-remote.service');
+  mkdirSync(dirname(unit), { recursive: true });
+  writeFileSync(unit, '');
+  const lines: string[] = [];
+  async function uninstall() {
+    expect(await runLocalCli(['remote', 'uninstall'], { env, uid, out: line => lines.push(line), err() {}, systemctl: async () => 0 })).toBe(0);
+  }
+  await (state === 'running' ? login(uninstall) : uninstall());
+  expect(lines.includes('remote: disabled, applied when the service starts')).toBe(state === 'stopped');
+  expect(children.map(child => child.signals)).toEqual(state === 'running' ? [['SIGTERM']] : []);
+  expect(existsSync(unit)).toBe(false);
+  expect(automaticStartEnabled(env)).toBe(false);
+  expect(existsSync(box.setting + '.stop')).toBe(false);
+  expect(readRemoteControlServingState(box.root)).toMatchObject({ serving: false, reason: 'down' });
+  expect(readShareAllowlist(box)).toMatchObject({ file: { entries: [] } });
+});
+
 it.each(['crash', 'standby', 'disabled', 'permanent'])('decides the fate of a %s without another supervisor', async cause => {
   const { box, children, spawn } = setup();
   await box.enable();

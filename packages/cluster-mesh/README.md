@@ -226,7 +226,9 @@ folder, socket or setting with `sentropic-mesh`, which no longer lists it. It
 is off by default. It needs the host commands below, a paired workstation, and
 the same user and XDG paths for the service and the terminal.
 
-Install the unit once, then restart it after each update of h2a:
+Update h2a first, to a version that knows `h2a remote service run`. Then
+install the unit, once: with an earlier h2a it ends at once and systemd does not
+try again. Restart it after each update of h2a:
 
 ```sh
 unit=assets/local/sentropic-remote.service   # in the installed cluster-mesh package
@@ -237,17 +239,21 @@ loginctl enable-linger   # start at boot, before any login
 ```
 
 Without `loginctl enable-linger`, the service starts at the first login and
-ends with the last session.
+ends with the last session. `autostart` says so when it applies. It never
+changes this setting.
 
 * Enable once in a local terminal with `h2a remote autostart --confirm autostart`.
   An offline service picks up the choice on its next start. The command accepts
   the Remote sites of Sentropic only.
 * A workstation whose agent runs without a saved pairing needs no new one: the
-  command saves it from the running agent and its last renewal. With no running
-  agent, it answers `remote-agent-required`: start one or pair again.
+  command saves it from the running agent and its last renewal, and shows the
+  name it gave. With no running agent, it answers `remote-agent-required`: start
+  one or pair again.
 * An agent started by hand is replaced by the service and its shares stay. If
   the service does not answer, that agent keeps running.
-* After `h2a remote down`, the same command opens Remote again with no share.
+* After `h2a remote down`, the same command opens Remote again with no share,
+  even if `down` was interrupted. If a step fails, for example on a full disk,
+  nothing is opened and the former state stays.
   After `kill`, or a stop that was not confirmed, only `up` does.
 * The command shows a permission code: ten characters, one use, 14 days. A new
   code replaces the former one. No page asks for it yet.
