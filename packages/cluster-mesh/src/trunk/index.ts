@@ -22,3 +22,4 @@ export * from './terminal.js';
 export * from './claude-change.js';
 export * from './session-files.js';
 export * from './session-options.js';
+export * from './phone.js';

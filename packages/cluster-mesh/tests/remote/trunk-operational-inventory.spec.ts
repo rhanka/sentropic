@@ -57,6 +57,7 @@ const OPERATIONAL_CLOSURE = [
   'trunk/labels.ts',
   'trunk/lifecycle.ts',
   'trunk/link.ts',
+  'trunk/phone.ts',
   'trunk/records.ts',
   'trunk/seq.ts',
   'trunk/session-files.ts',
@@ -70,7 +71,7 @@ const OPERATIONAL_CLOSURE = [
 
 const TRUNK_MODULES = [
   'catalogue.ts', 'claude-change.ts', 'credit.ts', 'handshake.ts', 'index.ts', 'labels.ts', 'lifecycle.ts',
-  'link.ts', 'records.ts', 'seq.ts', 'session-files.ts', 'session-options.ts', 'state-sync.ts', 'sx-vectors.ts', 'sx.ts',
+  'link.ts', 'phone.ts', 'records.ts', 'seq.ts', 'session-files.ts', 'session-options.ts', 'state-sync.ts', 'sx-vectors.ts', 'sx.ts',
   'terminal.ts', 'wire.ts',
 ] as const;
 
@@ -215,6 +216,7 @@ const INVENTORY: Record<string, string> = {
   'labels.ts': 'TRUNK_LABEL_MAX_JCS_BYTES TRUNK_LABEL_MAX_UTF8_BYTES TRUNK_LABEL_TRUNCATION_PREFIX_BYTES sanitizeTrunkLabel trunkLabelJcsBytes trunkLabelUtf8Bytes',
   'lifecycle.ts': 'TRUNK_REFRESH_NONCE_TTL_MS TRUNK_REFRESH_NONCE_VERSION TrunkEnrolLifecycleInput TrunkEnrolLifecycleKind TrunkEnrolRefreshCore TrunkLinkPhase TrunkLinkRole TrunkRecordAdmission TrunkRecordBuild TrunkRecordRefusal TrunkRecordVerdict TrunkRefreshChallenge TrunkRefreshTuple TrunkRefreshVerifier TrunkRefreshVerifierOptions TrunkRefreshVerify TrunkRefreshVerifyRequest buildTrunkEnrolLifecycle buildTrunkPing buildTrunkPong createTrunkRefreshVerifier isTrunkLifecycleRecord signTrunkEnrolRefresh trunkClientFamily trunkInboundVerdict trunkNonBrowserHeaderViolation trunkOutboundVerdict trunkRecordDirection',
   'link.ts': 'TrunkInboundAcceptance TrunkInboundRefusal TrunkInboundResult TrunkInstanceStatus TrunkLifecycleToken TrunkLinkCapability TrunkLinkCreditLedger TrunkLinkDirection TrunkLinkOperations TrunkLinkOwner TrunkLinkOwnerOptions TrunkLinkPhase TrunkLinkRole TrunkLinkSnapshot TrunkLinkTerminalBind TrunkLinkTerminalBindRequest TrunkLinkTerminalClose TrunkLinkTerminalDispatch TrunkLinkTerminalOpen TrunkLinkTerminalRefusal TrunkLinkTerminalReopen TrunkLinkTerminalResume TrunkLinkTerminalTranslation TrunkLinkTermination TrunkOpenVerdict TrunkOutboundResult TrunkPropagationAck TrunkTerminalHandle TrunkTransport createTrunkLinkOwner',
+  'phone.ts': 'PHONE_CALL_ID PHONE_MAX_BYTES PhoneArgs PhoneCode PhoneGrants PhoneOp PhoneReply PhoneRequest PhoneRow PhoneValue isPhoneName isPhoneReply isPhoneRequest phoneCodes',
   'records.ts': 'TRUNK_CAT_RECORD_ENVELOPE_MAX_JCS_BYTES TRUNK_CAT_ROW_MAX_JCS_BYTES TRUNK_STATE_ENTRY_MAX_JCS_BYTES TRUNK_STATE_PART_ENVELOPE_MAX_JCS_BYTES TRUNK_STATE_PART_MAX_JCS_BYTES TRUNK_SX_EVENT_MAX_ENVELOPE_BYTES TRUNK_SX_EVENT_MAX_PAYLOAD_BYTES TrunkRecordValidation TrunkSchemaErrorCode validateTrunkEnvelope validateTrunkRecord',
   'seq.ts': 'TrunkLinkSequencer TrunkSInput TrunkSequencePort TrunkSequenceSnapshot createTrunkLinkSequencer takeTrunkS',
   'session-files.ts': 'SESSION_EXTENSION_KEYS SESSION_FILE_MAX_BYTES SESSION_FILE_MAX_COUNT SESSION_FILE_PIECE_BYTES SESSION_FILE_REFUSALS SESSION_FILE_TEXT_BYTES SESSION_FILE_TYPES SESSION_IMAGE_MAX_BYTES SessionExtension SessionFilePiece SessionFileRefusal SessionFileReply SessionFileRequest SessionFileResponse SessionFileStart SessionFileType isSessionFileRequest isSessionFileResponse sessionExtension sessionExtensionFits sessionFileId sessionFileName sessionKeys',

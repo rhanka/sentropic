@@ -38,7 +38,7 @@
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 1 — Shared types and vector (W1)**
-  - [ ] Closed bodies and guards in `src/trunk/phone.ts`, vector `tests/workstation/fixtures/phone-v1.json`.
+  - [x] Closed bodies and guards in `src/trunk/phone.ts`, vector `tests/workstation/fixtures/phone-v1.json`.
   - [ ] Tests of the vector and of every shape.
 - [ ] **Lot 2 — Permission of one phone (W2)**
   - [ ] One-use code, stored key, both ceremonies, fingerprint in `status`.
