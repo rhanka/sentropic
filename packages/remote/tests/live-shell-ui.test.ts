@@ -116,7 +116,7 @@ test('should show an inert retry message without redirecting on 503 and network 
 
     const retry = button(fixture.root, copy.retry);
     retry.click();
-    assert.equal(retry.disabled, true);
+    assert.equal(retry.getAttribute('aria-disabled'), 'true', 'busy, and still in the focus order');
     await settleProbe();
     assert.equal(calls(), 2);
     assert.deepEqual(fixture.redirects, []);
