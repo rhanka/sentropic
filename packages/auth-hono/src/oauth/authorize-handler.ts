@@ -174,8 +174,7 @@ export const createOAuthAuthorizeHandler =
         return redirectWithOAuthError(validation.redirectUri, 'consent_required', validation.state, c.req.url, options.issuer);
       }
     } else if (!skipConsent) {
-      const limited = assistant ? options.assistants?.limitAgreement(c, session.user.id) : null;
-      if (limited) return limited;
+
       const sealedState = await sealContinuation(c, options, validation, consentState);
       return c.redirect(appendParams(options.consentUrl, { state: sealedState }, c.req.url), 302);
     }
@@ -377,8 +376,6 @@ const resumeLoginContinuation = async (
     if (codePayload) return issueAuthorizedCode(c, options, codePayload);
   }
 
-  const limited = assistant ? options.assistants?.limitAgreement(c, session.user.id) : null;
-  if (limited) return limited;
   return c.redirect(appendParams(options.consentUrl, { state: sealedState }, c.req.url), 302);
 };
 

@@ -9,6 +9,8 @@ const encode = new TextEncoder();
 const decode = new TextDecoder();
 const codeGrant = 'authorization_code';
 const refreshGrant = 'refresh_token';
+const callbackMarker = '{callback-id}';
+const callbackPlaceholder = 'A'.repeat(22);
 
 export interface AssistantRegistration {
   client_name: string;
@@ -17,7 +19,7 @@ export interface AssistantRegistration {
 }
 
 export const parseAssistantCallback = (value: unknown): URL | null => {
-  if (typeof value !== 'string' || /[\p{White_Space}\p{Cc}\p{Cf}\\#*]/u.test(value)) return null;
+  if (typeof value !== 'string' || /[\p{White_Space}\p{Cc}\p{Cf}\\#*{}]/u.test(value)) return null;
   const authority = /^https?:\/\/([^/?#]+)/u.exec(value)?.[1];
   if (!authority || authority.includes('@')) return null;
   try {
@@ -48,6 +50,16 @@ const normalizeRegistration = (body: Record<string, unknown>): AssistantRegistra
   };
 };
 
+const canonicalCallback = (uri: string): string => {
+  const portless = uri.replace(/^(http:\/\/(?:127\.0\.0\.1|localhost)):\d+/u, '$1');
+  return portless.replace(/^(http:\/\/127\.0\.0\.1\/(?:[A-Za-z0-9_-]+\/)+)[A-Za-z0-9_-]{22}$/u,
+    '$1' + callbackMarker);
+};
+
+const canonicalRegistration = (metadata: AssistantRegistration): AssistantRegistration => ({
+  ...metadata, redirect_uris: [...new Set(metadata.redirect_uris.map(canonicalCallback))].sort(),
+});
+
 const deriveRegistrationKey = async (secret: string): Promise<Uint8Array> => {
   const key = await crypto.subtle.importKey('raw', encode.encode(secret), 'HKDF', false, ['deriveBits']);
   return new Uint8Array(await crypto.subtle.deriveBits({
@@ -61,7 +73,7 @@ export const createAssistantRegistrationCodec = (secret: string) => {
   const signingKey = () => key ??= deriveRegistrationKey(secret);
   return {
     async seal(metadata: AssistantRegistration) {
-      const token = await new CompactSign(encode.encode(JSON.stringify(metadata)))
+      const token = await new CompactSign(encode.encode(JSON.stringify(canonicalRegistration(metadata))))
         .setProtectedHeader({ alg: 'HS256' }).sign(await signingKey());
       return DYNAMIC_CLIENT_PREFIX + token;
     },
@@ -73,8 +85,11 @@ export const createAssistantRegistrationCodec = (secret: string) => {
           algorithms: ['HS256'],
         });
         const parsed = JSON.parse(decode.decode(payload)) as Record<string, unknown>;
-        const metadata = normalizeRegistration(parsed);
-        if (metadata && await this.seal(metadata) === clientId) return metadata;
+        if (!Array.isArray(parsed.redirect_uris)) return null;
+        const metadata = normalizeRegistration({ ...parsed, redirect_uris: parsed.redirect_uris.map(uri =>
+          typeof uri === 'string' && uri.startsWith('http://127.0.0.1/') && uri.endsWith('/' + callbackMarker)
+            ? uri.replace(callbackMarker, callbackPlaceholder) : uri) });
+        if (metadata && await this.seal(metadata) === clientId) return canonicalRegistration(metadata);
       } catch {
         return null;
       }
@@ -94,11 +109,11 @@ export const mountAssistantRegistration = (
   path: string,
   options: {
     codec: ReturnType<typeof createAssistantRegistrationCodec>;
-    allowsCallbacks(uris: readonly string[]): boolean;
     log(clientId: string | null, host: string | null, status: number): void;
     now(): number;
   },
 ) => {
+  // The registration window is independent of sign-in and belongs to this running instance.
   let start = 0;
   let count = 0;
   router.post(path, async (c, next) => {
@@ -120,7 +135,7 @@ export const mountAssistantRegistration = (
       return oauthJsonError(c, 400, 'invalid_client_metadata', 'A JSON object is required.');
     }
     const metadata = normalizeRegistration(body);
-    if (!metadata || !options.allowsCallbacks(metadata.redirect_uris)) {
+    if (!metadata) {
       return oauthJsonError(c, 400, 'invalid_redirect_uri', 'A permitted callback is required.');
     }
     const clientId = await options.codec.seal(metadata);

@@ -86,8 +86,6 @@ export const createOAuthConsentDecisionHandler =
       if (c.req.header('origin') !== consentUrl.origin) {
         return oauthJsonError(c, 403, 'access_denied', 'Approval must come from the consent site.');
       }
-      const limited = options.assistants?.limitAgreement(c, payload.userId, 'decision');
-      if (limited) return limited;
       if (decision === 'deny') {
         await options.assistants?.logAgreement(client.clientId, payload.redirectUri, 403);
         return redirectOrJson(c, appendParams(consentUrl.href, { refused: '1' }, c.req.url));
@@ -96,7 +94,11 @@ export const createOAuthConsentDecisionHandler =
       if (!store.saveAssistantClient || !options.ports.consentStore) {
         return oauthJsonError(c, 503, 'temporarily_unavailable', 'Assistant consent is unavailable.');
       }
-      const stored = await store.saveAssistantClient(client);
+      const product = options.assistants?.product(payload.resource);
+      if (!product) return oauthJsonError(c, 400, 'invalid_target', 'The requested product is unavailable.');
+      const stored = await store.saveAssistantClient({ ...client,
+        allowedScopes: [...new Set([...product.scopes, 'offline_access'])], resourceIndicators: [product.resource],
+      });
       if (!options.assistants?.allowsGrant(stored, payload.resource, payload.scope) ||
           validateRedirectUri(stored, payload.redirectUri)) {
         return oauthJsonError(c, 400, 'invalid_grant', 'The requested product permissions have changed.');

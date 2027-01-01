@@ -101,7 +101,7 @@ const matchesAssistantCallback = (registered: readonly string[], requested: stri
     const entry = withoutPort(uri);
     if (portless === entry) return true;
     if (target.hostname !== '127.0.0.1') return false;
-    const prefix = /^(http:\/\/127\.0\.0\.1\/(?:[A-Za-z0-9_-]+\/)+)[A-Za-z0-9_-]{22}$/u.exec(entry)?.[1];
+    const prefix = isCallbackIdRedirectUri(entry) ? entry.slice(0, -CALLBACK_ID_MARKER.length) : null;
     return Boolean(prefix && portless.startsWith(prefix) && CALLBACK_ID.test(portless.slice(prefix.length)));
   });
 };
