@@ -22,7 +22,9 @@ Keep prepared Remote conversation messages on the installed device across restar
   - `packages/remote/src/ui/chat/session.ts`
   - `packages/remote/src/ui/chat/controls.ts`
   - `packages/remote/src/ui/chat/Conversation.svelte`
+  - `packages/remote/src/ui/chat/Composer.svelte`
   - `packages/remote/src/ui/catalogue/index.ts`
+  - `packages/remote/src/ui/catalogue/view.ts`
   - `packages/remote/src/ui/shell/header.ts`
   - `packages/remote/src/ui/shell/app.ts`
   - `packages/remote/tests/chat-drafts.test.ts`
@@ -31,6 +33,8 @@ Keep prepared Remote conversation messages on the installed device across restar
   - `packages/remote/tests/header-ui.test.ts`
   - `packages/remote/tests/ui-language.test.ts`
   - `packages/remote/tests/kept-messages.test.ts`
+  - `packages/remote/tests/fixtures/ui/site.ts`
+  - `packages/remote/tests/pipeline.test.ts`
   - `packages/remote/tests/browser-gate/kept.browser.ts`
   - `packages/remote/tests/browser-gate/login.browser.ts`
 - **Forbidden Paths (must not change in this branch)**:
@@ -86,7 +90,9 @@ Keep prepared Remote conversation messages on the installed device across restar
   - [x] Add unit tests covering increment 2 and every requirement in `packages/remote/tests/kept-messages.test.ts`, `chat-drafts.test.ts`, `live-shell-ui.test.ts`, `header-ui.test.ts`, and `ui-language.test.ts`.
   - [x] Add `packages/remote/tests/browser-gate/kept.browser.ts`, register it in `login.browser.ts`, and update `packages/remote/equivalence.json`.
 
-- [ ] **Lot 6 — Final validation**
-  - [ ] Verify scope via `harness check scope`.
-  - [ ] Push `feat/remote-kept-message`, open draft PR targeting `feat/pages-kept-comments`, and dispatch CI.
-  - [ ] Write report in `BUILD-2-OUT.md`.
+- [ ] **Lot 6 — Increment 2 review**
+  - [x] Integrate the corrected Pages base.
+  - [x] Bound kept message writes and check restored messages against their thread.
+  - [x] Add regression coverage for draft return and sign-out with unavailable storage.
+  - [x] Address the Pages static, Remote browser, and Remote package test failures from CI run 53135042678.
+  - [ ] Push `feat/remote-kept-message`, dispatch CI and write `FIX-3-OUT.md`.

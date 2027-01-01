@@ -122,6 +122,17 @@ export async function arrivedInThread(messages: readonly Message[], restored: Re
   return false;
 }
 
+/** Check a restored text again only when the thread or the restored record changes. */
+export function restoredArrivalCheck() {
+  let last: { record: RestoredLeft; messages: readonly { key: string; version: string }[] } | undefined;
+  return (messages: readonly Message[], record: RestoredLeft) => {
+    if (last?.record === record && last.messages.length === messages.length &&
+        last.messages.every(({ key, version }, index) => key === messages[index].key && version === messages[index].version)) return;
+    const check = last = { record, messages: messages.map(({ key, version }) => ({ key, version })) };
+    return arrivedInThread(messages, record).then((arrived) => last === check && arrived);
+  };
+}
+
 /** A matching value alone cannot distinguish an append from a replacement with the same opening words. */
 export function draftInput() {
   let append: { type: string; value: string } | undefined;
@@ -377,23 +388,23 @@ export function draftBook(
         else void ensureDigest(one, false).then((d) => store.settle(d, outcome, remainingText, title(one)));
       },
     };
-    if (store.isActive()) void ensureDigest(one, true);
+    if (store.isActive() && !one.digest) void ensureDigest(one, true);
   };
   return {
-    of(nodeId: string, row: CatalogueRow): Drafts {
+    of(nodeId: string, row: CatalogueRow, digest?: string): Drafts {
       const found = kept.get(key(nodeId, row.sid));
       // The same session can come back with another run or another share: this text was not for it.
       if (found && runOf(found.row) === runOf(row)) { follow(found, row); return found; }
       if (found) {
         giveBack(found);
       }
-      const fresh: Kept = { nodeId, row, named: row, conversation: { text: '' }, terminal: { text: '' } };
+      const fresh: Kept = { nodeId, row, named: row, digest, conversation: { text: '' }, terminal: { text: '' } };
       bind(fresh);
       kept.set(key(nodeId, row.sid), fresh);
       return fresh;
     },
     hydrate(nodeId: string, row: CatalogueRow, record: KeptMessageRecord): boolean {
-      const entry = this.of(nodeId, row) as Kept;
+      const entry = this.of(nodeId, row, record.digest) as Kept;
       entry.digest = record.digest;
       return applyRecord(entry, record);
     },

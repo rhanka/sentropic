@@ -5,7 +5,7 @@ import { commands } from './commands.ts';
 import type { Abilities } from './contract.ts';
 import { controls } from './controls.ts';
 import { reconcileEchoes, retireMissingEchoes } from './delivery.ts';
-import { arrivedInThread, type Draft } from './drafts.ts';
+import { restoredArrivalCheck, type Draft } from './drafts.ts';
 import { conversationFeed } from './feed.ts';
 import type { Message, Permission } from './model.ts';
 import type { FeedState, Fields } from './reader.ts';
@@ -145,16 +145,12 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     else setText(banner, `chat.feed.${state === 'connecting' && !empty ? 'offline' : state}`);
   }
 
-  let restoredCheck: { record: NonNullable<Draft['restoredLeft']>; messages: readonly { key: string; version: string }[] } | undefined;
+  const restoredArrival = restoredArrivalCheck();
   function checkRestored(messages: readonly Message[]) {
     const restored = draft.restoredLeft;
     if (!restored || draft.text !== restored.text) return;
-    const previous = restoredCheck;
-    if (previous?.record === restored && previous.messages.length === messages.length &&
-        previous.messages.every(({ key, version }, index) => key === messages[index].key && version === messages[index].version)) return;
-    const check = restoredCheck = { record: restored, messages: messages.map(({ key, version }) => ({ key, version })) };
-    void arrivedInThread(messages, restored).then((arrived) => {
-      if (disposed || !arrived || check !== restoredCheck) return;
+    void restoredArrival(messages, restored)?.then((arrived) => {
+      if (disposed || !arrived) return;
       if (draft.restoredLeft !== restored || draft.text !== restored.text) return;
       draft.text = '';
       draft.restoredLeft = undefined;

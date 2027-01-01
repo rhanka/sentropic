@@ -101,15 +101,29 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
   notice.append(status, reconnect);
   /** A text whose session closed. It goes to no other one by itself: it says where it comes from, and the person copies it. */
-  function giveBack(text: string, name: string) {
+  const returnedTexts = new Map<string | Promise<string>, HTMLElement>();
+  function giveBack(text: string, name: string, digest?: string | Promise<string>) {
+    if (digest && returnedTexts.has(digest)) return;
+    const store = options.keptDrafts;
     const item = Object.assign(doc.createElement('div'), { className: 'remote-text' });
     const from = item.appendChild(Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' }));
     from.setAttribute('role', 'status');
     setText(from, 'empty.textOf', { name });
+    const dismiss = () => {
+      if (digest) {
+        void Promise.resolve(digest).then((key) => store?.remove(key, text));
+        returnedTexts.delete(digest);
+      }
+      item.remove();
+      syncPane();
+    };
     action(item, 'chat.takeBack', async () => {
-      // The browser can answer late: this item alone is settled, whatever else is there by then.
-      try { await doc.defaultView!.navigator.clipboard.writeText(text); item.remove(); syncPane(); } catch { setText(from, 'empty.textKept', { name }); }
+      if (digest && !store?.isActive()) return;
+      try { await doc.defaultView!.navigator.clipboard.writeText(text); dismiss(); }
+      catch { setText(from, 'empty.textKept', { name }); }
     });
+    action(item, 'empty.dismissText', dismiss);
+    if (digest) returnedTexts.set(digest, item);
     notice.append(item);
   }
   list.prepend(header, notice);
@@ -162,7 +176,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   let cancelReconnect: (() => void) | undefined;
   let announce: ReturnType<typeof setTimeout> | undefined;
   // The site had time to name its workstations. While it holds, it names none.
-  const settle = () => { if (ready && !catalogue.announced && (!lastConnState || serves(lastConnState))) { catalogue.settle(); syncPane(); } };
+  const settle = () => { if (ready && !catalogue.announced && (!lastConnState || serves(lastConnState))) { catalogue.settle(); reconcileKept(); syncPane(); } };
   const awaitNames = () => {
     clearTimeout(announce);
     announce = setTimeout(settle, ANNOUNCE_MS);
@@ -189,21 +203,23 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
   const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
-  const drafts = draftBook((text, from) => giveBack(text, catalogue.source(from)), {
+  const drafts = draftBook((text, from, digest) => giveBack(text, catalogue.source(from), digest), {
     kept: options.keptDrafts,
     titleOf: (from) => catalogue.source(from),
     onHydrate: () => { chat?.changed(); },
   });
-  const liveRows = new Map<string, Map<string, CatalogueRow>>();
-  const stagedRows = new Map<string, Map<string, CatalogueRow>>();
+  const rowDigests = new WeakMap<CatalogueRow, Promise<string>>();
   let reconcileSeq = 0;
   function reconcileKept() {
     const store = options.keptDrafts;
-    if (!store?.isActive() || !store.list().length) return;
     const seq = ++reconcileSeq;
-    const entries = [...liveRows.entries()].flatMap(([nodeId, rows]) => [...rows.values()].map((row) => ({ nodeId, row })));
-    const allWhole = liveRows.size > 0 && [...liveRows.keys()].every((nodeId) => catalogue.whole(nodeId));
-    void Promise.all(entries.map(async ({ nodeId, row }) => ({ nodeId, row, digest: await sessionDigest(nodeId, row) })))
+    if (!store?.isActive() || !store.list().length) return;
+    const { rows, complete } = catalogue.keptRows();
+    void Promise.all(rows.map(async ({ nodeId, row }) => {
+      let digest = rowDigests.get(row);
+      if (!digest) rowDigests.set(row, digest = sessionDigest(nodeId, row));
+      return { nodeId, row, digest: await digest };
+    }))
       .then((resolved) => {
         if (disposed || seq !== reconcileSeq || !store.isActive()) return;
         const byDigest = new Map(resolved.map((entry) => [entry.digest, entry]));
@@ -212,10 +228,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         for (const record of store.list()) {
           const match = byDigest.get(record.digest);
           if (match) {
+            const notice = returnedTexts.get(record.digest);
+            if (notice) { notice.remove(); returnedTexts.delete(record.digest); returned = true; }
             if (drafts.hydrate(match.nodeId, match.row, record)) hydrated = true;
-          } else if (allWhole) {
-            store.remove(record.digest);
-            giveBack(record.text, record.title || t(doc, 'sessions.unnamed'));
+          } else if (complete && !returnedTexts.has(record.digest)) {
+            giveBack(record.text, record.title || t(doc, 'sessions.unnamed'), record.digest);
             returned = true;
           }
         }
@@ -480,6 +497,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   function disconnect(closeCode?: number) {
     scope++;
     ready = false;
+    reconcileSeq++;
     clearTimeout(announce);
     clearReconnect();
     const previous = connection;
@@ -518,10 +536,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       stopAt = undefined;
       left = undefined;
       drafts.clear();
-      liveRows.clear();
-      stagedRows.clear();
       closeTerminal();
       phone.clear();
+      returnedTexts.clear();
       for (const item of notice.querySelectorAll('.remote-text')) item.remove();
       catalogue.clear(false);
       if (row) previous?.send({ t: 'term.close', ch: row.ch, sid: row.sid });
@@ -639,21 +656,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             else active?.receive(frame);
           } else if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
             if (!catalogue.receive(frame)) return disconnect();
-            if (frame.t === 'cat.snapshot.part') {
-              const rows = frame.part === 0 ? new Map<string, CatalogueRow>() : (stagedRows.get(frame.nodeId) ?? new Map<string, CatalogueRow>());
-              for (const row of frame.rows) rows.set(row.sid, row);
-              stagedRows.set(frame.nodeId, rows);
-            } else {
-              if (frame.t === 'cat.snapshot.end') {
-                const next = stagedRows.get(frame.nodeId) ?? new Map<string, CatalogueRow>();
-                stagedRows.delete(frame.nodeId);
-                if (!frame.offline || !liveRows.has(frame.nodeId)) liveRows.set(frame.nodeId, next);
-              } else {
-                const rows = new Map(liveRows.get(frame.nodeId) ?? []);
-                for (const id of frame.removes) rows.delete(id);
-                for (const row of frame.upserts) rows.set(row.sid, row);
-                liveRows.set(frame.nodeId, rows);
-              }
+            if (frame.t === 'cat.snapshot.part') reconcileSeq++;
+            else {
               if (activeRow?.nodeId === frame.nodeId && catalogue.away(frame.nodeId)) {
                 // An empty list without a workstation says nothing about the session.
                 active?.hold();
@@ -718,6 +722,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     hasWaitingText() { return drafts.hasWaiting(); },
     clearDrafts() {
       drafts.clear();
+      if (activeRow) closeTerminal(false);
+      returnedTexts.clear();
       for (const item of notice.querySelectorAll('.remote-text')) item.remove();
       syncPane();
     },

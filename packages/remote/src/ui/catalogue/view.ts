@@ -285,6 +285,13 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
       const slice = published.get(nodeId);
       return !!slice && !slice.offline && !slice.omitted && slice.rows.size > 0;
     },
+    keptRows() {
+      const live = [...published].filter(([, slice]) => !slice.offline);
+      return {
+        rows: live.flatMap(([nodeId, slice]) => [...slice.rows.values()].map((row) => ({ nodeId, row }))),
+        complete: phase === 'announced' && !pending.size && live.every(([, slice]) => !slice.omitted),
+      };
+    },
     row(nodeId: string, sid: string) { return published.get(nodeId)?.rows.get(sid); },
     /** This session, else the open one, else the first one. */
     focus(nodeId?: string, sid?: string) { return pane.focusSession(nodeId !== undefined && sid !== undefined ? idOf(nodeId, sid) : undefined); },

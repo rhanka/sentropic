@@ -77,6 +77,7 @@ export const messages = {
   'account.signOut': { en: 'Sign out', fr: 'Se déconnecter' },
   'account.signOutFailed': { en: 'Sign-out failed. Try again.', fr: 'Échec de la déconnexion. Réessaie.' },
   'account.signOutPendingText': { en: 'Your unsent text will be erased.', fr: 'Ton texte non envoyé sera effacé.' },
+  'account.eraseFailed': { en: 'Copies not erased. Try again.', fr: 'Copies non effacées. Réessaie.' },
   'account.signOutOffline': {
     en: 'Copies erased. Sign-out will finish when the app is online.',
     fr: 'Copies effacées. La déconnexion finira quand l’app sera en ligne.',
@@ -327,6 +328,7 @@ export const messages = {
   // Empty page
   'empty.resuming': { en: 'The site resumes by itself.', fr: 'Le site reprend seul.' },
   'empty.none': { en: 'No workstation connected.', fr: 'Aucun poste connecté.' },
+  'empty.dismissText': { en: 'Dismiss', fr: 'Fermer' },
   'empty.textOf': { en: 'Text written for “{name}”', fr: 'Texte écrit pour «\u00a0{name}\u00a0»' },
   'empty.textKept': { en: 'Could not copy the text written for “{name}”.', fr: 'Impossible de copier le texte écrit pour «\u00a0{name}\u00a0».' },
   'empty.select': { en: 'Select a session', fr: 'Sélectionner une session' },
