@@ -93,7 +93,7 @@ const TIER_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /** `wss` host[:port] with a path: no query, no fragment, no userinfo, no scheme case tricks. */
 const WSS_ENDPOINT =
-  /^wss:\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?\/[A-Za-z0-9._~\-/]*$/;
+  /^wss:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9.])?|\[[A-Fa-f0-9:.]+\])(?::[0-9]{1,5})?\/[A-Za-z0-9._~\-/]*$/;
 
 /** The tier the workstation is enrolled for, as the enrolment recorded it. */
 export interface RemoteUpTier {
@@ -136,7 +136,7 @@ export function validateRemoteUpEndpoints(input: {
       message: `${REMOTE_UP_ENROLMENT_ENV.tenantId} is not a tier identifier: ${JSON.stringify(input.tenantId)}`
     };
   }
-  if (!WSS_ENDPOINT.test(input.endpoint)) {
+  if (!WSS_ENDPOINT.test(input.endpoint) || !URL.canParse(input.endpoint)) {
     return {
       ok: false,
       reason: "endpoint-not-trusted",

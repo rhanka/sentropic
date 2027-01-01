@@ -129,6 +129,7 @@ export interface AuthorityFixture {
 }
 
 export const makeAuthority = async (options: {
+  readonly binding?: { readonly meshId: string; readonly endpoint: string };
   readonly sharedStore?: Awaited<ReturnType<typeof makeStore>>;
   readonly siteClient?: 'remote' | 'pages';
   readonly audit?: EnrolmentAuditPort;
@@ -186,7 +187,7 @@ export const makeAuthority = async (options: {
   };
   const authority = new EnrolmentAuthority({
     store: authorityStore,
-    binding: BINDING,
+    binding: options.binding ?? BINDING,
     config,
     siteClient: options.siteClient ?? 'remote',
     ownerClientId: options.ownerClientId ?? SITE_CLIENT_ID,
