@@ -1,8 +1,60 @@
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
+import { CLOCK_SKEW_MS, type KeptGuard, type KeptStore } from '../../../../site-header/src/kept.ts';
 import { titled } from '../catalogue/naming.ts';
 import type { SessionRow } from '../catalogue/naming.ts';
 import type { Delivery } from './delivery.ts';
 import type { DraftFile, FileReason } from './files.ts';
+import type { Message } from './model.ts';
+
+export const REMOTE_PENDING_SIGNOUT_KEY = 'sentropic:remote:pending-signout';
+export const REMOTE_DRAFT_PREFIX = 'remote-draft:';
+export const REMOTE_DRAFT_MAX_BYTES = 8192;
+export const REMOTE_DRAFT_MAX_SESSIONS = 20;
+export const REMOTE_DRAFT_EXPIRE_MS = 30 * 24 * 60 * 60 * 1000;
+export const REMOTE_DRAFT_DEBOUNCE_MS = 500;
+
+const utf8 = new TextEncoder();
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', utf8.encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+export async function remotePersonMark(tenantId: string, userId: string): Promise<string> {
+  return (await sha256Hex('remote-person/v1:' + JSON.stringify([tenantId, userId]))).slice(0, 16);
+}
+export function sessionDigest(
+  nodeId: string,
+  row: Pick<CatalogueRow, 'sid' | 'generation' | 'incarnation' | 'shareRevision'>,
+): Promise<string> {
+  return sha256Hex(JSON.stringify([
+    'remote-session/v1', nodeId, row.sid, row.generation ?? null, row.incarnation ?? null, row.shareRevision ?? null,
+  ]));
+}
+export async function messageKeyDigest(key: string): Promise<string> {
+  return (await sha256Hex('remote-turn/v1:' + key)).slice(0, 16);
+}
+
+export interface KeptMessageRecord {
+  readonly digest: string;
+  readonly text: string;
+  readonly title: string;
+  readonly updatedAt: number;
+  readonly state: 'draft' | 'left';
+  readonly leftAt?: number;
+  readonly afterDigest?: string;
+  readonly wasEmpty?: boolean;
+  readonly windowId: string;
+}
+export interface RestoredLeft {
+  readonly text: string;
+  readonly leftAt: number;
+  readonly afterDigest?: string;
+  readonly wasEmpty?: boolean;
+}
+export interface DraftPersistence {
+  edited(text: string): void;
+  markLeft(text: string, afterKey?: string, wasEmpty?: boolean): Promise<boolean> | undefined;
+  settled(outcome: 'applied' | 'refused' | 'cleared', remainingText: string): void;
+}
 
 /** A text that left, or that waits for control: until its end is known the field holds it alone, and nobody changes it. */
 export interface Sent {
@@ -26,10 +78,54 @@ export interface Draft {
   /** The person took back a text that may have arrived: it is said until a text arrives. */
   unsure?: boolean;
   deliveries?: Delivery[];
+  /** A kept draft restored after restart; cleared on first edit or send. */
+  restoredDraft?: string;
+  /** A text marked left before restart; stays until confirmed in the thread, edited, or sent. */
+  restoredLeft?: RestoredLeft;
+  /** Persistence hooks bound only to conversation drafts. */
+  kept?: DraftPersistence;
 }
 export interface Drafts { readonly conversation: Draft; readonly terminal: Draft }
 /** The session of these texts: its last row, and the last one that gave it a title. */
-interface Kept extends Drafts { readonly nodeId: string; row: SessionRow; named: SessionRow }
+interface Kept extends Drafts {
+  readonly nodeId: string;
+  row: SessionRow;
+  named: SessionRow;
+  digest?: string;
+  digestPromise?: Promise<string>;
+}
+
+const userTextOf = (message: Message): string | undefined => {
+  if (message.role !== 'user' || message.blocks.some((block) => block.type === 'text' && block.cut)) return undefined;
+  return message.blocks.map((block) => (block.type === 'text' ? block.text : '')).join('').trim();
+};
+
+/** Checks whether a restored left message already appears in the live thread after its send moment. */
+export async function arrivedInThread(messages: readonly Message[], restored: RestoredLeft): Promise<boolean> {
+  const want = restored.text.trim();
+  if (!want) return false;
+  let start = 0;
+  let anchored = false;
+  if (restored.afterDigest) {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      if (await messageKeyDigest(messages[index].key) === restored.afterDigest) {
+        start = index + 1;
+        anchored = true;
+        break;
+      }
+    }
+  }
+  for (let index = start; index < messages.length; index++) {
+    const message = messages[index];
+    if (userTextOf(message) !== want) continue;
+    if (anchored || restored.wasEmpty) {
+      if (message.createdAt === undefined || message.createdAt >= restored.leftAt - CLOCK_SKEW_MS) return true;
+    } else if (message.createdAt !== undefined && message.createdAt >= restored.leftAt) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** A matching value alone cannot distinguish an append from a replacement with the same opening words. */
 export function draftInput() {

@@ -76,6 +76,11 @@ export const messages = {
   'account.menu': { en: 'Account', fr: 'Compte' },
   'account.signOut': { en: 'Sign out', fr: 'Se déconnecter' },
   'account.signOutFailed': { en: 'Sign-out failed. Try again.', fr: 'Échec de la déconnexion. Réessaie.' },
+  'account.signOutPendingText': { en: 'Your unsent text will be erased.', fr: 'Ton texte non envoyé sera effacé.' },
+  'account.signOutOffline': {
+    en: 'Copies erased. Sign-out will finish when the app is online.',
+    fr: 'Copies effacées. La déconnexion finira quand l’app sera en ligne.',
+  },
   'session.unavailable': { en: 'Your session cannot be verified right now.', fr: 'Impossible de vérifier ta session pour le moment.' },
   'session.checking': { en: 'Checking your session…', fr: 'Vérification de la session…' },
   'session.retry': { en: 'Try again', fr: 'Réessayer' },
@@ -618,6 +623,14 @@ export const messages = {
   'chat.delivery.unconfirmed': { en: 'Unconfirmed', fr: 'Non confirmé' },
   'chat.applied': { en: 'Confirmed by the workstation.', fr: 'Confirmation reçue du poste.' },
   'chat.invalid': { en: 'Use plain text up to 8 KiB.', fr: 'Utilise du texte simple, de 8 Kio au plus.' },
+  'chat.keptReady': {
+    en: 'Message ready for “{name}”. Read it, then tap Send.',
+    fr: 'Message prêt pour «\u00a0{name}\u00a0». Relis-le, puis touche Envoyer.',
+  },
+  'chat.mayHaveArrived': {
+    en: 'May have arrived. Check before sending again.',
+    fr: 'Peut-être arrivé. Vérifie avant de renvoyer.',
+  },
 
   // Enrolment of a workstation
   'enrol.title': { en: 'Enroll this workstation', fr: 'Inscrire ce poste' },
