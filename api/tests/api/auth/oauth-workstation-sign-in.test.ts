@@ -86,7 +86,8 @@ it('refuses another callback, another resource, a wrong scope and a missing or w
     expect(location.origin + location.pathname).toBe(callback(41001));
     expect(location.searchParams.get('error')).toBe(error);
   }
-  for (const proof of [{}, { code_verifier: randomBytes(32).toString('base64url') }]) {
+  const proofs: Record<string, string>[] = [{}, { code_verifier: randomBytes(32).toString('base64url') }];
+  for (const proof of proofs) {
     const refused = await exchange(41001, await codeFor(41001), proof);
     expect(refused.status).toBe(400);
     expect(await refused.json()).not.toHaveProperty('access_token');
