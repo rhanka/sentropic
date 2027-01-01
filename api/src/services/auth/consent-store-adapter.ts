@@ -1,7 +1,7 @@
 import { hasOfflineCoverage, type AuthHonoConsentGrant, type AuthHonoConsentStorePort, type OAuthConnectionsStore } from '@sentropic/auth-hono';
 import { IdentityCustodyErrorV1, oauthTenantStoreV1 } from '@sentropic/cluster-mesh';
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, sql, type SQL } from 'drizzle-orm';
 
 import { authorizationCodes, oauthClients, oauthConsents, oauthRefreshTokens } from '../../db/schema';
 import { bindCmAppDatabase, runCmIdentityWrite, type CmIdentityTransaction } from '../identity/cm-transaction';
@@ -88,9 +88,9 @@ export const createConsentStoreAdapter = (
         .limit(1);
       if (!row || !row.scopes.some(scope => scope.startsWith(evidencePrefix))) return row ?? null;
       const evidence = readEvidence(row.scopes);
-      if (resource === undefined) return { ...row, scopes: evidence.flatMap(item => item.scopes) };
       const agreement = evidence.find(item => item.resource === resource);
-      return agreement ? { ...row, scopes: agreement.scopes } : null;
+      if (agreement && !agreement.agreedAt) return null;
+      return { ...row, scopes: agreement?.scopes ?? plainScopes(row.scopes) };
     },
 
     async saveGrant(userId, clientId, scopes, tenantId, offline, agreement): Promise<void> {
@@ -116,7 +116,7 @@ export const createConsentStoreAdapter = (
         const previous = live && existing ? await agreements(tx, existing) : [];
         const same = previous.find(item => item.resource === agreement.resource);
         const agreedScopes = [...new Set([...(same?.scopes ?? []), ...scopes])];
-        const tracked = oldScopes.some(scope => scope.startsWith(evidencePrefix));
+        const tracked = readEvidence(oldScopes).length > 0;
         if (!tracked || !same || same.returnUris[0] !== agreement.redirectUri || agreedScopes.length !== same.scopes.length) {
           merged.push(...(tracked ? [] : previous.map(encodeEvidence)),
             encodeEvidence({ resource: agreement.resource, returnUris: [agreement.redirectUri],
@@ -168,28 +168,49 @@ interface AgreementEvidence {
   agreedAt: string;
 }
 const encodeEvidence = (item: AgreementEvidence): string => evidencePrefix + JSON.stringify(item);
+const plainScopes = (scopes: string[]) => scopes.filter(scope => !scope.startsWith(evidencePrefix));
 const readEvidence = (scopes: string[]): AgreementEvidence[] => {
   const latest = new Map<string | null, AgreementEvidence>();
   for (const scope of scopes.filter(value => value.startsWith(evidencePrefix))) {
-    const item = JSON.parse(scope.slice(evidencePrefix.length)) as AgreementEvidence;
-    latest.set(item.resource, item);
+    try {
+      const item = JSON.parse(scope.slice(evidencePrefix.length)) as AgreementEvidence | null;
+      if (item && (item.resource === null || typeof item.resource === 'string') &&
+          typeof item.agreedAt === 'string' && Array.isArray(item.returnUris) && Array.isArray(item.scopes) &&
+          [...item.returnUris, ...item.scopes].every(value => typeof value === 'string')) {
+        latest.set(item.resource, item);
+      }
+    } catch {
+      continue;
+    }
   }
-  return [...latest.values()].filter(item => item.agreedAt);
+  return [...latest.values()];
 };
 
 const codeResource = sql<string | null>`(${authorizationCodes.payload} ->> 'resource')`;
 const agreements = async (db: ReturnType<typeof bindCmAppDatabase>, row: ConsentRow): Promise<AgreementEvidence[]> => {
   const stored = readEvidence(row.scopes);
-  if (stored.length) return stored;
+  if (stored.length) return stored.filter(item => item.agreedAt);
   const [client] = await db.select().from(oauthClients).where(eq(oauthClients.clientId, row.clientId));
-  const [code] = await db.select({ resource: codeResource, uri: authorizationCodes.redirectUri })
+  const now = new Date();
+  const codes = await db.select({ resource: codeResource, uri: authorizationCodes.redirectUri })
     .from(authorizationCodes).where(and(eq(authorizationCodes.userId, row.userId),
-      eq(authorizationCodes.clientId, row.clientId), sql`${authorizationCodes.tenantId} IS NOT DISTINCT FROM ${row.tenantId}`))
-    .orderBy(desc(authorizationCodes.createdAt)).limit(1);
-  const resource = row.defaultAudienceApproved ? null :
-    row.approvedResources[0] ?? (code ? code.resource : client?.resourceIndicators?.[0]) ?? null;
-  return [{ resource, scopes: row.scopes, agreedAt: row.updatedAt.toISOString(),
-    returnUris: code && code.resource === resource ? [code.uri] : client?.redirectUris ?? [] }];
+      eq(authorizationCodes.clientId, row.clientId), sql`${authorizationCodes.tenantId} IS NOT DISTINCT FROM ${row.tenantId}`,
+      isNull(authorizationCodes.usedAt), gt(authorizationCodes.expiresAt, now)));
+  const renewals = await db.select({ resource: oauthRefreshTokens.resource }).from(oauthRefreshTokens)
+    .where(and(eq(oauthRefreshTokens.userId, row.userId), eq(oauthRefreshTokens.clientId, row.clientId),
+      sql`${oauthRefreshTokens.tenantId} IS NOT DISTINCT FROM ${row.tenantId}`,
+      isNull(oauthRefreshTokens.revokedAt), isNull(oauthRefreshTokens.consumedAt),
+      gt(oauthRefreshTokens.expiresAt, now), gt(oauthRefreshTokens.familyExpiresAt, now)));
+  const resources = new Set([...codes, ...renewals].map(item => item.resource));
+  for (const resource of row.approvedResources) resources.add(resource);
+  if (row.defaultAudienceApproved) resources.add(null);
+  if (!resources.size) resources.add(client?.resourceIndicators?.[0] ?? null);
+  const scopes = plainScopes(row.scopes);
+  const agreedAt = row.updatedAt.toISOString();
+  return [...resources].map(resource => {
+    const uris = codes.filter(code => code.resource === resource).map(code => code.uri);
+    return { resource, scopes, agreedAt, returnUris: uris.length ? [...new Set(uris)] : client?.redirectUris ?? [] };
+  });
 };
 
 export const createOAuthConnectionsStore = (tx: CmIdentityTransaction): OAuthConnectionsStore => {
@@ -208,16 +229,18 @@ export const createOAuthConnectionsStore = (tx: CmIdentityTransaction): OAuthCon
         if (id !== key.client) continue;
         const items = await agreements(db, grant);
         if (!items.some(item => item.resource === key.resource)) continue;
-        const remaining = items.filter(item => item.resource !== key.resource);
+        const tracked = readEvidence(grant.scopes).length > 0;
+        const remaining = tracked ? items.filter(item => item.resource !== key.resource) : [];
         const filter = grantFilter(userId, grant.clientId, grant.tenantId);
         await lockOAuthRefresh(db, { userId, clientId: grant.clientId });
         await db.delete(authorizationCodes).where(and(eq(authorizationCodes.userId, userId),
           eq(authorizationCodes.clientId, grant.clientId), sql`${authorizationCodes.tenantId} IS NOT DISTINCT FROM ${grant.tenantId}`,
-          sql`${codeResource} IS NOT DISTINCT FROM ${key.resource}`));
+          tracked ? sql`${codeResource} IS NOT DISTINCT FROM ${key.resource}` : undefined));
         await db.update(oauthRefreshTokens).set({ revokedAt: new Date(), revokedReason: 'consent_revoked' })
           .where(and(eq(oauthRefreshTokens.userId, userId), eq(oauthRefreshTokens.clientId, grant.clientId),
             sql`${oauthRefreshTokens.tenantId} IS NOT DISTINCT FROM ${grant.tenantId}`,
-            sql`${oauthRefreshTokens.resource} IS NOT DISTINCT FROM ${key.resource}`, isNull(oauthRefreshTokens.revokedAt)));
+            tracked ? sql`${oauthRefreshTokens.resource} IS NOT DISTINCT FROM ${key.resource}` : undefined,
+            isNull(oauthRefreshTokens.revokedAt)));
         if (remaining.length) {
           await db.update(oauthConsents).set({ scopes: [...grant.scopes,
             encodeEvidence({ resource: key.resource, agreedAt: '', returnUris: [], scopes: [] }),
