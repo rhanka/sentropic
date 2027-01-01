@@ -48,7 +48,7 @@ async function startStack(t: TestContext, dbName: string) {
     PAGES_V1_S3_READER_ACCESS_KEY: 'reader', PAGES_V1_S3_READER_SECRET_KEY: 'reader-secret',
     SESSION_ENCRYPTION_KEY: '01'.repeat(32), READER_TICKET_HMAC_KEY: '02'.repeat(32),
     ADMIN_EMAILS: 'admin@example.test', PAGES_ARTIFACTS: 'on', PAGES_COMMENTS: 'on',
-    DATABASE_URL: dbUrl, ...importEnv, COMMENTS_CURSOR_KEY: '03'.repeat(32),
+    DATABASE_URL: dbUrl, PAGES_SESSION_DATABASE_URL: dbUrl, ...importEnv, COMMENTS_CURSOR_KEY: '03'.repeat(32),
   } });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -331,7 +331,9 @@ test('sign-out while cut empties the store and closes the session at next start;
     const context = page.context();
     await page.close();
     const resumed = await context.newPage();
+    const logoutDone = resumed.waitForResponse((response) => response.url() === `${site}/auth/logout/done`);
     await resumed.goto(`${site}/`);
+    assert.equal((await logoutDone).status(), 302);
     await resumed.getByRole('link', { name: 'Sign in' }).waitFor({ timeout: 20_000 });
     assert.equal(await resumed.evaluate(() => localStorage.getItem('sentropic:pending-signout')), null);
     assert.equal((await call('/auth/me', { headers: { Cookie: commenter } })).status, 401);
