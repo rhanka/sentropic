@@ -25,6 +25,8 @@ export function connectionText(env = process.env) {
     expired: text('The Mistral connection expired. Use /login to reconnect.', 'La connexion à Mistral a expiré. Relancez /login.'),
     refused: text('Mistral refused the connection. Use /login to reconnect.', 'Mistral a refusé la connexion. Relancez /login.'),
     network: text('Network connection lost.', 'Connexion réseau perdue.'), keyRefused: text('Mistral did not accept the key.', 'Mistral a refusé la clé.'),
+    unreadable: text('Mistral returned an unreadable answer. Use /login to reconnect.', 'Mistral a renvoyé une réponse illisible. Relancez /login.'),
+    http: (status: number) => text(`Mistral returned HTTP ${status}. Use /login to reconnect.`, `Mistral a renvoyé HTTP ${status}. Relancez /login.`),
     busy: text('Another request is running. Try again when the answer is finished.', 'Une autre demande est en cours. Réessayez quand la réponse sera terminée.'),
     failed: text('Mistral sign-in could not be completed.', 'La connexion à Mistral a échoué.'),
     savePresent: text('A Mistral connection is saved.', 'Une connexion Mistral est enregistrée.'),

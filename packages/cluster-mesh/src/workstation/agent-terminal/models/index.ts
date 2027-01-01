@@ -29,9 +29,16 @@ async function inventoryAt(url: string, headers: Record<string, string>, source:
     if (response.status === 401 || response.status === 403) {
       throw new KeyRefused(`${source} refused the credentials (HTTP ${response.status}).`);
     }
-    if (!response.ok) throw new ModelProblem(`${TEXTS.modelsUnreadable} ${source} returned HTTP ${response.status}.`);
-    const body = await response.json().catch(() => null) as { data?: unknown } | null;
-    if (!Array.isArray(body?.data)) throw new ModelProblem(`${TEXTS.modelsUnreadable} Invalid response from ${source}.`);
+    if (!response.ok) {
+      throw Object.assign(new ModelProblem(`${TEXTS.modelsUnreadable} ${source} returned HTTP ${response.status}.`), { code: 'http', status: response.status });
+    }
+    const raw = await response.text()
+      .catch(() => { throw Object.assign(new ModelProblem(`${TEXTS.modelsUnreadable} Could not reach ${source}.`), { code: 'network' }); });
+    let body: { data?: unknown } | null = null;
+    try { body = JSON.parse(raw) as { data?: unknown }; } catch { /* handled below */ }
+    if (!Array.isArray(body?.data)) {
+      throw Object.assign(new ModelProblem(`${TEXTS.modelsUnreadable} Invalid response from ${source}.`), { code: 'unreadable' });
+    }
     return body.data;
   } finally {
     clearTimeout(timer);
@@ -105,9 +112,13 @@ export function createModels(options: ModelsOptions): Models {
 export function connectionFailure(error: unknown, words: ReturnType<typeof connectionText>) {
   if (error instanceof KeyRefused) return words.keyRefused;
   if (error === words.cancelled || error === words.expired) return error;
-  const code = (error as { code?: string } | null)?.code;
+  const detail = error as { code?: unknown; status?: unknown } | null;
+  const code = detail?.code;
   if (code === 'CONTROL-BUSY') return words.busy;
-  if (code === 'network' || code === 'expired' || code === 'refused') return words[code];
+  if (code === 'http' && typeof detail?.status === 'number' && Number.isInteger(detail.status) && detail.status >= 100 && detail.status <= 599) {
+    return words.http(detail.status);
+  }
+  if (code === 'network' || code === 'expired' || code === 'refused' || code === 'unreadable') return words[code];
   return words.failed;
 }
 

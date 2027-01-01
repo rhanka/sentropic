@@ -172,6 +172,29 @@ describe('MistralVibeEnrollmentProvider', () => {
     await expect(provider.pollForCompletion(session.enrollmentId, 3))
       .rejects.toThrow(/cancelled/);
   });
+
+  it('classifies HTTP, unreadable, error-status and 410 exchange failures with structured codes', async () => {
+    const startHttp = new MistralVibeEnrollmentProvider({ fetchFn: (async () => new Response('bad gateway', { status: 502 })) as unknown as typeof fetch });
+    await expect(startHttp.start(startInput)).rejects.toMatchObject({ code: 'http', status: 502 });
+    const runPoll = async (reply: (target: string) => Response, expected: object) => {
+      const provider = new MistralVibeEnrollmentProvider({
+        fetchFn: (async (url: unknown) => {
+          const target = String(url);
+          return target === MISTRAL_VIBE_SIGN_IN_URL ? jsonResponse(200, signResponse()) : reply(target);
+        }) as unknown as typeof fetch,
+        sleep: async () => {},
+      });
+      const session = await provider.start(startInput);
+      await expect(provider.pollForCompletion(session.enrollmentId, 2)).rejects.toMatchObject(expected);
+    };
+    await runPoll(() => new Response('not found', { status: 404 }), { code: 'http', status: 404 });
+    await runPoll(() => new Response('unavailable', { status: 503 }), { code: 'http', status: 503 });
+    await runPoll(() => new Response('<html>oops</html>', { status: 200 }), { code: 'unreadable' });
+    await runPoll(() => jsonResponse(200, { status: 'error' }), { code: 'refused' });
+    await runPoll((t) => t.endsWith('/poll') ? jsonResponse(200, { status: 'completed', exchange_token: 'ex_tok' }) : new Response('bad', { status: 502 }), { code: 'http', status: 502 });
+    await runPoll((t) => t.endsWith('/poll') ? jsonResponse(200, { status: 'completed', exchange_token: 'ex_tok' }) : new Response('gone', { status: 410 }), { code: 'expired' });
+    await runPoll((t) => t.endsWith('/poll') ? jsonResponse(200, { status: 'completed', exchange_token: 'ex_tok' }) : jsonResponse(200, {}), { code: 'unreadable' });
+  });
 });
 
 describe('Mistral Vibe seat consumer mapping', () => {
