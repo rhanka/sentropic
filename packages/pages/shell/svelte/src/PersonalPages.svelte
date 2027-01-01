@@ -255,7 +255,7 @@
   {#if account.readOnly}
     <Alert title={$translate('Pages est en lecture seule.', 'Pages is read-only.')} />
   {:else if !account.approved}
-    <Alert title={$translate('Vérifiez votre adresse e-mail pour publier une page.', 'Verify your email address to publish a page.')} />
+    <Alert title={$translate('Vérifie ton adresse e-mail pour publier une page.', 'Verify your email address to publish a page.')} />
   {/if}
   {#if publishedUrl}
     <Alert tone="success" title={$translate('Page publiée.', 'Page published.')}>

@@ -19,6 +19,10 @@
   - [x] `packages/remote/tests/fixtures/portfolio/desk.ts`
   - [x] `package-lock.json`
   - [x] `api/package-lock.json`
+  - [x] `packages/pages/shell/svelte/host.ts`
+  - [x] `packages/pages/shell/svelte/build.mjs`
+  - [x] `packages/pages/shell/svelte/assets/**`
+  - [x] `packages/pages/tests/installability.test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -39,6 +43,8 @@
 - [x] BR1457-EX2. Order Comments publication after Cluster Mesh when both candidates publish, so the widened peer range ships first. Comments-only publications retain their existing gate. The workflow contract tests cover the dependency for joint publication and the independent Comments path. Rollback is reverting the dependency, condition and assertions.
 
 - [x] BR1457-EX3. Add Git to the disposable Remote test images so the wire and page tests use real linked worktrees. Production images keep their current base. Rollback is reverting the test container setup and Git fixture together.
+
+- [x] BR1457-EX4. Join the reviewed installable Pages change so both merge after one test cycle. Adds its shell assets, head and test file. Rollback is a revert of that merge.
 
 ## AI Flaky tests
 
