@@ -4,7 +4,46 @@ import {
   decodeJwtPayload, discoverAuthorizationServer, exchangeAuthorizationCode, expiryOf,
   startLoopbackReceiver, validateAccessTokenClaims,
 } from '../enrolment-client/oauth-pkce.js';
+import { SentropicPublishError } from '../enrolment-client/publish-errors.js';
 import type { RemoteClientProfile } from '../profile/schema.js';
+
+/** The site and its sign-in service do not agree on the workstation client. */
+export class SignInAgreementError extends Error {
+  readonly registration: { readonly issuer: string; readonly clientId: string; readonly resource: string };
+  constructor(registration: SignInAgreementError['registration']) {
+    super('sign-in-agreement');
+    this.name = 'SignInAgreementError';
+    this.registration = registration;
+  }
+}
+
+/**
+ * Ask the sign-in service for this exact authorization before a person opens it. The redirect is read, never
+ * followed. The request carries no session, so its state and PKCE values stay valid for the person.
+ */
+async function checkAgreement(
+  fetchImpl: typeof fetch, address: string, redirectUri: string, registration: SignInAgreementError['registration'],
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetchImpl(address, { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
+  } catch {
+    throw new SentropicPublishError('discovery', 'authorization: the request failed (network error or timeout)');
+  }
+  await response.body?.cancel().catch(() => undefined);
+  const { status } = response;
+  if (status >= 500) throw new SentropicPublishError('discovery', `authorization: network error (status ${status})`);
+  if (status === 400) throw new SignInAgreementError(registration);
+  // A service may also show its sign-in page at the authorization address itself.
+  if (status === 200) return;
+  const location = response.headers.get('location');
+  const target = status >= 300 && status < 400 && location && URL.canParse(location, address) ? new URL(location, address) : undefined;
+  if (target?.origin === new URL(registration.issuer).origin) return;
+  if (target && target.origin + target.pathname === redirectUri && target.searchParams.has('error')) {
+    throw new SignInAgreementError(registration);
+  }
+  throw new SentropicPublishError('discovery', `authorization: unexpected answer (status ${status})`);
+}
 
 export async function signIn(
   profile: RemoteClientProfile,
@@ -38,6 +77,7 @@ export async function signIn(
       authorizeUrl: meta.authorizationEndpoint, clientId: profile.oauthClientId, redirectUri: receiver.redirectUri,
       scope: profile.scopes.join(' '), resource: profile.audience,
     }, pkceS256(), state);
+    await checkAgreement(fetchImpl, request.url, receiver.redirectUri, expected);
     showAddress(request.url);
     const pasted = options.readPhoneCallback?.(prompt.signal).then(async value => {
       const text = value.trim();

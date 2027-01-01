@@ -110,6 +110,9 @@ describe('phone paste address check', () => {
       if (url.includes('/.well-known/oauth-authorization-server')) {
         return Response.json(discoveryDoc);
       }
+      if (url.startsWith(issuer + '/authorize?')) {
+        return new Response(null, { status: 302, headers: { location: issuer + '/auth/login' } });
+      }
       if (url.includes('/token')) {
         return Response.json({ access_token: accessToken(), token_type: 'Bearer', expires_in: 300 });
       }

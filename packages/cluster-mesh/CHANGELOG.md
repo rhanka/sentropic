@@ -6,6 +6,7 @@
 - The command refuses to replace the link to another site without `--replace` and a typed agreement. Running it again renews the link. A refused or unfinished enrolment keeps the present one.
 - `h2a remote up`, the automatic start and `cluster-mesh remote run` read this link. `h2a remote down` comes before a new enrolment.
 - A site that publishes a workstation profile asks for the sign-in of the workstation. Update the site before the workstation.
+- Before it shows a sign-in address, the command asks the sign-in service whether it accepts this workstation. If not, it shows no address and gives the client, the resource and the sign-in service to tell the operator, in English and French.
 - The `comments` and `feedbacks` modules accept cluster-mesh 0.62.
 
 ## 0.61.1

@@ -1,6 +1,7 @@
 import { RemoteProfileError } from '../profile/schema.js';
 import { SentropicPublishError } from '../enrolment-client/publish-errors.js';
 import { LockTimeoutError } from '../shared/locks.js';
+import { SignInAgreementError } from './sign-in.js';
 
 const messages: Record<string, readonly [string, string]> = {
   'terminal-required': ['Enrollment requires an interactive terminal.', 'L’inscription exige un terminal interactif.'],
@@ -53,6 +54,13 @@ export function enrollmentFailure(error: unknown, fr: boolean): string {
   if (error instanceof LockTimeoutError) {
     return pick('Another enrollment is running for this workstation.',
       'Une autre inscription est en cours pour ce poste de travail.');
+  }
+  if (error instanceof SignInAgreementError) {
+    const { clientId, resource, issuer } = error.registration;
+    return pick(
+      `The site and its sign-in service do not agree on this workstation. Call the operator with these values: client ${clientId}, resource ${resource}, sign-in service ${issuer}.`,
+      `Le site et son service de connexion ne s’accordent pas sur ce poste de travail. Appelez l’opérateur avec ces valeurs : client ${clientId}, ressource ${resource}, service de connexion ${issuer}.`,
+    );
   }
   const key = error instanceof RemoteProfileError ? error.reason : (error as NodeJS.ErrnoException | null)?.code ?? message;
   const known = Object.hasOwn(messages, key) ? messages[key] : undefined;
