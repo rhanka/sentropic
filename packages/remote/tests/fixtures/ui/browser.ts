@@ -153,10 +153,16 @@ export async function assertCspCleanHtml(
     }
     const links = [...doc.querySelectorAll('link')];
     for (const link of links) {
-      assert.equal(link.getAttribute('rel'), 'stylesheet', 'Unexpected <link rel>');
+      const rel = link.getAttribute('rel');
+      assert.ok(rel === 'stylesheet' || rel === 'manifest' || rel === 'apple-touch-icon', `Unexpected <link rel>: ${rel}`);
+      const href = link.getAttribute('href');
+      assert.ok(href && /^\/assets\/[\w.-]+(?:\?v=[a-f0-9]{16})?$/u.test(href), `Unexpected <link href>: ${href}`);
+      const parsed = new URL(href, 'https://remote.example/');
+      assert.equal(parsed.origin, 'https://remote.example', `Cross-origin <link href>: ${href}`);
+      assert.ok(parsed.pathname.startsWith('/assets/') && parsed.pathname !== '/assets/', `Non-asset <link href>: ${href}`);
     }
     assert.deepEqual(
-      links.map((el) => assetPath(el.getAttribute('href'))),
+      links.filter((el) => el.getAttribute('rel') === 'stylesheet').map((el) => assetPath(el.getAttribute('href'))),
       [...expected.stylesheets],
       'Unexpected stylesheet <link href> list',
     );

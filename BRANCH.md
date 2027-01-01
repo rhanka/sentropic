@@ -77,5 +77,5 @@
   - [ ] Preproduction owner UAT: open Pages, register an assistant, accept and list pages.
 - [ ] **Lot 2 — Release and GitHub validation**
   - [ ] Update versions, changelogs and lock and packaging pins.
-  - [ ] Check changed JavaScript and TypeScript syntax and run the harness scope gate.
+  - [x] Check changed JavaScript and TypeScript syntax and run the harness scope gate.
   - [ ] Open a draft pull request and inspect auth-hono, auth-ui, API and sign-in site CI.

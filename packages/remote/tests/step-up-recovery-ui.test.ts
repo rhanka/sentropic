@@ -696,6 +696,39 @@ test('should keep the blocked-popup recovery fallback across re-renders and reop
   assert.equal(h.calls.filter((call) => call.url === '/api/v1/reactivate').length, 1, 'the poll started once, from the held challenge');
 });
 
+/** The page runs installed: only the standalone display mode answers true, every other query is the window's own. */
+function installed(h: ReturnType<typeof harness>, matches = true) {
+  const orig = h.fixture.window.matchMedia.bind(h.fixture.window);
+  h.fixture.window.matchMedia = ((query: string) => query === '(display-mode: standalone)'
+    ? { media: query, matches, addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList
+    : orig(query)) as typeof h.fixture.window.matchMedia;
+}
+
+test('should add the browser sentence to a blocked window in the installed app', async (t) => {
+  const h = harness({ popupOpens: false });
+  installed(h);
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  h.fixture.sockets[0].emit(connState(killed));
+  button(h.fixture.root, recoveryButtonLabels.reactivate).click();
+  assert.equal(h.popups.length, 0, 'window.open returned null');
+  const notice = h.fixture.root.querySelector('.st-alert__message')!.textContent!;
+  assert.equal(notice, `Reopening. ${messages['stepUp.popupBlocked'].en} ${messages['stepUp.useBrowser'].en}`);
+});
+
+test('should not add the browser sentence to a blocked window in a browser tab', async (t) => {
+  const h = harness({ popupOpens: false });
+  installed(h, false);
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  h.fixture.sockets[0].emit(connState(killed));
+  button(h.fixture.root, recoveryButtonLabels.reactivate).click();
+  assert.equal(h.popups.length, 0, 'window.open returned null');
+  const notice = h.fixture.root.querySelector('.st-alert__message')!.textContent!;
+  assert.equal(notice, `Reopening. ${messages['stepUp.popupBlocked'].en}`);
+  assert.equal(notice.includes(messages['stepUp.useBrowser'].en), false);
+});
+
 test('should end the wait at once when a recovery is refused, and ignore the answer to anything else', async (t) => {
   const h = harness();
   const shell = await mountShell(h);

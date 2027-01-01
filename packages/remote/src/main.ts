@@ -89,6 +89,7 @@ const contentTypes: Readonly<Record<string, string>> = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
   '.ico': 'image/x-icon',
 };
 
@@ -369,10 +370,11 @@ export function buildContentSecurityPolicy(publicOrigin: string): string {
     "img-src 'self' data: blob:",
     `connect-src 'self' wss://${host}`,
     "frame-ancestors 'none'",
+    "manifest-src 'self'",
   ].join('; ');
 }
 
-function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteLogin: SiteLoginAdapter): void {
+export function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteLogin: SiteLoginAdapter): void {
   const rootDir = resolve(uiDistDir);
   const csp = buildContentSecurityPolicy(publicOrigin);
 

@@ -93,7 +93,20 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
     } else {
       const left = x+Math.min(60,width/2), top = y+height/2;
       if (touch) await page.touchscreen.tap(left,top);
-      else await page.mouse.click(left,top);
+      else {
+        if (kind === 'text') {
+          // Wait for the newly armed text tool to answer with a visible hover before clicking.
+          let error: unknown, armed = false;
+          const ready = page.locator('.review-marks rect').waitFor()
+            .then(() => { armed = true; }, (e: unknown) => { error = e; armed = true; });
+          for (let step = 0; !armed; step++) {
+            await page.mouse.move(left + (step & 1), top);
+            if (!armed) await Promise.race([ready, page.evaluate(() => new Promise<number>(r => requestAnimationFrame(r)))]);
+          }
+          if (error) throw error;
+        }
+        await page.mouse.click(left,top);
+      }
     }
     const draft = page.locator('.review-draft');
     if (touch && kind === 'block') await press(draft.getByRole('button',{name:'Commenter',exact:true}));

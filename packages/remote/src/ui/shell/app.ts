@@ -102,6 +102,9 @@ async function probeSession(fetchFn: typeof fetch): Promise<SessionProbe> {
 
 const LATCHES = ['killed', 'quarantined'] as const;
 
+// A confirmation that did not go through: an installed page may never open its window, so it says where to go instead.
+const useBrowserKeys: readonly MessageKey[] = ['stepUp.popupBlocked', 'stepUp.detached', 'recover.noAnswer', 'stepUp.timeout', 'stepUp.popupClosed', 'stepUp.channelError'];
+
 const isTicketExpired = ({ ticketExpiresAtMs }: RecoveryChallenge) => ticketExpiresAtMs !== undefined && Date.now() >= ticketExpiresAtMs;
 
 /** Why the site refused to lift a lock. */
@@ -539,7 +542,11 @@ function mountRemoteShell(
   // The button that was pressed is out of sight behind the passkey window, and « Start again »
   // does not say what it starts.
   function confirming(key: MessageKey): readonly MessageKey[] {
-    return [`recover.now.${currentRecoveryOp ?? 'reactivate'}` as const, key];
+    const base = [`recover.now.${currentRecoveryOp ?? 'reactivate'}` as const, key] as const;
+    const win = doc.defaultView;
+    const standalone = (win?.navigator as (Navigator & { readonly standalone?: unknown }) | undefined)?.standalone === true;
+    const installed = (typeof win?.matchMedia === 'function' && win.matchMedia('(display-mode: standalone)').matches) || standalone;
+    return installed && useBrowserKeys.includes(key) ? [...base, 'stepUp.useBrowser' as const] : base;
   }
 
   function recoveryTarget(): typeof LATCHES[number] {
