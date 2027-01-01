@@ -105,3 +105,112 @@ async function phone(t: TestContext, lang: 'fr' | 'en') {
     },
   };
 }
+
+for (const lang of ['fr', 'en'] as const) {
+  test(`should authorize a phone, share every session, undo, share one and stop it, ${lang}`, async t => {
+    const site = await phone(t, lang);
+    const { page, asked, state, reads, tap, say } = site;
+    await reads('phone.noKeyEmpty');
+    await tap('phone.noKeyEmpty.action');
+    await reads('phone.codeForm');
+    await site.enters('ABCDEFGHJK');
+    await reads('phone.code');
+    await tap('phone.code.action');
+    await site.enters('abcde-fgh23');
+    await reads('phone.create');
+    await tap('phone.create.action');
+    await reads('phone.allowed', { f: state.fingerprint });
+    await tap('phone.allowed.action');
+    await reads('phone.list', { n: 3, m: 2 });
+    for (const [key, values] of [['phone.disclosure', {}], ['phone.counts', { k: 1, e: 2, o: 3 }], ['phone.separate', {}],
+      ['phone.conversation', { name: 'Menu review', tool: 'claude' }], ['phone.terminal', { name: rows[1][6], tool: 'Terminal' }]] as const) {
+      assert.equal(await site.panel.getByText(say(key, values), { exact: true }).count(), 1, key);
+    }
+
+    await tap('phone.list.action');
+    await reads('phone.success', { n: 2 });
+    site.shares();
+    await page.getByRole('button', { name: /^Work in n-1/ }).waitFor();
+    await reads('phone.success', { n: 2 });
+    assert.equal(await page.locator('#conversation').isVisible(), false, 'no session opens over the way back');
+    const signed = await site.signed();
+    await tap('phone.success.action');
+    await reads('phone.withdrawn', { n: 2 });
+    assert.deepEqual(asked.at(-1), { op: 'undo', args: { grants: [[review, revision], [build, revision]] } });
+    site.shares();
+    await reads('phone.withdrawn', { n: 2 });
+    await tap('phone.withdrawn.action');
+    await reads('phone.returning');
+
+    await tap('phone.returning.action');
+    await reads('phone.list', { n: 3, m: 2 });
+    await tap('phone.shareName', { name: 'Private notes' });
+    await reads('phone.oneShared');
+    site.shares();
+    await page.getByRole('button', { name: /^Work in n-3/ }).tap();
+    const main = page.locator('#main-panel');
+    await main.getByRole('button', { name: say('phone.shared.action'), exact: true }).tap();
+    await main.getByText(say('phone.confirmStop'), { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({ path: `/shots/remote-pane-share-${lang}-confirm.png`, animations: 'disabled' });
+    await main.getByRole('button', { name: say('confirmation.confirm'), exact: true }).tap();
+    await reads('phone.withdrawn', { n: 1 });
+    assert.deepEqual(asked.at(-1), { op: 'undo', args: { grants: [[notes, revision]] } });
+    site.shares();
+    await reads('phone.withdrawn', { n: 1 });
+    assert.equal(await site.signed(), signed + 1, 'the second share alone asked for the key again');
+  });
+
+  test(`should find its way after a refusal, a lost answer and a sign-out, ${lang}`, async t => {
+    const site = await phone(t, lang);
+    const { page, context, origin, asked, state, reads, tap } = site;
+    await tap('phone.noKeyEmpty.action');
+    await site.enters(code);
+    await site.refuses('create');
+    await tap('phone.create.action');
+    await reads('phone.cancelled');
+    await tap('phone.openBrowser');
+    await reads('phone.browser');
+    assert.equal(await site.panel.locator('pre').innerText(), origin + '/');
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+    await tap('phone.browser.action');
+    await page.waitForFunction(async address => await navigator.clipboard.readText() === address, origin + '/', { timeout: 2_000 });
+    await tap('phone.cancelled.action');
+    await reads('phone.noKeyEmpty');
+
+    await site.again('create');
+    await tap('phone.noKeyEmpty.action');
+    await site.enters(code);
+    state.lose = true;
+    await tap('phone.create.action');
+    await reads('phone.uncertainKey');
+    await site.returns();
+    await tap('phone.uncertainKey.action');
+    await reads('phone.registered', { f: state.fingerprint });
+    await tap('phone.registered.action');
+    await tap('phone.returning.action');
+    await reads('phone.list', { n: 3, m: 2 });
+
+    await site.refuses('get');
+    await tap('phone.list.action');
+    await reads('phone.cancelled');
+    assert.equal(asked.some(({ op }) => op === 'share'), false, 'nothing is asked without the verification');
+    await site.again('get');
+    await tap('phone.cancelled.action');
+    await reads('phone.list', { n: 3, m: 2 });
+    state.lose = true;
+    await tap('phone.list.action');
+    await reads('phone.uncertain');
+    await site.returns();
+    await tap('phone.uncertain.action');
+    // What is left goes one at a time: there is no group.
+    await reads('phone.individual', { n: 1, m: 0 });
+    assert.equal(await site.panel.getByText(site.say('phone.separate'), { exact: true }).count(), 1);
+    assert.equal(asked.filter(({ op }) => op === 'share').length, 1, 'never sent a second time');
+
+    await page.getByRole('button', { name: site.say('account.menu'), exact: true }).tap();
+    await page.getByRole('button', { name: site.say('account.signOut'), exact: true }).tap();
+    await page.getByRole('button', { name: 'Passkey', exact: true }).waitFor();
+    assert.equal(await site.panel.count(), 0);
+  });
+}
