@@ -53,14 +53,14 @@
 - [x] UAT after GitHub CI, on the integrated branch only.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 1 — Installable Remote**
-  - [ ] Add `manifest.webmanifest` (Sentropic Remote / Remote, `/`, standalone, Pages colours, 192/512/maskable icons).
-  - [ ] Copy Pages icons byte for byte beside the manifest (same logo; name tells the apps apart).
-  - [ ] Add manifest, apple-touch-icon, theme-color light/dark and Apple title to `index.html`; keep the present viewport line; no `viewport-fit=cover`.
-  - [ ] Serve `.webmanifest` as `application/manifest+json` through the existing static mount; add only `manifest-src 'self'` to the CSP.
-  - [ ] Copy manifest and icons to the dist root in `build.mjs`.
-  - [ ] Add `packages/remote/tests/installability.test.ts` (served signed-out with its type, icon sizes, head tags, CSP).
-  - [ ] Lot gate: `node --check --experimental-strip-types` on touched TypeScript; GitHub CI runs the rest.
+- [x] **Lot 1 — Installable Remote**
+  - [x] Add `manifest.webmanifest` (Sentropic Remote / Remote, `/`, standalone, Pages colours, 192/512/maskable icons).
+  - [x] Copy Pages icons byte for byte beside the manifest (same logo; name tells the apps apart).
+  - [x] Add manifest, apple-touch-icon, theme-color light/dark and Apple title to `index.html`; keep the present viewport line; no `viewport-fit=cover`.
+  - [x] Serve `.webmanifest` as `application/manifest+json` through the existing static mount; add only `manifest-src 'self'` to the CSP.
+  - [x] Copy manifest and icons to the dist root in `build.mjs`.
+  - [x] Add `packages/remote/tests/installability.test.ts` (served signed-out with its type, icon sizes, head tags, CSP).
+  - [x] Lot gate: `node --check --experimental-strip-types` on touched TypeScript; GitHub CI runs the rest.
 - [ ] **Lot 2 — French texts**
   - [ ] Apply every correction in `.tmp/remote-install/FRENCH-TEXTS.md` to French texts only; no key or English text changes.
   - [ ] Typographic apostrophes and no-break spaces before `:` and `?` across French texts.
