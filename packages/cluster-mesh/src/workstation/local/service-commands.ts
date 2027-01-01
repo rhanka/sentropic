@@ -6,6 +6,15 @@ import type { LocalModuleName, LocalModuleStatus } from './module-process.js';
 import type { LocalServiceStatus, PossibleLoss } from './service.js';
 import { localServicePaths, type LocalServiceName } from './paths.js';
 
+/** What `cluster enroll` asks of the person and of the network. */
+export interface EnrollmentInteraction {
+  readonly interactive: boolean;
+  readonly ask: (message: string) => Promise<string>;
+  readonly readPhoneCallback?: (prompt: string, signal: AbortSignal) => Promise<string>;
+  readonly fetchImpl?: typeof fetch;
+  readonly sleepImpl?: (ms: number) => Promise<void>;
+}
+
 export interface LocalCliDeps {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly uid: number;
@@ -15,6 +24,7 @@ export interface LocalCliDeps {
   readonly memory: (argv: readonly string[], deps: LocalCliDeps) => Promise<number>;
   /** Runs `cluster-mesh pages follow ...`. */
   readonly pagesFollow: (argv: readonly string[], deps: LocalCliDeps) => Promise<number>;
+  readonly enrollment?: EnrollmentInteraction;
   readonly accounts?: (argv: readonly string[], deps: LocalCliDeps) => Promise<number>;
   /** Ends `serve`. */
   readonly stop: () => AbortSignal;
@@ -33,6 +43,7 @@ export const USAGE_TEXT = `Usage: cluster-mesh <command>
   doctor                             check the folders, the service and its modules
   enable|disable|restart <module>    module: memory or messaging
   disable|restart remote             enable from a paired terminal with h2a remote autostart --confirm autostart
+  cluster enroll                     link this workstation to a Remote site
   remote run                         run the Remote service, sentropic-remote
   remote stop                        stop it and keep the shares for its next start
   remote uninstall                   end every share, then remove the unit file

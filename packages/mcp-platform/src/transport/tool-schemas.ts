@@ -1,7 +1,8 @@
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv-provider.js';
 import type { JsonSchemaType } from '@modelcontextprotocol/sdk/validation/types.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { applyMcpDefaults, assertMcpJson, freezeMcpJson, validateMcpLimits } from './tool-json.js';
+import { applyMcpDefaults, assertMcpJson, freezeMcpJson, McpJsonBudgetError, validateMcpLimits } from './tool-json.js';
+import { createToolDiagnostic } from './tool-diagnostic.js';
 import type { McpToolValidationLimits } from './tool-json.js';
 
 export type { McpToolValidationLimits } from './tool-json.js';
@@ -59,6 +60,7 @@ export function compileMcpToolSchemas(
   validateMcpLimits(limits);
   const budget = Object.freeze({ ...limits });
   const sdk = new AjvJsonSchemaValidator();
+  const diagnose = createToolDiagnostic();
   const entries = new Map<string, {
     schema: Tool['inputSchema'];
     validate: ReturnType<typeof sdk.getValidator<Record<string, unknown>>>;
@@ -81,13 +83,20 @@ export function compileMcpToolSchemas(
       if (!entry) return { valid: false, diagnostics: [{ path: name, message: 'Unknown tool' }] };
       try {
         assertMcpJson(args, budget.maxArgumentBytes, budget.maxArgumentDepth);
-        if (typeof args !== 'object' || args === null || Array.isArray(args)) throw new TypeError();
+        if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+          return { valid: false, diagnostics: [{ path: 'arguments', message: 'must be an object' }] };
+        }
         const data = applyMcpDefaults(entry.schema, structuredClone(args));
         assertMcpJson(data, budget.maxArgumentBytes, budget.maxArgumentDepth);
         const checked = entry.validate(data);
         if (checked.valid) return { valid: true, data: checked.data };
-      } catch { /* Public diagnostics never include caller values or executable schema text. */ }
-      return { valid: false, diagnostics: [{ path: name, message: 'Invalid tool arguments or JSON budget' }] };
+        return { valid: false, diagnostics: [diagnose(entry.schema, data)] };
+      } catch (error) {
+        if (error instanceof McpJsonBudgetError) {
+          return { valid: false, diagnostics: [{ path: 'arguments', message: 'Arguments exceed the size or depth limit.' }] };
+        }
+      }
+      return { valid: false, diagnostics: [{ path: 'arguments', message: 'Invalid tool arguments.' }] };
     },
   });
 }

@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { readRemoteConfig } from '../../../packages/remote/src/config/startup.ts';
 import { parsePagesPublicSettings } from '../../../packages/pages/server/validation.ts';
 import { parseReadPolicy } from '../../../packages/cluster-mesh/src/security/read-policy.ts';
+import { OptionError } from '../bindings.ts';
 import { anyDomain, decode, parseConfig } from '../config.ts';
 import { remoteSettings } from '../uses/remote.ts';
 import { filesPart, readNginxFiles } from './files.mjs';
@@ -35,8 +36,8 @@ function flags(args) {
 }
 
 const fields = ['REMOTE_OWNER_USER_ID', 'REMOTE_AUTH_ALLOWED_USER_IDS', 'REMOTE_PINNED_NODE_ID',
-  'REMOTE_V1_EXPIRES_AT', 'REMOTE_UTC_ERROR_BOUND_MS'];
-const optional = ['REMOTE_V1_EXPIRES_AT'];
+  'REMOTE_V1_EXPIRES_AT', 'REMOTE_UTC_ERROR_BOUND_MS', 'REMOTE_WORKSTATION_CLIENT_ID'];
+const optional = ['REMOTE_V1_EXPIRES_AT', 'REMOTE_WORKSTATION_CLIENT_ID'];
 const reportField = 'PAGES_REPORT_CONTACT';
 const policyField = 'PAGES_PUBLIC_READS_JSON';
 const domainsField = 'PAGES_OWN_DOMAINS';
@@ -96,7 +97,9 @@ function bundle(options) {
     site.refusedDomains = ['sent-tech.ca'];
   }
   const text = JSON.stringify(data);
-  const config = parseConfig(text);
+  let config;
+  try { config = parseConfig(text); }
+  catch (error) { throw error instanceof OptionError ? new Invalid(error.option) : error; }
   // Use the same identifier, UTC and 14-day activation checks as the SQL-backed broker.
   try {
     const remote = readRemoteConfig(remoteSettings(config.modules[0]));

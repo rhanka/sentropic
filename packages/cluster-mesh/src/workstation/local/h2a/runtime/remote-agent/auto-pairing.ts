@@ -7,6 +7,7 @@ import { resolveEnrolmentRecordPath } from "../../../../enrolment-client/enrolme
 import { resolveShareServingStatePath } from "../../../../consent/stop-state.js";
 import { assertPrivateDirectory } from "../../../paths.js";
 import { automaticStopReason, privateJson, readRemoteSetting, userId, type RemoteEnvironment, type RemoteSetting } from "../../../remote-setting.js";
+import { readActiveRemoteEnrolment } from "./active-enrolment.js";
 import { LocalRefusal } from "../../../server.js";
 import { readExclusions, resolveExclusionsFilePath } from "./exclusions.js";
 import { isKeyId, KEYRING_DIR, KEYRING_NODE_FILE, NODE_KEY_DIR } from "./keyring.js";
@@ -14,7 +15,7 @@ import { loadNodeKey } from "./node-key.js";
 import { legacyGrantsBelongTo } from "./legacy-pairing.js";
 import { runnerMayBeRunning } from "./runner-control.js";
 import { readShareAllowlist, resolveShareAllowlistFilePath } from "./share-allowlist.js";
-import { pairingScope, REMOTE_UP_ENROLMENT_ENV, validateRemoteUpEndpoints, type RemoteUpEnrolment } from "./up-runner.js";
+import { pairingScope, REMOTE_UP_ENROLMENT_ENV, validateRemoteUpEndpoints } from "./up-runner.js";
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -33,7 +34,8 @@ export function automaticPairing(selection: Selection, environment: RemoteEnviro
     const dir = join(base, "remote-control");
     if (lstatSync(dir, { throwIfNoEntry: false })) assertPrivateDirectory(dir, uid);
   }
-  const record = privateJson(resolveEnrolmentRecordPath(configDir, clusterId));
+  const active = readActiveRemoteEnrolment(configDir);
+  const record = active ?? privateJson(resolveEnrolmentRecordPath(configDir, clusterId));
   const { publicOrigin, hardExpiresAt, meshId, tenantId, enrolmentRef, nodeId, fingerprint } = record;
   if (record.version !== 1 || record.clusterId !== clusterId || typeof publicOrigin !== "string" ||
       !publicOrigin.startsWith("https://") || new URL(publicOrigin).origin !== publicOrigin ||
@@ -44,7 +46,7 @@ export function automaticPairing(selection: Selection, environment: RemoteEnviro
   const endpoint = publicOrigin.replace(/^https:/, "wss:") + "/trunk/v1";
   const binding = parseRefreshChallengeRequest({ meshId, tenantId, endpoint, enrolmentRef, nodeId });
   if (!binding || !validateRemoteUpEndpoints(binding).ok) throw new LocalRefusal("remote-pairing-invalid");
-  if (!listedRemoteOrigin(binding)) throw new LocalRefusal("remote-site-unknown");
+  if (!active && !listedRemoteOrigin(binding)) throw new LocalRefusal("remote-site-unknown");
   const ring = join(configDir, NODE_KEY_DIR, KEYRING_DIR);
   const { defaultKeyId } = privateJson(join(ring, KEYRING_NODE_FILE));
   if (!isKeyId(defaultKeyId) || fingerprint !== defaultKeyId) throw new LocalRefusal("remote-key-changed");
@@ -85,7 +87,7 @@ export function automaticPairing(selection: Selection, environment: RemoteEnviro
       automaticStopReason(root, environment, afterDown)) throw new LocalRefusal("remote-stopped");
   const env: Record<string, string | undefined> = { ...environment, H2A_ROOT: root };
   for (const [field, name] of Object.entries(REMOTE_UP_ENROLMENT_ENV)) {
-    env[name] = binding[field as keyof RemoteUpEnrolment];
+    env[name] = binding[field as keyof typeof REMOTE_UP_ENROLMENT_ENV];
   }
   return { env, binding, hardEnd: Date.parse(hardExpiresAt), pairing, legacyServing };
 }

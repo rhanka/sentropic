@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { connectionHandler, type OAuthConnectionsStore } from './connections-handler.js';
+import { connectionBodyLimit, connectionHandler, type OAuthConnectionsStore } from './connections-handler.js';
 export type { OAuthConnectionsStore } from './connections-handler.js';
 import { createOAuthAssistants, type OAuthAssistantOptions } from './assistant-policy.js';
 
@@ -84,8 +84,8 @@ export const createOAuthRouter = (configuration: CreateOAuthRouterOptions): Hono
   router.get(joinRoutePath(prefix, '/consent'), createOAuthConsentDetailsHandler(options));
   router.post(joinRoutePath(prefix, '/consent/decision'), createOAuthConsentDecisionHandler(options));
   if (options.connections) {
-    router.post(joinRoutePath(prefix, '/connections'), connectionHandler(options, options.connections, false));
-    router.post(joinRoutePath(prefix, '/connections/cut'), connectionHandler(options, options.connections, true));
+    router.post(joinRoutePath(prefix, '/connections'), connectionBodyLimit, connectionHandler(options, options.connections, false));
+    router.post(joinRoutePath(prefix, '/connections/cut'), connectionBodyLimit, connectionHandler(options, options.connections, true));
   }
   router.post(joinRoutePath(prefix, '/token'), createOAuthTokenHandler(options));
   router.get(joinRoutePath(prefix, '/userinfo'), createOAuthUserInfoHandler(options));

@@ -441,8 +441,3 @@ render-remote-preprod: check-env
 	$(REMOTE_GATE_RUN) -e REMOTE_DIGEST --mount "type=bind,source=$$dir,target=/release" $(REMOTE_NODE_IMAGE) \
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node --disable-warning=ExperimentalWarning scripts/preprod-release.ts'; \
 	echo "Preprod bundle: $$dir (migration.yaml before rollout.yaml)"
-
-.PHONY: export-remote-profile
-export-remote-profile:
-	@$(REMOTE_CONTAINER) --network none --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
-		$(REMOTE_NODE_IMAGE) node --disable-warning=ExperimentalWarning /pkg/scripts/export-client-profile.mjs

@@ -79,6 +79,34 @@ describe('original Immo MCP schemas', () => {
     const sparse: unknown[] = []; sparse.length = 2 ** 32 - 1;
     expect(check('search_lots', { city: 'x', sparse }).valid).toBe(false);
   });
+  it('names a refused choice as a whole, and one error of a very large input', () => {
+    const choice = { anyOf: [{ type: 'string' }, { type: 'object', oneOf: [{ required: ['a'] }, { required: ['b'] }] }] };
+    const one = compileMcpToolSchemas([{ name: 'choose', inputSchema: { type: 'object', properties: {
+      choice, list: { type: 'array', items: { type: 'string' } },
+    } } }], { ...limits, maxArgumentBytes: 2_000_000 });
+    for (const value of [true, {}]) {
+      expect(one.validate('choose', { choice: value })).toEqual({ valid: false,
+        diagnostics: [{ path: 'choice', message: 'must match an allowed form' }] });
+    }
+    expect(one.validate('choose', { choice: { b: 1 } }).valid).toBe(true);
+    expect(one.validate('choose', { list: new Array(300_000).fill(1) })).toEqual({ valid: false,
+      diagnostics: [{ path: 'list[0]', message: 'must be a string' }] });
+  });
+  it('speaks of a hidden entry as a value inside the declared path', () => {
+    const one = compileMcpToolSchemas([{ name: 'put', inputSchema: { type: 'object', properties: {
+      profile: { type: 'object', additionalProperties: { type: 'object', required: ['a'] } },
+      list: { type: 'array', uniqueItems: true, items: { type: 'number' } },
+    } } }], limits);
+    const message = (args: unknown) => one.validate('put', args);
+    expect(message({ profile: { hidden: [] } })).toEqual({ valid: false,
+      diagnostics: [{ path: 'profile', message: 'contains a value that must be an object' }] });
+    expect(message({ profile: { hidden: {} } })).toEqual({ valid: false,
+      diagnostics: [{ path: 'profile', message: 'contains a value that has a missing argument' }] });
+    expect(message({ profile: [] })).toEqual({ valid: false,
+      diagnostics: [{ path: 'profile', message: 'must be an object' }] });
+    expect(message({ list: [1, 2, 1] })).toEqual({ valid: false,
+      diagnostics: [{ path: 'list', message: 'must have distinct items' }] });
+  });
   it('rejects unsupported schemas and independent resource budgets before calls', () => {
     for (const schema of [{ $ref: 'https://secret.test/schema' }, { $async: true },
       { $schema: 'unknown' }, { executable: 'x' }, { format: 'unknown-executable-format' }]) {
@@ -87,6 +115,7 @@ describe('original Immo MCP schemas', () => {
     expect(() => compileMcpToolSchemas(tools, { ...limits, maxRequestBytes: 0 })).toThrow();
     expect(() => compileMcpToolSchemas(tools, { ...limits, maxSchemaBytes: 4 })).toThrow();
     const bounded = compileMcpToolSchemas(tools, { ...limits, maxArgumentBytes: 12 });
-    expect(bounded.validate('search_lots', { city: 'longueuil' }).valid).toBe(false);
+    expect(bounded.validate('search_lots', { city: 'longueuil' })).toEqual({ valid: false,
+      diagnostics: [{ path: 'arguments', message: 'Arguments exceed the size or depth limit.' }] });
   });
 });

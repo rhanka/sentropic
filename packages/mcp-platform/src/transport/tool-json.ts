@@ -18,16 +18,18 @@ export function validateMcpLimits(limits: McpToolValidationLimits): void {
   }
 }
 
+export class McpJsonBudgetError extends TypeError {}
+
 /** Reject non-JSON values before SDK validation, cloning or invocation. */
 export function assertMcpJson(value: unknown, maxBytes: number, maxDepth: number): void {
   let bytes = 0;
   const active = new Set<object>();
   const add = (text: string) => {
     bytes += Buffer.byteLength(text, 'utf8');
-    if (bytes > maxBytes) throw new TypeError('MCP JSON byte budget exceeded');
+    if (bytes > maxBytes) throw new McpJsonBudgetError('MCP JSON byte budget exceeded');
   };
   const visit = (item: unknown, depth: number): void => {
-    if (depth > maxDepth) throw new TypeError('MCP JSON depth budget exceeded');
+    if (depth > maxDepth) throw new McpJsonBudgetError('MCP JSON depth budget exceeded');
     if (item === null || typeof item === 'string' || typeof item === 'boolean'
       || (typeof item === 'number' && Number.isFinite(item))) {
       add(JSON.stringify(item));
@@ -37,7 +39,7 @@ export function assertMcpJson(value: unknown, maxBytes: number, maxDepth: number
       throw new TypeError('MCP requires finite acyclic JSON');
     }
     const array = Array.isArray(item);
-    if (array && item.length > maxBytes) throw new TypeError('MCP JSON byte budget exceeded');
+    if (array && item.length > maxBytes) throw new McpJsonBudgetError('MCP JSON byte budget exceeded');
     if (!array && Object.getPrototypeOf(item) !== Object.prototype
       && Object.getPrototypeOf(item) !== null) throw new TypeError('MCP requires plain JSON objects');
     if (Object.getOwnPropertySymbols(item).length) throw new TypeError('MCP requires JSON keys');

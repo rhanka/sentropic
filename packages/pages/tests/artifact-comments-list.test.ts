@@ -122,7 +122,11 @@ test('the thread tools need the write scope, stop during the read-only cutover a
   const owner = setup({ scopes: writeScopes });
   for (const [name, args] of [[names[0], { ...good, body: '' }], [names[0], { ...good, body: 'é'.repeat(4097) }], [names[0], { ...good, idempotencyKey: '' }],
     [names[0], { ...good, threadId: 'x' }], [names[0], { ...good, scope: 'x' }], [names[1], good], [names[2], { artifactId }]] as const) {
-    assert.deepEqual((await send(owner, name, args)).structuredContent, { code: 'invalid_request' }, JSON.stringify([name, args]).slice(0, 200));
+    const refused = (await send(owner, name, args)).structuredContent;
+    assert.equal(refused.code, 'invalid_request', JSON.stringify([name, args]).slice(0, 200));
+    assert.equal(typeof refused.field, 'string');
+    assert.ok(refused.field.length > 0);
+    assert.equal(typeof refused.reason, 'string');
   }
   const hidden = setup({ scopes: writeScopes });
   assert.deepEqual((await send(hidden, names[0], { ...good, body: 'bad\u202Etext' })).structuredContent, { code: 'hidden_characters' });
@@ -152,7 +156,9 @@ test('limit and cursor bounds are enforced', async () => {
   for (const args of [{ limit: 0 }, { limit: 101 }, { limit: 1.5 }, { since: 'garbage' }, { since: 7 }]) {
     const result = await list(args);
     assert.equal(result.isError, true, JSON.stringify(args));
-    assert.deepEqual(result.structuredContent, { code: 'invalid_request' });
+    assert.equal(result.structuredContent.code, 'invalid_request');
+    assert.equal(typeof result.structuredContent.field, 'string');
+    assert.equal(typeof result.structuredContent.reason, 'string');
   }
   assert.equal((await list({ limit: 100 })).isError, false);
 });
@@ -175,7 +181,9 @@ test('reader-only, no-access and unknown artifacts answer the same not_found', a
 test('comments disabled answers a typed error, and the tool survives the read-only cutover', async () => {
   const off = await setup({ enabled: false }).list({});
   assert.equal(off.isError, true);
-  assert.deepEqual(off.structuredContent, { code: 'comments_unavailable' });
+  assert.equal(off.structuredContent.code, 'comments_unavailable');
+  assert.equal(off.structuredContent.retryable, false);
+  assert.match(off.structuredContent.message, /switched off/);
   const cutover = setup({ readOnly: true, rows: [row(1)] });
   assert.ok((await cutover.rpc('tools/list')).tools.some(({ name }: { name: string }) => name === 'artifacts_comments_list'));
   assert.equal((await cutover.list({})).structuredContent.items.length, 1);
@@ -397,8 +405,10 @@ test('comment_changed passes through; its sentence is word for word in the reply
     { threadId, reply: 'done', idempotencyKey: 'k1', seen: 'stale' },
     { threadId, state: 'closed', seen: 'stale' },
   ]);
-  assert.deepEqual((await call('artifacts_comments_reopen', { artifactId, threadId, seen: 'stale' })).structuredContent,
-    { code: 'invalid_request' }, 'reopen takes no seen');
+  const reopenWithSeen = (await call('artifacts_comments_reopen', { artifactId, threadId, seen: 'stale' })).structuredContent;
+  assert.equal(reopenWithSeen.code, 'invalid_request', 'reopen takes no seen');
+  assert.equal(reopenWithSeen.field, 'seen');
+  assert.equal(typeof reopenWithSeen.reason, 'string');
   const tools = (await rpc('tools/list')).tools;
   for (const name of ['artifacts_comments_reply', 'artifacts_comments_close']) {
     assert.ok(tools.find(({ name: n }: { name: string }) => n === name).description.includes(sentence), name);

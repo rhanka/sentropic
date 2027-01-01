@@ -34,6 +34,26 @@ the `WWW-Authenticate: resource_metadata="..."` challenge on the resource,
 then follows the protected-resource metadata to the authorization server
 metadata.
 
+## Codex and Vibe
+
+Codex needs no callback setting.
+
+For Vibe, add the server manually in its configuration file:
+
+```toml
+[[mcp_servers]]
+name = "pages"
+transport = "streamable-http"
+url = "https://pages.sent-tech.ca/api/v1/mcp/apps/pages"
+
+[mcp_servers.auth]
+type = "oauth"
+client_id = "pages-mcp"
+scopes = ["pages:artifacts:read", "pages:artifacts:write"]
+```
+
+For preprod, use the preprod resource URI above with the same client ID and scopes.
+
 ## Sign-in and consent
 
 The first connection opens the sign-in page (passkey) and a consent screen

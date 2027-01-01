@@ -407,8 +407,9 @@ describe('files parity LOT 1 acceptance', () => {
     const preexisting = Object.fromEntries(ARTIFACTS_TOOL_NAMES.slice(0, 17)
       .map((name) => [name, ARTIFACTS_TOOL_DEFINITIONS[name]]));
     const canonical = JSON.stringify(sortKeys(preexisting), null, 2);
+    // 0.2.41 updates publish/set_access schemas: flat object definitions and optional files[].mimeType.
     expect(createHash('sha256').update(canonical).digest('hex'))
-      .toBe('6589d5930620ea12e5b185a8b72e2657e08a2c32e9b5943a7d0e4e89aa304b2c');
+      .toBe('84ec99924b059483a82ac4bc6c813521a756737a30c7e82f849aeef24d0ad299');
     expect(Object.keys(preexisting)).toHaveLength(17);
     // The union tools are appended in merge order and frozen at birth: the
     // four train tools, then the three LOT 2 tools.

@@ -81,7 +81,7 @@ export async function createStatefulMcpNamespace(
       run: authority.run,
       register: (server: Parameters<typeof bridge.registerMcpWireTools>[0]) => {
         bridge.registerMcpWireTools(server, tools, runner, {
-          schemas, limits, formatFailure: (tool, failure) => refusal(tool, { kind: failure.kind }),
+          schemas, limits, formatFailure: refusal,
         });
       },
     }));

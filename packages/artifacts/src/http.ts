@@ -130,7 +130,9 @@ export interface ArtifactApp {
 export { TEXT_MIME_PATTERN } from './server/mime.js';
 
 function object(value: unknown): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new ArtifactProfileInputError();
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new ArtifactProfileInputError(false, false, { field: 'arguments', reason: 'must be an object' });
+  }
   return value as Record<string, unknown>;
 }
 /** Other mutation surfaces need their own qualification before host activation. */
@@ -628,13 +630,17 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
           : capability === 'artifacts_list_versions' ? '/versions/'
           : capability === 'artifacts_get_source' ? '/source/' : undefined;
         if (getPrefix !== undefined) {
-          if (request.body !== undefined && Object.keys(object(request.body)).length) throw new ArtifactProfileInputError();
+          if (request.body !== undefined && Object.keys(object(request.body)).length) {
+            throw new ArtifactProfileInputError(false, false, { field: 'arguments', reason: 'must be empty for this request' });
+          }
           args = { artifactId: request.path.slice(getPrefix.length) };
         } else {
           args = (capability.startsWith('artifacts_live_') || capability === 'artifacts_git_commit') && isLiveBodyStream(request.body)
             ? await readBoundedLiveJson(request.body, operation) : { ...object(request.body ?? {}) };
           if (Object.hasOwn(args, 'storageScopeId')) {
-            if (args.storageScopeId !== invocation.storageScopeId) throw new ArtifactProfileInputError();
+            if (args.storageScopeId !== invocation.storageScopeId) {
+              throw new ArtifactProfileInputError(false, false, { field: 'storageScopeId', reason: 'must match the invocation scope' });
+            }
             delete args.storageScopeId;
           }
         }

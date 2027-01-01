@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { cleanDomainName, isDomainName, isDomainWithin } from '../../packages/cluster-mesh/src/domains/form.ts';
+import { OptionError } from './bindings.ts';
 import { registry, lookup, type Entry } from './registry.ts';
 
 function check(ok: unknown, field: string): asserts ok {
@@ -113,7 +114,8 @@ function parseSlot(value: unknown, catalog: ReadonlyMap<string, Entry>, replicas
   const refs = record(m.bindings, 'bindings', entry.bindings);
   const bindings = Object.fromEntries(entry.bindings.map(k => [k, id(refs[k], 'bindings.' + k)]));
   let options;
-  try { options = entry.parse(record(m.options, 'options'), hosts, mount); } catch { throw Error('invalid options'); }
+  try { options = entry.parse(record(m.options, 'options'), hosts, mount); }
+  catch (error) { throw error instanceof OptionError ? error : Error('invalid options'); }
   const ownDomainBase = open && use === 'pages'
     ? (options as { PAGES_PUBLIC_BASE?: string }).PAGES_PUBLIC_BASE?.replace(/^preprod\./, '') : undefined;
   return {

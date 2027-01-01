@@ -48,6 +48,8 @@ it('wraps the selected Acme and artifacts tuple with verified authority', async 
     expect(execute).toHaveBeenCalledOnce();
     expect(execute.mock.calls[0][0].actorId).toBe('owner');
     expect(JSON.stringify(execute.mock.calls)).not.toContain(tokenRef.value);
+    const rejected = await connection.client.callTool({ name: 'artifacts_get', arguments: { artifactId: 'UNSAFE_ID' } });
+    expect(rejected).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('artifactId') }] });
     allowed = false;
     expect((await connection.client.callTool({ name: 'artifacts_get', arguments: { artifactId: '00000000-0000-4000-8000-000000000001' } })).isError).toBe(true);
     expect(execute).toHaveBeenCalledOnce();

@@ -1,12 +1,13 @@
 /**
  * Canonical `cluster enroll` CLI option parser and operator messages (Cut B A2/B3).
- * Single enrollment verb: `h2a cluster enroll [--preprod <clusterId>] --profile <url> --sha256 <hex>`.
  */
 export interface ClusterEnrollOptions {
   readonly profileUrl?: string;
   readonly expectedSha256Hex?: string;
   readonly preprodClusterId?: string;
   readonly help: boolean;
+  readonly site?: string;
+  readonly replace?: boolean;
 }
 
 export type ClusterEnrollParseResult =
@@ -17,7 +18,7 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const CLUSTER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export const CLUSTER_ENROLL_USAGE =
-  'Usage: h2a cluster enroll [--preprod <clusterId>] --profile <https-url> --sha256 <64-hex>' as const;
+  'Usage: cluster-mesh cluster enroll [--site <https-origin>] [--profile <https-url> --sha256 <64-hex>] [--replace]' as const;
 
 export const CLUSTER_ENROLL_MESSAGES = {
   approvalPrompt: 'Open the approval URL in your browser and confirm view and control with a passkey.',
@@ -30,8 +31,10 @@ export function parseClusterEnrollArgs(argv: readonly string[]): ClusterEnrollPa
   let expectedSha256Hex: string | undefined;
   let preprodClusterId: string | undefined;
   let help = false;
+  let site: string | undefined;
+  let replace = false;
 
-  const takeValue = (flag: string, i: number): string | null => {
+  const takeValue = (i: number): string | null => {
     const val = argv[i + 1];
     return typeof val === 'string' && val.length > 0 && !val.startsWith('--') ? val : null;
   };
@@ -40,29 +43,43 @@ export function parseClusterEnrollArgs(argv: readonly string[]): ClusterEnrollPa
     const arg = argv[i]!;
     if (arg === '--help' || arg === '-h') {
       help = true;
+    } else if (arg === '--site') {
+      if (site) return { ok: false, reason: 'repeated-option', message: '--site may be supplied only once.' };
+      const value = takeValue(i);
+      const url = value && URL.canParse(value) ? new URL(value) : null;
+      if (!url || (value !== url.origin && value !== url.origin + '/') || url.protocol !== 'https:') {
+        return { ok: false, reason: 'invalid-site', message: '--site requires an HTTPS origin.' };
+      }
+      site = url.origin;
+      i += 1;
+    } else if (arg === '--replace') {
+      replace = true;
     } else if (arg === '--profile') {
-      const val = takeValue(arg, i);
+      if (profileUrl) return { ok: false, reason: 'repeated-option', message: '--profile may be supplied only once.' };
+      const val = takeValue(i);
       if (!val || !val.startsWith('https://')) {
         return { ok: false, reason: 'invalid-profile-url', message: '--profile requires an https:// URL.' };
       }
       profileUrl = val;
       i += 1;
     } else if (arg === '--sha256') {
-      const val = takeValue(arg, i);
+      if (expectedSha256Hex) return { ok: false, reason: 'repeated-option', message: '--sha256 may be supplied only once.' };
+      const val = takeValue(i);
       if (!val || !SHA256_HEX_RE.test(val)) {
         return { ok: false, reason: 'invalid-sha256', message: '--sha256 requires a 64-character hex digest.' };
       }
       expectedSha256Hex = val.toLowerCase();
       i += 1;
     } else if (arg === '--preprod') {
-      const val = takeValue(arg, i);
+      if (preprodClusterId) return { ok: false, reason: 'repeated-option', message: '--preprod may be supplied only once.' };
+      const val = takeValue(i);
       if (!val || !CLUSTER_ID_RE.test(val)) {
         return { ok: false, reason: 'invalid-preprod-id', message: '--preprod requires a valid cluster identifier.' };
       }
       preprodClusterId = val;
       i += 1;
     } else {
-      return { ok: false, reason: 'unknown-option', message: `Unknown option: ${arg}. ${CLUSTER_ENROLL_USAGE}` };
+      return { ok: false, reason: 'unknown-option', message: 'An unknown option was supplied.' };
     }
   }
 
@@ -73,7 +90,7 @@ export function parseClusterEnrollArgs(argv: readonly string[]): ClusterEnrollPa
       message: '--profile and --sha256 must be supplied together.',
     };
   }
-  return { ok: true, options: { profileUrl, expectedSha256Hex, preprodClusterId, help } };
+  return { ok: true, options: { profileUrl, expectedSha256Hex, preprodClusterId, help, ...(site && { site }), ...(replace && { replace }) } };
 }
 
 export function formatClusterEnrollCommand(opts: {
@@ -82,5 +99,5 @@ export function formatClusterEnrollCommand(opts: {
   readonly preprodClusterId?: string;
 }): string {
   const preprod = opts.preprodClusterId ? ` --preprod ${opts.preprodClusterId}` : '';
-  return `h2a cluster enroll${preprod} --profile ${opts.profileUrl} --sha256 ${opts.sha256Hex.toLowerCase()}`;
+  return `cluster-mesh cluster enroll${preprod} --profile ${opts.profileUrl} --sha256 ${opts.sha256Hex.toLowerCase()}`;
 }

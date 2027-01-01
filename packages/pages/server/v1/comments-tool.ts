@@ -169,7 +169,13 @@ export interface CommentsToolDeps<Comments = ArtifactComments> {
   signal?: AbortSignal;
 }
 
-const invalid = () => ({ ok: false as const, body: { code: 'invalid_request' } });
+/** Input refusal naming the field and the rule only; values are never echoed. */
+const invalid = (field: string, reason: string) => ({ ok: false as const, body: { code: 'invalid_request', field, reason } });
+/** A passing failure of the store: it gives no delay, so none is promised. */
+const unavailable = () => ({ ok: false as const, body: { code: 'comments_unavailable', retryable: true,
+  message: 'Comments are temporarily unavailable. Retry the same call later.' } });
+const switchedOff = () => ({ ok: false as const, body: { code: 'comments_unavailable', retryable: false,
+  message: 'Comments are switched off on this site.' } });
 const notFound = () => ({ ok: false as const, body: projectArtifactHttpOutcome({ ok: false, failure: classifyArtifactFailure(
   new ArtifactOperationError('not_found'),
   { invocationId: randomUUID(), operation: 'comments_list', phase: 'admit', commitState: 'not_committed' }) }, true).body });
@@ -177,6 +183,15 @@ const notFound = () => ({ ok: false as const, body: projectArtifactHttpOutcome({
 export function argumentsOf(raw: unknown, allowed: readonly string[]): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   return Object.keys(raw).every((key) => allowed.includes(key)) ? raw as Record<string, unknown> : null;
+}
+const shownKey = (key: string): string => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key) ? key : 'arguments';
+function checkedArguments(raw: unknown, allowed: readonly string[]):
+  | { ok: true; args: Record<string, unknown> }
+  | { ok: false; outcome: ReturnType<typeof invalid> } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, outcome: invalid('arguments', 'must be an object') };
+  const unknownKey = Object.keys(raw).find((key) => !allowed.includes(key));
+  if (unknownKey !== undefined) return { ok: false, outcome: invalid(shownKey(unknownKey), 'is not an allowed property') };
+  return { ok: true, args: raw as Record<string, unknown> };
 }
 export const isUuid = (value: unknown): value is string => typeof value === 'string' && new RegExp(uuid).test(value);
 
@@ -193,32 +208,37 @@ export async function runCommentsWrite(name: CommentsWriteToolName, rawArgs: unk
   let artifactId: string; let threadId: string;
   let command: Parameters<ArtifactComments['writeArtifactThread']>[2];
   if (name === 'artifacts_comments_reply') {
-    const args = argumentsOf(rawArgs, ['artifactId', 'threadId', 'body', 'idempotencyKey', 'seen']);
-    if (!args) return invalid();
-    const { body, idempotencyKey, seen } = args;
-    if (!isUuid(args.artifactId) || !isUuid(args.threadId)) return invalid();
-    if (seen !== undefined && (typeof seen !== 'string' || !seen || seen.length > 256)) return invalid();
-    if (typeof body !== 'string' || !body.trim() || Buffer.byteLength(body) > COMMENT_MAX_BYTES ||
-        typeof idempotencyKey !== 'string' || !idempotencyKey || idempotencyKey.length > 256) return invalid();
-    if (typeof body === 'string' && hasHiddenChars(body)) return { ok: false as const, body: { code: 'hidden_characters' } };
-    artifactId = args.artifactId as string; threadId = args.threadId as string;
-    command = { threadId, reply: body as string, idempotencyKey: idempotencyKey as string, ...(seen !== undefined && { seen: seen as string }) };
+    const checked = checkedArguments(rawArgs, ['artifactId', 'threadId', 'body', 'idempotencyKey', 'seen']);
+    if (!checked.ok) return checked.outcome;
+    const { body, idempotencyKey, seen } = checked.args;
+    if (!isUuid(checked.args.artifactId)) return invalid('artifactId', 'must be a valid UUID');
+    if (!isUuid(checked.args.threadId)) return invalid('threadId', 'must be a valid UUID');
+    if (seen !== undefined && (typeof seen !== 'string' || !seen || seen.length > 256)) return invalid('seen', 'must be a non-blank string of at most 256 characters');
+    if (typeof body !== 'string' || !body.trim()) return invalid('body', 'must be a non-blank string');
+    if (Buffer.byteLength(body) > COMMENT_MAX_BYTES) return invalid('body', 'must be at most 8192 bytes of UTF-8');
+    if (typeof idempotencyKey !== 'string' || idempotencyKey.length === 0) return invalid('idempotencyKey', 'must be a non-blank string');
+    if (idempotencyKey.length > 256) return invalid('idempotencyKey', 'must be at most 256 characters');
+    if (hasHiddenChars(body)) return { ok: false as const, body: { code: 'hidden_characters' } };
+    artifactId = checked.args.artifactId as string; threadId = checked.args.threadId as string;
+    command = { threadId, reply: body, idempotencyKey, ...(seen !== undefined && { seen: seen as string }) };
   } else if (name === 'artifacts_comments_close') {
-    const args = argumentsOf(rawArgs, ['artifactId', 'threadId', 'seen']);
-    if (!args) return invalid();
-    const { seen } = args;
-    if (!isUuid(args.artifactId) || !isUuid(args.threadId)) return invalid();
-    if (seen !== undefined && (typeof seen !== 'string' || !seen || seen.length > 256)) return invalid();
-    artifactId = args.artifactId as string; threadId = args.threadId as string;
+    const checked = checkedArguments(rawArgs, ['artifactId', 'threadId', 'seen']);
+    if (!checked.ok) return checked.outcome;
+    const { seen } = checked.args;
+    if (!isUuid(checked.args.artifactId)) return invalid('artifactId', 'must be a valid UUID');
+    if (!isUuid(checked.args.threadId)) return invalid('threadId', 'must be a valid UUID');
+    if (seen !== undefined && (typeof seen !== 'string' || !seen || seen.length > 256)) return invalid('seen', 'must be a non-blank string of at most 256 characters');
+    artifactId = checked.args.artifactId as string; threadId = checked.args.threadId as string;
     command = { threadId, state: 'closed', ...(seen !== undefined && { seen: seen as string }) };
   } else {
-    const args = argumentsOf(rawArgs, ['artifactId', 'threadId']);
-    if (!args) return invalid();
-    if (!isUuid(args.artifactId) || !isUuid(args.threadId)) return invalid();
-    artifactId = args.artifactId as string; threadId = args.threadId as string;
+    const checked = checkedArguments(rawArgs, ['artifactId', 'threadId']);
+    if (!checked.ok) return checked.outcome;
+    if (!isUuid(checked.args.artifactId)) return invalid('artifactId', 'must be a valid UUID');
+    if (!isUuid(checked.args.threadId)) return invalid('threadId', 'must be a valid UUID');
+    artifactId = checked.args.artifactId as string; threadId = checked.args.threadId as string;
     command = { threadId, state: 'open' };
   }
-  if (!deps.comments?.enabled) return { ok: false, body: { code: 'comments_unavailable' } };
+  if (!deps.comments?.enabled) return switchedOff();
   const refused = await refusal(artifactId, deps);
   if (refused) return refused;
   try {
@@ -228,40 +248,41 @@ export async function runCommentsWrite(name: CommentsWriteToolName, rawArgs: unk
     return { ok: true, body: { threadId, threadState: result.state, changed: result.changed,
       ...(result.commentId && { commentId: result.commentId }) } };
   } catch {
-    return { ok: false, body: { code: 'comments_unavailable' } };
+    return unavailable();
   }
 }
 
 export async function runCommentsFollow(rawArgs: unknown, actor: SiteActor,
   deps: CommentsToolDeps): Promise<CommentsToolOutcome> {
-  const args = argumentsOf(rawArgs, ['artifactId', 'key']);
-  if (!args) return invalid();
-  const { artifactId, key } = args;
-  if (!isUuid(artifactId) || !isFollowKey(key)) return invalid();
-  if (!deps.comments?.enabled || !deps.follow) return { ok: false, body: { code: 'comments_unavailable' } };
+  const checked = checkedArguments(rawArgs, ['artifactId', 'key']);
+  if (!checked.ok) return checked.outcome;
+  const { artifactId, key } = checked.args;
+  if (!isUuid(artifactId)) return invalid('artifactId', 'must be a valid UUID');
+  if (!isFollowKey(key)) return invalid('key', 'must be a valid base64url public key');
+  if (!deps.comments?.enabled || !deps.follow) return switchedOff();
   try {
     const result = await deps.follow.accept({ artifactId, key, actor });
     if (!result.ok) return result.code === 'not_found' ? notFound() : { ok: false, body: { code: result.code } };
     return { ok: true, body: { artifactId, until: result.until, stopped: result.stopped } };
   } catch {
-    return { ok: false, body: { code: 'comments_unavailable' } };
+    return unavailable();
   }
 }
 
 export async function runCommentsList(rawArgs: unknown, actor: SiteActor,
   deps: CommentsToolDeps<Pick<ArtifactComments, 'enabled' | 'listArtifactComments'>>): Promise<CommentsToolOutcome> {
-  const args = argumentsOf(rawArgs, ['artifactId', 'since', 'limit', 'waiting']);
-  if (!args) return invalid();
-  const { artifactId, since, limit = COMMENTS_LIST_DEFAULT_LIMIT, waiting = false } = args;
-  if (typeof waiting !== 'boolean') return invalid();
-  if (!isUuid(artifactId)) return invalid();
-  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > COMMENTS_LIST_MAX_LIMIT) return invalid();
+  const checked = checkedArguments(rawArgs, ['artifactId', 'since', 'limit', 'waiting']);
+  if (!checked.ok) return checked.outcome;
+  const { artifactId, since, limit = COMMENTS_LIST_DEFAULT_LIMIT, waiting = false } = checked.args;
+  if (typeof waiting !== 'boolean') return invalid('waiting', 'must be of type boolean');
+  if (!isUuid(artifactId)) return invalid('artifactId', 'must be a valid UUID');
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > COMMENTS_LIST_MAX_LIMIT) return invalid('limit', 'must be an integer between 1 and 100');
   let cursor: Cursor | null = null;
   if (since !== undefined) {
     cursor = typeof since === 'string' && since.length <= 512 ? decode(since) : null;
-    if (!cursor) return invalid();
+    if (!cursor) return invalid('since', 'must be a valid cursor');
   }
-  if (!deps.comments?.enabled) return { ok: false, body: { code: 'comments_unavailable' } };
+  if (!deps.comments?.enabled) return switchedOff();
   const refused = await refusal(artifactId, deps);
   if (refused) return refused;
   let read: ArtifactCommentsRead | null;
@@ -269,7 +290,7 @@ export async function runCommentsList(rawArgs: unknown, actor: SiteActor,
     read = await deps.comments.listArtifactComments(actor, artifactId, deps.signal);
   } catch (error) {
     const code = error instanceof CommentsReadError && error.code !== 'gone' ? 'comments_' + error.code : 'comments_unavailable';
-    return { ok: false, body: { code } };
+    return code === 'comments_unavailable' ? unavailable() : { ok: false, body: { code } };
   }
   if (!read) return notFound();
   const { truncated, partial = false, names } = read;

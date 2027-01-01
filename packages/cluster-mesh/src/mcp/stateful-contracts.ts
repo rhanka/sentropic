@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { CompiledMcpRegistry } from '@sentropic/mcp-platform/registry';
-import type { McpToolValidationLimits } from '@sentropic/mcp-platform/transport/tool-schemas';
+import type { McpToolDiagnostic, McpToolValidationLimits } from '@sentropic/mcp-platform/transport/tool-schemas';
 
 export interface VerifiedMcpRequest {
   readonly principal: Readonly<{
@@ -41,7 +41,8 @@ export interface StatefulMcpHost {
 
 export type McpWrapRefusal =
   | { kind: 'scope'; missingScopes: readonly string[] }
-  | { kind: 'account' | 'policy' | 'invalid-arguments' | 'inactive' | 'internal' };
+  | { kind: 'invalid-arguments'; diagnostics?: readonly McpToolDiagnostic[] }
+  | { kind: 'account' | 'policy' | 'inactive' | 'internal' };
 
 export interface StatefulMcpNamespaceOptions {
   readonly host: StatefulMcpHost;

@@ -14,8 +14,10 @@
  */
 
 import { createHash } from "node:crypto";
+import { isAbsolute } from "node:path";
 import { automaticStartEnabled, cancelAutomaticStart } from "../../../remote-setting.js";
-import { loadNodeKey } from "./node-key.js";
+import { readActiveRemoteEnrolment } from "./active-enrolment.js";
+import { loadNodeKey, resolveNodeKeyDir } from "./node-key.js";
 import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
 import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
 import { invalidateRunnerAuthority, readBootMs } from "./runner-authority-store.js";
@@ -61,6 +63,7 @@ export interface RemoteUpEnrolment {
   readonly endpoint: string;
   readonly enrolmentRef: string;
   readonly nodeId: string;
+  readonly publicOrigin?: string;
 }
 
 export function pairingScope(binding: RemoteUpEnrolment): string {
@@ -81,7 +84,7 @@ export type RemoteUpPathsResult =
   | { readonly ok: true; readonly enrolment: RemoteUpEnrolment }
   | {
       readonly ok: false;
-      readonly reason: "requires-enrolment" | "requires-node-key" | RemoteUpEndpointRefusal;
+      readonly reason: "requires-enrolment" | "requires-node-key" | "remote-pairing-invalid" | "enrolment-hard-expired" | RemoteUpEndpointRefusal;
       readonly message: string;
     };
 
@@ -90,7 +93,7 @@ const TIER_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /** `wss` host[:port] with a path: no query, no fragment, no userinfo, no scheme case tricks. */
 const WSS_ENDPOINT =
-  /^wss:\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?\/[A-Za-z0-9._~\-/]*$/;
+  /^wss:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9.])?|\[[A-Fa-f0-9:.]+\])(?::[0-9]{1,5})?\/[A-Za-z0-9._~\-/]*$/;
 
 /** The tier the workstation is enrolled for, as the enrolment recorded it. */
 export interface RemoteUpTier {
@@ -133,7 +136,7 @@ export function validateRemoteUpEndpoints(input: {
       message: `${REMOTE_UP_ENROLMENT_ENV.tenantId} is not a tier identifier: ${JSON.stringify(input.tenantId)}`
     };
   }
-  if (!WSS_ENDPOINT.test(input.endpoint)) {
+  if (!WSS_ENDPOINT.test(input.endpoint) || !URL.canParse(input.endpoint)) {
     return {
       ok: false,
       reason: "endpoint-not-trusted",
@@ -214,9 +217,8 @@ export interface RemoteUpPathsOptions extends ExclusionsLocationOptions {
 }
 
 /**
- * Resolve the enrolment from the environment and the node identity from the
- * keyring. A missing value is a named refusal, never a default: `up` must not
- * invent a mesh, a tenant or an endpoint.
+ * Resolve the current enrolment and its node identity before starting the runner.
+ * Existing explicit configuration must agree with the recorded binding.
  */
 export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): RemoteUpPathsResult {
   const env = options.env ?? process.env;
@@ -224,10 +226,25 @@ export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): Remote
     const value = env[name];
     return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
   };
-  const meshId = read(REMOTE_UP_ENROLMENT_ENV.meshId);
-  const tenantId = read(REMOTE_UP_ENROLMENT_ENV.tenantId);
-  const endpoint = read(REMOTE_UP_ENROLMENT_ENV.endpoint);
-  const enrolmentRef = read(REMOTE_UP_ENROLMENT_ENV.enrolmentRef);
+  const configDir = resolveNodeKeyDir({ configDir: options.configDir, env });
+  let active: ReturnType<typeof readActiveRemoteEnrolment>;
+  try {
+    active = isAbsolute(configDir) ? readActiveRemoteEnrolment(configDir) : null;
+  } catch {
+    return { ok: false, reason: "remote-pairing-invalid", message: "The active Remote enrollment could not be read." };
+  }
+  if (active && Date.parse(active.hardExpiresAt) <= Date.now()) {
+    return { ok: false, reason: "enrolment-hard-expired", message: "The Remote enrollment has expired." };
+  }
+  const meshId = read(REMOTE_UP_ENROLMENT_ENV.meshId) ?? active?.meshId ?? null;
+  const tenantId = read(REMOTE_UP_ENROLMENT_ENV.tenantId) ?? active?.tenantId ?? null;
+  const endpoint = read(REMOTE_UP_ENROLMENT_ENV.endpoint) ?? active?.endpoint ?? null;
+  const enrolmentRef = read(REMOTE_UP_ENROLMENT_ENV.enrolmentRef) ?? active?.enrolmentRef ?? null;
+  if (active && (enrolmentRef !== active.enrolmentRef || !validateRemoteUpEndpoints({
+    meshId: meshId!, tenantId: tenantId!, endpoint: endpoint!, enrolled: active,
+  }).ok)) {
+    return { ok: false, reason: "endpoint-not-trusted", message: "Remote configuration differs from the active enrollment." };
+  }
   const missing = [
     meshId === null ? REMOTE_UP_ENROLMENT_ENV.meshId : null,
     tenantId === null ? REMOTE_UP_ENROLMENT_ENV.tenantId : null,
@@ -238,7 +255,7 @@ export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): Remote
     return {
       ok: false,
       reason: "requires-enrolment",
-      message: `requires-enrolment: ${missing.join(", ")} unset (run \`h2a remote enrol\` first)`
+      message: `requires-enrolment: ${missing.join(", ")} unset (run \`cluster-mesh cluster enroll\` first)`
     };
   }
   // The tier is validated before the keyring: a configuration error is what the
@@ -253,11 +270,11 @@ export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): Remote
     return { ok: false, reason: tier.reason, message: tier.message };
   }
   const key = loadNodeKey({ configDir: options.configDir, env });
-  if (key.state !== "present") {
+  if (key.state !== "present" || (active && (key.nodeId !== active.nodeId || key.fingerprint !== active.fingerprint))) {
     return {
       ok: false,
       reason: "requires-node-key",
-      message: `requires-node-key: no node identity in the keyring (${key.state}); run \`h2a remote enrol\` first`
+      message: `requires-node-key: no node identity in the keyring (${key.state}); run \`cluster-mesh cluster enroll\` first`
     };
   }
   return {
@@ -267,7 +284,8 @@ export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): Remote
       tenantId: tenantId!,
       endpoint: endpoint!,
       enrolmentRef: enrolmentRef!,
-      nodeId: key.nodeId
+      nodeId: key.nodeId,
+      ...(active && { publicOrigin: active.publicOrigin })
     }
   };
 }
@@ -610,7 +628,7 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     runnerIncarnation = token;
     invalidateRunnerAuthority({ ...options });
     stopped = null;
-    const origin = listedRemoteOrigin(enrolment);
+    const origin = enrolment.publicOrigin ?? listedRemoteOrigin(enrolment);
     client = new TrunkClient({
       automatic: options.automatic,
       phone: origin === undefined ? undefined : createPhoneDesk({

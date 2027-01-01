@@ -28,6 +28,7 @@ const configKeys = new Set([
   'REMOTE_OIDC_ISSUER',
   'REMOTE_OIDC_CLIENT_ID',
   'REMOTE_OIDC_REDIRECT_URI',
+  'REMOTE_WORKSTATION_CLIENT_ID',
   'REMOTE_MAX_ENROLMENT_AGE_DAYS',
   'REMOTE_ENROLMENT_USAGES_ENABLED',
   'REMOTE_MAX_STEP_UP_PROOF_AGE',
@@ -106,6 +107,8 @@ export interface RemoteConfig extends RemoteAuthorityBinding {
   readonly oidcIssuer: string;
   readonly oidcClientId: string;
   readonly oidcRedirectUri: string;
+  /** Public OAuth client of the workstations. Without it the site publishes no workstation profile. */
+  readonly workstationClientId?: string;
   readonly ownerUserId: string;
   readonly pinnedNodeId: string;
   readonly v1ExpiresAt?: string;
@@ -231,6 +234,16 @@ function readEnrolmentUsagesEnabled(env: Environment): readonly RemoteEnrolmentU
     invalid('REMOTE_ENROLMENT_USAGES_ENABLED', 'must include sessions.observe and list unique values from sessions.observe,sessions.operate');
   }
   return Object.freeze([...items] as RemoteEnrolmentUsage[]);
+}
+
+/**
+ * The workstation client of a site. A Sentropic sign-in service takes its clients from a configuration that
+ * names them remote-workstation, with an optional suffix. Another issuer chooses any printable ASCII identifier.
+ */
+export function isWorkstationClientId(value: unknown, issuer: unknown): value is string {
+  const host = typeof issuer === 'string' ? URL.parse(issuer)?.hostname ?? '' : '';
+  return typeof value === 'string' && (/(?:^|\.)sent-tech\.ca$/u.test(host)
+    ? /^remote-workstation(-[a-z0-9]{1,32})?$/u : /^[\x21-\x7e]{1,256}$/u).test(value);
 }
 
 const clusterIdentifier = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
@@ -393,6 +406,12 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     invalid('REMOTE_OIDC_REDIRECT_URI', 'must identify a canonical callback under the tier login mount');
   }
 
+  const oidcClientId = required(env, 'REMOTE_OIDC_CLIENT_ID');
+  const workstation = env.REMOTE_WORKSTATION_CLIENT_ID;
+  if (workstation !== undefined && (!isWorkstationClientId(workstation, oidcIssuer) || workstation === oidcClientId)) {
+    invalid('REMOTE_WORKSTATION_CLIENT_ID', 'must be remote-workstation with an optional -suffix, or for another issuer 1 to 256 printable ASCII characters, and differ from REMOTE_OIDC_CLIENT_ID');
+  }
+
   const age = env.REMOTE_MAX_ENROLMENT_AGE_DAYS ?? '90';
   const maxEnrolmentAgeDays = Number(age);
   if (!/^[0-9]+$/u.test(age) || maxEnrolmentAgeDays < 7 || maxEnrolmentAgeDays > 365) {
@@ -456,8 +475,9 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     tenantId,
     publicOrigin,
     oidcIssuer,
-    oidcClientId: required(env, 'REMOTE_OIDC_CLIENT_ID'),
+    oidcClientId,
     oidcRedirectUri,
+    ...(workstation !== undefined && { workstationClientId: workstation }),
     ownerUserId,
     pinnedNodeId: pinnedNode,
     ...(v1ExpiresAt !== undefined && { v1ExpiresAt }),

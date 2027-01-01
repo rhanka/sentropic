@@ -11,6 +11,12 @@ export type { LocalCliDeps };
 
 // Only light imports above: hooks go through this file at every turn of a CLI.
 
+/** Links the workstation to a Remote site. Loaded only when asked for: the sign-in and the ceremony are not needed otherwise. */
+async function runEnroll(argv: readonly string[], deps: LocalCliDeps): Promise<number> {
+  const { runClusterEnroll } = await import('../cluster-enroll/command.js');
+  return await runClusterEnroll(argv, deps);
+}
+
 /** The memory commands belong to the memory module, so they are loaded only when asked for. */
 async function runMemory(argv: readonly string[], deps: LocalCliDeps): Promise<number> {
   // First and alone: a hook runs at every turn, and the other commands are slower to load.
@@ -84,6 +90,9 @@ export async function runLocalCli(argv: readonly string[], overrides: Partial<Lo
   };
   const [command, ...args] = argv;
   try {
+    if (command === 'cluster' && args[0] === 'enroll') {
+      return await runEnroll(args.slice(1), deps);
+    }
     if (command === 'memory') return await deps.memory(args, deps);
     if (command === 'pages' && args[0] === 'follow') return await deps.pagesFollow(args.slice(1), deps);
     if (command === 'portfolio') return await runPortfolio(args, deps);

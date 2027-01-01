@@ -22,7 +22,7 @@ import type { BrokerClock } from './broker/protocol.ts';
 import type { WorkspaceVerifier } from './broker/broker.ts';
 import { systemClock } from './broker/protocol.ts';
 import { credentialFile, readRemoteConfig } from './config/startup.ts';
-import { verifyClientProfileBytes, type VerifiedClientProfile } from './config/client-profile.ts';
+import { workstationRegistration } from './config/client-profile.ts';
 import type { RemoteConfig } from './config/startup.ts';
 import { createRemoteHealth } from './health/probes.ts';
 import type { ControlPlaneStatus } from './health/probes.ts';
@@ -81,7 +81,6 @@ const compositionKeys = new Set([
   'REMOTE_PUBLIC_PORT',
   'REMOTE_HEALTH_PORT',
   'REMOTE_UI_DIST_DIR',
-  'REMOTE_CLIENT_PROFILE_PATH',
 ]);
 
 const contentTypes: Readonly<Record<string, string>> = {
@@ -124,7 +123,6 @@ export interface MondayServerConfig {
   readonly publicPort: number;
   readonly healthPort: number;
   readonly uiDistDir: string;
-  readonly clientProfilePath?: string;
   /** BLOCKER-5: allowlist and secret references for the live auth-hono policy. */
   readonly auth: MondayAuthConfig;
   /** BLOCKER-6: operator-verified UTC error bound, ms, within [1, 250]. */
@@ -363,7 +361,6 @@ export function parseRemoteOptions(
     publicPort: parsePort(env, 'REMOTE_PUBLIC_PORT', defaultPublicPort),
     healthPort: parsePort(env, 'REMOTE_HEALTH_PORT', defaultHealthPort),
     uiDistDir: env.REMOTE_UI_DIST_DIR ?? resolve(process.cwd(), 'dist/ui'),
-    ...(env.REMOTE_CLIENT_PROFILE_PATH ? { clientProfilePath: env.REMOTE_CLIENT_PROFILE_PATH } : {}),
     auth: readMondayAuthConfig(env, ownerUserId),
     utcErrorBoundMs: readUtcErrorBoundMs(env),
   });
@@ -615,8 +612,6 @@ function composeRemote<T extends BrokerHost>(
   const refreshNonceKey = dbConnectionString && liveAuth
     ? decodeSessionKeyFile(readSecretFile(credentialFile('REMOTE_REFRESH_NONCE_KEY_REF'), readCredential),
         'REMOTE_REFRESH_NONCE_KEY_REF') : undefined;
-  const clientProfile: VerifiedClientProfile | undefined = config.clientProfilePath
-    ? verifyClientProfileBytes(readFileSync(config.clientProfilePath, 'utf8'), config.base) : undefined;
 
   const auditSink = deps.auditSink ?? own(openAudit!());
   const audit = new BrokerAudit({
@@ -1113,7 +1108,8 @@ function composeRemote<T extends BrokerHost>(
   }));
 
   if (enrollment && liveAuth) {
-    mountEnrollment(app, enrollment, config.base.publicOrigin, siteLogin, liveAuth, stepUpGate, clientProfile, config.base.profile);
+    mountEnrollment(app, enrollment, config.base.publicOrigin, siteLogin, liveAuth, stepUpGate,
+      workstationRegistration(config.base, () => clock.now()), config.base.profile);
   }
 
   // Mount popup step-up HTML and 2FA-gated recovery routes before auth wildcard fallback.

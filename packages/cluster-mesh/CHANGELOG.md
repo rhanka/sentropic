@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.62.0
+
+- `cluster-mesh cluster enroll` links this workstation to a Remote site: sign-in in a browser or on a phone, a code, then the approval with a passkey. Without an option it uses the production site; `--site <https origin>` names another one.
+- The command refuses to replace the link to another site without `--replace` and a typed agreement. Running it again renews the link. A refused or unfinished enrolment keeps the present one.
+- `h2a remote up`, the automatic start and `cluster-mesh remote run` read this link. `h2a remote down` comes before a new enrolment.
+- A site that publishes a workstation profile asks for the sign-in of the workstation. Update the site before the workstation.
+- Before it shows a sign-in address, the command asks the sign-in service whether it accepts this workstation. If not, it shows no address and gives the client, the resource and the sign-in service to tell the operator, in English and French.
+- When the site refuses a ceremony because its sign-in service is unavailable or the workstation sign-in is refused, the command says so and tells what to do, in English and French.
+- The `comments` and `feedbacks` modules accept cluster-mesh 0.62.
+- A refused MCP call now tells the client which argument is wrong and which rule it breaks.
+
 ## 0.61.1
 
 - `stp` checks the packages it needs at the start of a command, and names all the missing or too old ones in one message, with the command that installs them.
