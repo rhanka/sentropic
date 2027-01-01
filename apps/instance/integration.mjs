@@ -80,6 +80,7 @@ test('locked broker still answers kill and logout through worker failure and sat
     assert.equal(await call(broker, '/auth/logout', 'POST'), 401);
   }
   await states(['locked', 'unavailable']);
+  assert.ok(queries.has('select remote.remote_purge_expired_session_revocations($1)'), 'the broker opened the sign-out store');
   const health = 'http://127.0.0.1:' + config.host.health;
   const statusBody = await (await fetch(health + '/functions')).json();
   assert.deepEqual(statusBody, { version: 1, hash: config.hash, functions: [

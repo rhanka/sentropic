@@ -1,7 +1,10 @@
 import type { Account, ArtifactSession, PageAccessChange, PageAccessEntry, PageSummary, PagesApiPort, PeopleLookup, SiteLoginPort } from '../../../core/src/ports/pages.ts';
 import type { AccessChoice, VisibilityData } from './public-access.ts';
 
-export type SiteAccount = Account & { admin?: boolean; artifacts?: true; readOnly?: boolean; browserUpload?: boolean };
+export type SiteAccount = Account & {
+  admin?: boolean; artifacts?: true; readOnly?: boolean; browserUpload?: boolean;
+  person?: string; sessionEndsAt?: number;
+};
 export const artifactId = typeof document === 'undefined' ? undefined : document.body.dataset.artifactId;
 const pageQuery = artifactId ? '?' + new URLSearchParams({ pageId: artifactId }) : '';
 
@@ -65,9 +68,13 @@ export function loginUrl() {
   return '/auth/login?' + new URLSearchParams({ return_to: location.pathname + location.search });
 }
 
-export async function logout() {
+export async function requestLogout(): Promise<string> {
   const { url } = await json<{ url: string }>('/auth/logout', {});
-  location.assign(url);
+  return url;
+}
+
+export async function logout() {
+  location.assign(await requestLogout());
 }
 
 // Machine-readable refusal codes shared by the reader routes, mapped to

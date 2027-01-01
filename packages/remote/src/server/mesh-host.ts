@@ -25,6 +25,7 @@ export interface RemoteMeshHostOptions {
   readonly app: RemoteRoot;
   readonly active?: () => boolean;
   readonly pending?: () => boolean;
+  readonly sessionUnverified?: (request: Request) => Promise<boolean>;
   readonly audit: BrokerAudit;
   readonly origin: string;
   readonly cookieName: string;

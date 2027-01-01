@@ -5,7 +5,7 @@ import { commands } from './commands.ts';
 import type { Abilities } from './contract.ts';
 import { controls } from './controls.ts';
 import { reconcileEchoes, retireMissingEchoes } from './delivery.ts';
-import type { Draft } from './drafts.ts';
+import { restoredArrivalCheck, type Draft } from './drafts.ts';
 import { conversationFeed } from './feed.ts';
 import type { Message, Permission } from './model.ts';
 import type { FeedState, Fields } from './reader.ts';
@@ -93,7 +93,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const { state: doing = '' } = can();
     const gone = unreadable();
     return { state, capabilities: feed.capabilities, files: feed.files, requests: requestsOf(turn).length, waiting: !gone && waiting(), turn: late ? undefined : turn, sends: told() ? undefined : takesText(), answers: told() ? undefined : can().answer, plain: can().plain, place: feed.place,
-      lastMessage: feed.messages.at(-1)?.key,
+      lastMessage: feed.messages.at(-1)?.key, empty: !feed.messages.length,
       // Once it is refused, its last state may be old: nobody waits for its end, nor for an answer.
       doing: gone || refusedHere() && !told() && ['working', 'waiting_background'].includes(doing) ? '' : doing };
   }, draw, () => log.latest());
@@ -145,6 +145,21 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     else setText(banner, `chat.feed.${state === 'connecting' && !empty ? 'offline' : state}`);
   }
 
+  const restoredArrival = restoredArrivalCheck();
+  function checkRestored(messages: readonly Message[]) {
+    const restored = draft.restoredLeft;
+    if (!restored || draft.text !== restored.text) return;
+    void restoredArrival(messages, restored)?.then((arrived) => {
+      if (disposed || !arrived) return;
+      if (draft.restoredLeft !== restored || draft.text !== restored.text) return;
+      draft.text = '';
+      draft.restoredLeft = undefined;
+      draft.unsure = undefined;
+      draft.kept?.settled('cleared', '');
+      changed();
+    });
+  }
+
   function draw() {
     if (disposed) return;
     win.cancelAnimationFrame(frame);
@@ -163,6 +178,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       reconcileEchoes(deliveries, messages, feed.place);
       actions.restoreAttachmentReceipt();
       retireMissingEchoes(deliveries, messages);
+      if (!feed.catchingUp && draft.restoredLeft) checkRestored(messages);
     }
     say(state, !messages.length && !deliveries.length);
     const now = Date.now();

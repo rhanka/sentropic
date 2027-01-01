@@ -52,8 +52,14 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
   const fieldWhy = CLOSED.includes(fieldReason) || ['feed.closed', 'cut', 'connecting', 'unavailable', 'late',
     commands.misread?.key].includes(fieldReason) ? label(fieldReason) : '';
   const stopNotice = ['unstopped', 'stopUnsent', 'stopLate', 'stopBehind'].includes(outcome) ? label(outcome) : '';
+  const mayHaveArrived = commands.mayHaveArrived;
+  const keptReady = commands.keptReady;
+  const restoredNotice = mayHaveArrived ? t(doc, 'chat.mayHaveArrived')
+    : keptReady !== undefined ? t(doc, 'chat.keptReady', { name: keptReady || t(doc, 'sessions.unnamed') }) : '';
+  const finalHint = hint === why ? '' : hint;
   return {
-    draft, back, running, actionKey, why, fieldWhy, stopNotice, hint: hint === why ? '' : hint, controlNotice: commands.controlNotice,
+    draft, back, running, actionKey, why, fieldWhy, stopNotice, mayHaveArrived, restoredNotice,
+    hint: finalHint || restoredNotice, controlNotice: commands.controlNotice,
     fileOffer: commands.fileOffer, draftFiles: commands.draftFiles.slice(), fileError: commands.fileError,
     preparingFiles: commands.preparingFiles, unsentFiles: commands.unsentFiles,
     disabled: closed && !draft, readOnly,

@@ -1,4 +1,13 @@
+import { createHash } from 'node:crypto';
+import type { TestContext } from 'node:test';
 import type { ChatEvent, Fields } from '../../../src/ui/chat/reader.ts';
+
+export function mockDigest(t: TestContext) {
+  return t.mock.method(crypto.subtle, 'digest', async (_algorithm: AlgorithmIdentifier, data: BufferSource) => {
+    const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+    return Uint8Array.from(createHash('sha256').update(bytes).digest()).buffer;
+  });
+}
 
 const qualified = 'installed-qualified';
 export const capabilities: Fields = { state: 'capabilities', revision: 4, structuredDeltas: qualified, readyForInput: true, literalInput: qualified };

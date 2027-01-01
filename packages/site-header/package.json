@@ -8,6 +8,10 @@
       "types": "./src/SharedHeader.svelte.d.ts",
       "svelte": "./src/SharedHeader.svelte",
       "default": "./src/SharedHeader.svelte"
+    },
+    "./kept": {
+      "types": "./src/kept.ts",
+      "default": "./src/kept.ts"
     }
   },
   "license": "Apache-2.0"

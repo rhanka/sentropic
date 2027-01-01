@@ -3,6 +3,7 @@ import type {
   SiteLoginHandle,
   SiteLoginPolicy,
   SiteLoginSession,
+  SiteSessionRevocationStore,
   StepUpProof as LibraryStepUpProof,
 } from '@sentropic/auth-hono/site-login';
 import type { Hono } from 'hono';
@@ -216,6 +217,7 @@ export function createLiveSiteLoginBackend(
     },
     authorizeWebSocket: async (request: Request) => map(await handle.authorizeWebSocket(request)),
     authorizeRequest: async (request: Request) => map(await handle.readSession(request)),
+    readSessionForRestriction: (request) => handle.readSessionForRestriction(request),
   };
 }
 
@@ -243,6 +245,18 @@ export interface LiveAuthPolicyInput {
   readonly allowedUserIds: readonly string[];
   readonly allowedStepUpReturnPaths: readonly string[];
   readonly stepUpJtiStore: SiteLoginPolicy['stepUpJtiStore'];
+  /**
+   * Durable logout revocations shared by every instance that can accept
+   * the same cookie. Absent only in store-less test compositions: the
+   * production composition always supplies one (see `main.ts`).
+   */
+  readonly sessionRevocationStore?: SiteSessionRevocationStore;
+  /**
+   * Local teardown the library runs on logout for a verified cookie —
+   * including when the revocation store is down or already reports the
+   * session revoked. Must tolerate duplicate calls.
+   */
+  readonly onLogout?: SiteLoginPolicy['onLogout'];
   /** `REMOTE_MAX_STEP_UP_PROOF_AGE`, required: the library default must never stand in for it. */
   readonly maxStepUpProofAgeSeconds: number;
   readonly now?: () => number;
@@ -265,6 +279,8 @@ export function buildSiteLoginPolicy(input: LiveAuthPolicyInput): SiteLoginPolic
     allowedStepUpReturnPaths: input.allowedStepUpReturnPaths,
     stepUpInitiation: 'programmatic',
     stepUpJtiStore: input.stepUpJtiStore,
+    ...(input.sessionRevocationStore ? { sessionRevocationStore: input.sessionRevocationStore } : {}),
+    ...(input.onLogout ? { onLogout: input.onLogout } : {}),
     maxStepUpProofAgeSeconds: input.maxStepUpProofAgeSeconds,
     ...(input.now ? { now: input.now } : {}),
   };
@@ -280,8 +296,14 @@ export interface LiveAuth {
 }
 
 export function createLiveAuth(policy: SiteLoginPolicy): LiveAuth {
-  const handle = createSiteLogin(policy);
   const claims = createSessionClaimsRegistry();
+  const handle = createSiteLogin({
+    ...policy,
+    onLogout(siteSessionId, session) {
+      claims.forget(siteSessionId);
+      return policy.onLogout?.(siteSessionId, session);
+    },
+  });
   return {
     handle,
     claims,

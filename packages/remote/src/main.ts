@@ -3,6 +3,8 @@ import type { KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { buildSiteLoginPolicy, createLiveAuth } from './auth/site-login-live.ts';
 import type { LiveAuth } from './auth/site-login-live.ts';
+import { PgSiteSessionRevocationStore } from './auth/site-session-revocation.ts';
+import type { SiteSessionRevocationStore } from '@sentropic/auth-hono/site-login';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -61,6 +63,7 @@ type Environment = Readonly<Record<string, string | undefined>>;
 
 const maxTimeboxMs = 14 * 24 * 60 * 60 * 1000;
 const pruneIntervalMs = 15 * 60 * 1000;
+const revocationPurgeIntervalMs = 5 * 60 * 1000;
 const shutdownTimeoutMs = 15_000;
 const isoUtcPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u;
 const secretRefPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
@@ -379,7 +382,8 @@ export function buildContentSecurityPolicy(publicOrigin: string): string {
   ].join('; ');
 }
 
-export function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteLogin: SiteLoginAdapter): void {
+export function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteLogin: SiteLoginAdapter,
+  useRestrictionRead = false): void {
   const rootDir = resolve(uiDistDir);
   const csp = buildContentSecurityPolicy(publicOrigin);
 
@@ -400,7 +404,9 @@ export function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string
       return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
     }
     const ext = extname(target).toLowerCase();
-    if (ext === '.html' && !await siteLogin.verifyOwnerSession(context.req.raw)) {
+    if (ext === '.html' && !(pathname === '/' && useRestrictionRead
+      ? await siteLogin.readOwnerSessionForRestriction(context.req.raw)
+      : await siteLogin.verifyOwnerSession(context.req.raw))) {
       const headers = new Headers({ 'Cache-Control': 'no-store', 'Content-Security-Policy': csp });
       // A more specific exclusion wins even when the client also sends */*.
       const ranges = parseAccept(context.req.header('accept') ?? '*/*');
@@ -439,6 +445,11 @@ export interface MondayRuntimeDeps {
   readonly stepUpCeremony?: StepUpCeremonyBackend;
   readonly stepUpProofSource?: StepUpProofSource;
   readonly stepUpJtiStore?: StepUpJtiStore;
+  /**
+   * Test seam: an explicit durable revocation store beats the PostgreSQL
+   * one built from the application DSN in the live composition.
+   */
+  readonly sessionRevocationStore?: SiteSessionRevocationStore;
   readonly stepUpGate?: StepUpGatePort;
   readonly lookupApprovedKey?: Parameters<typeof createTrunkAdapter>[0]['lookup'];
   readonly controlStateStore?: ControlStateStore;
@@ -534,7 +545,8 @@ function composeRemote<T extends BrokerHost>(
   }
 
   const openAudit = deps.auditSink ? undefined : prepareAuditSink(config.base, readCredential, clock, log);
-  const dbConnectionString = !deps.stepUpJtiStore || !deps.controlStateStore
+  const needsRevocationDb = deps.useLiveAuth === true && deps.sessionRevocationStore === undefined;
+  const dbConnectionString = !deps.stepUpJtiStore || !deps.controlStateStore || needsRevocationDb
     ? databaseUrl(credentialFile('REMOTE_DB_URL_REF'), readCredential)
     : undefined;
 
@@ -569,6 +581,11 @@ function composeRemote<T extends BrokerHost>(
         return jtiStore.markConsumed(jti, record);
       },
     };
+    // The pool opens after every credential check, so the policy reaches it lazily.
+    const libraryRevocationStore: SiteSessionRevocationStore = {
+      revoke: (siteSessionId, expiresAt) => revocationStore!.revoke(siteSessionId, expiresAt),
+      isRevoked: (siteSessionId) => revocationStore!.isRevoked(siteSessionId),
+    };
     liveAuth = createLiveAuth(buildSiteLoginPolicy({
       publicOrigin: config.base.publicOrigin,
       meshId: config.base.meshId,
@@ -583,6 +600,14 @@ function composeRemote<T extends BrokerHost>(
       allowedUserIds: config.auth.allowedUserIds,
       allowedStepUpReturnPaths: config.auth.allowedStepUpReturnPaths,
       stepUpJtiStore: libraryJtiStore,
+      sessionRevocationStore: libraryRevocationStore,
+      // The library verifies the cookie and tears down local state even
+      // when durable logout must be retried.
+      onLogout: (siteSessionId, session) => {
+        if (session.meshId !== config.base.meshId || session.tenantId !== config.tenantId ||
+            session.userId !== config.ownerUserId) return;
+        server.logout(siteSessionId, session.expiresAt);
+      },
       maxStepUpProofAgeSeconds: config.base.maxStepUpProofAge,
       now: () => clock.now(),
     }));
@@ -626,6 +651,9 @@ function composeRemote<T extends BrokerHost>(
     now: () => clock.now(),
     log,
   }));
+  const revocationPgStore = needsRevocationDb
+    ? own(new PgSiteSessionRevocationStore({ connectionString: dbConnectionString, log })) : undefined;
+  const revocationStore = deps.sessionRevocationStore ?? revocationPgStore;
   const stepUpGate = deps.stepUpGate ?? createStepUpGate({
     proofSource: deps.stepUpProofSource ?? liveAuth?.proofSource ?? createUnavailableStepUpProofSource(),
     jtiStore,
@@ -842,16 +870,33 @@ function composeRemote<T extends BrokerHost>(
 
   const app = new Hono();
   app.onError(() => new Response(null, { status: 500 }));
+  const sessionUnverified = async (request: Request) =>
+    (await siteLogin.readOwnerSessionForRestriction(request))?.status === 'unverified';
   app.use('*', async (context, next) => {
-    const { method, path } = context.req;
-    // The shell and its read-only session probe use the existing sealed
-    // cookie. A fresh visit can reach Stop while login and data stay closed.
-    const shell = method === 'GET' && (path === '/' || path.startsWith('/assets/') || path === '/auth/session');
-    if (pending && !shell && !(method === 'POST' && path === killPath)) {
+    const { method, path, raw } = context.req;
+    if (method === 'GET' && path === '/auth/session') {
+      const result = await siteLogin.readOwnerSessionForRestriction(raw);
+      if (result?.status !== 'unverified') return next();
+      // The existing shell checks expiry in the payload shape, displays
+      // the email and keys its pending stop order by owner and tenant.
+      const { userId, email, tenantId, expiresAt } = result.session;
+      return context.json({ userId, email, tenantId, expiresAt, verified: false }, 200, {
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+    }
+    // Only the exact shell, sign-out and Stop are available before the claim
+    // or during an outage. Their handlers still check the sealed cookie.
+    const shell = method === 'GET' && (path === '/' ||
+      (path.startsWith('/assets/') && extname(path).toLowerCase() !== '.html'));
+    const restrictive = method === 'POST' && (path === killPath || path === '/auth/logout');
+    if (!shell && !restrictive && (pending || await sessionUnverified(raw))) {
       const headers = { 'Cache-Control': 'no-store', 'Retry-After': '2' };
       if (method === 'POST' && /^\/api\/v1\/chat\/sessions\/[^/]+\/answers$/.test(path)) {
         return context.json({ reason: 'unavailable' }, 503, headers);
       }
+      // The phone panel reads the code: this request never left the site.
+      if (method === 'POST' && path === '/api/v1/phone') return context.json({ code: 'unavailable' }, 503, headers);
       return new Response(null, { status: 503, headers });
     }
     return next();
@@ -918,10 +963,8 @@ function composeRemote<T extends BrokerHost>(
     tenantId: config.tenantId,
     ownerUserId: config.ownerUserId,
     audit,
-    onLogout: (siteSessionId, expiresAt) => {
-      liveAuth?.forgetSession(siteSessionId);
-      server.logout(siteSessionId, expiresAt);
-    },
+    // The live backend already runs the library's verified logout hook.
+    onLogout: liveAuth ? undefined : (siteSessionId, expiresAt) => server.logout(siteSessionId, expiresAt),
     kill: async ({ orderId, revokeKey, siteSessionId }): Promise<KillWireResult> => {
       const prior = controlState.receipt?.(orderId);
       let workstationAcked = false;
@@ -981,20 +1024,23 @@ function composeRemote<T extends BrokerHost>(
     database: {
       // Review #8: verify real table presence via to_regclass(), not SELECT 1.
       schemaCompatible: async () => {
-        const [jtiOk, ctlOk, enrollmentOk, workspacesOk] = await Promise.all([
+        const [jtiOk, ctlOk, enrollmentOk, workspacesOk, revocationOk] = await Promise.all([
           Promise.resolve(jtiStore.schemaCompatible ? jtiStore.schemaCompatible() : jtiStore.isReady()),
           Promise.resolve(controlState.schemaCompatible()),
           enrollment?.schemaCompatible() ?? true,
           workspaceAuthority?.schemaCompatible() ?? true,
+          revocationPgStore?.schemaCompatible() ?? true,
         ]);
-        return jtiOk === true && ctlOk === true && enrollmentOk === true && workspacesOk === true;
+        return jtiOk === true && ctlOk === true && enrollmentOk === true && workspacesOk === true &&
+          revocationOk === true;
       },
       isReady: async () => {
-        const [jtiOk, ctlOk] = await Promise.all([
+        const [jtiOk, ctlOk, revocationOk] = await Promise.all([
           Promise.resolve(jtiStore.isReady()),
           Promise.resolve(controlState.isReady()),
+          revocationPgStore?.isReady() ?? true,
         ]);
-        return jtiOk === true && ctlOk === true;
+        return jtiOk === true && ctlOk === true && revocationOk === true;
       },
     },
     audit: {
@@ -1054,6 +1100,7 @@ function composeRemote<T extends BrokerHost>(
     app,
     active: () => activated && !stopped,
     pending: () => pending,
+    sessionUnverified,
     audit,
     origin: config.base.publicOrigin,
     cookieName: config.cookieName,
@@ -1163,9 +1210,10 @@ function composeRemote<T extends BrokerHost>(
     stream: reader => chatStream(reader, clock),
   });
 
-  mountStaticUi(app, config.uiDistDir, config.base.publicOrigin, siteLogin);
+  mountStaticUi(app, config.uiDistDir, config.base.publicOrigin, siteLogin, !!liveAuth);
 
   let pruneTimer: ReturnType<typeof setInterval> | undefined;
+  let purgeTimer: ReturnType<typeof setInterval> | undefined;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
   let closing: Promise<void> | undefined;
   let retryClaim: ReturnType<typeof setTimeout> | undefined;
@@ -1193,6 +1241,7 @@ function composeRemote<T extends BrokerHost>(
     stopped = true;
     clearTimeout(retryClaim);
     clearInterval(pruneTimer);
+    clearInterval(purgeTimer);
     clearInterval(sweepTimer);
     host.stopAccepting();
     if (activated) server.invalidateAuthorizations('drain');
@@ -1215,7 +1264,7 @@ function composeRemote<T extends BrokerHost>(
     let deadline: ReturnType<typeof setTimeout>;
     // Preserve normal shutdown order. If a closer stalls, the deadline starts
     // all remaining releases, without invoking any closer twice.
-    const remaining = [reconciler, enrollment, workspaceAuthority, auditSink, jtiStore, controlState, brokerGeneration];
+    const remaining = [reconciler, enrollment, workspaceAuthority, auditSink, jtiStore, revocationPgStore, controlState, brokerGeneration];
     async function release() {
       reconciler.stop();
       let failed = false;
@@ -1307,6 +1356,20 @@ function composeRemote<T extends BrokerHost>(
           void jtiStore.pruneExpired?.().catch(() => undefined);
         }, pruneIntervalMs);
         pruneTimer.unref();
+      }
+      if (revocationPgStore) {
+        // Host maintenance: drop revocations past the cookie expiry
+        // (minus the bounded clock skew) so the table stays bounded.
+        // A failed purge only delays cleanup; reads fail closed on
+        // their own store errors.
+        const purgeStore = revocationPgStore;
+        const purgeRevocations = () => {
+          void purgeStore.purgeExpired(clock.now())
+            .catch(() => log('Remote session-revocation purge failed'));
+        };
+        purgeRevocations();
+        purgeTimer = setInterval(purgeRevocations, revocationPurgeIntervalMs);
+        purgeTimer.unref();
       }
       // §4.3.2: the 1 s active deadline sweep, second line behind per-lease
       // timers — plus the clock-continuity check: clock uncertainty fences the
