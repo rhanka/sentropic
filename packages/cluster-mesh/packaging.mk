@@ -3,8 +3,8 @@
 #   make -f packages/cluster-mesh/packaging.mk test-lazy-package [SIBLING_ARCHIVES_FILE=<receipts>] ENV=<env>
 # Builds the candidate, packs it, installs it with public peer tarballs from the
 # registry into container scratch space (outside workspace resolution), then runs
-# tests/packaging/** against those installed trees: bare, frozen selected tuple
-# (`npm ci`), session mode, latest-in-range, global consumer + separately installed
+# tests/packaging/** against those installed trees: bare, selected tuple with
+# packed candidates, session mode, latest-in-range, global consumer + separately installed
 # runtime, and the old-tuple (llm-mesh 0.21.2 / llm-gateway 0.18.0) refusal. No host npm/Node.
 # Release train: SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json (written by
 # `make pack-candidate-siblings`, exactly this path) replaces the registry with the verified same-PR sibling
@@ -24,6 +24,7 @@ LAZY_SIBLING_CHECK = $(if $(SIBLING_ARCHIVES_FILE),@test -f "$(CLUSTER_MESH_SIBL
 LAZY_PACKAGE_RUN = docker run --rm --init -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(LAZY_SIBLING_ENV) \
 	-e CLUSTER_MESH_CANDIDATES="$(if $(CI_PACKAGE_CANDIDATES),/workspace/$(CI_PACKAGE_CANDIDATES))" \
 	-e MANIFEST_HEAD_SHA="$$(git rev-parse HEAD)" -e CANDIDATE_NODE_IMAGE="$(LLM_MESH_NODE_IMAGE)" \
+	-v "$(CURDIR)/packages/cluster-mesh/tests/packaging/fixtures/seat-machine-id:/etc/machine-id:ro" \
 	-v "$(CURDIR):/workspace" -w /workspace/packages/cluster-mesh $(LLM_MESH_NODE_IMAGE)
 ifneq ($(filter $(ENV),test-861-int test-llm-judge),)
 LAZY_PACKAGE_RUN = docker compose -p $(ENV) -f docker-compose.immo-861.yml run --rm --no-deps \
@@ -73,6 +74,9 @@ endif
 refresh-lazy-package-lock:
 	$(LAZY_SIBLING_CHECK)
 	@$(MAKE) --no-print-directory -f Makefile build-cluster-mesh ENV=$(ENV)
+ifeq ($(CI_PACKAGE_CANDIDATES),)
+	@$(MAKE) --no-print-directory -f Makefile build-comments ENV=$(ENV)
+endif
 	@$(LAZY_PACKAGE_RUN) sh -lc 'set -eu; REFRESH_LOCK=1 sh tests/packaging/prepare.sh /tmp/lazy-package'
 
 check-train-lock-integrity:

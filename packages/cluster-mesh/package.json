@@ -1418,7 +1418,7 @@
     "access": "public"
   },
   "bin": {
-    "cluster-mesh": "./dist/workstation/local/cli.js",
+    "cluster-mesh": "./dist/workstation/cli.js",
     "session-archive": "./dist/session-archive/bin.js",
     "cluster-mesh-lane": "./dist/workstation/lane-pilot/cli.js",
     "cluster-mesh-stp": "./dist/workstation/agent-terminal/cli.js"
@@ -1464,7 +1464,7 @@
     "@sentropic/engram": ">=0.38.0 <0.39.0",
     "@sentropic/chat-core": "^0.3.4",
     "@sentropic/bash": "0.1.0-rc.0",
-    "@sentropic/comments": "^0.3.0 || ^0.4.0 || ^0.5.0",
+    "@sentropic/comments": "^0.3.0 || ^0.4.0 || ^0.5.0 || ^0.6.0",
     "@sentropic/llm-mesh": "0.19.2 || >=0.22.0 <0.39.0",
     "@sentropic/llm-gateway": ">=0.19.0 <0.28.0",
     "@sentropic/mcp-auth": ">=0.2.1 <0.3.0",

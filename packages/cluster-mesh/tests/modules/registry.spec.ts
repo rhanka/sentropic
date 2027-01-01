@@ -135,6 +135,7 @@ describe('module registry', () => {
     ['0.56.0', true],
     ['0.56.1', true],
     ['0.57.0', true],
+    ['0.57.1', true],
     ['0.58.0', true],
     ['0.59.0', true],
     ['0.60.0', false],

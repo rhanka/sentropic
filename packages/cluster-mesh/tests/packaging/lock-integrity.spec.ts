@@ -87,6 +87,29 @@ describe('train lock integrity', () => {
     expect(packages['node_modules/@sentropic/cluster-mesh']).toEqual({ version: '0.13.0' });
   });
 
+  it('should verify the packed Comments bytes and keep the relative archive pin on refresh', () => {
+    const name = '@sentropic/comments';
+    const pin = 'file:../sentropic-comments-0.6.0.tgz';
+    const indexFile = join(dir, 'index.json');
+    const index = JSON.parse(readFileSync(indexFile, 'utf8'));
+    index.push({ name, version: '0.6.0', file: '/candidate/comments.tgz', integrity: INTEGRITY });
+    writeFileSync(indexFile, JSON.stringify(index));
+    const manifest = join(dir, 'package.json');
+    writeFileSync(manifest, JSON.stringify({ dependencies: { [name]: pin } }));
+    const working = lock('working.json', { version: '0.22.3', resolved: MESH_URL, integrity: INTEGRITY });
+    const installed = JSON.parse(readFileSync(working, 'utf8'));
+    installed.packages[`node_modules/${name}`] = { version: '0.6.0', resolved: 'file:/candidate/comments.tgz', integrity: INTEGRITY };
+    writeFileSync(working, JSON.stringify(installed));
+    const committed = join(dir, 'committed.json');
+    expect(run('refresh', working, committed, manifest, dir).status).toBe(0);
+    expect(JSON.parse(readFileSync(committed, 'utf8')).packages[`node_modules/${name}`])
+      .toEqual({ version: '0.6.0', resolved: pin });
+    expect(run('siblings', committed, dir, working).status).toBe(0);
+    installed.packages[`node_modules/${name}`].integrity = 'sha512-mismatch';
+    writeFileSync(working, JSON.stringify(installed));
+    expect(run('siblings', committed, dir, working).status).toBe(1);
+  });
+
   it('should fail a refresh whose working lock pins another version of a sibling and write nothing', () => {
     const working = lock('working.json', { version: '0.21.2', resolved: 'https://x', integrity: 'sha512-old' });
     const committed = join(dir, 'committed.json');

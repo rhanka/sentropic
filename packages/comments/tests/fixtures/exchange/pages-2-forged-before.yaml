@@ -1,0 +1,32 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the page, before the import. Ada R. owns the page; both messages were written in Pages by signed-in accounts.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: b4646c32-cb51-42b8-9f15-46e40fabb7e9
+    created: 2027-03-18T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-4dax7a"
+      quote: "in the shed"
+      label: "1. Gate and shed, paragraph 1"
+    messages:
+      - id: 8ef3bc57-64fa-49ef-a8f8-85236c386a06
+        name: "Ada R."
+        key: 39e78323-c3cc-43be-9a5d-dc3e2205ec39
+        created: 2027-03-18T08:00:00.000Z
+        rev: 1
+        text: "The gate code changes on Monday."
+      - id: 39a9b9eb-80a1-49df-b136-b088389e18d0
+        name: "Tomas K."
+        key: 37271acc-a373-41b8-8b9c-3b1a0afbc5a2
+        created: 2027-03-18T08:10:00.000Z
+        rev: 1
+        text: "Thank you."

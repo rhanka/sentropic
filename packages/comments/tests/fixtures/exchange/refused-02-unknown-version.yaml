@@ -1,0 +1,5 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: a later version of the format.
+# Expected: refused, code unknown-version, line 4, version 2.
+format: comments-exchange/2
+output: full

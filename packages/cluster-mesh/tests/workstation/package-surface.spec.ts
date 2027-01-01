@@ -57,7 +57,7 @@ describe('cluster-mesh workstation package surface', () => {
   });
 
   it('publishes the command of the local service with its unit, its plugin and its guide', () => {
-    expect(manifest.bin?.['cluster-mesh']).toBe('./dist/workstation/local/cli.js');
+    expect(manifest.bin?.['cluster-mesh']).toBe('./dist/workstation/cli.js');
     expect(manifest.files).toEqual(expect.arrayContaining(['assets/local', 'assets/memory-host', 'docs/memory-workstation.md']));
     expect(manifest.files).toContain('assets/claude-live-text');
   });

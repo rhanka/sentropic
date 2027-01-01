@@ -1,0 +1,37 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: a question marked open, with two answers given on 1.0. Version 1.1 no longer has the option chosen in the second one.
+# Expected: removed 1. The document no longer says these words: the whole thread leaves, the first answer included. No thread is left.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: edd14540-c40a-4e12-8a5e-26535d9953d6
+    created: 2027-02-21T08:00:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-xaz5p5"
+      quote: "Should the gate open on Fridays too?"
+      label: "1. Gate and shed, question 1"
+    messages:
+      - id: dec8f208-43f2-42ee-a1e4-dda07493975f
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-21T08:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-t8w2ka"
+            words: "Yes, every Friday"
+      - id: 96bad849-aa0e-4aaf-8cc6-55dba7494b81
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2027-02-21T08:30:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-p0e7dn"
+            words: "Only the first Friday of the month"

@@ -1,0 +1,31 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: one option chosen twice in one message.
+# Expected: refused, code duplicate, line 30, field "id".
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 5f84cb54-b086-4f11-abeb-23ea50bc07db
+    created: 2027-03-16T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: block
+      block: "gdn-unq51j"
+      quote: "Who pays for the second bin?"
+      label: "2. Compost, question 1"
+    messages:
+      - id: 50eb5cd4-0fe9-4740-9e50-436f6878b0a3
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-16T08:00:00.000Z
+        rev: 1
+        choice:
+          - id: "gdn-i5n0jd"
+            words: "The town"
+          - id: "gdn-i5n0jd"
+            words: "The town"

@@ -48,6 +48,7 @@ import { readLoops } from "../../../../conversation/pane-loops.js";
 import { preparePane, readPane, sweepPane } from "../../../../conversation/pane-file.js";
 import { LiveTextFiles } from "../../../../conversation/live-files.js";
 import { PLACEMENT_MAX_ROWS, placeSessions, type SessionFacts } from "../../../../portfolio/placement.js";
+import { SeatReader } from "../../../../portfolio/seats.js";
 import { SessionFactsReader } from "../../../../portfolio/session-facts.js";
 import { readPortfolioRecord } from "../../../../portfolio/store.js";
 import { rowAbilities } from "./row-abilities.js";
@@ -328,6 +329,7 @@ export function createCatalogueProjector(
   const bindings: SummaryBindings = new Map();
   const memories = new Map<string, RowMemory>();
   const sessionFacts = new SessionFactsReader(root, env ?? process.env);
+  const seats = new SeatReader(root, env ?? process.env);
   const liveText = new LiveTextFiles(env ?? process.env);
   const answersAllowed = (shareRevision: string) => (!kept || kept.ok) && !returned.has(shareRevision);
 
@@ -364,15 +366,33 @@ export function createCatalogueProjector(
     });
     const facts = sessionFacts.collect(record, live.map(item => item.session));
     for (const [index, { memory, pid }] of live.entries()) {
-      // A finished session keeps its last facts, and so its place.
-      if (pid) memory.facts = facts[index];
+      const item = facts[index]!;
+      if (pid !== undefined) memory.facts = item;
+      else if (item.folder || item.repository || item.conversationId || item.parentSid)
+        memory.facts = { ...memory.facts, ...item };
     }
   }
 
   function placeRows(rows: CatalogueSessionRow[], record: ReturnType<typeof portfolioOf>,
-    grants: ReadonlyMap<string, StoredShareOptInEntry>, toolOf: (row: CatalogueSessionRow) => string | undefined): CatalogueSessionRow[] {
-    if (rows.length > PLACEMENT_MAX_ROWS) return rows;
-    const placed = placeSessions(record, rows.map(row => memoryOf(row).facts ?? { sid: row.sessionId }));
+    grants: ReadonlyMap<string, StoredShareOptInEntry>, toolOf: (row: CatalogueSessionRow) => string | undefined,
+    natives: ReadonlyMap<string, readonly RemoteNativeSessionSnapshot[]>): CatalogueSessionRow[] {
+    if (rows.length > PLACEMENT_MAX_ROWS) {
+      seats.clear();
+      return rows;
+    }
+    const facts = rows.map(row => memoryOf(row).facts ?? { sid: row.sessionId });
+    const seatRows = record ? rows.flatMap((row, index) => {
+      const item = facts[index]!;
+      const target = privateIndex.get(row.sessionId);
+      if (!item.folder || !target || target.ambiguous || finished.matches(row) || row.instanceStatus === "revoked") return [];
+      const native = natives.get(target.nativeId);
+      if (native?.length !== 1 || native[0]?.status !== "running" || !native[0].pid) return [];
+      if (item.repository?.linked) return [];
+      return [{ sid: row.sessionId, nativeId: target.nativeId, pid: native[0].pid, identity: memoryOf(row).identity,
+        folder: item.folder, repoFolder: item.repository?.root, labelled: Boolean(row.workspaceLabel) }];
+    }) : [];
+    if (!record) seats.clear();
+    const placed = placeSessions(record, facts, record ? seats.collect(seatRows, facts.map(item => item.sid)) : undefined);
     // What the page can do names nothing, so it needs no yes.
     return rows.map(row => {
       const { allowed, installed, plugin } = memoryOf(row);
@@ -384,7 +404,9 @@ export function createCatalogueProjector(
       // A list that does not name the tool for a moment takes nothing from the agreement.
       const tool = cliHost(toolOf(row)) ?? agreed;
       const over = finished.matches(row) || row.instanceStatus === "revoked";
-      return { ...row, ...placed.get(row.sessionId), ...rowAbilities({
+      const placement = placed.get(row.sessionId);
+      const workspaceLabel = placement?.workspaceLabel ?? row.workspaceLabel ?? (placement?.repoId ? "Repository" : undefined);
+      return { ...row, ...placement, ...(workspaceLabel === undefined ? {} : { workspaceLabel }), ...rowAbilities({
         shared, tool, running: over ? false : row.operable || undefined,
         agreed: agreed !== undefined && agreed === tool,
         proven: tool === "claude" ? allowed : allowed && installed,
@@ -985,7 +1007,7 @@ export function createCatalogueProjector(
     });
     const record = portfolioOf(visibleRows);
     if (isNativePoll) readFacts(visibleRows, record, nativesById, toolForRow);
-    const projection = finished.bound(placeRows(visibleRows, record, grantsBySid, toolForRow));
+    const projection = finished.bound(placeRows(visibleRows, record, grantsBySid, toolForRow, nativesById));
     if (options.automatic && shareRes.ok) {
       const visible = new Set(projection.rows.filter(row => row.operable && row.shareRevision).map(row => row.sessionId));
       const count = shareRes.file.entries.filter(entry => !visible.has(entry.sid)).length;
@@ -1181,6 +1203,7 @@ export function createCatalogueProjector(
   }
 
   function stopWatch(): void {
+    seats.clear();
     checked = !options.automatic;
     withheld = undefined;
     noNative = false;

@@ -1,0 +1,33 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Result: the higher counter wins, whatever the dates. The answer with the wrong date stands first in its thread; nothing is lost.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: 2691b013-6a48-47eb-9d87-44f53af93d29
+    created: 2027-03-12T08:00:00.000Z
+    version: "1.1"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-ll4ocx"
+      quote: "paper bags"
+      label: "3. Seeds, paragraph 1"
+    messages:
+      - id: 5eab0708-836d-4b91-8d2b-af3742e1cae4
+        name: "Tomas"
+        key: 7b0e3c52-91d6-4f0b-8a7e-2f6c9d1e4b02
+        created: 2019-01-01T00:20:00.000Z
+        rev: 1
+        text: "Cloth takes the damp."
+      - id: 47497963-cfcc-4b93-8e5e-d3f65ea6340e
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-03-12T08:00:00.000Z
+        rev: 3
+        edited: 2019-01-01T00:05:00.000Z
+        text: "Cloth bags are better."

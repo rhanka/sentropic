@@ -4,6 +4,7 @@ import { H2A_CLI_MCP_TOOL_NAMES } from "../../mcp.js";
 // PORT-EDGE: inject (P8)
 import { TRACK_READ_TOOL_DESCRIPTORS, isInjectionRegistered } from "../../inject-ports.js";
 import { NATIVE_QUESTION_GUIDANCE } from "../../hosts/native-questions.js";
+import { accountsTool } from "../../../../seat-usage/mcp-tool.js";
 
 export type McpToolName = (typeof H2A_CLI_MCP_TOOL_NAMES)[number];
 
@@ -1239,6 +1240,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
 export const H2A_CLI_MCP_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   ...H2A_COORDINATION_TOOL_DESCRIPTORS,
   ...BROWSER_TOOL_DESCRIPTORS,
+  accountsTool,
   ...TRACK_READ_TOOL_DESCRIPTORS.map((tool) => ({
     name: tool.name,
     description: tool.description,

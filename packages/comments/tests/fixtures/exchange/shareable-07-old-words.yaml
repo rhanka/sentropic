@@ -1,0 +1,27 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: the block is still there, the quoted words are not.
+# Expected: removed 1. No thread is left.
+format: comments-exchange/1
+output: full
+document:
+  id: "gdn-7vhstl"
+  version: "1.1"
+  title: "Elm Street garden notebook"
+threads:
+  - id: fdf926a3-b963-4d58-94f0-1e9357442cfa
+    created: 2027-02-12T09:10:00.000Z
+    version: "1.0"
+    state: open
+    rev: 1
+    place:
+      kind: text
+      block: "gdn-xc08to"
+      quote: "every second Saturday"
+      label: "2. Compost, paragraph 1"
+    messages:
+      - id: b423cebe-0c62-4bb9-ac3a-539c0dd36963
+        name: "Mina"
+        key: c1a17edf-7e4d-4a5e-9b0c-5d8f0f3f6a01
+        created: 2027-02-12T09:10:00.000Z
+        rev: 1
+        text: "Too seldom in summer."

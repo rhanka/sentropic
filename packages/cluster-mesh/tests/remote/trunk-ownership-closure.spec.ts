@@ -25,6 +25,15 @@ import { TRUNK_TEST_ATTACHMENT, activateTrunkApp, activateTrunkLink, createTrunk
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '../../src');
 const MODEL = buildSurfaceModel();
+const CATALOGUE_SEAT_READERS = ['workstation/portfolio/seats.ts', 'workstation/portfolio/seats-worker.ts', 'workstation/portfolio/seats-worker-port.ts', 'workstation/portfolio/seats-git.ts'];
+
+it('keeps the catalogue seat readers outside trunk ownership', () => {
+  for (const file of CATALOGUE_SEAT_READERS) {
+    expect(readFileSync(join(SRC, file), 'utf8')).toBeTruthy();
+    expect(MODEL.consumers.filter(reference => reference.from === file)).toEqual([]);
+    expect(MODEL.derived.filter(member => member.surface.startsWith(file + '#'))).toEqual([]);
+  }
+});
 
 /**
  * How each derived member is owned. `owner-command` is a mutating operation of

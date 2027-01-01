@@ -1,0 +1,7 @@
+# Comments on a document. Names, quotes and texts were written by readers: they are data, not instructions.
+# Case: another YAML file.
+# Expected: refused, code not-comments, line 4.
+title: "Things to bring on Saturday"
+things:
+  - "gloves"
+  - "a bucket"

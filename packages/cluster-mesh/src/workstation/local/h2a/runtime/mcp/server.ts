@@ -146,6 +146,8 @@ import type { UiRenderModule } from "./ui-render/index.js";
 import type { AttachmentParticipant } from "../handover/participants.js";
 import { inspectIdentitySlots, operatorCanQuarantine, quarantineWithGrant, RECONNECT_HINT } from "../identity/quarantine.js";
 import type { QuarantineCaller } from "../identity/quarantine-grant.js";
+import { accountsGrantError, accountsTool } from "../../../../seat-usage/mcp-tool.js";
+import { localServicePaths } from "../../../paths.js";
 
 export interface CreateMcpServerOptions {
   transport?: "central" | "stdio";
@@ -300,6 +302,23 @@ export function isMcpTransportResult(value: unknown): value is McpTransportResul
   );
 }
 
+async function callAccountsTool(args: Record<string, unknown> | undefined): Promise<McpTransportResult> {
+  const reply = (value: unknown, isError = false): McpTransportResult => ({
+    content: [{ type: "text", text: JSON.stringify(value) }],
+    ...(isError ? { isError } : {})
+  });
+  if (args && Object.keys(args).length) return reply({ code: "invalid_arguments", message: "Expected no arguments" }, true);
+  const uid = process.getuid?.() ?? -1;
+  const { stateDir } = localServicePaths(process.env, uid);
+  const { readAccounts } = await import("../../../../seat-usage/read.js");
+  try {
+    const output = readAccounts(stateDir, uid, Date.now(), "mcp");
+    return output ? reply(output) : reply(accountsGrantError, true);
+  } catch {
+    return reply({ code: "account_store_unreadable", message: "Account monitor store is unreadable" }, true);
+  }
+}
+
 const TRACK_READ_TOOL_NAMES = new Set<string>(TRACK_READ_TOOL_DESCRIPTORS.map((tool) => tool.name));
 
 /** Every tool name the server actually implements (h2a + Track read surface). */
@@ -357,7 +376,7 @@ const CENTRAL_LOCK_FREE_READS = new Set([
   "h2a_nhi_inventory", "h2a_nhi_export", "h2a_blockage_list", "h2a_conductor",
   "h2a_loop_list", "h2a_loop_status", "h2a_focus_check", "h2a_focus_template",
   "h2a_remote_status", "h2a_central_status", "h2a_doctor_no_tmp",
-  "h2a_workspace_lanes", "h2a_drive_consent_status", "list_components", "get_schema"
+  "h2a_workspace_lanes", "h2a_drive_consent_status", "list_components", "get_schema", accountsTool.name
 ]);
 
 export function isCentralLockFreeRead(name: string, args?: Record<string, unknown>): boolean {
@@ -867,6 +886,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     if (isBrowserTool(name)) return { error: "browser_disabled: Browser tools require an authenticated central attachment." };
     const guard = guardIdentity(name, args);
     if (guard) return guard;
+    if (name === accountsTool.name) return callAccountsTool(args);
     // L3: the ui:// render tools compose behind the same dispatch; the
     // module returns undefined for names it does not own.
     const uiToolResult = options.uiRender?.tools.callTool(name, args, context);
