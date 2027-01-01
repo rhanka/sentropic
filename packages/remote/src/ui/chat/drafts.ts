@@ -291,7 +291,10 @@ export type KeptDrafts = ReturnType<typeof createKeptDrafts>;
  * The texts that were not sent, for each session: leaving one for another, or for the list, loses none.
  * They stay in the memory of this page only, and leave it with the session, its share or the account.
  */
-export function draftBook(lose: (text: string, from: Kept) => void = () => {}) {
+export function draftBook(
+  lose: (text: string, from: Kept) => void = () => {},
+  options: { readonly kept?: KeptDrafts; readonly titleOf?: (from: Kept) => string; readonly onHydrate?: () => void } = {},
+) {
   const kept = new Map<string, Kept>();
   const runOf = ({ generation, incarnation, shareRevision }: CatalogueRow) => JSON.stringify([generation, incarnation, shareRevision]);
   const follow = (one: Kept, row: SessionRow) => {
@@ -299,24 +302,87 @@ export function draftBook(lose: (text: string, from: Kept) => void = () => {}) {
     if (titled(row)) one.named = row;
   };
   const key = (nodeId: string, sid: string) => JSON.stringify([nodeId, sid]);
+  const title = (one: Kept) => options.titleOf?.(one) ?? '';
+  const dropKept = (one: Kept) => {
+    if (!options.kept) return;
+    if (one.digest) options.kept.remove(one.digest);
+    else if (one.conversation.text) void sessionDigest(one.nodeId, one.row).then((d) => options.kept!.remove(d));
+  };
+  const applyRecord = (one: Kept, record: KeptMessageRecord): boolean => {
+    if (one.conversation.text || one.conversation.sent) return false;
+    one.conversation.text = record.text;
+    if (record.state === 'left') {
+      one.conversation.restoredDraft = undefined;
+      one.conversation.restoredLeft = {
+        text: record.text, leftAt: record.leftAt ?? record.updatedAt,
+        ...(record.afterDigest ? { afterDigest: record.afterDigest } : {}),
+        ...(record.wasEmpty ? { wasEmpty: true } : {}),
+      };
+    } else {
+      one.conversation.restoredLeft = undefined;
+      one.conversation.restoredDraft = record.title;
+    }
+    return true;
+  };
+  const ensureDigest = (one: Kept, hydrate: boolean): Promise<string> => one.digestPromise ??=
+    sessionDigest(one.nodeId, one.row).then((digest) => {
+      one.digest = digest;
+      const stored = hydrate ? options.kept?.get(digest) : undefined;
+      if (stored && applyRecord(one, stored)) options.onHydrate?.();
+      return digest;
+    });
+  const bind = (one: Kept) => {
+    const store = options.kept;
+    if (!store) return;
+    // Only conversation drafts are persisted; terminal fields never touch kept storage.
+    one.conversation.kept = {
+      edited(text) {
+        if (!store.isActive()) return;
+        if (one.digest) store.scheduleEdit(one.digest, text, title(one));
+        else void ensureDigest(one, false).then((d) => store.scheduleEdit(d, text, title(one)));
+      },
+      markLeft(text, afterKey, wasEmpty) {
+        if (!store.isActive()) return undefined;
+        if (one.digest) return store.markLeft(one.digest, text, title(one), afterKey, wasEmpty);
+        return ensureDigest(one, false).then((d) => store.markLeft(d, text, title(one), afterKey, wasEmpty) ?? false);
+      },
+      settled(outcome, remainingText) {
+        if (!store.isActive()) return;
+        if (one.digest) store.settle(one.digest, outcome, remainingText, title(one));
+        else void ensureDigest(one, false).then((d) => store.settle(d, outcome, remainingText, title(one)));
+      },
+    };
+    if (store.isActive()) void ensureDigest(one, true);
+  };
   return {
     of(nodeId: string, row: CatalogueRow): Drafts {
       const found = kept.get(key(nodeId, row.sid));
       // The same session can come back with another run or another share: this text was not for it.
       if (found && runOf(found.row) === runOf(row)) { follow(found, row); return found; }
-      if (found?.conversation.text) lose(found.conversation.text, found);
-      const fresh = { nodeId, row, named: row, conversation: { text: '' }, terminal: { text: '' } };
+      if (found) {
+        if (found.conversation.text) lose(found.conversation.text, found);
+        dropKept(found);
+      }
+      const fresh: Kept = { nodeId, row, named: row, conversation: { text: '' }, terminal: { text: '' } };
+      bind(fresh);
       kept.set(key(nodeId, row.sid), fresh);
       return fresh;
+    },
+    hydrate(nodeId: string, row: CatalogueRow, record: KeptMessageRecord): boolean {
+      const entry = this.of(nodeId, row) as Kept;
+      entry.digest = record.digest;
+      return applyRecord(entry, record);
     },
     /** Also takes the texts out of the fields that show them. */
     forget(nodeId: string, sid: string) {
       const found = kept.get(key(nodeId, sid));
       if (found) {
         if (found.conversation.text) lose(found.conversation.text, found);
+        dropKept(found);
         found.conversation.text = found.terminal.text = '';
         found.conversation.files = found.conversation.fileError = undefined;
         found.conversation.sent = found.conversation.unsure = found.conversation.deliveries = undefined;
+        found.conversation.restoredDraft = found.conversation.restoredLeft = undefined;
       }
       kept.delete(key(nodeId, sid));
     },
@@ -328,6 +394,9 @@ export function draftBook(lose: (text: string, from: Kept) => void = () => {}) {
         if (row && runOf(row) === runOf(one.row)) follow(one, row);
         else if (row || whole) this.forget(nodeId, one.row.sid);
       }
+    },
+    hasWaiting() {
+      return [...kept.values()].some((entry) => entry.conversation.text.trim().length > 0) || options.kept?.hasWaiting() === true;
     },
     clear() { kept.clear(); },
   };

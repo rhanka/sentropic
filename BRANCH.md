@@ -68,9 +68,9 @@ Keep prepared Remote conversation messages on the installed device across restar
 - [x] **Lot 1 — Shared kept store extensions**
   - [x] Allow window injection in `isStandaloneApp`, per-site pending sign-out keys, and transactional write/delete predicates in `packages/site-header/src/kept.ts`.
 
-- [ ] **Lot 2 — Remote messages and kept draft book**
+- [x] **Lot 2 — Remote messages and kept draft book**
   - [x] Add bilingual copy in `packages/remote/src/ui/i18n/messages.ts`.
-  - [ ] Implement SHA-256 person/session/message digests, debounced and hidden-flush persistence, two-window non-overwrite guard, and thread arrival matching in `packages/remote/src/ui/chat/drafts.ts`.
+  - [x] Implement SHA-256 person/session/message digests, debounced and hidden-flush persistence, two-window non-overwrite guard, and thread arrival matching in `packages/remote/src/ui/chat/drafts.ts`.
 
 - [ ] **Lot 3 — Chat commands, model, session, and composer UI**
   - [x] Parse `createdAt` on user messages in `packages/remote/src/ui/chat/model.ts`.
