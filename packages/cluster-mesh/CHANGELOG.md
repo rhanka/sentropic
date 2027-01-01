@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.61.1
+
+- `stp` checks the packages it needs at the start of a command, and names all the missing or too old ones in one message, with the command that installs them.
+- `accounts refresh` prints each tool as soon as it is read, with the tools still being read.
+- The Codex reading accepts a count sent before any limit, a journal whose last count is far from the end, and tool calls whose arguments look like limits.
+- A lane no longer slows down at 6 GB of memory; its limit stays 8 GB.
+
 ## 0.61.0
 
 - The owner can share sessions again from a phone: a passkey registered with the code of `autostart` signs the exact list shown. A withdrawal of these shares needs no key.

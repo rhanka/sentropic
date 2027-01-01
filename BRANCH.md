@@ -19,7 +19,7 @@
   - [x] `.cursor/rules/**`
   - [x] `plan/NN-BRANCH_*.md`
 - [x] **Conditional Paths**:
-  - [x] `package-lock.json` (conductor only)
+  - [x] `package-lock.json`, `api/package-lock.json`, `ui/package-lock.json`, `packages/remote/package.json` (conductor only, version number)
 - [x] **Exception process**:
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
@@ -46,4 +46,4 @@
   - [x] Keep them optional peers; check them all once at start.
 - [ ] **Lot 5 — Final validation**
   - [ ] Type checks, unit suites and packaging suites green on GitHub.
-  - [ ] Version, pins and locks set by the conductor.
+  - [x] Version, pins and locks set by the conductor.
