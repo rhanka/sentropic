@@ -20,7 +20,9 @@ test('an accept that fails answers comments_unavailable through the tool', async
   const out = await runCommentsFollow({ artifactId, key }, actor, depsWith({
     accept: async () => { throw new Error('store down'); },
   }));
-  assert.deepEqual(out, { ok: false, body: { code: 'comments_unavailable' } });
+  assert.equal(out.ok, false);
+  assert.deepEqual(out.body, { code: 'comments_unavailable', retryable: true,
+    message: 'Comments are temporarily unavailable. Retry the same call later.' });
 });
 
 test('follow_limit and the accepted key pass through the tool unchanged', async () => {
@@ -34,7 +36,9 @@ test('follow_limit and the accepted key pass through the tool unchanged', async 
   }));
   assert.deepEqual(accepted, { ok: true, body: { artifactId, until, stopped: true } });
   const unplugged = await runCommentsFollow({ artifactId, key }, actor, depsWith(null));
-  assert.deepEqual(unplugged, { ok: false, body: { code: 'comments_unavailable' } });
+  assert.equal(unplugged.ok, false);
+  assert.deepEqual(unplugged.body, { code: 'comments_unavailable', retryable: false,
+    message: 'Comments are switched off on this site.' });
 });
 
 test('the follow description gives the follow_limit sentence and the once command', () => {
