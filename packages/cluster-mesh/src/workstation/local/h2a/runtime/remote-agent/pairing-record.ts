@@ -1,4 +1,5 @@
 import { readdirSync } from "node:fs";
+import { DEFAULT_ENROLMENT_SECURITY_CONFIG } from "../../../../../node-enrolment/config.js";
 import { parseRefreshChallengeRequest } from "../../../../../node-enrolment/wire.js";
 import { listedRemoteOrigin } from "../../../../../remote/tiers.js";
 import { saveEnrolmentRecord } from "../../../../enrolment-client/enrolment-record.js";
@@ -9,6 +10,12 @@ import { loadNodeKey } from "./node-key.js";
 
 function refuse(code: string, advice: string): never {
   throw new Error(`h2a remote autostart: ${code}. Nothing was changed. ${advice}`);
+}
+
+/** Five minutes more: the clocks of the site and of this workstation may differ a little. */
+function endsWithin(end: string, days: number): boolean {
+  const left = Date.parse(end) - Date.now();
+  return left > 0 && left <= days * 86_400_000 + 5 * 60_000;
 }
 
 /**
@@ -35,9 +42,13 @@ export function recordRunningPairing(configDir: string, agent: ManualAgent | und
   const renewal = findRenewal(configDir, binding, key.privateKeyPem);
   if (!renewal) refuse("remote-renewal-missing", "The running agent has not renewed this pairing yet. Try again later.");
   privateJson(renewal.path);
+  const { hardExpiresAt, refreshExpiresAt } = renewal.lease;
+  const { maxEnrolmentAgeDays, refreshWindowDays } = DEFAULT_ENROLMENT_SECURITY_CONFIG;
+  if (!endsWithin(hardExpiresAt, maxEnrolmentAgeDays) || !endsWithin(refreshExpiresAt, refreshWindowDays)) {
+    refuse("remote-renewal-invalid", "An end of the last renewal is past or too far. Check the clock, then try after the next renewal.");
+  }
   if (!agent.current()) refuse("remote-agent-required", "The running agent ended meanwhile.");
   const { meshId, tenantId, enrolmentRef, nodeId } = binding;
-  const { hardExpiresAt, refreshExpiresAt } = renewal.lease;
   saveEnrolmentRecord(configDir, {
     version: 1, clusterId: meshId, meshId, tenantId, enrolmentRef, nodeId, publicOrigin, hardExpiresAt, refreshExpiresAt,
     fingerprint: key.fingerprint, enrolledAt: agent.startedAt, ...(renewal.accepted && { clientVersion: renewal.accepted }),

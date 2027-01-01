@@ -94,8 +94,12 @@ const REPAIRS: Readonly<Record<string, string>> = {
     + '(sentropic/remote for the Remote service)',
   'remote-stop-unconfirmed': 'Remote may still run. Try `h2a remote down`. For a legacy address without a lock, run `h2a remote kill`',
 };
-function explain(error: unknown): string {
+function explain(error: unknown, module?: string): string {
   const code = codeOf(error);
+  if (code === 'module-unknown') {
+    return `${code} (${module === 'remote' ? 'sentropic-mesh does not run Remote: the sentropic-remote service does'
+      : 'sentropic-remote runs Remote only: the sentropic-mesh service runs memory and messaging'})`;
+  }
   return REPAIRS[code] ? `${code} (${REPAIRS[code]})` : code;
 }
 
@@ -244,7 +248,7 @@ export async function runLocalCli(argv: readonly string[], overrides: Partial<Lo
       return await changeModule(deps, command, args[0]);
     }
   } catch (error) {
-    deps.err(`Failed: ${explain(error)}`);
+    deps.err(`Failed: ${explain(error, args[0])}`);
     return FAILED;
   }
   deps.err(USAGE_TEXT);

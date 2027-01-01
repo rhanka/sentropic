@@ -7,6 +7,8 @@ import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { rawPublicKeyBase64 } from '../../src/node-enrolment/wire.js';
 import { loadEnrolmentRecord } from '../../src/workstation/enrolment-client/enrolment-record.js';
+import * as store from '../../src/workstation/profile/store.js';
+import * as durable from '../../src/workstation/local/h2a/runtime/identity/durable.js';
 import { LOCAL_MODULE_READY } from '../../src/workstation/local/module-process.js';
 import { readRemoteSetting } from '../../src/workstation/local/remote-setting.js';
 import { serveLocal } from '../../src/workstation/local/service.js';
@@ -28,7 +30,7 @@ vi.mock('node:fs', async original => {
 });
 
 /** A real process started as `up` starts its worker, holding the slot of a pairing that has no saved record. */
-function byHand(change: { endpoint?: string; key?: string; renewed?: boolean; holder?: number } = {}) {
+function byHand(change: { endpoint?: string; key?: string; renewed?: boolean; holder?: number; age?: number; window?: number; hard?: number } = {}) {
   const box = pairedBox();
   const { root, configDir, env, record } = box;
   rmSync(box.path);
@@ -54,27 +56,29 @@ function byHand(change: { endpoint?: string; key?: string; renewed?: boolean; ho
   enableRemoteControlServing(root, epoch + 101, pairingScope(binding));
   expect(setShareOptIn({ ...box, sid: nativeCatalogueSid('kept'), hostGeneration: 'g', incarnation: 'i',
     claudeProof: 'b'.repeat(64) }).ok).toBe(true);
+  // The ends are compared with the clock of this machine. `age`, `window` and `hard` are days.
+  const at = (days: number) => new Date(now + days * day).toISOString();
+  const now = Date.now() - (change.age ?? 0) * day;
+  const lease = { serverTime: at(0), lastRefreshedAt: at(0), linkAuthExpiresAt: at(2), refreshExpiresAt: at(change.window ?? 14),
+    hardExpiresAt: at(change.hard ?? 60), stepUpRequired: false };
   if (change.renewed !== false) {
     const key = loadNodeKey(box);
     if (key.state !== 'present') throw new Error(key.state);
     const signer = rawPublicKeyBase64(createPublicKey(change.key ?? key.privateKeyPem));
     const id = createHash('sha256').update(JSON.stringify([binding.meshId, binding.endpoint, binding.tenantId,
       binding.enrolmentRef, binding.nodeId, signer])).digest('hex');
-    const at = (ms: number) => new Date(epoch + ms).toISOString();
     const file = join(configDir, 'remote/renewals', id + '.json');
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(file, JSON.stringify({ family: 'f', due: epoch + day, clientVersion: 'h2a/0.99.0', lease: { serverTime: at(0),
-      lastRefreshedAt: at(0), linkAuthExpiresAt: at(2 * day), refreshExpiresAt: at(14 * day), hardExpiresAt: at(60 * day), stepUpRequired: false } }),
-    { mode: 0o600 });
+    writeFileSync(file, JSON.stringify({ family: 'f', due: now + day, clientVersion: 'h2a/0.99.0', lease }), { mode: 0o600 });
   }
   const alive = () => worker.exitCode === null && worker.signalCode === null;
   const records = () => readdirSync(configDir).filter(name => name.startsWith('enrolment-record'));
   const enable = () => enableRemoteAutoStart({ ...box.choice, clusterId: undefined });
-  return { box, startedAt, alive, records, enable, grants: () => readShareAllowlist(box) };
+  return { box, lease, startedAt, alive, records, enable, grants: () => readShareAllowlist(box) };
 }
 
 it('saves the pairing of the running agent, then the service takes its place with the same grants', async () => {
-  const { box, startedAt, alive, enable, grants } = byHand();
+  const { box, lease, startedAt, alive, enable, grants } = byHand();
   const { env, configDir } = box;
   const before = grants();
   const controller = new AbortController();
@@ -89,11 +93,11 @@ it('saves the pairing of the running agent, then the service takes its place wit
   try {
     await Promise.race([ready.promise, done]);
     const message = await enable();
-    expect(message).toContain('Remote worker: serving');
+    expect(message).toContain('The pairing is saved as remote-preprod. Remote worker: serving');
     expect(takenAfter).toEqual([false]);
   } finally { controller.abort(); await done; }
   expect(loadEnrolmentRecord(configDir, SITE.meshId)).toEqual({ ...box.record, clusterId: SITE.meshId, clientVersion: 'h2a/0.99.0',
-    enrolledAt: startedAt, hardExpiresAt: new Date(epoch + 60 * day).toISOString() });
+    enrolledAt: startedAt, hardExpiresAt: lease.hardExpiresAt, refreshExpiresAt: lease.refreshExpiresAt });
   expect(grants()).toEqual(before);
   expect(existsSync(resolveRunnerLockPath(box))).toBe(false);
   expect(readRemoteRunnerRecord(box)).toBeNull();
@@ -117,6 +121,10 @@ it.each([
   ['another key', 'remote-renewal-missing', () => ({
     key: generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }) as string })],
   ['no renewal', 'remote-renewal-missing', () => ({ renewed: false })],
+  ['a renewal whose window is past', 'remote-renewal-invalid', () => ({ age: 20 })],
+  ['a renewal whose both ends are past', 'remote-renewal-invalid', () => ({ age: 70 })],
+  ['a renewal with a window beyond the limit', 'remote-renewal-invalid', () => ({ window: 15 })],
+  ['a renewal with an end beyond the limit', 'remote-renewal-invalid', () => ({ hard: 91 })],
 ] as const)('saves no pairing from %s', async (_source, reason, change) => {
   const { box, alive, enable, records, grants } = byHand(change());
   Object.assign(box.env, { H2A_REMOTE_MESH_ID: SITE.meshId, H2A_REMOTE_ENDPOINT: SITE.endpoint });
@@ -126,4 +134,19 @@ it.each([
   expect(readRemoteSetting(box.env)).toBeNull();
   expect(grants()).toEqual(before);
   expect(alive()).toBe(true);
+});
+
+it.each(['pairing', 'code'])('a full disk while writing the %s leaves no saved pairing and the agent running', async step => {
+  const { box, alive, enable, records, grants } = byHand();
+  const before = grants();
+  const full = () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); };
+  const disk = step === 'pairing' ? vi.spyOn(store, 'writeAtomicSecretFile').mockImplementationOnce(full)
+    : vi.spyOn(durable, 'replaceDurably').mockImplementationOnce(full);
+  await expect(enable()).rejects.toThrow('remote-storage-full');
+  expect(disk).toHaveBeenCalledOnce();
+  expect(records()).toEqual([]);
+  expect(readRemoteSetting(box.env)).toBeNull();
+  expect(grants()).toEqual(before);
+  expect(alive()).toBe(true);
+  expect(await enable()).toContain('The pairing is saved as remote-preprod.');
 });
