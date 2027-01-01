@@ -385,6 +385,7 @@ function mountRemoteShell(
         const clearing = keptDrafts ? keptDrafts.markUnauthorized() : kept.clearCopies();
         remote?.clearDrafts();
         await clearing;
+        if (disposed || signedOut || signOutBusy || logoutFailedOn === links) return;
         endSession(readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY) ? onRefusedSignOut : undefined);
         return;
       }

@@ -101,6 +101,9 @@
   - [x] Name the button that erases a returned text after what it does, in both languages.
   - [x] Finish a pending sign-out from an open page that the site refuses, as at the start, with its test.
 
-- [ ] **Lot 10 — Final validation**
+- [ ] **Lot 10 — Sign-out and kept-text review**
+  - [x] Give a running sign-out ownership of the outcome after copy clearing, with a regression test.
+
+- [ ] **Lot 11 — Final validation**
   - [ ] CI green: `validate-remote`, database shards (105 and 47), manifests, `test-instance`, instance image.
   - [ ] Owner trial, then remove `BRANCH.md` and merge.

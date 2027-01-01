@@ -1101,6 +1101,40 @@ test('a pending sign-out on a refused session is sent once more and its mark goe
   }
 });
 
+test('a refusal clearing local copies leaves the result to the sign-out in progress', async (t) => {
+  const fixture = desktopFixture();
+  const storage = fixture.window.localStorage as unknown as Storage;
+  const kept = openKeptStore({ installed: true, backend: createMemoryBackend(), channel: null, storage });
+  const clearing = Promise.withResolvers<void>();
+  const copiesCleared = Promise.withResolvers<void>();
+  const logoutStarted = Promise.withResolvers<void>();
+  const logoutReply = Promise.withResolvers<Response>();
+  kept.clearCopies = () => { clearing.resolve(); return copiesCleared.promise; };
+  let sessionStatus = 200;
+  const fetchImpl: typeof fetch = async (url) => {
+    if (url === '/auth/session') return sessionStatus === 200 ? Response.json(sessionOk) : new Response(null, { status: sessionStatus });
+    assert.equal(url, '/auth/logout');
+    logoutStarted.resolve();
+    return logoutReply.promise;
+  };
+  const shell = await bootstrapRemoteShell(fixture.root, { ...fixture, fetchImpl, kept, storage });
+  t.after(async () => { shell.dispose(); kept.close(); await fixture.window.happyDOM.close(); });
+  fixture.sockets[0].ready();
+  sessionStatus = 401;
+  fixture.sockets[0].handlers.close({ code: 4401 });
+  await clearing.promise;
+  button(fixture.root, 'Sign out').click();
+  await logoutStarted.promise;
+  copiesCleared.resolve();
+  await flow();
+  assert.deepEqual(fixture.redirects, []);
+  logoutReply.resolve(new Response(null, { status: 503 }));
+  await flow();
+  assert.ok(button(fixture.root, 'Try again'));
+  assert.ok(readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY));
+  assert.deepEqual(fixture.redirects, []);
+});
+
 test('an open page that the site refuses finishes a pending sign-out before the sign-in', async (t) => {
   const fixture = desktopFixture();
   const storage = fixture.window.localStorage as unknown as Storage;
