@@ -67,6 +67,10 @@ agy, Claude Code and Codex readings that the tools do answer must parse; unreada
 - [x] **Review — Codex journals and agy reset cells**
   - [x] Reject unproven journal tails and nonempty unrecognized agy resets with parser and collector regressions.
 
+- [x] **Review — Account failure details**
+  - [x] Scope failure details to their check and preserve pending confirmations and newer readings.
+  - [x] Show reason-only Codex failures and distinguish missing programs from unusable ones.
+
 - [ ] **Lot N — Final validation**
   - [ ] No version bump (explicit order).
   - [ ] Create one draft PR from this branch (`fix/accounts-readings`).

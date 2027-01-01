@@ -31,7 +31,9 @@ function decode(raw: string): Inventory {
           (row.started !== null && !timestamp(row.started)) ||
           (row.unreadableSince !== undefined && !timestamp(row.unreadableSince)) ||
           (row.unavailable !== undefined && (!isUnavailableReason(row.unavailable?.reason) ||
-            row.unavailable?.command !== toolCommand(row.tool))) ||
+            (row.unavailable.at !== undefined && (!timestamp(row.unavailable.at) ||
+              (row.unavailable.command !== toolCommand(row.tool) &&
+                !(row.tool === 'claude' && row.unavailable.command === 'claude --help')))))) ||
           (row.held !== undefined && (row.issue !== 'to-confirm' || !Array.isArray(row.held) || !row.held.length)) ||
           ![null, 'unavailable', 'billing-denied', 'login-required', 'to-confirm'].includes(row.issue) ||
           !Array.isArray(row.cells) || !Array.isArray(row.latest)) throw invalid();

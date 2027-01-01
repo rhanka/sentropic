@@ -5,7 +5,7 @@ export type Pool = 'all' | 'gemini' | 'claude-gpt';
 export type Source = 'rollout' | 'usage' | 'owner';
 export type Attempt = 'unavailable' | 'billing-denied' | 'login-required' | 'to-confirm';
 export type UnavailableReason = 'not-installed' | 'timeout' | 'failed' | 'not-understood';
-export interface Unavailable { reason: UnavailableReason; command: string }
+export interface Unavailable { reason: UnavailableReason; command?: string }
 export type State = 'ready' | 'nearly empty' | 'empty' | 'to reconnect' | 'unknown';
 
 export interface Reading {
@@ -25,7 +25,7 @@ export interface Seat {
   checked: number | null;
   started: number | null;
   issue: Attempt | null;
-  unavailable?: Unavailable;
+  unavailable?: Unavailable & { at?: number };
   unreadableSince?: number;
   held?: Cell[];
   cells: Cell[];
@@ -41,8 +41,8 @@ export interface Inventory {
   mcp: boolean;
 }
 export type Report = { cells: Cell[] } | { issue: 'unavailable'; unavailable?: Unavailable } | { idle: true };
-export const toolCommand = (tool: Tool): string => tool === 'claude'
-  ? 'claude -p /usage --strict-mcp-config' : tool === 'codex' ? 'codex' : `${tool} usage`;
+export const toolCommand = (tool: Tool) => tool === 'claude'
+  ? 'claude -p /usage --strict-mcp-config' : tool === 'codex' ? undefined : `${tool} usage`;
 
 export const minute = 60_000;
 export const hour = 60 * minute;

@@ -11,15 +11,15 @@ type NativeTool = Exclude<Tool, 'codex' | 'vibe'>;
 type Result = { text: string } | { failure: 'timeout' | 'failed' };
 type Run = (args: readonly string[], timeout: number) => Promise<Result>;
 const noSession = '--no-session-persistence';
-const fail = (tool: Tool, reason: UnavailableReason): Report => ({ issue: 'unavailable',
-  unavailable: { reason, command: toolCommand(tool) } });
+const fail = (tool: NativeTool, reason: UnavailableReason, command: string | undefined = toolCommand(tool)): Report => ({ issue: 'unavailable',
+  unavailable: { reason, command } });
 
 export async function collectNative(tool: NativeTool, run: Run, now: () => number): Promise<Report> {
   const args = tool === 'claude' ? ['-p', '/usage', '--strict-mcp-config'] : ['usage'];
   const timeout = tool === 'claude' ? 90_000 : 15_000;
   if (tool === 'claude') {
     const help = await run(['--help'], 15_000);
-    if (!('text' in help)) return fail(tool, help.failure);
+    if (!('text' in help)) return fail(tool, help.failure, 'claude --help');
     if (/(?:^|\s)--no-session-persistence(?=\s|,|$)/m.test(help.text)) args.push(noSession);
   }
   let report = await run(args, timeout);
@@ -31,15 +31,18 @@ export async function collectNative(tool: NativeTool, run: Run, now: () => numbe
 
 function executable(tool: NativeTool, pathValue: string, uid: number): string | null {
   for (const folder of pathValue.split(':').filter(isAbsolute)) {
+    const candidate = join(folder, tool);
     try {
-      const path = realpathSync(join(folder, tool));
-      const stat = lstatSync(path);
-      if (!stat.isFile() || (stat.uid !== uid && stat.uid !== 0) || (stat.mode & 0o6002) !== 0) return null;
-      accessSync(path, constants.X_OK);
-      return path;
+      lstatSync(candidate);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
     }
+    const path = realpathSync(candidate);
+    const stat = lstatSync(path);
+    if (!stat.isFile() || (stat.uid !== uid && stat.uid !== 0) || (stat.mode & 0o6002) !== 0) throw new Error('Unsafe executable');
+    accessSync(path, constants.X_OK);
+    return path;
   }
   return null;
 }
@@ -77,9 +80,9 @@ export async function collect(tool: Exclude<Tool, 'vibe'>, binding: Binding, cur
     if (/^(?:XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|LANG|LANGUAGE|LC_[A-Z_]+)$/.test(name) &&
         !/key|token|secret|password/i.test(name)) childEnv[name] = value;
   }
-  const file = executable(tool, childEnv.PATH!, uid);
-  if (!file) return fail(tool, 'not-installed');
   try {
+    const file = executable(tool, childEnv.PATH!, uid);
+    if (!file) return fail(tool, 'not-installed');
     if (tool === 'claude') {
       const parent = join(stateDir, 'seat-usage-claude');
       ensurePrivateDirectory(parent, uid);

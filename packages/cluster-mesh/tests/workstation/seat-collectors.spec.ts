@@ -104,7 +104,7 @@ it('reads the newest Codex journal in a 200-file tree and detects a newer unknow
   expect(read()).toMatchObject({ cells: [{ reading: { usedPct: 42, measured: observed } }] });
   expect(read(observed)).toEqual({ idle: true });
   write('rollout-new.jsonl', 'changed_form', observed + 1000);
-  const codexGone = { issue: 'unavailable', unavailable: { reason: 'not-understood', command: 'codex' } };
+  const codexGone = { issue: 'unavailable', unavailable: { reason: 'not-understood' } };
   expect(read()).toEqual(codexGone);
   expect(read(observed)).toEqual(codexGone);
   const newer = join(folder, 'rollout-new.jsonl');
@@ -136,6 +136,14 @@ it('names not-installed when the tool binary is absent', async () => {
   expect(await collect('agy', binding, 0, home, uid, () => observed, { HOME: home, PATH: bin }, home)).toEqual({
     issue: 'unavailable', unavailable: { reason: 'not-installed', command: 'agy usage' },
   });
+  for (const mode of [0o644, 0o777]) {
+    const file = join(bin, 'agy');
+    writeFileSync(file, '#!/bin/sh\nexit 0\n');
+    chmodSync(file, mode);
+    expect(await collect('agy', binding, 0, home, uid, () => observed, { HOME: home, PATH: bin }, home)).toEqual({
+      issue: 'unavailable', unavailable: { reason: 'failed', command: 'agy usage' },
+    });
+  }
 });
 
 it('skips a just-opened Codex journal with no token_count, then refuses when its last token_count is not understood', () => {
@@ -159,6 +167,6 @@ it('skips a just-opened Codex journal with no token_count, then refuses when its
   appendFileSync(good, line(observed + 2000, { type: 'token_count', usage_limits: {} }));
   utimesSync(good, new Date(observed + 2000), new Date(observed + 2000));
   expect(collectCodex(home, uid, observed + 3000, observed - 1000, 0)).toEqual({
-    issue: 'unavailable', unavailable: { reason: 'not-understood', command: 'codex' },
+    issue: 'unavailable', unavailable: { reason: 'not-understood' },
   });
 });

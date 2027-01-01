@@ -4,7 +4,7 @@ import { collectNative } from '../../src/workstation/seat-usage/collect.js';
 import { parseUsage } from '../../src/workstation/seat-usage/reports.js';
 
 const time = Date.parse('2026-12-31T17:00:00Z');
-const gone = (reason: string, command: string) => ({ issue: 'unavailable', unavailable: { reason, command } });
+const gone = (reason: string, command?: string) => ({ issue: 'unavailable', unavailable: { reason, ...(command ? { command } : {}) } });
 const event = (used_percent: number, timestamp = new Date(time).toISOString()) => JSON.stringify({
   type: 'event_msg', timestamp, payload: { type: 'token_count', rate_limits: {
     limit_id: 'codex', primary: { used_percent, window_minutes: 10080, resets_at: 1798992000 }, secondary: null,
@@ -16,15 +16,15 @@ describe('subscription usage reports', () => {
     const line = event(36);
     const unknown = JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', usage_limits: {} } });
     const tail = `${unknown}\n${line}\n`;
-    expect(parseRollouts([tail + event(92)], time, time - 1, 0)).toEqual(gone('not-understood', 'codex'));
-    expect(parseRollouts([tail + unknown + '\n'], time, time - 1, 0)).toEqual(gone('not-understood', 'codex'));
+    expect(parseRollouts([tail + event(92)], time, time - 1, 0)).toEqual(gone('not-understood'));
+    expect(parseRollouts([tail + unknown + '\n'], time, time - 1, 0)).toEqual(gone('not-understood'));
     expect(parseRollouts([tail], time + 2, time - 1, 0)).toMatchObject({
       cells: [{ period: '7d', reading: { usedPct: 36, measured: time, source: 'rollout' } }],
     });
-    expect(parseRollouts([tail], time, time + 1, 0)).toEqual(gone('not-understood', 'codex'));
+    expect(parseRollouts([tail], time, time + 1, 0)).toEqual(gone('not-understood'));
     expect(parseRollouts([tail], time, time - 1, time)).toEqual({ idle: true });
     expect(parseRollouts([tail], time + 1, time + 1, time)).toEqual({ idle: true });
-    expect(parseRollouts([tail, `${event(51)}\n`], time, time - 1, 0)).toEqual(gone('not-understood', 'codex'));
+    expect(parseRollouts([tail, `${event(51)}\n`], time, time - 1, 0)).toEqual(gone('not-understood'));
   });
 
   it('inverts agy remaining once and keeps the pools and resets independent', () => {
@@ -79,6 +79,11 @@ Resets: 2026-12-31T21:00:00Z`;
     expect(await collectNative('claude', timeout, () => time))
       .toEqual(gone('timeout', 'claude -p /usage --strict-mcp-config'));
     expect(timeout).toHaveBeenCalledTimes(3);
+    expect(await collectNative('claude', vi.fn().mockResolvedValue({ failure: 'failed' }), () => time))
+      .toEqual(gone('failed', 'claude --help'));
+    const unsupported = vi.fn().mockResolvedValueOnce({ text: '  --no-session-persistence' }).mockResolvedValue({ text: '?' });
+    expect(await collectNative('claude', unsupported, () => time))
+      .toEqual(gone('not-understood', 'claude -p /usage --strict-mcp-config'));
   });
 
   it('refuses incomplete agy and Muse reports', () => {

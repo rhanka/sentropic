@@ -1,13 +1,13 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
-import { toolCommand, type Cell, type Report } from './model.js';
+import type { Cell, Report } from './model.js';
 import { parseInstant, sample } from './reports.js';
 
 const tailSize = 256 * 1024;
 interface Event { time: number; cells: Cell[]; ambiguous: boolean }
 const unrecognizedTokenCount = Symbol('unrecognized token count');
 const unavailable = (): Report => ({ issue: 'unavailable',
-  unavailable: { reason: 'not-understood', command: toolCommand('codex') } });
+  unavailable: { reason: 'not-understood' } });
 
 function event(line: string, now: number): Event | typeof unrecognizedTokenCount | null {
   try {

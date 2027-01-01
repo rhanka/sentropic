@@ -45,7 +45,8 @@ export function formatAccounts(snapshot: ReturnType<typeof projectAccounts>, loc
     const active = row.active ? (fr ? ' (en place)' : ' (active)') : '';
     const since = row.unreadableSince ? ` ${fr ? 'depuis' : 'since'} ${local(row.unreadableSince)}` : '';
     const reason = row.reason ? ` · ${label(row.reason)}${since}` : '';
-    const cause = row.unavailable ? ` · ${label(row.unavailable.reason)} · ${row.unavailable.command}` : '';
+    const command = row.unavailable?.command;
+    const cause = row.unavailable ? ` · ${label(row.unavailable.reason)}${command ? ` · ${command}` : ''}` : '';
     const heading = `${row.tool} ${row.name}${active} · ${label(row.state)}${reason}${cause}`;
     const confirm = row.reason === 'to-confirm' ? ` · cluster-mesh accounts use ${row.tool} "${row.name}"` : '';
     const lines = row.pools.flatMap((pool) => pool.windows.flatMap((window) => {
