@@ -56,3 +56,46 @@ describe('visible offline consent', () => {
     }
   });
 });
+
+describe('assistant consent', () => {
+  const renderAssistant = (returnSite: string, local = false, french = false) =>
+    renderConsentComponent({
+      state: 'assistant-state',
+      transport: {},
+      decisionAction: '/oauth/consent/decision',
+      labels: french ? createFrenchOAuthConsentLabels() : createDefaultOAuthConsentLabels(),
+      initialDetails: {
+        clientName: 'Claude',
+        redirectUri: local ? 'http://localhost:48123/callback' : 'https://' + returnSite + '/callback',
+        scopes: ['pages:artifacts:read', 'pages:artifacts:write', 'offline_access'],
+        assistant: { productName: 'Pages', returnSite, local },
+        offline: { familyLifetimeDays: 12 },
+      },
+    });
+
+  it.each(['evil.example', 'claude.ai.evil.example', 'xn--caf-dma.example'])(
+    'shows the whole ASCII destination %s and identifies the name as unverified',
+    (hostname) => {
+      const html = renderAssistant(hostname);
+      expect(html).toContain('Connect this assistant to Pages?');
+      expect(html).toContain('<bdi>Claude</bdi>');
+      expect(html).toContain('This name is not verified.');
+      expect(html).toContain('dir="ltr">' + hostname + '</strong>');
+      expect(html).toContain('https://' + hostname + '/callback');
+      expect(html).toContain('If someone sent you this link, refuse.');
+      expect(html).toContain('Publish and edit your pages, and write comments on them.');
+      expect(html).toContain('Stay connected for 12 days.');
+      expect(html).toContain('It will have access to nothing else.');
+      expect(html).not.toContain('<img');
+    },
+  );
+
+  it('identifies a local callback as a program on the computer in French', () => {
+    const html = renderAssistant('localhost', true, true);
+    expect(html).toContain('Connecter cet assistant à Pages ?');
+    expect(html).toContain('un programme de cet ordinateur. Nous ne pouvons pas savoir lequel.');
+    expect(html).toContain('Rester connecté 12 jours.');
+    expect(html).toContain('Accepter');
+    expect(html).toContain('Refuser');
+  });
+});
