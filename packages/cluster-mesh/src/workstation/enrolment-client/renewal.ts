@@ -41,6 +41,13 @@ function readReceipt(path: string) {
   return undefined;
 }
 
+/** The last accepted renewal of this pairing, signed with this very key. */
+export function findRenewal(directory: string, binding: RefreshChallengeRequest, privateKeyPem: string) {
+  const path = receiptPath(directory, binding, rawPublicKeyBase64(createPublicKey(privateKeyPem)));
+  const receipt = readReceipt(path);
+  return receipt && { path, ...receipt };
+}
+
 // A legacy site knows only the major family. Preserve that family without
 // ever presenting a different client name as an upgrade.
 function renewalVersion(paired?: string, current?: string): string {

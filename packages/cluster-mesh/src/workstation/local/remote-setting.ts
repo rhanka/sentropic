@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, rmSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { resolveRemoteControlEnabled } from '../consent/env.js';
 import { remoteControlKillFlagFile, resolveShareServingStatePath } from '../consent/stop-state.js';
@@ -57,16 +57,22 @@ export function privateJson(path: string, maxBytes = 64 * 1024): Record<string, 
   } finally { closeSync(fd); }
 }
 
-/** A missing latch is normal before the first up. A broken or unsafe marker is never permission. */
-export function automaticStopReason(root: string, env: RemoteEnvironment): string | undefined {
+/**
+ * A missing latch is normal before the first up. A broken or unsafe marker is never permission.
+ * `afterDown`: the owner asks at a terminal to open again after an ordinary down, never after another stop.
+ */
+export function automaticStopReason(root: string, env: RemoteEnvironment, afterDown = false): string | undefined {
   if (!resolveRemoteControlEnabled(env)) return 'remote-disabled';
   if (lstatSync(remoteControlKillFlagFile(root), { throwIfNoEntry: false })) return 'remote-killed';
   const file = resolveShareServingStatePath(root);
   if (lstatSync(file, { throwIfNoEntry: false })) {
     const record = privateJson(file);
+    if (afterDown && record.version === 1 && record.serving === false && record.reason === 'down') return;
     if (record.version !== 1 || record.serving !== true || record.requiresFreshUp) return 'remote-latched';
   }
 }
+
+export const PHONE_CODE_FILE = 'phone-code.json';
 
 /** A private file of `sentropic-remote`, in its own state folder. */
 export function remoteStateFile(env: RemoteEnvironment, name = 'remote.json'): string {
@@ -149,6 +155,7 @@ export function disarmRemote(env: RemoteEnvironment, root?: string, id?: string)
         // Keep the switch if it is the only copy and the disk is full.
         if (saved?.root !== address.root || saved.configDir !== address.configDir) saveRecovery(path, address);
         unlinkSync(path);
+        rmSync(join(dir, PHONE_CODE_FILE), { force: true });
         syncDirectory(dir);
         disarmed = true;
       } catch (error) {
