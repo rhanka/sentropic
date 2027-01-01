@@ -56,7 +56,6 @@ interface SignInProcessPayload {
 interface PollPayload {
   status?: unknown;
   exchange_token?: unknown;
-  message?: unknown;
 }
 
 interface StoredSession {
@@ -81,12 +80,12 @@ const requiredString = (record: Record<string, unknown>, field: string): string 
 
 /** Reject any URL the sign-in server returns outside its own origin. */
 const assertUrlUnderOrigin = (value: string, label: string): string => {
-  const parsed = new URL(value);
-  const origin = new URL(MISTRAL_VIBE_AUTH_BASE_URL);
-  if (parsed.origin !== origin.origin) {
-    throw new Error(`Mistral Vibe ${label} is outside the console origin: ${parsed.origin}`);
-  }
-  return value;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && url.origin === MISTRAL_VIBE_AUTH_BASE_URL
+        && !url.username && !url.password) return url.href;
+  } catch { /* Do not include the invalid URL in the error. */ }
+  throw new Error(`Mistral Vibe ${label} is outside the console origin`);
 };
 
 export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
@@ -117,11 +116,10 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
     });
 
     if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`Mistral Vibe sign-in start failed (${response.status}): ${text}`);
+      throw new Error(`Mistral Vibe sign-in start failed (${response.status})`);
     }
 
-    const payload = (await response.json()) as SignInProcessPayload;
+    const payload = (await response.json().catch(() => null)) as SignInProcessPayload;
     if (!isRecord(payload)) {
       throw new Error('Mistral Vibe sign-in returned a malformed response');
     }
@@ -176,18 +174,17 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
       });
 
       if (response.status === 410) {
-        throw new Error(`Mistral Vibe sign-in process ${entry.processId} expired`);
+        throw new Error('Mistral Vibe sign-in process expired');
       }
       if (response.status === 429 || response.status >= 500) {
         await this.sleepFn(this.pollIntervalMs);
         continue;
       }
       if (!response.ok) {
-        const text = await response.text().catch(() => '');
-        throw new Error(`Mistral Vibe sign-in poll failed (${response.status}): ${text}`);
+        throw new Error(`Mistral Vibe sign-in poll failed (${response.status})`);
       }
 
-      const payload = (await response.json()) as PollPayload;
+      const payload = (await response.json().catch(() => null)) as PollPayload;
       if (!isRecord(payload)) {
         throw new Error('Mistral Vibe sign-in poll returned a malformed response');
       }
@@ -198,15 +195,13 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
         continue;
       }
       if (status === 'expired') {
-        throw new Error(`Mistral Vibe sign-in process ${entry.processId} expired`);
+        throw new Error('Mistral Vibe sign-in process expired');
       }
       if (status === 'denied' || status === 'error') {
-        throw new Error(
-          `Mistral Vibe sign-in ${status}${typeof payload.message === 'string' ? `: ${payload.message}` : ''}`,
-        );
+        throw new Error(`Mistral Vibe sign-in ${status}`);
       }
       if (status !== 'completed' || typeof payload.exchange_token !== 'string') {
-        throw new Error(`Mistral Vibe sign-in poll returned unexpected status "${status}"`);
+        throw new Error('Mistral Vibe sign-in poll returned an unexpected response');
       }
 
       assertActive();
@@ -238,11 +233,10 @@ export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
     });
 
     if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`Mistral Vibe sign-in exchange failed (${response.status}): ${text}`);
+      throw new Error(`Mistral Vibe sign-in exchange failed (${response.status})`);
     }
 
-    const payload = (await response.json()) as { api_key?: unknown };
+    const payload = (await response.json().catch(() => null)) as { api_key?: unknown };
     if (!isRecord(payload) || typeof payload.api_key !== 'string' || !payload.api_key) {
       throw new Error('Mistral Vibe sign-in exchange returned no api_key');
     }

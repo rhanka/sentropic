@@ -6,7 +6,7 @@ export type ApprovalMode = 'auto' | 'ask' | 'yolo';
 export type Request =
   | { readonly do: 'talk'; readonly session: 'offer' | 'last' | 'choose' | { readonly id: string }; readonly conductor?: true; readonly approval?: ApprovalMode }
   | { readonly do: 'answer'; readonly text: string }
-  | { readonly do: 'models' | 'key' | 'help' | 'version' }
+  | { readonly do: 'models' | 'key' | 'login' | 'help' | 'version' }
   | { readonly do: 'wrong'; readonly why: string };
 
 /** The command line of section 3.1 of the design. */
@@ -41,6 +41,7 @@ export function readArguments(argv: readonly string[]): Request {
       if (rest.length > 0) return { do: 'wrong', why: TEXTS.tooManyWords(rest[0]!) };
       return second?.trim() ? { do: 'answer', text: second } : { do: 'wrong', why: TEXTS.printNeedsText };
     case 'models': return alone({ do: first });
+    case 'login': return second === undefined ? { do: 'login' } : { do: 'wrong', why: TEXTS.loginTakesNoArgs };
     case 'key': return second === undefined ? { do: 'key' } : { do: 'wrong', why: TEXTS.keyTakesNoArgs };
     case '-h': case '--help': case 'help': return alone({ do: 'help' });
     case '-v': case '--version': return alone({ do: 'version' });

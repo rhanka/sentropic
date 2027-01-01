@@ -71,3 +71,4 @@
 - [ ] **Lot N — Final validation**
   - [x] Verify package versions and chat-ui archive digest.
   - [ ] Read PR 1475 CI and fix branch failures.
+- [x] Join the final terminal branch `feat/stp-cli` (subscription sign-in and the gateway lock scan): one qualification cycle and one publication.

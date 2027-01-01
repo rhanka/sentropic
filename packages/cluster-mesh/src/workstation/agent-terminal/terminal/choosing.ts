@@ -3,6 +3,7 @@ import { chooseStart, keepModel, usable } from '../models/config.js';
 import { KeyRefused, ModelProblem, type Models } from '../models/index.js';
 import type { ModelRow, SessionStore } from '../types.js';
 import type { Keyboard } from './keyboard.js';
+import { login } from './login.js';
 import type { PlainScreen } from './screen.js';
 import { TEXTS } from './texts.js';
 
@@ -64,14 +65,15 @@ export async function modelMenu(parts: ChoosingParts, offerToKeep: boolean, init
     initial = undefined;
     if (!offered) return null;
     const rows = offered.filter(usable).sort((a, b) => Number(a.state === 'answers') - Number(b.state === 'answers'));
-    if (rows.length === 0) {
-      screen.line('warning', TEXTS.noModel);
-      if (!await enterKey(parts)) return null;
+    if (rows.length === 0) screen.line('warning', TEXTS.noModel);
+    else screen.text([TEXTS.modelsTitle, ...rows.map((row, index) => TEXTS.modelRow(String(index + 1), row))].join('\n'));
+    screen.text(TEXTS.connectionHelp);
+    const choice = await pick(keyboard, screen, rows.length ? TEXTS.modelPrompt : TEXTS.connectPrompt, rows.length, ['l', 'k']);
+    if (choice === 'l' || choice === 'k') {
+      const connected = choice === 'l' ? await login(parts) : await enterKey(parts);
+      if (!connected && rows.length === 0) return null;
       continue;
     }
-    screen.text([TEXTS.modelsTitle, ...rows.map((row, index) => TEXTS.modelRow(String(index + 1), row))].join('\n'));
-    const choice = await pick(keyboard, screen, TEXTS.modelPrompt, rows.length, ['k']);
-    if (choice === 'k') { await enterKey(parts); continue; }
     if (typeof choice !== 'number') return null;
     const row = rows[choice]!;
     if (offerToKeep) {
@@ -98,11 +100,11 @@ export async function startModel(parts: ChoosingParts, wanted: string | null, co
   const { rows, found } = initial;
   const choice = chooseStart(wanted, found, rows);
   if (choice.kind === 'use') return choice.row;
-  if (choice.refused) screen.line('warning', TEXTS.modelRefused(choice.refused.id, choice.refused.why));
   if (!keyboard) {
-    screen.line('error', choice.kind === 'enrol' ? TEXTS.noModel : TEXTS.nobodyChooses);
+    screen.line('error', choice.kind === 'enrol' ? TEXTS.printLogin : TEXTS.nobodyChooses);
     return null;
   }
+  if (choice.refused) screen.line('warning', TEXTS.modelRefused(choice.refused.id, choice.refused.why));
   // A model that cannot serve today stays the configured one, unless the owner says otherwise.
   return modelMenu(parts, !configured, rows);
 }
@@ -120,6 +122,7 @@ export async function namedModel(parts: ChoosingParts, words: string): Promise<M
     return null;
   }
   if (usable(row)) return row;
+  if (row.state === 'login') screen.text(TEXTS.connectionHelp);
   screen.line('warning', TEXTS.modelRefused(row.id, row.note ?? ''));
   return null;
 }

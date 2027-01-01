@@ -5,7 +5,7 @@ import { createGateway, ModelProblem, type Gateway, type GatewayOptions } from '
 
 export interface Models extends ModelAccess {
   find(id: string): Promise<ModelRow | null>;
-  importKey(apiKey: string): Promise<void>;
+  importKey(apiKey: string, signal?: AbortSignal): Promise<void>;
 }
 
 export interface ModelsOptions extends GatewayOptions {
@@ -14,16 +14,26 @@ export interface ModelsOptions extends GatewayOptions {
 
 export class KeyRefused extends ModelProblem {}
 
-async function inventoryAt(url: string, headers: Record<string, string>, source: string) {
-  const response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(10_000) })
-    .catch(() => { throw new ModelProblem(`${TEXTS.modelsUnreadable} Could not reach ${source}.`); });
-  if (response.status === 401 || response.status === 403) {
-    throw new KeyRefused(`${source} refused the credentials (HTTP ${response.status}).`);
+async function inventoryAt(url: string, headers: Record<string, string>, source: string, signal?: AbortSignal) {
+  const request = new AbortController();
+  const abort = () => request.abort();
+  const timer = setTimeout(abort, 10_000);
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    signal?.throwIfAborted();
+    const response = await fetch(url, { headers, redirect: 'error', signal: request.signal })
+      .catch(() => { throw new ModelProblem(`${TEXTS.modelsUnreadable} Could not reach ${source}.`); });
+    if (response.status === 401 || response.status === 403) {
+      throw new KeyRefused(`${source} refused the credentials (HTTP ${response.status}).`);
+    }
+    if (!response.ok) throw new ModelProblem(`${TEXTS.modelsUnreadable} ${source} returned HTTP ${response.status}.`);
+    const body = await response.json().catch(() => null) as { data?: unknown } | null;
+    if (!Array.isArray(body?.data)) throw new ModelProblem(`${TEXTS.modelsUnreadable} Invalid response from ${source}.`);
+    return body.data;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
   }
-  if (!response.ok) throw new ModelProblem(`${TEXTS.modelsUnreadable} ${source} returned HTTP ${response.status}.`);
-  const body = await response.json().catch(() => null) as { data?: unknown } | null;
-  if (!Array.isArray(body?.data)) throw new ModelProblem(`${TEXTS.modelsUnreadable} Invalid response from ${source}.`);
-  return body.data;
 }
 
 export function createModels(options: ModelsOptions): Models {
@@ -31,12 +41,14 @@ export function createModels(options: ModelsOptions): Models {
   const models: Models = {
     ensure: () => gateway.ensure(),
     stop: () => gateway.stop(),
-    async importKey(apiKey) {
+    async importKey(apiKey, signal) {
       const key = apiKey.trim();
       if (!/^[!-~]{1,4096}$/.test(key)) throw new KeyRefused('Invalid Mistral API key.');
       // The gateway catalog reflects routing policy, so verify the key with Mistral before saving it.
-      await inventoryAt('https://api.mistral.ai/v1/models', { authorization: `Bearer ${key}` }, 'Mistral');
-      await gateway.importKey(key);
+      await inventoryAt('https://api.mistral.ai/v1/models', { authorization: `Bearer ${key}` }, 'Mistral', signal);
+      signal?.throwIfAborted();
+      if (signal) await gateway.importKey(key, signal);
+      else await gateway.importKey(key);
     },
     async models() {
       const { directModels, MISTRAL_TRANSPORT, directToolCalls } = await import('./policy.js');

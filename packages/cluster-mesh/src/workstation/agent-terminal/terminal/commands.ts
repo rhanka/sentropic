@@ -7,6 +7,7 @@ import { loopText } from '../repeat/text.js';
 import type { Loop, ModelRow, Session } from '../types.js';
 import { readSend } from './arguments.js';
 import { modelMenu, namedModel, enterKey, type ChoosingParts } from './choosing.js';
+import { login } from './login.js';
 import { TEXTS } from './texts.js';
 
 export type Command = (rest: string) => Promise<void | 'leave'>;
@@ -40,6 +41,10 @@ export function createCommands({ choosing, mask, memory, messages, session, poll
       if (!row) return;
       await use(row);
       if (row.state === 'answers') screen.line('notice', TEXTS.modelAnswersOnly(row.id));
+    },
+    async login(rest) {
+      if (rest) return screen.line('warning', TEXTS.loginTakesNoArgs);
+      await login(choosing);
     },
     async key(rest) {
       if (rest) { screen.line('warning', TEXTS.keyTakesNoArgs); return; }
