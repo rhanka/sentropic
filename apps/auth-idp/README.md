@@ -84,7 +84,8 @@ The make target + compose service that wire this are gated behind exception
 ## Reversibility
 
 Deleting `apps/auth-idp/` removes the standalone shell with **no schema
-side effects**. Empty `OAUTH_WORKSTATION_CLIENTS_JSON` first if it was set. The product API independently composes the same `/auth`,
+side effects**. The rows of `OAUTH_WORKSTATION_CLIENTS_JSON` stay in the database: if the variable was
+set, set it to `[]`, restart the service once so that it disables them, then delete. The product API independently composes the same `/auth`,
 `/oauth`, and `/session` modules.
 
 ### Workstation clients of Remote sites
@@ -104,7 +105,9 @@ means, stops the start and is named in the log.
 
 A removed entry, an empty array or an absent variable disables the rows that the configuration owns and
 revokes their grants at the next start. Without the variable and without such a row nothing is written.
-An empty text is invalid: leave the variable out instead.
+An empty text is invalid: leave the variable out instead. If the client table cannot be read, the service
+does not start. Only a fresh database without the table lets it start, and only without the variable.
+An access already given to a workstation lasts until its own end.
 
 ### Assistant registration
 

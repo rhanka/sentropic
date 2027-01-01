@@ -9,7 +9,8 @@
 // the HTTP listener for the IdP surface.
 //
 // Reversibility: this file has no schema side effects; deleting it removes
-// the standalone listener with the product API untouched.
+// the standalone listener with the product API untouched. The rows of the
+// workstation clients stay: see "Reversibility" in README.md.
 
 import { serve } from '@hono/node-server';
 

@@ -108,15 +108,25 @@ settings describe it, one on each side. They must name the same client.
 ```
 
 For the standalone service, set the site option in the `config.env` of the tier overlay. For the
-single server, set it in the file given to `render.mjs --values`. It holds 1 to 256 printable
-ASCII characters and differs from `REMOTE_OIDC_CLIENT_ID`; otherwise the server refuses to start
-and names the option. Without it, the site publishes no profile.
+single server, set it in the file given to `render.mjs --values`. It is `remote-workstation`, with
+an optional `-suffix` of 1 to 32 lowercase letters and digits. With an issuer outside `sent-tech.ca`
+it may be any identifier of 1 to 256 printable ASCII characters. It differs from
+`REMOTE_OIDC_CLIENT_ID`. Otherwise the server refuses to start and names the option. Without it, the
+site publishes no profile.
 
 With the option, `GET /enrolment/v1/profile` serves a version 1 profile built from the site
 settings: the mesh identifier as `clusterId`, subject `sub`, scope `openid` and the audience
 `<public origin>/enrolment/v1`. It expires at the end of the calendar quarter (UTC) after the
 current one, and its revision names that quarter (`20272` is the second quarter of 2027). All
 replicas serve the same bytes within a quarter. The same values verify the workstation sign-in.
+
+Before the installation, on each tier:
+
+- On the sign-in service, remove any client named `remote-workstation` that was registered by other
+  means. The service writes only the rows of its own configuration; if the name is taken, it refuses
+  to start and names the client.
+- On the site, remove `REMOTE_CLIENT_PROFILE_PATH` from the `config.env` of the overlay. The site
+  builds its profile itself; if the line is present, it refuses to start and names it.
 
 Install in this order, in preproduction first:
 
@@ -135,8 +145,9 @@ To go back, use the reverse order:
 
 1. Remove `REMOTE_WORKSTATION_CLIENT_ID` and release the site. The profile answers 404 again.
 2. Set `OAUTH_WORKSTATION_CLIENTS_JSON` to `[]` and release the sign-in service. It disables the
-   client and revokes its grants.
-3. Only then return to earlier images if needed. An earlier sign-in image does not read the variable.
+   client and revokes its grants. An access already given lasts until its own end.
+3. Only then return to earlier images if needed. An earlier sign-in image does not read the variable,
+   so the row stays as step 2 left it.
 
 Another issuer must register the client as follows:
 
