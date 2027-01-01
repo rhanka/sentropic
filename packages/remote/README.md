@@ -205,7 +205,7 @@ The `validate-remote` job in `.github/workflows/ci.yml` uses its checked-out
 commit for both the server and the page. `pack-remote-candidates` depends on
 `remote-page-candidate`, which invokes the guarded root `pack-chat-ui` build.
 It compiles the pane with Remote's standalone lock and writes
-`tmp/remote-candidates/page/sentropic-chat-ui-1.6.0.tgz`.
+`tmp/remote-candidates/page/sentropic-chat-ui-1.7.0.tgz`.
 
 The pane and the Remote shell use the published
 `@sentropic/design-system-svelte@0.75.2` through the

@@ -34,7 +34,7 @@ export function runLanePilotDoctor(policy: WorkstationPolicy, deps: DoctorDeps =
     { name: 'policy-path', ok: true, detail: resolvePolicyPath() },
     { name: 'state-dir', ok: true, detail: resolveStateDir(policy) },
   ];
-  for (const profile of ['agy', 'vibe'] as const) {
+  for (const profile of ['agy', 'vibe', 'stp'] as const) {
     const dir = resolveProfileGateDir(profile);
     const blocked = dir && exists(`${dir}/quota-block`);
     checks.push({ name: `gate-${profile}`, ok: !blocked, detail: blocked ? 'quota-block active' : `slots=${policy.gateSlots[profile]}` });

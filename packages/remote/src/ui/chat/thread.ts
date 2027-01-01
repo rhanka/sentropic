@@ -34,7 +34,6 @@ export interface Reading {
 
 export type RequestBlock = Extract<ChatBlock, { type: 'permission' }> & {
   readonly delivery?: MessageKey;
-  readonly expiresAt?: number;
   /** What the agent asks, one after the other. All the answers leave together. */
   readonly questions?: readonly Question[];
 };
@@ -178,7 +177,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const who = agent || t(doc, 'chat.agent');
     const shown = {
       type: 'permission', id, toolCallId: id, toolName: block.tool, choices: [], controlled: true, cancelValue: null, disabled: true,
-      detail: '', target: '', expiresAt: block.expiresAt,
+      detail: '', target: '', expiresAt: block.expiresAt, outcome: block.outcome,
       ...(said.length ? { status: t(doc, said), delivery: said[0] } : {}),
     } as const;
     if (!waits && !submittedQuestion) return { ...shown, labels: { title: '', fallbackAction: '' } };

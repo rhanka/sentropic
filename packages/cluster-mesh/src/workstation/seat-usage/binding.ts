@@ -14,6 +14,7 @@ export function distinctName(data: Inventory, tool: Tool, name: string, except?:
 
 export function clearDoubt(row: Seat): void {
   delete row.held;
+  if (row.unreadableSince === undefined) delete row.unavailable;
   row.issue = row.unreadableSince === undefined ? null : 'unavailable';
 }
 
@@ -64,9 +65,11 @@ export function fileRefresh(data: Inventory, tool: Tool, revision: number, repor
       }
     }
   }
-  if ('issue' in report) {
+  if ('issue' in report && row.issue !== 'to-confirm') {
+    if (report.unavailable) row.unavailable = { ...report.unavailable, at: checked };
+    else delete row.unavailable;
     row.unreadableSince ??= row.issue === 'unavailable' ? row.checked ?? checked : checked;
-    if (row.issue !== 'to-confirm') row.issue = report.issue;
+    row.issue = report.issue;
   }
   row.started = started;
   row.checked = checked;

@@ -72,15 +72,15 @@ export async function runAccounts(argv: readonly string[], deps: Deps): Promise<
           const observed = observation(tool, args, now());
           const cell = observed.cell;
           if (binding?.alias === row.alias) binding.revision = ++data.serial;
+          if (cell && row.cells.some((old) => key(old) === key(cell) && old.reading.measured > cell.reading.measured)) {
+            clearDoubt(row);
+            return true;
+          }
           row.checked = row.started = now();
           if (cell) {
-            if (row.cells.some((old) => key(old) === key(cell) && old.reading.measured > cell.reading.measured)) {
-              clearDoubt(row);
-            } else {
-              const latest = row.latest;
-              saveCells(row, [cell]);
-              row.latest = [...new Set([...latest, ...row.latest])];
-            }
+            const latest = row.latest;
+            saveCells(row, [cell]);
+            row.latest = [...new Set([...latest, ...row.latest])];
           } else if (observed.issue) {
             delete row.unreadableSince;
             clearDoubt(row);

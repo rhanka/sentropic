@@ -57,9 +57,12 @@ export function projectAccounts(data: Inventory, now: number, audience: 'cli' | 
     const number = sameTool.indexOf(row) + 1;
     const generated = /^account ([1-9]\d*)$/.exec(nameKey(row.name));
     const collision = generated && Number(generated[1]) <= sameTool.length && Number(generated[1]) !== number;
+    const cause = row.issue === 'unavailable' && row.unavailable?.at === row.checked ? row.unavailable : null;
     return { tool: row.tool, name: audience === 'cli' || (row.share && !collision) ? row.name : `account ${number}`,
       active, state, checkedAt: iso(row.checked), reason,
-      unreadableSince: iso(row.unreadableSince ?? (row.issue === 'unavailable' ? row.checked : null)), pools: groups };
+      unreadableSince: iso(row.unreadableSince ?? (row.issue === 'unavailable' ? row.checked : null)),
+      unavailable: cause ? { reason: cause.reason, ...(cause.command ? { command: cause.command } : {}) } : null,
+      pools: groups };
   });
   accounts.sort((a, b) => a.tool.localeCompare(b.tool, 'en') || a.name.localeCompare(b.name, 'en', { numeric: true }));
   return { v: 1 as const, asOf: iso(now), accounts };

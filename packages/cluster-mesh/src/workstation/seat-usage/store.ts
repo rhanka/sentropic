@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { assertPrivateDirectory, ensurePrivateDirectory, LocalPathError } from '../local/paths.js';
 import { syncDirectory } from '../shared/durable.js';
 import { withLock } from '../shared/locks.js';
-import { day, isTool, key, nameKey, percent, periods, pools, safeName, timestamp, tools, type Inventory, type Source, type Tool } from './model.js';
+import { day, isTool, isUnavailableReason, key, nameKey, percent, periods, pools, safeName, timestamp, toolCommand, tools, type Inventory, type Source, type Tool } from './model.js';
 
 const limit = 512 * 1024;
 export class SeatError extends Error {}
@@ -30,6 +30,10 @@ function decode(raw: string): Inventory {
           (row.checked !== null && !timestamp(row.checked)) ||
           (row.started !== null && !timestamp(row.started)) ||
           (row.unreadableSince !== undefined && !timestamp(row.unreadableSince)) ||
+          (row.unavailable !== undefined && (!isUnavailableReason(row.unavailable?.reason) ||
+            (row.unavailable.at !== undefined && (!timestamp(row.unavailable.at) ||
+              (row.unavailable.command !== toolCommand(row.tool) &&
+                !(row.tool === 'claude' && row.unavailable.command === 'claude --help')))))) ||
           (row.held !== undefined && (row.issue !== 'to-confirm' || !Array.isArray(row.held) || !row.held.length)) ||
           ![null, 'unavailable', 'billing-denied', 'login-required', 'to-confirm'].includes(row.issue) ||
           !Array.isArray(row.cells) || !Array.isArray(row.latest)) throw invalid();

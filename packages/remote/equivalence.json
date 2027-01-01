@@ -150,6 +150,7 @@
     "src/ui/chat/request.ts",
     "src/ui/chat/scroll.ts",
     "src/ui/chat/session.ts",
+    "src/ui/chat/speech.ts",
     "src/ui/chat/surface.ts",
     "src/ui/chat/thread.ts",
     "src/ui/chat/words.ts",
@@ -244,7 +245,9 @@
     "tests/chat-request.test.ts",
     "tests/chat-return.test.ts",
     "tests/chat-routes.test.ts",
+    "tests/chat-speech.test.ts",
     "tests/chat-surface.test.ts",
+    "tests/fixtures/ui/speech.ts",
     "tests/chat-thread.test.ts",
     "tests/chat-ui.test.ts",
     "tests/chat-unread.test.ts",
@@ -419,7 +422,7 @@
     "tests/workspace-verifier.test.ts"
   ],
   "files": {
-    "Dockerfile": "8348626835997a840680e7f5037e47faa83cac633ea7b8955dece9678a479b91",
+    "Dockerfile": "78de45fe4f95fc97035fd6d3c21e14b46b73b4466607647a916da95327dd09a1",
     "deploy/sql/audit-schema.sql": "e68322e3b6ba80f9b0432a4028647a3fab7ec8995f2e1d0767f96e4fc03ca295",
     "deploy/sql/step-up-schema.sql": "8b84c8c56d7865e3ebbd3dc57c5f1e533149c567674e089616ea82cd496736f3",
     "src/audit/http-sink.ts": "6d758449a136dbe29479717dc3fd691dffd045eccd395df4fe553f34780d1622",

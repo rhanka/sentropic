@@ -7,7 +7,18 @@
 - `autostart` shows a permission code: ten characters, one use, 14 days. It authorizes one phone, whose key then lists and shares the sessions of the workstation; `h2a remote status` shows the fingerprint of that key. It also shows the name of a pairing it saved, and says when Remote returns at login only.
 - A returned share keeps every right it had, answers to question cards included. The end date of a site only pauses an automatic agent.
 - `h2a remote status` shows the version, the start time and the site of the agent, and how many shares came back.
+- `accounts` reads the present answers of agy, Claude Code and Codex. A reading that fails says why in a few words. The MCP tool is named `cluster_mesh_accounts`.
 - The `comments` and `feedbacks` modules accept cluster-mesh 0.60.
+
+## 0.59.0
+
+- The `stp` workstation host launches from h2a. It uses a private llm-gateway
+  service with a Mistral API key and exact model, account and route grants.
+  The terminal still requires `@sentropic/chat-core` 0.3.7 or newer in the
+  0.3 series. Earlier journals can continue on a supported model.
+- The bash tool runs offline in a fresh memory overlay for each call. In a pane
+  that may act, exit zero saves up to 32 checked changes to the folder. The Git
+  tool and caged reviewer remain available.
 
 ## 0.58.0
 

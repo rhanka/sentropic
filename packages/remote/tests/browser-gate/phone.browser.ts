@@ -842,16 +842,16 @@ async function relay(page: Page, rows: Record<string, object>) {
 }
 
 // Test the actual hit area, including the transparent part outside the artwork.
-async function target(part: Locator, width: number, height: number) {
-  const hit = await part.evaluate(node => {
+async function target(part: Locator, width: number, height: number, minimumWidth = false) {
+  const hit = await part.evaluate((node, minimumWidth) => {
     const r = node.getBoundingClientRect();
     const x = r.x + r.width / 2 - 22;
     const y = r.y + r.height / 2 - 22;
     for (const dx of [1, 22, 43]) for (const dy of [1, 22, 43]) {
       if (!node.contains(document.elementFromPoint(x + dx, y + dy))) return [dx, dy, node.className];
     }
-    return [r.width, r.height];
-  });
+    return [minimumWidth && r.width >= 44 ? 44 : r.width, r.height];
+  }, minimumWidth);
   assert.deepEqual(hit, [width, height]);
 }
 
@@ -900,6 +900,34 @@ test('should fit one session header and composer with separate touch targets at 
   const box = (await field.boundingBox())!;
   assert.ok(box.x >= 8 && box.x + box.width <= 352 && box.y + box.height > 700);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+});
+
+test('should read the last answer aloud and keep Stop in reach at 320 px', async (t) => {
+  const { page, conversation } = await opened(t, menuReview(), async (ready) => {
+    await ready.setViewportSize({ width: 320, height: 640 });
+    await ready.addInitScript(() => {
+      const voices = ['fr-FR', 'en-US'].map(lang => ({ lang, localService: true, default: true }));
+      Object.defineProperty(window, 'speechSynthesis', { value: Object.assign(new EventTarget(), { getVoices: () => voices, cancel() {}, speak() {} }) });
+      Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: class {} });
+    });
+    await ready.reload();
+  });
+  const read = conversation.getByRole('button', { name: new RegExp(`^${words('fr').read} · `) }).last();
+  await target(read, 44, 44);
+  await read.tap();
+  const stop = conversation.locator('.reading button');
+  await stop.waitFor({ timeout: 2_000 });
+  await target(stop, 44, 44, true);
+  await stop.tap();
+  assert.ok(await stop.evaluate(node => node === document.activeElement && node.getAttribute('aria-disabled') === 'true'));
+  await read.tap();
+  await conversation.getByRole('button', { name: words('fr').edit, exact: true }).first().tap();
+  await stop.waitFor({ state: 'hidden', timeout: 2_000 });
+  const headphones = conversation.getByRole('button', { name: words('fr').handsFree, exact: true, pressed: false });
+  await target(headphones, 44, 44);
+  await headphones.tap();
+  await conversation.getByRole('button', { name: words('fr').handsFree, exact: true, pressed: true }).waitFor({ timeout: 2_000 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
 });
 
 test('should give the field the rows of its text in a browser that gives it none, also when it comes back in sight', async (t) => {
@@ -1641,8 +1669,11 @@ for (const width of [1440, 390]) test('should show the repository and preserve t
     });
     assert.deepEqual(await outline(), ['none', 'none', '0px']);
     await page.keyboard.press('Tab');
+    assert.ok(await page.getByRole('button', { name: words('fr').handsFree }).evaluate(node => node === document.activeElement));
+    await page.keyboard.press('Tab');
     assert.ok(await send.evaluate(node => node === document.activeElement));
     assert.equal(await send.evaluate(node => getComputedStyle(node).outlineStyle), 'solid');
+    await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Shift+Tab');
     assert.ok(await field.evaluate(node => node === document.activeElement));
     assert.deepEqual(await outline(), ['none', 'none', '0px']);

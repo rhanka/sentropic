@@ -499,6 +499,8 @@ supported `@sentropic/engram` range; the record of the 0.28.0 qualification is i
 The memory of a workstation, shared by its CLIs, is described in
 [Workstation memory](docs/memory-workstation.md).
 
+Local users who can inspect the stp worker's command line can see masked path names such as `.env`, but the arguments contain neither file contents nor the brief.
+
 Static provider re-export leaves use `export *`: same values,
 types, overloads and class identity. Importing a leaf selects that provider; a
 missing provider fails native ESM linking of the importing module. Loaders take a
@@ -1340,6 +1342,35 @@ Package-level `engines.node` remains `>=24.15.0 <25.0.0 || >=25.9.0` solely for
 the `node:sqlite` subpaths; `./workstation/*`, `./trunk`, and
 `./node-enrolment/wire` use only Node 22+ built-ins.
 
+## cluster-mesh accounts
+
+`cluster-mesh accounts` tracks local subscription usage for the tools
+`agy`, `claude`, `codex`, `muse` and `vibe` in a private local store.
+`use <tool> "<name>"` makes a registered seat the active one whose usage
+`refresh` reads: `agy`, `claude` and `muse` through their usage command,
+`codex` through its rollout journals. `vibe` is recorded, not read.
+
+- `add|use|forget|rename <tool> "<name>"` registers and binds seats.
+- `refresh` measures every active tool and exits `3` when any active
+  tool could not be measured.
+- `record <tool> "<name>" <period> <used percent> <observed ISO time>
+  [reset ISO time]` stores a manual reading (for `agy`, prefix the
+  period with `<gemini|claude-gpt>/`); `denied` and `login-required`
+  record those outcomes instead of a reading.
+- `share <tool> "<name>" <on|off>` controls whether the MCP reader
+  shows the real name or only `account N`.
+- `mcp-access <on|off>` gates the read-only `cluster_mesh_accounts`
+  MCP tool (`cluster-mesh accounts mcp` serves it over stdio). When
+  access is off, its answer names the command to run:
+  `cluster-mesh accounts mcp-access on`.
+- `--json` prints the same snapshot as the text listing, machine
+  readable.
+
+When a tool cannot be read, the listing, `--json` and the MCP answer
+show one short reason from a closed list — not installed, did not
+answer in time, ended with an error, or answer not understood — with
+the command that was run. Raw tool output and paths are never shown.
+
 ## Terminal input during recovery
 
 When a slow reader misses output, the workstation can replace it with a
@@ -1366,3 +1397,37 @@ base64 `Aw==`) qualifies. If a program requires two presses, each needs its
 own `inSeq`. Both can pass during the same recovery through the usual lease
 queue, authorization checks and input log. Retrying a sequence never writes
 the byte twice. The page still controls when it can send a key.
+
+## Read-only reviews from the stp conductor
+
+Connect with your Mistral subscription using `stp login` or `/login` in stp.
+For an API key, use the hidden prompt in `stp key` or `/key`.
+Use `stp models` or `/model` to see which Mistral models are ready.
+
+Launch stp with `h2a run stp`. The detached llm-gateway service uses an encrypted keyring under the stp state directory and stays up while any stp client or request is active. The service shuts down after the configured idle period once both are gone.
+
+The pane's bash tool reads the workspace and runs without network access. In auto mode a script that exits with zero saves up to 32 changes: text files, moves, deletions and new folders; a script that fails saves nothing. Elsewhere, and for turns that the owner did not type, its writes are dropped at the end of each call. Use the Git tool for repository history. The pane records tool results in the session journal.
+
+Launch the conductor with `h2a run stp` and pass `--conductor` to the stp profile in the main clone on Linux. Give the current pane the conductor seat through Swarm. A previous address cannot start reviews.
+Use `${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/stp/config.json` and separate UTF-8 briefs of at most 65,536 bytes. Own each regular file, use mode 0600 and avoid symbolic and hard links.
+Replace both model IDs with exact ready catalogue IDs, set the paths and choose a UTC cutoff. Use a dedicated linked worktree on a named branch outside the main checkout and temporary directories.
+
+```json
+{
+  "defaultModel": "conductor-model-id",
+  "loop": { "allowPaid": true, "tokensPerHour": 600000, "tokensPerDay": 6000000 },
+  "conductor": {
+    "jobs": [
+      { "id": "review-001", "worktree": "/home/me/lanes/review", "brief": "/home/me/briefs/review.txt",
+        "model": "worker-model-id", "turns": 5, "tokens": 80000, "minutes": 4, "until": "2027-01-31T23:59:59Z" }
+    ]
+  }
+}
+```
+
+The pane displays the file date, list and total token allowance in English or French. It starts the first unclaimed, unexpired review when the seat covers its duration. Each ID runs at most once while pilot state is retained. Maximum limits are 30 turns, 600,000 tokens and 180 minutes.
+Enable `loop.allowPaid` explicitly for gateway calls, including the conductor's own calls. These calls and full job reservations share the clone's hourly and daily token ceilings. The worker also enforces its worktree budget. A receipt settles reported usage. A confirmed refusal before the first call releases the hold. Missing usage or a crash leaves it charged.
+Before claiming an ID, the pilot checks the gateway catalogue and account status. A job whose model is unavailable is refused before the worker launches.
+
+The pane shows progress, the receipt and the audited answer. The model reads the answer as quoted third-party text. Pane input, mail and repository files cannot authorize jobs. The list is unsigned and another process under your account can change it.
+Seat loss, `/loop off`, Ctrl-C or closing the pane requests a stop and prevents further launches in that pane. Restart after changing the list or to resume. Inspect an interrupted job with `cluster-mesh-lane status --name review-001` before assigning a new ID.

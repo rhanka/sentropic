@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/chat-ui",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Svelte chat views, normalized snapshot/command ports, renderer registry and presentation helpers. Client execution lives in @sentropic/chat-core/runtime.",
   "type": "module",
   "license": "Apache-2.0",
@@ -201,6 +201,16 @@
       "types": "./src/documents/MessageAttachments.svelte.d.ts",
       "svelte": "./src/documents/MessageAttachments.svelte",
       "import": "./src/documents/MessageAttachments.svelte"
+    },
+    "./speech": {
+      "types": "./src/speech/index.ts",
+      "svelte": "./src/speech/index.ts",
+      "import": "./src/speech/index.ts"
+    },
+    "./speech/SpeechControl.svelte": {
+      "types": "./src/speech/SpeechControl.svelte.d.ts",
+      "svelte": "./src/speech/SpeechControl.svelte",
+      "import": "./src/speech/SpeechControl.svelte"
     },
     "./comments": {
       "types": "./src/comments/index.ts",

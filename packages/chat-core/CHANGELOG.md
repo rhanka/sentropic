@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.7
+
+- `createAgentSession` accepts `limits.maxRounds` and `limits.maxTokens`: the rounds of one turn and the size of one answer. Without them, nothing changes.
+
 ## 0.3.6
 
 - Relicense the package under Apache-2.0 and include the release notice.
