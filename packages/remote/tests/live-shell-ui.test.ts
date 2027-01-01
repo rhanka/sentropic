@@ -1095,3 +1095,58 @@ test('both session 401 paths finish clearing copies before redirecting', async (
     t.after(async () => { shell.dispose(); kept.close(); await fixture.window.happyDOM.close(); });
   }
 });
+
+test('a vanished workstation returns its kept text and only a successful copy removes it', async (t) => {
+  const fixture = desktopFixture();
+  const backend = createMemoryBackend();
+  const kept = openKeptStore({ installed: true, backend, channel: null, now: () => 5_000 });
+  const keptDrafts = createKeptDrafts({ kept, now: () => 5_000 });
+  await keptDrafts.sync('person', 90_000);
+  const digest = await sessionDigest('desk', work);
+  await keptDrafts.markLeft(digest, 'Recover this text', work.name!);
+  let copyAllowed = false;
+  const copied: string[] = [];
+  Object.defineProperty(fixture.window.navigator, 'clipboard', { value: { async writeText(text: string) {
+    if (!copyAllowed) throw new Error('clipboard denied');
+    copied.push(text);
+  } } });
+
+  const digestCalls = mockDigest(t);
+  const app = mountRemote(fixture.root, { ...fixture, keptDrafts });
+  t.after(async () => { app.dispose(); keptDrafts.dispose(); kept.close(); await fixture.window.happyDOM.close(); });
+  const [socket] = fixture.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'live', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'live'));
+  await flow();
+  assert.equal(digestCalls.mock.callCount(), 1);
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [] });
+  await flow();
+  assert.equal(digestCalls.mock.callCount(), 1, 'an unchanged catalogue row reuses its digest');
+
+  socket.emit({ ...snapshotEnd(4, 'desk', 'gone'), partCount: 0, totalRows: 0, offline: true });
+  await flow();
+  const copy = button(fixture.root, messages['chat.takeBack'].en);
+  assert.equal(backend.data.texts.size, 1);
+  copy.click();
+  await flow();
+  assert.match(fixture.root.textContent!, /Could not copy/);
+  assert.equal(backend.data.texts.size, 1);
+  copyAllowed = true;
+  copy.click();
+  await flow();
+  assert.deepEqual(copied, ['Recover this text']);
+  assert.equal(backend.data.texts.size, 0);
+});
+
+test('the online shell mounts when Web Crypto is unavailable', async (t) => {
+  const fixture = desktopFixture();
+  const kept = openKeptStore({ installed: true, backend: createMemoryBackend(), channel: null });
+  const sync = t.mock.method(kept, 'syncOwner');
+  Object.defineProperty(crypto, 'subtle', { configurable: true, value: undefined });
+  t.after(() => { Reflect.deleteProperty(crypto, 'subtle'); });
+  const shell = await bootstrapRemoteShell(fixture.root, { ...fixture, kept, fetchImpl: async () => Response.json(sessionOk) });
+  t.after(async () => { shell.dispose(); kept.close(); await fixture.window.happyDOM.close(); });
+  assert.equal(fixture.sockets.length, 1);
+  assert.equal(sync.mock.callCount(), 0);
+});

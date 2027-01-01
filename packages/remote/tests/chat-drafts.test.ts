@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { createMemoryBackend, openKeptStore } from '../../site-header/src/kept.ts';
+import { QUIET_MS } from '../src/ui/chat/feed.ts';
 import { createKeptDrafts, remotePersonMark, sessionDigest } from '../src/ui/chat/drafts.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
@@ -10,7 +11,7 @@ import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, wor
 import { attachment, scenario, terminal } from './fixtures/broker/scenario.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
 import { menuReview } from './fixtures/ui/tape.ts';
-import { conversationSite, flow } from './fixtures/ui/site.ts';
+import { conversationSite, flow, mockDigest } from './fixtures/ui/site.ts';
 
 const other = { ...work, sid: 'session-2', name: 'Weekly report' };
 
@@ -363,6 +364,7 @@ test('a session that ends leaves its text to copy, and another account finds not
 });
 
 test('installed kept draft survives reload without sending and is given back when share changes', async (t) => {
+  mockDigest(t);
   const backend = createMemoryBackend();
   const person = await remotePersonMark('sentropic', 'owner-1');
   const row = { ...work, generation: '3', incarnation: 'inc-1', shareRevision: 'rev-1' };
@@ -422,6 +424,8 @@ test('installed kept draft survives reload without sending and is given back whe
 });
 
 test('restored left draft shows may-have-arrived notice and disappears silently if already in the thread', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  mockDigest(t);
   const row = { ...work, generation: '3', incarnation: 'inc-1', shareRevision: 'rev-1' };
   const digest = await sessionDigest('desk', row);
   const person = await remotePersonMark('sentropic', 'owner-1');
@@ -434,7 +438,7 @@ test('restored left draft shows may-have-arrived notice and disappears silently 
     const synced = await store.syncOwner({ person, sessionEndsAt: 90_000 });
     await store.putText('remote-draft:' + digest, {
       digest, text: 'Check deploy', title: 'Build review', updatedAt: 10_000,
-      state: 'left', leftAt: 10_000, windowId: 'prev',
+      state: 'left', leftAt: 10_000, wasEmpty: sentAfter, windowId: 'prev',
     }, { person, generation: synced!.generation });
     const keptDrafts = createKeptDrafts({ kept: store, now: () => 20_000, schedule: () => () => {} });
     await keptDrafts.sync(person, 90_000);
@@ -451,9 +455,9 @@ test('restored left draft shows may-have-arrived notice and disappears silently 
     await site.say({ state: 'capabilities', revision: 1, readyForInput: true, structuredDeltas: 'installed-qualified', literalInput: 'unavailable' });
     await site.tell([{
       type: 'status', streamId: 'turn-1', sequence: 1,
-      data: { state: 'user_message', message: { id: 'm1', role: 'user', content: 'Check deploy', createdAt: new Date(sentAfter ? 11_000 : 9_000).toISOString() } },
+      data: { state: 'user_message', message: { id: 'm1', role: 'user', content: 'Check deploy', createdAt: new Date(11_000).toISOString() } },
     } as never]);
-    await new Promise((r) => setTimeout(r, 180));
+    t.mock.timers.tick(QUIET_MS);
     await flow();
     await new Promise<void>((resolve) => { f.window.requestAnimationFrame(() => resolve()); });
     await flow();
@@ -461,7 +465,10 @@ test('restored left draft shows may-have-arrived notice and disappears silently 
     const field = f.root.querySelector<HTMLTextAreaElement>('#conversation textarea')!;
     assert.equal(field.value, expectedText);
     assert.equal(field.readOnly, false);
-    assert.equal(f.root.querySelector('#conversation .note[role="status"]')!.textContent!.trim(), expectedNotice);
+    const warning = [...f.root.querySelectorAll('#conversation [role="status"]')]
+      .filter((notice) => notice.textContent?.trim() === messages['chat.mayHaveArrived'].en);
+    assert.equal(warning.length, expectedNotice ? 1 : 0);
+    if (expectedNotice) assert.ok(warning[0].closest('.compose'));
     assert.equal(backend.data.texts.size, sentAfter ? 0 : 1);
     app.dispose(); keptDrafts.dispose(); store.close(); await f.window.happyDOM.close();
   }

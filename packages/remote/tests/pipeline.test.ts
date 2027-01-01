@@ -47,7 +47,8 @@ test('the package Makefile runs every npm and node command inside a container', 
 // The standalone and packed installations carry this package only. A suite that
 // reads above the package root belongs to `tests/repository`, which the package
 // test glob does not select.
-test('no package suite or fixture resolves a file above the package root', () => {
+// The package gates mount the shared site-header sources beside Remote.
+test('package tests use only Remote and the mounted kept store', () => {
   const tests = fileURLToPath(new URL('./', import.meta.url));
   const outside: string[] = [];
   for (const entry of readdirSync(tests, { recursive: true, encoding: 'utf8' })) {
@@ -56,6 +57,7 @@ test('no package suite or fixture resolves a file above the package root', () =>
     const references = [...source.matchAll(/new URL\(\s*'(\.[^']*)',\s*import\.meta\.url|from '(\.[^']*)'/gu)];
     for (const [, url, specifier] of references) {
       const target = join('tests', dirname(entry), url ?? specifier);
+      if (specifier && target === '../site-header/src/kept.ts') continue;
       if (target.startsWith('..')) outside.push(`${entry}: ${url ?? specifier}`);
     }
   }

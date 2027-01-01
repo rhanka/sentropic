@@ -47,8 +47,9 @@ test('browser tab keeps nothing; installed app restores typed draft without send
   // 1. Plain browser tab keeps nothing and never creates the kept IndexedDB store.
   await openRow(page).click();
   await page.getByText('All three checks passed.').waitFor();
+  await page.clock.install();
   await page.locator('#conversation textarea').fill('Tab only');
-  await page.waitForTimeout(700);
+  await page.clock.runFor(500);
   assert.equal(await page.evaluate(async () => (await indexedDB.databases()).some((db) => db.name === 'kept')), false);
   await page.reload();
   await openRow(page).click();
@@ -69,7 +70,8 @@ test('browser tab keeps nothing; installed app restores typed draft without send
   await openRow(reopened).click();
   await reopened.getByText('All three checks passed.').waitFor();
   const field = reopened.locator('#conversation textarea');
-  assert.equal(await field.inputValue(), 'Prepare the release');
+  await reopened.waitForFunction(() =>
+    document.querySelector<HTMLTextAreaElement>('#conversation textarea')?.value === 'Prepare the release');
   assert.deepEqual([desk.typed(), desk.all('term.ctl').length], ['', 0]);
 
   // One tap sends one message and settles the kept record.
@@ -105,8 +107,10 @@ test('installed app closed after tap restores may-have-arrived and returns text 
   await reopened.goto(origin + '/');
   await openRow(reopened).click();
   await reopened.getByText('All three checks passed.').waitFor();
+  const warning = reopened.locator('#conversation [role="status"]').getByText(fr('chat.mayHaveArrived'), { exact: true });
+  await warning.waitFor();
+  assert.equal(await warning.count(), 1);
   assert.equal(await reopened.locator('#conversation textarea').inputValue(), 'Check after tap');
-  await reopened.locator('#conversation .note[role="status"]').getByText(fr('chat.mayHaveArrived'), { exact: true }).waitFor();
   assert.equal(desk.all('term.in').length, sentBeforeClose);
   await reopened.close();
 
@@ -120,5 +124,9 @@ test('installed app closed after tap restores may-have-arrived and returns text 
   await openRow(afterReshare).click();
   await afterReshare.getByText('All three checks passed.').waitFor();
   assert.equal(await afterReshare.locator('#conversation textarea').inputValue(), '');
+  await waitKeptCount(afterReshare, 1);
+  await afterReshare.reload();
+  await afterReshare.getByText(fr('empty.textOf').replace('{name}', name), { exact: true }).waitFor();
+  await afterReshare.getByRole('button', { name: fr('empty.dismissText'), exact: true }).click();
   await waitKeptCount(afterReshare, 0);
 });
