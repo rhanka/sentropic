@@ -1603,7 +1603,7 @@ export class RemoteBroker {
     const write = body.op === 'allow' || body.op === 'share' || body.op === 'undo';
     let intent = false, dispatched = false, outcome: 'refused' | 'applied' | 'uncertain' = 'refused';
     try {
-      if (this.#canMutate && !await this.#canMutate()) return { code: 'unavailable' };
+      if (write && this.#canMutate && !await this.#canMutate()) return { code: 'unavailable' };
       const beforeIntent = status();
       if (beforeIntent) return { code: beforeIntent };
       if (write && (!audit || !(intent = await audit.commitIntent('phone-intent', { opId: q })))) return { code: 'unavailable' };
