@@ -225,6 +225,8 @@ function mountRemoteShell(
   let disposed = false;
   let signedOut = false;
   let logoutNeedsConfirmation = false;
+  // The connection on which a sign-out failed: a refusal there comes from that attempt, and the page stays for a retry.
+  let logoutFailedOn: number | undefined;
   let probeSeq = 0;
   let probeAnswered = 0;
   let authReprobeCancel: (() => void) | undefined;
@@ -267,7 +269,7 @@ function mountRemoteShell(
       if (disposed || signedOut) return;
       if (probe.kind === 'unauthenticated') {
         // Logout can close the socket and reject this cookie before persisting revocation.
-        if (!logoutNeedsConfirmation) endSession();
+        if (!logoutNeedsConfirmation && logoutFailedOn !== links) endSession();
         return;
       }
       // Two questions can cross: the answer to the older one says nothing of now.
@@ -315,7 +317,10 @@ function mountRemoteShell(
     const left = await fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin', redirect: 'manual' })
       .then((res) => res.ok || res.type === 'opaqueredirect' || res.status === 401, () => false);
     if (left) endSession();
-    else logoutNeedsConfirmation = false;
+    else {
+      logoutNeedsConfirmation = false;
+      logoutFailedOn = links;
+    }
     return !left;
   }
   // Keep the account and recovery controls available while the workspace is inert.
