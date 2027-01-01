@@ -119,18 +119,28 @@ export const createSentropicOAuthIngress = (
   const ingress = new Hono();
   const forward = async (c: Context) => {
     const audit = createOAuthIngressAudit(oauthAudit);
+    const agreement: { event?: Parameters<OAuthAssistants['logAgreement']> } = {};
     let response: Response | undefined;
     try {
-      response = await runCmAuthHttp(c, null, binding => audit.routerForAttempt(() => createOAuthRouter({
-        ...createSentropicOAuthOptions(c.req.raw),
-        ports: binding.ports,
-        assistants,
-        assistantUiBaseUrl: resolveOAuthIssuer(c.req.raw),
-        mountRegistration: false,
-        routePrefix: publicPath,
-        scopesSupported: OAUTH_AUDIT_SCOPES_SUPPORTED,
-        ...(oauthAudit ? { oauthAudit: audit.sink } : {}),
-      })), undefined, { readOnly: c.req.method === 'GET' && (c.req.path.endsWith('/consent') || c.req.path.endsWith('/login-policy')) });
+      response = await runCmAuthHttp(c, null, binding => audit.routerForAttempt(() => {
+        delete agreement.event;
+        return createOAuthRouter({
+          ...createSentropicOAuthOptions(c.req.raw),
+          ports: binding.ports,
+          assistants: assistants && {
+            ...assistants,
+            logAgreement(...event) {
+              agreement.event = event;
+              return Promise.resolve();
+            },
+          },
+          assistantUiBaseUrl: resolveOAuthIssuer(c.req.raw),
+          mountRegistration: false,
+          routePrefix: publicPath,
+          scopesSupported: OAUTH_AUDIT_SCOPES_SUPPORTED,
+          ...(oauthAudit ? { oauthAudit: audit.sink } : {}),
+        });
+      }), undefined, { readOnly: c.req.method === 'GET' && (c.req.path.endsWith('/consent') || c.req.path.endsWith('/login-policy')) });
       return response;
     } finally {
       // try/finally (not try/catch): a failed request still returns its
@@ -138,6 +148,10 @@ export const createSentropicOAuthIngress = (
       // if runCmAuthHttp itself threw, response stays undefined and flush
       // deliberately drops the staged event (see createOAuthIngressAudit).
       audit.flush(response?.status);
+      if (agreement.event && response) {
+        const [id, uri, status] = agreement.event;
+        await assistants?.logAgreement(id, uri, response.ok || response.status === 302 ? status : response.status);
+      }
     }
   };
 

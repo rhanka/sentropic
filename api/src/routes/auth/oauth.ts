@@ -97,8 +97,8 @@ const assistantProductsSchema = z.array(z.strictObject({
 }));
 
 export const createSentropicOAuthAssistants = (
-  mode = env.OAUTH_ASSISTANTS,
-  productsJson = env.OAUTH_ASSISTANT_PRODUCTS_JSON,
+  mode?: string,
+  productsJson?: string,
   log?: OAuthAssistantOptions['log'],
 ) => {
   const encoded = productsJson?.trim();

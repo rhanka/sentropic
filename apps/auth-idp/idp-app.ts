@@ -120,7 +120,7 @@ export const createIdpApp = (
 ): Hono => {
   const app = new Hono();
   app.onError(remoteRevocationError);
-  const assistants = createSentropicOAuthAssistants(undefined, undefined,
+  const assistants = createSentropicOAuthAssistants(env.OAUTH_ASSISTANTS, env.OAUTH_ASSISTANT_PRODUCTS_JSON,
     event => logger.info(event, 'oauth_assistant'));
   const allowedOrigins = parseAllowedOrigins(env.CORS_ALLOWED_ORIGINS);
 
