@@ -47,8 +47,16 @@
 - [ ] **Lot 2 — Browser**
   - [x] Prepare WebAuthn options and localized copy.
   - [x] Parse the phone connection hint carried by full connection state.
-    - [ ] blocked — The catalogue controller and gesture tests exceed the 260-line product budget with the server checks intact.
+  - [x] Route the phone endpoint at the edge and cover number expiry, audit failure and a silent workstation.
+  - [ ] Add the requests and refusals of the phone panel.
+  - [ ] Add the authorization, sharing and withdrawal screens of the phone panel.
   - [ ] Wire catalogue authorization, sharing and withdrawals.
+  - [ ] Remove the restart recipe from the empty page.
+  - [ ] Align the workstation absence and language tests.
+  - [ ] Align the shell and browser tests with the empty page.
+  - [ ] Cover every refusal of the panel in both languages.
+  - [ ] Add the 390 px site fixture with a virtual authenticator.
+  - [ ] Cover the 390 px flows in both languages.
   - [x] Add the browser credential ceremony probe in `packages/remote/tests/browser-gate/phone.browser.ts`.
   - [x] Verify the packed candidate phone check in the browser gate.
     - [x] Exercise mismatched and oversized replies with distinguishable outcomes.

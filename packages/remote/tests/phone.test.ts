@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import type { PhoneRequest } from '#cluster-mesh/trunk';
 import { Hono } from 'hono';
 import { BrokerAudit } from '../src/audit/broker.ts';
 import { RemoteBroker } from '../src/broker/broker.ts';
-import { systemClock, type BrowserFrame, type BrowserSession, type TrunkFrame } from '../src/broker/protocol.ts';
+import { systemClock, type BrowserFrame, type BrowserSession, type TrunkFrame, type TrunkRecord } from '../src/broker/protocol.ts';
 import { mountPhone } from '../src/server/phone-route.ts';
 import { phoneChallenge } from '../src/ui/phone-key.ts';
+import { Clock } from './fixtures/broker/scenario.ts';
 
 const origin = 'https://preprod.remote.sent-tech.ca';
 const nodeId = '0123456789abcdef0123456789abcdef';
@@ -113,4 +115,67 @@ test('the broker binds a phone check to the verified browser and the one admitte
   assert.deepEqual(await fenced, { code: 'blocked' });
   browser.disconnect();
   assert.deepEqual(await call(), { code: 'signed-out' });
+});
+
+/** A signed-in phone and its admitted workstation, whose clock and audit are held by the test. */
+function linked(append: () => Promise<void> = async () => {}) {
+  const clock = new Clock();
+  const broker = new RemoteBroker(clock, new BrokerAudit({ log() {}, metric() {}, audit: { isReady: () => true, append } }), { durableAudit: true });
+  const browserFrames: BrowserFrame[] = [], sent: Extract<TrunkFrame, { t: 'x-phone' }>[] = [];
+  const socket = { flush: async () => {}, close() {} };
+  const browser = broker.connectBrowser(session, { ...socket, write: frame => { browserFrames.push(frame); return true; } })!;
+  const conn = browserFrames.find(frame => frame.t === 'conn.state')!;
+  const trunk = broker.connectTrunk({ ...session, nodeId, enrolmentRef: 'test-node' },
+    { ...socket, write: frame => { if (frame.t === 'x-phone') sent.push(frame); return true; } }, () => true)!;
+  browser.receive({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 32, sendLimitBytes: 256 * 1024 });
+  trunk.receive({ v: 1, s: 1, t: 'cat.snapshot.end', ch: 1, catSeq: 1, snapId: 'initial', partCount: 0, totalRows: 0, truncatedRows: 0, nodeId }, 170);
+  const call = (body: PhoneRequest) => broker.phone(session, conn.phone!, nodeId, body, new AbortController().signal);
+  /** The call, and the answer of the workstation to it. */
+  const exchange = async (body: PhoneRequest, value: object) => {
+    const before = sent.length, answer = call(body);
+    for (let turn = 0; turn < 50 && sent.length === before; turn++) await new Promise(setImmediate);
+    assert.equal(sent.length, before + 1, body.op + ' reaches the workstation');
+    trunk.receive({ t: 'x-phone-result', ch: 0, q: sent.at(-1)!.q, body: { op: body.op, value } } as TrunkRecord, 400);
+    return answer;
+  };
+  return { clock, sent, call, exchange };
+}
+const number = Buffer.alloc(32, 1).toString('base64url');
+const begun = { nonce: number, user: Buffer.alloc(16, 2).toString('base64url') };
+const made = { op: 'allow', args: { nonce: number, id: 'AQ', client: 'AQ', attestation: 'AQ' } } as const;
+
+test('a number lasts two minutes and serves once', async () => {
+  const { clock, sent, call, exchange } = linked();
+  const begin = { op: 'begin', args: { code: 'ABCDEFGH23' } } as const;
+  await exchange({ op: 'check', args: {} }, { allowed: false });
+  await exchange(begin, begun);
+  clock.advance(119_999);
+  assert.deepEqual(await exchange(made, { fingerprint: 'a'.repeat(16) }), { value: { fingerprint: 'a'.repeat(16) } });
+  assert.deepEqual(await call({ ...made }), { code: 'expired' }, 'used');
+  await exchange({ ...begin }, begun);
+  clock.advance(120_000);
+  const before = sent.length;
+  assert.deepEqual(await call({ ...made }), { code: 'expired' });
+  assert.equal(sent.length, before, 'the workstation is not asked');
+});
+
+test('nothing that changes a share leaves for the workstation without its audit', async () => {
+  const { sent, call, exchange } = linked(async () => { throw new Error('audit away'); });
+  assert.deepEqual(await exchange({ op: 'check', args: {} }, { allowed: false }), { value: { allowed: false } }, 'a read needs none');
+  const undo = { op: 'undo', args: { grants: [['n-' + '1'.repeat(32), 'A'.repeat(22)]] } } as const;
+  assert.deepEqual(await call(undo), { code: 'unavailable' });
+  assert.deepEqual(sent.map(({ body }) => body.op), ['check']);
+});
+
+test('a workstation that does not know the phone is said to need an update, and nothing else is asked of it', async t => {
+  const { sent, call } = linked();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const check = call({ op: 'check', args: {} });
+  for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+  t.mock.timers.tick(9_999);
+  assert.deepEqual(await call({ op: 'check', args: {} }), { code: 'busy' });
+  t.mock.timers.tick(1);
+  assert.deepEqual(await check, { code: 'update-workstation' });
+  assert.deepEqual(await call({ op: 'list', args: {} }), { code: 'away' });
+  assert.deepEqual(sent.map(({ body }) => body.op), ['check']);
 });
