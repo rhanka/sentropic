@@ -45,6 +45,13 @@ export interface OauthClientRecord {
    * instead of WebAuthn or 6-digit-code registration. Default off (false).
    */
   magicLinkSignIn?: boolean;
+  /**
+   * Allowlisted metadata-document provisioning: the approved document URL and the digest of its
+   * security-relevant fields at the last check. Null/absent on a hand-registered static client.
+   */
+  clientMetadataDocumentUrl?: string | null;
+  clientMetadataDocumentDigest?: string | null;
+  clientMetadataCheckedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }

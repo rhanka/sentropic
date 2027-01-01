@@ -1,4 +1,5 @@
 import type { AuthHonoConsentGrant, AuthHonoPorts } from '../ports.js';
+import { isClientPolicyCurrent } from './client-policy.js';
 import type { OauthClientRecord } from './state-store-types.js';
 
 export const isRefreshEligibleClient = (client: OauthClientRecord): boolean =>
@@ -28,7 +29,8 @@ export interface OfflineAuthority {
 export const isCurrentOfflineGrantAuthorized = async (ports: AuthHonoPorts,
   client: OauthClientRecord, sealed: OfflineAuthority, issuer: string, userinfoAudience: string,
 ): Promise<boolean> => {
-  if (!isRefreshEligibleClient(client) || sealed.issuer !== issuer || !sealed.offlineGrantId ||
+  if (!isClientPolicyCurrent(client, { now: ports.clock.now() }) ||
+      !isRefreshEligibleClient(client) || sealed.issuer !== issuer || !sealed.offlineGrantId ||
       sealed.clientId !== client.clientId ||
       sealed.scope.split(/\s+/).some((scope) => !client.allowedScopes.includes(scope)) ||
       (client.allowedUserIds?.length && !client.allowedUserIds.includes(sealed.userId)) ||

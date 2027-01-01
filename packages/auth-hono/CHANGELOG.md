@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.10
+
+- Add the opt-in `clientIdMetadataDocumentSupported` well-known option: when a host enables it, the metadata document carries `client_id_metadata_document_supported: true`; by default the document is unchanged. `OauthClientRecord` gains optional metadata-document provenance fields (document URL, digest, last check), absent on static clients.
+- Consent decisions and authorization-code exchanges (plain and offline) revalidate the sealed redirect URI, scopes and resource against the client's current row, and provisioned clients need a metadata-document check no older than seven days. Narrowing or withdrawing a client therefore stops in-flight requests instead of minting under the old policy. Static clients are unaffected while their row is unchanged.
+- Live client-policy revalidation now applies only to metadata-document-provisioned clients: a hand-registered static client keeps its exact legacy outcomes (dynamic-port loopback and `{callback-id}` callbacks, plain codes exchanging after a switch-off). Provisioned rows revalidate through the authorize-time redirect matcher and need a fresh document check, including at authorize itself.
+
 ## 0.19.9
 
 - Accept `http://127.0.0.1/<path>/{callback-id}` as a registered redirect of a public client: at request time the marker stands for exactly 22 base64url characters. `matchesRegisteredRedirectUri` takes a third argument, `publicClient`, `false` by default.

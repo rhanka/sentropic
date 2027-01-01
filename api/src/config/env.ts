@@ -172,6 +172,8 @@ const envSchema = z.object({
   // standalone IdP mints them on its own host, that IdP is the issuer, not this api. Absent => this
   // api's own resolved OAuth issuer (the co-located dev/test shape).
   OAUTH_SERVICE_ISSUER_URL: z.string().optional(),
+  // Allowlisted client metadata documents for Pages (JSON array; unset/empty = pilot off).
+  OAUTH_CLIENT_DOCUMENTS_ALLOWLIST_JSON: z.string().optional(),
   // MCP resource server (BR-39l Lot 3) — activation-by-consumption of @sentropic/mcp-auth.
   // Default OFF: only the RFC 9728 PRM well-known + a sample guarded /api/v1/mcp/* surface
   // are mounted when explicitly enabled. MCP_RESOURCE_URI overrides the resource/audience
