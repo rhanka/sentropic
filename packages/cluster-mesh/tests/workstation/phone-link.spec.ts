@@ -73,15 +73,20 @@ it('ignores a call during query wait, drain and invalid catalogue without closin
   const waiting = linked();
   waiting.socket.hello();
   waiting.socket.receive('x-phone', call());
-  waiting.socket.answer('clear');
-  waiting.socket.ready(true, 120_000, 5_800);
   expect(waiting.phone).not.toHaveBeenCalled();
   expect(waiting.socket.close).not.toHaveBeenCalled();
-  expect(waiting.site.client.getState()).toBe('ready');
+  expect(waiting.site.client.getState()).toBe('connecting');
+  // A second call stays aligned on sequence and still does not close the link; queryWait itself expires at 2 s.
+  waiting.socket.receive('x-phone', call());
+  expect(waiting.phone).not.toHaveBeenCalled();
+  expect(waiting.socket.close).not.toHaveBeenCalled();
+  waiting.site.advance(2_000);
+  expect(waiting.socket.close).toHaveBeenCalledOnce();
 
   const draining = linked();
   draining.socket.admit();
   draining.site.advance(5_800);
+  expect(draining.site.client.getState()).toBe('disconnected');
   draining.socket.receive('x-phone', call());
   expect(draining.phone).not.toHaveBeenCalled();
   expect(draining.socket.close).not.toHaveBeenCalled();
@@ -92,6 +97,7 @@ it('ignores a call during query wait, drain and invalid catalogue without closin
     startWatch: fn => { emit = fn; }, stopWatch() {}, applyRevokedInstances() {}, setInstanceStatus() {},
   });
   bad.socket.admit();
+  bad.socket.receive('credit', { ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   bad.socket.receive('watch.start', { ch: 1 });
   await vi.waitFor(() => expect(emit).toBeDefined());
   const row = { sessionId: nativeCatalogueSid('dup'), state: 'live', workStatus: 'idle', hostKind: 'native' as const, operable: true };
@@ -130,8 +136,9 @@ it('reports pair-ended only on positive pairing expiry, never site-ended', async
       linkAuthExpiresAt: new Date(base + 20_000).toISOString(), stepUpRequired: false,
     } }),
   });
-  pairing.beforeDial(boot, 1e9);
+  pairing.beforeDial(boot, 1_000 + 90 * 86_400_000);
   boot = 1_000 + 15 * 86_400_000;
+  expect(pairing.canProve()).toBe(false);
   expect(pairing.pairingEnded).toBe(false); // Unconfirmed initial window is not proven expiry.
   boot = 1_000;
   await vi.waitFor(() => expect(renewed).toHaveBeenCalledOnce());
