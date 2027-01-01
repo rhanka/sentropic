@@ -195,10 +195,10 @@ REMOTE_DB_TESTS := $(REMOTE_DB_migration) $(REMOTE_DB_heartbeat)
 # include a real 60 s database lock on top of the real lease waits.
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
-REMOTE_DB_EXPECTED_PASS := 151
+REMOTE_DB_EXPECTED_PASS := 152
 ifeq ($(REMOTE_DB_SHARD),migration)
 REMOTE_DB_TESTS := $(REMOTE_DB_migration)
-REMOTE_DB_EXPECTED_PASS := 104
+REMOTE_DB_EXPECTED_PASS := 105
 else ifeq ($(REMOTE_DB_SHARD),heartbeat)
 REMOTE_DB_TESTS := $(REMOTE_DB_heartbeat)
 REMOTE_DB_EXPECTED_PASS := 47
